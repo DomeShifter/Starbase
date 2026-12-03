@@ -852,6 +852,26 @@ impl Store {
         Ok(changed)
     }
 
+    /// Gives ids to `paths` that are files on disk now but have none yet (card 187): Photos
+    /// calls this for pictures its own scan found, so a picture copied in by hand is usable in
+    /// Photos as soon as it is scanned, not only after the next background walk. Only adds,
+    /// never drops. Call under the store lock. Returns whether anything changed.
+    pub fn add_ids(&self, paths: &[String]) -> io::Result<bool> {
+        let mut index = self.load_index();
+        let known: BTreeSet<String> = index.values().cloned().collect();
+        let mut changed = false;
+        for p in paths {
+            if !known.contains(p) && fs::symlink_metadata(self.full(p)).is_ok_and(|m| m.is_file()) {
+                index.insert(random_hex(8), p.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_index(&index)?;
+        }
+        Ok(changed)
+    }
+
     /// Folder ids ({id: path}), in line with the folder tree, as `synced_index` does for files.
     pub fn synced_folders(&self) -> io::Result<Index> {
         let mut ids = self.load_folders();

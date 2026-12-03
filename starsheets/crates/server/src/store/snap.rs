@@ -18,7 +18,9 @@ use std::time::SystemTime;
 use super::Index;
 
 type Stamp = (u64, Option<SystemTime>);
-static MAPS: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Arc<Index>)>>> = LazyLock::new(Default::default);
+/// Each id file's map in memory, with the file stamp it was read at.
+type Maps = HashMap<PathBuf, (Stamp, Arc<Index>)>;
+static MAPS: LazyLock<Mutex<Maps>> = LazyLock::new(Default::default);
 
 fn stamp(path: &Path) -> Option<Stamp> {
     fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
