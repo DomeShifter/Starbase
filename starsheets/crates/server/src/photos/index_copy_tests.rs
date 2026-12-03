@@ -123,3 +123,31 @@ fn the_note_says_how_old_the_copy_was() {
     assert_eq!(note(h(5), false), "Repaired from last night's copy");
     assert_eq!(note(h(50), false), "Repaired from a copy from 2 days ago");
 }
+
+#[test]
+fn a_copy_from_an_older_server_is_upgraded_on_repair() {
+    let d = dir("older");
+    let index = d.join("index.sqlite");
+    let ix = filled(&index);
+    copy_now(&ix, &index, None);
+    drop(ix);
+    // Make the kept copy look like one an older server (schema 11) wrote.
+    let good = local_copies(&index)[0].clone();
+    {
+        let c = rusqlite::Connection::open(&good).unwrap();
+        c.execute_batch("DROP TABLE lookalike_dismissed; PRAGMA user_version = 11;").unwrap();
+    }
+    damage(&index);
+    let (ix, opened) = Index::open_or_rebuild(&index, &copies(&index, None)).unwrap();
+    assert_eq!(opened.restored.map(|r| r.0), Some(good));
+    let v: i32 = ix.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, super::super::index::SCHEMA, "the restored copy is stepped up to today's schema");
+    let n: i64 = ix
+        .conn()
+        .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'lookalike_dismissed'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1, "the newer table is added");
+    let name: String = ix.conn().query_row("SELECT name FROM people WHERE id = 7", [], |r| r.get(0)).unwrap();
+    assert_eq!(name, "Mae", "People's names kept across the upgrade");
+    let _ = fs::remove_dir_all(&d);
+}
