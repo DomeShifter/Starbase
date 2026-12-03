@@ -55,24 +55,31 @@ def remote(argv):
         js = "async f => (await (await fetch('api/photos?folder=' + encodeURIComponent(f) + '&sort=taken')).json()).photos.map(p => p.name)"
         return s.pg.evaluate(js, s.snapshot("home.photos.folder"))
 
-    def empty_xy(s):
+    def empty_xys(s):
+        """Candidate empty spots (targets are centres): right of the last tile, below it, the page's right part."""
         t = targets(s)
         bg = t.get("photos:bg")
         rs = [r for k, r in t.items() if k.startswith("photos:tile:")]
         if not bg:
-            return None
-        return (bg[0], max(r[1] for r in rs) + 250) if rs else (bg[0], bg[1] + 100)
+            return []
+        if not rs:
+            return [(bg[0], bg[1] + 100)]
+        last = max(rs, key=lambda r: (r[1], r[0]))
+        return [(last[0] + 300, last[1]), (last[0] + 200, last[1]), (last[0] + 120, last[1]), (bg[0], last[1] + 120), (bg[0], last[1] + 250)]
 
     def bg_menu(s):
-        for _ in range(4):
+        for _ in range(3):
             s.wait_for(lambda: not s.snapshot("home.photos.loading"), secs=15)
-            xy = empty_xy(s)
-            if xy:
+            s.pg.mouse.move(700, 400); s.pg.mouse.wheel(0, 20000); time.sleep(1.2)  # bottom of the grid: empty space after the last row
+            for xy in empty_xys(s):
+                if not (5 < xy[0] < 1270 and 80 < xy[1] < 700):
+                    continue
                 s.right_click_xy(*xy)
-            if s.wait_for(lambda: bool(s.snapshot("home.photos.bgMenuOpen")), secs=3):
-                time.sleep(1.5)
-                if s.snapshot("home.photos.bgMenuOpen"):
-                    return True
+                if s.wait_for(lambda: bool(s.snapshot("home.photos.bgMenuOpen")) and "Copy" not in targets(s), secs=2):
+                    time.sleep(1.5)
+                    if s.snapshot("home.photos.bgMenuOpen"):
+                        print(br, "menu opened at", xy, flush=True)
+                        return True
         return False
 
     def photos_on(s):
@@ -81,10 +88,18 @@ def remote(argv):
         time.sleep(2)
         s.hook("home:photos:enable")
         time.sleep(4)
-        s.wait_for(lambda: "photos:new" in targets(s), secs=20)
+        s.wait_for(lambda: "photos:new" in targets(s) and "photos:bg" in targets(s), secs=30)
 
     with Session(br, testn=testn, outdir="shots") as s:
         s.sign_in()
+        mode = argv[argv.index("--mode") + 1] if "--mode" in argv else "card"
+        print(br, "MODE", mode, flush=True)
+        if mode == "card":
+            # The plain-http case: the page is not a secure context, so the menu cannot read the clipboard.
+            s.pg.context.add_init_script("Object.defineProperty(window, 'isSecureContext', {value: false})")
+        elif br == "chromium":
+            # The https case: Chromium asks before a page reads the clipboard; answer "Allow".
+            s.pg.context.grant_permissions(["clipboard-read", "clipboard-write"])
         photos_on(s)
         # 1. Seed: one picture through the Upload photos picker.
         s.click_text("photos:new")
@@ -92,39 +107,77 @@ def remote(argv):
             time.sleep(2)
             s.click_text("photos:new")
             s.wait_for(lambda: "Upload photos" in targets(s), secs=10)
+        nbefore = len(names_here(s))
         s.upload(png, target="Upload photos")
-        check("1 seed picture", bool(s.wait_for(lambda: pics(s) and "photos:tile:0" in targets(s), secs=30)), f"pics={pics(s)}")
+        pasted = lambda: len([n for n in names_here(s) if n.startswith("Pasted image ")])
+        seeded = s.wait_for(lambda: len(names_here(s)) > nbefore and "photos:tile:0" in targets(s), secs=30)
+        check("1 seed picture", bool(seeded), f"names {nbefore} -> {len(names_here(s))}")
+        # Filler so the grid overflows the window (the wheel smoke check needs something to scroll).
+        if len(names_here(s)) < 40:
+            fill = s.pg.evaluate("""async ([f, seed, n]) => { let ok = 0;
+              for (let i = 0; i < n; i++) { const w = 40, h = 30, c = document.createElement('canvas'); c.width = w; c.height = h;
+                const g = c.getContext('2d'); g.fillStyle = `rgb(${(seed*7+i*19)%256},${(i*37)%256},${(seed+i*53)%256})`; g.fillRect(0, 0, w, h);
+                g.fillStyle = '#fff'; g.fillText(String(i), 4, 20);
+                const b = await new Promise(r => c.toBlob(r, 'image/png'));
+                const r = await fetch('api/files?folder=' + encodeURIComponent(f) + '&name=' + encodeURIComponent('fill-' + seed + '-' + i + '.png') + '&as_is=1', {method: 'POST', body: b});
+                if (r.ok) ok++; }
+              return ok; }""", [s.snapshot("home.photos.folder"), seed, 30])
+            check("1b filler pictures uploaded", fill == 30, f"ok={fill}")
+            s.pg.reload(); time.sleep(4); photos_on(s)
+            check("1c filler indexed and shown", bool(s.wait_for(lambda: pics(s) >= 40, secs=120)), f"count={pics(s)}")
+        time.sleep(3)
         # 2. Ctrl+V with a picture on the computer's clipboard.
-        n0 = pics(s)
+        n0 = pasted()
         os_clip(png_bytes(seed + 1))
         s.key("ctrl+v")
-        got = s.wait_for(lambda: pics(s) == n0 + 1, secs=20)
+        got = s.wait_for(lambda: pasted() == n0 + 1, secs=45)
         nm = names_here(s)
-        check("2 Ctrl+V uploads the picture", bool(got) and any(n.startswith("Pasted image ") for n in nm),
-              f"pics {n0} -> {pics(s)} photoPaste={s.snapshot('home.photoPaste')}")
+        check("2 Ctrl+V uploads exactly one picture", bool(got) and pasted() == n0 + 1,
+              f"pasted {n0} -> {pasted()} photoPaste={s.snapshot('home.photoPaste')}")
         s.shot(f"{br}-2-ctrl-v")
         # 3. After a reload (no Starbase copy): the menu's Paste shows the shared card.
         s.pg.reload()
         time.sleep(4)
         photos_on(s)
         os_clip(png_bytes(seed + 2))
+        print(br, "bg", targets(s).get("photos:bg"), "tile0", targets(s).get("photos:tile:0"), "last", [v for k, v in targets(s).items() if k.startswith("photos:tile:")][-1:], flush=True)
         check("3a background menu opens", bg_menu(s))
+        pm0 = pasted()
         s.click_text("Paste")
-        shown = s.wait_for(lambda: bool(s.snapshot("home.pastePromptShown")), secs=5)
-        check("3b menu Paste shows 'Press Ctrl+V now'", bool(shown) and "paste prompt" in targets(s),
-              f"shown={s.snapshot('home.pastePromptShown')} photoPaste={s.snapshot('home.photoPaste')}")
-        s.shot(f"{br}-3-prompt")
-        # 4. Ctrl+V while the card waits.
-        n1 = pics(s)
-        s.key("ctrl+v")
-        got = s.wait_for(lambda: pics(s) == n1 + 1, secs=20)
-        check("4 Ctrl+V after the card pastes and closes it", bool(got) and not s.snapshot("home.pastePromptShown"),
-              f"pics {n1} -> {pics(s)} shown={s.snapshot('home.pastePromptShown')} photoPaste={s.snapshot('home.photoPaste')}")
+        time.sleep(1.5)
+        shown = bool(s.snapshot("home.pastePromptShown"))
+        via = s.snapshot("home.photoPaste")
+        print(br, "MENU PASTE path:", "card" if shown else "direct", "photoPaste=", via, flush=True)
+        if shown != (mode == "card" or br == "firefox"):  # Firefox denies the read here and falls back to the card
+            check("3b menu Paste takes the route for this mode", False, f"mode={mode} cardShown={shown}")
+        if shown:
+            check("3b menu Paste shows 'Press Ctrl+V now'", "paste prompt" in targets(s), f"photoPaste={via}")
+            s.shot(f"{br}-3-prompt")
+            # 4. Ctrl+V while the card waits.
+            s.key("ctrl+v")
+            got = s.wait_for(lambda: pasted() == pm0 + 1, secs=20)
+            check("4 Ctrl+V after the card pastes and closes it", bool(got) and not s.snapshot("home.pastePromptShown"),
+                  f"pasted {pm0} -> {pasted()} shown={s.snapshot('home.pastePromptShown')} photoPaste={s.snapshot('home.photoPaste')}")
+        else:
+            got = s.wait_for(lambda: pasted() == pm0 + 1, secs=20)
+            print(br, "PASTED NAMES", [n for n in names_here(s) if n.startswith("Pasted image ")][-4:], "keys", {k: v for k, v in (s.snapshot("home") or {}).items() if "aste" in k} if isinstance(s.snapshot("home"), dict) else None, flush=True)
+            check("3b/4 menu Paste read the clipboard directly and uploaded exactly one picture", bool(got), f"pasted {pm0} -> {pasted()} photoPaste={via}")
         s.shot(f"{br}-4-pasted")
         # 5. Keyboard still with the page.
         s.key("ctrl+a")
         check("5 keys still reach the grid", bool(s.wait_for(lambda: len(s.snapshot("home.photos.albums.selected") or []) > 0, secs=5)),
               f"selected={s.snapshot('home.photos.albums.selected')}")
+        # 6. Smoke: wheel-scroll the grid, click into it, type into search; and measured edges.
+        s.key("Escape")
+        t = targets(s)
+        print(br, "EDGES search", t.get("photo-search"), "title", t.get("photos:page-title"), "bg", t.get("photos:bg"), "tile0", t.get("photos:tile:0"), flush=True)
+        before = s.pg.screenshot()
+        s.pg.mouse.move(700, 500); s.pg.mouse.wheel(0, 900); time.sleep(0.8)
+        check("6a smoke: wheel changes the view", s.pg.screenshot() != before)
+        s.pg.mouse.wheel(0, -2000); time.sleep(0.5)
+        s.click_text("photo-search"); s.pg.keyboard.type("zzq", delay=40); time.sleep(1.5)
+        check("6b smoke: typing reaches search", s.snapshot("home.photos.query") == "zzq", f"query={s.snapshot('home.photos.query')!r}")
+        s.shot(f"{br}-6-search")
     print(br, "PASS" if not fails else f"FAIL: {fails}")
     sys.exit(0 if not fails else 1)
 
