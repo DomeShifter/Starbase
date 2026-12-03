@@ -24,6 +24,9 @@ from urllib.parse import quote
 from starbase_browser import session
 
 PICS = int(os.environ.get("C191_PICS", "18000"))
+BUILD = os.environ.get("C191_BUILD", "pr")  # "main": the counters below do not exist there; only FRAMES are compared
+BROWSERS = os.environ.get("C191_BROWSERS", "chromium firefox").split()
+OWNER = "ada"  # the test server's seeded owner: seeded ONCE per server, both browsers reuse it (the kit recreates `claude`)
 FILES = int(os.environ.get("C191_FILES", "5000"))
 FAILS = []
 
@@ -90,26 +93,54 @@ def wheel(p, dy, n=60):
     return lambda: [(p.mouse.wheel(0, dy), time.sleep(0.05)) for _ in range(n)]
 
 
+def pr_only(what):
+    """Counters added by this PR: on main they are absent, so the check is reported as not run (never passed)."""
+    if BUILD == "main":
+        print("SKIP (main build, no counter) " + what, flush=True)
+        return False
+    return True
+
+
+def login_owner(s):
+    r = s.ctx.request.post(s.base + "/api/login", data=json.dumps({"username": OWNER, "password": "adapassword"}),
+                           headers={"content-type": "application/json"})
+    assert r.status == 200, f"login {OWNER}: {r.status}"
+
+
+def ready_count(r, base):
+    res = r.get(base + "/api/photos?folder=" + quote(OWNER + "/c191-pics") + "&sub=1&sort=taken")
+    if res.status == 404:  # Photos not switched on for the folder yet (before the first seed): nothing ready
+        return 0
+    assert res.status == 200, f"photos list: {res.status}"
+    body = res.json()
+    assert "photos" in body, f"photos list has no 'photos' key: {list(body)[:8]}"
+    return sum(1 for p in body["photos"] if p.get("state") == "ready")
+
+
 def seed(s):
     r = s.ctx.request
+    if ready_count(r, s.base) >= PICS:
+        print(f"seed: reusing {PICS} pictures already on this server", flush=True)
+        return
     for name in ("c191-pics", "c191-big"):
-        mk = r.post(s.base + "/api/folders?path=claude&name=" + quote(name))
+        mk = r.post(s.base + "/api/folders?path=" + OWNER + "&name=" + quote(name))
         assert mk.status in (200, 201, 409), f"make folder {name}: {mk.status}"
     base = base64.b64decode(s.page.evaluate("""() => { const c = document.createElement('canvas'); c.width = 64; c.height = 48;
       const x = c.getContext('2d'); x.fillStyle = '#4a7'; x.fillRect(0, 0, 64, 48); x.fillStyle = '#fff'; x.fillRect(8, 8, 20, 12);
       return c.toDataURL('image/jpeg', 0.8).split(',')[1]; }"""))
     t, ok = time.time(), 0
-    jobs = [("claude/c191-pics", f"p{i:05d}.jpg", base + f"c191-{i}".encode()) for i in range(PICS)]
-    jobs += [("claude/c191-big", f"f{i:05d}.txt", f"file {i}\n".encode()) for i in range(FILES)]
+    jobs = [(OWNER + "/c191-pics", f"p{i:05d}.jpg", base + f"c191-{i}".encode()) for i in range(PICS)]
+    jobs += [(OWNER + "/c191-big", f"f{i:05d}.txt", f"file {i}\n".encode()) for i in range(FILES)]
     for folder, name, data in jobs:  # the request context is not thread-safe: in order
         res = r.post(s.base + f"/api/files?folder={quote(folder)}&name={quote(name)}&as_is=1", data=data,
                      headers={"content-type": "application/octet-stream"})
         ok += res.status in (200, 201)
     check(ok == len(jobs), f"seeded {ok}/{len(jobs)} files in {time.time() - t:.0f} s")
-    r.post(s.base + "/api/photos/enable?folder=" + quote("claude/c191-pics"))
-    ready = lambda: sum(1 for p in r.get(s.base + "/api/photos?folder=claude%2Fc191-pics&sub=1").json().get("photos", [])
-                        if p.get("state") == "ready") >= PICS
-    check(bool(wait(ready, 3 * 3600)), f"Photos read all {PICS} pictures")
+    en = r.post(s.base + "/api/photos/enable?folder=" + quote(OWNER + "/c191-pics"))
+    check(en.status < 300, f"Photos switched on for the picture folder ({en.status})")
+    t = time.time()
+    check(bool(wait(lambda: ready_count(r, s.base) >= PICS, 3 * 3600)), f"Photos read all {PICS} pictures")
+    print(f"seed: Photos read {ready_count(r, s.base)} pictures in {time.time() - t:.0f} s", flush=True)
 
 
 def photos(s, b):
@@ -129,18 +160,20 @@ def photos(s, b):
     report("photos-library", b, scroll, idle)
     s.shot(f"c191-{b}-library")
     # Flat grid: the picture folder in My Files view (no day headings).
-    run(p, "home:folder", path="claude/c191-pics")
+    run(p, "home:folder", path=OWNER + "/c191-pics")
     time.sleep(2)
-    builds = photos_state(p).get("flat_builds", 0)
+    builds = photos_state(p).get("flat_builds")
     idle = frames(p, 2000)
-    check(photos_state(p).get("flat_builds", 0) == builds, f"{b}: an idle flat grid is not rebuilt")
+    if pr_only("idle flat grid"):
+        check(builds is not None and photos_state(p).get("flat_builds") == builds, f"{b}: an idle flat grid is not rebuilt ({builds})")
     scroll = frames(p, 4000, wheel(p, 400))
     report("photos-flat", b, scroll, idle)
-    builds = photos_state(p).get("flat_builds", 0)
+    builds = photos_state(p).get("flat_builds")
     p.set_viewport_size({"width": 1100, "height": 800})
     time.sleep(1.5)
-    grew = photos_state(p).get("flat_builds", 0) - builds
-    check(grew >= 1, f"{b}: a resize rebuilds the flat layout (+{grew})")
+    if pr_only("resize rebuilds flat layout"):
+        grew = (photos_state(p).get("flat_builds") or 0) - (builds or 0)
+        check(builds is not None and grew >= 1, f"{b}: a resize rebuilds the flat layout (+{grew})")
     p.set_viewport_size({"width": 1300, "height": 900})
     s.shot(f"c191-{b}-flat")
 
@@ -150,33 +183,54 @@ def drive(s, b):
     p.goto(s.base + "/?test", wait_until="commit")
     state(p)
     run(p, "home:photos", on=False)
-    run(p, "home:folder", path="claude/c191-big")
-    H = wait(lambda: (lambda h: h if h.get("drive_rows_drawn", 0) > 0 else None)(home(p)), 60)
-    if not check(bool(H), f"{b}: Drive shows the big folder"):
+    run(p, "home:folder", path=OWNER + "/c191-big")
+    H = wait(lambda: (lambda h: h if len(h.get("files") or []) >= FILES else None)(home(p)), 120)
+    if not check(bool(H), f"{b}: Drive shows the big folder ({FILES} files)"):
         return
-    check(H["drive_rows_drawn"] < 200, f"{b}: only rows on screen are drawn ({H['drive_rows_drawn']})")
-    p.mouse.move(650, 500)
+    if pr_only("only visible rows drawn"):
+        n = H.get("drive_rows_drawn")
+        check(n is not None and 0 < n < 200, f"{b}: only rows on screen are drawn ({n})")
+    first = lambda: next((f["id"] for f in home(p).get("files") or [] if f.get("rect")), None)
+    shown = [f["rect"] for f in H.get("files") or [] if f.get("rect")]
+    if not check(bool(shown), f"{b}: rows on screen have rects"):
+        return
+    r0 = shown[0]
+    p.mouse.move((r0[0] + r0[2]) / 2, (r0[1] + r0[3]) / 2 + 150)
+    top = first()
     idle = frames(p, 2000)
     scroll = frames(p, 4000, wheel(p, 600))
+    check(first() not in (None, top), f"{b}: wheel-scrolling moves the list (first row {top} -> {first()})")
     report("drive-list", b, scroll, idle)
     for _ in range(40):
         p.mouse.wheel(0, -2000)
     time.sleep(0.5)
-    p.mouse.click(400, 260)
-    p.keyboard.down("Shift")
-    p.mouse.click(400, 260 + 6 * 36)
-    p.keyboard.up("Shift")
-    time.sleep(0.5)
-    sel = home(p).get("selected") or []
-    check(len(sel) >= 2, f"{b}: Shift-click selects a range ({len(sel)})")
+    shown = [f["rect"] for f in home(p).get("files") or [] if f.get("rect")]
+    if check(len(shown) >= 7, f"{b}: rows on screen have rects ({len(shown)})"):
+        c = lambda r: ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+        p.mouse.click(*c(shown[0]))
+        p.keyboard.down("Shift")
+        p.mouse.click(*c(shown[6]))
+        p.keyboard.up("Shift")
+        time.sleep(0.5)
+        sel = home(p).get("selected")
+        check(isinstance(sel, int) and sel >= 2, f"{b}: Shift-click selects a range ({sel})")
+    sr = (home(p).get("top") or {}).get("search")
+    if not check(bool(sr), f"{b}: search box rect in the snapshot"):
+        return
+    p.mouse.click(sr[0] + sr[2] / 2, sr[1] + sr[3] / 2)
     typing = frames(p, 3000, lambda: p.keyboard.type("f01", delay=120))
+    time.sleep(1.5)
+    names = [f.get("name", "") for f in home(p).get("files") or []]
+    check(0 < len(names) < FILES and all("f01" in n for n in names if n.startswith("f")),
+          f"{b}: typing f01 into the search box filters the list ({len(names)} shown)")
     report("drive-search-typing", b, typing, idle)
     s.shot(f"c191-{b}-drive")
 
 
 def main():
-    for b in ("chromium", "firefox"):
+    for b in BROWSERS:
         with session(browser=b) as s:
+            login_owner(s)
             seed(s)
             photos(s, b)
             drive(s, b)
