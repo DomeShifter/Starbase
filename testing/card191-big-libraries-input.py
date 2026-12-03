@@ -33,6 +33,7 @@ BUILD = os.environ.get("C191_BUILD", "pr")  # "main": the counters below do not 
 BROWSERS = os.environ.get("C191_BROWSERS", "chromium firefox").split()
 OWNER = "ada"  # the test server's seeded owner: seeded ONCE per server, both browsers reuse it (the kit recreates `claude`)
 FILES = int(os.environ.get("C191_FILES", "5000"))
+ALBUM = "c191-all"
 FAILS = []
 
 
@@ -75,23 +76,38 @@ def wait(fn, secs=60):
 
 # Frame times from the page itself: gaps between animation frames (works on main and the PR alike).
 FRAME_JS = """ms => new Promise(res => { const d = []; let last = performance.now(); const end = last + ms;
-  const f = t => { d.push(t - last); last = t; if (t < end) requestAnimationFrame(f);
+  const f = t => { d.push(t - last); last = t; if (t < end) (window.__c191raf || requestAnimationFrame)(f);
     else { d.sort((a, b) => a - b); res([d[Math.floor(d.length / 2)] || 0, d[Math.floor(d.length * 0.95)] || 0, d.length]); } };
-  requestAnimationFrame(f); })"""
+  (window.__c191raf || requestAnimationFrame)(f); })"""
+
+
+# Work per frame: how long the app's own animation-frame callback ran (egui runs and paints in it). With
+# redraw-on-demand an idle page has few frames, so gaps are not costs: the work time is the card's measure.
+WORK_JS = """() => { if (window.__c191raf) { window.__c191w = []; return; } window.__c191w = []; const raf = window.requestAnimationFrame.bind(window);
+  window.__c191raf = raf; window.requestAnimationFrame = cb => raf(t => { const a = performance.now(); try { cb(t); }
+    finally { window.__c191w.push(performance.now() - a); } }); }"""
+WORK_READ = """() => { const d = window.__c191w.slice().sort((a, b) => a - b);
+  return [d[Math.floor(d.length / 2)] || 0, d[Math.floor(d.length * 0.95)] || 0, d.length, d[d.length - 1] || 0]; }"""
 
 
 def frames(page, ms, during=None):
-    """(median, p95, count) frame gap in ms over `ms`; `during` runs meanwhile (wheel, typing)."""
+    """(median, p95, count) frame gap in ms over `ms` + (median, p95, count, max) work per app frame;
+    `during` runs meanwhile (wheel, typing)."""
+    page.evaluate(WORK_JS)
     h = page.evaluate_handle(f"window.__c191 = ({FRAME_JS})({int(ms)})")
     if during:
         during()
     h.dispose()
-    return page.evaluate("async () => await window.__c191")
+    gaps = page.evaluate("async () => await window.__c191")
+    return gaps + page.evaluate(WORK_READ)
 
 
 def report(where, b, scroll, idle):
     print(f"FRAMES {where} {b} scroll median={scroll[0]:.1f} p95={scroll[1]:.1f} n={scroll[2]} "
-          f"idle median={idle[0]:.1f} p95={idle[1]:.1f} n={idle[2]}", flush=True)
+          f"idle median={idle[0]:.1f} p95={idle[1]:.1f} n={idle[2]} | WORK scroll median={scroll[3]:.1f} p95={scroll[4]:.1f} "
+          f"max={scroll[6]:.1f} frames={scroll[5]} idle median={idle[3]:.1f} p95={idle[4]:.1f} max={idle[6]:.1f} frames={idle[5]}",
+          flush=True)
+    check(idle[6] <= 16.0, f"{b} {where}: no idle frame over 16 ms of work (max {idle[6]:.1f})")
 
 
 def wheel(p, dy, n=60):
@@ -175,9 +191,33 @@ def photos(s, b):
     scroll = frames(p, 4000, wheel(p, 400))
     report("photos-library", b, scroll, idle)
     s.shot(f"c191-{b}-library")
-    # Flat grid: the picture folder in My Files view (no day headings).
-    run(p, "home:folder", path=OWNER + "/c191-pics")
+    # Flat grid, opened the way a person does: an album holding the whole library (no day headings).
+    albums = lambda: {a["name"]: a for a in ((photos_state(p).get("albums") or {}).get("albums") or [])}
+    run(p, "home:photos:tab", tab="albums")
+    if (wait(albums, 20) or {}).get(ALBUM, {}).get("count", 0) < PICS:
+        if ALBUM not in (albums() or {}):
+            run(p, "home:photos:album:new", name=ALBUM)
+            check(bool(wait(lambda: ALBUM in albums(), 60)), f"{b}: album {ALBUM} created")
+        run(p, "home:photos:tab", tab="photos")
+        wait(lambda: photos_state(p).get("count", 0) >= PICS, 120)
+        run(p, "home:photos:select", all=True)
+        n = len((photos_state(p).get("albums") or {}).get("selected") or [])
+        print(f"album: {n} pictures selected", flush=True)
+        r = run(p, "home:photos:album:add", album=ALBUM)
+        check("err" not in r, f"{b}: pictures added to the album ({r.get('err')})")
+        run(p, "home:photos:select", on=False)
+        def filled():
+            run(p, "home:photos:tab", tab="albums")
+            time.sleep(2)
+            return albums().get(ALBUM, {}).get("count", 0) >= PICS
+        check(bool(wait(filled, 600)), f"{b}: album {ALBUM} holds {PICS} pictures ({albums().get(ALBUM, {}).get('count')})")
+    r = run(p, "home:photos:album:open", album=ALBUM)
+    opened = wait(lambda: photos_state(p).get("count", 0) >= PICS and not photos_state(p).get("loading"), 180)
+    if not check("err" not in r and bool(opened), f"{b}: the album opens as a flat grid ({photos_state(p).get('count')} pictures)"):
+        return
     time.sleep(2)
+    g = (photos_state(p).get("library") or {}).get("grid") or L["grid"]
+    p.mouse.move((g[0] + g[2]) / 2, (g[1] + g[3]) / 2)
     builds = photos_state(p).get("flat_builds")
     idle = frames(p, 2000)
     if pr_only("idle flat grid"):
