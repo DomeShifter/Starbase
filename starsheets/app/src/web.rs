@@ -429,6 +429,8 @@ impl eframe::App for WebShell {
         // Other people's cursors on the grid, and the account dialogs (sign-in on top of all).
         self.live.draw(&self.app, &ctx);
         self.share.ui(&ctx);
+        // Card 130: the shared Settings window shows "This spreadsheet" after the account's tabs.
+        starbase_design::ui::set_settings_app_tabs(&ctx, &[crate::settings::APP_TAB]);
         self.account.ui(&ctx);
         self.dates.ui(&mut self.app, ui);
         crate::notes::mentions::set_file(self.files.linked().map(|l| l.1), &ctx);
