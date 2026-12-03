@@ -16,6 +16,8 @@ mod side_panel;
 pub use side_panel::*;
 mod big_dialog;
 pub use big_dialog::*;
+mod dialog_scroll;
+pub use dialog_scroll::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};
 mod fold_row;

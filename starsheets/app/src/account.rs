@@ -915,6 +915,18 @@ thread_local! {
     static SETTINGS_RECT: std::cell::Cell<Option<egui::Rect>> = const { std::cell::Cell::new(None) };
 }
 
+/// The room a Settings tab's scroll area has under the title and tabs.
+fn settings_room(ctx: &egui::Context) -> f32 {
+    SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0
+}
+
+/// A Settings tab's one scroll area (card 205): the shared dialog scroll bar, its rect for the test hook.
+fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let out = starbase_design::ui::dialog_scroll(ui, area, body);
+    house::target(ui.ctx(), "settings:scroll", out.inner_rect);
+    out
+}
+
 /// Settings tabs (card 116 A3: Server and Storage are sections of Folders now).
 /// Settings tab shown at each place, by its number inside (0 Appearance, 1 Photos, 2 Folders, 3 Backups).
 const TAB_ORDER: [usize; 4] = [0, 2, 1, 3];
@@ -928,8 +940,10 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
     let height = SETTINGS_HEIGHT.min((screen.height() - 160.0).max(240.0));
     house::dialog(ctx, "starsheets_settings", SETTINGS_WIDTH, "Settings", Some(close), |ui| {
         let top = ui.min_rect().top();
-        // A tab taller than the dialog scrolls inside it, so the dialog always fits the window.
-        let out = egui::ScrollArea::vertical().max_height(height - 56.0).auto_shrink([false, true]).show(ui, body).inner;
+        // The title and tabs stay put; each tab scrolls its own content in ONE scroll area
+        // (`settings_scroll`), so the dialog always fits the window. A scroll area round the whole
+        // body as well drew two bars, in two broken pieces (card 205).
+        let out = body(ui);
         // Pad the body so the dialog is `height` tall in all (title row + tabs + content).
         let used = ui.min_rect().bottom() - top;
         if used < height {
@@ -942,6 +956,8 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
                 "width": r.width(),
                 "height": r.height(),
                 "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
+                // Card 205: the scroll handle colour drawn in this look ([r, g, b]).
+                "scrollHandle": &starbase_design::ui::dialog_scroll_handle(ui.visuals().dark_mode).to_array()[..3],
             })
         });
         out
@@ -1792,7 +1808,8 @@ impl Account {
                 return;
             }
             if self.settings_tab == 0 {
-                if let Some(picked) = crate::appearance::ui(ui) {
+                let area = egui::ScrollArea::vertical().id_salt("settings-appearance").max_height(settings_room(ctx)).auto_shrink([false, true]);
+                if let Some(picked) = settings_scroll(ui, area, crate::appearance::ui).inner {
                     // Saved to the account; this browser keeps a copy for the next load (and offline).
                     let body = serde_json::to_vec(&json!({ "scheme": picked.word() })).ok();
                     wasm_bindgen_futures::spawn_local(async move {
@@ -1803,8 +1820,8 @@ impl Account {
                 self.folders_ui(ui, ctx);
             } else {
                 // Scrolls inside the fixed-height dialog when the window is short.
-                let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0;
-                egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| self.photos_settings_ui(ui, ctx));
+                let area = egui::ScrollArea::vertical().id_salt("settings-photos").max_height(settings_room(ctx)).auto_shrink([false, true]);
+                settings_scroll(ui, area, |ui| self.photos_settings_ui(ui, ctx));
             }
             self.messages(ui);
         });
@@ -1917,7 +1934,7 @@ impl Account {
         let pending = owner && self.storage_pending();
         let bar_h = if pending { 44.0 } else { 0.0 };
         // One scroll area under the fixed title and tabs; it leaves room for the sticky Save bar.
-        let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0 - strip_h - bar_h;
+        let room = settings_room(ctx) - strip_h - bar_h;
         let mut area = egui::ScrollArea::vertical()
             .id_salt("settings-folders")
             .max_height(room)
@@ -1928,7 +1945,7 @@ impl Account {
         }
         let mut tops = [0.0f32; 3];
         let mut own_bar = None;
-        let out = area.show(ui, |ui| {
+        let out = settings_scroll(ui, area, |ui| {
             let origin = ui.min_rect().top();
             self.shared_notes_ui(ui, ctx);
             tops[0] = ui.cursor().top() - origin;
@@ -2736,6 +2753,9 @@ impl Account {
                 return;
             }
             let enabled = v["enabled"].as_bool().unwrap_or(true);
+            // One scroll area for the whole tab (card 205); the buttons stay below it.
+            let area = egui::ScrollArea::vertical().id_salt("settings-backups").max_height(settings_room(ctx) - 56.0).auto_shrink([false, true]);
+            settings_scroll(ui, area, |ui| {
             ui.horizontal(|ui| {
                 ui.add_enabled_ui(!self.busy, |ui| {
                     let (track, response) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
@@ -2885,7 +2905,7 @@ impl Account {
                     None => house::note(ui, "Loading…"),
                     Some(l) if l.is_empty() => house::note(ui, "None yet."),
                     Some(l) => {
-                        egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
+                        {
                             for b in l {
                                 let id = b["id"].as_str().unwrap_or("").to_string();
                                 ui.horizontal(|ui| {
@@ -2903,10 +2923,11 @@ impl Account {
                                     });
                                 });
                             }
-                        });
+                        }
                     }
                 }
             }
+            });
             self.messages(ui);
             let can_run = set_up && enabled;
             let labels: &[&str] = if can_run {
