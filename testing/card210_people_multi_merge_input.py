@@ -18,12 +18,18 @@ Seed first as for card 182: card182_people_merge_api_check.py URL --user bob --p
     ticked; Space -> unticked; Space, Enter -> one pick: the confirm opens (merge.confirm), the tile stays ticked;
     Escape -> back to the picker, pick kept; Escape -> picker closed (merge.open false), nothing merged.
  Smoke: wheel-scroll the picker list, click into it. Exit 1 on any FAIL; missing data = FAIL."""
-import json, sys, time
+import json, os, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+
+
+def launcher():  # ships this script + starbase_ui to the browser box (FW16 or CT105), runs it under Xvfb, pulls shots
+    import starbase_ui as ui
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c210", pyname="p.py", shots_to=os.path.join(os.getcwd(), "shots")))
 
 
 def main():
     from starbase_ui import Session
-    a = sys.argv[1:]
+    a = [x for x in sys.argv[1:] if x != "--remote"]
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
     base, br = a[0].rstrip("/"), opt("--browser", "chromium")
     res = []
@@ -53,7 +59,11 @@ def main():
                 s.ctx.request.post(s.base + f"/api/photos/people/{g['id']}/name", data=json.dumps({"name": nm}), headers=J)
         s.pg.set_viewport_size({"width": 1280, "height": 720})
         s.open("drive", tab="photos"); time.sleep(6)
-        if not pp().get("named") and not pp().get("groups"): click("photos:menu:view:people")
+        if "person:0" not in tg():  # the People view, not the photo grid (people data can load without it)
+            if "photos:menu:view:people" not in tg() and "photos:menu" in tg():
+                click("photos:menu"); wait(lambda: "photos:menu:view:people" in tg(), 5)
+            click("photos:menu:view:people"); time.sleep(3)
+        rec("People view open (person:0 target)", wait(lambda: "person:0" in tg(), 15), sorted(k for k in tg() if k.startswith("photos:"))[:12])
         wait(lambda: count() > 1, 20)
 
         def open_picker(tag, who=None):
@@ -157,4 +167,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main() if "--remote" in sys.argv else launcher()

@@ -56,6 +56,9 @@ pub(in crate::home) struct Merge {
     pub note: Option<Note>,
     /// The tile with the keyboard focus (its `people:pick:N` number), for the snapshot.
     pub focus: Option<usize>,
+    /// Counts openings: the list's scroll id, so every opening starts at the top (verify 2026-12-03:
+    /// a reopened picker kept the old scroll, the named row was hidden above).
+    pub opens: u32,
 }
 
 /// A join question's answer.
@@ -279,6 +282,7 @@ impl PhotoMode {
         let m = &mut self.alb.ppl.merge;
         m.close();
         m.from = Some(c.clone());
+        m.opens = m.opens.wrapping_add(1);
         let id = c.id.clone();
         albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}/alike"), move |v| Got::Alike(id, v));
     }
@@ -368,6 +372,7 @@ impl PhotoMode {
             if self.alb.ppl.merge.ask_names { self.alb.ppl.merge.from.as_ref().map(|f| plan(f, &picks.iter().collect::<Vec<_>>())) } else { None };
         let ask = ask.and_then(|pl| names_line(&pl.going, pl.kept));
         let label = merge_label(picks.len());
+        let opens = self.alb.ppl.merge.opens;
         house::dialog(ctx, "people_merge_picker", width, &picker_title(&from), Some(&mut close), |ui| {
             if !narrow {
                 let who = if named(&from) { from.name.as_str() } else { "this person" };
@@ -384,7 +389,7 @@ impl PhotoMode {
             let (people, groups) = filter(alike, &query);
             let face = if narrow { TILE_FACE_NARROW } else { TILE_FACE };
             let max_h = (screen.height() - 300.0).max(160.0);
-            let r = egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            let r = egui::ScrollArea::vertical().id_salt(("people_merge_list", opens)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 let like = if named(&from) { format!("most like {} first", from.name) } else { "most alike first".into() };
                 house::group_heading(ui, "People", &like);
                 let mut n = 0;
