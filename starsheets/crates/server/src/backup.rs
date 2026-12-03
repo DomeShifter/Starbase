@@ -484,6 +484,9 @@ fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
     // Extra folders (bind mounts) the owner left out, or on a network share by default: skipped.
     let store = crate::store::Store { root: root.to_path_buf(), keep: 0, spaces: true };
     let folders = crate::mounts::extra_folders(&store);
+    // A fresh checked copy of the photo index in the settings folder, for this backup to carry
+    // (the live index is left out: a file copy of a live database may not open; card 196).
+    crate::photos::copy_index_of(&store);
     let r = run_inner(base, root, why, &crate::mounts::backup_excludes(&folders));
     let finished = jiff::Timestamp::now();
     update(base, |s| {
@@ -513,20 +516,20 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
         Found::Missing => return Err(not_there(&to)),
         Found::Damaged => return Err(DAMAGED.into()),
         Found::Other => return Err(no_store(&to)),
-        // Emptied outside Starbase: start again by itself (James, card 212), but only on the disk it
-        // was on (an empty mount point means the disk isn't there).
-        Found::Empty => match s.get("dev").and_then(Value::as_u64) {
-            None => {
-                return Err(format!(
-                    "The backup folder {to} is empty: the old backups were deleted outside Starbase. Press Save in Settings > Backups to start new ones."
-                ));
+        // Emptied outside Starbase. A person clicking "Back up now" starts a new set there with the
+        // saved key (#482). The nightly run starts again by itself only on the disk the folder was
+        // on (James, card 212): an unmounted share or a missing disk looks like an empty folder.
+        Found::Empty => {
+            let same_disk = matches!(s.get("dev").and_then(Value::as_u64), Some(d) if Some(d) == device(dir));
+            if why == "daily" && !same_disk {
+                if s.get("dev").is_some() {
+                    return Err(not_there(&to));
+                }
+                return Err(format!("{} Click \"Back up now\" to start new backups there.", no_store(&to)));
             }
-            Some(d) if Some(d) != device(dir) => return Err(not_there(&to)),
-            Some(_) => {
-                prepare(&to, &key)?;
-                fresh = EMPTY_STARTED;
-            }
-        },
+            prepare(&to, &key)?;
+            fresh = EMPTY_STARTED;
+        }
     }
     write_readme(dir);
     let hurt = mend(base, &to, &key)?;
@@ -892,8 +895,12 @@ mod tests {
     }
 
     fn run_one(base: &Path, root: &Path) -> Result<String, String> {
+        run_as(base, root, "test")
+    }
+
+    fn run_as(base: &Path, root: &Path, why: &str) -> Result<String, String> {
         let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        waiting(|| start(base))?.run(base, root, "test")
+        waiting(|| start(base))?.run(base, root, why)
     }
 
     /// The route tests in main.rs can't share TURN (they hold the slot across awaits): wait out
@@ -1138,10 +1145,16 @@ mod tests {
         let said = restore(&base, "abc", "", &base.join("out")).unwrap_err();
         assert_eq!(said, format!("There are no backups in {} yet.", to.to_string_lossy()));
         let root = tmp("emptied-root");
-        // Card 212 (spec 3.1): an emptied folder says so in plain words; with no disk recorded it never starts again by itself.
-        let said = run_one(&base, &root).unwrap_err();
-        assert!(said.contains("is empty: the old backups were deleted outside Starbase"), "{said}");
-        assert!(found(&to) == Found::Empty);
+        std::fs::create_dir_all(root.join("ada")).unwrap();
+        std::fs::write(root.join("ada/note.txt"), b"hello").unwrap();
+        // The nightly run never starts a new store by itself (an unmounted share looks empty).
+        let said = run_as(&base, &root, "daily").unwrap_err();
+        assert!(said.starts_with(&no_store(&to.to_string_lossy())) && said.contains("Back up now"), "{said}");
+        assert!(!is_repository(&to));
+        // "Back up now" in the emptied folder starts new backups there with the saved key.
+        run_one(&base, &root).unwrap();
+        assert!(is_repository(&to));
+        assert_eq!(list(&base).unwrap().len(), 1);
     }
 
     /// A folder that looks like a backup store but isn't one: rustic's error stays in the log.
@@ -1353,7 +1366,7 @@ mod tests {
         };
         empty();
         assert_eq!(list(&fx.base).unwrap().len(), 0);
-        let said = run_one(&fx.base, &fx.root).unwrap();
+        let said = run_as(&fx.base, &fx.root, "daily").unwrap();
         assert!(plain(&said).starts_with(EMPTY_STARTED), "{said}");
         assert_eq!(list(&fx.base).unwrap().len(), 1);
         empty();
@@ -1361,8 +1374,10 @@ mod tests {
             s.insert("dev".into(), json!(device(&fx.to).unwrap() + 1));
         })
         .unwrap();
-        assert!(plain(&run_one(&fx.base, &fx.root).unwrap_err()).contains("isn't there"));
+        assert!(plain(&run_as(&fx.base, &fx.root, "daily").unwrap_err()).contains("isn't there"));
         assert!(!fx.to.join("config").exists());
+        // A person clicking "Back up now" may start again in any empty folder (#482).
+        assert!(plain(&run_one(&fx.base, &fx.root).unwrap()).starts_with(EMPTY_STARTED));
     }
 
     #[test]

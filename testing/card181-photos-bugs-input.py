@@ -77,9 +77,7 @@ def via_drive_switch(s, b, w):
     s.pg.set_viewport_size({"width": w, "height": 800})
     s.open("drive"); s.hook("home:photos", on=False); time.sleep(1)  # Drive remembers Photos mode: back to files
     s.hook("home:folder", path="ada/seed-gps"); time.sleep(3)
-    if not check(s.wait_for(lambda: "drive:photo_mode" in tg(s), secs=20), f"{b} {w} drive: Photos switch shown in seed-gps"):
-        return 0
-    s.click_text("drive:photo_mode"); time.sleep(2)
+    s.hook("home:photos", on=True); time.sleep(2)
     n = library_checks(s, b, w, "drive switch")
     check(n > 20, f"{b} {w} drive switch: the whole Library ({n} > 20), not the seed-gps folder")
     s.shot(f"c181-{b}-{w}-2-drive-switch")

@@ -13,7 +13,7 @@ Checks (clicks are real, through house targets):
  3. Click "Back up now": one backup appears in the list (shown == "list", count 1).
  4. Click the switch off again: the backup stays listed with "Existing backups can still be restored."
     (shown == "off-list", count 1), no error.
- Smoke: click into, type in and wheel-scroll the Backups tab. Dark shots."""
+ Smoke (Drive): wheel-scroll the file list, type in search, click an item. Dark shots."""
 import sys, os, time
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 import starbase_ui as U
@@ -32,18 +32,32 @@ with U.Session(br, base=base, outdir="shots", theme="dark") as s:
     acc = lambda: s.snapshot().get("account") or {}
     shown = lambda: (acc().get("backupList") or {}).get("shown")
     err = lambda: (acc().get("backupNote") or {}).get("error")
+    # smoke (Drive): a short window so the list overflows; wheel-scroll, type in search, click into the list.
+    files = lambda: (s.snapshot().get("home") or {}).get("files") or []
+    s.pg.set_viewport_size({"width": 1280, "height": 420}); time.sleep(1)
+    fl = files(); check("smoke: Drive lists files", bool(fl), fl)
+    y0 = fl[0]["rect"][1] if fl else None
+    s.pg.mouse.move(700, 300); s.pg.mouse.wheel(0, 300); time.sleep(0.8)
+    y1 = files()[0]["rect"][1] if files() else None
+    check("smoke: wheel scrolls Drive main content", y0 is not None and y1 != y0, (y0, y1))
+    s.pg.mouse.wheel(0, -600); time.sleep(0.5)
+    s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
+    s.click_text("drive:search"); s.pg.keyboard.type("Budg", delay=30); time.sleep(1.2)
+    names = [f["name"] for f in files()]
+    check("smoke: typing in search filters the list", names != [] and all("budg" in n.lower() for n in names), names)
+    s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Delete"); time.sleep(0.5)
+    check("smoke: click into the list selects/opens", s.wait_text("item:Budgets"))
     s.hook("account:backups"); time.sleep(2)
     check("off: list shows the off state", s.wait_for(lambda: shown() == "off", secs=10), acc().get("backupList"))
     check("off: no error shown", not err(), err())
     s.shot("c211-off")
-    # smoke: wheel-scroll, click and type inside the tab
-    s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.5); s.pg.mouse.wheel(0, -300)
-    s.pg.mouse.click(640, 400); s.pg.keyboard.type("x", delay=30); time.sleep(0.5)
     s.click_text("settings:backups-enabled")
     check("on: empty folder says there are no backups", s.wait_for(lambda: shown() == "none", secs=15), acc().get("backupList"))
     check("on: no error shown", not err(), err())
-    body = s.pg.evaluate("() => document.body.innerText || ''").lower()
-    check("on: no rustic words in the page text", "rustic" not in body and "backtrace" not in body, body[:200])
+    # The page is a canvas: check every text the account panel reports in the test hook instead.
+    import json as _j
+    txt = _j.dumps(acc()).lower()
+    check("on: no rustic words anywhere in the account panel state", len(txt) > 20 and "rustic" not in txt and "config file" not in txt, txt[:300])
     s.shot("c211-on-empty")
     s.click_text("Back up now")
     count = lambda: (acc().get("backupList") or {}).get("count")
