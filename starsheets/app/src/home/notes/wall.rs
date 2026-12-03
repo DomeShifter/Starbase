@@ -38,7 +38,18 @@ fn side_item(ui: &mut Ui, target: &str, icon: &str, name: &str, count: Option<us
     let count = count.filter(|c| *c > 0).map(|c| c.to_string());
     let out = house::side_row(
         ui,
-        house::SideRow { indent: 6.0, arrow: None, icon: crate::icons::icon(icon), busy: false, name, note: None, count: count.as_deref(), sub: None, selected, bad: false },
+        house::SideRow {
+            indent: 6.0,
+            arrow: None,
+            icon: crate::icons::icon(icon),
+            busy: false,
+            name,
+            note: None,
+            count: count.as_deref(),
+            sub: None,
+            selected,
+            bad: false,
+        },
     );
     house::target(ui.ctx(), target, out.response.rect);
     out.response
@@ -769,7 +780,8 @@ impl Notes {
         let new = ui.add_enabled_ui(can_edit, |ui| house::side_top_button(ui, "notes:menu:new", "add", "New")).inner;
         self.new_menu(&new, can_create);
         ui.add_space(house::S);
-        let views = [(View::Notes, "notes", "sticky_note_2", "Notes"), (View::Archive, "archive", "archive", "Archive"), (View::Bin, "bin", "delete", "Bin")];
+        let views =
+            [(View::Notes, "notes", "sticky_note_2", "Notes"), (View::Archive, "archive", "archive", "Archive"), (View::Bin, "bin", "delete", "Bin")];
         for ((view, key, icon, name), count) in views.into_iter().zip(counts) {
             let on = self.view == view && (view != View::Notes || self.filter.label.is_none());
             if side_item(ui, &format!("notes:nav:{key}"), icon, name, Some(count), on).clicked() {

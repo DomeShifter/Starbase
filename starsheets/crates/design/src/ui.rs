@@ -682,7 +682,13 @@ pub fn icon_pair(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'_>>; 2], 
         let r = ui.interact(half, ui.id().with(("icon_pair", tips[i])), Sense::click());
         r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), i == chosen, tips[i]));
         let corners = if i == 0 { CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 } } else { CornerRadius { nw: 0, sw: 0, ne: 16, se: 16 } };
-        let fill = if i == chosen { look.selected } else if r.hovered() { look.hover } else { Color32::TRANSPARENT };
+        let fill = if i == chosen {
+            look.selected
+        } else if r.hovered() {
+            look.hover
+        } else {
+            Color32::TRANSPARENT
+        };
         ui.painter().rect_filled(half, corners, fill);
         if let Some(img) = icon {
             img.tint(look.text).paint_at(ui, egui::Rect::from_center_size(half.center(), vec2(20.0, 20.0)));
