@@ -92,20 +92,11 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let svc = service(&app.store).unwrap();
     let id_of = |name: &str| have.values().find(|p| p["name"] == name).unwrap()["id"].as_str().unwrap().to_string();
     let (a, b) = (id_of("a.jpg"), id_of("b.jpg"));
-    // The permission count is global until card 187 (any test's store write moves it, giving a
-    // full reply): try until one quiet window gives the changes alone.
-    let mut tries = 0;
-    let g = loop {
-        let base = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
-        have = by_id(&base.json["photos"]);
-        stamp = base.json["gen"].as_str().unwrap().to_string();
-        svc.with_db(|ix| ix.conn().execute("UPDATE photos SET labels = 'beach' WHERE path = 'ada/Pics/a.jpg'", []).unwrap());
-        let g = poll(&app, "ada", &stamp).await;
-        tries += 1;
-        if g.json["full"] == false || tries == 50 {
-            break g;
-        }
-    };
+    let base = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
+    have = by_id(&base.json["photos"]);
+    stamp = base.json["gen"].as_str().unwrap().to_string();
+    svc.with_db(|ix| ix.conn().execute("UPDATE photos SET labels = 'beach' WHERE path = 'ada/Pics/a.jpg'", []).unwrap());
+    let g = poll(&app, "ada", &stamp).await;
     assert_eq!(g.json["full"], false, "{}", g.json);
     let changed: Vec<&str> = g.json["changed"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap()).collect();
     assert_eq!(changed, vec![a.as_str()], "{}", g.json);
@@ -169,10 +160,10 @@ fn a_share_change_outside_the_router_moves_the_list_count() {
     let root = tmp("library-share-count");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     let share = sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() };
-    let before = crate::listcache::start();
+    let before = library::perm_key(&s);
     sharing::set(&s, sharing::Item::Folder("f1"), &share).unwrap();
-    let mid = crate::listcache::start();
+    let mid = library::perm_key(&s);
     assert!(mid > before, "set bumps");
     sharing::forget_person(&s, "bob").unwrap();
-    assert!(crate::listcache::start() > mid, "forget_person bumps");
+    assert!(library::perm_key(&s) > mid, "forget_person bumps");
 }

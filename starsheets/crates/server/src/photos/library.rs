@@ -124,8 +124,8 @@ impl Journal {
 
 /// What moves when anyone's permissions may have changed (card 187's counter: every saved
 /// share, Locked, folder, account or id-map change).
-pub fn perm_key() -> u64 {
-    sharing::access_gen()
+pub fn perm_key(store: &crate::store::Store) -> u64 {
+    sharing::access_gen(&store.root)
 }
 
 /// Who may see what: card 187's kept view (no Locked pictures in the library list).
@@ -422,7 +422,7 @@ pub(super) fn answer(
     since: Option<&str>,
 ) -> (Reply, Timing, bool) {
     let key = key_of(svc, me);
-    let perm = perm_key();
+    let perm = perm_key(&a.store);
     let slot = {
         let mut all = kept();
         evict(&mut all);

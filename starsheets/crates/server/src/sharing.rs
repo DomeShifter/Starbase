@@ -9,7 +9,6 @@
 //! With sign-in off everyone may do everything, as before.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,17 +17,20 @@ use serde_json::{Map, Value, json};
 use crate::auth::{self, User};
 use crate::store::Store;
 
-static ACCESS_GEN: AtomicU64 = AtomicU64::new(0);
+static ACCESS_GEN: LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> = LazyLock::new(Default::default);
 
 /// Moves on whenever anything that decides who may see what is saved (shares, Locked, extra
 /// folders, accounts, the id maps: every `Store::save_json`). Cached views ([`Access::cached`],
 /// card 188's photo lists) are keyed on it, so none outlives a change.
-pub fn access_gen() -> u64 {
-    ACCESS_GEN.load(Ordering::SeqCst)
+///
+/// One count per server folder: a save in one folder never moves another folder's count (a server
+/// has one; tests each have their own, so they cannot make each other's kept lists stale).
+pub fn access_gen(root: &std::path::Path) -> u64 {
+    ACCESS_GEN.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or(0)
 }
 
-pub(crate) fn bump_access_gen() {
-    ACCESS_GEN.fetch_add(1, Ordering::SeqCst);
+pub(crate) fn bump_access_gen(root: &std::path::Path) {
+    *ACCESS_GEN.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_insert(0) += 1;
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -234,14 +236,14 @@ impl Access {
         // now is part of the key; the view is built with that same state, so a Locked closing
         // mid-build can only hide more, never show a closed Locked's pictures.
         let open = with_locked && user.is_some_and(|u| crate::photos::locked::is_open(&u.username, true));
-        let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen());
+        let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen(&store.root));
         if let Some((at, acc)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
             *at = Instant::now();
             return acc.clone();
         }
         let acc = Arc::new(Self::build(store, auth, user, open));
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        let now = access_gen();
+        let now = access_gen(&store.root);
         cache.retain(|k, (at, _)| k.4 == now && at.elapsed() < KEEP);
         if cache.len() >= MAX {
             cache.clear();
