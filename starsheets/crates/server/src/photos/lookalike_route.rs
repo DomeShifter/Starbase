@@ -386,7 +386,11 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             j["ticked"] = json!(ticked);
             j["can_bin"] = json!(can_bin);
             j["why_not"] = json!(wn);
-            j["reason"] = json!(if u == best { best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>()) } else { label(&reason, crop) });
+            j["reason"] = json!(if u == best {
+                best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>())
+            } else {
+                label(&reason, crop)
+            });
             j["edited"] = json!(edited(&reason));
             j["copies"] = json!(copies);
             j["copies_size"] = json!(size - r.size);
