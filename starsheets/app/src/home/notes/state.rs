@@ -118,6 +118,8 @@ pub(in crate::home) struct Notes {
     pub(super) confirm_close: Option<Leave>,
     /// The narrow window's side-menu drawer is open (card 125, 640 px).
     pub(super) drawer: bool,
+    /// How far the wall is scrolled (last frame), for the test hook's smoke check.
+    pub(super) wall_scroll: f32,
     /// "Try again" on the save-problem bar was clicked (the top bar has no save icon any more).
     pub(super) retry: bool,
     /// The shared top bar as last drawn (test hook `notes.top`).

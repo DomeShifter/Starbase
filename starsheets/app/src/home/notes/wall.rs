@@ -430,7 +430,7 @@ impl Notes {
             house::note(ui, "View only: you can read this notebook but not change it.");
         }
         let can_edit = self.can_edit();
-        egui::ScrollArea::vertical().id_salt("notes_wall").auto_shrink([false, false]).show(ui, |ui| {
+        let wall = egui::ScrollArea::vertical().id_salt("notes_wall").auto_shrink([false, false]).show(ui, |ui| {
             if can_edit && self.view == View::Notes {
                 self.capture(ui);
             }
@@ -439,6 +439,7 @@ impl Notes {
             }
             self.wall(ui, can_edit);
         });
+        self.wall_scroll = wall.state.offset().y;
         self.confirm_ui(ui.ctx());
         leave
     }
@@ -717,11 +718,14 @@ impl Notes {
         let mut leave = None;
         ui.horizontal(|ui| {
             if narrow {
-                let mut open = self.drawer;
+                let was = self.drawer;
+                let mut open = was;
                 crate::foldertree::drawer_ui(ui, "notes", &mut open, |ui, _room| {
                     leave = self.side(ui, books, can_create, true);
                 });
-                self.drawer = open && self.drawer;
+                // Open = the Menu button's toggle, unless a row inside closed it this frame (`side` clears
+                // self.drawer); `open && self.drawer` alone kept a closed drawer closed for ever.
+                self.drawer = open && (self.drawer || !was);
             }
             house::page_title_row(ui, "notes", &title, |ui| {
                 let chosen = if self.list_mode { 0 } else { 1 };

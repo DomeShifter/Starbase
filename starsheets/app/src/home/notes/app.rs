@@ -337,7 +337,7 @@ impl Notes {
             "view": match self.view { View::Notes => "notes", View::Archive => "archive", View::Bin => "bin" },
             "search": self.filter.search, "filterLabel": self.filter.label, "filterColour": self.filter.colour,
             "listMode": self.list_mode, "labelsDialog": self.labels_ui.is_some(),
-            "drawer": self.drawer,
+            "drawer": self.drawer, "wallScroll": self.wall_scroll,
             "notebooks": self.side_books.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id })).collect::<Vec<_>>(),
             "top": self.top.map(|t| serde_json::json!({
                 "app": t.app,

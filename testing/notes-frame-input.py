@@ -8,6 +8,7 @@ and "+ New" in the title row. Everything is typed and clicked; nothing is seeded
 
 import argparse
 from pathlib import Path
+import subprocess
 import sys
 from uuid import uuid4
 
@@ -82,9 +83,15 @@ def check(browser, testn):
         s.click_text("notes:layout:1")
         assert s.wait_for(lambda: nt().get("listMode") is False), "grid"
 
+        # 6b. 960 px (still the side menu): one screenshot for the mockup comparison.
+        s.pg.set_viewport_size({"width": 960, "height": 800})
+        s.pg.wait_for_timeout(800)
+        s.shot(f"frame-960-{browser}")
+
         # 7. 640 px: the side menu becomes the Menu drawer; + New is in the title row.
         s.pg.set_viewport_size({"width": 640, "height": 800})
         s.pg.wait_for_timeout(800)
+        s.shot(f"frame-640-{browser}")
         s.click_text("notes:menu")
         assert s.wait_for(lambda: nt().get("drawer")), "drawer opens"
         s.shot(f"drawer-640-{browser}")
@@ -95,6 +102,20 @@ def check(browser, testn):
         s.click_text("Note")
         assert s.wait_for(lambda: nt().get("view") == "notes" and nt().get("draftOpen")), "+ New in the title row"
         s.shot(f"title-new-640-{browser}")
+
+        # 8. Smoke: type into the open "Take a note" box, then wheel-scroll the wall (a short window so it overflows).
+        type_in("notes:new-text", f"smoke {tag}")
+        s.pg.keyboard.press("Control+Enter")
+        assert s.wait_for(lambda: f"smoke {tag}" in [n["text"] for n in nt().get("notes") or []] and saved()), f"typed note kept: {titles()}"
+        s.pg.set_viewport_size({"width": 640, "height": 360})
+        s.pg.wait_for_timeout(800)
+        assert nt().get("wallScroll") is not None, f"no wallScroll in snapshot: {nt().keys()}"
+        before = nt()["wallScroll"]
+        x, y = s._locate("notes:card:0")
+        s._at(x, y)
+        for _ in range(5):
+            subprocess.run(["xdotool", "click", "5"], check=True)
+        assert s.wait_for(lambda: nt()["wallScroll"] > before + 10), f"wheel did not scroll the wall: {before} -> {nt()['wallScroll']}"
         print(f"{browser}: frame OK")
 
 
