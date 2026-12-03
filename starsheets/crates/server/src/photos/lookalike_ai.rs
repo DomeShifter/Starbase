@@ -105,6 +105,8 @@ pub fn ai_search(ix: &Index, model: &str, n: usize) -> rusqlite::Result<usize> {
         }
         return Ok(0);
     };
+    // One transaction for the batch (card 206): its pairs and the mark are written together.
+    let tx = ix.conn().unchecked_transaction()?;
     let mut emb = ix.conn().prepare("SELECT emb FROM ai_fingerprints WHERE rowid = ?1")?;
     let mut add = ix.conn().prepare("INSERT OR IGNORE INTO lookalike_pair(a, b, turn, tier) VALUES(?1, ?2, 0, ?3)")?;
     let mut near: Vec<(u32, usize)> = Vec::with_capacity(all.len());
@@ -131,6 +133,8 @@ pub fn ai_search(ix: &Index, model: &str, n: usize) -> rusqlite::Result<usize> {
         }
     }
     faces::set_setting(ix, MARK, &format!("{model} {}", all[last].0))?;
+    drop((emb, add));
+    tx.commit()?;
     Ok(new.len())
 }
 
