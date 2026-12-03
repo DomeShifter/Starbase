@@ -392,6 +392,10 @@ enum Reply {
     SettingsSaved(String),
     /// The backups kept (GET /api/backup/list).
     BackupList(Vec<Json>),
+    /// The backups list (or the people in it) couldn't be read: an error while backups are on,
+    /// nothing at all while they are off (card 211).
+    BackupListFailed(String),
+    BackupPeopleFailed(String),
     /// Whose folders the backups hold (GET /api/backup/people).
     BackupPeople(Vec<Json>),
     BackupKey(String),
@@ -855,6 +859,21 @@ fn call_if(
     if_match: Option<String>,
     then: impl FnOnce(Json) -> Reply + 'static,
 ) {
+    call_with(inbox, ctx, method, url, body, if_match, then, Reply::Error);
+}
+
+/// `call_if` whose failure becomes `failed(message)` instead of `Reply::Error` (e.g. a quiet ask).
+#[allow(clippy::too_many_arguments)]
+fn call_with(
+    inbox: &Rc<RefCell<Vec<Reply>>>,
+    ctx: &egui::Context,
+    method: Method,
+    url: &str,
+    body: Option<Json>,
+    if_match: Option<String>,
+    then: impl FnOnce(Json) -> Reply + 'static,
+    failed: impl FnOnce(String) -> Reply + 'static,
+) {
     let (inbox, ctx, url) = (inbox.clone(), ctx.clone(), url.to_string());
     wasm_bindgen_futures::spawn_local(async move {
         let body = body.map(|b| serde_json::to_vec(&b).unwrap_or_default());
@@ -866,14 +885,37 @@ fn call_if(
                 } else if s < 400 {
                     then(v)
                 } else {
-                    Reply::Error(crate::home::said(&v, s))
+                    failed(crate::home::said(&v, s))
                 }
             }
-            Err(e) => Reply::Error(e),
+            Err(e) => failed(e),
         };
         inbox.borrow_mut().push(reply);
         ctx.request_repaint();
     });
+}
+
+/// What Settings > Backups > Backups kept shows while backups are off and none can be listed.
+const BACKUPS_OFF: &str = "Backups are off.";
+/// The line above the list while backups are off (restore keeps working).
+const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
+
+/// What the backups list shows (card 211): `off` (backups off and none to list, or still asking),
+/// `off-list` (off, but backups are there to restore), `loading`, `none` or `list`.
+fn backup_list_shown(enabled: bool, list: Option<&[Json]>) -> &'static str {
+    match (enabled, list) {
+        (false, Some(l)) if !l.is_empty() => "off-list",
+        (false, _) => "off",
+        (true, None) => "loading",
+        (true, Some(l)) if l.is_empty() => "none",
+        (true, Some(_)) => "list",
+    }
+}
+
+/// A list that couldn't be read: the server's (plain) message while backups are on; while they
+/// are off, no backups and no error at all (card 211).
+fn backup_list_failed(enabled: bool, e: String) -> Result<Vec<Json>, String> {
+    if enabled { Err(e) } else { Ok(Vec::new()) }
 }
 
 /// How long ago, in words ("just now", "5 minutes ago", "3 days ago").
@@ -1171,27 +1213,16 @@ impl Account {
                     }
                     let set_up = v["set_up"].as_bool().unwrap_or(false);
                     let finished = was_running && !v["running"].as_bool().unwrap_or(false);
-                    // Backups off: nothing is listed, so the folder is not read at all (card 211).
+                    // Switched on or off: ask again (while off the list is asked quietly, card 211).
                     let enabled = v["enabled"].as_bool().unwrap_or(true);
-                    let turned_on = enabled && changed && self.backup_list.is_none();
-                    if !enabled {
-                        self.backup_list = None;
-                        self.backup_people.clear();
-                    }
+                    let switched = !first && self.backup.as_ref().is_some_and(|b| b["enabled"].as_bool().unwrap_or(true) != enabled);
                     self.backup = Some(v);
                     if finished {
                         // The line at the top now says how it went.
                         self.done = None;
                     }
-                    if set_up && enabled && (first || finished || turned_on) {
-                        call(&self.inbox, ctx, Method::Get, "api/backup/list", None, |v| {
-                            Reply::BackupList(v.as_array().cloned().unwrap_or_default())
-                        });
-                        if self.auth {
-                            call(&self.inbox, ctx, Method::Get, "api/backup/people", None, |v| {
-                                Reply::BackupPeople(v.as_array().cloned().unwrap_or_default())
-                            });
-                        }
+                    if set_up && (first || finished || switched) {
+                        self.ask_backup_list(ctx);
                     }
                 }
                 Reply::FaceSettings(v) => self.face_settings = Some(v),
@@ -1279,6 +1310,19 @@ impl Account {
                     self.done = Some(if enabled { "Backups enabled." } else { "Backups turned off." }.into());
                 }
                 Reply::BackupList(l) => self.backup_list = Some(l),
+                Reply::BackupListFailed(e) => {
+                    let enabled = self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
+                    match backup_list_failed(enabled, e) {
+                        Ok(none) => self.backup_list = Some(none),
+                        Err(e) => self.error = Some(e),
+                    }
+                }
+                Reply::BackupPeopleFailed(e) => {
+                    let enabled = self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
+                    if let Err(e) = backup_list_failed(enabled, e) {
+                        self.error = Some(e);
+                    }
+                }
                 Reply::BackupPeople(p) => self.backup_people = p,
                 Reply::BackupKey(k) => self.backup_key = Some(k),
                 Reply::BackupDone(msg) => {
@@ -1288,12 +1332,7 @@ impl Account {
                     self.backup_old_key.clear();
                     self.backup_has_old = false;
                     call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
-                    // Backups off: the folder is not read (card 211).
-                    if self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true)) {
-                        call(&self.inbox, ctx, Method::Get, "api/backup/list", None, |v| {
-                            Reply::BackupList(v.as_array().cloned().unwrap_or_default())
-                        });
-                    }
+                    self.ask_backup_list(ctx);
                 }
                 Reply::Restarting => {
                     self.dialog = Dialog::None;
@@ -1501,6 +1540,19 @@ impl Account {
     }
 
     /// Puts what the server holds (GET api/backup) into the Backups form.
+    /// Asks for the backups kept (and, for the owner, whose folders are in them). While backups are
+    /// off a failure is quiet: the panel just says they're off (card 211).
+    fn ask_backup_list(&self, ctx: &egui::Context) {
+        call_with(&self.inbox, ctx, Method::Get, "api/backup/list", None, None, |v| {
+            Reply::BackupList(v.as_array().cloned().unwrap_or_default())
+        }, Reply::BackupListFailed);
+        if self.auth {
+            call_with(&self.inbox, ctx, Method::Get, "api/backup/people", None, None, |v| {
+                Reply::BackupPeople(v.as_array().cloned().unwrap_or_default())
+            }, Reply::BackupPeopleFailed);
+        }
+    }
+
     fn fill_backup_form(&mut self, v: &Json) {
         self.backup_to = v["to"].as_str().filter(|t| !t.is_empty()).or(v["suggest"].as_str()).unwrap_or("").to_string();
         self.backup_on = v["on"].as_bool().unwrap_or(true) || !v["set_up"].as_bool().unwrap_or(false);
@@ -2791,7 +2843,7 @@ impl Account {
                     house::text(ui, if enabled { "Backups on" } else { "Backups off" });
                 });
                 if !enabled {
-                    house::note(ui, "Backups are off: nothing is backed up, and no backups are listed.");
+                    house::note(ui, "Scheduled and manual backups are off.");
                 }
                 house::note(
                     ui,
@@ -2924,15 +2976,13 @@ impl Account {
                             "Someone else's come back beside their own folder; if they have no account here, into yours, named after them.",
                         );
                     }
-                    let shown = match (&list, enabled) {
-                        (_, false) => "off",
-                        (None, _) => "loading",
-                        (Some(l), _) if l.is_empty() => "none",
-                        _ => "list",
-                    };
+                    let shown = backup_list_shown(enabled, list.as_deref());
                     BACKUP_LIST_STATE.with(|s| *s.borrow_mut() = json!({ "shown": shown, "count": list.as_ref().map_or(0, Vec::len) }));
+                    if shown == "off-list" {
+                        house::note(ui, BACKUPS_OFF_RESTORE);
+                    }
                     match &list {
-                        _ if !enabled => house::note(ui, "Backups are off, so none are listed."),
+                        _ if shown == "off" => house::note(ui, BACKUPS_OFF),
                         None => house::note(ui, "Loading…"),
                         Some(l) if l.is_empty() => {
                             house::note(ui, &format!("There are no backups in {} yet.", v["to"].as_str().unwrap_or("that folder")))
@@ -3725,6 +3775,33 @@ mod storage_picker_tests {
         assert_eq!(here, None);
         assert_eq!(storage_children(&v, "old").0.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["x"]);
         assert!(storage_has_files(&v, "") && storage_has_files(&v, "old") && !storage_has_files(&v, "b"));
+    }
+}
+
+#[cfg(test)]
+mod backup_list_tests {
+    use super::{backup_list_failed, backup_list_shown};
+    use serde_json::json;
+
+    #[test]
+    fn backups_off_with_backups_there_still_lists_them() {
+        let one = [json!({ "id": "abc" })];
+        assert_eq!(backup_list_shown(false, Some(&one)), "off-list");
+        assert_eq!(backup_list_shown(true, Some(&one)), "list");
+    }
+
+    #[test]
+    fn backups_off_with_a_missing_or_broken_store_just_says_off() {
+        // Missing store: the server lists none; broken: the list fails. Either way no error while off.
+        assert_eq!(backup_list_shown(false, Some(&[])), "off");
+        assert_eq!(backup_list_shown(false, None), "off");
+        let got = backup_list_failed(false, "That backup couldn't be read.".into()).unwrap();
+        assert!(got.is_empty());
+        assert_eq!(backup_list_shown(false, Some(&got)), "off");
+        // On: the plain error is shown, and an empty folder is "none".
+        assert_eq!(backup_list_failed(true, "x".into()), Err("x".to_string()));
+        assert_eq!(backup_list_shown(true, Some(&[])), "none");
+        assert_eq!(backup_list_shown(true, None), "loading");
     }
 }
 

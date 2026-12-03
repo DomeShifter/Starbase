@@ -710,7 +710,7 @@ mod tests {
 
     #[test]
     fn backups_off_with_an_emptied_folder_say_no_error() {
-        // The panel doesn't ask while backups are off; an older window that does gets none, not an error.
+        // While off the panel asks quietly: an emptied folder lists none, never an error.
         let (base, to) = emptied(false);
         assert_eq!(list(&base).unwrap(), Vec::<Value>::new());
         assert_eq!(people(&base).unwrap(), Vec::<String>::new());
