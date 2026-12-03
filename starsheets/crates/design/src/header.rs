@@ -29,8 +29,14 @@ use crate::ui::Look;
 pub const SEARCH_H: f32 = topbar::CONTROL_H;
 /// The header's Share button height (same line, same height).
 pub const SHARE_H: f32 = topbar::CONTROL_H;
-/// The header's height: two 28 px lines and a little air (design A5).
+/// The header's height: two 28 px lines and a little air (design A5). Drive's top bar is the same
+/// height, so the logo and the account picture sit at the same place in every app (card 219).
 pub const HEIGHT: f32 = 64.0;
+/// The space left and right of every app's top bar (Drive, Photos, Sheets, Docs, Slides): the
+/// logo starts this far from the window's left edge, the account picture ends this far from the
+/// right (card 219: the editors used 12 px on the left and 2 px on top, so their logo sat 4 px left
+/// and 2 px lower than Drive's, and their picture 2 px lower).
+pub const SIDE: i8 = 16;
 /// One line of the left block.
 pub const LINE: f32 = 28.0;
 /// Menu titles' text size and side padding.
@@ -193,7 +199,7 @@ pub fn last_targets(ctx: &egui::Context) -> Vec<(String, Rect)> {
 /// The header panel's frame: every app uses it, so the header sits at the same x/y everywhere.
 /// `bottom` is the app's own space under whatever else it puts in the panel (toolbar).
 pub fn frame(fill: Color32, bottom: i8) -> egui::Frame {
-    egui::Frame::NONE.fill(fill).inner_margin(egui::Margin { left: 12, right: 16, top: 2, bottom })
+    egui::Frame::NONE.fill(fill).inner_margin(egui::Margin { left: SIDE, right: SIDE, top: 0, bottom })
 }
 
 /// The header's own area: exactly [`HEIGHT`] tall, full width, at the top of the panel made
@@ -1029,6 +1035,23 @@ mod tests {
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         }
         assert!(topbar::bar_boxes(&ctx).is_empty());
+    }
+
+    /// Card 219: the shared frame + header put the logo and the account picture exactly where
+    /// Drive's top bar puts them (Drive's panel is [`HEIGHT`] tall with [`SIDE`] px either side,
+    /// both centred on it), at a wide and a narrow window.
+    #[test]
+    fn editors_bar_lines_up_with_drive() {
+        for w in [1440.0, 900.0] {
+            let root = Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0));
+            let got = reference(w, root, Some(Share { enabled: true, shared_with: None }), true);
+            let find = |n: &str| got.iter().find(|t| t.0 == n).unwrap_or_else(|| panic!("no {n}: {got:?}")).1;
+            let side = f32::from(SIDE);
+            let logo = find("bar:logo");
+            assert_eq!([logo.min.x, logo.min.y], [side, (HEIGHT - topbar::LOGO) / 2.0], "logo at {w}");
+            let me = find("bar:account");
+            assert_eq!([me.max.x, me.min.y], [w - side, (HEIGHT - topbar::ACCOUNT) / 2.0], "account picture at {w}");
+        }
     }
 
     #[test]
