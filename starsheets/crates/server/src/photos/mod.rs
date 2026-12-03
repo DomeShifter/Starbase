@@ -269,8 +269,7 @@ fn low_priority() {
     nice_thread();
     // SAFETY: a system call that only changes this thread's own IO priority.
     unsafe {
-        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
-        // ioprio_set(IOPRIO_WHO_PROCESS, this thread, IOPRIO_CLASS_IDLE << 13)
+        // ioprio_set(IOPRIO_WHO_PROCESS, this thread (0), IOPRIO_CLASS_IDLE << 13)
         libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
     }
 }
