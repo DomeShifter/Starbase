@@ -249,3 +249,29 @@ async fn alike_lists_the_most_alike_first() {
     assert!(a[0]["cover"].is_object() && a[0]["count"] == 1);
     assert_eq!(get(&app, "/api/photos/people/g999999/alike", Some("ada"), &[]).await.status, 404);
 }
+
+/// Card 210: from a not-named page, tick two named people and a group: one call keeps the first
+/// named one, the other's name goes; one Undo puts back every entry and both names.
+#[tokio::test]
+async fn ticking_several_named_and_unnamed_is_one_merge_and_one_undo() {
+    let (app, _ph, ids) = setup("merge-several").await;
+    let janice = name(&app, "ada", &format!("g{}", ids.y1), "Janice Hyde").await;
+    let pauline = name(&app, "ada", &format!("f{}", ids.l), "Pauline").await;
+    let (gx, fz) = (format!("g{}", ids.x1), format!("f{}", ids.z));
+    let before = list(&app, "ada").await;
+    assert_eq!(before.len(), 4, "{before:?}");
+
+    // The body the picker sends: into = Janice, ids = [the page, Pauline, the group].
+    let r = post(&app, "/api/photos/people/merge", "ada", json!({"ids": [fz, pauline, gx], "into": janice})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(r.json["person"], janice.as_str());
+    assert_eq!(r.json["pictures"], 3);
+    let after = list(&app, "ada").await;
+    assert_eq!(after, vec![(janice.clone(), "Janice Hyde".into(), 3)]);
+
+    let m = r.json["merge"].as_i64().unwrap();
+    assert_eq!(post(&app, &format!("/api/photos/people/merges/{m}/undo"), "ada", json!({})).await.status, 200);
+    let back = list(&app, "ada").await;
+    assert_eq!(back, before, "every entry and Pauline's name are back");
+    assert!(back.iter().any(|(_, n, _)| n == "Pauline"));
+}

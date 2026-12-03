@@ -1,0 +1,1 @@
+- Photos > People, "Who else is this person?": tick several people and not-named groups and merge them in one go (up to 50); one Undo puts them all back. Ticking named people asks first which names will go (card 210).
