@@ -4,6 +4,8 @@ Seed (from this machine, test server URL):
   ~/.cache/starbase-venv/bin/python testing/card199-photos-lookalikes-input.py --seed URL PASSWORD
   -> enables Photos on ada's My files (the Duplicates view works per folder), folder look199: original + smaller + re-saved (q40) + turned + mirrored + warm filter, a second picture + its
      smaller copy, one unrelated picture; the turned copy goes in an album (it must never be ticked).
+     Card 207: five identical copies (same pixels, different bytes: copy-1..5.jpg, copy-5 the biggest file) must
+     become ONE group of five with copy-5 on top; the seed checks it through the API and fails otherwise.
 Run:  python3 testing/card199-photos-lookalikes-input.py <TESTN> [chromium|firefox]  (ships itself to the browser box).
 Checks (hook snapshot home.photos.dups.look, real xdotool clicks):
  1. per width: tab:Look-alikes is drawn, groups load, shot (for the mockup side-by-side).
@@ -50,6 +52,10 @@ def make(out):
     two.save(f"{out}/beach.jpg", quality=95)
     two.resize((800, 600)).save(f"{out}/beach-small.jpg", quality=80)
     Image.new("RGB", (1600, 1200), (200, 40, 40)).save(f"{out}/other.jpg")
+    # Card 207: identical pixels, different files (a longer comment makes a bigger file: copy-5 is best).
+    same = scene(5, (1800, 1200))
+    for i in range(1, 6):
+        same.save(f"{out}/copy-{i}.jpg", quality=90, comment=b"x" * (i * 2000))
 
 
 def seed(url, password):
@@ -79,8 +85,13 @@ def seed(url, password):
     print("album", alb)
     while time.time() - t0 < 600:
         g = c.call("GET", "api/photos/lookalikes?" + q(folder="ada")).get("groups") or []
-        if g:
+        copies = [grp for grp in g if any(p["name"].startswith("copy-") for p in grp["photos"])]
+        if g and copies:
             print(f"look-alike groups: {len(g)} after {time.time() - t0:.0f}s")
+            names = [[p["name"] for p in grp["photos"]] for grp in copies]
+            print("identical copies:", names)
+            if len(copies) != 1 or len(names[0]) != 5 or names[0][0] != "copy-5.jpg":
+                sys.exit("FAIL: five identical copies are not one group with copy-5.jpg on top")
             return
         time.sleep(5)
     sys.exit("FAIL: no look-alike groups after 600 s")
