@@ -59,7 +59,7 @@ def run(browser, testn):
                 s.shot(f"{browser}-{app}-{'dark' if dark else 'light'}")
                 print(f"PASS {browser} {app} {'dark' if dark else 'light'} header={colour:.0f}", flush=True)
             s.open("drive")
-            s.click_text("drive:photo_mode")
+            s.hook("home:photos", on=True)
             assert s.wait_for(lambda: s.snapshot("home.photos.shown"), secs=10)
             colour = luminance(s.pg, header)
             assert colour < 105, (browser, "photos", dark, colour)
