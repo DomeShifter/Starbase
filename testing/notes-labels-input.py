@@ -191,7 +191,7 @@ def check(browser, testn):
         assert s.wait_for(lambda: nt().get("noteDialog")), "a card in the list opens"
         s.click_text("notes:note-done")
         s.shot(f"notes-labels-list-{browser}")
-        s.click_text("notes:layout:0")
+        s.click_text("notes:layout:1")
         assert s.wait_for(lambda: nt()["listMode"] is False)
         s.shot(f"notes-labels-wall-{browser}")
 

@@ -43,7 +43,7 @@ def check(browser, testn):
         # ... and by clicking away from the box.
         s.click_text("notes:new-text")
         s.pg.keyboard.type(f"Away {tag}")
-        s.click_text("notes-logo")
+        s.click_text("bar:logo")
         assert s.wait_for(lambda: any(n["text"] == f"Away {tag}" for n in nt().get("notes") or []) and saved()), "click-away did not keep the note"
         s.key("Escape")  # the logo click may have opened the app switcher
         s.shot(f"notes-wall-{browser}")

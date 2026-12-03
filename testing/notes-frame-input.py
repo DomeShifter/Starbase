@@ -96,7 +96,7 @@ def check(browser, testn):
         i = [b["id"] for b in nt()["notebooks"]].index(first_id)
         s.click_text(f"notes:notebook:{i}")
         assert s.wait_for(lambda: saved() and nt().get("id") == first_id), f"switched back: {nt().get('id')}"
-        assert len(titles()) == 2
+        assert len(titles()) == before + 6, f"first notebook after switching back: {titles()}"
 
         # 6. List / grid switch in the title row.
         s.click_text("notes:layout:0")
