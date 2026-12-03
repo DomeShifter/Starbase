@@ -481,6 +481,7 @@ impl Photos {
                     Ok(None) => {
                         t.told.store(false, Ordering::Relaxed);
                         t.say("Suggesting tags.");
+                        self.ml.bg.finished(super::progress::Kind::Tags);
                     }
                     // Shown, not swallowed (a silent error would look like "nothing to tag").
                     Ok(Some(why)) => {

@@ -1064,6 +1064,8 @@ pub struct Head<'a> {
     /// "▶ Slideshow" after Share (Photos, mockup frames 00 and 10), and whether there are pictures
     /// to play; none in Drive.
     pub slideshow: Option<bool>,
+    /// Background work line ("Finding faces: 3,085 left, about 3 h"), Photos home only (card 194).
+    pub progress: Option<String>,
     /// Nothing in the folder: the chip says "Empty" (folder icon) and there is no count line.
     pub empty: bool,
     /// Why Share is greyed, in small dim words under it ("Only people who can change this folder
@@ -1092,6 +1094,7 @@ impl Head<'_> {
             "reason": self.reason,
             "note": self.note,
             "slideshow": self.slideshow,
+            "progress": self.progress,
         })
     }
 }
@@ -1106,6 +1109,20 @@ pub struct HeadOut {
     /// Slideshow was on the row this frame; false when the row had no room for it (it then lives
     /// in the app's ⋮ menu, mockup frame 06) or the header has none.
     pub slideshow_shown: bool,
+}
+
+/// The wordings of the background-work line from longest to shortest: full, without ", about 3 h",
+/// without " left".
+pub fn progress_variants(full: &str) -> Vec<String> {
+    let mut v = vec![full.to_string()];
+    if let Some(i) = full.find(", about") {
+        v.push(full[..i].to_string());
+    }
+    let last = v.last().cloned().unwrap_or_default();
+    if let Some(t) = last.strip_suffix(" left") {
+        v.push(t.to_string());
+    }
+    v
 }
 
 /// The least the count line keeps before Slideshow gives up its place on the row.
@@ -1172,6 +1189,22 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
                 })
                 .inner;
             house::target(ui.ctx(), &format!("{p}:scope:count"), r.rect);
+        }
+        if let Some(text) = head.progress.as_ref() {
+            // Dim chip-size words, not a button; the variant that fits the measured room, never
+            // pushing Slideshow off the row (card 194).
+            let room = (ui.available_width() - reserve - 16.0).max(0.0);
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let font = egui::FontId::new(starbase_design::current::text::CHIP, font.family);
+            let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme::text_dim()).size().x;
+            let shown = progress_variants(text).into_iter().find(|v| width(v) <= room);
+            if let Some(v) = shown {
+                let r = ui.add(
+                    egui::Label::new(RichText::new(v).size(starbase_design::current::text::CHIP).color(theme::text_dim()))
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
+                house::target(ui.ctx(), &format!("{p}:scope:progress"), r.rect);
+            }
         }
         let rest_from = ui.cursor().min.x;
         let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
@@ -1279,6 +1312,7 @@ mod tests {
                         subfolders: true,
                         share: Some(true),
                         slideshow,
+                        progress: None,
                         empty: false,
                         reason: None,
                         note: None,
@@ -1314,6 +1348,7 @@ mod tests {
                             subfolders: false,
                             share: None,
                             slideshow: Some(true),
+                            progress: None,
                             empty: false,
                             reason: None,
                             note: None,
@@ -1327,6 +1362,51 @@ mod tests {
             let c = crate::house::targets(&h.ctx);
             let y = |k: &str| c[k][1].as_f64().unwrap_or_else(|| panic!("no {k}: {c}"));
             assert!((y("photos:scope:count") - y("photos:slideshow")).abs() <= 1.0, "at {window}: count not level with Slideshow: {c}");
+        }
+    }
+
+    /// Card 194: the background-work line sits level with the count, is dim text (no button), and
+    /// at every width Slideshow stays on the row: the line shortens, Slideshow never moves.
+    #[test]
+    fn kittest_card194_progress_line_keeps_slideshow() {
+        let full = "Finding faces: 3,085 left, about 3 h";
+        assert_eq!(super::progress_variants(full), vec![full.to_string(), "Finding faces: 3,085 left".into(), "Finding faces: 3,085".into()]);
+        for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    super::head_ui(
+                        ui,
+                        "photos",
+                        super::Head {
+                            crumbs: &[],
+                            title: "All photos",
+                            page: false,
+                            access: None,
+                            count: Some("16 pictures".into()),
+                            scope: None,
+                            subfolders: false,
+                            share: None,
+                            slideshow: Some(true),
+                            progress: Some(full.into()),
+                            empty: false,
+                            reason: None,
+                            note: None,
+                        },
+                    );
+                });
+            });
+            h.run();
+            h.run();
+            h.run();
+            let c = crate::house::targets(&h.ctx);
+            let y = |k: &str| c[k][1].as_f64().unwrap_or_else(|| panic!("no {k}: {c}"));
+            assert!((y("photos:scope:progress") - y("photos:slideshow")).abs() <= 1.0, "at {window}: progress not level: {c}");
+            assert!(
+                c["photos:scope:progress"][0].as_f64().unwrap_or(1e9) < c["photos:slideshow"][0].as_f64().unwrap_or(0.0),
+                "at {window}: progress right of Slideshow: {c}"
+            );
         }
     }
 
@@ -1345,6 +1425,7 @@ mod tests {
             subfolders: false,
             share: None,
             slideshow: Some(true),
+            progress: None,
             empty: false,
             reason: None,
             note: None,
@@ -1452,6 +1533,7 @@ mod tests {
             subfolders: false,
             share: Some(true),
             slideshow,
+            progress: None,
             empty: false,
             reason: None,
             note: None,
@@ -1875,6 +1957,7 @@ mod tests {
                         subfolders: false,
                         share: Some(false),
                         slideshow: None,
+                        progress: None,
                         empty: false,
                         reason: share_blocked(Access::CanView, Load::Ready),
                         note: Some(view_note(Some("Sam"))),
@@ -1917,6 +2000,7 @@ mod tests {
                                 subfolders: true,
                                 share: Some(true),
                                 slideshow: None,
+                                progress: None,
                                 empty: false,
                                 reason: None,
                                 note: None,
