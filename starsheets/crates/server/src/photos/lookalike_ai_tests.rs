@@ -104,7 +104,8 @@ fn lightness(img: &RgbImage) -> RgbImage {
 #[test]
 fn crop_search_finds_black_and_white_crops() {
     let (mut times, mut missed) = (Vec::new(), Vec::new());
-    let mixes: [(&str, fn(&RgbImage) -> RgbImage); 3] = [("luma", black_and_white), ("average", average), ("lightness", lightness)];
+    type Mix = fn(&RgbImage) -> RgbImage;
+    let mixes: [(&str, Mix); 3] = [("luma", black_and_white), ("average", average), ("lightness", lightness)];
     for seed in [3u64, 5, 11, 13] {
         let o = original(seed);
         let half = crop(&o, std::f32::consts::FRAC_1_SQRT_2, 0.5, 0.5);
