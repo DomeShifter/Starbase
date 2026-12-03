@@ -3600,9 +3600,9 @@ impl Account {
                 Some(list) => {
                     for d in list.clone() {
                         let id = d["id"].as_str().unwrap_or("").to_string();
+                        let name = d["name"].as_str().unwrap_or("A desktop app");
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                let name = d["name"].as_str().unwrap_or("A desktop app");
                                 ui.label(RichText::new(name).size(house::BODY).color(theme::text()));
                                 let used = d["used"].as_f64().map_or_else(String::new, |t| ago(now - t));
                                 let this = if d["current"].as_bool() == Some(true) { " · this app" } else { "" };

@@ -177,6 +177,10 @@ def run(br, testn, apps, theme, widths):
                 s.pg.wait_for_url("**/?account=security*", timeout=20000)
                 s.pg.goto(s.base + "/?account=security&test", wait_until="commit")
                 time.sleep(2)
+                ok = s.wait_text(SECTIONS[0], 30)
+                if not ok:
+                    print("from_docs probe: url", s.pg.url, "targets", sorted(k for k in s.snapshot().get("targets", {}) if k.startswith(("account", "security", "profile")))[:20], flush=True)
+                    s.shot(f"{br}-{theme}-from-docs-fail")
                 for t in SECTIONS:
                     need(s, t)
             step(f"{br}/{theme} docs/slides: the row opens Sign-in and security in Drive", from_docs)
