@@ -1,0 +1,1 @@
+- Photos > People: face pictures (the "Same person?" cards, people and unnamed groups) are cut off the server's store lock, so they load side by side instead of one at a time behind every other request (card 208).
