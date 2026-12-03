@@ -59,6 +59,7 @@ def run(s, b):
     for w in (1280, 960):
         s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(3)
         a = bg(s)
+        print(f"{b} {w}: pictures left at check = {a.get('left')}", flush=True)
         if not check(bool(a.get("phase")), f"{b} {w}: server reports background work ({a})"):
             s.shot(f"c194-{b}-{w}"); continue
         s.wait_for(lambda: find_progress(s.snapshot()) is not None, secs=40)
@@ -71,7 +72,15 @@ def run(s, b):
             check(abs(float(p[1]) - float(sl[1])) <= 1.0, f"{b} {w}: level with Slideshow ({p[1]} vs {sl[1]})")
             check(float(p[0]) < float(sl[0]), f"{b} {w}: left of Slideshow ({p[0]} < {sl[0]})")
         s.shot(f"c194-{b}-{w}")
-    # Smoke
+    # People
+    s.hook("home:photos:tab", tab="people"); time.sleep(4)
+    s.wait_for(lambda: isinstance(s.snapshot("home.photos.people.scan"), str), secs=30)
+    sc = s.snapshot("home.photos.people.scan")
+    print(f"{b}: pictures left at People check = {bg(s).get('left')}", flush=True)
+    print(f"{b}: people scan = {sc!r}", flush=True)
+    check(isinstance(sc, str) and "left" in sc, f"{b}: People scan line shows time left")
+    s.shot(f"c194-{b}-people")
+    # Smoke (after the time-left checks: the scan may finish meanwhile)
     s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(2)
     s.pg.mouse.move(700, 450); s.pg.mouse.wheel(0, 600); time.sleep(1); s.pg.mouse.wheel(0, -2000); time.sleep(1)
     t0 = tg(s).get("photos:tile:0")
@@ -80,13 +89,6 @@ def run(s, b):
         check(bool(s.snapshot("home.photos.viewer")), f"{b}: clicking a picture opens it")
         s.pg.keyboard.press("Escape"); time.sleep(1)
         check(not s.snapshot("home.photos.viewer"), f"{b}: Escape closes it")
-    # People
-    s.hook("home:photos:tab", tab="people"); time.sleep(4)
-    s.wait_for(lambda: isinstance(s.snapshot("home.photos.people.scan"), str), secs=30)
-    sc = s.snapshot("home.photos.people.scan")
-    print(f"{b}: people scan = {sc!r}", flush=True)
-    check(isinstance(sc, str) and "left" in sc, f"{b}: People scan line shows time left")
-    s.shot(f"c194-{b}-people")
 
 
 def main():
