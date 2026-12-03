@@ -78,7 +78,12 @@ pub fn settings_window<R>(ctx: &egui::Context, look: &Look, id: &str, save_enabl
         let line_y = ui.min_rect().bottom() + space::S;
         let r = ui.min_rect();
         ui.painter().hline((r.left() - space::XL)..=(r.right() + space::XL), line_y, Stroke::new(1.0, look.edge));
-        let buttons = super::footer(ui, &["Cancel", "Save"], |i, l| if i == 0 { (text_button(look, l), true) } else { (primary_button(look, l), save_enabled) });
+        let buttons =
+            super::footer(
+                ui,
+                &["Cancel", "Save"],
+                |i, l| if i == 0 { (text_button(look, l), true) } else { (primary_button(look, l), save_enabled) },
+            );
         if let [cancel, save] = &buttons[..] {
             targets.push(("settings:cancel".to_string(), cancel.rect));
             targets.push(("settings:save".to_string(), save.rect));
@@ -115,7 +120,7 @@ pub fn settings_tabs(ui: &mut Ui, look: &Look, current: usize, tabs: &[&str], ap
             let w = galley.size().x + 2.0 * space::M;
             let (rect, r): (Rect, Response) = ui.allocate_exact_size(vec2(w, size::BUTTON_HEIGHT + space::XS), Sense::click());
             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
-            r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, *label));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, *label));
             if r.hovered() && !on {
                 ui.painter().rect_filled(rect.shrink2(vec2(0.0, 2.0)), 6.0, look.hover);
             }
@@ -219,7 +224,10 @@ mod tests {
             let _ = super::settings_tabs(ui, &look, 4, &["Appearance", "Photos", "Folders", "Backups"], &["This spreadsheet"], &mut targets);
         });
         let names: Vec<_> = targets.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, ["settings:tab:Appearance", "settings:tab:Photos", "settings:tab:Folders", "settings:tab:Backups", "settings:tab:This spreadsheet"]);
+        assert_eq!(
+            names,
+            ["settings:tab:Appearance", "settings:tab:Photos", "settings:tab:Folders", "settings:tab:Backups", "settings:tab:This spreadsheet"]
+        );
         // the app tab sits after the divider, so there is a gap before it
         assert!(targets[4].1.left() > targets[3].1.right());
     }
