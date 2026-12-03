@@ -171,7 +171,7 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
         if r.clicked() && current != m.key {
             ask = Some(Ask::Model(m.key));
             // Picking starts the download (card 203): bring its progress bar into view once it shows.
-            ctx.data_mut(|d| d.insert_temp(egui::Id::new(SHOW_PROGRESS), true));
+            ctx.data_mut(|d| d.insert_temp(egui::Id::unique(SHOW_PROGRESS), true));
         }
         // The grey cost line sits right under its radio button (a horizontal row padded it to a
         // full button height, so it floated halfway to the next model).
@@ -193,7 +193,7 @@ pub(crate) fn ui(ui: &mut Ui, ctx: &egui::Context, state: Option<&Json>, blocked
     if let Some((frac, text)) = &downloading {
         let r = ui.add(egui::ProgressBar::new(*frac).desired_width(260.0).text(RichText::new(text).size(house::NOTE)));
         house::target(ctx, "settings:ai-tags-progress", r.rect);
-        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new(SHOW_PROGRESS))).is_some() {
+        if ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(SHOW_PROGRESS))).is_some() {
             r.scroll_to_me(None);
         }
     }
