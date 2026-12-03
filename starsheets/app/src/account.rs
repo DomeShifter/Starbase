@@ -974,10 +974,6 @@ fn reload() {
     }
 }
 
-/// The Settings dialog on every tab: centred (the modal does that), 560 px wide and the same
-/// height on every tab, so switching tabs does not make it jump (card 127 step 8). The height is
-/// what the tallest tab (Photos) needs, kept below the window's height.
-
 thread_local! {
     /// Size and place of the Settings dialog, for the test hook (`account.settingsDialog`).
     static SETTINGS_DIALOG: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };

@@ -220,9 +220,10 @@ mod tests {
         let ctx = egui::Context::default();
         let look = super::Look::LIGHT;
         let mut targets = Vec::new();
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        let mut out = ctx.run_ui(Default::default(), |ui| {
             let _ = super::settings_tabs(ui, &look, 4, &["Appearance", "Photos", "Folders", "Backups"], &["This spreadsheet"], &mut targets);
         });
+        out.textures_delta.clear();
         let names: Vec<_> = targets.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             names,
