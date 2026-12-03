@@ -209,6 +209,10 @@ fn packs_on_disk(to: &Path) -> HashSet<String> {
     all
 }
 
+/// rustic's repair keeps a damaged file, cut down to the pieces that are left, under its name plus
+/// this suffix. Restore skips such a file (by its first name): a short file is worse than none.
+const REPAIRED: &str = ".repaired";
+
 /// A file whose pieces are gone (not in the index, or its pack deleted).
 fn lost<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>, n: &Node) -> bool {
     n.content.as_ref().is_some_and(|c| c.iter().any(|b| repo.get_index_entry(b).map_or(true, |e| !packs.contains(&*e.pack.to_hex()))))
@@ -280,6 +284,7 @@ fn mend(base: &Path, to: &str, key: &str) -> Result<usize, String> {
         .collect();
     let mut opts = RepairSnapshotsOptions::default();
     opts.delete = true;
+    opts.suffix = REPAIRED.to_string();
     repo.repair_snapshots(&opts, snaps, false).map_err(|e| failed("repair snapshots", e))?;
     update(base, |s| {
         let mut all: BTreeMap<String, Value> =
@@ -801,7 +806,10 @@ pub fn restore_skipping(base: &Path, id: &str, inside: &str, dest: &Path) -> Res
     let skipped = std::cell::RefCell::new(BTreeSet::new());
     let (repo_ref, gone, packs, skipped_ref) = (&repo, &gone, &packs, &skipped);
     let whole = move |p: &Path, n: &Node| {
-        let name = format!("{prefix}{}", p.to_string_lossy());
+        let mut name = format!("{prefix}{}", p.to_string_lossy());
+        if let Some(first) = name.strip_suffix(REPAIRED).filter(|f| gone.contains(*f)) {
+            name = first.to_string();
+        }
         let bad = gone.contains(&name) || lost(repo_ref, packs, n);
         if bad {
             skipped_ref.borrow_mut().insert(name);
@@ -1283,6 +1291,7 @@ mod tests {
         let (n, skipped) = restore_skipping(&fx.base, l[1]["id"].as_str().unwrap(), "james", &fx.base.join("r3")).unwrap();
         assert_eq!((n, skipped), (2, vec!["james/f1.bin".to_string()]));
         assert!(fx.base.join("r3/f2.bin").is_file() && !fx.base.join("r3/f1.bin").exists());
+        assert!(!fx.base.join("r3/f1.bin.repaired").exists(), "never a short copy of a damaged file");
         assert!(plain(&restore(&fx.base, l[2]["id"].as_str().unwrap(), "james", &fx.base.join("r2")).unwrap_err()).contains("can't be restored"));
         // The new backup put f1's pieces back from the live file.
         let (_, skipped) = restore_skipping(&fx.base, l[0]["id"].as_str().unwrap(), "james", &fx.base.join("r0")).unwrap();
