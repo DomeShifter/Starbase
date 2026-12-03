@@ -99,11 +99,13 @@ pub struct Opened {
 
 pub struct Index {
     conn: Connection,
+    /// What changed, for the library list's "only the changes" replies (library.rs, card 188).
+    journal: std::sync::Arc<super::library::Journal>,
 }
 
-const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels, duration, created, video_read";
+pub(super) const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels, duration, created, video_read";
 
-fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
+pub(super) fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
         id: r.get(0)?,
         path: r.get(1)?,
@@ -283,6 +285,11 @@ impl Index {
         st.query_map(params![since], |r| r.get(0))?.collect()
     }
 
+    /// The change journal every write to this index notes in (library.rs).
+    pub fn journal(&self) -> std::sync::Arc<super::library::Journal> {
+        self.journal.clone()
+    }
+
     /// The connection, for the faces tables (faces.rs).
     pub(super) fn conn(&self) -> &Connection {
         &self.conn
@@ -292,7 +299,7 @@ impl Index {
     /// for itself (`locking_mode=EXCLUSIVE`): then the write-ahead log needs no shared-memory
     /// file, which network file systems (a store on a NAS share) don't do reliably.
     pub fn open(path: &Path) -> rusqlite::Result<Index> {
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -302,7 +309,9 @@ impl Index {
             return Err(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT), Some(ok)));
         }
         migrate(&conn)?;
-        Ok(Index { conn })
+        let journal = super::library::Journal::new();
+        conn.update_hook(Some(journal.hook()))?;
+        Ok(Index { conn, journal })
     }
 
     /// [`Self::open`], and when the file can't be used (damaged, or not a database at all), it is

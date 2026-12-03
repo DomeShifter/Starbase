@@ -200,7 +200,11 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         return error(400, "sort is taken, name or modified");
     }
     if q.get("all").is_some_and(|v| v == "1" || v == "true") {
-        return super::everything::list_all(app, &sort, desc, me).await;
+        let since = q.get("since").cloned();
+        return super::everything::list_all(app, &sort, desc, since, me).await;
+    }
+    if q.get("counts").is_some_and(|v| v == "1" || v == "true") {
+        return super::library::counts(app, me).await;
     }
     let stars = stars_of(app, me.as_ref()).await;
     let q2 = q.clone();
@@ -425,7 +429,7 @@ pub(super) fn photo_json(r: &super::index::Row, id: &str, places: bool) -> Value
         "camera": (!camera.is_empty()).then_some(camera),
         "duration": r.video.as_ref().and_then(|v| v.duration),
         "labels": r.labels.as_deref().map(|l| l.lines().collect::<Vec<_>>()).unwrap_or_default(),
-        "gps": r.meta.lat.zip(r.meta.lon).filter(|_| places).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "alt": r.meta.alt, "place": super::albums::place_name(lat, lon)})),
+        "gps": r.meta.lat.zip(r.meta.lon).filter(|_| places).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "alt": r.meta.alt, "place": super::albums::place_name_cached(lat, lon)})),
     })
 }
 
