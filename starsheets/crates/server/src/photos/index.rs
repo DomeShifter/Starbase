@@ -254,7 +254,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // Videos' length and shoot date, read once from the header (`video_read` = 1 once read,
         // so "read, has no date" differs from "not read yet"). Columns already there (an index
         // stepped down by hand) are kept, so the step can run again.
-        let have: HashSet<String> = conn.prepare("SELECT name FROM pragma_table_info('photos')")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let have: HashSet<String> =
+            conn.prepare("SELECT name FROM pragma_table_info('photos')")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
         let mut sql = String::from("BEGIN;");
         for (col, ty) in [("duration", "REAL"), ("created", "TEXT"), ("video_read", "INTEGER NOT NULL DEFAULT 0")] {
             if !have.contains(col) {
