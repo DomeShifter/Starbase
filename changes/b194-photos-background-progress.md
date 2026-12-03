@@ -1,0 +1,1 @@
+Photos: a new `GET api/photos/background` says, per person, what face finding / AI tags still have left and about how long it will take (card 194, server half; the Photos home line and the time on People follow).

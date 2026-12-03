@@ -184,6 +184,14 @@ pub fn remove(ix: &Index, thumb: &str, word: &str) -> rusqlite::Result<()> {
 }
 
 /// (pictures `model` has looked at, all ready pictures, tags given) for the progress line.
+/// How many of `thumbs` have their AI tags done at the current [`TAGS_VERSION`] for `model`.
+pub fn done_in(ix: &Index, model: &str, thumbs: &std::collections::HashSet<String>) -> u64 {
+    let c = ix.conn();
+    let Ok(mut st) = c.prepare("SELECT thumb FROM ai_tags_done WHERE model = ?1 AND version >= ?2") else { return 0 };
+    let Ok(rows) = st.query_map(params![model, TAGS_VERSION], |r| r.get::<_, String>(0)) else { return 0 };
+    rows.flatten().filter(|t| thumbs.contains(t)).count() as u64
+}
+
 pub fn progress(ix: &Index, model: &str) -> (u64, u64, u64) {
     let c = ix.conn();
     let q = |sql: &str, args: &[&dyn rusqlite::ToSql]| -> u64 { c.query_row(sql, args, |r| r.get::<_, i64>(0)).unwrap_or(0) as u64 };

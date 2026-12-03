@@ -64,6 +64,9 @@ mod scan_now;
 pub mod shared_albums;
 pub mod sidecar;
 pub mod strip;
+pub mod progress;
+#[cfg(test)]
+mod progress_route_tests;
 pub mod tag_worker;
 #[cfg(test)]
 mod tag_worker_tests;
