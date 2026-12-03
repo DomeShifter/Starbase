@@ -36,16 +36,27 @@ def check(browser, testn, pick):
         server = lambda: call("GET", "api/photos/tags", None)[1]  # noqa: E731
         call("POST", "api/photos/tags", {"on": False})
         sv = server()
-        assert sv.get("missing"), f"needs a server without the picture model: {sv.get('missing')}"
         if pick is not False:
+            assert sv.get("missing"), f"needs a server without the picture model: {sv.get('missing')}"
             assert sv.get("model_chosen") is False, f"needs a server with no model picked yet: {sv.get('model_chosen')}"
             assert not sv["download"].get("busy"), f"a download is already running: {sv['download']}"
         s.click_text("account:avatar", button=3)
         assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Photos")
         assert s.wait_for(lambda: tg("settings:ai-tags") and st().get("loaded"), secs=8), "AI tags part missing"
+        time.sleep(1.5)  # let the Photos tab settle (Firefox: the first click landed while it was still drawing)
+        # The AI tags part sits below the fold of the Settings dialog: wheel-scroll it into view, as a user would.
+        for _ in range(12):
+            t = tg("settings:ai-tags")
+            if t and t[1] < s.pg.viewport_size["height"] - 300:
+                break
+            s.pg.mouse.move(630, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.6)
+        print(browser, "ai-tags switch at", tg("settings:ai-tags"), flush=True)
+        assert tg("settings:ai-tags")[1] < s.pg.viewport_size["height"] - 40, "could not scroll the AI tags switch into view"
         s.click_text("settings:ai-tags")
-        assert s.wait_for(lambda: st().get("on") is True, secs=8), f"did not turn on: {st()}"
+        if not s.wait_for(lambda: st().get("on") is True, secs=8):
+            s.shot(f"{browser}-1280-switch-not-on")
+            raise AssertionError(f"did not turn on: on={st().get('on')} canToggle={st().get('canToggle')}")
         if pick is False:
             ok = s.wait_for(lambda: st().get("downloading") or st().get("haveModel") or st().get("error"), secs=10)
             s.shot(f"{browser}-1280-picked-earlier")
@@ -70,7 +81,10 @@ def check(browser, testn, pick):
         print(browser, "after picking Light:", st().get("downloading"), st().get("downloadButton"), st().get("error"), flush=True)
         s.shot(f"{browser}-1280-picked-light")
         assert started and not st().get("error"), f"picking Light did not start the download: {server()['download']}"
-        assert tg("settings:ai-tags-progress") or st().get("haveModel"), "progress bar not drawn"
+        p = s.wait_for(lambda: tg("settings:ai-tags-progress"), secs=4)
+        assert p or st().get("haveModel"), "progress bar not drawn"
+        if p:  # it starts below the fold: picking scrolls it into view
+            assert 0 < p[1] < s.pg.viewport_size["height"] - 60, f"progress bar not in view: y={p[1]}"
         call("POST", "api/photos/tags", {"on": False})
         print(browser, "PASS (pick Light starts the download)", flush=True)
         return True
@@ -80,11 +94,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--testn", type=int, required=True)
     parser.add_argument("--remote", action="store_true")
+    parser.add_argument("--picked", action="store_true", help="only the 'model picked earlier' checks")
     args = parser.parse_args()
     if not args.remote:
         shots = str(Path.home() / ".cache/starbase-shots" / os.environ.get("SHOTS", "card203"))
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-card203", env="set -o pipefail &&", shots_to=shots))
     # Firefox: hint only; Chromium: hint + pick Light; Firefox: model picked earlier, progress shows.
-    ok = [check("firefox", args.testn, None), check("chromium", args.testn, True), check("firefox", args.testn, False)]
+    if args.picked:  # a rerun after the model was picked (and maybe downloaded) by an earlier run
+        ok = [check("firefox", args.testn, False), check("chromium", args.testn, False)]
+    else:
+        ok = [check("firefox", args.testn, None), check("chromium", args.testn, True), check("firefox", args.testn, False)]
     print("PASS" if all(ok) else "FAIL")
     sys.exit(0 if all(ok) else 1)
