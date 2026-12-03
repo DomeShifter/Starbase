@@ -226,9 +226,11 @@ def photos(s, b):
     idle = frames(p, 2000)
     if pr_only("idle flat grid"):
         check(builds is not None and photos_state(p).get("flat_builds") == builds, f"{b}: an idle flat grid is not rebuilt ({builds})")
+    b0 = photos_state(p).get("flat_builds")
     scroll = frames(p, 4000, wheel(p, 400))
     report("photos-flat", b, scroll, idle)
     builds = photos_state(p).get("flat_builds")
+    print(f"info {b}: flat layout builds during the scroll: {b0} -> {builds}", flush=True)
     p.set_viewport_size({"width": 1100, "height": 800})
     time.sleep(1.5)
     if pr_only("resize rebuilds flat layout"):
