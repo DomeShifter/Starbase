@@ -91,7 +91,7 @@ def one(s, b):
     check(bool(wait(lambda: target(p, "kanban:card:0:0", 2), 60)), f"{b}: board open")
 
     # 2. Card window.
-    if click(p, "kanban:card:0:0"):
+    if click(p, "kanban:expand:0:0"):  # the card's expand button opens the card window
         check(bool(wait(lambda: kanban(p).get("cardEdit"), 10)), f"{b}: card window opened")
         if click(p, "kanban:card-description"):
             p.keyboard.type("typed", delay=60)
