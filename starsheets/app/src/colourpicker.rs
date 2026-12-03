@@ -301,7 +301,7 @@ impl CustomPicker {
                 Some(_) => done = Some(true),
                 None => {}
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if starbase_design::typing::escape_pressed(ui.ctx()) {
                 done = Some(false);
             }
         });

@@ -231,7 +231,7 @@ impl AlbumShare {
             }
         });
         // Esc closes this dialog only: the key is used up, so the album or viewer under it stays.
-        if !save && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if !save && starbase_design::typing::consume_escape(ctx) {
             close = true;
         }
         if save {

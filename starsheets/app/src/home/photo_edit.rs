@@ -1516,7 +1516,7 @@ impl Editor {
             house::actions_on(ui, labels, paint::accent(), paint::on_accent())
         });
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
-        if close || hit == Some(0) || ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+        if close || hit == Some(0) || starbase_design::typing::consume_escape(ctx) {
             self.ask = None;
         } else if hit == Some(1) || enter {
             self.answer(ctx, store, true);
