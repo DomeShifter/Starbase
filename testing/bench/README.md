@@ -49,6 +49,10 @@ where progress = the count moved or the server is still using CPU. Each finished
 | B12 | first Photos page (`all=1`): time, bytes raw and on the wire (gzip) | 5 |
 | B22 | full rescan ("Scan now") until idle | 3 |
 | B7 | server memory after indexing and its peak | 1 |
+| B30 | one thumbnail already made (40 of them, each alone): median and p95 | 40 |
+| B31 | a file save while 40 thumbnails load at once (card 187's "Doc save" target: under 100 ms) | 5 |
+| B32 | Drive whole-tree list with the short list cache bypassed | 5 |
+| B33 | server memory with the file id maps loaded (card 187) | 1 |
 
 Each timing is the median of its runs. A row FAILS when the median is more than 30% worse than
 the baseline for the same size and box, or when it compared 0 items (or fewer than the library

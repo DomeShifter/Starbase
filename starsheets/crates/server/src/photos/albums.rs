@@ -133,6 +133,22 @@ pub(super) fn seen(a: &App, acc: &sharing::Access, id: &str) -> Option<Seen> {
     Some((id.to_string(), path.clone(), gps))
 }
 
+/// [`seen`] over a whole library: `dirs` keeps each folder's link check, so 19k pictures do not
+/// cost 19k walks down their folders, and no per-file call is made: the type is the snapshot's
+/// (`acc.file_paths`). Only for ids taken from the snapshot (card 187).
+pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::collections::HashMap<String, bool>) -> Option<Seen> {
+    let path = acc.file_paths.get(id)?;
+    if !acc.photo_allowed(&a.store, path)
+        || media_of(path).is_none()
+        || acc.file_role(id) < sharing::Role::View
+        || !a.store.safe_listed_in(path, dirs)
+    {
+        return None;
+    }
+    let gps = acc.file_role(id) >= sharing::Role::Edit && acc.folder_listed(&crate::store::parent_of(path));
+    Some((id.to_string(), path.clone(), gps))
+}
+
 /// Pictures as the listing shows them, newest first, and how many are still being read.
 pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>, u64) {
     let Some(svc) = service(&a.store) else { return (Vec::new(), 0) };

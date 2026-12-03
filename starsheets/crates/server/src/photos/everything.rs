@@ -6,7 +6,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{rows_of, seen};
+use super::albums::{rows_of, seen_in};
 use super::routes::{iso, mark_stars, photo_json, stack_raw_pairs, stars_of};
 use crate::{Shared, auth, blocking, error, send_json, sharing};
 
@@ -15,7 +15,8 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, me: Option<au
     let mine = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
-        acc.file_paths.keys().filter_map(|id| seen(a, &acc, id)).collect::<Vec<_>>()
+        let mut dirs = std::collections::HashMap::new();
+        acc.file_paths.keys().filter_map(|id| seen_in(a, &acc, id, &mut dirs)).collect::<Vec<_>>()
     })
     .await
     .unwrap_or_default();

@@ -1164,6 +1164,19 @@ impl Photos {
         let gone: Vec<&index::Row> = rows.values().filter(|r| !present.contains_key(&r.path) && covered(&r.path)).collect();
         let mut new: Vec<&String> = present.keys().filter(|p| !rows.contains_key(*p)).collect();
         new.sort();
+        // Pictures copied in by hand get their store ids now (card 187): the store no longer
+        // walks the NAS on every request, and Photos finds pictures by those ids.
+        let known = self.store.index();
+        let known: HashSet<&String> = known.values().collect();
+        let unknown: Vec<String> = new.iter().filter(|p| !known.contains(**p)).map(|p| (*p).clone()).collect();
+        if !unknown.is_empty() {
+            let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            match self.store.add_ids(&unknown) {
+                Ok(true) => crate::listcache::changed(),
+                Ok(false) => {}
+                Err(e) => eprintln!("Photos: can't give new pictures ids: {e}"),
+            }
+        }
         // Moves: a gone file and a new one with the same size and modified time, one each.
         let mut by_stat: HashMap<(u64, i64), Vec<&String>> = HashMap::new();
         for p in &new {

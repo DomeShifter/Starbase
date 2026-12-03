@@ -462,7 +462,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, q: 
     let screen = (size == decode::SCREEN).then(|| super::jxl::best(fmt == Some("best")));
     let file_id = id.clone();
     let path = blocking(app, move |a| -> Result<String, Response<Body>> {
-        let acc = sharing::Access::with_locked(&a.store, a.auth, me.as_ref());
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), true);
         if acc.file_role(&id) < sharing::Role::View {
             return match album.as_deref() {
                 Some(al) => super::shared_albums::pass(a, &me, al, &id).map(|(path, _)| path).ok_or_else(|| error(404, "no such album")),

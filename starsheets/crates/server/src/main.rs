@@ -303,6 +303,34 @@ fn named_cookie(headers: &HeaderMap, name: &str) -> Option<String> {
     })
 }
 
+/// Card 187: requests use the file ids kept in memory, so files put in or taken out by hand (over
+/// the network share) are found by a walk every few minutes (`STARBASE_REWALK_SECS`, default 180,
+/// 0 = never). The walk itself runs WITHOUT the store lock and at idle disk priority; only the
+/// differences are applied under the lock, each checked again first.
+fn rewalk_in_background(app: Shared) {
+    let secs = std::env::var("STARBASE_REWALK_SECS").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(180);
+    if secs == 0 {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("rewalk".into()).spawn(move || {
+        // Idle I/O class for this thread only (ioprio_set, IOPRIO_WHO_PROCESS with tid 0 = me).
+        // SAFETY: a plain syscall with integer arguments; failure only leaves the default priority.
+        unsafe {
+            libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+        }
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            let (files, folders) = app.store.walk();
+            let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+            match app.store.rewalk_merge(&files, &folders) {
+                Ok(true) => listcache::changed(),
+                Ok(false) => {}
+                Err(e) => eprintln!("background walk: {e}"),
+            }
+        }
+    });
+}
+
 /// Runs account work (Argon2 is slow) off the async threads, under the store lock.
 async fn blocking<T: Send + 'static>(app: &Shared, f: impl FnOnce(&App) -> T + Send + 'static) -> Option<T> {
     let app = app.clone();
@@ -3072,6 +3100,7 @@ async fn serve() {
         eprintln!("Can't use the folder {}: {e}", app.store.root.display());
         std::process::exit(1);
     }
+    rewalk_in_background(app.clone());
     println!("Starbase server {}: {} on :{port}, keeping {} versions", env!("CARGO_PKG_VERSION"), app.store.root.display(), app.store.keep);
     if !auth {
         println!("Sign-in is OFF (STARBASE_AUTH=off): anyone who can reach this port can read and change every file.");

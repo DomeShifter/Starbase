@@ -9,11 +9,27 @@
 //! With sign-in off everyone may do everything, as before.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use crate::auth::{self, User};
 use crate::store::Store;
+
+static ACCESS_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Moves on whenever anything that decides who may see what is saved (shares, Locked, extra
+/// folders, accounts, the id maps: every `Store::save_json`). Cached views ([`Access::cached`],
+/// card 188's photo lists) are keyed on it, so none outlives a change.
+pub fn access_gen() -> u64 {
+    ACCESS_GEN.load(Ordering::SeqCst)
+}
+
+pub(crate) fn bump_access_gen() {
+    ACCESS_GEN.fetch_add(1, Ordering::SeqCst);
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
@@ -194,6 +210,40 @@ impl Access {
         Self::build(store, auth, user, true)
     }
 
+    /// `with_locked`, from a short-lived cache (card 187): a screenful of thumbnails builds the
+    /// view once, not once per picture. The key holds the server folder, the person, the Locked
+    /// choice and [`access_gen`], which every saved setting and id change moves on, so nobody is
+    /// ever given another person's view, and a share removed counts on the very next request.
+    pub fn cached(store: &Store, auth: bool, user: Option<&User>, with_locked: bool) -> Arc<Access> {
+        type Key = (std::path::PathBuf, Option<String>, bool, bool, u64);
+        type Cache = Mutex<HashMap<Key, (Instant, Arc<Access>)>>;
+        static CACHE: LazyLock<Cache> = LazyLock::new(Default::default);
+        const KEEP: Duration = Duration::from_secs(120);
+        const MAX: usize = 64;
+        // The count is read BEFORE the view is built: a change racing the build leaves the
+        // result under the old count, never used again.
+        // Locked is open for a while in memory only (not a saved setting), so its state right
+        // now is part of the key; the view is built with that same state, so a Locked closing
+        // mid-build can only hide more, never show a closed Locked's pictures.
+        let open = with_locked && user.is_some_and(|u| crate::photos::locked::is_open(&u.username, true));
+        let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen());
+        if let Some((at, acc)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
+            *at = Instant::now();
+            return acc.clone();
+        }
+        let acc = Arc::new(Self::build(store, auth, user, open));
+        let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let now = access_gen();
+        cache.retain(|k, (at, _)| k.4 == now && at.elapsed() < KEEP);
+        if cache.len() >= MAX {
+            cache.clear();
+        }
+        if key.4 == now {
+            cache.insert(key, (Instant::now(), acc.clone()));
+        }
+        acc
+    }
+
     fn build(store: &Store, auth: bool, user: Option<&User>, with_mine: bool) -> Access {
         let all = load(store);
         let group = |g: &str| -> HashMap<String, Share> {
@@ -207,14 +257,14 @@ impl Access {
             .unwrap_or_default();
         let allowed = |path: &str| !crate::mounts::private_path(path) || private_roots.iter().any(|root| crate::mounts::within(path, root));
         let folder_ids: HashMap<String, String> =
-            store.synced_folders().unwrap_or_default().into_iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p, id)).collect();
+            store.folder_index().iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
         let by_id = group("folders");
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
         let mut hidden = crate::photos::locked::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
         let file_paths = store
-            .synced_index()
-            .unwrap_or_default()
-            .into_iter()
+            .index()
+            .iter()
+            .map(|(id, p)| (id.clone(), p.clone()))
             .filter(|(id, p)| {
                 if !allowed(p) {
                     hidden.insert(id.clone());
