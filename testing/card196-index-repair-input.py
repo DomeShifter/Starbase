@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-03T08:33:44Z
+# Last updated: 2026-12-03T08:38:20Z
 """Card 196 real input: Photos repairs a damaged index from last night's copy.
 
 Phases (the server restart between them is done by the caller: stop the container, damage
@@ -138,8 +138,9 @@ def ui(base, browser, st=None):
         else:
             rec(f"{browser}: no repaired note after a fresh index", not note, note)
         bar, bsz = tg().get("photos:bar-count"), sz().get("photos:bar-count")
+        # Fresh index: no note and no "preparing", so the bar line is empty by design (the folder header has the count).
         vw = s.pg.viewport_size or {"width": 1280, "height": 720}
-        if rec(f"{browser}: bar note drawn", bar and bsz, f"{bar} {bsz}"):
+        if st and rec(f"{browser}: bar note drawn", bar and bsz, f"{bar} {bsz}"):
             left, right = bar[0] - bsz[0] / 2, bar[0] + bsz[0] / 2
             rec(f"{browser}: note text >=12 px tall", bsz[1] >= 12, bsz)
             rec(f"{browser}: note not clipped (inside window)", left >= 0 and right <= vw["width"], (round(left), round(right), vw["width"]))
