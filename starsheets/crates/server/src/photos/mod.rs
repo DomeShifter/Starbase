@@ -255,12 +255,21 @@ fn on_network(path: &Path) -> bool {
     NET.contains(&(s.f_type as i64))
 }
 
-/// This thread at low CPU priority and idle I/O priority (Linux: both are per thread).
-fn low_priority() {
-    // SAFETY: system calls that only change this thread's own priority.
+/// Lower this thread's CPU priority (nice 10).
+fn nice_thread() {
+    // SAFETY: a system call that only changes this thread's own priority.
     unsafe {
         let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         libc::setpriority(libc::PRIO_PROCESS, tid, 10);
+    }
+}
+
+/// This thread at low CPU priority and idle I/O priority (Linux: both are per thread).
+fn low_priority() {
+    nice_thread();
+    // SAFETY: a system call that only changes this thread's own IO priority.
+    unsafe {
+        let tid = libc::syscall(libc::SYS_gettid) as libc::id_t;
         // ioprio_set(IOPRIO_WHO_PROCESS, this thread, IOPRIO_CLASS_IDLE << 13)
         libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
     }
@@ -1248,7 +1257,11 @@ impl Photos {
     /// in folders nobody has opened) get them too. Low priority, a small batch at a time with a
     /// pause between files; videos already read are never read again (`video_read`).
     fn video_filler(self: Arc<Self>) {
-        low_priority();
+        // CPU only, not idle IO: this thread takes the index lock to save each result, and an
+        // idle-IO write stalled behind other disk work held it for seconds (a folder listing
+        // took 8.6 s during the fill on a busy test box, 22 ms after it). The pause between
+        // files already keeps the reads light.
+        nice_thread();
         let nap = |d: Duration| {
             let end = Instant::now() + d;
             while !self.stopped() && Instant::now() < end {
