@@ -6,7 +6,7 @@
 /// The address parameter naming an account window to open when Drive loads.
 pub const ACCOUNT_PARAM: &str = "ss_account";
 
-/// The account windows another page may open through the address: "Your name and colour" (after
+/// The account windows another page may open through the address: "Your profile" (after
 /// confirming who you are at the sign-in service) and Settings.
 pub const ACCOUNT_PAGES: &[&str] = &["profile", "settings"];
 

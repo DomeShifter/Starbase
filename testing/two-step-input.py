@@ -24,6 +24,14 @@ def opener(base, user, pw):
     st, _ = call("POST", "/api/login", {"username": user, "password": pw}); assert st == 200, f"login {user} {st}"
     return call
 
+def sec_clip(s):
+    """The Sign-in and security window's visible scroll box (hook targets security:view:min/max): click_text
+    wheel-scrolls a target inside it first, like a person, instead of clicking below the fold."""
+    tg = (s.snapshot() or {}).get("targets") or {}
+    a, b = tg.get("security:view:min"), tg.get("security:view:max")
+    assert a and b, "security:view:min/max targets missing: is the Sign-in and security window open?"
+    return (a[0], a[1] + 4, b[0], b[1] - 4)
+
 def next_step(): time.sleep(31 - time.time() % 30 + 0.5)
 
 def run(br, testn):
@@ -43,9 +51,9 @@ def run(br, testn):
             except Exception as e: print("resp", e)
         s.pg.on("response", onresp)
         s.sign_in(u1, PW); s.open("drive")
-        s.click_text("account:avatar"); s.click_text("Two-step sign-in…"); s.wait_text("2fa:turn-on"); s.shot(f"{br}-1-dialog")
-        s.click_text("2fa:turn-on"); s.pg.wait_for_timeout(1500); s.wait_text("2fa:confirm"); s.shot(f"{br}-2-qr")
-        sec = cap["secret"]; s.click_text("2fa:code"); typ(totp(sec)); s.click_text("2fa:confirm")
+        s.click_text("account:avatar"); s.click_text("Sign-in and security…"); s.wait_text("2fa:turn-on"); s.shot(f"{br}-1-dialog")
+        s.click_text("2fa:turn-on", clip=sec_clip(s)); s.pg.wait_for_timeout(1500); s.wait_text("2fa:confirm"); s.shot(f"{br}-2-qr")
+        sec = cap["secret"]; s.click_text("2fa:code", clip=sec_clip(s)); typ(totp(sec)); s.click_text("2fa:confirm", clip=sec_clip(s))
         for _ in range(50):
             if cap.get("codes"): break
             s.pg.wait_for_timeout(200)
@@ -66,10 +74,10 @@ def run(br, testn):
         ok = form(totp(sec))
         if not ok: next_step(); ok = form(totp(sec))
         rec("totp sign-in for turn-off", ok)
-        s.open("drive"); s.click_text("account:avatar"); s.click_text("Two-step sign-in…"); s.wait_text("2fa:turn-off")
-        s.click_text("2fa:code"); typ("000000"); s.click_text("2fa:turn-off"); s.pg.wait_for_timeout(2500)
+        s.open("drive"); s.click_text("account:avatar"); s.click_text("Sign-in and security…"); s.wait_text("2fa:turn-off")
+        s.click_text("2fa:code", clip=sec_clip(s)); typ("000000"); s.click_text("2fa:turn-off", clip=sec_clip(s)); s.pg.wait_for_timeout(2500)
         rec("wrong code refused when turning off", cap.get("off") and cap["off"][-1] >= 400, cap.get("off")); s.shot(f"{br}-5-wrong-off")
-        s.pg.wait_for_timeout(int((31 - time.time() % 30) * 1000)); s.click_text("2fa:code"); s.key("ctrl+a"); typ(totp(sec)); s.click_text("2fa:turn-off"); s.pg.wait_for_timeout(2500)
+        s.pg.wait_for_timeout(int((31 - time.time() % 30) * 1000)); s.click_text("2fa:code", clip=sec_clip(s)); s.key("ctrl+a"); typ(totp(sec)); s.click_text("2fa:turn-off", clip=sec_clip(s)); s.pg.wait_for_timeout(2500)
         rec("user turns two-step off", cap["off"][-1] == 200, cap["off"]); s.shot(f"{br}-6-off")
         out(); s.sign_in(u1, PW); rec("password-only sign-in after off", s.signed_in()); out()
         # owner turns off U2's two-step
