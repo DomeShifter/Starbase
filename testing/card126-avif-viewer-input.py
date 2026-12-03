@@ -5,6 +5,8 @@ Drive picture preview (dimmed Drive, 'Open with' chip, zoom bar). Chromium + Fir
 Uploads Sky.png and Sky.avif to a new folder, selects and presses Enter on the AVIF, checks the
 Photos viewer shows it at 1024 px from the file itself (the server can't draw AVIF yet), that the
 old preview stays closed, and that the arrow keys step between the two pictures ('1 of 2').
+Step B (old viewer deleted): a picture from another folder, from search, a text file and the
+Photos library (other_paths).
 Needs Pillow with AVIF support (Pillow >= 11.2 wheels): fails loudly if it can't write one.
 """
 import argparse
@@ -67,6 +69,38 @@ def close_viewer(s, tag):
     assert s.snapshot("home.preview") is None, f"{tag}: a preview was left open after Escape"
 
 
+def other_paths(s, base, folder, ids, tag):
+    """Card 126 step B (old picture viewer deleted): every other way into a picture also gives the
+    Photos viewer, a text file still gets Drive's own preview, and the Photos library opens nothing extra."""
+    requests = s.pg.request
+    other = requests.post(f"{base}/api/folders?name=Other%20{int(time.time() * 1000) % 1000000}").json()["path"]
+    far = requests.post(f"{base}/api/files?folder={quote(other)}&name=Far.png&as_is=1", data=picture("PNG", "#808020")).json()["id"]
+    note = requests.post(f"{base}/api/files?folder={quote(folder)}&name=note.txt&as_is=1", data=b"hello from card 126").json()["id"]
+    s.hook("home:refresh"); time.sleep(2)
+    # A picture that is not in the folder shown (a link or the hook): the Photos viewer, on that picture alone.
+    s.hook("home:preview", id=far)
+    assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == far, secs=20), f"{tag}: Far.png (other folder) did not open in the Photos viewer"
+    assert s.snapshot("home.preview") is None, f"{tag}: the older Drive preview opened for Far.png"
+    close_viewer(s, tag)
+    # Search results: double-click a picture found by search.
+    s.hook("home:search", text="Sky"); time.sleep(2)
+    open_and_check(s, ids, "Sky.png", [], tag)
+    close_viewer(s, tag)
+    s.hook("home:search", text=""); time.sleep(1)
+    # A text file still opens in Drive's preview (not a picture: untouched).
+    s.hook("home:preview", id=note)
+    assert s.wait_for(lambda: (s.snapshot("home.preview.shown") == "text"), secs=20), f"{tag}: note.txt preview: {s.snapshot('home.preview')}"
+    assert s.snapshot("home.photos.viewer") is None, f"{tag}: note.txt opened the Photos viewer"
+    s.hook("home:preview:close"); time.sleep(1)
+    # Photos library on screen: a picture asked for from Drive opens nothing over it (Photos has its own viewer).
+    s.hook("home:photos", on=True); time.sleep(3)
+    s.hook("home:preview", id=ids["Sky.jpg"]); time.sleep(2)
+    assert s.snapshot("home.preview") is None, f"{tag}: the older Drive preview opened over Photos"
+    s.shot(f"card126-{tag}-photos-library")
+    s.hook("home:photos", on=False); time.sleep(2)
+    print(f"PASS {tag}: other folder, search, text file and Photos library paths (step B)", flush=True)
+
+
 def run(browser, testn, width):
     tag = f"{browser}-{width}"
     avif = picture("AVIF", "#c03155")  # raises if this Pillow can't write AVIF: a FAIL, not a skip
@@ -104,6 +138,7 @@ def run(browser, testn, width):
             close_viewer(s, tag)
         s.shot(f"card126-{tag}-drive-after")
         print(f"PASS {tag}: .avif/.png/.jpg from Drive open in the Photos viewer (double-click), arrows step, Escape back, older preview never shown", flush=True)
+        other_paths(s, base, folder, ids, tag)
         smoke(s, base, folder, width, tag)
 
 
@@ -113,7 +148,7 @@ if __name__ == "__main__":
     parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/card126-avif-viewer", shots_to=str(Path.home() / ".cache/starbase-shots/b126a")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/card126-avif-viewer", shots_to=str(Path.home() / ".cache/starbase-shots/b126")))
     for browser in ("chromium", "firefox"):
         for width in (1280, 640):
             run(browser, args.testn, width)

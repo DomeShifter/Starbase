@@ -88,6 +88,12 @@ pub(super) fn order(n: usize, shuffle: bool, first: usize, seed: u64) -> Vec<usi
     o
 }
 
+/// Scale that shows a picture whole: 1.0 (one image pixel per CSS pixel) unless it is too big for
+/// the window, then scaled down to fit. Small pictures are never scaled up.
+pub(super) fn fit_scale(area: Vec2, img: Vec2) -> f32 {
+    (area.x / img.x).min(area.y / img.y).min(1.0)
+}
+
 /// What a finished sideways drag of `dx` points does: -1 back, 1 on, 0 nothing.
 pub(super) fn swipe(dx: f32) -> i32 {
     if dx <= -SWIPE {
@@ -497,7 +503,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let is_video = p.is_video();
         // Bigger on screen than the 1024 copy: the 2560 screen copy (never the original).
         let want_screen = pm.in_library() && !is_video && !v.raw && {
-            let fit = super::filepreview::fit_scale(area.size(), vec2(pw, ph));
+            let fit = fit_scale(area.size(), vec2(pw, ph));
             pw * fit * v.zoom * ctx.pixels_per_point() > LARGE as f32 + 1.0 && pw.max(ph) > LARGE as f32
         };
         if want_screen {
@@ -569,7 +575,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 let [tw, th] = t.size();
                 // The texture's own shape when the listing had no size (not read yet).
                 let (w, h) = if p_has_size(pw, ph) { (pw, ph) } else { (tw as f32, th as f32) };
-                let fit = super::filepreview::fit_scale(area.size(), vec2(w, h));
+                let fit = fit_scale(area.size(), vec2(w, h));
                 v.scale = fit * v.zoom;
                 let size = vec2(w, h) * fit * v.zoom;
                 // Keep the picture over the middle: no panning past its edges.
@@ -1873,6 +1879,13 @@ fn download(id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn small_pictures_stay_at_100_and_big_ones_shrink() {
+        use egui::vec2;
+        assert_eq!(super::fit_scale(vec2(1000.0, 800.0), vec2(200.0, 100.0)), 1.0);
+        assert_eq!(super::fit_scale(vec2(1000.0, 800.0), vec2(2000.0, 400.0)), 0.5);
+    }
+
     /// The header's Slideshow starts the slideshow with its strip showing, as the viewer's ⋮
     /// row does (card 170 verify fault A: it opened the viewer with `show` false).
     #[test]
