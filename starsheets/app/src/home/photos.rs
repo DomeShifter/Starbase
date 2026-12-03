@@ -87,6 +87,71 @@ const BUDGET: usize = 256 * 1024 * 1024;
 /// A picture's texture: (file id, size).
 pub(super) type Key = (String, u32);
 
+/// Card 191 (C1): the pictures shown, behind a wrapper whose every change bumps a counter, so
+/// the date order and the grid layouts are worked out again only when the list changed (they
+/// used to be checked or rebuilt every frame). Reading is free; any `&mut` access (a change to
+/// one picture's date, a delete, a sort, a new list) gets a new number. Nothing can forget it.
+#[derive(Clone, Debug)]
+pub(super) struct PicList {
+    pics: Vec<Pic>,
+    version: u64,
+}
+
+/// The next list number: unique across every list, so a list put in place of another never
+/// looks unchanged.
+fn next_gen() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl PicList {
+    /// The list's number: changes whenever the list or any picture in it may have changed.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+}
+
+impl Default for PicList {
+    fn default() -> Self {
+        Self { pics: Vec::new(), version: next_gen() }
+    }
+}
+
+impl std::ops::Deref for PicList {
+    type Target = Vec<Pic>;
+    fn deref(&self) -> &Vec<Pic> {
+        &self.pics
+    }
+}
+
+impl std::ops::DerefMut for PicList {
+    fn deref_mut(&mut self) -> &mut Vec<Pic> {
+        self.version = next_gen();
+        &mut self.pics
+    }
+}
+
+impl From<Vec<Pic>> for PicList {
+    fn from(pics: Vec<Pic>) -> Self {
+        Self { pics, version: next_gen() }
+    }
+}
+
+impl FromIterator<Pic> for PicList {
+    fn from_iter<I: IntoIterator<Item = Pic>>(iter: I) -> Self {
+        Self::from(iter.into_iter().collect::<Vec<_>>())
+    }
+}
+
+impl<'a> IntoIterator for &'a PicList {
+    type Item = &'a Pic;
+    type IntoIter = std::slice::Iter<'a, Pic>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.pics.iter()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Pic {
     pub id: String,
@@ -376,6 +441,11 @@ pub const LOCKED_HINT_KEY: &str = "starsheets_home_photos_hint_locked";
 /// The one-time note shown above the pictures in Photo Mode.
 pub const LOCKED_HINT: &str = "Hide private pictures: right-click a picture and choose Move to Locked folder. Find them under Locked on the left.";
 
+/// What the flat grid's layout was built for: width, the list's number, the shapes' number.
+type FlatKey = (u32, u64, u64);
+/// The flat grid's layout: each picture's ratio, the rows, each row's top, the height.
+type FlatLayout = (Vec<f32>, Vec<justify::Row>, Vec<f32>, f32);
+
 pub(super) struct PhotoMode {
     /// The switch: show folders as photos.
     pub on: bool,
@@ -394,7 +464,7 @@ pub(super) struct PhotoMode {
     below: empty::Below,
     pub sub: bool,
     pub newest_first: bool,
-    pub pics: Vec<Pic>,
+    pub pics: PicList,
     /// A copy just made in the editor: the viewer opens it as soon as the listing has it.
     pub open_when_listed: Option<String>,
     pub enabled: Option<bool>,
@@ -419,6 +489,13 @@ pub(super) struct PhotoMode {
     /// The real width / height of pictures whose thumbnail has loaded and differs from the
     /// listing's (turned by EXIF or by an edit): the grid lays out with it.
     ratios: HashMap<String, f32>,
+    /// Bumped whenever `ratios` changes (card 191: the flat grid's layout is kept until then).
+    ratios_gen: u64,
+    /// The flat grid's layout and what it was built for (card 191: it was rebuilt for every
+    /// picture every frame).
+    flat: Option<(FlatKey, std::rc::Rc<FlatLayout>)>,
+    /// How many times the flat layout was built (test hook: an idle frame adds none).
+    pub flat_builds: u64,
     /// Rotations asked for and not yet answered, and the ones that worked (one Undo for all).
     turning: (usize, Vec<super::undo::Step>),
     failed: HashSet<Key>,
@@ -503,7 +580,7 @@ impl Default for PhotoMode {
             // With the Library (`Shell::default`'s scope).
             sub: true,
             newest_first: true,
-            pics: Vec::new(),
+            pics: PicList::default(),
             open_when_listed: None,
             enabled: None,
             can_enable: false,
@@ -524,6 +601,9 @@ impl Default for PhotoMode {
             asking: HashSet::new(),
             retry_at: HashMap::new(),
             ratios: HashMap::new(),
+            ratios_gen: 0,
+            flat: None,
+            flat_builds: 0,
             turning: (0, Vec::new()),
             failed: HashSet::new(),
             frame: 0,
@@ -570,7 +650,7 @@ impl PhotoMode {
     pub fn open_from_drive(&mut self, pictures: Vec<Pic>, index: usize) {
         self.drive_viewer = true;
         self.viewer = Some(Viewer::new(index, pictures.len()));
-        self.pics = pictures;
+        self.pics = pictures.into();
         self.info_detail = None;
         self.info_edit = None;
         self.info_faces = None;
@@ -1313,6 +1393,7 @@ impl PhotoMode {
                 let was = self.pics.iter().find(|p| p.id == id).map_or(4.0 / 3.0, |p| self.ratio_of(p));
                 self.edited(&id, v);
                 self.ratios.insert(id.clone(), 1.0 / was);
+                self.ratios_gen += 1;
                 self.turning.1.push(super::undo::Step::Rotate { id, left });
             }
             Err(e) => self.error = Some(format!("Couldn't turn the picture: {e}")),
@@ -1330,6 +1411,7 @@ impl PhotoMode {
     pub fn edited(&mut self, id: &str, v: Option<String>) {
         self.tex.forget(id);
         self.ratios.remove(id);
+        self.ratios_gen += 1;
         for p in self.pics.iter_mut().filter(|p| p.id == id) {
             if v.is_some() {
                 p.v = v.clone();
@@ -1498,12 +1580,27 @@ impl PhotoMode {
         self.alb.tab == albums::Tab::Photos && self.in_library() && self.open_album().is_none() && !self.locked_tab()
     }
 
-    /// The plain justified grid (no headings).
-    fn flat_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, Hit)> {
-        let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
+    /// The flat grid's layout for `width`: kept until the width, the list (any change, through
+    /// `PicList`) or a picture's shape changes (card 191: it was rebuilt every frame).
+    fn flat_layout(&mut self, width: f32) -> std::rc::Rc<FlatLayout> {
+        let key = (width.to_bits(), self.pics.version(), self.ratios_gen);
+        if let Some(f) = self.flat.as_ref().filter(|f| f.0 == key) {
+            return f.1.clone();
+        }
         let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
         let rows = justify::rows(&ratios, width, justify::target_for(width), GAP);
         let (tops, total) = justify::offsets(&rows, GAP);
+        let l = std::rc::Rc::new((ratios, rows, tops, total));
+        self.flat = Some((key, l.clone()));
+        self.flat_builds += 1;
+        l
+    }
+
+    /// The plain justified grid (no headings).
+    fn flat_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, Hit)> {
+        let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
+        let layout = self.flat_layout(width);
+        let (ratios, rows, tops, total) = (&layout.0, &layout.1, &layout.2, layout.3);
         let mut hit = None;
         let mut seen = 0..0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
@@ -1610,6 +1707,7 @@ impl PhotoMode {
             let listed = justify::ratio(self.pics[i].width, self.pics[i].height);
             if self.ratios.get(&id).map_or((real / listed - 1.0).abs() > 0.02, |r| (real / r - 1.0).abs() > 0.02) {
                 self.ratios.insert(id, real);
+                self.ratios_gen += 1;
             }
         } else if self.pics[i].is_video() {
             painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::VIDEO_BOX));
@@ -1809,6 +1907,7 @@ impl PhotoMode {
             "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),
             "countLines": count_lines,
             "library": self.dated_state(),
+            "flat_builds": self.flat_builds,
             "tree": {
                 "tree": self.ftree.snapshot(),
                 "side": self.tree_side.map(|s| s.word()),
@@ -1961,6 +2060,73 @@ pub(crate) async fn decode_web(bytes: Vec<u8>, max: u32) -> Option<egui::ColorIm
 
 #[cfg(test)]
 mod tests {
+    /// Card 191 (C1): five pictures a day apart, newest first, each its own id.
+    fn five() -> super::PhotoMode {
+        let mut pm = super::PhotoMode { newest_first: true, ..Default::default() };
+        pm.pics = (0..5)
+            .map(|i| super::Pic { id: format!("p{i}"), modified: 1_000_000_000 - i * 86_400, width: 300, height: 200, ..Default::default() })
+            .collect();
+        pm
+    }
+
+    fn ids(pm: &super::PhotoMode) -> Vec<String> {
+        pm.pics.iter().map(|p| p.id.clone()).collect()
+    }
+
+    /// Card 191 (C1): the middle picture's date changes, deep in a list whose length, first and
+    /// last picture stay the same: the order and the layout are worked out again.
+    #[test]
+    fn a_changed_date_in_the_middle_rebuilds_the_order_and_layout() {
+        let mut pm = five();
+        pm.keep_in_order(0);
+        assert_eq!(ids(&pm), ["p0", "p1", "p2", "p3", "p4"]);
+        let n = pm.pics.version();
+        pm.keep_in_order(0);
+        assert_eq!(pm.pics.version(), n, "an unchanged list is only read, not touched");
+        let builds = pm.flat_builds;
+        pm.flat_layout(800.0);
+        pm.flat_layout(800.0);
+        assert_eq!(pm.flat_builds, builds + 1, "an idle frame keeps the layout");
+        // The middle picture becomes the newest; same count, same first and last picture.
+        pm.pics[2].modified = 1_000_000_000 + 86_400;
+        pm.keep_in_order(0);
+        assert_eq!(ids(&pm), ["p2", "p0", "p1", "p3", "p4"], "put in order again");
+        pm.flat_layout(800.0);
+        assert_eq!(pm.flat_builds, builds + 2, "the layout is rebuilt");
+        // A changed shape in the middle (same count again): rebuilt too.
+        pm.pics[3].width = 100;
+        pm.flat_layout(800.0);
+        assert_eq!(pm.flat_builds, builds + 3);
+        assert!((pm.flat_layout(800.0).0[3] - 0.5).abs() < 1e-3, "the new shape is used");
+    }
+
+    /// Card 191: a wider or narrower window lays the grid out again.
+    #[test]
+    fn a_window_resize_rebuilds_the_layout() {
+        let mut pm = five();
+        let builds = pm.flat_builds;
+        let narrow = pm.flat_layout(400.0).1.len();
+        let wide = pm.flat_layout(2400.0).1.len();
+        assert_eq!(pm.flat_builds, builds + 2, "one build per width");
+        assert!(wide < narrow, "fewer rows when wider ({wide} vs {narrow})");
+        pm.flat_layout(2400.0);
+        assert_eq!(pm.flat_builds, builds + 2, "the same width keeps it");
+    }
+
+    /// Card 191: deleting one picture lays the grid out again without it.
+    #[test]
+    fn deleting_a_picture_rebuilds_the_layout() {
+        let mut pm = five();
+        pm.keep_in_order(0);
+        assert_eq!(pm.flat_layout(800.0).0.len(), 5);
+        let builds = pm.flat_builds;
+        pm.pics.retain(|p| p.id != "p2");
+        assert_eq!(pm.flat_layout(800.0).0.len(), 4, "the deleted picture is gone from the layout");
+        assert_eq!(pm.flat_builds, builds + 1);
+        pm.keep_in_order(0);
+        assert_eq!(ids(&pm), ["p0", "p1", "p3", "p4"]);
+    }
+
     /// Card 181 F5: search results in the library sit under day headings like the library.
     #[test]
     fn search_results_keep_the_day_headings() {

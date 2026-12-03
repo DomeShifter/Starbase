@@ -285,20 +285,18 @@ impl Home {
                 self.list_ui(ui, &order, &mut clicked_item);
             } else if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
                 // Folders mixed in with files: everything as cards, in the sort's order.
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(house::M, house::M);
-                    for item in &order {
-                        match item {
-                            Item::Folder(p) => {
-                                if let Some(f) = folders.iter().find(|f| f.path == *p).cloned() {
-                                    self.folder_card(ui, &f, &mut clicked_item);
-                                }
-                            }
-                            Item::File(id) => {
-                                if let Some(f) = files.iter().find(|f| f.id == *id).cloned() {
-                                    self.file_card(ui, &ctx, &f, &mut clicked_item);
-                                }
-                            }
+                let fo: HashMap<&str, &FolderRow> = folders.iter().map(|f| (f.path.as_str(), f)).collect();
+                let fi: HashMap<&str, &FileRow> = files.iter().map(|f| (f.id.as_str(), f)).collect();
+                let typing = self.typing_at(&order);
+                self.tile_grid(ui, order.len(), typing, |h, ui, i| match &order[i] {
+                    Item::Folder(p) => {
+                        if let Some(f) = fo.get(p.as_str()) {
+                            h.folder_card(ui, f, &mut clicked_item);
+                        }
+                    }
+                    Item::File(id) => {
+                        if let Some(f) = fi.get(id.as_str()) {
+                            h.file_card(ui, &ctx, f, &mut clicked_item);
                         }
                     }
                 });
@@ -317,12 +315,8 @@ impl Home {
                 if !files.is_empty() {
                     house::label(ui, "Files", "");
                     ui.add_space(house::S);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(house::M, house::M);
-                        for f in &files {
-                            self.file_card(ui, &ctx, f, &mut clicked_item);
-                        }
-                    });
+                    let typing = self.typing_at(&files.iter().map(|f| Item::File(f.id.clone())).collect::<Vec<_>>());
+                    self.tile_grid(ui, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
                 }
             }
             self.search_cut_note(ui);
@@ -741,6 +735,44 @@ impl Home {
         self.found.get(id).map(String::as_str).filter(|s| !s.is_empty())
     }
 
+    /// Where in `order` a name is waiting to be typed (a new folder): it is always drawn.
+    fn typing_at(&self, order: &[Item]) -> Option<usize> {
+        self.renaming.as_ref().filter(|r| r.2).and_then(|r| order.iter().position(|x| *x == r.0))
+    }
+
+    /// Card 191: `n` cards of one size in rows that wrap, as `horizontal_wrapped` lays them out,
+    /// but only the rows on screen are drawn (the rest is empty space of the same height), so a
+    /// folder of 5,000 files scrolls smoothly. `typing`: a card that must be drawn (scrolled to).
+    fn tile_grid(&mut self, ui: &mut Ui, n: usize, typing: Option<usize>, mut draw: impl FnMut(&mut Self, &mut Ui, usize)) {
+        let (cw, ch, _) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let gap = house::M;
+        let per = starbase_design::virt::per_row(ui.available_width(), cw, gap);
+        let rows = n.div_ceil(per);
+        let step = ch + gap;
+        let top = ui.cursor().top();
+        let clip = ui.clip_rect();
+        let mut seen = starbase_design::virt::rows_in(clip.top() - top, clip.bottom() - top, step, rows, 2);
+        if let Some(r) = typing.map(|i| i / per)
+            && !seen.contains(&r)
+        {
+            ui.scroll_to_rect(Rect::from_min_size(egui::pos2(ui.cursor().left(), top + r as f32 * step), vec2(cw, ch)), None);
+            seen = seen.start.min(r)..seen.end.max(r + 1);
+        }
+        self.drive_rows_drawn = seen.len();
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = vec2(gap, gap);
+            ui.add_space(seen.start as f32 * step);
+            for r in seen.clone() {
+                ui.horizontal(|ui| {
+                    for i in r * per..((r + 1) * per).min(n) {
+                        draw(self, ui, i);
+                    }
+                });
+            }
+            ui.add_space((rows - seen.end) as f32 * step);
+        });
+    }
+
     pub(super) fn list_ui(&mut self, ui: &mut Ui, order: &[Item], clicked_item: &mut bool) {
         let w = ui.available_width() - 8.0;
         let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
@@ -776,7 +808,22 @@ impl Home {
             }
         }
         ui.painter().hline(h.x_range(), h.bottom(), Stroke::new(1.0, theme::divider()));
-        let rows: Vec<ListRow> = order
+        // Card 191: only the rows on screen (and a few either side) are built and drawn; the
+        // others are empty space of the same height, so a folder of 5,000 files scrolls smoothly.
+        let step = ROW + ui.spacing().item_spacing.y;
+        let top = ui.cursor().top();
+        let clip = ui.clip_rect();
+        let mut seen = starbase_design::virt::rows_in(clip.top() - top, clip.bottom() - top, step, order.len(), 4);
+        // A name being typed (a new folder) is always on screen: scroll to it if it is not.
+        if let Some(i) = self.typing_at(order)
+            && !seen.contains(&i)
+        {
+            ui.scroll_to_rect(Rect::from_min_size(egui::pos2(ui.cursor().left(), top + i as f32 * step), vec2(w, ROW)), None);
+            seen = seen.start.min(i)..seen.end.max(i + 1);
+        }
+        self.drive_rows_drawn = seen.len();
+        ui.add_space(seen.start as f32 * step);
+        let rows: Vec<ListRow> = order[seen.clone()]
             .iter()
             .filter_map(|item| match item {
                 Item::Folder(p) => self.folder(p).map(|f| {
@@ -886,6 +933,7 @@ impl Home {
             }
             self.interact(ui, &item, &resp, clicked_item);
         }
+        ui.add_space((order.len() - seen.end) as f32 * step);
     }
 
     /// The rename box over `rect` if `item` is being renamed; true when it is.

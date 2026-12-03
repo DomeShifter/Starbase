@@ -460,6 +460,64 @@ pub fn share_of(relpath: &str) -> Option<String> {
     (parts.len() > 3 && parts[1] == crate::mounts::DIRECTORY).then(|| parts[..3].join("/"))
 }
 
+/// A Notes notebook (card 125): a `.notes` file.
+fn is_notebook(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("notes"))
+}
+
+/// The biggest notebook the Notes app opens (25 MB); bigger files get no count.
+const NOTEBOOK_MAX: u64 = 25 * 1024 * 1024;
+
+/// A notebook row gets "notes": its active-note count (Notes side menu).
+fn add_notebook_count(row: &mut Value, path: &str, full: &Path, version: &str, len: u64) {
+    if is_notebook(path)
+        && let Some(n) = notebook_count(full, version, len)
+    {
+        row["notes"] = json!(n);
+    }
+}
+
+/// How many active notes (not archived, not in the Bin) a notebook holds, for the count on every
+/// notebook in the Notes side menu, so the file list carries a number, never note bodies. Read
+/// once per file version and remembered, so listing again costs a map lookup.
+fn notebook_count(full: &Path, version: &str, len: u64) -> Option<usize> {
+    type Seen = HashMap<PathBuf, (String, Option<usize>)>;
+    static SEEN: std::sync::LazyLock<std::sync::Mutex<Seen>> = std::sync::LazyLock::new(Default::default);
+    if len > NOTEBOOK_MAX {
+        return None;
+    }
+    if let Some((v, n)) = SEEN.lock().ok()?.get(full)
+        && v == version
+    {
+        return *n;
+    }
+    let n = fs::read(full).ok().and_then(|b| count_active_notes(&b));
+    let mut seen = SEEN.lock().ok()?;
+    if seen.len() > 4096 {
+        seen.clear();
+    }
+    seen.insert(full.to_path_buf(), (version.to_string(), n));
+    n
+}
+
+/// Active notes in a notebook file's bytes: a note without a "state" is active (the app's
+/// default). None when it isn't a notebook.
+fn count_active_notes(bytes: &[u8]) -> Option<usize> {
+    #[derive(serde::Deserialize)]
+    struct Note {
+        #[serde(default)]
+        state: Option<String>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Book {
+        format: u32,
+        #[serde(default)]
+        notes: Vec<Note>,
+    }
+    let book: Book = serde_json::from_slice(bytes).ok()?;
+    (book.format > 0).then(|| book.notes.iter().filter(|n| n.state.as_deref().is_none_or(|s| s == "active")).count())
+}
+
 #[cfg(test)]
 thread_local! {
     /// Tests: pretend every Bin move crosses disks.
@@ -858,10 +916,13 @@ impl Store {
                 id
             });
             let (secs, ns) = mtime(&m);
-            out.push(json!({
+            let version = format!("{ns:x}-{:x}", m.len());
+            let mut row = json!({
                 "id": id, "name": base_of(path), "folder": parent_of(path), "modified": secs,
-                "size": m.len(), "version": format!("{ns:x}-{:x}", m.len()),
-            }));
+                "size": m.len(), "version": version,
+            });
+            add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
+            out.push(row);
         }
         if changed {
             self.save_index(index)?;
@@ -1437,11 +1498,15 @@ impl Store {
             for path in &files {
                 let m = fs::metadata(self.full(path))?;
                 let (secs, ns) = mtime(&m);
-                out.push(json!({
+                let version = format!("{ns:x}-{:x}", m.len());
+                let mut row = json!({
                     "id": by_path.get(path).map(|s| s.as_str()).unwrap_or(""),
                     "name": base_of(path), "folder": parent_of(path), "modified": secs,
-                    "size": m.len(), "version": format!("{ns:x}-{:x}", m.len()),
-                }));
+                    "size": m.len(), "version": version,
+                });
+                // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
+                add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
+                out.push(row);
             }
             if self.spaces {
                 let by_path: HashMap<String, String> = self.synced_folders()?.into_iter().map(|(id, path)| (path, id)).collect();
@@ -2139,6 +2204,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn card125_notebook_count_is_active_notes_and_follows_the_file_version() {
+        let book = br#"{"format":1,"notes":[{"id":"a","text":"long body"},{"id":"b","state":"active"},{"id":"c","state":"archived"},{"id":"d","state":"binned"}]}"#;
+        assert_eq!(count_active_notes(book), Some(2), "archived and binned notes are not counted");
+        assert_eq!(count_active_notes(br#"{"format":1}"#), Some(0));
+        assert_eq!(count_active_notes(br#"{"format":0,"notes":[]}"#), None, "not a notebook");
+        assert_eq!(count_active_notes(b"not json"), None);
+        assert!(is_notebook("ada/Home.notes") && is_notebook("ada/Home.NOTES") && !is_notebook("ada/notes.txt"));
+        let dir = std::env::temp_dir().join(format!("card125-count-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Home.notes");
+        fs::write(&file, book).unwrap();
+        assert_eq!(notebook_count(&file, "v1", book.len() as u64), Some(2));
+        fs::write(&file, br#"{"format":1,"notes":[]}"#).unwrap();
+        assert_eq!(notebook_count(&file, "v1", 1), Some(2), "same version: the remembered count");
+        assert_eq!(notebook_count(&file, "v2", 1), Some(0), "a new version is counted again");
+        assert_eq!(notebook_count(&file, "v3", NOTEBOOK_MAX + 1), None, "too big to open: no count");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn names() {
         assert_eq!(clean_name(Some("  a/b:c?.xlsx. ")), "a-b-c-.xlsx");
         assert_eq!(clean_name(None), "Untitled spreadsheet");
@@ -2365,6 +2450,24 @@ mod tests {
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let id = store.synced_index().unwrap().keys().next().unwrap().clone();
         (dir, store, id)
+    }
+
+    #[test]
+    fn card125_full_file_list_carries_the_notebook_count() {
+        // The Notes side menu reads the full "GET files" list (not the lazy folder one): measured
+        // 2026-12-03, the count only reached the lazy list, so every notebook showed none.
+        let dir = std::env::temp_dir().join(format!("card125-list-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Home.notes"), br#"{"format":1,"notes":[{"id":"a"},{"id":"b","state":"archived"},{"id":"c"}]}"#).unwrap();
+        fs::write(dir.join("a.xlsx"), b"x").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let (code, v) = call(&store, "GET", "files");
+        assert_eq!(code, 200, "{v}");
+        let rows = v["files"].as_array().unwrap();
+        let row = |n: &str| rows.iter().find(|r| r["name"] == n).unwrap_or_else(|| panic!("no {n} in {v}")).clone();
+        assert_eq!(row("Home.notes")["notes"], json!(2), "{v}");
+        assert!(row("a.xlsx").get("notes").is_none(), "only notebooks get a count");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

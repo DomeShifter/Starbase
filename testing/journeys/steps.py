@@ -1,0 +1,86 @@
+"""Shared steps for the kept journeys (testing/journeys/README.md). Built ONLY on the self-checking kit
+(~/.claude/tools/starbase_ui.py): Session (theme proven on every open), s.click(expect=), s.unique, need_text/no_text.
+No private click/login/wait helpers here: a step either uses the kit or talks to the server API/test hook directly.
+"""
+import json, subprocess, time
+import starbase_ui as U
+from starbase_ui import dig
+
+CheckError = AssertionError
+
+
+def check(cond, what, detail=""):
+    """Raise (never print-and-continue): a journey is red at the first failed check."""
+    if not cond:
+        raise CheckError(f"{what}" + (f" ({str(detail)[:300]})" if detail != "" else ""))
+    print(f"  ok: {what}", flush=True)
+
+
+def api(s, method, path, data=None, raw=None):
+    """Call the server API with the signed-in cookie. Returns (status, parsed-json-or-None)."""
+    kw = {"headers": {"content-type": "application/json"}} if raw is None else {}
+    if data is not None: kw["data"] = json.dumps(data)
+    if raw is not None: kw["data"] = raw
+    r = s.ctx.request.fetch(s.base + "/" + path.lstrip("/"), method=method, **kw)
+    try: body = r.json()
+    except Exception: body = None
+    return r.status, body
+
+
+def files(s):
+    st, body = api(s, "GET", "api/files")
+    check(st == 200, "GET api/files is 200", st)
+    return body if isinstance(body, list) else (body or {}).get("files", [])
+
+
+def typed(text, delay=90):
+    """Real keyboard typing on the X display (works in the egui canvas)."""
+    subprocess.run(["xdotool", "type", "--delay", str(delay), text], check=True)
+    time.sleep(0.3)
+
+
+def sign_out_and_in_ready(s):
+    """True when the sign-in form is showing (the signed-out state)."""
+    return bool(s.wait_for(lambda: s.pg.is_visible("#ss_username"), secs=20))
+
+
+def smoke_main(s, click_xy, wheel_probe, type_check=None):
+    """The standard smoke at an app's main screen: click into the content, (type), wheel-scroll; each asserted.
+    wheel_probe() returns a number that must change after the wheel (a scroll offset, a row y)."""
+    s.click_xy(*click_xy)
+    if type_check: type_check()
+    before = wheel_probe()
+    s.pg.mouse.move(*click_xy); s.pg.mouse.wheel(0, 600); time.sleep(1.2)
+    after = wheel_probe()
+    check(before is not None and after is not None and abs(after - before) > 20, "wheel scrolls the main content", (before, after))
+
+
+def new_folder(s, base):
+    """Make a unique folder under ada's root; returns its path."""
+    st, body = api(s, "POST", "api/folders?path=ada&name=" + U.urllib.parse.quote(s.unique(base)))
+    check(st in (200, 201) and body and body.get("path"), "folder created", (st, body))
+    return body["path"]
+
+
+def q(x): return U.urllib.parse.quote(x, safe="")
+
+
+def pick_files(s, paths, tries=3):
+    """Drive: New menu -> "Upload file" -> answer the real file chooser. The menu row is checked as an EXACT hook target:
+    a substring/DOM text check also finds the empty-folder button "Upload files" (target `empty:Upload files`), so the menu
+    looked open when it was not (J03 Chromium flake). Every try opens the menu again unless the exact row is showing."""
+    row = lambda: "Upload file" in (s.snapshot("targets") or {})
+    # Playwright turns file-chooser interception on with an ASYNC protocol call that only goes out while the driver runs.
+    # Registering the listener inside s.upload() right before the click raced it: the chooser sometimes opened as a real
+    # native dialog (no event, New then dead). A listener held for the whole session, plus one idle spin, avoids that.
+    if not getattr(s, "_chooser_armed", False):
+        s.pg.on("filechooser", lambda c: None); s.pg.wait_for_timeout(500); s._chooser_armed = True
+    for i in range(tries):
+        if not s.wait_for(row, secs=0.5):
+            s.click("New", expect=row)
+        check(s.wait_for(row, secs=10), "New menu shows the Upload file row")
+        try:
+            s.upload(paths, target="Upload file", attempts=1); return
+        except AssertionError as e:
+            s.shot(f"upload-try-{i + 1}-failed")
+    raise CheckError("file picker never opened after %d tries" % tries)
