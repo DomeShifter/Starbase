@@ -4,7 +4,7 @@ use egui::{Color32, RichText, Ui, vec2};
 
 use super::{
     book::{self, Note, State, View},
-    state::{Editor, Notes, Sure, new_id, now},
+    state::{BookRow, Editor, Leave, Notes, Sure, new_id, now},
 };
 use crate::{house, theme};
 
@@ -31,6 +31,28 @@ enum Act {
     Forever,
     /// Give the note a label, or take it off.
     Label(String, bool),
+}
+
+/// One row of the side menu (the shared [`house::side_row`]); a count only above 0.
+fn side_item(ui: &mut Ui, target: &str, icon: &str, name: &str, count: Option<usize>, selected: bool) -> egui::Response {
+    let count = count.filter(|c| *c > 0).map(|c| c.to_string());
+    let out = house::side_row(
+        ui,
+        house::SideRow {
+            indent: 6.0,
+            arrow: None,
+            icon: crate::icons::icon(icon),
+            busy: false,
+            name,
+            note: None,
+            count: count.as_deref(),
+            sub: None,
+            selected,
+            bad: false,
+        },
+    );
+    house::target(ui.ctx(), target, out.response.rect);
+    out.response
 }
 
 fn shown(note: &Note) -> String {
@@ -91,7 +113,13 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
     let builder = egui::UiBuilder::new().id_salt(("notes_card", &note.id)).sense(egui::Sense::click());
     let scope = ui.scope_builder(builder, |ui| {
         let frame = house::card_frame().inner_margin(egui::Margin::same(house::M as i8));
-        fill.map_or(frame, |fill| frame.fill(fill)).show(ui, |ui| {
+        // A plain card sits on the panel's own colour: a hairline edge shows where it is, as in Keep
+        // (verify 2026-12-03: default cards were invisible in dark and light).
+        let frame = match fill {
+            Some(fill) => frame.fill(fill),
+            None => frame.stroke(egui::Stroke::new(1.0, theme::divider())),
+        };
+        frame.show(ui, |ui| {
             ui.set_width(inner);
             if !note.title.is_empty() {
                 let title =
@@ -384,25 +412,31 @@ fn keep_new_item(editor: &mut Editor) {
 }
 
 impl Notes {
-    pub(super) fn body(&mut self, ui: &mut Ui) {
-        if let Some(error) = &self.error {
-            ui.colored_label(house::ERROR, error);
+    pub(super) fn body(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
+        if let Some(error) = self.error.clone() {
+            // The save-problem bar (card 125: the top bar has no save icon any more).
+            ui.horizontal(|ui| {
+                ui.colored_label(house::ERROR, error);
+                if self.dirty && self.can_edit() {
+                    let again = ui.add(house::secondary("Try again"));
+                    house::target(ui.ctx(), "notes:retry", again.rect);
+                    self.retry |= again.clicked();
+                }
+            });
         }
         if self.finding || (self.pending && self.book.is_none()) {
             let _ = house::status_line(ui, house::Status::Loading, "Opening your notebook…");
-            return;
+            return None;
         }
-        if self.book.is_none() {
-            return;
-        }
+        self.book.as_ref()?;
+        let leave = self.title_row(ui, books, can_create, narrow);
         if self.newer {
             house::note(ui, "This notebook was made by a newer Starbase Notes, so it is view-only here.");
         } else if !self.writable {
             house::note(ui, "View only: you can read this notebook but not change it.");
         }
         let can_edit = self.can_edit();
-        egui::ScrollArea::vertical().id_salt("notes_wall").auto_shrink([false, false]).show(ui, |ui| {
-            self.toolbar(ui);
+        let wall = egui::ScrollArea::vertical().id_salt("notes_wall").auto_shrink([false, false]).show(ui, |ui| {
             if can_edit && self.view == View::Notes {
                 self.capture(ui);
             }
@@ -411,7 +445,9 @@ impl Notes {
             }
             self.wall(ui, can_edit);
         });
+        self.wall_scroll = wall.state.clamped_offset().y;
         self.confirm_ui(ui.ctx());
+        leave
     }
 
     /// The box at the top: click, type, click away (or "Add note", or Ctrl+Enter) and the note is kept.
@@ -424,13 +460,16 @@ impl Notes {
         ui.add_space(house::S);
         let row = ui.horizontal_top(|ui| {
             ui.add_space(pad);
-            house::card_frame()
+            // As drawn: one rounded box with an outline and a soft shadow (not a field inside a
+            // card), the hint on the left and a checklist button at the right while closed.
+            starbase_design::ui::raised_box(theme::card(), theme::edge())
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(inner);
                         if open {
                             let title = ui.add(
                                 house::field(&mut self.draft_title, house::BODY)
+                                    .frame(egui::Frame::NONE)
                                     .id_salt("notes_new_title")
                                     .hint_text("Title")
                                     .desired_width(f32::INFINITY),
@@ -439,15 +478,36 @@ impl Notes {
                             focused |= title.has_focus();
                         }
                         let rows = if open { 3 } else { 1 };
-                        let text = ui.add(
-                            // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
-                            egui::TextEdit::multiline(&mut self.draft_text)
-                                .id_salt("notes_new_text")
-                                .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
-                                .desired_rows(rows)
-                                .desired_width(f32::INFINITY),
-                        );
+                        let text_w = if open { inner } else { inner - house::ICON - 16.0 };
+                        let text = ui
+                            .horizontal(|ui| {
+                                let text = ui.add(
+                                    // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
+                                    egui::TextEdit::multiline(&mut self.draft_text)
+                                        .id_salt("notes_new_text")
+                                        .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
+                                        .desired_rows(rows)
+                                        .frame(egui::Frame::NONE)
+                                        .desired_width(text_w),
+                                );
+                                if !open {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let list = house::icon_button(ui, "check_box", "New checklist", false);
+                                        house::target(ui.ctx(), "notes:new-list", list.rect);
+                                        if list.clicked() {
+                                            self.draft_list = true;
+                                            self.draft_focus = true;
+                                        }
+                                    });
+                                }
+                                text
+                            })
+                            .inner;
                         house::target(ui.ctx(), "notes:new-text", text.rect);
+                        if std::mem::take(&mut self.draft_focus) {
+                            text.request_focus();
+                            focused = true;
+                        }
                         focused |= text.has_focus();
                         if open {
                             ui.horizontal(|ui| {
@@ -469,7 +529,10 @@ impl Notes {
         let rect = row.inner;
         house::target(ui.ctx(), "notes:new", rect);
         let away = open && ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !rect.contains(p)));
-        let keyed = focused && ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
+        self.draft_focused = focused;
+        // Ctrl+Enter read from the key event's own modifiers: a slow frame (Firefox) can hold Ctrl down, Enter and
+        // both releases at once, so the frame-end `i.modifiers` no longer shows Ctrl and the note was not added.
+        let keyed = focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter));
         if add || away || keyed {
             self.commit_draft();
         } else {
@@ -647,110 +710,162 @@ impl Notes {
         }
     }
 
-    /// The search box, the label and colour filters, and the wall / list switch.
-    fn toolbar(&mut self, ui: &mut Ui) {
-        let Some(book) = &self.book else { return };
-        let catalog = book.labels.clone();
-        let list_mode = self.list_mode;
-        ui.add_space(house::S);
-        ui.horizontal(|ui| {
-            let search =
-                ui.add(house::field(&mut self.filter.search, house::BODY).id_salt("notes_search").hint_text("Search notes").desired_width(260.0));
-            house::target(ui.ctx(), "notes:search", search.rect);
-            let name = self.filter.label.clone();
-            let button = ui
-                .add(house::quiet_with(Some("label"), name.as_deref().unwrap_or("Label"), name.is_some()))
-                .on_hover_text("Show only notes with a label");
-            house::target(ui.ctx(), "notes:filter-label", button.rect);
-            egui::Popup::menu(&button).show(|ui| {
-                house::menu(ui, 220.0);
-                if house::menu_row(ui, None, "All labels", "", name.is_some()) {
-                    self.filter.label = None;
-                    ui.close();
-                }
-                for (i, label) in catalog.iter().enumerate() {
-                    let row = ui.add(
-                        egui::Button::new(RichText::new(label).size(house::BODY))
-                            .min_size(vec2(ui.available_width(), 32.0))
-                            .selected(name.as_ref() == Some(label)),
-                    );
-                    house::target(ui.ctx(), &format!("notes:filter-label:{i}"), row.rect);
-                    if row.clicked() {
-                        self.filter.label = Some(label.clone());
-                        ui.close();
-                    }
-                }
-                if catalog.is_empty() {
-                    house::empty_state(ui, None, "No labels yet", "Make one with Edit labels.", None);
-                }
-            });
-            let colour = self.filter.colour.clone();
-            let button = ui.add(house::quiet_with(Some("palette"), "Colour", colour.is_some())).on_hover_text("Show only notes of one colour");
-            house::target(ui.ctx(), "notes:filter-colour", button.rect);
-            egui::Popup::menu(&button).show(|ui| {
-                house::menu(ui, 240.0);
-                ui.add_space(house::S);
-                if let Some(picked) = swatches(ui, colour.as_deref()) {
-                    self.filter.colour = picked;
-                    ui.close();
-                }
-                ui.add_space(house::S);
-            });
-            if self.filter.is_set() {
-                let clear = ui.add(house::link("Clear"));
-                house::target(ui.ctx(), "notes:filter-clear", clear.rect);
-                if clear.clicked() {
-                    self.filter = book::Filter::default();
-                }
+    /// "+ New": a note, a checklist or a notebook (side menu, and the title row when narrow).
+    fn new_menu(&mut self, button: &egui::Response, can_create: bool) {
+        egui::Popup::menu(button).show(|ui| {
+            house::menu(ui, 220.0);
+            let mut draft = None;
+            if house::menu_row(ui, Some("sticky_note_2"), "Note", "", true) {
+                draft = Some(false);
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let (icon, tip) = if list_mode { ("grid_view", "Show the notes as a wall") } else { ("view_list", "Show the notes as a list") };
-                let switch = house::icon_button(ui, icon, tip, false);
-                house::target(ui.ctx(), "notes:layout", switch.rect);
-                if switch.clicked() {
-                    self.list_mode = !self.list_mode;
-                }
-            });
+            if house::menu_row(ui, Some("check_box"), "Checklist", "", true) {
+                draft = Some(true);
+            }
+            if house::menu_row(ui, Some("notebook"), "Notebook", "", can_create) {
+                self.naming = Some(String::new());
+                self.drawer = false;
+                ui.close();
+            }
+            if let Some(list) = draft {
+                self.view = View::Notes;
+                self.draft_open = true;
+                self.draft_focus = true;
+                self.draft_list = list;
+                self.drawer = false;
+                ui.close();
+            }
         });
     }
 
-    /// The left panel: Notes, each label, Archive and Bin.
-    pub(super) fn side(&mut self, ui: &mut Ui) {
-        let Some(book) = &self.book else { return };
-        let catalog = book.labels.clone();
-        let can_edit = self.can_edit();
-        let width = ui.available_width();
-        let row = |ui: &mut Ui, icon: Option<&str>, text: &str, on: bool, label: &str| {
-            let button = ui.add(house::quiet_with(icon, text, on).min_size(vec2(width, 32.0)));
-            house::target(ui.ctx(), label, button.rect);
-            button.clicked()
+    /// The page's title row (card 125): the notebook's name (or Archive / Bin) and how many notes,
+    /// then at the right the Colour filter and the list / grid switch. Narrow: the Menu drawer
+    /// button first and "+ New" in the row.
+    fn title_row(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, narrow: bool) -> Option<Leave> {
+        let book = self.book.as_ref()?;
+        let (title, count) = match self.view {
+            View::Notes => (book::title_of(&self.name).to_string(), book.count(State::Active)),
+            View::Archive => ("Archive".to_string(), book.count(State::Archived)),
+            View::Bin => ("Bin".to_string(), book.count(State::Binned)),
         };
+        let count = if count == 1 { "1 note".to_string() } else { format!("{count} notes") };
+        let can_edit = self.can_edit();
+        let mut leave = None;
+        ui.horizontal(|ui| {
+            if narrow {
+                let was = self.drawer;
+                let mut open = was;
+                crate::foldertree::drawer_ui(ui, "notes", &mut open, |ui, _room| {
+                    leave = self.side(ui, books, can_create, true);
+                });
+                // Open = the Menu button's toggle, unless a row inside closed it this frame (`side` clears
+                // self.drawer); `open && self.drawer` alone kept a closed drawer closed for ever.
+                self.drawer = open && (self.drawer || !was);
+            }
+            house::page_title_row(ui, "notes", &title, |ui| {
+                let chosen = if self.list_mode { 0 } else { 1 };
+                if let Some(i) = house::icon_pair(ui, "notes:layout", ["view_list", "grid_view"], ["Show as a list", "Show as a wall"], chosen) {
+                    self.list_mode = i == 0;
+                }
+                let colour = self.filter.colour.clone();
+                let button = if narrow {
+                    house::icon_button(ui, "palette", "Show only notes of one colour", colour.is_some())
+                } else {
+                    ui.add(house::secondary("Colour").icon(crate::icons::icon("palette"))).on_hover_text("Show only notes of one colour")
+                };
+                house::target(ui.ctx(), "notes:filter-colour", button.rect);
+                egui::Popup::menu(&button).show(|ui| {
+                    house::menu(ui, 240.0);
+                    ui.add_space(house::S);
+                    if let Some(picked) = swatches(ui, colour.as_deref()) {
+                        self.filter.colour = picked;
+                        ui.close();
+                    }
+                    ui.add_space(house::S);
+                });
+                if narrow && can_edit {
+                    let new = crate::home::header::pill_button(ui, "notes:title:new", "add", "New");
+                    self.new_menu(&new, can_create);
+                }
+                if self.filter.is_set() {
+                    let clear = ui.add(house::link("Clear filters"));
+                    house::target(ui.ctx(), "notes:filter-clear", clear.rect);
+                    if clear.clicked() {
+                        self.filter = book::Filter::default();
+                    }
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add_space(house::M);
+                    let r = ui.label(RichText::new(&count).size(house::NOTE).color(theme::text_dim()));
+                    house::target(ui.ctx(), "notes:title:count", r.rect);
+                });
+            });
+        });
         ui.add_space(house::S);
-        if row(ui, Some("sticky_note_2"), "Notes", self.view == View::Notes && self.filter.label.is_none(), "notes:nav:notes") {
-            self.view = View::Notes;
-            self.filter.label = None;
-        }
-        if !catalog.is_empty() {
-            ui.add_space(house::S);
-            house::caps(ui, "Labels");
-        }
-        for (i, name) in catalog.iter().enumerate() {
-            let on = self.view == View::Notes && self.filter.label.as_ref() == Some(name);
-            if row(ui, Some("label"), name, on, &format!("notes:nav:label:{i}")) {
-                self.view = View::Notes;
-                self.filter.label = if on { None } else { Some(name.clone()) };
+        leave
+    }
+
+    /// The shared side menu's parts (card 125, as drawn): "+ New", then Notes, Archive and Bin with
+    /// counts, a line, "Notebooks" (+ makes one) with the open one outlined, a line, the labels and
+    /// "Edit labels". Returns the notebook to open.
+    pub(super) fn side(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, drawer: bool) -> Option<Leave> {
+        let book = self.book.as_ref()?;
+        let catalog = book.labels.clone();
+        let counts = [book.count(State::Active), book.count(State::Archived), book.count(State::Binned)];
+        let can_edit = self.can_edit();
+        self.side_books = books.to_vec();
+        let mut leave = None;
+        let mut acted = false;
+        let new = ui.add_enabled_ui(can_edit, |ui| house::side_top_button(ui, "notes:menu:new", "add", "New")).inner;
+        self.new_menu(&new, can_create);
+        ui.add_space(house::S);
+        let views =
+            [(View::Notes, "notes", "sticky_note_2", "Notes"), (View::Archive, "archive", "archive", "Archive"), (View::Bin, "bin", "delete", "Bin")];
+        for ((view, key, icon, name), count) in views.into_iter().zip(counts) {
+            let on = self.view == view && (view != View::Notes || self.filter.label.is_none());
+            if side_item(ui, &format!("notes:nav:{key}"), icon, name, Some(count), on).clicked() {
+                self.view = view;
+                self.filter.label = None;
+                acted = true;
             }
         }
-        if can_edit && row(ui, Some("edit"), "Edit labels", false, "notes:edit-labels") {
+        house::side_line(ui);
+        let add = if can_create { Some(("add", "notes:new-notebook")) } else { None };
+        if house::side_heading(ui, "Notebooks", add).is_some_and(|r| r.clicked()) {
+            self.naming = Some(String::new());
+            acted = true;
+        }
+        // A count on every notebook row, as drawn: the server's count of active notes in the file
+        // list (no note bodies), the live count for the open one (fresher than the last list).
+        for (i, (id, name, listed)) in books.iter().enumerate() {
+            let open = *id == self.id;
+            let count = if open { Some(counts[0]) } else { *listed };
+            let r = side_item(ui, &format!("notes:notebook:{i}"), "notebook", book::title_of(name), count, false);
+            if open {
+                house::side_outline(ui, r.rect);
+            }
+            if r.clicked() && !open {
+                leave = Some(Leave::Book(id.clone()));
+                acted = true;
+            }
+        }
+        house::side_line(ui);
+        house::side_heading(ui, "Labels", None);
+        for (i, name) in catalog.iter().enumerate() {
+            let on = self.view == View::Notes && self.filter.label.as_ref() == Some(name);
+            if side_item(ui, &format!("notes:nav:label:{i}"), "label", name, None, on).clicked() {
+                self.view = View::Notes;
+                self.filter.label = if on { None } else { Some(name.clone()) };
+                acted = true;
+            }
+        }
+        if can_edit && side_item(ui, "notes:edit-labels", "edit", "Edit labels", None, false).clicked() {
             self.labels_ui = Some(super::state::LabelsUi { new: String::new(), rows: catalog.iter().map(|l| (l.clone(), l.clone())).collect() });
+            acted = true;
         }
-        ui.add_space(house::S);
-        if row(ui, None, "Archive", self.view == View::Archive, "notes:nav:archive") {
-            self.view = View::Archive;
+        if drawer && acted {
+            self.drawer = false;
         }
-        if row(ui, Some("delete"), "Bin", self.view == View::Bin, "notes:nav:bin") {
-            self.view = View::Bin;
-        }
+        leave
     }
 
     /// "Edit labels": add a label, rename one (Enter or click away) or delete one.
@@ -965,6 +1080,34 @@ mod tests {
     fn empty_bin_asks_first() {
         assert_eq!(answer(Sure::EmptyBin, "Cancel").book.unwrap().count(State::Binned), 2);
         assert_eq!(answer(Sure::EmptyBin, "Empty bin").book.unwrap().count(State::Binned), 0);
+    }
+
+    #[test]
+    fn card125_side_menu_lists_views_notebooks_and_labels_and_opens_another_notebook() {
+        let mut nb = book::Notebook::default();
+        nb.add("a", "Milk", "", "2026-01-01T00:00:00.000Z");
+        nb.add("b", "Bread", "", "2026-01-01T00:00:00.000Z");
+        nb.add_label("House");
+        let books = vec![("f1".to_string(), "Home.notes".to_string(), Some(9)), ("f2".to_string(), "Garden.notes".to_string(), Some(4))];
+        let mut h = Harness::builder().with_size(egui::vec2(300.0, 700.0)).build_ui_state(
+            |ui, (notes, books, out): &mut (Notes, Vec<BookRow>, Option<Leave>)| {
+                if let Some(l) = notes.side(ui, books, true, false) {
+                    *out = Some(l);
+                }
+            },
+            (Notes { id: "f1".into(), writable: true, book: Some(nb), ..Notes::default() }, books, None),
+        );
+        h.run();
+        for word in ["New", "Notes", "Archive", "Bin", "New Notebooks", "Home", "Garden", "House", "Edit labels"] {
+            assert!(h.query_all_by_label(word).next().is_some(), "{word} is in the side menu");
+        }
+        assert_eq!(h.state().0.side_books.len(), 2, "both notebooks listed");
+        h.get_by_label("Garden").click();
+        h.run();
+        assert!(matches!(&h.state().2, Some(Leave::Book(id)) if id == "f2"), "a click opens the other notebook");
+        h.get_by_label("Archive").click();
+        h.run();
+        assert!(h.state().0.view == View::Archive);
     }
 
     #[test]

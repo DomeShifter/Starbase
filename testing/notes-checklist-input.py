@@ -8,22 +8,20 @@ import argparse
 from pathlib import Path
 import subprocess
 import sys
-from uuid import uuid4
 
 sys.path.insert(0, str(Path.home() / ".claude/tools"))
-from starbase_ui import Session, ship_and_run
+from notes_common import open_session
 
 COLOURS = ["blue", "teal", "sage", "amber", "red", "pink", "purple", "grey"]
 
 
-def check(browser, testn):
-    with Session(browser, testn=testn) as s:
-        s.sign_in()
+def check(browser):
+    with open_session(browser) as s:
         s.open("drive")
         nt = lambda: s.snapshot("home.notes") or {}
         notes = lambda: nt().get("notes") or []
         saved = lambda: nt().get("open") and not nt().get("dirty") and not nt().get("pending") and not nt().get("error")
-        tag = uuid4().hex[:6]
+        tag = s.unique("n")
         shop, plain = f"Shop {tag}", f"Plain {tag}"
         at = lambda title: next(i for i, n in enumerate(notes()) if n["title"] == title)
         note = lambda title: notes()[at(title)]
@@ -157,11 +155,7 @@ def check(browser, testn):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--testn", type=int, required=True)
     parser.add_argument("--browser", choices=("chromium", "firefox"))
-    parser.add_argument("--remote", action="store_true")
     args = parser.parse_args()
-    if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/notes-checklist-input", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/nts")))
     for browser in [args.browser] if args.browser else ["chromium", "firefox"]:
-        check(browser, args.testn)
+        check(browser)

@@ -16,6 +16,9 @@ pub(super) enum Response {
 }
 
 /// Where the user asked to go from the open notebook.
+/// A notebook in the side menu: file id, file name, active notes (from the file list).
+pub(super) type BookRow = (String, String, Option<usize>);
+
 #[derive(Clone)]
 pub(in crate::home) enum Leave {
     #[cfg(target_arch = "wasm32")]
@@ -91,6 +94,11 @@ pub(in crate::home) struct Notes {
     pub(super) draft_title: String,
     pub(super) draft_text: String,
     pub(super) draft_open: bool,
+    /// The Take-a-note box had keyboard focus last frame (test probe for Ctrl+Enter).
+    pub(super) draft_focused: bool,
+    /// "+ New > Note / Checklist" was picked: put the cursor in the box on its next frame,
+    /// or the box closes again at once (it only stays open while focused or not empty).
+    pub(super) draft_focus: bool,
     /// The box is taking a checklist: every line typed becomes a row.
     pub(super) draft_list: bool,
     pub(super) editor: Option<Editor>,
@@ -116,6 +124,18 @@ pub(in crate::home) struct Notes {
     pub(super) leave: Option<Leave>,
     pub(super) leave_after_save: Option<Leave>,
     pub(super) confirm_close: Option<Leave>,
+    /// The narrow window's side-menu drawer is open (card 125, 640 px).
+    pub(super) drawer: bool,
+    /// How far the wall is scrolled (last frame), for the test hook's smoke check.
+    pub(super) wall_scroll: f32,
+    /// "Try again" on the save-problem bar was clicked (the top bar has no save icon any more).
+    pub(super) retry: bool,
+    /// The shared top bar as last drawn (test hook `notes.top`).
+    pub(super) top: Option<crate::home::header::TopShown>,
+    /// The notebooks listed in the side menu as last drawn: `(file id, file name)` (test hook).
+    pub(super) side_books: Vec<BookRow>,
+    /// The side menu's box as last drawn (test hook `side`: rows below it are wheel-scrolled into view there).
+    pub(super) side_box: Option<egui::Rect>,
 }
 
 impl Notes {
