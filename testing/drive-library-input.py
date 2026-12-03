@@ -143,7 +143,7 @@ def check(browser, testn):
 
             session.open("drive")
             expect_view(session, work)
-            session.click_text("drive:photo_mode")
+            session.hook("home:photos", on=True)
             assert session.wait_for(lambda: session.snapshot("home.photos.folder") == library), "Photos did not open its separate mount"
 
             session.open("drive")

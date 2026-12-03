@@ -177,10 +177,7 @@ def check(browser, testn, folder):
         s.key("Escape")
         # The Photos switch only shows in a Drive folder that holds images inside the Photos library.
         s.hook("home:folder", path=mine)
-        if not s.wait_for(lambda: tg("drive:photo_mode"), secs=20):  # the empty test folder holds no images: skip the card 42/43 part
-            print(f"{browser}: SKIP card 42/43 part (no Photos switch in an image-less folder)")
-            return True
-        s.click_text("drive:photo_mode")
+        s.hook("home:photos", on=True)
         time.sleep(3)
         s.shot(f"{browser}-photos-bar")
         assert "Turn off Photos here" not in (s.snapshot("targets") or {})

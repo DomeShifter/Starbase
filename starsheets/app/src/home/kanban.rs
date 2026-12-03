@@ -193,6 +193,8 @@ fn retry_delay(n: u32) -> f64 {
 
 #[derive(Default)]
 pub(super) struct Kanban {
+    /// The shared top bar as last drawn (card 213, test hook `home.top`).
+    top: Option<header::TopShown>,
     /// Timed-out requests in a row, and when (egui time) the next automatic save may go.
     retries: u32,
     retry_at: f64,
@@ -1240,20 +1242,26 @@ impl Kanban {
             .exact_size(super::TOP)
             .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin::symmetric(16, 0)))
             .show(ui, |ui| {
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    exit = header::workspace(ui, Workspace::Kanban, photos, !self.pending);
-                    if self.board.is_some() || self.landing {
-                        let hint = if self.landing { "Find boards" } else { "Filter cards" };
-                        header::search(ui, &mut self.filter, "kanban_search", hint, "kanban:search");
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = house::S;
-                        crate::account::me_ui(ui);
-                        if self.board.is_some() {
-                            save = self.save_indicator(ui);
+                // The same top bar as Drive and Photos (card 213): logo, search box and picture
+                // stay in place when switching apps.
+                self.top = Some(header::app_bar(
+                    ui,
+                    self,
+                    "kanban",
+                    |k, ui| exit = header::workspace(ui, Workspace::Kanban, photos, !k.pending),
+                    |k, ui| {
+                        if k.board.is_some() || k.landing {
+                            let hint = if k.landing { "Find boards" } else { "Filter cards" };
+                            header::search(ui, &mut k.filter, "kanban_search", hint, "kanban:search");
                         }
-                    });
-                });
+                    },
+                    |k, ui| {
+                        crate::account::me_ui(ui);
+                        if k.board.is_some() {
+                            save = k.save_indicator(ui);
+                        }
+                    },
+                ));
             });
 
         egui::CentralPanel::default()
@@ -1456,7 +1464,9 @@ impl Home {
         }
         theme::sync_dark(ui.ctx(), theme::drive_dark());
         let Some(board) = self.kanban.as_mut() else { return };
-        if let Some(next) = board.ui(ui, photos, root.as_deref(), &boards) {
+        let next = board.ui(ui, photos, root.as_deref(), &boards);
+        self.top_shown = board.top;
+        if let Some(next) = next {
             self.kanban = None;
             set_board_url(None, false);
             self.switch_workspace(ui.ctx(), next);
