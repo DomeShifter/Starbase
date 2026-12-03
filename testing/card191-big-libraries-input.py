@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-03T07:09:28Z
+# Last updated: 2026-12-03T10:13:56Z
 """Card 191 real input: big libraries scroll smoothly (Chromium + Firefox, dark).
 
 Run once per build (main, then the PR; same sizes) and compare the printed FRAMES lines:
-    C191_PICS=18000 C191_FILES=5000 \\
-    ~/.claude/tools/starbase-browser-kit run c191 testing/card191-big-libraries-input.py
-Small dry run first: C191_PICS=300 C191_FILES=300.
+    ~/.claude/tools/starbase-browser-kit run c191 testing/card191-big-libraries-input.py C191_PICS=18000 C191_FILES=5000
+(settings are script arguments: the kit does not forward the environment). Small dry run first: C191_PICS=300 C191_FILES=300.
+C191_BUILD=main on a main build (skips the PR-only counters).
 
-The kit recreates the `claude` account per browser session, so each browser seeds its own copy:
+Seeds ONCE per server as the test owner `ada` (both browsers reuse it):
 unique tiny JPEGs (one canvas JPEG plus unique trailing bytes, so Photos does not dedup them) in
-claude/c191-pics, and small text files in claude/c191-big. Then per browser:
+ada/c191-pics, and small text files in ada/c191-big. Then per browser:
  1. Photos library (dated view): frame times (requestAnimationFrame gaps, median and p95 ms) idle
     for 2 s and while wheel-scrolling 60 steps; the layout key does not change while idle.
  2. Flat grid (the picture folder in My Files view): idle frames add no `flat_builds`; a window
@@ -22,6 +22,11 @@ Prints `FRAMES <where> <browser> scroll median=.. p95=.. idle median=.. p95=..`.
 import base64, json, os, sys, time
 from urllib.parse import quote
 from starbase_browser import session
+
+# The kit forwards script ARGS, not the environment: `C191_PICS=300 C191_FILES=300` may be given as arguments.
+for _a in sys.argv[1:]:
+    if _a.startswith("C191_") and "=" in _a:
+        os.environ[_a.split("=", 1)[0]] = _a.split("=", 1)[1]
 
 PICS = int(os.environ.get("C191_PICS", "18000"))
 BUILD = os.environ.get("C191_BUILD", "pr")  # "main": the counters below do not exist there; only FRAMES are compared
@@ -129,12 +134,22 @@ def seed(s):
       const x = c.getContext('2d'); x.fillStyle = '#4a7'; x.fillRect(0, 0, 64, 48); x.fillStyle = '#fff'; x.fillRect(8, 8, 20, 12);
       return c.toDataURL('image/jpeg', 0.8).split(',')[1]; }"""))
     t, ok = time.time(), 0
-    jobs = [(OWNER + "/c191-pics", f"p{i:05d}.jpg", base + f"c191-{i}".encode()) for i in range(PICS)]
-    jobs += [(OWNER + "/c191-big", f"f{i:05d}.txt", f"file {i}\n".encode()) for i in range(FILES)]
-    for folder, name, data in jobs:  # the request context is not thread-safe: in order
-        res = r.post(s.base + f"/api/files?folder={quote(folder)}&name={quote(name)}&as_is=1", data=data,
-                     headers={"content-type": "application/octet-stream"})
-        ok += res.status in (200, 201)
+    jobs = [(OWNER + "/c191-pics", f"p{i:05d}.jpg", base64.b64encode(base + f"c191-{i}".encode()).decode()) for i in range(PICS)]
+    jobs += [(OWNER + "/c191-big", f"f{i:05d}.txt", base64.b64encode(f"file {i}\n".encode()).decode()) for i in range(FILES)]
+    # Uploads run in the page, 8 at a time, each retried up to 3 times (one by one took ~10/s and one POST stalled 30 s).
+    up = """async (jobs) => { let ok = 0, bad = [];
+      const one = async ([folder, name, b64]) => { const data = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+        for (let k = 0; k < 3; k++) { try { const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 60000);
+          const r = await fetch(`/api/files?folder=${encodeURIComponent(folder)}&name=${encodeURIComponent(name)}&as_is=1`,
+            {method: 'POST', body: data, headers: {'content-type': 'application/octet-stream'}, signal: ctl.signal});
+          clearTimeout(tm); if (r.status === 200 || r.status === 201) { ok++; return; } } catch (e) {} }
+        bad.push(name); };
+      let i = 0; await Promise.all(Array.from({length: 8}, async () => { while (i < jobs.length) await one(jobs[i++]); }));
+      return [ok, bad.slice(0, 5)]; }"""
+    for c in range(0, len(jobs), 1000):
+        n, bad = s.page.evaluate(up, jobs[c:c + 1000])
+        ok += n
+        print(f"seed: {c + len(jobs[c:c + 1000])}/{len(jobs)} sent, {ok} ok, failed e.g. {bad}, {time.time() - t:.0f} s", flush=True)
     check(ok == len(jobs), f"seeded {ok}/{len(jobs)} files in {time.time() - t:.0f} s")
     en = r.post(s.base + "/api/photos/enable?folder=" + quote(OWNER + "/c191-pics"))
     check(en.status < 300, f"Photos switched on for the picture folder ({en.status})")
