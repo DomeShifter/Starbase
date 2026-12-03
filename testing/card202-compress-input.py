@@ -141,9 +141,11 @@ def library(s, b):
         p.mouse.wheel(0, 300); time.sleep(0.15)
     after = wait(lambda: (lambda o: o if o > before + 50 else None)((photos(p).get("library") or {}).get("offset", 0)), 10)
     check(bool(after), f"{b}: wheel scrolls the pictures ({before:.0f} -> {after})")
-    t = (state(p).get("targets") or {}).get("photos:tile:0")
-    if check(bool(t), f"{b}: picture tile target"):
-        p.mouse.click(float(t[0]), float(t[1]))
+    # All photos (timeline) has no per-tile targets (photos:tile:N is the album view): click the
+    # middle of the timeline grid (photos:grid rect from the hook), which is a picture after the scroll.
+    t = (state(p).get("targets") or {}).get("photos:grid")
+    if check(bool(t), f"{b}: photos:grid target"):
+        p.mouse.click(float(t[0] + t[2]) / 2, float(t[1] + t[3]) / 2)
         check(bool(wait(lambda: photos(p).get("viewer") is not None, 10)), f"{b}: smoke click on a picture opens the viewer")
         p.keyboard.press("Escape"); time.sleep(0.8)
     sb = (state(p).get("targets") or {}).get("workspace:search")
