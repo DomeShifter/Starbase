@@ -456,12 +456,7 @@ impl Notes {
             ui.add_space(pad);
             // As drawn: one rounded box with an outline and a soft shadow (not a field inside a
             // card), the hint on the left and a checklist button at the right while closed.
-            egui::Frame::NONE
-                .fill(theme::card())
-                .stroke(egui::Stroke::new(1.0, theme::edge()))
-                .corner_radius(egui::CornerRadius::same(8))
-                .inner_margin(egui::Margin::symmetric(16, 12))
-                .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: egui::Color32::from_black_alpha(40) })
+            starbase_design::ui::raised_box(theme::card(), theme::edge())
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(inner);

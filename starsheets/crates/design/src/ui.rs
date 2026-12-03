@@ -60,6 +60,18 @@ pub(crate) fn shadow_of(s: crate::deep_space::Shadow) -> egui::epaint::Shadow {
     egui::epaint::Shadow { offset: [0, s.y], blur: s.blur, spread: 0, color: Color32::from_black_alpha(s.alpha) }
 }
 
+/// An outlined box raised by the card shadow: the one "Take a note…"-style input box (fill,
+/// 1 px edge, panel radius, elevation-1 shadow, 16 x 12 inside). Card 125: Notes asks for it here
+/// instead of drawing its own radius, shadow and colour.
+pub fn raised_box(fill: Color32, edge: Color32) -> egui::Frame {
+    egui::Frame::NONE
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, edge))
+        .corner_radius(egui::CornerRadius::same(radius::PANEL))
+        .inner_margin(egui::Margin::symmetric(space::L as i8, space::M as i8))
+        .shadow(shadow_of(crate::deep_space::shadow::MENU))
+}
+
 /// The colours the pieces use, light or dark.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
