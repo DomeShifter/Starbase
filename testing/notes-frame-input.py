@@ -66,6 +66,27 @@ def check(browser, testn):
         s.click_text("notes:nav:notes")
         assert s.wait_for(lambda: nt().get("view") == "notes"), "Notes view"
 
+        # 4b. The closed "Take a note" box's checklist button (as drawn) opens it as a checklist.
+        assert not nt().get("draftOpen"), f"box should be closed: {nt()}"
+        s.click_text("notes:new-list")
+        assert s.wait_for(lambda: nt().get("draftOpen") and nt().get("draftList")), f"box checklist button: {nt()}"
+        s.click_text("notes:new-list")  # the open box's "Checklist" toggles it back
+        assert s.wait_for(lambda: not nt().get("draftList")), "Checklist off again"
+        s.pg.keyboard.press("Escape")
+        # A fuller wall (8 notes) for the mockup comparison; Ctrl+Enter adds each one.
+        before = len(titles())
+        for i, text in enumerate(["Booked Tue 9 Dec, 8-12", "Lego, book token, scarf", "Call the GP about the repeat prescription",
+                                  "Move the rhubarb in March", "Network: Guest", "Red lentils, onion, garlic, cumin"]):
+            type_in("notes:new-text", f"{text} {tag}")
+            s.pg.keyboard.press("Control+Enter")
+            assert s.wait_for(lambda: len(titles()) == before + i + 1 and saved()), f"wall note {i} not added: {nt()}"
+        # The side menu is the shared column: its right edge is the content panel's edge (Drive's width).
+        side, top = nt().get("side"), nt().get("top") or {}
+        assert side and top.get("panelEdge") is not None, f"side box / panel edge missing: {side} {top}"
+        assert abs(side[0] + side[2] - top["panelEdge"]) <= 1, f"side menu edge {side[0] + side[2]} != panel edge {top['panelEdge']}"
+        print(f"measure {browser}: side x={side[0]:.0f} w={side[2]:.0f}, panel edge={top['panelEdge']:.0f}, search x={top['search'][0]:.0f}", flush=True)
+        s.shot(f"wall-1280-{browser}")
+
         # 5. A second notebook from the "+" beside Notebooks, then back to the first from the list.
         s.click_text("notes:new-notebook")
         type_in("notes:notebook-name", second)

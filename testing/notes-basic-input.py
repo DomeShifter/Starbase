@@ -22,8 +22,8 @@ def check(browser, testn):
         tag = uuid4().hex[:6]
 
         # 1. App switcher -> Notes: straight into a notebook (made as "Notes" the first time), address ?notes=<id>.
-        s.click_text("workspace:switch")
-        s.click_text("workspace:notes")
+        s.click_text("bar:logo")
+        s.click_text("bar:app:notes")
         assert s.wait_for(saved), f"Notes did not open a notebook: {nt()}"
         first = nt()["id"]
         assert first and nt().get("urlNotes") == first, nt()
@@ -116,15 +116,14 @@ def check(browser, testn):
         assert s.wait_for(lambda: not s.snapshot("home.notes")), "Back after opening from Drive should show Drive"
 
         # 8. The side menu's notebook rows switch notebooks; the app switcher then reopens the one used last.
-        s.click_text("workspace:switch")
-        s.click_text("workspace:notes")
+        s.click_text("bar:logo")
+        s.click_text("bar:app:notes")
         assert s.wait_for(lambda: saved() and nt().get("id") == second), "Notes should open the notebook used last"
         # Notebooks are rows in the side menu (card 125); their order comes from the test hook.
         assert s.wait_for(lambda: any(b["id"] == first for b in nt().get("notebooks") or [])), nt().get("notebooks")
         index = [b["id"] for b in nt()["notebooks"]].index(first)
         s.click_text(f"notes:notebook:{index}")
         assert s.wait_for(lambda: saved() and nt().get("id") == first and nt().get("urlNotes") == first), "chooser did not switch"
-        s.click_text("workspace:switch")
         s.click_text("bar:logo"); s.pg.wait_for_timeout(1000); s.click_text("bar:app:drive")
         assert s.wait_for(lambda: not s.snapshot("home.notes") and "notes=" not in s.pg.url), "app switcher did not return to Drive"
         print(f"PASS {browser}: switcher, add (button + click-away), edit, reload, delete + undo, Back/Forward, Drive open, chooser", flush=True)

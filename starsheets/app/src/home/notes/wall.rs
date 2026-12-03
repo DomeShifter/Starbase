@@ -454,13 +454,21 @@ impl Notes {
         ui.add_space(house::S);
         let row = ui.horizontal_top(|ui| {
             ui.add_space(pad);
-            house::card_frame()
+            // As drawn: one rounded box with an outline and a soft shadow (not a field inside a
+            // card), the hint on the left and a checklist button at the right while closed.
+            egui::Frame::NONE
+                .fill(theme::card())
+                .stroke(egui::Stroke::new(1.0, theme::edge()))
+                .corner_radius(egui::CornerRadius::same(8))
+                .inner_margin(egui::Margin::symmetric(16, 12))
+                .shadow(egui::epaint::Shadow { offset: [0, 1], blur: 4, spread: 0, color: egui::Color32::from_black_alpha(40) })
                 .show(ui, |ui| {
                     ui.vertical(|ui| {
                         ui.set_width(inner);
                         if open {
                             let title = ui.add(
                                 house::field(&mut self.draft_title, house::BODY)
+                                    .frame(false)
                                     .id_salt("notes_new_title")
                                     .hint_text("Title")
                                     .desired_width(f32::INFINITY),
@@ -469,14 +477,30 @@ impl Notes {
                             focused |= title.has_focus();
                         }
                         let rows = if open { 3 } else { 1 };
-                        let text = ui.add(
+                        let text_w = if open { inner } else { inner - house::ICON - 16.0 };
+                        let text = ui.horizontal(|ui| {
+                            let text = ui.add(
                             // Own ids: the title appears above only once the box is open, and must not take over the focus of the text.
                             egui::TextEdit::multiline(&mut self.draft_text)
                                 .id_salt("notes_new_text")
                                 .hint_text(if self.draft_list { "One list item on each line" } else { "Take a note…" })
                                 .desired_rows(rows)
-                                .desired_width(f32::INFINITY),
-                        );
+                                .frame(false)
+                                .desired_width(text_w),
+                            );
+                            if !open {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let list = house::icon_button(ui, "check_box", "New checklist", false);
+                                    house::target(ui.ctx(), "notes:new-list", list.rect);
+                                    if list.clicked() {
+                                        self.draft_list = true;
+                                        self.draft_focus = true;
+                                    }
+                                });
+                            }
+                            text
+                        })
+                        .inner;
                         house::target(ui.ctx(), "notes:new-text", text.rect);
                         if std::mem::take(&mut self.draft_focus) {
                             text.request_focus();
@@ -784,6 +808,14 @@ impl Notes {
         let counts = [book.count(State::Active), book.count(State::Archived), book.count(State::Binned)];
         let can_edit = self.can_edit();
         self.side_books = books.to_vec();
+        // Active-note counts of the notebooks opened this session (as drawn: a count on each
+        // notebook row). Kept in egui's memory, as each notebook opens as a new `Notes`; a
+        // notebook not opened yet shows none (its notes are not loaded).
+        let known = ui.ctx().data_mut(|d| {
+            let known = d.get_temp_mut_or_default::<std::collections::HashMap<String, usize>>(egui::Id::new("notes_book_counts"));
+            known.insert(self.id.clone(), counts[0]);
+            known.clone()
+        });
         let mut leave = None;
         let mut acted = false;
         let new = ui.add_enabled_ui(can_edit, |ui| house::side_top_button(ui, "notes:menu:new", "add", "New")).inner;
@@ -807,7 +839,7 @@ impl Notes {
         }
         for (i, (id, name)) in books.iter().enumerate() {
             let open = *id == self.id;
-            let r = side_item(ui, &format!("notes:notebook:{i}"), "notebook", book::title_of(name), open.then_some(counts[0]), false);
+            let r = side_item(ui, &format!("notes:notebook:{i}"), "notebook", book::title_of(name), known.get(id).copied(), false);
             if open {
                 house::side_outline(ui, r.rect);
             }

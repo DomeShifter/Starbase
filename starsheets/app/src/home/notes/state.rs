@@ -129,6 +129,8 @@ pub(in crate::home) struct Notes {
     pub(super) top: Option<crate::home::header::TopShown>,
     /// The notebooks listed in the side menu as last drawn: `(file id, file name)` (test hook).
     pub(super) side_books: Vec<(String, String)>,
+    /// The side menu's box as last drawn (test hook `side`: rows below it are wheel-scrolled into view there).
+    pub(super) side_box: Option<egui::Rect>,
 }
 
 impl Notes {

@@ -24,6 +24,11 @@ def check(browser, testn):
         titles = lambda: [n["title"] for n in notes()]
         saved = lambda: nt().get("open") and not nt().get("dirty") and not nt().get("pending") and not nt().get("error")
         tag = uuid4().hex[:6]
+        def side():
+            """The side menu's visible box (x0, y0, x1, y1): rows below it are wheel-scrolled into view there."""
+            r = nt().get("side")
+            assert r, f"no side box in the notes snapshot: {nt()}"
+            return (r[0], r[1], r[0] + r[2], r[1] + r[3])
         A, B, C = f"Alpha {tag}", f"Beta {tag}", f"Gamma {tag}"
         at = lambda title: titles().index(title)
         clear = lambda: s.click_text("notes:filter-clear")
@@ -88,9 +93,9 @@ def check(browser, testn):
         assert notes()[at(A)]["labels"] == ["Home"], "another note's labels must not change"
 
         # 4. The left panel's label view, and a note written while a label is picked gets it.
-        s.click_text("notes:nav:label:0")
+        s.click_text("notes:nav:label:0", clip=side())
         assert s.wait_for(lambda: nt()["filterLabel"] == "Home" and sorted(titles()) == sorted([A, C])), f"label view: {titles()}"
-        s.click_text("notes:nav:label:0")
+        s.click_text("notes:nav:label:0", clip=side())
         assert s.wait_for(lambda: nt()["filterLabel"] is None and len(notes()) == 3), "clicking the label again shows everything"
 
         # 5. Search, label filter and colour filter.
@@ -101,7 +106,7 @@ def check(browser, testn):
         type_in("notes:search", "work")
         assert s.wait_for(lambda: titles() == [B]), f"search finds a label name: {titles()}"
         clear()
-        s.click_text("notes:nav:label:1")
+        s.click_text("notes:nav:label:1", clip=side())
         assert s.wait_for(lambda: nt()["filterLabel"] == "School" and notes() == []), "School has no notes"
         clear()
         s.click_text(f"notes:card:{at(C)}:title", button=3)

@@ -235,7 +235,7 @@ impl Notes {
             });
         if self.book.is_some() && !narrow {
             // The shared side menu's column: Drive's width, so the search pill lines up with the panel.
-            egui::Panel::left("notes_side")
+            let side = egui::Panel::left("notes_side")
                 .show_separator_line(false)
                 .exact_size(crate::foldertree::left_width(w))
                 .resizable(false)
@@ -247,6 +247,8 @@ impl Notes {
                         }
                     });
                 });
+            // The side menu's visible box: a row below it is reached by wheel-scrolling here.
+            self.side_box = Some(side.response.rect);
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
@@ -338,6 +340,7 @@ impl Notes {
             "search": self.filter.search, "filterLabel": self.filter.label, "filterColour": self.filter.colour,
             "listMode": self.list_mode, "labelsDialog": self.labels_ui.is_some(),
             "drawer": self.drawer, "wallScroll": self.wall_scroll,
+            "side": self.side_box.map(|r| [r.left(), r.top(), r.width(), r.height()]),
             "notebooks": self.side_books.iter().map(|(id, name)| serde_json::json!({ "id": id, "name": book::title_of(name), "open": *id == self.id })).collect::<Vec<_>>(),
             "top": self.top.map(|t| serde_json::json!({
                 "app": t.app,
