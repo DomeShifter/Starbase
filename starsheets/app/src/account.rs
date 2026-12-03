@@ -94,6 +94,7 @@ pub fn request(ctx: &egui::Context, what: &str) -> Result<(), String> {
             | "photos-scan"
             | "server-settings"
             | "twostep"
+            | "security"
     ) {
         return Err(format!("no account dialog `{what}`"));
     }
@@ -157,6 +158,52 @@ fn menu_id() -> egui::Id {
     starbase_design::account::menu_id()
 }
 
+thread_local! {
+    /// The account window showing (`dialog` in the test hook's snapshot): "security", "profile", ….
+    static OPEN_DIALOG: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+fn dialog_name(d: &Dialog) -> &'static str {
+    match d {
+        Dialog::None | Dialog::SignIn => "",
+        Dialog::SignUp => "signup",
+        Dialog::Setup => "setup",
+        Dialog::Profile => "profile",
+        Dialog::Password => "password",
+        Dialog::People => "people",
+        Dialog::Settings => "settings",
+        Dialog::Devices => "devices",
+        Dialog::TwoStep => "twostep",
+        Dialog::Security => "security",
+    }
+}
+
+/// A window on its own (`house::dialog`), or the same content as a section of "Sign-in and
+/// security" (`section`): then a title with its icon instead of the window's title bar.
+#[allow(clippy::too_many_arguments)]
+fn in_frame<R>(
+    ctx: &egui::Context,
+    section: Option<&mut Ui>,
+    id: &str,
+    width: f32,
+    title: &str,
+    icon: &str,
+    close: &mut bool,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    match section {
+        Some(ui) => {
+            ui.add_space(house::S);
+            let look = theme::look();
+            let r = starbase_design::ui::section_title_icon(ui, look, starbase_design::account::icon(look, icon), title);
+            house::target(ui.ctx(), &format!("security:title:{icon}"), r.rect);
+            ui.add_space(house::XS);
+            body(ui)
+        }
+        None => house::dialog(ctx, id, width, title, Some(close), body),
+    }
+}
+
 /// The test hook's `account` part of the snapshot: signed in or not, the sign-in page showing,
 /// the account menu open, and where signing in goes on to.
 pub fn test_state(ctx: &egui::Context) -> Json {
@@ -172,6 +219,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         "user": me().map(|m| json!({ "username": m.username, "name": m.name })),
         "signInPage": page,
         "menuOpen": egui::Popup::is_id_open(ctx, menu_id()),
+        "dialog": OPEN_DIALOG.with(std::cell::Cell::get),
         "avatar": crate::avatar::test_state(),
         "linkPreviewChecked": LINK_PREVIEW_SHOWN.with(std::cell::Cell::get),
         "folders": FOLDERS_STATE.with(|s| s.borrow().clone()),
@@ -472,13 +520,13 @@ fn renew_sso() {
     let _ = w.location().set_href(&format!("api/oidc/login?silent=1&next={}", crate::files::enc(&here)));
 }
 
-/// The query parameter that opens an account window when the page loads: "Your name and colour"
+/// The query parameter that opens an account window when the page loads: "Your profile"
 /// after confirming who you are at the sign-in service, or Settings from Docs' File menu (shared
 /// with the other apps: `starbase_design::drive`).
 const AFTER_FRESH: &str = starbase_design::drive::ACCOUNT_PARAM;
 
 /// Goes to the sign-in service to confirm who you are (`prompt=login`), back to this page with
-/// "Your name and colour" open again: an account with no password may then set one or link a
+/// "Your profile" open again: an account with no password may then set one or link a
 /// different sign-in for 10 minutes.
 fn go_fresh_login() {
     let Some(w) = web_sys::window() else { return };
@@ -573,6 +621,9 @@ enum Dialog {
     Settings,
     Devices,
     TwoStep,
+    /// "Sign-in and security": Password, Two-step sign-in and Your devices as sections of one
+    /// window (card 215).
+    Security,
 }
 
 /// The folder picker under Settings > Folders: which list, which entry (none = adding), and the
@@ -726,7 +777,7 @@ pub struct Account {
     /// A renewal before the session ended didn't work (the provider wanted to ask something):
     /// no new try before it ends.
     renew_held: bool,
-    /// Came back from confirming who you are: open "Your name and colour" once signed in.
+    /// Came back from confirming who you are: open "Your profile" once signed in.
     after_fresh: Option<&'static str>,
     /// Where files are kept (dialog and first-time setup): what the server said, the folder
     /// picked ("" = the top folder), whether to switch to StarSheets files already there, and
@@ -1080,7 +1131,7 @@ impl Account {
                         self.open(Dialog::Profile);
                         self.error = Some(why);
                     }
-                    // Back from confirming who you are: "Your name and colour" again.
+                    // Back from confirming who you are: "Your profile" again.
                     // Or Settings, asked for by another app (Docs: File › Settings).
                     if auth
                         && signed_in
@@ -1387,6 +1438,16 @@ impl Account {
                         self.load_owner_tab(ctx);
                     }
                 }
+                "security" => {
+                    self.open(Dialog::Security);
+                    self.ts_on = None;
+                    self.ts_setup = None;
+                    self.ts_codes = None;
+                    self.code.clear();
+                    call(&self.inbox, ctx, Method::Get, "api/info", None, |v| Reply::TwoStepState(v["two_step"].as_bool().unwrap_or(false)));
+                    self.devices_of.clear();
+                    self.load_devices(ctx);
+                }
                 "devices" => {
                     self.open(Dialog::Devices);
                     self.devices_of.clear();
@@ -1518,7 +1579,7 @@ impl Account {
         self.current.clear();
         self.remove_armed = None;
         self.device_armed = None;
-        // Your own name only in "Your name and colour": People's "Their name" shares the field.
+        // Your own name only in "Your profile": People's "Their name" shares the field.
         match me().filter(|_| self.dialog == Dialog::Profile) {
             Some(me) => {
                 self.name = me.name;
@@ -1559,17 +1620,19 @@ impl Account {
 
     pub fn ui(&mut self, ctx: &egui::Context) {
         self.sign_in_dom(ctx);
+        OPEN_DIALOG.with(|d| d.set(dialog_name(&self.dialog)));
         match self.dialog {
             Dialog::None => {}
             Dialog::SignIn => {}
             Dialog::SignUp => self.sign_up(ctx),
             Dialog::Setup => self.setup(ctx),
             Dialog::Profile => self.profile(ctx),
-            Dialog::Password => self.change_password(ctx),
+            Dialog::Password => self.change_password(ctx, None),
             Dialog::People => self.people(ctx),
             Dialog::Settings => self.settings_ui(ctx),
-            Dialog::Devices => self.devices_ui(ctx),
-            Dialog::TwoStep => self.two_step_ui(ctx),
+            Dialog::Devices => self.devices_ui(ctx, None),
+            Dialog::TwoStep => self.two_step_ui(ctx, None),
+            Dialog::Security => self.security_ui(ctx),
         }
         self.restarting_ui(ctx);
         house::show_toast(ctx);
@@ -3175,13 +3238,30 @@ impl Account {
         let mut close = false;
         let mut cancel = false;
         let mut go = false;
-        house::dialog(ctx, "starsheets_profile", 380.0, "Your name and colour", Some(&mut close), |ui| {
+        house::dialog(ctx, "starsheets_profile", 380.0, starbase_design::account::PROFILE, Some(&mut close), |ui| {
+            // Card 215: the picture first (change or remove it in the picture editor), then the
+            // name, then the colour (picked for you; still used for live cursors, tracked changes,
+            // comments, history dots and the letter when there is no picture).
+            if let Some(m) = me() {
+                ui.vertical_centered(|ui| {
+                    let pic = crate::avatar::picture(ui.ctx(), &m.username);
+                    let big = starbase_design::account::avatar(ui, &self.name, &self.colour, pic.as_ref(), 72.0);
+                    house::target(ui.ctx(), "profile:picture", big.rect);
+                    ui.add_space(house::XS);
+                    let r = ui.add(house::secondary("Change picture…"));
+                    house::target(ui.ctx(), "profile:change-picture", r.rect);
+                    if r.clicked() {
+                        crate::avatar::open();
+                    }
+                });
+                house::gap(ui);
+            }
             house::label(ui, "Name", "Shown next to your cursor and on your avatar.");
             let r = Self::field(ui, &mut self.name, "Name", false);
             self.first(&r);
             go |= Self::enter(ui, &r);
             house::gap(ui);
-            house::label(ui, "Colour", "");
+            house::label(ui, "Colour", "Picked for you. Used for your cursor, tracked changes and comments.");
             ui.horizontal_wrapped(|ui| {
                 for c in &COLOURS.map(starbase_design::people::css) {
                     let picked = self.colour.eq_ignore_ascii_case(c);
@@ -3279,10 +3359,11 @@ impl Account {
     }
 
     /// "Two-step sign-in": turn on (QR code, confirm with a code, backup codes) or off (needs a code).
-    fn two_step_ui(&mut self, ctx: &egui::Context) {
+    fn two_step_ui(&mut self, ctx: &egui::Context, section: Option<&mut Ui>) {
         let mut close = false;
+        let in_section = section.is_some();
         let mut action = 0; // 1 = ask for a QR code, 2 = confirm, 3 = turn off
-        house::dialog(ctx, "starsheets_twostep", 400.0, "Two-step sign-in", Some(&mut close), |ui| {
+        in_frame(ctx, section, "starsheets_twostep", 400.0, "Two-step sign-in", "verified_user", &mut close, |ui| {
             if let Some(codes) = self.ts_codes.clone() {
                 house::note(
                     ui,
@@ -3355,7 +3436,9 @@ impl Account {
                     }
                 }
             }
-            self.messages(ui);
+            if !in_section {
+                self.messages(ui);
+            }
         });
         if close {
             self.dialog = Dialog::None;
@@ -3372,15 +3455,18 @@ impl Account {
         }
     }
 
-    fn change_password(&mut self, ctx: &egui::Context) {
+    fn change_password(&mut self, ctx: &egui::Context, section: Option<&mut Ui>) {
         let mut close = false;
+        let in_section = section.is_some();
         let mut cancel = false;
         let mut go = false;
         // An account made through single sign-on sets its first password: there is no current
         // one to type (the server wants a fresh sign-in at the provider instead).
         let first = !HAS_PASSWORD.with(|p| *p.borrow());
         let title = if first { "Set a password" } else { "Change password" };
-        house::dialog(ctx, "starsheets_password", 380.0, title, Some(&mut close), |ui| {
+        let head = if first { "Set a password" } else { "Password" };
+        let title = if in_section { head } else { title };
+        in_frame(ctx, section, "starsheets_password", 380.0, title, "key", &mut close, |ui| {
             if !first {
                 let r = Self::field(ui, &mut self.current, "Current password", true);
                 self.first(&r);
@@ -3401,11 +3487,18 @@ impl Account {
                     "You'll stay signed in here; other devices will need the new password."
                 },
             );
-            self.messages(ui);
-            match house::actions(ui, &["Cancel", title]) {
-                Some(0) => cancel = true,
-                Some(_) => go = true,
-                None => {}
+            if in_section {
+                // One window: its messages show once at the bottom; no Cancel (✕ closes it).
+                if house::actions(ui, &[if first { "Set password" } else { "Save" }]).is_some() {
+                    go = true;
+                }
+            } else {
+                self.messages(ui);
+                match house::actions(ui, &["Cancel", title]) {
+                    Some(0) => cancel = true,
+                    Some(_) => go = true,
+                    None => {}
+                }
             }
         });
         if close || cancel {
@@ -3427,6 +3520,31 @@ impl Account {
         }
     }
 
+    /// "Sign-in and security" (card 215): the password, two-step and devices windows' own content
+    /// as three sections of one window, their messages once at the bottom.
+    fn security_ui(&mut self, ctx: &egui::Context) {
+        let mut close = false;
+        let tall = (ctx.content_rect().height() - 160.0).max(240.0);
+        house::dialog(ctx, "starsheets_security", 560.0, "Sign-in and security", Some(&mut close), |ui| {
+            egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+                let r = ui.scope(|ui| self.change_password(ctx, Some(ui))).response;
+                house::target(ui.ctx(), "security:password", r.rect);
+                house::gap(ui);
+                ui.separator();
+                let r = ui.scope(|ui| self.two_step_ui(ctx, Some(ui))).response;
+                house::target(ui.ctx(), "security:twostep", r.rect);
+                house::gap(ui);
+                ui.separator();
+                let r = ui.scope(|ui| self.devices_ui(ctx, Some(ui))).response;
+                house::target(ui.ctx(), "security:devices", r.rect);
+                self.messages(ui);
+            });
+        });
+        if close && self.dialog == Dialog::Security {
+            self.dialog = Dialog::None;
+        }
+    }
+
     fn load_devices(&mut self, ctx: &egui::Context) {
         self.devices = None;
         let url = if self.devices_of.is_empty() {
@@ -3439,14 +3557,15 @@ impl Account {
 
     /// Your devices: the desktop apps connected to your account ("Connect to a server…" in
     /// Starbase Sheets and Docs), when each was last used, and Remove (it stops working at once).
-    fn devices_ui(&mut self, ctx: &egui::Context) {
+    fn devices_ui(&mut self, ctx: &egui::Context, section: Option<&mut Ui>) {
         let mut close = false;
+        let in_section = section.is_some();
         let mut done = false;
         let mut remove = None;
         let mine = self.devices_of.is_empty();
         let title = if mine { "Your devices".to_string() } else { format!("{}'s devices", self.devices_of) };
         let now = js_sys::Date::now() / 1000.0;
-        house::dialog(ctx, "starsheets_devices", 440.0, &title, Some(&mut close), |ui| {
+        in_frame(ctx, section, "starsheets_devices", 440.0, &title, "devices", &mut close, |ui| {
             house::note(
                 ui,
                 if mine {
@@ -3487,9 +3606,11 @@ impl Account {
                     }
                 }
             }
-            self.messages(ui);
-            if house::actions(ui, &["Close"]).is_some() {
-                done = true;
+            if !in_section {
+                self.messages(ui);
+                if house::actions(ui, &["Close"]).is_some() {
+                    done = true;
+                }
             }
         });
         if close || done {
@@ -3553,7 +3674,7 @@ impl Account {
                                     house::note_with_tip(
                                         ui,
                                         "· no password",
-                                        "They sign in only through single sign-on, so the link stays until they set a password themselves (Your name and colour).",
+                                        "They sign in only through single sign-on, so the link stays until they set a password themselves (their picture › Sign-in and security).",
                                     );
                                 }
                             });

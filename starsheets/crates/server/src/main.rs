@@ -954,7 +954,7 @@ async fn accounts(
                     if !fresh {
                         return Some(error(
                             403,
-                            "To set a password, first confirm who you are at the sign-in service (Your name and colour › Confirm who you are), then set it within 10 minutes.",
+                            "To set a password, first confirm who you are at the sign-in service (Your profile › Confirm who you are), then set it within 10 minutes.",
                         ));
                     }
                 } else if !slow(move || auth::verify(&current, stored.as_deref())).await.unwrap_or(false) {
@@ -1043,7 +1043,7 @@ async fn accounts(
                 }
                 if target.is_some() && !auth::has_password(&app.store, &who) {
                     return Err(format!(
-                        "{who} has no password, so they sign in only through single sign-on: removing the link would lock them out. They can set a password themselves first (Your name and colour › Set a password), then the link can go."
+                        "{who} has no password, so they sign in only through single sign-on: removing the link would lock them out. They can set a password themselves first (your picture › Sign-in and security › Set a password), then the link can go."
                     ));
                 }
                 auth::unlink(&app.store, &who)

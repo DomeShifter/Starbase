@@ -43,7 +43,7 @@ def run(br, testn):
             except Exception as e: print("resp", e)
         s.pg.on("response", onresp)
         s.sign_in(u1, PW); s.open("drive")
-        s.click_text("account:avatar"); s.click_text("Two-step sign-in…"); s.wait_text("2fa:turn-on"); s.shot(f"{br}-1-dialog")
+        s.click_text("account:avatar"); s.click_text("Sign-in and security…"); s.wait_text("2fa:turn-on"); s.shot(f"{br}-1-dialog")
         s.click_text("2fa:turn-on"); s.pg.wait_for_timeout(1500); s.wait_text("2fa:confirm"); s.shot(f"{br}-2-qr")
         sec = cap["secret"]; s.click_text("2fa:code"); typ(totp(sec)); s.click_text("2fa:confirm")
         for _ in range(50):
@@ -66,7 +66,7 @@ def run(br, testn):
         ok = form(totp(sec))
         if not ok: next_step(); ok = form(totp(sec))
         rec("totp sign-in for turn-off", ok)
-        s.open("drive"); s.click_text("account:avatar"); s.click_text("Two-step sign-in…"); s.wait_text("2fa:turn-off")
+        s.open("drive"); s.click_text("account:avatar"); s.click_text("Sign-in and security…"); s.wait_text("2fa:turn-off")
         s.click_text("2fa:code"); typ("000000"); s.click_text("2fa:turn-off"); s.pg.wait_for_timeout(2500)
         rec("wrong code refused when turning off", cap.get("off") and cap["off"][-1] >= 400, cap.get("off")); s.shot(f"{br}-5-wrong-off")
         s.pg.wait_for_timeout(int((31 - time.time() % 30) * 1000)); s.click_text("2fa:code"); s.key("ctrl+a"); typ(totp(sec)); s.click_text("2fa:turn-off"); s.pg.wait_for_timeout(2500)

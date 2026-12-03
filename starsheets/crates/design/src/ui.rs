@@ -144,6 +144,19 @@ pub fn section_title(ui: &mut Ui, look: &Look, title: &str) -> Response {
     ui.label(RichText::new(title).font(crate::header::bold(ui.ctx(), SECTION_TITLE)).color(look.text))
 }
 
+/// A section title with its icon in front (the "Sign-in and security" window's "Password" with a
+/// key, card 215): the icon at 18 px, a [`space::XS`] gap, then [`section_title`].
+pub fn section_title_icon(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, title: &str) -> Response {
+    ui.horizontal(|ui| {
+        if let Some(i) = icon {
+            ui.add(i.fit_to_exact_size(vec2(18.0, 18.0)));
+            ui.add_space(space::XS);
+        }
+        section_title(ui, look, title)
+    })
+    .inner
+}
+
 /// A group heading inside a page or picker with its count muted beside it ("Faces 214", "Not
 /// named yet 3", "Photos"): the title in [`text::BODY`], the note in [`text::NOTE`]
 /// [`Look::dim`] (left out when empty), then a [`space::XS`] gap before the group.

@@ -36,8 +36,10 @@ pub struct Me<'a> {
 /// themselves).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// "Your name and colour" (also "Set a password…" for a single sign-on account).
+    /// "Your profile": picture, name and colour.
     Profile,
+    /// "Sign-in and security…": one window with Password, Two-step sign-in and Your devices.
+    Security,
     Password,
     TwoStep,
     Devices,
@@ -51,6 +53,7 @@ impl Action {
     pub fn key(self) -> &'static str {
         match self {
             Action::Profile => "profile",
+            Action::Security => "security",
             Action::Password => "password",
             Action::TwoStep => "twostep",
             Action::Devices => "devices",
@@ -66,21 +69,21 @@ impl Action {
     }
 }
 
-const ALL: [Action; 7] = [Action::Profile, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
+const ALL: [Action; 8] = [Action::Profile, Action::Security, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
 
 /// The menu's rows for `me`, top to bottom: (icon, label, action). `None` = a divider. The one list
 /// every app shows (a test checks Docs/Slides/Sheets all get this from here).
 pub fn row_list(me: &Me) -> Vec<Option<(&'static str, &'static str, Action)>> {
     let mut v = vec![None];
-    v.push(Some(if me.has_password { ("lock", "Change password…", Action::Password) } else { ("lock", "Set a password…", Action::Profile) }));
-    v.push(Some(("lock", "Two-step sign-in…", Action::TwoStep)));
-    v.push(Some(("", "Your devices…", Action::Devices)));
+    // Password, two-step sign-in and devices live in one window (card 215, James 2026-12-03).
+    v.push(Some(("verified_user", "Sign-in and security…", Action::Security)));
+    v.push(None);
     v.push(Some(("settings", "Settings…", Action::Settings)));
     if me.owner {
         v.push(Some(("group", "People…", Action::People)));
     }
     v.push(None);
-    v.push(Some(("", "Sign out", Action::SignOut)));
+    v.push(Some(("logout", "Sign out", Action::SignOut)));
     v
 }
 
@@ -112,15 +115,21 @@ pub fn drive_address(action: Action) -> String {
 
 /// The account menu's icons (the same files as Sheets' toolbar set), so Docs and Slides draw them too.
 const ICONS: &[(&str, &[u8])] = &[
-    ("lock", include_bytes!("../../../app/icons/lock.svg")),
+    ("verified_user", include_bytes!("../../../app/icons/verified_user.svg")),
+    ("key", include_bytes!("../../../app/icons/key.svg")),
+    ("devices", include_bytes!("../../../app/icons/devices.svg")),
+    ("computer", include_bytes!("../../../app/icons/computer.svg")),
+    ("smartphone", include_bytes!("../../../app/icons/smartphone.svg")),
+    ("logout", include_bytes!("../../../app/icons/logout.svg")),
     ("settings", include_bytes!("../../../app/icons/settings.svg")),
     ("group", include_bytes!("../../../app/icons/group.svg")),
 ];
 
-/// A row icon in the menu's grey; a row without one gets a see-through stand-in so every label
-/// starts at the same x.
-fn row_icon(look: &Look, name: &str) -> egui::Image<'static> {
-    let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name).copied().unwrap_or(ICONS[0]);
+/// An account icon (menu rows, the "Sign-in and security" window's sections and device kinds) in
+/// the menu's grey. `None` for a name not in the set: no silent stand-in (a test checks every row
+/// has one).
+pub fn icon(look: &Look, name: &str) -> Option<egui::Image<'static>> {
+    let (n, bytes) = ICONS.iter().find(|(n, _)| *n == name).copied()?;
     let c = look.dim;
     let hex = format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b());
     let svg = String::from_utf8_lossy(bytes).replace("#444746", &hex);
@@ -128,40 +137,48 @@ fn row_icon(look: &Look, name: &str) -> egui::Image<'static> {
         uri: format!("bytes://starbase-account/{n}-{}.svg", &hex[1..]).into(),
         bytes: svg.into_bytes().into(),
     });
-    if name.is_empty() { img.tint(Color32::TRANSPARENT) } else { img }
+    Some(img)
 }
 
-/// The rows under the head: "Your name and colour", then [`row_list`]. Returns the row clicked.
+/// The rows under the head: "Your profile", then [`row_list`]. Returns the row clicked.
 pub fn rows(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>) -> Option<Action> {
     let mut hit = None;
     ui.vertical_centered(|ui| {
-        let r = ui.add(crate::ui::secondary_button(look, "Your name and colour").font(crate::header::font(ui.ctx(), crate::current::text::BODY)));
+        let r = ui.add(crate::ui::secondary_button(look, PROFILE).font(crate::header::font(ui.ctx(), crate::current::text::BODY)));
         targets.push((format!("account:row:{}", Action::Profile.key()), r.rect));
         if r.clicked() {
             hit = Some(Action::Profile);
         }
         ui.add_space(8.0);
     });
+    // Rows start 12 px in from the menu's edge (the frame's own margin plus this).
+    egui::Frame::NONE.inner_margin(egui::Margin::symmetric(ROW_INSET, 0)).show(ui, |ui| {
     for row in row_list(me) {
-        let Some((icon, label, action)) = row else {
+        let Some((name, label, action)) = row else {
             ui.add_space(8.0);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
             ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, look.edge));
             ui.add_space(8.0);
             continue;
         };
-        let r = crate::ui::menu_row(ui, look, Some(row_icon(look, icon)), label, "", true);
+        let r = crate::ui::menu_row(ui, look, icon(look, name), label, "", true);
         targets.push((format!("account:row:{}", action.key()), r.rect));
         targets.push((label.to_string(), r.rect));
         if r.clicked() {
             hit = Some(action);
         }
     }
+    });
     if hit.is_some() {
         ui.close();
     }
     hit
 }
+
+/// The button under the name in the menu's head.
+pub const PROFILE: &str = "Your profile";
+/// Extra left/right inset of the rows inside the menu frame (frame margin + this = 12 px).
+const ROW_INSET: i8 = 6;
 
 /// What the account button did this frame.
 #[derive(Default, Clone, Copy)]
@@ -281,9 +298,20 @@ mod tests {
     fn one_row_list() {
         let labels = |me: &Me| row_list(me).into_iter().map(|r| r.map_or("-", |(_, l, _)| l)).collect::<Vec<_>>();
         let plain = Me { has_password: true, ..Default::default() };
-        assert_eq!(labels(&plain), ["-", "Change password…", "Two-step sign-in…", "Your devices…", "Settings…", "-", "Sign out"]);
+        assert_eq!(labels(&plain), ["-", "Sign-in and security…", "-", "Settings…", "-", "Sign out"]);
         let sso_owner = Me { owner: true, ..Default::default() };
-        assert_eq!(labels(&sso_owner), ["-", "Set a password…", "Two-step sign-in…", "Your devices…", "Settings…", "People…", "-", "Sign out"]);
+        assert_eq!(labels(&sso_owner), ["-", "Sign-in and security…", "-", "Settings…", "People…", "-", "Sign out"]);
+        // Every row has its own icon from the set: none missing, no two the same (card 215).
+        let names: Vec<_> = row_list(&sso_owner).into_iter().flatten().map(|(n, _, _)| n).collect();
+        for n in &names {
+            assert!(ICONS.iter().any(|(i, _)| i == n), "{n} not in ICONS");
+        }
+        let mut uniq = names.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), names.len());
+        assert!(!names.contains(&"lock"));
+        assert!(icon(&Look::LIGHT, "nope").is_none());
         for a in ALL {
             assert_eq!(Action::from_key(a.key()), Some(a));
         }
