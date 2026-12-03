@@ -3079,7 +3079,9 @@ impl Account {
                                 if self.backup_delete_ask.as_deref() == Some(id.as_str()) {
                                     let size = self.backup_frees.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| s.clone());
                                     let mut safe = match size {
-                                        Some(s) => format!("Frees about {s} (files only this backup holds). Your other backups are not affected. This can't be undone."),
+                                        Some(s) => format!(
+                                            "Frees about {s} (files only this backup holds). Your other backups are not affected. This can't be undone."
+                                        ),
                                         None => "Working out the size\u{2026} Your other backups are not affected. This can't be undone.".to_string(),
                                     };
                                     if l.len() == 1 {
@@ -3184,7 +3186,8 @@ impl Account {
                 body["whose"] = json!(w);
             }
             call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| {
-                let mut said = format!("Copied {} files into the folder \"{}\".", v["files"].as_u64().unwrap_or(0), v["folder"].as_str().unwrap_or(""));
+                let mut said =
+                    format!("Copied {} files into the folder \"{}\".", v["files"].as_u64().unwrap_or(0), v["folder"].as_str().unwrap_or(""));
                 // Card 212: files whose backup pieces were deleted outside Starbase are named.
                 let left = v["skipped_count"].as_u64().unwrap_or(0);
                 if left > 0 {

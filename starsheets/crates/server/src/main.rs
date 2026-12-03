@@ -2004,8 +2004,13 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                     let label = snap["label"].as_str().unwrap_or("");
                     let rel = backup::restore_into(label, &whose, asker, |p| app.store.full(p).exists());
                     let (files, skipped) = backup::restore_skipping(&base, &id, &whose, &app.store.full(&rel)).map_err(bad)?;
-                    log::note(&app.store, &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()));
-                    Ok(json!({ "ok": true, "folder": rel, "files": files, "skipped": skipped.iter().take(10).collect::<Vec<_>>(), "skipped_count": skipped.len() }))
+                    log::note(
+                        &app.store,
+                        &format!("backup {}: restored {files} files into {rel:?}, {} left out", snap["short"].as_str().unwrap_or(""), skipped.len()),
+                    );
+                    Ok(
+                        json!({ "ok": true, "folder": rel, "files": files, "skipped": skipped.iter().take(10).collect::<Vec<_>>(), "skipped_count": skipped.len() }),
+                    )
                 }
                 // Card 212: how much deleting a backup frees, deleting it (no Undo), and starting
                 // again in a folder whose backups were deleted outside Starbase.
@@ -2022,7 +2027,10 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
                 ("DELETE", id) if !id.is_empty() => {
                     let freed = backup::delete(&base, id).map_err(|e| (if e == backup::BUSY { 423 } else { 400 }, e))?;
                     let who = me.as_ref().map_or("someone", |u| u.username.as_str());
-                    log::note(&app.store, &format!("backup {}: deleted by {who}, {} freed", id.chars().take(8).collect::<String>(), backup::human(freed)));
+                    log::note(
+                        &app.store,
+                        &format!("backup {}: deleted by {who}, {} freed", id.chars().take(8).collect::<String>(), backup::human(freed)),
+                    );
                     Ok(json!({ "ok": true, "freed": freed, "size": backup::human(freed) }))
                 }
                 // Whose files the backups hold (one folder each), and which of them have an account.

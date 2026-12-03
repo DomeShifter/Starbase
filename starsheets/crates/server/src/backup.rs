@@ -23,8 +23,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rustic_backend::BackendOptions;
 use rustic_core::{
-    BackupOptions, CheckOptions, ConfigOptions, Credentials, IndexedFull, IndexedTree, KeepOptions, KeyOptions, LocalDestination, LsOptions, OpenStatus, PathList, PruneOptions,
-    RepairIndexOptions, RepairSnapshotsOptions, Repository, RepositoryOptions, RestoreOptions, SnapshotOptions, repofile::Node,
+    BackupOptions, CheckOptions, ConfigOptions, Credentials, IndexedFull, IndexedTree, KeepOptions, KeyOptions, LocalDestination, LsOptions,
+    OpenStatus, PathList, PruneOptions, RepairIndexOptions, RepairSnapshotsOptions, Repository, RepositoryOptions, RestoreOptions, SnapshotOptions,
+    repofile::Node,
 };
 use serde_json::{Map, Value, json};
 
@@ -137,7 +138,8 @@ so deleting one file can break other backups. To remove a backup, use Settings >
 /// restic's own parts of a backup folder.
 const STORE_PARTS: &[&str] = &["config", "keys", "data", "index", "snapshots", "locks"];
 /// Someone deleted the files that open the backups (`config`, `keys`) outside Starbase.
-pub const DAMAGED: &str = "The backup folder is damaged: files Starbase needs to open it were deleted outside Starbase. These backups can't be opened any more.";
+pub const DAMAGED: &str =
+    "The backup folder is damaged: files Starbase needs to open it were deleted outside Starbase. These backups can't be opened any more.";
 /// The nightly run found the folder empty (on the same disk) and started again.
 pub const EMPTY_STARTED: &str = "The backup folder was empty, so a new set of backups was started. Older backups are gone.";
 /// Deleting a backup or starting again while a backup runs.
@@ -163,7 +165,8 @@ pub fn found(dir: &Path) -> Found {
     if is_repository(dir) {
         return Found::Store;
     }
-    let names: Vec<String> = std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    let names: Vec<String> =
+        std::fs::read_dir(dir).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
     if names.iter().any(|n| STORE_PARTS.contains(&n.as_str())) {
         Found::Damaged
     } else if names.iter().any(|n| !n.starts_with('.') && n != README) {
@@ -224,7 +227,9 @@ fn damage_in<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>) -> R
     for sn in repo.get_all_snapshots().map_err(|e| failed("snapshots", e))? {
         let mut h = Hurt { time: sn.time.timestamp().to_string(), files: Vec::new(), unreadable: false };
         let id = sn.id.to_string();
-        match repo.node_from_snapshot_path(&format!("{id}:{AS_PATH}"), |_| true).and_then(|node| repo.ls(&node, &LsOptions::default())) {
+        let node = repo.node_from_snapshot_path(&format!("{id}:{AS_PATH}"), |_| true);
+        let opts = LsOptions::default();
+        match node.as_ref().map_err(ToString::to_string).and_then(|node| repo.ls(node, &opts).map_err(|e| e.to_string())) {
             Err(e) => {
                 eprintln!("backup {id}: unreadable: {e}");
                 h.unreadable = true;
@@ -267,12 +272,18 @@ fn mend(base: &Path, to: &str, key: &str) -> Result<usize, String> {
         return Ok(0);
     }
     let times: HashSet<&str> = hurt.iter().map(|h| h.time.as_str()).collect();
-    let snaps: Vec<_> = repo.get_all_snapshots().map_err(|e| failed("snapshots", e))?.into_iter().filter(|s| times.contains(s.time.timestamp().to_string().as_str())).collect();
+    let snaps: Vec<_> = repo
+        .get_all_snapshots()
+        .map_err(|e| failed("snapshots", e))?
+        .into_iter()
+        .filter(|s| times.contains(s.time.timestamp().to_string().as_str()))
+        .collect();
     let mut opts = RepairSnapshotsOptions::default();
     opts.delete = true;
     repo.repair_snapshots(&opts, snaps, false).map_err(|e| failed("repair snapshots", e))?;
     update(base, |s| {
-        let mut all: BTreeMap<String, Value> = s.get("damaged").and_then(Value::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default();
+        let mut all: BTreeMap<String, Value> =
+            s.get("damaged").and_then(Value::as_object).map(|m| m.clone().into_iter().collect()).unwrap_or_default();
         for h in &hurt {
             let was = all.get(&h.time).cloned().unwrap_or(Value::Null);
             let mut files: BTreeSet<String> = was["files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
@@ -320,7 +331,11 @@ pub fn frees(base: &Path, id: &str) -> Result<u64, String> {
     let (mut mine, mut others) = (HashSet::new(), HashSet::new());
     for sn in repo.get_all_snapshots().map_err(|e| unreadable("snapshots", e))? {
         let sid = sn.id.to_string();
-        let Ok(ls) = repo.node_from_snapshot_path(&format!("{sid}:{AS_PATH}"), |_| true).and_then(|node| repo.ls(&node, &LsOptions::default())) else {
+        let opts = LsOptions::default();
+        let Ok(node) = repo.node_from_snapshot_path(&format!("{sid}:{AS_PATH}"), |_| true) else {
+            continue;
+        };
+        let Ok(ls) = repo.ls(&node, &opts) else {
             continue;
         };
         for (_, n) in ls.flatten() {
@@ -401,9 +416,9 @@ pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
         }
         Found::Empty => {}
         Found::Missing => {
-        if !dir.parent().is_some_and(Path::is_dir) {
-            return Err("That folder doesn't exist, and neither does the one it would go in.".into());
-        }
+            if !dir.parent().is_some_and(Path::is_dir) {
+                return Err("That folder doesn't exist, and neither does the one it would go in.".into());
+            }
             std::fs::create_dir(dir).map_err(|e| format!("Can't make that folder: {e}"))?;
         }
     }
