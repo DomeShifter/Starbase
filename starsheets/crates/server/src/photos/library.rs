@@ -593,8 +593,16 @@ fn diff(svc: &Photos, e: &Entry, since: u64) -> Option<(Vec<Value>, Vec<String>)
 /// What one request gets: the full list or the changes, and how many pictures still wait.
 pub enum Reply {
     /// `photos` is the list as JSON text (an array), `n` its length.
-    Full { stamp: String, photos: Box<serde_json::value::RawValue>, n: usize },
-    Changes { stamp: String, changed: Vec<Value>, removed: Vec<String> },
+    Full {
+        stamp: String,
+        photos: Box<serde_json::value::RawValue>,
+        n: usize,
+    },
+    Changes {
+        stamp: String,
+        changed: Vec<Value>,
+        removed: Vec<String>,
+    },
 }
 
 /// The kept list for `me`, up to date (built when missing or out of date), and the reply.
@@ -633,7 +641,8 @@ pub(super) fn answer(
     }
     let (text, n) = full_json(&e, sort, desc);
     drop(e);
-    let photos = serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
+    let photos =
+        serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
     (Reply::Full { stamp, photos, n }, t, hit)
 }
 
