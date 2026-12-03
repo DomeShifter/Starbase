@@ -285,7 +285,7 @@ impl LinkCard {
             self.card_rect = None;
             return;
         }
-        if starbase_design::typing::escape_pressed(ctx) {
+        if starbase_design::typing::escape_pressed(&ctx) {
             self.dismissed = Some(cell);
             self.hovered = None;
             self.card_rect = None;
