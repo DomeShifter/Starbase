@@ -931,7 +931,14 @@ impl Home {
             return;
         }
         if items::photo_preview(&f.name) && self.photos_from_drive() {
-            let pic = |id: String, name: String, modified: i64, starred: bool, size: u64| photos::Pic { id, name, modified, starred, size, ..Default::default() };
+            let pic = |id: String, name: String, modified: i64, starred: bool, size: u64| photos::Pic {
+                id,
+                name,
+                modified,
+                starred,
+                size,
+                ..Default::default()
+            };
             let mut pictures: Vec<photos::Pic> = self
                 .contents()
                 .1
