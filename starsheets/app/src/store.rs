@@ -75,6 +75,9 @@ pub(crate) trait Store {
     }
     /// Starbase's own Copy happened: put `text` on the computer's clipboard to stand for it.
     fn clip_mark(&self, _text: &str) {}
+    /// While on, Ctrl+V on the app's canvas briefly moves the page focus to a hidden editable box,
+    /// so the browser fires its paste event (with the pictures) in Firefox too.
+    fn paste_catch(&self, _on: bool) {}
     /// Whether a menu's Paste may read pictures from the computer's clipboard (https pages).
     fn can_read_clipboard(&self) -> bool {
         false
@@ -323,6 +326,10 @@ impl Store for ServerStore {
 
     fn clip_mark(&self, text: &str) {
         crate::web::clip_mark(text);
+    }
+
+    fn paste_catch(&self, on: bool) {
+        crate::web::paste_catch(on);
     }
 
     fn can_read_clipboard(&self) -> bool {

@@ -30,7 +30,7 @@ pub fn ui(ctx: &egui::Context) {
         .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, house::XL * 3.0))
         .interactable(true)
         .show(ctx, |ui| {
-            house::card_frame().show(ui, |ui| {
+            house::card_frame().stroke(egui::Stroke::new(1.0, crate::theme::edge())).show(ui, |ui| {
                 ui.set_max_width(360.0);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(clip::PROMPT_TITLE).size(house::LABEL).strong().color(crate::theme::text()));

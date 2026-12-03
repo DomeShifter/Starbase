@@ -318,6 +318,8 @@ pub struct Home {
     clipboard: Option<(Vec<Item>, bool)>,
     /// The last Photos paste (test hook): what went where, or why nothing did.
     photo_paste_log: Option<String>,
+    /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).
+    photo_paste_menu: bool,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
@@ -1822,7 +1824,11 @@ impl Home {
         self.photos.search_tab = tab;
         let query = if folder.is_some() { self.search.as_str() } else { "" };
         self.photos.shell_query(ctx, &self.store, query);
-        self.photos.can_paste = self.clipboard.is_some() || self.store.can_read_clipboard();
+        // Paste is never greyed (card 108): Starbase's own Copy, an https read, or else the shared
+        // "Press Ctrl+V now" card (starbase-clipboard's Paste standard).
+        self.photos.can_paste = true;
+        // Ctrl+V in the grid: make the browser fire its paste event (Firefox fires none on the canvas).
+        self.store.paste_catch(folder.is_some() && self.photos.keys_free());
         self.photos.logic(ctx, &self.store, folder);
     }
 
@@ -1899,6 +1905,8 @@ impl Home {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // Photos' folder grid switches the paste catcher on again below; everywhere else it is off.
+        self.store.paste_catch(false);
         #[cfg(target_arch = "wasm32")]
         if self.kanban.is_some() {
             self.kanban_ui(ui);
