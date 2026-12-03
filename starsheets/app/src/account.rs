@@ -1094,7 +1094,7 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
             "height": r.height(),
             "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
             // Card 205: the scroll handle colour drawn in this look ([r, g, b]).
-            "scrollHandle": &starbase_design::ui::dialog_scroll_handle(ctx.style().visuals.dark_mode).to_array()[..3],
+            "scrollHandle": &starbase_design::ui::dialog_scroll_handle(theme::drive_dark()).to_array()[..3],
             // Card 130: the app's own tabs shown after the divider (e.g. "This spreadsheet").
             "appTabs": starbase_design::ui::settings_app_tabs(ctx),
             // Card 130: choices that wait for Save ("appearance", "faces", "tags", "signup", "link-preview", ...).
