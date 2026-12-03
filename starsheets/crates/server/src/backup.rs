@@ -108,17 +108,18 @@ fn num(s: &Map<String, Value>, key: &str, default: i64) -> i64 {
 }
 
 fn repo(to: &str) -> Result<Repository<()>, String> {
-    let backends = BackendOptions::default().repository(to).to_backends().map_err(|e| e.to_string())?;
-    Repository::new(&RepositoryOptions::default(), &backends).map_err(|e| e.to_string())
+    let backends = BackendOptions::default().repository(to).to_backends().map_err(|e| unreadable("folder", e))?;
+    Repository::new(&RepositoryOptions::default(), &backends).map_err(|e| unreadable("folder", e))
 }
 
 fn open(to: &str, key: &str) -> Result<Repository<OpenStatus>, String> {
     repo(to)?.open(&Credentials::Password(key.to_string())).map_err(|e| {
-        let e = e.to_string();
-        if e.to_lowercase().contains("password") || e.to_lowercase().contains("key") {
+        let said = e.to_string().to_lowercase();
+        if said.contains("password") || said.contains("key") {
+            eprintln!("backup: open: {e}");
             "The recovery key doesn't open the backups in that folder.".to_string()
         } else {
-            e
+            unreadable("open", e)
         }
     })
 }
@@ -157,7 +158,9 @@ pub fn prepare(to: &str, key: &str) -> Result<&'static str, String> {
     let probe = dir.join(".starbase-write-test");
     std::fs::write(&probe, b"ok").map_err(|e| format!("The server can't write in that folder: {e}"))?;
     let _ = std::fs::remove_file(&probe);
-    repo(to)?.init(&Credentials::Password(key.to_string()), &KeyOptions::default(), &ConfigOptions::default()).map_err(|e| e.to_string())?;
+    repo(to)?
+        .init(&Credentials::Password(key.to_string()), &KeyOptions::default(), &ConfigOptions::default())
+        .map_err(|e| went_wrong("The backups couldn't be set up in that folder.", "init", e))?;
     Ok("made")
 }
 
@@ -226,18 +229,28 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
     if !Path::new(&to).is_dir() {
         return Err(format!("The backup folder {to} isn't there (a disk not plugged in, or a share not mounted?)."));
     }
+    if !is_repository(Path::new(&to)) {
+        // The folder has no backup store (new, or its old backups were deleted). A person clicking
+        // "Back up now" starts a new one there with the saved key (`prepare` refuses a folder with
+        // other things in it). The nightly run doesn't: an unmounted share looks like an empty
+        // folder, and nobody is watching at 3 am.
+        if why == "daily" {
+            return Err(format!("{} Click \"Back up now\" to start new backups there.", no_store(&to)));
+        }
+        prepare(&to, &key)?;
+    }
     let repo = open(&to, &key)?;
-    let repo = repo.to_indexed_ids().map_err(|e| e.to_string())?;
+    let repo = repo.to_indexed_ids().map_err(|e| failed("index", e))?;
     let mut opts = BackupOptions::default().as_path(PathBuf::from(AS_PATH));
     opts.excludes.globs = SKIP.iter().map(|g| (*g).to_string()).chain(left_out.iter().cloned()).collect();
-    let source = PathList::from_iter([root.to_path_buf()]).sanitize().map_err(|e| e.to_string())?;
+    let source = PathList::from_iter([root.to_path_buf()]).sanitize().map_err(|e| failed("source", e))?;
     let snap = SnapshotOptions::default()
         .label("starbase".to_string())
         .host(HOST.to_string())
         .add_tags(&format!("starbase,{why}"))
         .and_then(|o| o.to_snapshot())
-        .map_err(|e| e.to_string())?;
-    let snap = repo.backup(&opts, &source, snap).map_err(|e| e.to_string())?;
+        .map_err(|e| failed("snapshot", e))?;
+    let snap = repo.backup(&opts, &source, snap).map_err(|e| failed("backup", e))?;
     let (files, added) = snap.summary.as_ref().map_or((0, 0), |m| (m.total_files_processed, m.data_added_packed));
     let removed = thin_out(&repo, &s)?;
     Ok(format!(
@@ -259,16 +272,16 @@ fn thin_out<S: rustic_core::Open>(repo: &Repository<S>, s: &Map<String, Value>) 
         12,
     )
         as i32);
-    let snaps = repo.get_all_snapshots().map_err(|e| e.to_string())?;
-    let decided = keep.apply(snaps, &jiff::Zoned::now()).map_err(|e| e.to_string())?;
+    let snaps = repo.get_all_snapshots().map_err(|e| failed("snapshots", e))?;
+    let decided = keep.apply(snaps, &jiff::Zoned::now()).map_err(|e| failed("keep", e))?;
     let gone: Vec<_> = decided.iter().filter(|f| !f.keep).map(|f| f.snapshot.id).collect();
     if gone.is_empty() {
         return Ok(0);
     }
-    repo.delete_snapshots(&gone).map_err(|e| e.to_string())?;
+    repo.delete_snapshots(&gone).map_err(|e| failed("forget", e))?;
     let opts = PruneOptions::default();
-    let plan = repo.prune_plan(&opts).map_err(|e| e.to_string())?;
-    repo.prune(&opts, plan).map_err(|e| e.to_string())?;
+    let plan = repo.prune_plan(&opts).map_err(|e| failed("prune plan", e))?;
+    repo.prune(&opts, plan).map_err(|e| failed("prune", e))?;
     Ok(gone.len())
 }
 
@@ -293,8 +306,12 @@ pub fn list(base: &Path) -> Result<Vec<Value>, String> {
     if !Path::new(to).is_dir() {
         return Err(format!("The backup folder {to} isn't there (a disk not plugged in, or a share not mounted?)."));
     }
+    // A folder with no backups in it (new, or its old backups deleted): none, not an error.
+    if !is_repository(Path::new(to)) {
+        return Ok(Vec::new());
+    }
     let repo = open(to, key)?;
-    let mut snaps = repo.get_all_snapshots().map_err(|e| e.to_string())?;
+    let mut snaps = repo.get_all_snapshots().map_err(|e| unreadable("snapshots", e))?;
     snaps.sort_by(|a, b| b.time.cmp(&a.time));
     Ok(snaps
         .iter()
@@ -316,8 +333,23 @@ pub fn list(base: &Path) -> Result<Vec<Value>, String> {
 /// What a person sees when something inside rustic goes wrong: never its own words (they can say
 /// "please report this bug"). The details go to the server's log.
 fn unreadable(what: &str, e: impl std::fmt::Display) -> String {
+    went_wrong("That backup couldn't be read.", what, e)
+}
+
+/// `unreadable` for making a backup (the line at the top of Settings > Backups).
+fn failed(what: &str, e: impl std::fmt::Display) -> String {
+    went_wrong("The backup didn't work.", what, e)
+}
+
+/// `said` for people, rustic's own words (`e`) only in the server's log.
+fn went_wrong(said: &str, what: &str, e: impl std::fmt::Display) -> String {
     eprintln!("backup: {what}: {e}");
-    "That backup couldn't be read. The server's log has the details.".to_string()
+    format!("{said} The server's log has the details.")
+}
+
+/// What a folder with no backup store in it says (its old backups deleted, say).
+pub fn no_store(to: &str) -> String {
+    format!("There are no backups in {to} yet.")
 }
 
 /// The files folder (`/starbase`) inside backup `id`, and the names of the folders at its top
@@ -336,6 +368,9 @@ pub fn people(base: &Path) -> Result<Vec<String>, String> {
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
+    if !is_repository(Path::new(to)) {
+        return Ok(Vec::new());
+    }
     let repo = open(to, key)?.to_indexed_ids().map_err(|e| unreadable("index", e))?;
     let snaps = repo.get_all_snapshots().map_err(|e| unreadable("snapshots", e))?;
     let mut all = std::collections::BTreeSet::new();
@@ -395,6 +430,9 @@ pub fn restore(base: &Path, id: &str, inside: &str, dest: &Path) -> Result<u64, 
     let s = load(base);
     let to = s.get("to").and_then(Value::as_str).filter(|t| !t.is_empty()).ok_or("Backups aren't set up yet.")?;
     let key = s.get("key").and_then(Value::as_str).unwrap_or("");
+    if !is_repository(Path::new(to)) {
+        return Err(no_store(to));
+    }
     if dest.exists() {
         return Err("That folder exists already.".into());
     }
@@ -460,9 +498,13 @@ mod tests {
 
     /// Only one backup runs at a time (RUNNING), and tests run side by side: take turns.
     fn run_one(base: &Path, root: &Path) -> Result<String, String> {
+        run_as(base, root, "test")
+    }
+
+    fn run_as(base: &Path, root: &Path, why: &str) -> Result<String, String> {
         static TURN: Mutex<()> = Mutex::new(());
         let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        start(base)?.run(base, root, "test")
+        start(base)?.run(base, root, why)
     }
 
     #[test]
@@ -661,6 +703,75 @@ mod tests {
         assert!(whose_folder(Some("james"), true, Some("../etc")).is_err());
         assert!(whose_folder(Some("james"), true, Some(".starsheets")).is_err());
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// Prod on 2026-12-03 (card 211): backups off, the folder still named, its old backups deleted.
+    fn emptied(enabled: bool) -> (PathBuf, PathBuf) {
+        let base = tmp("emptied-base");
+        let to = tmp("emptied-to");
+        update(&base, |s| {
+            s.insert("to".into(), json!(to.to_string_lossy()));
+            s.insert("key".into(), json!(new_key()));
+            s.insert("on".into(), json!(true));
+            s.insert("enabled".into(), json!(enabled));
+        })
+        .unwrap();
+        (base, to)
+    }
+
+    #[test]
+    fn backups_off_with_an_emptied_folder_say_no_error() {
+        // While off the panel asks quietly: an emptied folder lists none, never an error.
+        let (base, to) = emptied(false);
+        assert_eq!(list(&base).unwrap(), Vec::<Value>::new());
+        assert_eq!(people(&base).unwrap(), Vec::<String>::new());
+        assert_eq!(restore(&base, "abc", "", &base.join("out")).unwrap_err(), no_store(&to.to_string_lossy()));
+        assert_eq!(start(&base).err().as_deref(), Some(DISABLED));
+    }
+
+    #[test]
+    fn an_empty_backup_folder_has_no_backups_in_plain_words() {
+        let (base, to) = emptied(true);
+        assert_eq!(list(&base).unwrap(), Vec::<Value>::new());
+        assert_eq!(people(&base).unwrap(), Vec::<String>::new());
+        let said = restore(&base, "abc", "", &base.join("out")).unwrap_err();
+        assert_eq!(said, format!("There are no backups in {} yet.", to.to_string_lossy()));
+        let root = tmp("emptied-root");
+        std::fs::create_dir_all(root.join("ada")).unwrap();
+        std::fs::write(root.join("ada/note.txt"), b"hello").unwrap();
+        // The nightly run never starts a new store by itself (an unmounted share looks empty).
+        let said = run_as(&base, &root, "daily").unwrap_err();
+        assert!(said.starts_with(&no_store(&to.to_string_lossy())) && said.contains("Back up now"), "{said}");
+        assert!(!is_repository(&to));
+        // "Back up now" in the emptied folder starts new backups there with the saved key.
+        run_one(&base, &root).unwrap();
+        assert!(is_repository(&to));
+        assert_eq!(list(&base).unwrap().len(), 1);
+    }
+
+    /// A folder that looks like a backup store but isn't one: rustic's error stays in the log.
+    #[test]
+    fn rustics_own_words_never_reach_a_person() {
+        let (base, to) = emptied(true);
+        std::fs::write(to.join("config"), b"not a config").unwrap();
+        std::fs::create_dir(to.join("keys")).unwrap();
+        let root = tmp("broken-root");
+        let saids = [
+            list(&base).unwrap_err(),
+            people(&base).unwrap_err(),
+            restore(&base, "abc", "", &base.join("out")).unwrap_err(),
+            run_one(&base, &root).unwrap_err(),
+        ];
+        for said in saids {
+            let lower = said.to_lowercase();
+            for raw in ["rustic", "backtrace", "experienced an error", "please check", "config file"] {
+                assert!(!lower.contains(raw), "{said:?} has rustic's words ({raw})");
+            }
+        }
+        // And in the code: no rustic error is passed on as it is.
+        let code = include_str!("backup.rs");
+        let code = &code[..code.find("#[cfg(test)]").unwrap()];
+        assert!(!code.contains("e.to_string())"), "a rustic error is passed through with e.to_string()");
     }
 
     #[test]
