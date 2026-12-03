@@ -584,6 +584,8 @@ mod forget_tests;
 mod info_tests;
 #[path = "locked_tests.rs"]
 mod locked_tests;
+#[path = "lookalike_route_tests.rs"]
+mod lookalike_route_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
 #[path = "people_tests.rs"]

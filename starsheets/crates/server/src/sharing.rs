@@ -305,7 +305,7 @@ impl Access {
 
     /// Inside a server folder given to me, even one that sits in another account's space
     /// (one server folder can go to several accounts, card 116 step 3).
-    fn in_given_folder(&self, path: &str) -> bool {
+    pub fn in_given_folder(&self, path: &str) -> bool {
         crate::mounts::private_path(path) && self.private_roots.iter().any(|root| crate::mounts::within(path, root))
     }
 

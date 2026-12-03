@@ -1,0 +1,523 @@
+//! Photos > Duplicates > Look-alikes (card #199 PR-b): smaller, re-saved, turned and edited
+//! copies of a picture, grouped around a best copy. Server: `GET /api/photos/lookalikes`
+//! (crates/server/src/photos/lookalike_route.rs). Ticked copies go to the Drive's bin (Undo works).
+
+use egui::{Color32, RichText, Sense, Ui, vec2};
+use serde_json::{Value as Json, json};
+
+use super::albums::post;
+use super::dups::human;
+use super::{Out, PhotoMode, Pic, SMALL, Viewer, cover_uv};
+use crate::house;
+use crate::store::Backend;
+use crate::theme;
+
+/// One picture in a look-alike group.
+#[derive(Clone, Debug, Default)]
+pub(in crate::home) struct LPic {
+    pub pic: Pic,
+    pub best: bool,
+    pub ticked: bool,
+    pub can_bin: bool,
+    pub why_not: Option<String>,
+    pub reason: String,
+    /// Exact copies of this picture (same content) inside the folder: they go with it.
+    pub copies: Vec<String>,
+    pub all_size: u64,
+    pub w: u64,
+    pub h: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(in crate::home) struct LGroup {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the wasm test hook
+    pub key: String,
+    pub kind: String,
+    pub pics: Vec<LPic>,
+    pub pairs: Json,
+}
+
+impl LGroup {
+    /// Files "Keep best, bin N" moves to the bin: ticked pictures and their exact copies.
+    pub fn bin_ids(&self) -> Vec<String> {
+        self.pics
+            .iter()
+            .filter(|p| p.ticked && !p.best && p.can_bin)
+            .flat_map(|p| std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()))
+            .collect()
+    }
+    pub fn free(&self) -> u64 {
+        self.pics.iter().filter(|p| p.ticked && !p.best && p.can_bin).map(|p| p.all_size).sum()
+    }
+    /// "Make best copy": the badge moves; the old best copy is ticked if it may be binned.
+    pub fn make_best(&mut self, i: usize) {
+        if i >= self.pics.len() {
+            return;
+        }
+        for (k, p) in self.pics.iter_mut().enumerate() {
+            if k == i {
+                p.best = true;
+                p.ticked = false;
+            } else if p.best {
+                p.best = false;
+                p.ticked = p.can_bin && p.why_not.is_none();
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub(in crate::home) struct Looks {
+    pub asked: Option<String>,
+    pub loaded: bool,
+    pub enabled: bool,
+    pub ai_on: bool,
+    /// Sketched pictures, all pictures, pairs waiting for the close check.
+    pub checking: (i64, i64, i64),
+    pub groups: Vec<LGroup>,
+    pub hidden: Vec<LGroup>,
+    pub show_hidden: bool,
+    /// The last "Not duplicates" (its pairs), for the Undo bar.
+    pub undo: Option<(Json, f64)>,
+}
+
+fn parse(g: &Json) -> LGroup {
+    let pics = PhotoMode::parse_pics(g);
+    let raw = g["photos"].as_array().cloned().unwrap_or_default();
+    LGroup {
+        key: g["key"].as_str().unwrap_or("").into(),
+        kind: g["kind"].as_str().unwrap_or("").into(),
+        pairs: g["pairs"].clone(),
+        pics: pics
+            .into_iter()
+            .zip(raw)
+            .map(|(pic, j)| LPic {
+                pic,
+                best: j["best"].as_bool().unwrap_or(false),
+                ticked: j["ticked"].as_bool().unwrap_or(false),
+                can_bin: j["can_bin"].as_bool().unwrap_or(false),
+                why_not: j["why_not"].as_str().map(str::to_string),
+                reason: j["reason"].as_str().unwrap_or("").into(),
+                copies: j["copies"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(str::to_string)).collect(),
+                all_size: j["size"].as_u64().unwrap_or(0) + j["copies_size"].as_u64().unwrap_or(0),
+                w: j["pixels"][0].as_u64().unwrap_or(0),
+                h: j["pixels"][1].as_u64().unwrap_or(0),
+            })
+            .collect(),
+    }
+}
+
+impl Looks {
+    pub fn take(&mut self, folder: &str, v: &Json) {
+        if self.asked.as_deref() != Some(folder) {
+            return;
+        }
+        self.loaded = true;
+        self.enabled = v["enabled"].as_bool().unwrap_or(false);
+        self.ai_on = v["ai_tags"] == "on";
+        let c = &v["checking"];
+        self.checking = (c["done"].as_i64().unwrap_or(0), c["total"].as_i64().unwrap_or(0), c["waiting"].as_i64().unwrap_or(0));
+        self.groups = v["groups"].as_array().into_iter().flatten().map(parse).collect();
+        self.hidden = v["hidden"].as_array().into_iter().flatten().map(parse).collect();
+    }
+
+    pub fn free(&self) -> u64 {
+        self.groups.iter().map(LGroup::free).sum()
+    }
+
+    /// "Keep best, bin N": the files to bin; the group goes.
+    pub fn keep_best(&mut self, g: usize) -> Option<Vec<String>> {
+        let ids = self.groups.get(g)?.bin_ids();
+        if ids.is_empty() {
+            return None;
+        }
+        self.groups.remove(g);
+        Some(ids)
+    }
+
+    /// "Not duplicates": the group moves to the hidden list; returns its pairs.
+    pub fn dismiss(&mut self, g: usize) -> Option<Json> {
+        if g >= self.groups.len() {
+            return None;
+        }
+        let grp = self.groups.remove(g);
+        let pairs = grp.pairs.clone();
+        self.hidden.push(grp);
+        Some(pairs)
+    }
+
+    /// "Show again" (or Undo): a hidden group comes back, found by its pairs.
+    pub fn show_again(&mut self, pairs: &Json) -> bool {
+        let Some(i) = self.hidden.iter().position(|h| &h.pairs == pairs) else { return false };
+        let grp = self.hidden.remove(i);
+        self.groups.push(grp);
+        true
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn test_state(&self) -> Json {
+        let g = |g: &LGroup| {
+            json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(),
+                "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
+                    "can_bin": p.can_bin, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>()})
+        };
+        json!({"loaded": self.loaded, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
+            "checking": [self.checking.0, self.checking.1, self.checking.2], "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
+            "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
+    }
+}
+
+/// A look-alike tile's picture size and the rows under it (mockup: two lines ~16 px apart).
+const TILE_W: f32 = 180.0;
+const PIC_H: f32 = 120.0;
+const LINE: f32 = 16.0;
+const ROW_H: f32 = 22.0;
+/// The "Make best copy" link's real height: house::link is a frameless button with the shared
+/// BUTTON_HEIGHT minimum, so a ROW_H row let it hang 14 px out of the tile and a wrapped row started
+/// 2 px under it (measured 2026-12-02: link rect 36 px tall).
+const LINK_H: f32 = house::BUTTON_HEIGHT;
+const TILE_H: f32 = PIC_H + house::XS + 2.0 + 2.0 * LINE + house::XS + ROW_H + LINK_H;
+
+enum Act {
+    Open(usize, usize),
+    Tick(usize, usize, bool),
+    Best(usize, usize),
+    Keep(usize),
+    Dismiss(usize),
+    ShowAgain(usize),
+}
+
+impl PhotoMode {
+    /// The Look-alikes tab body (under the Duplicates tabs).
+    pub(super) fn looks_ui(&mut self, ui: &mut Ui, store: &Backend) {
+        let ctx = ui.ctx().clone();
+        let dim = |t: &str| RichText::new(t.to_string()).size(house::BODY).color(theme::text_dim());
+        let l = &self.dups.look;
+        if !l.loaded {
+            ui.label(dim("Looking for look-alikes…"));
+            return;
+        }
+        if !l.enabled {
+            ui.label(dim("Turn Photos on for this folder first (Photos tab)."));
+            return;
+        }
+        let n = l.groups.len();
+        let summary = if n == 0 {
+            "No look-alikes: no smaller, re-saved, turned or edited copies found here.".to_string()
+        } else {
+            format!("{n} {} of look-alike pictures; binning the ticked copies frees {}", if n == 1 { "group" } else { "groups" }, human(l.free()))
+        };
+        ui.label(RichText::new(summary).size(house::BODY).color(theme::text()));
+        let (done, total, waiting) = l.checking;
+        if done < total || waiting > 0 {
+            ui.label(dim(&format!("Still checking {} of {} pictures; more may appear.", done.max(0), total.max(0))));
+        }
+        if !l.ai_on {
+            ui.label(dim("Turn on AI tags to also find cropped copies and strong colour changes (the owner can turn on AI tags)."));
+        }
+        ui.add_space(house::S);
+        let mut act = None;
+        let look = theme::look();
+        let groups = self.dups.look.groups.clone();
+        let hidden = self.dups.look.hidden.clone();
+        let show_hidden = self.dups.look.show_hidden;
+        let mut toggle_hidden = false;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            for (gi, g) in groups.iter().enumerate() {
+                let frame = house::card_outlined_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    // The actions sit at the right of the title row while they fit; on a narrow window
+                    // they move to their own row (right-aligned) instead of running over the chips
+                    // (verify 2026-12-02, 640 wide: "could free" ran under "Not duplicates").
+                    let actions = |ui: &mut egui::Ui| -> (Option<Act>, f32) {
+                        let mut act = None;
+                        let inner = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let bn = g.bin_ids().len();
+                            let r = if bn == 0 {
+                                ui.add_enabled(false, house::primary_off("Nothing to bin"))
+                            } else {
+                                ui.add(house::primary(&format!("Keep best, bin {bn}")))
+                            };
+                            house::target(&ctx, &format!("look:keep:{gi}"), r.rect);
+                            if r.clicked() {
+                                act = Some(Act::Keep(gi));
+                            }
+                            let r = ui.add(house::link("Not duplicates"));
+                            house::target(&ctx, &format!("look:not:{gi}"), r.rect);
+                            if r.clicked() {
+                                act = Some(Act::Dismiss(gi));
+                            }
+                            r.rect.left()
+                        });
+                        (act, inner.response.rect.right() - inner.inner)
+                    };
+                    // Width the actions took last frame (first frame: a generous guess).
+                    let wid = ui.scope_id().with(("look-actions-w", gi));
+                    let need = ui.data(|d| d.get_temp::<f32>(wid)).unwrap_or(280.0);
+                    let mut below = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&g.kind).size(house::BODY).strong().color(theme::text()));
+                        let _ = ui.add(starbase_design::ui::chip(look, &format!("{} pictures", g.pics.len()), false));
+                        let r = ui.add(starbase_design::ui::chip(look, &format!("could free {}", human(g.free())), false));
+                        house::target(&ctx, &format!("look:free:{gi}"), r.rect);
+                        if ui.available_width() >= need + house::L {
+                            let (a, w) = actions(ui);
+                            if a.is_some() {
+                                act = a;
+                            }
+                            ui.data_mut(|d| d.insert_temp(wid, w));
+                        } else {
+                            below = true;
+                        }
+                    });
+                    if below {
+                        ui.horizontal(|ui| {
+                            let (a, w) = actions(ui);
+                            if a.is_some() {
+                                act = a;
+                            }
+                            ui.data_mut(|d| d.insert_temp(wid, w));
+                        });
+                    }
+                    ui.add_space(house::S);
+                    // Tiles wrap onto new rows (shared card_row: how many fit), every tile the same
+                    // fixed rows under the picture so the lines sit on one baseline across a row.
+                    let gap = house::L;
+                    let (per_row, _) = starbase_design::ui::card_row(ui.available_width(), gap, TILE_W, g.pics.len());
+                    for (ri, row) in g.pics.chunks(per_row.max(1)).enumerate() {
+                        if ri > 0 {
+                            // A wrapped row starts the same gap below the row above as tiles sit apart.
+                            ui.add_space((gap - ui.spacing().item_spacing.y).max(0.0));
+                        }
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(gap, gap);
+                            for (k, p) in row.iter().enumerate() {
+                                let pi = ri * per_row.max(1) + k;
+                                if let Some(a) = self.look_tile(ui, store, gi, pi, p) {
+                                    act = Some(a);
+                                }
+                            }
+                        });
+                    }
+                });
+                house::target(&ctx, &format!("look:group:{gi}"), frame.response.rect);
+                ui.add_space(house::M);
+            }
+            if !hidden.is_empty() {
+                let r = ui.add(house::link(&if show_hidden {
+                    "Hide groups marked not duplicates".to_string()
+                } else {
+                    format!("Show groups marked not duplicates ({})", hidden.len())
+                }));
+                house::target(&ctx, "look:hidden-link", r.rect);
+                if r.clicked() {
+                    toggle_hidden = true;
+                }
+                if show_hidden {
+                    for (hi, g) in hidden.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let names: Vec<&str> = g.pics.iter().map(|p| p.pic.name.as_str()).collect();
+                            ui.label(RichText::new(format!("{}: {}", g.kind, names.join(", "))).size(house::BODY).color(theme::text_dim()));
+                            let r = ui.add(house::link("Show again"));
+                            house::target(&ctx, &format!("look:show-again:{hi}"), r.rect);
+                            if r.clicked() {
+                                act = Some(Act::ShowAgain(hi));
+                            }
+                        });
+                    }
+                }
+            }
+        });
+        if toggle_hidden {
+            self.dups.look.show_hidden = !show_hidden;
+        }
+        let now = ctx.input(|i| i.time);
+        match act {
+            Some(Act::Open(g, i)) => {
+                // The same viewer as the grid: over the folder's own list when the picture is in it
+                // (so closing leaves the grid as it was), else over the group's pictures.
+                let id = &groups[g].pics[i].pic.id;
+                if let Some(k) = self.pics.iter().position(|p| &p.id == id) {
+                    self.viewer = Some(Viewer::new(k, self.pics.len()));
+                } else {
+                    let pics: Vec<Pic> = groups[g].pics.iter().map(|p| p.pic.clone()).collect();
+                    self.viewer = Some(Viewer::new(i, pics.len()));
+                    self.pics = pics;
+                }
+                self.info_detail = None;
+            }
+            Some(Act::Tick(g, i, on)) => {
+                if let Some(p) = self.dups.look.groups.get_mut(g).and_then(|g| g.pics.get_mut(i)) {
+                    p.ticked = on;
+                }
+            }
+            Some(Act::Best(g, i)) => {
+                if let Some(grp) = self.dups.look.groups.get_mut(g) {
+                    grp.make_best(i);
+                }
+            }
+            Some(Act::Keep(g)) => {
+                if let Some(ids) = self.dups.look.keep_best(g) {
+                    let n = ids.len();
+                    self.out.push(Out::Delete(ids, n));
+                }
+            }
+            Some(Act::Dismiss(g)) => {
+                if let Some(pairs) = self.dups.look.dismiss(g) {
+                    post(&ctx, store, &self.library_inbox, "api/photos/lookalikes/dismiss", json!({ "pairs": pairs }));
+                    let until = starbase_design::ui::Message::new(now, "photos-looks", "", Some("Undo")).until;
+                    self.dups.look.undo = Some((pairs, until));
+                }
+            }
+            Some(Act::ShowAgain(h)) => {
+                if let Some(pairs) = hidden.get(h).map(|g| g.pairs.clone())
+                    && self.dups.look.show_again(&pairs)
+                {
+                    post(&ctx, store, &self.library_inbox, "api/photos/lookalikes/undismiss", json!({ "pairs": pairs }));
+                }
+            }
+            None => {}
+        }
+        self.looks_note(&ctx, store);
+    }
+
+    /// The shared message bar after "Not duplicates": "Marked as not duplicates · Undo".
+    /// One look-alike tile: the picture (Best copy badge on it), then fixed rows under it: size,
+    /// reason, the tick (or why it is not ticked) and "Make best copy". Tapping the picture opens
+    /// the viewer.
+    fn look_tile(&mut self, ui: &mut Ui, store: &Backend, gi: usize, pi: usize, p: &LPic) -> Option<Act> {
+        let ctx = ui.ctx().clone();
+        let look = theme::look();
+        let mut act = None;
+        let (tile, _) = ui.allocate_exact_size(vec2(TILE_W, TILE_H), Sense::hover());
+        let rect = egui::Rect::from_min_size(tile.min, vec2(TILE_W, PIC_H));
+        let resp = ui.interact(rect, ui.scope_id().with(("look-pic", gi, pi)), Sense::click());
+        house::target(&ctx, &format!("look:pic:{gi}:{pi}"), rect);
+        let painter = ui.painter_at(tile);
+        painter.rect_filled(rect, 8, theme::menu_hover());
+        self.want_id(&ctx, store, &p.pic.id, p.pic.v.as_deref(), SMALL);
+        let frame = self.frame;
+        if let Some(t) = self.tex.get(&(p.pic.id.clone(), SMALL), frame) {
+            let [tw, th] = t.size();
+            painter.image(t.id(), rect, cover_uv(tw as f32 * PIC_H / TILE_W, th as f32), Color32::WHITE);
+        }
+        if resp.clicked() {
+            act = Some(Act::Open(gi, pi));
+        }
+        if p.best {
+            let at = egui::Rect::from_min_size(rect.min + vec2(house::S, house::S), vec2(84.0, 22.0));
+            // A child Ui, not ui.put: put allocates in the row and moves its cursor back to the
+            // badge's right edge, so the next tile was drawn over this one.
+            let r = ui.new_child(egui::UiBuilder::new().max_rect(at)).add(starbase_design::ui::chip(look, "Best copy", true));
+            house::target(&ctx, &format!("look:badge:{gi}"), r.rect);
+        }
+        // Two text lines LINE apart, painted (not widgets: nothing steals the picture's click).
+        let font = egui::FontId::proportional(house::NOTE);
+        let y0 = rect.bottom() + house::XS + 2.0;
+        let size = format!("{} × {} · {}", p.w, p.h, human(p.pic.size));
+        painter.text(egui::pos2(tile.left(), y0), egui::Align2::LEFT_TOP, size, font.clone(), theme::text());
+        let mut why = p.reason.clone();
+        if !p.copies.is_empty() {
+            why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });
+        }
+        painter.text(egui::pos2(tile.left(), y0 + LINE), egui::Align2::LEFT_TOP, why, font.clone(), theme::text_dim());
+        if p.best {
+            return act;
+        }
+        let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + 2.0 * LINE + house::XS), vec2(TILE_W, ROW_H));
+        let link_row = egui::Rect::from_min_size(tick_row.left_bottom(), vec2(TILE_W, LINK_H));
+        // Rows are child Uis (new_child), never scope_builder/put: those allocate in the tile row and
+        // move its cursor back, so the next tile was drawn over this one (verify 2026-12-02).
+        let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
+        if p.can_bin {
+            let ui = &mut ui.new_child(left(tick_row));
+            let mut on = p.ticked;
+            // Left unticked on purpose (in an album, starred...): the reason is the tick's own
+            // words, on the tick's row, so the tile is no taller than the others.
+            let words = match &p.why_not {
+                Some(w) if !p.ticked => w.as_str(),
+                _ => "Bin this copy",
+            };
+            let r = ui.checkbox(&mut on, RichText::new(words).size(house::NOTE));
+            house::target(&ctx, &format!("look:tick:{gi}:{pi}"), r.rect);
+            if r.changed() {
+                act = Some(Act::Tick(gi, pi, on));
+            }
+        } else if let Some(w) = &p.why_not {
+            // Where the tick box would be, same row, so every tile's link stays on one line.
+            painter.text(tick_row.left_center(), egui::Align2::LEFT_CENTER, w, font, theme::text_dim());
+        }
+        {
+            let ui = &mut ui.new_child(left(link_row));
+            let r = ui.add(house::link("Make best copy"));
+            house::target(&ctx, &format!("look:best:{gi}:{pi}"), r.rect);
+            if r.clicked() {
+                act = Some(Act::Best(gi, pi));
+            }
+        }
+        act
+    }
+
+    fn looks_note(&mut self, ctx: &egui::Context, store: &Backend) {
+        let Some((pairs, until)) = self.dups.look.undo.clone() else { return };
+        let mut msg = Some(starbase_design::ui::Message {
+            text: "Marked as not duplicates".into(),
+            action: Some("Undo".into()),
+            owner: "photos-looks".into(),
+            until,
+        });
+        let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
+        house::name_message_targets(ctx, &out);
+        if out.action_clicked {
+            self.dups.look.undo = None;
+            if self.dups.look.show_again(&pairs) {
+                post(ctx, store, &self.library_inbox, "api/photos/lookalikes/undismiss", json!({ "pairs": pairs }));
+            }
+        } else if out.closed || msg.is_none() {
+            self.dups.look.undo = None;
+        } else if let (Some(u), Some(m)) = (self.dups.look.undo.as_mut(), msg) {
+            u.1 = m.until;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pic(id: &str, best: bool, ticked: bool, can_bin: bool) -> LPic {
+        LPic { pic: Pic { id: id.into(), size: 100, ..Pic::default() }, best, ticked, can_bin, all_size: 100, ..LPic::default() }
+    }
+
+    #[test]
+    fn untick_make_best_keep_and_undo() {
+        let mut l = Looks::default();
+        let mut c = pic("c", false, true, true);
+        c.copies = vec!["c2".into()];
+        c.all_size = 200;
+        l.groups.push(LGroup {
+            key: "k".into(),
+            pairs: json!([["x", "y"]]),
+            pics: vec![pic("a", true, false, true), pic("b", false, true, true), c],
+            ..LGroup::default()
+        });
+        assert_eq!(l.groups[0].bin_ids(), vec!["b", "c", "c2"], "exact copies go with their picture");
+        assert_eq!(l.free(), 300);
+        l.groups[0].pics[1].ticked = false;
+        assert_eq!(l.groups[0].bin_ids().len(), 2, "unticking drops the count");
+        l.groups[0].make_best(2);
+        assert!(l.groups[0].pics[2].best && !l.groups[0].pics[0].best && l.groups[0].pics[0].ticked);
+        let pairs = l.dismiss(0).unwrap();
+        assert!(l.groups.is_empty() && l.hidden.len() == 1);
+        assert!(l.show_again(&pairs));
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.keep_best(0).unwrap(), vec!["a"]);
+        assert!(l.groups.is_empty());
+    }
+
+    #[test]
+    fn view_only_pictures_are_never_binned() {
+        let g = LGroup { pics: vec![pic("a", true, false, true), pic("b", false, true, false)], ..LGroup::default() };
+        assert!(g.bin_ids().is_empty());
+    }
+}
