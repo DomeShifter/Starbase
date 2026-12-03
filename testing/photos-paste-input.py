@@ -8,7 +8,7 @@ Photos folder, by Ctrl+V and by the folder menu's Paste, in Chromium and Firefox
      space: the menu's Paste is enabled (not greyed); clicking it shows the shared card
      (home.pastePromptShown true, target "paste prompt"; home.photoPaste "prompt").
   4. Ctrl+V while the card waits: the card closes and the picture is uploaded (count + 1).
-  5. The page keeps the keyboard afterwards: Ctrl+A still selects (home.photos.selected > 0).
+  5. The page keeps the keyboard afterwards: Ctrl+A still selects (home.photos.albums.selected non-empty).
 
 Run: python3 testing/photos-paste-input.py --testn N --browser chromium|firefox
 """
@@ -123,8 +123,8 @@ def remote(argv):
         s.shot(f"{br}-4-pasted")
         # 5. Keyboard still with the page.
         s.key("ctrl+a")
-        check("5 keys still reach the grid", bool(s.wait_for(lambda: (s.snapshot("home.photos.selected") or 0) > 0, secs=5)),
-              f"selected={s.snapshot('home.photos.selected')}")
+        check("5 keys still reach the grid", bool(s.wait_for(lambda: len(s.snapshot("home.photos.albums.selected") or []) > 0, secs=5)),
+              f"selected={s.snapshot('home.photos.albums.selected')}")
     print(br, "PASS" if not fails else f"FAIL: {fails}")
     sys.exit(0 if not fails else 1)
 
