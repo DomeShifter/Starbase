@@ -304,4 +304,26 @@ mod tests {
         svc.video_fields(&mut r);
         assert_eq!(r.video.and_then(|v| v.created).as_deref(), Some("2020-09-13T12:26:40"));
     }
+
+    /// Videos indexed before their details were kept (or in folders nobody opened) are filled in
+    /// the background, without anyone listing them; ones already read aren't read again.
+    #[test]
+    fn background_fill_reads_unread_videos_once() {
+        use super::super::tests::{rescan, settle, with_pictures};
+        let (s, svc) = with_pictures();
+        std::fs::write(s.full("ann/Trip/clip.mp4"), tiny((EPOCH_1904 + 1_700_000_000) as u32)).unwrap();
+        std::fs::write(s.full("ann/Trip/other.mp4"), tiny((EPOCH_1904 + 1_600_000_000) as u32)).unwrap();
+        svc.enable("ann/Trip", "ann").unwrap();
+        rescan(&svc);
+        settle(&svc);
+        assert_eq!(svc.row("ann/Trip/clip.mp4").unwrap().video, None, "not read yet");
+        assert_eq!(svc.fill_videos(1, &|| ()), 1, "a batch of one");
+        assert_eq!(svc.fill_videos(50, &|| ()), 1, "the other one");
+        assert_eq!(svc.fill_videos(50, &|| ()), 0, "nothing left: read ones aren't read again");
+        let r = svc.row("ann/Trip/clip.mp4").unwrap();
+        assert_eq!(r.video.and_then(|v| v.duration), Some(12.5));
+        let r = svc.row("ann/Trip/other.mp4").unwrap();
+        assert_eq!(r.video.and_then(|v| v.created).as_deref(), Some("2020-09-13T12:26:40"));
+        assert_eq!(svc.row("ann/Trip/beach.jpg").unwrap().video, None, "pictures left alone");
+    }
 }
