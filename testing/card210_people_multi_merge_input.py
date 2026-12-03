@@ -12,6 +12,10 @@ Seed first as for card 182: card182_people_merge_api_check.py URL --user bob --p
  B. again from a not-named page: tick Janice Hyde + Pauline -> Merge 2 -> the footer asks "Pauline will become
     Janice Hyde. Their name will go." (people:merge-names); shot <browser>-ask; Cancel keeps both ticks; Merge 2
     -> ask -> Merge (people:merge-names-go) -> bar, People 2 fewer; Undo -> count back, Pauline named again.
+ C. keyboard (spec 5): open the picker, Tab until merge.focus == 0 (the search box comes first); Tab -> focus 1;
+    Shift+Tab -> 0; shot <browser>-focus (a 2 px light ring on the focused tile, not the blue tick ring); Space ->
+    ticked; Space -> unticked; Space, Enter -> one pick: the confirm opens (merge.confirm), the tile stays ticked;
+    Escape -> back to the picker, pick kept; Escape -> picker closed (merge.open false), nothing merged.
  Smoke: wheel-scroll the picker list, click into it. Exit 1 on any FAIL; missing data = FAIL."""
 import json, sys, time
 
@@ -107,6 +111,26 @@ def main():
         click("people:merge-go"); click("people:merge-names-go")
         merge_and_undo("B", before, 2)
         rec("B: Pauline named again", "Pauline" in named() and "Janice Hyde" in named(), named())
+
+        # C. Keyboard: Tab / Shift+Tab, Space ticks, Enter = Merge, Escape steps back then closes.
+        before = count()
+        open_picker("C")
+        key = lambda k: (s.pg.keyboard.press(k), time.sleep(0.6))
+        for _ in range(6):
+            if mg().get("focus") == 0: break
+            key("Tab")
+        rec("C: Tab reaches the first tile", mg().get("focus") == 0, mg().get("focus"))
+        key("Tab"); rec("C: Tab -> next tile", mg().get("focus") == 1, mg().get("focus"))
+        key("Shift+Tab"); rec("C: Shift+Tab -> back", mg().get("focus") == 0, mg().get("focus"))
+        s.shot(f"{br}-focus")
+        key("Space"); rec("C: Space ticks", len(mg().get("picks") or []) == 1, mg().get("picks"))
+        key("Space"); rec("C: Space unticks", not mg().get("picks"), mg().get("picks"))
+        key("Space"); key("Enter")
+        rec("C: Enter opens the confirm, tick kept", mg().get("confirm") and len(mg().get("picks") or []) == 1, mg())
+        key("Escape")
+        rec("C: Escape -> back to the picker, pick kept", mg().get("open") and not mg().get("confirm") and len(mg().get("picks") or []) == 1, mg())
+        key("Escape")
+        rec("C: Escape closes the picker, nothing merged", not mg().get("open") and count() == before, (mg().get("open"), count(), before))
     print(f"{sum(res)}/{len(res)} PASS", flush=True)
     sys.exit(0 if res and all(res) else 1)
 

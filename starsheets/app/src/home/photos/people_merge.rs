@@ -20,6 +20,7 @@ use super::{one_line, pictures};
 use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
+use starbase_design::ui::TileInput;
 
 /// How long the "Merged … · Undo" bar stays (seconds).
 const NOTE_SECS: f64 = 10.0;
@@ -53,6 +54,8 @@ pub(in crate::home) struct Merge {
     /// A short line after the footer's picked line ("Up to 50 at a time").
     pub hint: Option<String>,
     pub note: Option<Note>,
+    /// The tile with the keyboard focus (its `people:pick:N` number), for the snapshot.
+    pub focus: Option<usize>,
 }
 
 /// A join question's answer.
@@ -101,6 +104,7 @@ impl Merge {
             "hint": self.hint,
             "can_merge": !self.picks.is_empty(),
             "confirm": self.confirm,
+            "focus": self.focus,
             "note": self.note.as_ref().map(|n| n.text.clone()),
             "note_undo": self.note.as_ref().is_some_and(|n| n.merge.is_some()),
         })
@@ -113,6 +117,7 @@ impl Merge {
         self.confirm = false;
         self.ask_names = false;
         self.hint = None;
+        self.focus = None;
         self.query.clear();
     }
 
@@ -198,6 +203,17 @@ pub(super) fn picked_line(picks: &[&Card]) -> [String; 3] {
 }
 
 /// The main button: "Merge", or "Merge 5" with five ticked (the page itself not counted).
+/// Enter this frame.
+fn enter_key(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
+/// What a screen reader says for a tile: "Janice Hyde, 44 pictures" / "Not named, 1 picture".
+fn tile_label(c: &Card) -> String {
+    let who = if named(c) { c.name.as_str() } else { "Not named" };
+    format!("{who}, {}", pictures(c.count))
+}
+
 pub(super) fn merge_label(n: usize) -> String {
     if n >= 2 { format!("Merge {n}") } else { "Merge".into() }
 }
@@ -345,6 +361,8 @@ impl PhotoMode {
         let (mut close, mut cancel, mut go, mut clear) = (false, false, false, false);
         let mut query = std::mem::take(&mut self.alb.ppl.merge.query);
         let mut clicked = None;
+        let mut enter = false;
+        self.alb.ppl.merge.focus = None;
         let footer = self.alb.ppl.merge.footer();
         let ask =
             if self.alb.ppl.merge.ask_names { self.alb.ppl.merge.from.as_ref().map(|f| plan(f, &picks.iter().collect::<Vec<_>>())) } else { None };
@@ -370,14 +388,14 @@ impl PhotoMode {
                 let like = if named(&from) { format!("most like {} first", from.name) } else { "most alike first".into() };
                 house::group_heading(ui, "People", &like);
                 let mut n = 0;
-                clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &people, face, &mut n));
+                clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &people, face, &mut n, &mut enter));
                 if people.is_empty() {
                     house::note(ui, if query.trim().is_empty() { "No named people yet." } else { "No names match." });
                 }
                 if !groups.is_empty() {
                     ui.add_space(house::M);
                     house::group_heading(ui, "Not named yet", &groups.len().to_string());
-                    clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &groups, face, &mut n));
+                    clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &groups, face, &mut n, &mut enter));
                 }
             });
             house::target(ctx, "people:merge-list", r.inner_rect);
@@ -393,7 +411,8 @@ impl PhotoMode {
                 if b[0].clicked() {
                     self.alb.ppl.merge.ask_names = false;
                 }
-                go = b[1].clicked();
+                // Enter here is Merge too (unless Cancel has the focus: then it clicks Cancel).
+                go = b[1].clicked() || (enter_key(ctx) && !b[0].has_focus());
                 return;
             }
             let link = (picks.len() >= 2).then_some("Clear");
@@ -407,7 +426,11 @@ impl PhotoMode {
             house::target(ctx, "people:merge-cancel", b[0].rect);
             house::target(ctx, "people:merge-go", b[1].rect);
             cancel = b[0].clicked();
-            go = b[1].clicked() && !picks.is_empty();
+            // Enter = Merge (a tile's Enter, or Enter with nothing focused); a focused Cancel /
+            // Clear answers Enter itself.
+            let free = ctx.memory(|m| m.focused().is_none());
+            enter |= enter_key(ctx) && free;
+            go = (b[1].clicked() || enter) && !picks.is_empty();
         });
         let asking = ask.is_some();
         let m = &mut self.alb.ppl.merge;
@@ -442,7 +465,17 @@ impl PhotoMode {
 
     /// One wrapped row of face tiles; returns the clicked one's id. `n` numbers the tiles across
     /// both lists (`people:pick:N`, in the snapshot's `tiles` order).
-    fn merge_tiles(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, list: &[&Card], face: f32, n: &mut usize) -> Option<String> {
+    #[allow(clippy::too_many_arguments)]
+    fn merge_tiles(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        store: &Backend,
+        list: &[&Card],
+        face: f32,
+        n: &mut usize,
+        enter: &mut bool,
+    ) -> Option<String> {
         let mut out = None;
         let picked = self.alb.ppl.merge.picks.clone();
         ui.horizontal_wrapped(|ui| {
@@ -451,6 +484,16 @@ impl PhotoMode {
                 let h = house::S + face + house::XS + if named(c) { 2.0 * LINE } else { LINE } + house::S;
                 let (rect, resp) = ui.allocate_exact_size(vec2(TILE_W, h), Sense::click());
                 house::target(ctx, &format!("people:pick:{n}"), rect);
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                match starbase_design::ui::tile_input(ui, &resp) {
+                    TileInput::Toggle => out = Some(c.id.clone()),
+                    TileInput::Enter => *enter = true,
+                    TileInput::None => {}
+                }
+                if resp.has_focus() {
+                    self.alb.ppl.merge.focus = Some(*n);
+                }
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, picked.contains(&c.id), tile_label(c)));
                 *n += 1;
                 let on = picked.contains(&c.id);
                 let p = ui.painter_at(rect);
@@ -479,8 +522,8 @@ impl PhotoMode {
                     y += LINE;
                 }
                 one_line(&p, egui::pos2(rect.center().x, y), &pictures(c.count), TILE_W - house::S, house::NOTE, theme::text_dim());
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    out = Some(c.id.clone());
+                if resp.has_focus() {
+                    starbase_design::ui::focus_ring(&p, theme::look(), rect.shrink(1.0), house::PANEL_RADIUS.into());
                 }
             }
         });
@@ -491,13 +534,17 @@ impl PhotoMode {
     fn merge_confirm(&mut self, ctx: &egui::Context, store: &Backend, from: &Card, pick: &Card) {
         let (moved, kept) = direction(from, pick);
         let (title, body) = confirm_words(moved, kept);
-        match self.join_dialog(ctx, store, "people_merge_confirm", (moved, kept), (&title, &body), "Cancel", "people:merge-confirm") {
+        let answer = self.join_dialog(ctx, store, "people_merge_confirm", (moved, kept), (&title, &body), "Cancel", "people:merge-confirm");
+        // Enter = Merge (a focused Cancel answers Enter itself, as Alt).
+        let answer = if answer == Answer::None && enter_key(ctx) { Answer::Go } else { answer };
+        match answer {
             Answer::Go => {
                 self.alb.ppl.merge.close();
                 self.join(ctx, store, moved, kept);
             }
-            // Back to the picker, the pick kept.
+            // Back to the picker, the pick kept (Cancel or Escape).
             Answer::Alt => self.alb.ppl.merge.confirm = false,
+            Answer::Close if ctx.input(|i| i.key_pressed(egui::Key::Escape)) => self.alb.ppl.merge.confirm = false,
             Answer::Close => self.alb.ppl.merge.close(),
             Answer::None => {}
         }
@@ -829,6 +876,68 @@ mod tests {
         assert_eq!((h.state().alb.ppl.merge.ask_names, h.state().alb.ppl.merge.picks.len()), (false, 2));
         press(&mut h, "people:merge-clear");
         assert!(h.state().alb.ppl.merge.picks.is_empty(), "Clear unticks all");
+    }
+
+    fn key(h: &mut egui_kittest::Harness<'_, PhotoMode>, k: egui::Key, shift: bool) {
+        h.key_press_modifiers(if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, k);
+        h.run_steps(3);
+    }
+
+    /// Tab until the first tile has the keyboard focus (the search box comes first).
+    fn tab_to_first_tile(h: &mut egui_kittest::Harness<'_, PhotoMode>) {
+        for _ in 0..6 {
+            if h.state().alb.ppl.merge.focus == Some(0) {
+                return;
+            }
+            key(h, egui::Key::Tab, false);
+        }
+        panic!("Tab never reached the first tile: {:?}", h.state().alb.ppl.merge.focus);
+    }
+
+    /// Keyboard (card 210, spec 5): Tab / Shift+Tab move between tiles, Space ticks and unticks,
+    /// Enter is Merge (never a tick), Escape in the confirm goes back with the pick kept, Enter in
+    /// the confirm merges.
+    #[test]
+    fn kittest_keyboard_tab_space_enter_escape() {
+        let mut h = picker(card("g1", "", 3));
+        tab_to_first_tile(&mut h);
+        key(&mut h, egui::Key::Tab, false);
+        assert_eq!(h.state().alb.ppl.merge.focus, Some(1), "Tab moves to the next tile");
+        key(&mut h, egui::Key::Tab, true);
+        assert_eq!(h.state().alb.ppl.merge.focus, Some(0), "Shift+Tab moves back");
+        key(&mut h, egui::Key::Space, false);
+        assert_eq!(h.state().alb.ppl.merge.picks, ["p2"], "Space ticks");
+        key(&mut h, egui::Key::Space, false);
+        assert!(h.state().alb.ppl.merge.picks.is_empty(), "Space again unticks");
+        key(&mut h, egui::Key::Enter, false);
+        assert!(!h.state().alb.ppl.merge.confirm && h.state().alb.ppl.merge.picks.is_empty(), "Enter with no pick does nothing");
+        key(&mut h, egui::Key::Space, false);
+        key(&mut h, egui::Key::Enter, false);
+        let m = &h.state().alb.ppl.merge;
+        assert!(m.confirm && m.picks == ["p2"], "Enter = Merge: the confirm opens, the tile is not unticked");
+        key(&mut h, egui::Key::Escape, false);
+        let m = &h.state().alb.ppl.merge;
+        assert!(m.from.is_some() && !m.confirm && m.picks == ["p2"], "Escape in the confirm: back to the picker, pick kept");
+        key(&mut h, egui::Key::Enter, false);
+        assert!(h.state().alb.ppl.merge.confirm, "Enter opens the confirm again");
+        key(&mut h, egui::Key::Enter, false);
+        assert!(h.state().alb.ppl.merge.from.is_none(), "Enter in the confirm merges and closes");
+
+        let mut h = picker(card("g1", "", 3));
+        tab_to_first_tile(&mut h);
+        key(&mut h, egui::Key::Space, false);
+        key(&mut h, egui::Key::Escape, false);
+        let m = &h.state().alb.ppl.merge;
+        assert!(m.from.is_none() && m.picks.is_empty() && m.focus.is_none(), "Escape in the picker closes it, picks cleared");
+    }
+
+    /// A mouse click ticks without leaving a focus ring behind.
+    #[test]
+    fn kittest_click_leaves_no_focus_ring() {
+        let mut h = picker(card("g1", "", 3));
+        press(&mut h, "people:pick:1");
+        let m = &h.state().alb.ppl.merge;
+        assert_eq!((m.picks.clone(), m.focus), (vec!["p3".to_string()], None));
     }
 
     /// Rendered: a named person picked from a named page: the pick's name goes.
