@@ -125,6 +125,12 @@ def library(s, b):
     L = wait(lambda: (lambda l: l if l.get("grid") and l.get("total", 0) > 0 else None)(photos(p).get("library") or {}), 90)
     if not check(bool(L), f"{b}: All photos shows the pictures"):
         return
+    # The app booted through gzip: its own index.html and .js arrived whole (a cut-off body never boots).
+    boot = p.evaluate("""() => performance.getEntries().filter(e => e.entryType == 'navigation' || /\\.js(\\?|$)/.test(e.name))
+        .map(e => ({ name: e.name.split('/').pop(), enc: e.encodedBodySize, dec: e.decodedBodySize }))""")
+    js = [e for e in boot if e["name"].split("?")[0].endswith(".js")]
+    check(bool(js) and all(e["dec"] > 0 for e in js), f"{b}: app's own .js files arrived and booted ({js})")
+    check(any(e["enc"] < e["dec"] for e in nav + js), f"{b}: index.html/.js came gzip-compressed and the app booted ({nav + js})")
     got = p.evaluate(LIST_PROBE)
     app = got.get("app")
     check(bool(app), f"{b}: the app's own all=1 list request is in the page's resource entries ({app})")
@@ -143,10 +149,18 @@ def library(s, b):
     check(bool(after), f"{b}: wheel scrolls the pictures ({before:.0f} -> {after})")
     # All photos (timeline) has no per-tile targets (photos:tile:N is the album view): click the
     # middle of the timeline grid (photos:grid rect from the hook), which is a picture after the scroll.
-    t = (state(p).get("targets") or {}).get("photos:grid")
-    if check(bool(t), f"{b}: photos:grid target"):
-        p.mouse.click(float(t[0]), float(t[1]))  # targets are [centre x, centre y]
-        check(bool(wait(lambda: photos(p).get("viewer") is not None, 10)), f"{b}: smoke click on a picture opens the viewer")
+    # All photos has no per-tile targets: scroll back to the top, then click just below the first day
+    # heading (its tick rect comes from the hook), which is the first picture of that day.
+    for _ in range(8):
+        p.mouse.wheel(0, -600); time.sleep(0.15)
+    wait(lambda: (photos(p).get("library") or {}).get("offset", 1) < 1 or None, 10)
+    ticks = (photos(p).get("library") or {}).get("dayTicks") or []
+    g = (photos(p).get("library") or {}).get("grid") or L["grid"]
+    if check(bool(ticks), f"{b}: a day heading is shown to click under ({len(ticks)})"):
+        tr = ticks[0]["rect"]
+        p.mouse.click(float(g[0]) + 60, float(tr[3]) + 60)  # 60 px inside the first tile (tiles are >= 120 px)
+        v = wait(lambda: photos(p).get("viewer"), 10)
+        check(bool(v), f"{b}: smoke click on a picture opens the viewer ({v and v.get('name')})")
         p.keyboard.press("Escape"); time.sleep(0.8)
     sb = (state(p).get("targets") or {}).get("workspace:search")
     if check(bool(sb), f"{b}: search box target"):
