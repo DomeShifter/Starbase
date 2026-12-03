@@ -96,8 +96,7 @@ def open_photos(session, root, name):
         for item in (f"item:{name}", "item:Inner"):
             assert session.wait_text(item), f"Drive did not list {item}: {sorted(targets(session))}"
             session.double_click_text(item)
-        assert session.wait_text("drive:photo_mode"), f"Drive did not offer Photos in Inner: {sorted(targets(session))}"
-        session.click_text("drive:photo_mode")
+        session.hook("home:photos", on=True)
     assert session.wait_text("photo-exit"), "Photo Mode did not open"
     # Photo Mode opens on the Drive folder it came from: step up to the (empty) root in the folder tree.
     if photos(session, "folder") != root:

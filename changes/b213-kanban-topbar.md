@@ -1,0 +1,1 @@
+- Kanban: the logo, search box and your picture sit exactly where Drive and Photos have them: all three draw one shared top bar (card 213). Drive no longer shows a "Photos" mode button beside your picture; open Photos from the app switcher behind the logo (card 214).

@@ -213,13 +213,28 @@ pub fn info_of(store: &crate::store::Store, path: &str, size: u64, mtime_ns: i64
     if let Some(v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return *v;
     }
+    HEADER_READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let got = store.open_safe(path).and_then(|mut f| read_info(&mut f));
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if c.len() > 20_000 {
-        c.clear();
+    // Only videos the index hasn't kept yet pass through here, so this rarely fills: when it
+    // does, one entry makes room (never a wipe, which would read them all again at once).
+    if c.len() >= CACHE_CAP
+        && let Some(k) = c.keys().next().cloned()
+    {
+        c.remove(&k);
     }
     c.insert(key, got);
     got
+}
+
+const CACHE_CAP: usize = 20_000;
+
+static HEADER_READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Video headers read from the files since the server started (the Photos status shows it: after
+/// a restart it stays 0 for videos the index already knows).
+pub fn header_reads() -> u64 {
+    HEADER_READS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 #[cfg(test)]
@@ -254,5 +269,61 @@ mod tests {
         assert_eq!(read_info(&mut std::io::Cursor::new(tiny(0))).unwrap().created, None);
         assert!(read_info(&mut std::io::Cursor::new(b"RIFFxxxxWEBM".to_vec())).is_none());
         assert!(read_info(&mut std::io::Cursor::new(Vec::new())).is_none());
+    }
+
+    /// A video's length and date are read once and kept in the index: a "restart" (a fresh row
+    /// from the index) has them without reading the file; a replaced file is read again.
+    #[test]
+    fn length_and_date_are_kept_in_the_index_until_the_file_changes() {
+        use super::super::tests::{rescan, settle, with_pictures};
+        let (s, svc) = with_pictures();
+        std::fs::write(s.full("ann/Trip/clip.mp4"), tiny((EPOCH_1904 + 1_700_000_000) as u32)).unwrap();
+        svc.enable("ann/Trip", "ann").unwrap();
+        rescan(&svc);
+        settle(&svc);
+        let row = || svc.row("ann/Trip/clip.mp4").unwrap();
+        assert_eq!(row().video, None, "not read yet");
+        let mut r = row();
+        svc.video_fields(&mut r);
+        let first = Some(crate::photos::index::VideoInfo { duration: Some(12.5), created: Some("2023-11-14T22:13:20".into()) });
+        assert_eq!(r.video, first);
+        assert_eq!(r.meta.taken.as_deref(), Some("2023-11-14T22:13:20"), "the shoot date stands in for EXIF");
+        assert_eq!(row().video, first, "kept in the index: a restart doesn't read the file again");
+        // Pictures are left alone.
+        let mut pic = svc.row("ann/Trip/beach.jpg").unwrap();
+        svc.video_fields(&mut pic);
+        assert_eq!(pic.video, None);
+        // Replaced on the NAS (another size): forgotten, then read again.
+        let mut b = tiny((EPOCH_1904 + 1_600_000_000) as u32);
+        b.extend([0u8; 8]);
+        std::fs::write(s.full("ann/Trip/clip.mp4"), b).unwrap();
+        rescan(&svc);
+        settle(&svc);
+        assert_eq!(row().video, None, "a changed video is read again");
+        let mut r = row();
+        svc.video_fields(&mut r);
+        assert_eq!(r.video.and_then(|v| v.created).as_deref(), Some("2020-09-13T12:26:40"));
+    }
+
+    /// Videos indexed before their details were kept (or in folders nobody opened) are filled in
+    /// the background, without anyone listing them; ones already read aren't read again.
+    #[test]
+    fn background_fill_reads_unread_videos_once() {
+        use super::super::tests::{rescan, settle, with_pictures};
+        let (s, svc) = with_pictures();
+        std::fs::write(s.full("ann/Trip/clip.mp4"), tiny((EPOCH_1904 + 1_700_000_000) as u32)).unwrap();
+        std::fs::write(s.full("ann/Trip/other.mp4"), tiny((EPOCH_1904 + 1_600_000_000) as u32)).unwrap();
+        svc.enable("ann/Trip", "ann").unwrap();
+        rescan(&svc);
+        settle(&svc);
+        assert_eq!(svc.row("ann/Trip/clip.mp4").unwrap().video, None, "not read yet");
+        assert_eq!(svc.fill_videos(1, &|| ()), 1, "a batch of one");
+        assert_eq!(svc.fill_videos(50, &|| ()), 1, "the other one");
+        assert_eq!(svc.fill_videos(50, &|| ()), 0, "nothing left: read ones aren't read again");
+        let r = svc.row("ann/Trip/clip.mp4").unwrap();
+        assert_eq!(r.video.and_then(|v| v.duration), Some(12.5));
+        let r = svc.row("ann/Trip/other.mp4").unwrap();
+        assert_eq!(r.video.and_then(|v| v.created).as_deref(), Some("2020-09-13T12:26:40"));
+        assert_eq!(svc.row("ann/Trip/beach.jpg").unwrap().video, None, "pictures left alone");
     }
 }

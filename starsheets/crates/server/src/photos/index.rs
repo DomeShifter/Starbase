@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 12;
+pub const SCHEMA: i32 = 13;
 
 /// Where a picture is in the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -68,6 +68,17 @@ pub struct Row {
     pub thumb: Option<String>,
     /// The labels people typed (the sidecar's Info fields), one per line: what search finds.
     pub labels: Option<String>,
+    /// A video's length and shoot date, once read from its header (None: not read yet, or not a
+    /// video). Kept here so a restart doesn't read every video on the NAS again.
+    pub video: Option<VideoInfo>,
+}
+
+/// What a video's header said: its length in seconds and shoot date (`YYYY-MM-DDTHH:MM:SS`),
+/// either missing when the header has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VideoInfo {
+    pub duration: Option<f64>,
+    pub created: Option<String>,
 }
 
 impl Row {
@@ -77,11 +88,20 @@ impl Row {
     }
 }
 
+/// What [`Index::open_or_rebuild`] had to do.
+#[derive(Debug, Default)]
+pub struct Opened {
+    /// Where a damaged index was moved to.
+    pub aside: Option<std::path::PathBuf>,
+    /// The copy it was repaired from, and how old that copy was.
+    pub restored: Option<(std::path::PathBuf, std::time::Duration)>,
+}
+
 pub struct Index {
     conn: Connection,
 }
 
-const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels";
+const COLUMNS: &str = "id, path, folder, name, size, mtime_ns, media, hash, state, error, width, height, orientation, taken, make, model, lat, lon, alt, edits, side, thumb, labels, duration, created, video_read";
 
 fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
     Ok(Row {
@@ -110,6 +130,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         side: r.get(20)?,
         thumb: r.get(21)?,
         labels: r.get(22)?,
+        video: if r.get::<_, i64>(25)? != 0 { Some(VideoInfo { duration: r.get(23)?, created: r.get(24)? }) } else { None },
     })
 }
 
@@ -238,6 +259,20 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         // "Not duplicates" marks on look-alike pairs (lookalike_route.rs `SCHEMA_V12`).
         conn.execute_batch(super::lookalike_route::SCHEMA_V12)?;
     }
+    if v < 13 {
+        // Videos' length and shoot date, read once from the header (`video_read` = 1 once read,
+        // so "read, has no date" differs from "not read yet"). Columns already there (an index
+        // stepped down by hand) are kept, so the step can run again.
+        let have: HashSet<String> =
+            conn.prepare("SELECT name FROM pragma_table_info('photos')")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+        let mut sql = String::from("BEGIN;");
+        for (col, ty) in [("duration", "REAL"), ("created", "TEXT"), ("video_read", "INTEGER NOT NULL DEFAULT 0")] {
+            if !have.contains(col) {
+                sql.push_str(&format!("ALTER TABLE photos ADD COLUMN {col} {ty};"));
+            }
+        }
+        conn.execute_batch(&(sql + "PRAGMA user_version = 13; COMMIT;"))?;
+    }
     Ok(())
 }
 
@@ -271,23 +306,38 @@ impl Index {
     }
 
     /// [`Self::open`], and when the file can't be used (damaged, or not a database at all), it is
-    /// moved aside (`index.sqlite.broken-<time>`, with its journal) and a new one started: the
-    /// index is only a cache. Returns the index and the name it was moved to, if it was.
-    pub fn open_or_rebuild(path: &Path) -> rusqlite::Result<(Index, Option<std::path::PathBuf>)> {
+    /// moved aside (`index.sqlite.broken-<time>`, with its journal) and repaired from the first of
+    /// `copies` that opens and passes the check (index_copy.rs, card 196); with none usable, a new
+    /// one is started (pictures are read again). Only the newest two broken files are kept.
+    pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
-            Ok(ix) => Ok((ix, None)),
+            Ok(ix) => Ok((ix, Opened::default())),
             Err(e) => {
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
                 if std::fs::rename(path, &aside).is_err() {
                     return Err(e);
                 }
-                for ext in ["-wal", "-shm", "-journal"] {
-                    let mut side = path.as_os_str().to_owned();
-                    side.push(ext);
-                    let _ = std::fs::remove_file(std::path::PathBuf::from(side));
+                let sides = || {
+                    for ext in ["-wal", "-shm", "-journal"] {
+                        let mut side = path.as_os_str().to_owned();
+                        side.push(ext);
+                        let _ = std::fs::remove_file(std::path::PathBuf::from(side));
+                    }
+                };
+                sides();
+                super::index_copy::prune_broken(path);
+                for c in copies.iter().filter(|c| c.is_file()) {
+                    let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+                    if std::fs::copy(c, path).is_ok()
+                        && let Ok(ix) = Index::open(path)
+                    {
+                        return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) }));
+                    }
+                    let _ = std::fs::remove_file(path);
+                    sides();
                 }
-                Ok((Index::open(path)?, Some(aside)))
+                Ok((Index::open(path)?, Opened { aside: Some(aside), restored: None }))
             }
         }
     }
@@ -373,13 +423,23 @@ impl Index {
             Some(_) => {
                 self.conn.execute(
                     "UPDATE photos SET size = ?2, mtime_ns = ?3, media = ?4, state = ?5, hash = NULL, error = NULL, render = NULL, edits = NULL, side = NULL, thumb = NULL, labels = NULL,
-                     width = NULL, height = NULL, orientation = NULL, taken = NULL, make = NULL, model = NULL, lat = NULL, lon = NULL, alt = NULL
+                     width = NULL, height = NULL, orientation = NULL, taken = NULL, make = NULL, model = NULL, lat = NULL, lon = NULL, alt = NULL,
+                     duration = NULL, created = NULL, video_read = 0
                      WHERE path = ?1",
                     params![path, size as i64, mtime_ns, media, want],
                 )?;
                 Ok(supported)
             }
         }
+    }
+
+    /// A video's header was read: kept only if the file is still the one read (size and time).
+    pub fn video_read(&self, path: &str, size: u64, mtime_ns: i64, info: &VideoInfo) -> rusqlite::Result<bool> {
+        let n = self.conn.execute(
+            "UPDATE photos SET duration = ?4, created = ?5, video_read = 1 WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
+            params![path, size as i64, mtime_ns, info.duration, info.created],
+        )?;
+        Ok(n > 0)
     }
 
     /// The picture at `path` was read: kept only if the file is still the one read.
@@ -455,6 +515,14 @@ impl Index {
         self.conn.execute("DELETE FROM photos WHERE path = ?1", params![to])?;
         self.conn.execute("UPDATE photos SET path = ?2, folder = ?3, name = ?4 WHERE path = ?1", params![from, to, folder, name])?;
         Ok(())
+    }
+
+    /// Up to `limit` videos whose length and date haven't been read yet (the background fill).
+    pub fn unread_videos(&self, limit: usize) -> rusqlite::Result<Vec<Row>> {
+        let mut s = self
+            .conn
+            .prepare_cached(&format!("SELECT {COLUMNS} FROM photos WHERE media LIKE 'video/%' AND video_read = 0 ORDER BY folder, name LIMIT ?1"))?;
+        s.query_map(params![limit as i64], row)?.collect()
     }
 
     pub fn pending(&self) -> rusqlite::Result<Vec<String>> {
@@ -585,9 +653,38 @@ mod tests {
         // A damaged index is moved aside and started again.
         std::fs::write(dir.join("index.sqlite"), b"this is not a database, just some bytes that are long enough to look like a header..........")
             .unwrap();
-        let (ix, aside) = Index::open_or_rebuild(&dir.join("index.sqlite")).unwrap();
-        assert!(aside.is_some_and(|a| a.is_file()), "the broken file is kept aside");
+        let (ix, opened) = Index::open_or_rebuild(&dir.join("index.sqlite"), &[]).unwrap();
+        assert!(opened.aside.is_some_and(|a| a.is_file()), "the broken file is kept aside");
         assert_eq!(ix.enabled().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Upgrading an index from before videos' details were kept (schema 12) keeps its rows, adds
+    /// the columns as "not read yet", and the details then survive a reopen (a restart).
+    #[test]
+    fn video_details_upgrade_and_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.sqlite");
+        let ix = Index::open(&path).unwrap();
+        ix.found("ann/v.mp4", 10, 1, "video/mp4", false).unwrap();
+        ix.conn.execute_batch("ALTER TABLE photos DROP COLUMN duration; ALTER TABLE photos DROP COLUMN created; ALTER TABLE photos DROP COLUMN video_read; PRAGMA user_version = 12;").unwrap();
+        drop(ix);
+        let ix = Index::open(&path).unwrap();
+        let v: i32 = ix.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA);
+        assert_eq!(ix.get("ann/v.mp4").unwrap().unwrap().video, None, "kept, not read yet");
+        let info = VideoInfo { duration: Some(3.5), created: None };
+        assert!(!ix.video_read("ann/v.mp4", 11, 1, &info).unwrap(), "not the file that was read");
+        assert!(ix.video_read("ann/v.mp4", 10, 1, &info).unwrap());
+        drop(ix);
+        let ix = Index::open(&path).unwrap();
+        assert_eq!(ix.get("ann/v.mp4").unwrap().unwrap().video, Some(info.clone()), "read, no date: not read again");
+        ix.found("ann/v.mp4", 10, 1, "video/mp4", false).unwrap();
+        assert_eq!(ix.get("ann/v.mp4").unwrap().unwrap().video, Some(info), "unchanged file keeps it");
+        ix.found("ann/v.mp4", 10, 2, "video/mp4", false).unwrap();
+        assert_eq!(ix.get("ann/v.mp4").unwrap().unwrap().video, None, "changed file: read again");
+        drop(ix);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

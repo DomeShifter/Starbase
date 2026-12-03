@@ -92,7 +92,7 @@ def run(browser, testn):
         }
         verify_pixels(s, browser, "Drive", points)
 
-        s.click_text("drive:photo_mode")
+        s.hook("home:photos", on=True)
 
         def photos_ready():
             state = s.snapshot()

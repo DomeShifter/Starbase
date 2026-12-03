@@ -1110,15 +1110,6 @@ pub(super) fn file_kind(name: &str) -> &'static str {
     }
 }
 
-/// Still images that Photos lists, including camera originals.
-pub(super) fn photos_image(name: &str) -> bool {
-    if file_kind(name) == "image" {
-        return true;
-    }
-    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
-    matches!(ext.as_deref(), Some("jpe" | "heic" | "heif" | "dng" | "cr2" | "cr3" | "nef" | "arw" | "orf" | "rw2" | "raf" | "pef" | "srw"))
-}
-
 /// Pictures Drive opens in the Photos viewer: the one picture list ([`file_kind`] "image"), the
 /// same one the Drive preview draws, so no picture opens in the older Drive preview (card 126).
 pub(super) fn photo_preview(name: &str) -> bool {

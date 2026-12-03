@@ -5,7 +5,7 @@
 //! the bottom, folded under "Hidden people" (strangers and dolls): right-click a group or a face
 //! for "Hide" / "Not a face"; each one can be shown again or given to a person there.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use egui::{Color32, Pos2, Rect, RichText, Sense, TextureId, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
@@ -37,6 +37,18 @@ pub(in crate::home) struct Question {
     pub count: u64,
     pub a: FaceCard,
     pub b: FaceCard,
+    /// The faces this card showed before a list re-read changed `a` / `b` (card 208: while face
+    /// finding runs, the group's first face changes): drawn until the new face's picture is here,
+    /// so a loaded face never turns into an empty circle.
+    pub was: [Option<FaceCard>; 2],
+}
+
+impl Question {
+    /// The card's identity across list re-reads: the person and the group (or loose face) asked
+    /// about, as the server's list() keys its questions.
+    fn card(&self) -> (String, i64) {
+        (self.person.clone(), self.a.grp.unwrap_or(-self.face))
+    }
 }
 
 fn face_card(f: &Json) -> Option<FaceCard> {
@@ -95,6 +107,9 @@ pub(in crate::home) struct People {
     pub answered: std::collections::BTreeMap<i64, Question>,
     /// The tallest "Same person?" card last frame: every card is made this tall (one even row).
     same_h: f32,
+    /// Test hook (card 208): per shown "Same person?" card last frame, the faces asked for, the
+    /// faces held from before a list re-read, and whether each circle had a picture.
+    same_seen: Vec<Json>,
     /// "See all" on Not named yet (more than two rows), and the folded Hidden people row.
     unnamed_all: bool,
     hidden_open: bool,
@@ -118,6 +133,7 @@ pub(in crate::home) struct People {
 impl People {
     pub fn take(&mut self, v: &Json) {
         self.got = true;
+        let old = std::mem::take(&mut self.questions);
         self.named = super::albums::cards(v, "people");
         self.groups = super::albums::cards(v, "groups");
         self.groups_total = v["groups_total"].as_u64().map_or(self.groups.len(), |n| n as usize);
@@ -133,10 +149,12 @@ impl People {
                     count: q["count"].as_u64().unwrap_or(1),
                     a: face_card(&q["a"])?,
                     b: face_card(&q["b"])?,
+                    was: [None, None],
                 })
             })
             .filter(|q: &Question| !self.answered.contains_key(&q.face))
             .collect();
+        self.hold_shown_faces(old);
         let marks = |k: &str| v[k].as_array().into_iter().flatten().filter_map(face_card).collect::<Vec<_>>();
         self.ignored = marks("ignored");
         self.notfaces = marks("notfaces");
@@ -165,7 +183,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state)})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -191,6 +209,29 @@ impl People {
     }
 
     /// The questions, at most [`QUESTIONS`] ("See all" shows them all).
+    /// Card 208: a card that stays across a list re-read keeps showing the face it showed (`was`)
+    /// when the list now names another face, until that one has loaded.
+    fn hold_shown_faces(&mut self, old: Vec<Question>) {
+        let shown: HashMap<(String, i64), [FaceCard; 2]> = old
+            .into_iter()
+            .map(|q| {
+                let [wa, wb] = q.was.clone();
+                (q.card(), [wa.unwrap_or_else(|| q.a.clone()), wb.unwrap_or_else(|| q.b.clone())])
+            })
+            .collect();
+        for q in &mut self.questions {
+            let Some([a, b]) = shown.get(&q.card()) else { continue };
+            q.was = [(a.face != q.a.face).then(|| a.clone()), (b.face != q.b.face).then(|| b.clone())];
+        }
+    }
+
+    /// The card's face `which` (0 the group asked about, 1 the person) has shown its new picture.
+    fn face_shown(&mut self, card: &(String, i64), which: usize) {
+        if let Some(q) = self.questions.iter_mut().find(|q| &q.card() == card) {
+            q.was[which] = None;
+        }
+    }
+
     fn asking(&self) -> Vec<Question> {
         self.questions.iter().take(QUESTIONS).cloned().collect()
     }
@@ -874,6 +915,7 @@ impl PhotoMode {
         // next row; every card as tall as the tallest one last frame.
         let (want, mut tallest) = (self.alb.ppl.same_h, 0.0_f32);
         let shown: Vec<&Question> = qs.iter().take(if all { qs.len() } else { cap }).collect();
+        let mut seen = Vec::new();
         let cards = starbase_design::ui::question_cards(ui, &look, shown.len(), SAME_CARD_MIN, |ui, k| {
             let q = shown[k];
             ui.set_min_height(want);
@@ -884,8 +926,10 @@ impl PhotoMode {
                 let p = ui.painter_at(r);
                 let rad = SAME_FACE / 2.0;
                 // The person's face first, then the group asked about (as the mockup).
-                self.face_ui(ctx, store, &p, (&q.b.id, &q.b.v, q.b.bx), Some(q.b.face), r.left_center() + vec2(rad, 0.0), rad);
-                self.face_ui(ctx, store, &p, (&q.a.id, &q.a.v, q.a.bx), Some(q.a.face), r.right_center() - vec2(rad, 0.0), rad);
+                let lb = self.same_face(ctx, store, &p, q, 1, r.left_center() + vec2(rad, 0.0), rad);
+                let la = self.same_face(ctx, store, &p, q, 0, r.right_center() - vec2(rad, 0.0), rad);
+                seen.push(json!({"face": q.face, "a": q.a.face, "b": q.b.face,
+                    "held": q.was.iter().map(|w| w.as_ref().map(|f| f.face)).collect::<Vec<_>>(), "drawn": [la, lb]}));
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     starbase_design::ui::question_words(ui, &look, &same_words(&q.name), &pictures(q.count));
@@ -911,6 +955,7 @@ impl PhotoMode {
         for (k, card) in cards.iter().enumerate() {
             house::target(ctx, &format!("people:same-card:{k}"), card.rect);
         }
+        self.alb.ppl.same_seen = seen;
         if (tallest - want).abs() > 0.5 {
             self.alb.ppl.same_h = tallest;
             ctx.request_repaint();
@@ -919,6 +964,28 @@ impl PhotoMode {
             self.alb.ppl.answer_sent(&q);
             self.same_send(ctx, store, &q, yes);
         }
+    }
+
+    /// One face of a "Same person?" card (`which`: 0 the group asked about, 1 the person). Card
+    /// 208: when a list re-read names a new face whose picture isn't here yet, the face the card
+    /// showed before stays (asking for the new one meanwhile); the new one takes over once loaded.
+    /// Whether the circle had a picture.
+    #[allow(clippy::too_many_arguments)]
+    fn same_face(&mut self, ctx: &egui::Context, store: &Backend, p: &egui::Painter, q: &Question, which: usize, c: Pos2, r: f32) -> bool {
+        let f = if which == 0 { &q.a } else { &q.b };
+        let sharp = |pm: &Self, f: &FaceCard| pm.tex.has(&(format!("face/{}/{}", f.face, f.id), SMALL));
+        if let Some(old) = q.was[which].as_ref().filter(|o| !sharp(self, f) && sharp(self, o)) {
+            self.want_id(ctx, store, &format!("face/{}/{}", f.face, f.id), Some(&f.v), SMALL);
+            return self.face_drawn(ctx, store, p, (&old.id, &old.v, old.bx), Some(old.face), c, r);
+        }
+        if q.was[which].is_some() {
+            self.alb.ppl.face_shown(&q.card(), which);
+        }
+        let drawn = self.face_drawn(ctx, store, p, (&f.id, &f.v, f.bx), Some(f.face), c, r);
+        if !drawn {
+            p.circle_filled(c, r, theme::hover());
+        }
+        drawn
     }
 
     /// Sends a "Same person?" answer. Yes joins (with the Undo bar), No is remembered; a 404
@@ -1531,12 +1598,37 @@ mod tests {
 
     fn question(face: i64) -> Question {
         let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None };
-        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100) }
+        Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100), was: [None, None] }
     }
 
     fn listed(faces: &[i64]) -> Json {
         let f = |n: i64| json!({"face": n, "id": format!("f{n}"), "v": "1", "box": [0.1, 0.1, 0.2, 0.2]});
         json!({"questions": faces.iter().map(|&n| json!({"face": n, "person": "p1", "name": "Sam", "count": 2, "a": f(n), "b": f(100)})).collect::<Vec<_>>()})
+    }
+
+    /// A list where group `grp`'s question shows face `a` (card 208: face finding changes it).
+    fn asked(qs: &[(i64, i64)]) -> Json {
+        let f = |n: i64, g: Option<i64>| json!({"face": n, "id": format!("f{n}"), "v": "1", "box": [0.1, 0.1, 0.2, 0.2], "grp": g});
+        json!({"questions": qs.iter().map(|&(g, a)| json!({"face": a, "person": "p1", "name": "Sam", "count": 2, "a": f(a, Some(g)), "b": f(100, None)})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn a_card_keeps_the_face_it_showed_when_the_list_names_another() {
+        // Card 208 (James): faces showed, then the second face of each card went grey while
+        // face finding ran: each list re-read named a new first face for the group asked about.
+        let mut p = People::default();
+        p.take(&asked(&[(7, 1), (8, 5)]));
+        assert!(p.questions.iter().all(|q| q.was.iter().all(Option::is_none)), "first list: nothing held");
+        p.take(&asked(&[(7, 2), (8, 5)]));
+        let held = |p: &People, g: i64| p.questions.iter().find(|q| q.a.grp == Some(g)).map(|q| q.was[0].as_ref().map(|f| f.face));
+        assert_eq!(held(&p, 7), Some(Some(1)), "group 7 now names face 2: face 1 stays until 2 is here");
+        assert_eq!(held(&p, 8), Some(None), "group 8 unchanged");
+        p.take(&asked(&[(7, 3), (8, 5)]));
+        assert_eq!(held(&p, 7), Some(Some(1)), "still the face that was on screen, not the one never loaded");
+        p.face_shown(&("p1".into(), 7), 0);
+        assert_eq!(held(&p, 7), Some(None), "the new face has loaded: nothing held");
+        p.take(&asked(&[(9, 4)]));
+        assert_eq!(held(&p, 9), Some(None), "a new card holds nothing");
     }
 
     #[test]

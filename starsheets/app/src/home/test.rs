@@ -54,7 +54,7 @@ impl Home {
             // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).
             "new": json!({ "menu_open": self.new_open }),
             "top": self.top_shown.map(|t| json!({
-                "app": if t.photos { "photos" } else { "drive" },
+                "app": t.app,
                 "search": t.search.map(|r| [r.min.x, r.min.y, r.width(), r.height()]),
                 "panel_edge": t.panel_edge,
             })),
