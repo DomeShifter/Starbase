@@ -182,7 +182,8 @@ impl PhotoMode {
             return false;
         }
         ui.add_space(house::S);
-        let label = if page.asking { "Loading…".to_string() } else { format!("Show next {}", (page.total - page.sent).min(100)) };
+        // Greyed out while the next page is on its way; the label stays put (no hand-made loading text).
+        let label = format!("Show next {}", (page.total - page.sent).min(100));
         let r = ui.add_enabled(!page.asking, house::secondary(&label));
         house::target(ui.ctx(), &format!("{what}:more"), r.rect);
         r.clicked()
