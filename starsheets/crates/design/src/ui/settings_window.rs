@@ -67,14 +67,17 @@ pub fn settings_window<R>(ctx: &egui::Context, look: &Look, id: &str, save_enabl
             });
         });
         ui.add_space(space::S);
-        let inner = body(ui);
-        // Pad so the footer always sits at the same place (the window never changes size between tabs).
+        // The body gets EXACTLY the room between the tab row's top and the footer, whatever it draws:
+        // the window is the same height in every app and on every tab (a taller body is clipped; its
+        // tab scrolls its own content, see `settings_room`).
         let footer_h = space::XL + size::BUTTON_HEIGHT;
-        let used = ui.min_rect().bottom() - top;
         let want = height - 2.0 * space::XL - footer_h;
-        if used < want {
-            ui.add_space(want - used);
-        }
+        let body_h = (want - (ui.min_rect().bottom() - top)).max(0.0);
+        let body_rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), body_h));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(body_rect));
+        child.set_clip_rect(body_rect.intersect(ui.clip_rect()));
+        let inner = body(&mut child);
+        ui.advance_cursor_after_rect(body_rect);
         let line_y = ui.min_rect().bottom() + space::S;
         let r = ui.min_rect();
         ui.painter().hline((r.left() - space::XL)..=(r.right() + space::XL), line_y, Stroke::new(1.0, look.edge));

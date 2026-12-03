@@ -13,6 +13,8 @@ Expects:
 Shots: <browser>-c130s-*.png. LOOK against ~/.cache/mockups/card130-switcher-settings/settings-*-1280x800-*.png
 and ~/.cache/mockups/card130-small-fixes/music-bar-*-1280.png."""
 import os, sys, time
+from urllib.parse import quote
+MUSIC_DIR = 'ada/Music c130'
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as ui
 
@@ -52,12 +54,23 @@ def main():
     xs = [rect(t[f"settings:tab:{l}"])[0] for l in shown]
     rec("drive: tabs in mockup order", shown[:3] == list(TABS[:3]) and xs == sorted(xs), shown)
     rec("drive: no spreadsheet tab in Drive", "settings:tab:This spreadsheet" not in t)
-    drive_win = rect(t["settings:window"]) if "settings:window" in t else None
-    rec("drive: window 560 px wide", drive_win is not None and abs(drive_win[2] - 560) <= 2, drive_win)
+    def dlg():
+        d = S.snapshot()
+        while isinstance(d, dict) and "settingsDialog" not in d:
+            d = next((v for v in d.values() if isinstance(v, dict) and ("settingsDialog" in v or any(isinstance(x, dict) for x in v.values()))), None)
+        sd = (d or {}).get("settingsDialog") or {}
+        return (round(sd.get("width", 0)), round(sd.get("height", 0)))
+    def sig(t):
+        """Hook targets are centre points: the window centre plus the tab row and Cancel centres pin its size and place."""
+        return tuple(round(v) for k in ("settings:window", "settings:tab:Appearance", "settings:cancel") for v in t[k][:2]) if all(k in t for k in ("settings:window", "settings:tab:Appearance", "settings:cancel")) else None
+    drive_sig = sig(t)
+    drive_win = dlg()
+    print("DRIVE_WINDOW", drive_win, flush=True)
+    rec("drive: window 560 px wide", abs(drive_win[0] - 560) <= 2, drive_win)
     rec("drive: Cancel and Save shown", "settings:cancel" in t and "settings:save" in t)
     shot("drive-settings")
     S.click_text("settings:tab:Photos"); time.sleep(1)
-    rec("drive: Photos tab keeps the window size", rect(tg().get("settings:window", (0, 0, 0, 0)))[2:] == drive_win[2:] if drive_win else False)
+    rec("drive: Photos tab keeps the window size", dlg() == drive_win and sig(tg()) == drive_sig)
     S.click_text("settings:cancel"); time.sleep(1)
     rec("drive: Cancel closes", "settings:window" not in tg())
     # ---- Drive: nothing changes until Save. An Appearance pick previews at once; Cancel puts it back, Save keeps it.
@@ -100,22 +113,23 @@ def main():
 
     # ---- Sheets: same window, "This spreadsheet" tab after the divider, handover both ways
     S.open("sheets"); time.sleep(4)
-    S.click_xy(71, 44); time.sleep(0.5)  # File menu (DOM menu bar, as spell-sheets-input.py); S.click_text("Settings")  # DOM menu bar: File > Settings
+    S.click_xy(71, 44); time.sleep(0.5)  # File menu (DOM menu bar, as spell-sheets-input.py)
+    S.click_text("Settings")
     rec("sheets: Settings opens the shared window", S.wait_for(lambda: "settings:tab:This spreadsheet" in tg(), secs=10))
     t = tg()
-    sheet_win = rect(t["settings:window"]) if "settings:window" in t else None
-    rec("sheets: same size as Drive's", sheet_win is not None and drive_win is not None and abs(sheet_win[2] - drive_win[2]) <= 2 and abs(sheet_win[3] - drive_win[3]) <= 2, (sheet_win, drive_win))
+    sheet_win = sig(t)
+    rec("sheets: same size and place as Drive's", sheet_win is not None and drive_sig is not None and all(abs(a - b) <= 1 for a, b in zip(sheet_win, drive_sig)), (sheet_win, drive_sig))
     rec("sheets: account tabs before the spreadsheet tab", "settings:tab:Appearance" in t and rect(t["settings:tab:Appearance"])[0] < rect(t["settings:tab:This spreadsheet"])[0])
     shot("sheets-settings")
     # main content of the tab: wheel-scroll the one scroll area
     sc = t.get("settings:scroll")
     if sc:
-        x, y, w, h = rect(sc); S.pg.mouse.move(x + w / 2, y + h / 2); S.pg.mouse.wheel(0, 400); time.sleep(0.5)
+        S.pg.mouse.move(sc[0], sc[1]); S.pg.mouse.wheel(0, 400); time.sleep(0.5)
     rec("sheets: the tab has one scroll area", sc is not None)
     S.click_text("settings:tab:Appearance")
     rec("sheets: Appearance hands over to the account tab", S.wait_for(lambda: "appearance:now" in tg(), secs=8))
-    t = tg(); hw = rect(t["settings:window"]) if "settings:window" in t else None
-    rec("sheets: handover keeps size and place", hw is not None and sheet_win is not None and all(abs(p - q) <= 2 for p, q in zip(hw, sheet_win)), (hw, sheet_win))
+    t = tg(); hw = sig(t)
+    rec("sheets: handover keeps size and place", hw is not None and sheet_win is not None and all(abs(p - q) <= 1 for p, q in zip(hw, sheet_win)), (hw, sheet_win))
     S.click_text("settings:tab:This spreadsheet")
     rec("sheets: and back to This spreadsheet", S.wait_for(lambda: "settings:scroll" in tg() and "appearance:now" not in tg(), secs=8))
     S.click_text("settings:cancel"); time.sleep(1)
@@ -127,19 +141,17 @@ def main():
     else:
         for dark in (False, True):
             ui.set_theme(S.ctx, dark)
-            S.open("drive", path="/?test"); time.sleep(3)
-            S.click_text("drive:search"); S.pg.keyboard.type(song); S.key("Enter"); time.sleep(2)
-            S.click_text(song)
+            S.open("drive", path="/?test&dir=" + quote(MUSIC_DIR)); time.sleep(3)
+            S.double_click_text("item:" + song)
             ok = S.wait_for(lambda: "music_bar" in tg(), secs=10)
             rec(f"music bar shows ({'dark' if dark else 'light'} Drive)", ok)
             if not ok:
                 continue
-            t = tg(); bar, cover, title = rect(t["music_bar"]), t.get("music_cover"), t.get("music_title")
-            rec("music bar: 48 px cover at the left", cover is not None and abs(rect(cover)[2] - 48) <= 1 and rect(cover)[0] < bar[0] + 40)
+            t = tg(); bar, cover, title = t["music_bar"][:2], t.get("music_cover"), t.get("music_title")
+            rec("music bar: cover left of the bar centre", cover is not None and cover[0] < bar[0])
             if title:
-                ty = rect(title)[1] + rect(title)[3] / 2
-                rec("music bar: title near the bar's middle", abs(ty - (bar[1] + bar[3] / 2)) <= 14, (ty, bar))
-            px = S.pg.screenshot(clip={"x": bar[0] + bar[2] / 2, "y": bar[1] + 4, "width": 1, "height": 1})
+                rec("music bar: title near the bar's middle", abs(title[1] - bar[1]) <= 14, (title, bar))
+            px = S.pg.screenshot(clip={"x": bar[0], "y": bar[1] - 20, "width": 1, "height": 1})
             from PIL import Image; import io
             lum = sum(Image.open(io.BytesIO(px)).convert("RGB").getpixel((0, 0))) / 3
             rec(f"music bar fill follows the look ({'dark' if dark else 'light'})", (lum < 100) == dark, lum)
