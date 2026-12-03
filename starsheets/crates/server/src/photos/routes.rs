@@ -406,7 +406,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         return error(500, "server error");
     };
     let a = app.clone();
-    let Some(rows) = off(move || Some(library_rows(&service(&a.store)?))).await.flatten() else { return error(503, super::NOT_SET_UP) };
+    let Some(rows) = off(move || service(&a.store).map(|svc| library_rows(&svc))).await.flatten() else { return error(503, super::NOT_SET_UP) };
     let enabled = lib.has_root || rows.iter().any(|r| lib.ids.contains_key(&r.path));
     let mut by: HashMap<String, Vec<&super::index::Row>> = HashMap::new();
     for r in &rows {

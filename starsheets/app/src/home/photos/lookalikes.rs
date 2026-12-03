@@ -225,7 +225,11 @@ impl PhotoMode {
         let summary = if n == 0 {
             "No look-alikes found.".to_string()
         } else {
-            format!("{n} {} of look-alike pictures across your Photos folders; binning the ticked copies frees {}", if n == 1 { "group" } else { "groups" }, human(l.free()))
+            format!(
+                "{n} {} of look-alike pictures across your Photos folders; binning the ticked copies frees {}",
+                if n == 1 { "group" } else { "groups" },
+                human(l.free())
+            )
         };
         ui.label(RichText::new(summary).size(house::BODY).color(theme::text()));
         let (done, total, waiting) = l.checking;
@@ -437,7 +441,7 @@ impl PhotoMode {
         let at = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + LINE), vec2(TILE_W, LINE));
         painter.text(at.min, egui::Align2::LEFT_TOP, super::dups::where_line(&p.folder), font.clone(), theme::text_dim());
         house::target(&ctx, &format!("look:where:{gi}:{pi}"), at);
-        ui.interact(at, egui::Id::new(("look-where", gi, pi)), Sense::hover()).on_hover_text(&p.folder);
+        ui.interact(at, egui::Id::unique(("look-where", gi, pi)), Sense::hover()).on_hover_text(&p.folder);
         let mut why = p.reason.clone();
         if !p.copies.is_empty() {
             why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });

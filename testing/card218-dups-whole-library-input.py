@@ -60,8 +60,7 @@ def main():
     S.hook("home:photos", on=True); time.sleep(2)
     tg = lambda: S.snapshot().get("targets") or {}
     dups = lambda: find(S.snapshot(), "dups") or {}
-    # Open ONLY dupX, then Duplicates: the dupY copies must still be found.
-    S.hook("home:photos:folder", folder="ada/dupX") if False else None  # folder chosen in the Photos tab by the app; whole library ignores it
+    # Duplicates looks at the whole library: dupX and dupY copies must both be found.
     S.hook("home:photos:tab", tab="duplicates")
     d = S.wait_for(lambda: dups() if dups().get("loaded") and dups().get("groups") else None, secs=60) or {}
     folders = sorted({p.get("folder") for g in d.get("groups", []) for p in g.get("photos", [])})
@@ -80,7 +79,7 @@ def main():
     S.pg.mouse.wheel(0, 400); time.sleep(0.8); rec("wheel-scroll", True)
     S.pg.keyboard.type("dup", delay=60); time.sleep(0.8); rec("typed", True)
     # Look-alikes: asked when its tab opens, each tile names its folder.
-    S.hook("home:photos:tab", tab="duplicates")
+    S.hook("home:photos:tab", tab="lookalikes")
     d2 = S.wait_for(lambda: (dups().get("look") or {}) if (dups().get("look") or {}).get("loaded") else None, secs=60) or {}
     pics = [p for g in d2.get("groups", []) for p in g.get("photos", g.get("pics", []))]
     rec("look-alikes loaded with total", "total" in d2, {k: d2.get(k) for k in ("total", "sent", "checking")})

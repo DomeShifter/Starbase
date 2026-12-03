@@ -23,7 +23,7 @@ use super::index::{Index, Row};
 use super::lookalike::{self, SAME, TIER_IDENTICAL};
 use super::routes::{off, photo_json, stars_of, tag};
 use super::service;
-use crate::{Shared, auth, blocking, error, send_json, sharing, store};
+use crate::{Shared, auth, blocking, error, send_json, sharing};
 
 pub const SCHEMA_V12: &str = "BEGIN;
     -- Look-alike pairs someone marked \"Not duplicates\" (a < b, thumbnail keys).
@@ -311,8 +311,12 @@ type Checked = (HashSet<String>, Vec<(String, String)>);
 
 fn checked(ix: &Index) -> rusqlite::Result<Checked> {
     let c = ix.conn();
-    let hashed = c.prepare("SELECT thumb FROM lookalike_hash WHERE version = ?1")?.query_map([lookalike::HASH_VERSION], |r| r.get(0))?.collect::<Result<_, _>>()?;
-    let waiting = c.prepare("SELECT a, b FROM lookalike_pair WHERE verdict = 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let hashed = c
+        .prepare("SELECT thumb FROM lookalike_hash WHERE version = ?1")?
+        .query_map([lookalike::HASH_VERSION], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let waiting =
+        c.prepare("SELECT a, b FROM lookalike_pair WHERE verdict = 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
     Ok((hashed, waiting))
 }
 
@@ -344,8 +348,9 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let got: Option<Got> = off(move || {
         let svc = service(&a.store)?;
         let rows = super::routes::library_rows(&svc);
-        let (pairs, gone, checked, ai) =
-            svc.with_db(|ix| (confirmed(ix).unwrap_or_default(), dismissed(ix, &user).unwrap_or_default(), checked(ix).unwrap_or_default(), super::tags::on(ix)));
+        let (pairs, gone, checked, ai) = svc.with_db(|ix| {
+            (confirmed(ix).unwrap_or_default(), dismissed(ix, &user).unwrap_or_default(), checked(ix).unwrap_or_default(), super::tags::on(ix))
+        });
         Some((rows, pairs, gone, checked, ai))
     })
     .await

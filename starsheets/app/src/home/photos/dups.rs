@@ -46,7 +46,7 @@ pub(super) fn where_line(folder: &str) -> String {
 /// Paging shared by both tabs: the true total and how many groups the SERVER has sent (the next
 /// page starts there, so a group binned on screen never makes the next page skip one).
 #[derive(Default, Clone, Copy)]
-pub(super) struct Paging {
+pub(in crate::home) struct Paging {
     pub total: usize,
     pub sent: usize,
     pub asking: bool,
@@ -276,8 +276,12 @@ impl PhotoMode {
                                 let r = ui.add_enabled(other.is_none(), house::link("Keep this one"));
                                 house::target(&ctx, &format!("dups:keep:{gi}:{pi}"), r.rect);
                                 if let Some(f) = other {
-                                    ui.label(RichText::new(format!("You can only view the copy in {}", where_line(f))).size(house::NOTE).color(theme::text_dim()))
-                                        .on_hover_text(f);
+                                    ui.label(
+                                        RichText::new(format!("You can only view the copy in {}", where_line(f)))
+                                            .size(house::NOTE)
+                                            .color(theme::text_dim()),
+                                    )
+                                    .on_hover_text(f);
                                 }
                                 if r.clicked() {
                                     keep = Some((gi, pi));
@@ -342,7 +346,10 @@ mod tests {
     #[test]
     fn pages_append_and_keep_counts_from_what_the_server_sent() {
         let mut d = Dups { asked: Some(ALL.into()), ..Dups::default() };
-        d.take(ALL, &serde_json::json!({"enabled": true, "wasted": 30, "total": 3, "offset": 0, "groups": [group(&[true, true]), group(&[true, true])]}));
+        d.take(
+            ALL,
+            &serde_json::json!({"enabled": true, "wasted": 30, "total": 3, "offset": 0, "groups": [group(&[true, true]), group(&[true, true])]}),
+        );
         assert_eq!((d.groups.len(), d.page.sent, d.page.total, d.page.more()), (2, 2, 3, true));
         assert_eq!(d.groups[0].pics[1].1, "F1");
         // Binning one on screen: the next page must start at the first group not yet sent.
