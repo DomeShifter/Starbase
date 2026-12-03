@@ -453,7 +453,7 @@ impl PhotoMode {
             m.picks.clear();
             m.hint = None;
         }
-        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let esc = starbase_design::typing::escape_pressed(ctx);
         if asking && esc {
             m.ask_names = false;
         } else if close || cancel || esc {

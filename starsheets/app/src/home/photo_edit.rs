@@ -850,6 +850,7 @@ impl Editor {
         let mut held_compare = false;
         let mut save_key = false;
         let asking = self.ask.is_some();
+        let typing = starbase_design::typing::is_typing(ctx);
         let ruler_focus = ctx.memory(|m| m.has_focus(egui::Id::NULL.with("photo_edit_ruler")));
         ctx.input_mut(|i| {
             if !asking {
@@ -866,7 +867,7 @@ impl Editor {
                 if i.consume_key(Modifiers::COMMAND, Key::S) {
                     save_key = true;
                 }
-                if i.consume_key(Modifiers::NONE, Key::Escape) {
+                if !typing && i.consume_key(Modifiers::NONE, Key::Escape) {
                     self.cancel();
                 }
                 // ? lists the shortcuts (Shift+/ on most keyboards).
