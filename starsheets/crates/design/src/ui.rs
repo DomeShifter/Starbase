@@ -1339,8 +1339,32 @@ pub fn dialog_footer_left_with(ui: &mut Ui, look: &Look, left: Pill, labels: &[&
 /// [`dialog_footer_left`] with a dim note on the left instead of a button ("They'll see it under
 /// Shared with me"); returns the note's rect and the buttons.
 pub fn dialog_footer_note(ui: &mut Ui, look: &Look, note: &str, labels: &[&str], main_enabled: bool) -> (Rect, Vec<Response>) {
+    let (rect, _, b) = dialog_footer_rich(ui, look, [note, "", ""], None, labels, main_enabled);
+    (rect, b)
+}
+
+/// A quiet text-only button: accent text, no fill or outline, the same height as a pill ("Clear"
+/// left of Cancel in a picker's footer).
+pub fn text_button(look: &Look, label: &str) -> Pill {
+    Pill { fill: Color32::TRANSPARENT, stroke: Stroke::NONE, ..secondary_button(look, label) }
+}
+
+/// [`dialog_footer_note`] with the note's middle part in bold text colour (`[before, bold,
+/// after]`, e.g. "Picked: " **"Janice Hyde + 4 unnamed"** " · 48 pictures") and an optional
+/// [`text_button`] between the note and the buttons ("Clear"). The note is cut with … when it
+/// does not fit. Returns the note's rect, the text button and the buttons in `labels` order.
+pub fn dialog_footer_rich(
+    ui: &mut Ui,
+    look: &Look,
+    note: [&str; 3],
+    link: Option<&str>,
+    labels: &[&str],
+    main_enabled: bool,
+) -> (Rect, Option<Response>, Vec<Response>) {
     ui.add_space(space::XL - space::S);
     let mut out = Vec::with_capacity(labels.len());
+    let mut linked = None;
+    let bold = crate::header::bold(ui.ctx(), text::NOTE);
     let row = ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
         ui.spacing_mut().item_spacing.x = space::S;
         for (i, l) in labels.iter().enumerate().rev() {
@@ -1348,13 +1372,25 @@ pub fn dialog_footer_note(ui: &mut Ui, look: &Look, note: &str, labels: &[&str],
             let b = if main { primary_button(look, l) } else { secondary_button(look, l) };
             out.push(ui.add_enabled(!main || main_enabled, b));
         }
+        if let Some(l) = link {
+            linked = Some(ui.add(text_button(look, l)));
+        }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.add(egui::Label::new(RichText::new(note).size(text::NOTE).color(look.dim)).truncate()).rect
+            let mut job = egui::text::LayoutJob::default();
+            let plain = egui::FontId::proportional(text::NOTE);
+            for (i, part) in note.iter().enumerate() {
+                if part.is_empty() {
+                    continue;
+                }
+                let (font, color) = if i == 1 { (bold.clone(), look.text) } else { (plain.clone(), look.dim) };
+                job.append(part, 0.0, egui::TextFormat { font_id: font, color, ..Default::default() });
+            }
+            ui.add(egui::Label::new(job).truncate()).rect
         })
         .inner
     });
     out.reverse();
-    (row.inner, out)
+    (row.inner, linked, out)
 }
 
 /// A small rounded label ("New", "Selected (12)"): accent-tinted when `on`, outlined otherwise.
