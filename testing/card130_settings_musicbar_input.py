@@ -1,0 +1,117 @@
+"""Card 130: ONE Settings window + the music bar follows the app's look (written, not yet run: the verify helper runs it).
+Run:  card130_settings_musicbar_input.py http://<host>:<port> --browser chromium|firefox [--user NAME] [--song NAME]
+Expects:
+  Drive: Settings (account avatar menu) is the shared window (targets settings:window/close/cancel/save), tabs in the
+  mockup order Appearance, Photos, Folders, Backups (settings:tab:<label>, left to right), 560 px wide; Cancel and
+  Save close it.
+  Sheets: Settings shows the same tabs, a divider, then "This spreadsheet" (chosen); the window has the SAME size
+  and place as Drive's; clicking Appearance hands the window to Drive's Appearance tab in place; clicking
+  "This spreadsheet" there hands it back.
+  Music bar (only with --song NAME, a song in the account): light in light Drive, dark in dark Drive, dark in
+  Photos; a 48 px cover (music_cover) left of the controls; the title centred on the bar (music_title).
+Shots: <browser>-c130s-*.png. LOOK against ~/.cache/mockups/card130-switcher-settings/settings-*-1280x800-*.png
+and ~/.cache/mockups/card130-small-fixes/music-bar-*-1280.png."""
+import os, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+import starbase_ui as ui
+
+TABS = ("Appearance", "Photos", "Folders", "Backups")
+
+
+def launcher():
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c130s", pyname="p.py", shots_to=os.path.join(os.getcwd(), "shots")))
+
+
+def rect(r):
+    """A target as (x, y, w, h), whichever form the hook gives."""
+    if isinstance(r, dict):
+        return (r["x"], r["y"], r.get("w", r.get("width", 0)), r.get("h", r.get("height", 0)))
+    return tuple(r[:4])
+
+
+def main():
+    a = sys.argv[1:]; a.remove("--remote"); base = a[0]
+    br = a[a.index("--browser") + 1] if "--browser" in a else "chromium"
+    user = a[a.index("--user") + 1] if "--user" in a else "ada"
+    song = a[a.index("--song") + 1] if "--song" in a else None
+    res = []
+    def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
+    S = ui.Session(br, base=base); S.sign_in(user)
+    def tg(): return S.snapshot().get("targets", {})
+    def shot(name): S.pg.screenshot(path=f"shots/{br}-c130s-{name}.png")
+    def open_settings():
+        S.click_text("account:avatar", button=3)
+        return S.wait_for(lambda: "settings:window" in tg(), secs=10)
+
+    # ---- Drive: the shared window, tab order, size, footer
+    S.open("drive", path="/?test"); time.sleep(3)
+    rec("drive: Settings opens the shared window", open_settings())
+    t = tg()
+    shown = [l for l in TABS if f"settings:tab:{l}" in t]
+    xs = [rect(t[f"settings:tab:{l}"])[0] for l in shown]
+    rec("drive: tabs in mockup order", shown[:3] == list(TABS[:3]) and xs == sorted(xs), shown)
+    rec("drive: no spreadsheet tab in Drive", "settings:tab:This spreadsheet" not in t)
+    drive_win = rect(t["settings:window"]) if "settings:window" in t else None
+    rec("drive: window 560 px wide", drive_win is not None and abs(drive_win[2] - 560) <= 2, drive_win)
+    rec("drive: Cancel and Save shown", "settings:cancel" in t and "settings:save" in t)
+    shot("drive-settings")
+    S.click_text("settings:tab:Photos"); time.sleep(1)
+    rec("drive: Photos tab keeps the window size", rect(tg().get("settings:window", (0, 0, 0, 0)))[2:] == drive_win[2:] if drive_win else False)
+    S.click_text("settings:cancel"); time.sleep(1)
+    rec("drive: Cancel closes", "settings:window" not in tg())
+    rec("drive: Settings opens again", open_settings())
+    S.click_text("settings:save"); time.sleep(1)
+    rec("drive: Save closes", "settings:window" not in tg())
+
+    # ---- Sheets: same window, "This spreadsheet" tab after the divider, handover both ways
+    S.open("sheets"); time.sleep(4)
+    S.click_text("Settings")  # the sheet's menu command "Settings"
+    rec("sheets: Settings opens the shared window", S.wait_for(lambda: "settings:tab:This spreadsheet" in tg(), secs=10))
+    t = tg()
+    sheet_win = rect(t["settings:window"]) if "settings:window" in t else None
+    rec("sheets: same size as Drive's", sheet_win is not None and drive_win is not None and abs(sheet_win[2] - drive_win[2]) <= 2 and abs(sheet_win[3] - drive_win[3]) <= 2, (sheet_win, drive_win))
+    rec("sheets: account tabs before the spreadsheet tab", "settings:tab:Appearance" in t and rect(t["settings:tab:Appearance"])[0] < rect(t["settings:tab:This spreadsheet"])[0])
+    shot("sheets-settings")
+    # main content of the tab: wheel-scroll the one scroll area
+    sc = t.get("settings:scroll")
+    if sc:
+        x, y, w, h = rect(sc); S.pg.mouse.move(x + w / 2, y + h / 2); S.pg.mouse.wheel(0, 400); time.sleep(0.5)
+    rec("sheets: the tab has one scroll area", sc is not None)
+    S.click_text("settings:tab:Appearance")
+    rec("sheets: Appearance hands over to the account tab", S.wait_for(lambda: "appearance:now" in tg(), secs=8))
+    t = tg(); hw = rect(t["settings:window"]) if "settings:window" in t else None
+    rec("sheets: handover keeps size and place", hw is not None and sheet_win is not None and all(abs(p - q) <= 2 for p, q in zip(hw, sheet_win)), (hw, sheet_win))
+    S.click_text("settings:tab:This spreadsheet")
+    rec("sheets: and back to This spreadsheet", S.wait_for(lambda: "settings:scroll" in tg() and "appearance:now" not in tg(), secs=8))
+    S.click_text("settings:cancel"); time.sleep(1)
+    rec("sheets: Cancel closes", "settings:window" not in tg())
+
+    # ---- Music bar (needs a song in the account)
+    if not song:
+        print("SKIP music bar: no --song given", flush=True)
+    else:
+        for dark in (False, True):
+            ui.set_theme(S.ctx, dark)
+            S.open("drive", path="/?test"); time.sleep(3)
+            S.click_text("drive:search"); S.pg.keyboard.type(song); S.key("Enter"); time.sleep(2)
+            S.click_text(song)
+            ok = S.wait_for(lambda: "music_bar" in tg(), secs=10)
+            rec(f"music bar shows ({'dark' if dark else 'light'} Drive)", ok)
+            if not ok:
+                continue
+            t = tg(); bar, cover, title = rect(t["music_bar"]), t.get("music_cover"), t.get("music_title")
+            rec("music bar: 48 px cover at the left", cover is not None and abs(rect(cover)[2] - 48) <= 1 and rect(cover)[0] < bar[0] + 40)
+            if title:
+                ty = rect(title)[1] + rect(title)[3] / 2
+                rec("music bar: title near the bar's middle", abs(ty - (bar[1] + bar[3] / 2)) <= 14, (ty, bar))
+            px = S.pg.screenshot(clip={"x": bar[0] + bar[2] / 2, "y": bar[1] + 4, "width": 1, "height": 1})
+            from PIL import Image; import io
+            lum = sum(Image.open(io.BytesIO(px)).convert("RGB").getpixel((0, 0))) / 3
+            rec(f"music bar fill follows the look ({'dark' if dark else 'light'})", (lum < 100) == dark, lum)
+            shot(f"music-{'dark' if dark else 'light'}")
+    print(f"RESULT {sum(res)}/{len(res)}", flush=True)
+    sys.exit(0 if all(res) else 1)
+
+
+if __name__ == "__main__":
+    launcher() if "--remote" not in sys.argv else main()

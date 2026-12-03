@@ -975,8 +975,6 @@ fn reload() {
 /// The Settings dialog on every tab: centred (the modal does that), 560 px wide and the same
 /// height on every tab, so switching tabs does not make it jump (card 127 step 8). The height is
 /// what the tallest tab (Photos) needs, kept below the window's height.
-const SETTINGS_WIDTH: f32 = 560.0;
-const SETTINGS_HEIGHT: f32 = 640.0;
 
 thread_local! {
     /// Size and place of the Settings dialog, for the test hook (`account.settingsDialog`).
@@ -987,7 +985,7 @@ thread_local! {
 
 /// The room a Settings tab's scroll area has under the title and tabs.
 fn settings_room(ctx: &egui::Context) -> f32 {
-    SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0
+    starbase_design::ui::settings_room(ctx.content_rect().height())
 }
 
 /// A Settings tab's one scroll area (card 205): the shared dialog scroll bar, its rect for the test hook.
@@ -999,39 +997,48 @@ fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mu
 
 /// Settings tabs (card 116 A3: Server and Storage are sections of Folders now).
 /// Settings tab shown at each place, by its number inside (0 Appearance, 1 Photos, 2 Folders, 3 Backups).
-const TAB_ORDER: [usize; 4] = [0, 2, 1, 3];
+
+
+/// The Settings tabs the signed-in account sees (card 130: the sheet's Settings window shows them too).
+pub fn settings_tab_labels() -> &'static [&'static str] {
+    settings_labels(me().is_some_and(|m| m.owner))
+}
 
 fn settings_labels(owner: bool) -> &'static [&'static str] {
-    if owner { &["Appearance", "Folders", "Photos", "Backups"] } else { &["Appearance", "Folders", "Photos"] }
+    if owner { &["Appearance", "Photos", "Folders", "Backups"] } else { &["Appearance", "Photos", "Folders"] }
 }
 
 fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> R {
     let screen = ctx.content_rect();
-    let height = SETTINGS_HEIGHT.min((screen.height() - 160.0).max(240.0));
-    house::dialog(ctx, "starsheets_settings", SETTINGS_WIDTH, "Settings", Some(close), |ui| {
-        let top = ui.min_rect().top();
-        // The title and tabs stay put; each tab scrolls its own content in ONE scroll area
-        // (`settings_scroll`), so the dialog always fits the window. A scroll area round the whole
-        // body as well drew two bars, in two broken pieces (card 205).
-        let out = body(ui);
-        // Pad the body so the dialog is `height` tall in all (title row + tabs + content).
-        let used = ui.min_rect().bottom() - top;
-        if used < height {
-            ui.add_space(height - used);
-        }
-        let r = ui.min_rect();
-        SETTINGS_RECT.with(|c| c.set(Some(r)));
-        SETTINGS_DIALOG.with(|s| {
-            *s.borrow_mut() = json!({
-                "width": r.width(),
-                "height": r.height(),
-                "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
-                // Card 205: the scroll handle colour drawn in this look ([r, g, b]).
-                "scrollHandle": &starbase_design::ui::dialog_scroll_handle(ui.visuals().dark_mode).to_array()[..3],
-            })
-        });
-        out
-    })
+    // While it shows, keys are the dialog's, not the grid's (input.rs).
+    crate::input::note_modal(ctx);
+    // The ONE Settings window every app shares (card 130): same size and place, Cancel / Save at the bottom.
+    // The title and tabs stay put; each tab scrolls its own content in ONE scroll area (`settings_scroll`).
+    let out = starbase_design::ui::settings_window(ctx, theme::look(), "starbase_settings", true, |ui| {
+        house::form_style(ui);
+        body(ui)
+    });
+    // Drive's own tabs save as you go, so Save and Cancel both close the window.
+    if out.act.close || out.act.cancel || out.act.save {
+        *close = true;
+    }
+    for (name, r) in &out.targets {
+        house::target(ctx, name, *r);
+    }
+    let r = out.rect;
+    SETTINGS_RECT.with(|c| c.set(Some(r)));
+    SETTINGS_DIALOG.with(|s| {
+        *s.borrow_mut() = json!({
+            "width": r.width(),
+            "height": r.height(),
+            "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
+            // Card 205: the scroll handle colour drawn in this look ([r, g, b]).
+            "scrollHandle": &starbase_design::ui::dialog_scroll_handle(ctx.style().visuals.dark_mode).to_array()[..3],
+            // Card 130: the app's own tabs shown after the divider (e.g. "This spreadsheet").
+            "appTabs": starbase_design::ui::settings_app_tabs(ctx),
+        })
+    });
+    out.inner
 }
 
 impl Account {
@@ -1669,6 +1676,13 @@ impl Account {
     }
 
     pub fn ui(&mut self, ctx: &egui::Context) {
+        // Card 130: the app's Settings tab handed the window back to one of the account's tabs.
+        let owner = me().is_some_and(|m| m.owner);
+        if let Some(label) = starbase_design::ui::take_settings_request(ctx, settings_labels(owner)) {
+            let tab = settings_labels(owner).iter().position(|l| *l == label).unwrap_or(0);
+            let req = ["settings", "photos-settings", "folders", "backups"][tab].to_string();
+            ctx.data_mut(|m| m.insert_temp(egui::Id::unique(REQUEST), req));
+        }
         self.sign_in_dom(ctx);
         match self.dialog {
             Dialog::None => {}
@@ -1891,14 +1905,27 @@ impl Account {
         if self.settings_tab >= labels.len() {
             self.settings_tab = 0;
         }
-        // Shown in the mockup's order (Folders before Photos); the tab numbers inside stay the same.
-        let mut shown = TAB_ORDER.iter().position(|&t| t == self.settings_tab).unwrap_or(0);
-        let changed = house::tabs(ui, &mut shown, labels);
-        self.settings_tab = TAB_ORDER[shown];
-        if changed {
-            self.load_owner_tab(ui.ctx());
+        // The mockup's order (card 130): Appearance, Photos, Folders, Backups, then the app's own tabs.
+        let app = starbase_design::ui::settings_app_tabs(ui.ctx());
+        let app: Vec<&str> = app.iter().map(String::as_str).collect();
+        let mut targets = Vec::new();
+        let picked = starbase_design::ui::settings_tabs(ui, theme::look(), self.settings_tab, labels, &app, &mut targets);
+        for (name, r) in targets {
+            house::target(ui.ctx(), &name, r);
         }
-        house::gap(ui);
+        let changed = picked.is_some();
+        match picked {
+            // An app tab (e.g. "This spreadsheet"): the app's part takes the window over in place.
+            Some(i) if i >= labels.len() => {
+                starbase_design::ui::request_settings_tab(ui.ctx(), app[i - labels.len()]);
+                self.dialog = Dialog::None;
+            }
+            Some(i) => {
+                self.settings_tab = i;
+                self.load_owner_tab(ui.ctx());
+            }
+            None => {}
+        }
         changed
     }
 
@@ -3963,8 +3990,8 @@ mod backup_list_tests {
 mod settings_tab_tests {
     #[test]
     fn one_folders_tab_and_no_server_or_storage_tab() {
-        assert_eq!(super::settings_labels(true), ["Appearance", "Folders", "Photos", "Backups"]);
-        assert_eq!(super::settings_labels(false), ["Appearance", "Folders", "Photos"]);
+        assert_eq!(super::settings_labels(true), ["Appearance", "Photos", "Folders", "Backups"]);
+        assert_eq!(super::settings_labels(false), ["Appearance", "Photos", "Folders"]);
     }
 }
 

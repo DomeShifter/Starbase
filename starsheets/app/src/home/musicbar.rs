@@ -20,8 +20,8 @@ use crate::house;
 
 /// The bar's height in points.
 pub(super) const BAR_H: f32 = 64.0;
-const BG: Color32 = Color32::from_rgb(12, 12, 12);
-const DIM: Color32 = Color32::from_gray(170);
+/// The cover square at the left of the bar (card 130 mockup: 48 px).
+const COVER: f32 = 48.0;
 
 thread_local! {
     /// The volume (0 to 1) stays between songs and after the bar is closed.
@@ -251,14 +251,26 @@ impl MusicBar {
         self.take_tags(&ctx);
         let mut close = false;
         let mut act: Option<Act> = None;
+        // Card 130: the bar follows the app's look (light or dark in Drive as set; Photos is always dark).
+        let dark = ui.visuals().dark_mode;
+        let c = starbase_design::ui::music_bar_colours(dark);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("music_bar_dark"), dark));
         egui::Panel::bottom("music_bar")
             .show_separator_line(false)
             .exact_size(BAR_H)
-            .frame(egui::Frame::NONE.fill(BG).inner_margin(Margin::symmetric(16, 0)))
+            .frame(egui::Frame::NONE.fill(c.fill).inner_margin(Margin::symmetric(16, 0)))
             .show(ui, |ui| {
                 house::target(&ctx, "music_bar", ui.max_rect());
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    // The cover: a note on an accent square (songs have no cover picture yet).
+                    let (cover, _) = ui.allocate_exact_size(vec2(COVER, COVER), egui::Sense::hover());
+                    ui.painter().rect_filled(cover, 6.0, c.cover);
+                    if let Some(img) = crate::icons::icon_in("music_note", Color32::WHITE) {
+                        img.paint_at(ui, egui::Rect::from_center_size(cover.center(), vec2(28.0, 28.0)));
+                    }
+                    house::target(&ctx, "music_cover", cover);
+                    ui.add_space(10.0);
                     if round_button(ui, "skip_previous", "Previous", "music_prev") {
                         act = Some(Act::Step(-1));
                     }
@@ -272,12 +284,16 @@ impl MusicBar {
                     ui.add_space(10.0);
                     let (title, artist) = self.heading();
                     let w = (ui.available_width() * 0.25).clamp(120.0, 300.0);
+                    // Title and artist centred on the controls' line (mockup), not stuck at the top.
+                    let two = artist.is_some() && !self.error;
+                    let text_h = if two { house::BODY + house::NOTE + 8.0 } else { house::BODY + 4.0 };
                     ui.allocate_ui_with_layout(vec2(w, BAR_H), egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.add_space(14.0);
+                        ui.add_space(((BAR_H - text_h) / 2.0).max(0.0));
                         let line = if self.error { "This sound can't be played here".to_string() } else { title };
-                        ui.add(egui::Label::new(RichText::new(line).size(house::BODY).color(Color32::WHITE)).truncate());
+                        let r = ui.add(egui::Label::new(RichText::new(line).size(house::BODY).color(c.text)).truncate());
+                        house::target(&ctx, "music_title", r.rect);
                         if let Some(a) = artist.filter(|_| !self.error) {
-                            ui.add(egui::Label::new(RichText::new(a).size(house::NOTE).color(DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(a).size(house::NOTE).color(c.dim)).truncate());
                         }
                     });
                     ui.add_space(10.0);
@@ -291,25 +307,25 @@ impl MusicBar {
                             act = Some(Act::ToggleQueue);
                         }
                         let mut v = self.vol;
-                        let r = slider("Volume", 0.0, 1.0).width(90.0).show(ui, &mut v);
+                        let r = slider(ui, "Volume", 0.0, 1.0).width(90.0).show(ui, &mut v);
                         house::target(&ctx, "music_volume", r.rect);
                         if r.changed() {
                             act = Some(Act::Volume(v));
                         }
-                        if let Some(img) = crate::icons::icon_in("volume_up", Color32::WHITE) {
+                        if let Some(img) = crate::icons::icon_in("volume_up", c.text) {
                             ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
                         }
                         ui.add_space(14.0);
-                        ui.label(RichText::new(clock(self.dur)).size(house::NOTE).color(DIM));
+                        ui.label(RichText::new(clock(self.dur)).size(house::NOTE).color(c.dim));
                         let w = (ui.available_width() - 48.0).max(60.0);
                         let mut p = self.pos as f32;
-                        let r = slider("Position", 0.0, self.dur.max(1.0) as f32).width(w).show(ui, &mut p);
+                        let r = slider(ui, "Position", 0.0, self.dur.max(1.0) as f32).width(w).show(ui, &mut p);
                         let p = f64::from(p);
                         house::target(&ctx, "music_seek", r.rect);
                         if r.changed() {
                             act = Some(Act::Seek(p));
                         }
-                        ui.label(RichText::new(clock(self.pos)).size(house::NOTE).color(DIM));
+                        ui.label(RichText::new(clock(self.pos)).size(house::NOTE).color(c.dim));
                     });
                 });
             });
@@ -430,7 +446,9 @@ enum Act {
 
 /// A white icon button on the black bar, named by `tip` for tests and screen readers, and a target.
 fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
-    let Some(img) = crate::icons::icon_in(icon, Color32::WHITE) else { return false };
+    let dark = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("music_bar_dark"))).unwrap_or(true);
+    let colour = starbase_design::ui::music_bar_colours(dark).text;
+    let Some(img) = crate::icons::icon_in(icon, colour) else { return false };
     let b = egui::Button::image(img.fit_to_exact_size(vec2(24.0, 24.0)));
     let r = ui.add(b.frame(false).min_size(vec2(40.0, 40.0))).on_hover_text(tip);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
@@ -438,9 +456,11 @@ fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
     r.clicked()
 }
 
-/// The bar's sliders: the shared slider, filled from the left in white on a grey rail.
-fn slider(name: &str, min: f32, max: f32) -> starbase_design::ui::Slider<'_> {
-    starbase_design::ui::Slider::new(name, min, max).fill(starbase_design::ui::Fill::Left).colours(Color32::from_gray(70), Color32::WHITE)
+/// The bar's sliders: the shared slider, filled from the left in the bar's text colour on its rail.
+fn slider(ui: &Ui, name: &'static str, min: f32, max: f32) -> starbase_design::ui::Slider<'static> {
+    let dark = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::new("music_bar_dark"))).unwrap_or(true);
+    let c = starbase_design::ui::music_bar_colours(dark);
+    starbase_design::ui::Slider::new(name, min, max).fill(starbase_design::ui::Fill::Left).colours(c.rail, c.played)
 }
 
 /// Asks the server for the song's tags (title, artist) once.

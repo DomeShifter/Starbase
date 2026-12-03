@@ -17,6 +17,8 @@ pub use side_panel::*;
 mod big_dialog;
 pub use big_dialog::*;
 mod dialog_scroll;
+mod settings_window;
+pub use settings_window::*;
 pub use dialog_scroll::*;
 pub mod message_bar;
 pub use message_bar::{Message, MessageBarOut, message_bar};

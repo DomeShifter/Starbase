@@ -12,6 +12,21 @@ use crate::house;
 
 /// Asks for the Settings window (File › Settings), through egui's memory.
 pub const REQUEST: &str = "starsheets_settings";
+
+/// This app's own tab in the shared Settings window (card 130), after the account's tabs.
+pub const APP_TAB: &str = "This spreadsheet";
+
+/// The account's Settings tabs shown before [`APP_TAB`] (none in the desktop program, which has no account).
+fn account_tabs() -> &'static [&'static str] {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::account::settings_tab_labels()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        &[]
+    }
+}
 const STORE_KEY: &str = "starsheets_settings";
 
 /// How numbers are written: label, decimal mark, thousands separator.
@@ -165,7 +180,8 @@ pub struct SettingsWindow {
 
 impl SettingsWindow {
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
-        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some() {
+        let handed = starbase_design::ui::take_settings_request(ctx, &[APP_TAB]).is_some();
+        if ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(REQUEST))).is_some() || handed {
             self.draft = Some(Prefs::load());
             self.tab = 0;
             #[cfg(not(target_arch = "wasm32"))]
@@ -181,29 +197,55 @@ impl SettingsWindow {
         #[cfg(not(target_arch = "wasm32"))]
         let mut check_now = false;
         let mut done = None;
-        let mut closed = false;
-        house::dialog(ctx, "starsheets_settings", 520.0, "Settings", Some(&mut closed), |ui| {
-            house::tabs(ui, tab, &["General", "Style", "Spelling"]);
-            if *tab == 2 {
-                spelling_tab(ui, new_word, import);
-            } else if *tab == 1 {
-                style_tab(ui, d);
-            } else {
+        // The ONE Settings window (card 130): the account's tabs, a divider, then "This spreadsheet" with
+        // its General, Style and Spelling sections in one scroll.
+        crate::input::note_modal(ctx);
+        let account_tabs = account_tabs();
+        let mut handover = None;
+        let look = crate::theme::look();
+        let out = starbase_design::ui::settings_window(ctx, look, "starbase_settings", true, |ui| {
+            house::form_style(ui);
+            let mut targets = Vec::new();
+            let picked = starbase_design::ui::settings_tabs(ui, look, account_tabs.len(), account_tabs, &[APP_TAB], &mut targets);
+            for (name, r) in targets {
+                house::target(ui.ctx(), &name, r);
+            }
+            if let Some(i) = picked.filter(|i| *i < account_tabs.len()) {
+                handover = Some(account_tabs[i]);
+                return;
+            }
+            let room = starbase_design::ui::settings_room(ui.ctx().content_rect().height());
+            let area = egui::ScrollArea::vertical().id_salt("settings-this-spreadsheet").max_height(room).auto_shrink([false, true]);
+            let shown = starbase_design::ui::dialog_scroll(ui, area, |ui| {
+                starbase_design::ui::section_title(ui, look, "General");
                 general_tab(ui, d);
                 #[cfg(not(target_arch = "wasm32"))]
                 {
                     check_now = updates_section(ui, updates);
                 }
-            }
-            match house::actions(ui, &["Cancel", "Save settings"]) {
-                Some(0) => done = Some(false),
-                Some(_) => done = Some(true),
-                None => {}
-            }
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                done = Some(false);
-            }
+                house::gap(ui);
+                starbase_design::ui::section_title(ui, look, "Style");
+                style_tab(ui, d);
+                house::gap(ui);
+                starbase_design::ui::section_title(ui, look, "Spelling");
+                spelling_tab(ui, new_word, import);
+            });
+            house::target(ui.ctx(), "settings:scroll", shown.inner_rect);
         });
+        for (name, r) in &out.targets {
+            house::target(ctx, name, *r);
+        }
+        let _ = tab;
+        if out.act.save {
+            done = Some(true);
+        } else if out.act.cancel || out.act.close {
+            done = Some(false);
+        }
+        if let Some(label) = handover {
+            // Another tab: the account's part shows the same window on it (unsaved spreadsheet choices are dropped).
+            starbase_design::ui::request_settings_tab(ctx, label);
+            done = Some(false);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if check_now {
             app.check_for_updates();
@@ -211,9 +253,6 @@ impl SettingsWindow {
         // Style choices show straight away, before Save (house rule: live preview).
         if let Some(d) = &self.draft {
             d.apply_style();
-        }
-        if closed {
-            done = Some(false);
         }
         match done {
             Some(true) => {
