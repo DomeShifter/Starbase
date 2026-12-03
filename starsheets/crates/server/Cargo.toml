@@ -15,9 +15,9 @@ path = "src/main.rs"
 [dependencies]
 starbase-design = { path = "../design" }
 axum = { version = "0.8", features = ["ws"] }
-# Gzip/brotli for big JSON and text replies (the Photos list of a big library is MBs).
+# Gzip for big JSON and text replies (the Photos list of a big library is MBs).
 # Already in the build through reqwest; these features add async-compression.
-tower-http = { version = "0.6", default-features = false, features = ["compression-gzip", "compression-br"] }
+tower-http = { version = "0.6", default-features = false, features = ["compression-gzip"] }
 gridcraft-engine = { workspace = true }
 starsheets-sync = { path = "../sync", features = ["thumbs"] }
 starbase-photo-edit = { path = "../photo-edit" }
