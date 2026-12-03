@@ -17,8 +17,7 @@ use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
-pub(super) const MONTHS: [&str; 12] =
-    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+use starbase_design::days::MONTHS;
 const WEEKDAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /// Height of a day heading.
 pub(super) const DAY_H: f32 = 36.0;
@@ -178,9 +177,12 @@ pub(in crate::home) struct Dated {
     pub key: (u32, usize, String, String, usize, i64, Day),
     pub groups: Vec<Group>,
     pub items: Vec<Item>,
-    /// The slider's months, newest (or oldest) first: (year, pictures), with each one's label.
-    pub months: Vec<(i32, usize)>,
-    pub month_labels: Vec<String>,
+    /// The date rail's months, newest (or oldest) first, then "No date": each from its first day
+    /// heading to the next month's (card 209: one scale for marker, bubble and jump).
+    pub segs: Vec<scrub::Seg>,
+    /// Pictures in each of `segs` (for the test hook).
+    pub seg_pics: Vec<usize>,
+    pub rail: scrub::Rail,
     /// Top of each picture's row, by picture index.
     pub pic_y: Vec<f32>,
     pub total: f32,
@@ -204,18 +206,16 @@ pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) ->
     let mut y = 0.0;
     let mut month = None;
     for (n, g) in groups.iter().enumerate() {
-        if let Some((yr, mo, _)) = g.day {
-            if month != Some((yr, mo)) {
-                month = Some((yr, mo));
-                let label = format!("{} {yr}", MONTHS[mo as usize - 1]);
-                b.months.push((yr, 0));
-                // No month heading in the grid (card 170 mockup): the day headings already name
-                // the month; the slider still lists the months.
-                b.month_labels.push(label);
-            }
-            if let Some(m) = b.months.last_mut() {
-                m.1 += g.end - g.start;
-            }
+        // No month heading in the grid (card 170 mockup): the day headings already name the month;
+        // the rail still lists the months, and "No date" last.
+        let key = g.day.map(|(yr, mo, _)| (yr, mo));
+        if b.segs.is_empty() || month != key {
+            month = key;
+            b.segs.push(scrub::Seg { year: key.map_or(0, |k| k.0), month: key.map(|k| k.1), l0: y, l1: y });
+            b.seg_pics.push(0);
+        }
+        if let Some(m) = b.seg_pics.last_mut() {
+            *m += g.end - g.start;
         }
         b.items.push(Item { y, h: DAY_H, kind: Kind::Day(n) });
         y += DAY_H;
@@ -228,6 +228,10 @@ pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) ->
         y += gap * 2.0;
     }
     b.total = y;
+    let next: Vec<f32> = b.segs.iter().skip(1).map(|s| s.l0).chain([y]).collect();
+    for (s, end) in b.segs.iter_mut().zip(next) {
+        s.l1 = end;
+    }
     b.groups = groups;
     b
 }
@@ -389,24 +393,19 @@ impl super::PhotoMode {
         // The right edge: the year/month slider; press or drag to jump, hover names the month.
         let rect = Rect::from_min_max(pos2(avail.max.x - scrub::WIDTH, avail.min.y), avail.max);
         house::target(ctx, "photos:scrubber", rect);
+        // One scale for the marker, the bubble and the jump (card 209): the view's own heights.
         let view_h = avail.height();
-        let cur = (d.offset / d.total.max(1.0)).clamp(0.0, 1.0);
-        match scrub::show(ui, rect, "photos-scrub", &d.months, cur) {
-            Some(h) => {
-                let label = d.month_labels.get(h.month).cloned().unwrap_or_default();
-                d.bubble = Some((h.y.clamp(rect.min.y + 14.0, rect.max.y - 14.0), label));
-                if h.pressed {
-                    let y = d.pic_y.get(h.index).copied().unwrap_or(0.0) - DAY_H - GAP;
-                    d.scroll_to = Some(y.clamp(0.0, (d.total - view_h).max(0.0)));
-                } else {
-                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                ctx.request_repaint();
+        if let Some(h) = &d.rail.show(ui, rect, "photos-scrub", &d.segs, d.offset, 0).hit {
+            if h.pressed {
+                d.scroll_to = Some(h.l.clamp(0.0, (d.total - view_h).max(0.0)));
+            } else {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            None => d.bubble = None,
+            ctx.request_repaint();
         }
+        d.bubble = d.rail.bubble(ui, &d.segs, d.offset);
         if let Some((y, label)) = &d.bubble {
-            scrub::bubble(ui, rect, *y, label);
+            scrub::date_bubble(ui, rect, *y, label);
         }
         d.shown = shown;
         d.scrub = Some(rect);
@@ -468,7 +467,8 @@ impl super::PhotoMode {
             "bubble": d.bubble.as_ref().map(|b| &b.1),
             "offset": d.offset,
             "total": d.total,
-            "months": d.month_labels.iter().zip(&d.months).map(|(l, m)| serde_json::json!([l, m.1])).collect::<Vec<_>>(),
+            "months": d.segs.iter().zip(&d.seg_pics).map(|(s, n)| serde_json::json!([s.name(), n])).collect::<Vec<_>>(),
+            "rail": d.rail.state(),
         })
     }
 }
@@ -593,9 +593,13 @@ mod tests {
         order(&mut pics, 0, true);
         let ratios: Vec<f32> = pics.iter().map(|p| justify::ratio(p.width, p.height)).collect();
         let b = build(group(&pics, 0, TODAY), &ratios, 800.0, 4.0);
-        assert_eq!(b.month_labels, ["November 2026", "October 2026"]);
-        // The slider counts dated pictures only; "No date" sits after them.
-        assert_eq!(b.months, [(2026, 2), (2026, 1)]);
+        let names: Vec<String> = b.segs.iter().map(|s| s.name()).collect();
+        assert_eq!(names, ["November 2026", "October 2026", "No date"]);
+        // "No date" sits after the months; the months run from heading to heading.
+        assert_eq!(b.seg_pics, [2, 1, 1]);
+        assert_eq!(b.segs[0].l0, 0.0);
+        assert!(b.segs.windows(2).all(|w| w[0].l1 == w[1].l0 && w[0].l0 < w[0].l1));
+        assert_eq!(b.segs[2].l1, b.total);
         let days: Vec<usize> = b.items.iter().filter_map(|i| if let Kind::Day(n) = i.kind { Some(n) } else { None }).collect();
         assert_eq!(days, [0, 1, 2]);
         assert!(b.items.windows(2).all(|w| w[0].y + w[0].h <= w[1].y + 0.01), "items go down the page");
@@ -624,13 +628,19 @@ mod tests {
     }
 
     #[test]
-    fn the_scrubber_names_the_month_under_the_pointer() {
+    fn the_rail_names_the_month_it_lands_on() {
         let mut pics = vec![pic(Some("2026-11-25T10:00:00"), 0), pic(Some("2026-11-25T09:00:00"), 0), pic(Some("2026-10-02T09:00:00"), 0)];
         order(&mut pics, 0, true);
         let b = build(group(&pics, 0, TODAY), &[1.5; 3], 800.0, 4.0);
-        for (f, want) in [(-0.5, "November 2026"), (0.6, "November 2026"), (0.7, "October 2026"), (3.0, "October 2026")] {
-            let at = scrub::locate(&b.months, f).map(|(_, k)| b.month_labels[k].as_str());
-            assert_eq!(at, Some(want), "at {f}");
+        let lay = scrub::layout(&b.segs, 400.0);
+        for y in 0..400 {
+            let (k, l) = lay.to_layout(&b.segs, y as f32).unwrap();
+            // The view lands inside the month the bubble names, at or after its day heading.
+            assert_eq!(scrub::seg_at(&b.segs, l), Some(k), "at {y}");
         }
+        assert_eq!(b.segs[lay.to_layout(&b.segs, 0.0).unwrap().0].name(), "November 2026");
+        assert_eq!(b.segs[lay.to_layout(&b.segs, 399.0).unwrap().0].name(), "October 2026");
+        // The marker for the top of the view sits at the top of the rail.
+        assert_eq!(lay.to_rail(&b.segs, 0.0), 10.0);
     }
 }

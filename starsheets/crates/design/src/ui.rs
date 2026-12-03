@@ -40,6 +40,7 @@ mod shared_parts_f_tests;
 pub mod shortcuts;
 pub use shortcuts::*;
 pub mod share_dialog;
+pub mod date_rail;
 pub mod slider;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub mod version_history;

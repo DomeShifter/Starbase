@@ -1,35 +1,15 @@
-//! The date slider on the right edge of a long run of pictures (the Photos library, and the open stack in
-//! Places): one tick per month, spaced by how many pictures the month has, a year where the year
-//! changes, and a marker for where the view is. Pressing or dragging on it names a picture to
-//! jump to; the caller does the scrolling, since each view lays its pictures out its own way.
+//! The date rail on the right edge of a long run of pictures (the Photos library, and the open
+//! stack in Places). The rail itself is the shared part `starbase_design::ui::date_rail` (card
+//! 209: years spaced at least 20 px apart, a guaranteed slice per year, empty years folded into a
+//! break, round years first, fine drag); this file turns a run of pictures into its months and
+//! draws the rail with the house colours. The caller does the scrolling, since each view lays its
+//! pictures out its own way.
 
-use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
+use egui::{Rect, Ui};
+pub(super) use starbase_design::ui::date_rail::{Layout, RailOut, Seg, WIDTH, WheelBubble, date_bubble, layout, seg_at};
 
 use super::Pic;
 use crate::house;
-use crate::theme;
-
-/// How wide the slider is.
-pub(super) const WIDTH: f32 = 36.0;
-const PAD: f32 = 10.0;
-
-/// Where the pointer is on the slider.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Hit {
-    /// The pointer's height on screen (where a bubble belongs).
-    pub y: f32,
-    /// The picture there, counted through every month in order.
-    pub index: usize,
-    /// The month there (its place in the list given).
-    pub month: usize,
-    /// The button is down (a click or a drag); false while the pointer only hovers.
-    pub pressed: bool,
-}
-
-/// "August 2024".
-pub(super) fn label(year: i32, month: u32) -> String {
-    format!("{} {year}", super::timeline::MONTHS[(month.clamp(1, 12) - 1) as usize])
-}
 
 /// The months of a run of pictures that is already in date order: (year, month, pictures).
 pub(super) fn months<'a>(pics: impl Iterator<Item = &'a Pic>) -> Vec<(i32, u32, usize)> {
@@ -44,61 +24,67 @@ pub(super) fn months<'a>(pics: impl Iterator<Item = &'a Pic>) -> Vec<(i32, u32, 
     out
 }
 
-/// The picture and the month `f` of the way down (0 = top, 1 = bottom) a slider over `months`
-/// (year, pictures). None when there are no pictures.
-pub(super) fn locate(months: &[(i32, usize)], f: f32) -> Option<(usize, usize)> {
-    let n: usize = months.iter().map(|m| m.1).sum();
-    if n == 0 {
-        return None;
-    }
-    let index = ((f.clamp(0.0, 0.9999) * n as f32) as usize).min(n - 1);
-    let mut first = 0;
-    for (k, m) in months.iter().enumerate() {
-        if index < first + m.1 {
-            return Some((index, k));
-        }
-        first += m.1;
-    }
-    Some((index, months.len() - 1))
+/// Months as rail segments measured in pictures (picture `i` sits at `i`): for a view laid out in
+/// rows of pictures, where a month's height follows its picture count.
+pub(super) fn by_pictures(months: &[(i32, u32, usize)]) -> Vec<Seg> {
+    let mut at = 0.0;
+    months
+        .iter()
+        .map(|&(year, month, n)| {
+            let s = Seg { year, month: Some(month), l0: at, l1: at + n as f32 };
+            at += n as f32;
+            s
+        })
+        .collect()
 }
 
-/// Draws the slider in `rect` over `months` (year, pictures), with the view marker `cur` of the
-/// way down. Returns where the pointer is on it, if it is: `pressed` tells a click or drag from
-/// a hover.
-pub(super) fn show(ui: &Ui, rect: Rect, salt: &str, months: &[(i32, usize)], cur: f32) -> Option<Hit> {
-    let n: usize = months.iter().map(|m| m.1).sum();
-    if n == 0 {
-        return None;
-    }
-    let resp = ui.interact(rect, ui.scope_id().with(salt), Sense::click_and_drag());
-    let painter = ui.painter_at(rect);
-    let (y0, span) = (rect.min.y + PAD, rect.height() - 2.0 * PAD);
-    let mut last_year = i32::MIN;
-    let mut seen = 0usize;
-    for &(year, count) in months {
-        let y = y0 + span * seen as f32 / n as f32;
-        seen += count;
-        if year != last_year {
-            last_year = year;
-            painter.text(pos2(rect.max.x - 4.0, y), Align2::RIGHT_TOP, year.to_string(), FontId::proportional(house::NOTE), theme::text_dim());
-        } else {
-            painter.line_segment([pos2(rect.max.x - 10.0, y + 1.0), pos2(rect.max.x - 4.0, y + 1.0)], (1.0, theme::text_dim()));
-        }
-    }
-    // Where the view is now.
-    painter.rect_filled(Rect::from_center_size(pos2(rect.max.x - 2.0, y0 + span * cur.clamp(0.0, 1.0) + 8.0), vec2(4.0, 16.0)), 2, theme::share());
-    let pressed = resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on();
-    let p = if pressed { resp.interact_pointer_pos() } else { resp.hover_pos() }?;
-    let (index, month) = locate(months, (p.y - y0) / span.max(1.0))?;
-    Some(Hit { y: p.y, index, month, pressed })
+/// A rail and the layout it was drawn from, kept while the run and the rail's height stay the same.
+#[derive(Default)]
+pub(in crate::home) struct Rail {
+    key: Option<(u64, usize, u32)>,
+    pub lay: Layout,
+    pub wheel: WheelBubble,
+    /// For the test hook: what was drawn last.
+    pub out: RailOut,
 }
 
-/// The bubble that names the date, to the left of the slider at height `y`.
-pub(super) fn bubble(ui: &Ui, rect: Rect, y: f32, label: &str) {
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(house::BODY), Color32::WHITE);
-    let r = Rect::from_min_size(pos2(rect.min.x - galley.size().x - 24.0, y - 14.0), galley.size() + vec2(16.0, 10.0));
-    ui.painter().rect_filled(r, 8, Color32::from_black_alpha(220));
-    ui.painter().galley(r.min + vec2(8.0, 5.0), galley, Color32::WHITE);
+impl Rail {
+    /// Draws the rail for `segs` in `rect` with the marker at view position `cur`; `stamp` tells one
+    /// run from another (the layout is re-made when it, the segments or the height change).
+    pub fn show(&mut self, ui: &Ui, rect: Rect, salt: &str, segs: &[Seg], cur: f32, stamp: u64) -> &RailOut {
+        let key = (stamp, segs.len(), rect.height().to_bits());
+        if self.key != Some(key) {
+            self.key = Some(key);
+            self.lay = layout(segs, rect.height());
+        }
+        self.out = starbase_design::ui::date_rail::date_rail(ui, &house::house_look(), rect, salt, segs, &self.lay, cur);
+        &self.out
+    }
+
+    /// The bubble's text and height: the rail's own hit while hovered or pressed, else for a moment
+    /// after a wheel scroll, the month at the top of the view beside the marker.
+    pub fn bubble(&mut self, ui: &Ui, segs: &[Seg], cur: f32) -> Option<(f32, String)> {
+        let busy = self.out.hit.is_some();
+        let wheel = self.wheel.update(ui, cur, busy);
+        if let Some(h) = &self.out.hit {
+            return Some((h.y, h.text.clone()));
+        }
+        (wheel && !segs.is_empty()).then(|| seg_at(segs, cur).map(|k| (self.out.marker.center().y, segs[k].name()))).flatten()
+    }
+
+    /// For the test hook.
+    #[cfg(target_arch = "wasm32")]
+    pub fn state(&self) -> serde_json::Value {
+        let r = |r: &Rect| [r.min.x, r.min.y, r.max.x, r.max.y];
+        serde_json::json!({
+            "labels": self.out.labels.iter().map(|(t, b)| serde_json::json!({ "text": t, "rect": r(b) })).collect::<Vec<_>>(),
+            "breaks": self.out.breaks.iter().map(|(t, b)| serde_json::json!({ "text": t, "rect": r(b) })).collect::<Vec<_>>(),
+            "dots": self.lay.dots.len(),
+            "dashes": self.lay.dashes.len(),
+            "marker": r(&self.out.marker),
+            "fine": self.out.hit.as_ref().is_some_and(|h| h.fine),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -106,25 +92,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn locate_finds_the_picture_and_its_month() {
-        // 2 pictures in the newest month, 6 in the next, 2 in the oldest: 10 in all.
-        let months = [(2025, 2), (2025, 6), (2024, 2)];
-        for (f, want) in
-            [(-1.0, (0, 0)), (0.0, (0, 0)), (0.15, (1, 0)), (0.2, (2, 1)), (0.5, (5, 1)), (0.79, (7, 1)), (0.8, (8, 2)), (1.0, (9, 2)), (7.0, (9, 2))]
-        {
-            assert_eq!(locate(&months, f), Some(want), "at {f}");
-        }
-        assert_eq!(locate(&[], 0.5), None);
-        assert_eq!(locate(&[(2025, 0)], 0.5), None);
-        assert_eq!(locate(&[(2025, 1)], 0.5), Some((0, 0)));
-    }
-
-    #[test]
     fn months_group_a_dated_run() {
         let pic = |taken: &str| Pic { taken: Some(taken.to_string()), ..Default::default() };
         let run = [pic("2025-03-09T10:00:00"), pic("2025-03-01T10:00:00"), pic("2025-02-27T10:00:00"), pic("2024-03-01T10:00:00")];
-        assert_eq!(months(run.iter()), [(2025, 3, 2), (2025, 2, 1), (2024, 3, 1)]);
+        let m = months(run.iter());
+        assert_eq!(m, [(2025, 3, 2), (2025, 2, 1), (2024, 3, 1)]);
         assert!(months([].iter()).is_empty());
-        assert_eq!(label(2024, 8), "August 2024");
+        let segs = by_pictures(&m);
+        assert_eq!(segs.iter().map(|s| (s.l0, s.l1)).collect::<Vec<_>>(), [(0.0, 2.0), (2.0, 3.0), (3.0, 4.0)]);
+        assert_eq!(segs[2].name(), "March 2024");
     }
 }

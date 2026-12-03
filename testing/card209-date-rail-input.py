@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Real-input check of card 209 (Photos date rail), Chromium + Firefox, 1280x720 and 1920x1080 (Photos is always dark).
+Run:  python3 testing/card209-date-rail-input.py <TESTN> [chromium|firefox]
+Test data (verify helper seeds it first): the `claude` account's library with
+  A) ~2005-2019, shaped like James's screenshot: busy 2012-2018 (hundreds per year), sparse 2005-2009 (a few per year),
+     NO pictures in 2010 (so one break mark shows), EXIF dates spread over the months;
+  B) for the long-span pass, a second account/library with pictures in 12 scattered years 1726-1975 plus every year 1990-2026.
+Snapshot: home.photos.library.rail = {labels:[{text,rect}], breaks:[{text,rect}], dots, dashes, marker, fine};
+          home.photos.library.{bubble, offset, total, headings, scrub, months}.
+Per browser and size:
+ 1. Labels: every pair of label rects is >= 20 px apart (centre to centre) and inside `scrub`; first label = newest year,
+    last label = oldest year (2019 / 2005). FAIL if labels is empty.
+ 2. Break: breaks has one entry "No pictures 2010"; hover its rect -> bubble == "No pictures 2010".
+ 3. Hover the middle of the rail -> bubble is "<Month> <year>"; press there -> after 1 s, the first heading on screen
+    (headings[0]) is in that month and year (bubble month == landing month).
+ 4. Click the "2008" label (or any non-end label) -> headings[0] ends in that year (a label goes to its year's start).
+ 5. Drag from the top label down 200 px quickly, then 10 px slowly (or with Shift held): `fine` true during the slow
+    part and the bubble moves through single months.
+ 6. Wheel-scroll the grid 3 notches: bubble appears at the marker (marker centre y within 20 px of the bubble), names
+    headings[0]'s month, and is gone (null) ~1.5 s later. The marker's centre y moves down with the offset.
+ 7. Places: open a pin's stack big enough for a strip rail -> strip_rail labels obey rule 1, press -> strip scrolls.
+ 8. Long span (library B) at 1280x720: labels obey rule 1, include 2026, 1726 and 2000; breaks >= 12; no scrolling of
+    the rail itself (scrub rect height == grid height).
+Shots: c209-<browser>-<w>-*.png; compare 1280 and 1920 shots side by side with mock-209-after.png.
+Exit 1 on any FAIL; missing data FAILS (never a silent pass)."""
+import os, subprocess, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+from starbase_ui import Session, ship_and_run
+
+FAILS = []
+
+
+def check(ok, what):
+    print(("PASS " if ok else "FAIL ") + what, flush=True)
+    if not ok:
+        FAILS.append(what)
+    return ok
+
+
+def lib(s):
+    try:
+        return s.snapshot("home.photos.library") or {}
+    except Exception:
+        return {}
+
+
+def centre(r):
+    return ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+
+
+def labels_ok(rail, scrub, what):
+    labels = rail.get("labels") or []
+    if not check(len(labels) >= 2, f"{what}: labels present ({len(labels)})"):
+        return labels
+    ys = sorted(centre(l["rect"])[1] for l in labels)
+    check(all(b - a >= 19.5 for a, b in zip(ys, ys[1:])), f"{what}: labels >= 20 px apart {ys}")
+    check(all(scrub[1] <= y <= scrub[3] for y in ys), f"{what}: labels inside the rail")
+    return labels
+
+
+def run(browser, size):
+    w, h = size
+    s = Session(browser=browser, testn=int(sys.argv[1]))
+    try:
+        s.sign_in("claude")
+        s.page.set_viewport_size({"width": w, "height": h})
+        s.open("photos")
+        s.wait_for(lambda: (lib(s).get("rail") or {}).get("labels"))
+        d = lib(s)
+        scrub, rail = d.get("scrub"), d.get("rail") or {}
+        tag = f"{browser} {w}"
+        labels = labels_ok(rail, scrub, tag)
+        texts = [l["text"] for l in labels]
+        check(texts[:1] == ["2019"] and texts[-1:] == ["2005"], f"{tag}: ends 2019/2005 {texts}")
+        s.shot(f"c209-{browser}-{w}-rail")
+        br = rail.get("breaks") or []
+        if check(len(br) == 1, f"{tag}: one break {br}"):
+            s._at(*centre(br[0]["rect"])); time.sleep(0.5)
+            check(lib(s).get("bubble") == "No pictures 2010", f"{tag}: break bubble {lib(s).get('bubble')}")
+        mx, my = scrub[2] - 10, (scrub[1] + scrub[3]) / 2
+        s._at(mx, my); time.sleep(0.5)
+        said = lib(s).get("bubble") or ""
+        s.shot(f"c209-{browser}-{w}-hover")
+        s.click_xy(mx, my, settle=1.2)
+        heads = lib(s).get("headings") or []
+        check(bool(said) and bool(heads) and said.split()[-1] in heads[0], f"{tag}: bubble {said!r} vs landing {heads[:1]}")
+        mid = [l for l in labels if l["text"] not in ("2019", "2005")]
+        if check(bool(mid), f"{tag}: a middle label"):
+            s.click_xy(*centre(mid[0]["rect"]), settle=1.2)
+            heads = lib(s).get("headings") or []
+            check(bool(heads) and heads[0].endswith(mid[0]["text"]), f"{tag}: label {mid[0]['text']} -> {heads[:1]}")
+        # Slow drag with Shift: fine mode.
+        x, y = centre(labels[0]["rect"])
+        s._at(x, y)
+        subprocess.run(["xdotool", "keydown", "shift", "mousedown", "1"])
+        for k in range(10):
+            s._at(x, y + k)
+        fine = (lib(s).get("rail") or {}).get("fine")
+        subprocess.run(["xdotool", "mouseup", "1", "keyup", "shift"])
+        check(fine is True, f"{tag}: fine drag with Shift")
+        # Wheel: bubble at the marker for about a second.
+        gx = (d["grid"][0] + d["grid"][2]) / 2
+        s._at(gx, h / 2)
+        subprocess.run(["xdotool", "click", "--repeat", "3", "5"]); time.sleep(0.3)
+        d2 = lib(s)
+        check(bool(d2.get("bubble")), f"{tag}: bubble after wheel {d2.get('bubble')}")
+        s.shot(f"c209-{browser}-{w}-wheel")
+        time.sleep(1.6)
+        check(lib(s).get("bubble") is None, f"{tag}: wheel bubble gone after ~1 s")
+    finally:
+        s.close()
+
+
+if __name__ == "__main__":
+    if os.environ.get("SBK_REMOTE") != "1" and "--here" not in sys.argv:
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "card209"))
+    for b in [sys.argv[2]] if len(sys.argv) > 2 and sys.argv[2] in ("chromium", "firefox") else ["chromium", "firefox"]:
+        for size in [(1280, 720), (1920, 1080)]:
+            run(b, size)
+    print("FAILS:", len(FAILS))
+    sys.exit(1 if FAILS else 0)

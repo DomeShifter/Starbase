@@ -303,6 +303,8 @@ pub(in crate::home) struct PlacesMap {
     strip_to: Option<f32>,
     /// The strip's date slider is pressed: where its bubble shows, and the month it names.
     bubble: Option<(f32, String)>,
+    /// The strip's date rail (card 209: the same rules as the library's).
+    rail: scrub::Rail,
     view: Option<Rect>,
 }
 
@@ -457,6 +459,7 @@ impl PlacesMap {
             "strip_body": self.seen.body.as_ref().map(r), "strip_first": self.seen.first, "strip_rows": self.seen.rows,
             "strip_row_h": self.seen.row_h, "strip_scroll": self.seen.offset, "strip_total": self.seen.total,
             "strip_slider": self.seen.slider.as_ref().map(r), "strip_bubble": self.bubble.as_ref().map(|b| &b.1),
+            "strip_rail": self.rail.state(),
             "strip_months": self.seen.months.iter().map(|m| json!([m.0, m.1])).collect::<Vec<_>>(),
             "strip_order": self.open.iter().flatten().map(|&i| json!({"name": self.pics[i].name, "taken": self.pics[i].taken})).collect::<Vec<_>>(),
         })
@@ -870,23 +873,22 @@ impl PhotoMode {
         let mut months = Vec::new();
         if let Some(rect) = slider {
             let spans = scrub::months(ix.iter().map(|&i| &self.map.pics[i]));
-            months = spans.iter().map(|&(y, m, n)| (scrub::label(y, m), n)).collect();
-            let counts: Vec<(i32, usize)> = spans.iter().map(|&(y, _, n)| (y, n)).collect();
-            // The marker follows the first picture on screen, as the ticks are spaced by pictures.
-            let cur = first.unwrap_or(0) as f32 / ix.len().max(1) as f32;
+            let segs = scrub::by_pictures(&spans);
+            months = segs.iter().zip(&spans).map(|(s, m)| (s.name(), m.2)).collect();
+            // One scale, in pictures (the strip's rows follow them): the marker is the first picture
+            // on screen, and a press lands on the picture the bubble's month starts at or holds.
+            let cur = first.unwrap_or(0) as f32;
             house::target(ctx, "places-strip-slider", rect);
-            // A hover (`pressed` false) is not acted on here.
-            match scrub::show(ui, rect, "map-strip-scrub", &counts, cur).filter(|hit| hit.pressed) {
-                Some(hit) => {
-                    let row = rows.iter().position(|r| hit.index < r.1).unwrap_or(0);
-                    self.map.strip_to = Some(row as f32 * (h + STRIP_GAP));
-                    self.map.bubble = Some((hit.y, months[hit.month].0.clone()));
-                    ctx.request_repaint();
-                }
-                None => self.map.bubble = None,
+            let stamp = ((ix.len() as u64) << 32) ^ ix.first().copied().unwrap_or(0) as u64;
+            if let Some(hit) = self.map.rail.show(ui, rect, "map-strip-scrub", &segs, cur, stamp).hit.as_ref().filter(|hit| hit.pressed) {
+                let index = hit.l.max(0.0) as usize;
+                let row = rows.iter().position(|r| index < r.1).unwrap_or(0);
+                self.map.strip_to = Some(row as f32 * (h + STRIP_GAP));
+                ctx.request_repaint();
             }
+            self.map.bubble = self.map.rail.bubble(ui, &segs, cur);
             if let Some((y, label)) = &self.map.bubble {
-                scrub::bubble(ui, rect, *y, label);
+                scrub::date_bubble(ui, rect, *y, label);
             }
         } else {
             self.map.bubble = None;
