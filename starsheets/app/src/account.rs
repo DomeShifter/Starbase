@@ -3344,7 +3344,7 @@ impl Account {
                 None => {}
             }
         });
-        if close || cancel {
+        if close || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.dialog = Dialog::None;
         } else if go && !self.busy {
             self.busy = true;
@@ -3557,7 +3557,8 @@ impl Account {
             house::target(ui.ctx(), "security:view:max", egui::Rect::from_center_size(view.max, egui::Vec2::splat(1.0)));
             ui.ctx().data_mut(|d| d.insert_temp(hid, out.content_size.y.max(120.0)));
         });
-        if close && self.dialog == Dialog::Security {
+        // Escape closes it, like every other account window (Settings, People).
+        if (close || ctx.input(|i| i.key_pressed(egui::Key::Escape))) && self.dialog == Dialog::Security {
             self.dialog = Dialog::None;
         }
     }

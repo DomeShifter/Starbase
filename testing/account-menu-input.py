@@ -146,7 +146,8 @@ def run(br, testn, apps, theme, widths):
             tg = s.snapshot()["targets"]
             assert tg["profile:picture"][1] < tg["profile:change-picture"][1], "picture is not first"
             s.shot(f"{br}-{theme}-profile")
-            s.pg.keyboard.press("Escape")
+            s.pg.keyboard.press("Escape"); time.sleep(0.5)
+            assert "profile:picture" not in (s.snapshot().get("targets") or {}), "Escape did not close Your profile"
         step(f"{br}/{theme} drive: Your profile shows the picture first", profile)
 
         if theme == "dark":
@@ -154,12 +155,28 @@ def run(br, testn, apps, theme, widths):
                 dev = "test-device-" + user  # a real desktop-app device (a browser login is not one)
                 other = make_device(s.base, user, pw, dev)
                 assert other("GET", "/api/users") == 200, "the new device cannot use the API"
-                go(s, "drive"); s.click_text("account:avatar"); s.click_text("account:row:security"); need(s, "security:title:devices")
-                s.click_text(f"devices:remove:{dev}", clip=sec_clip(s)); time.sleep(0.8); s.click_text(f"devices:remove:{dev}", clip=sec_clip(s)); time.sleep(2)
+                go(s, "drive"); s.click_text("account:avatar"); need(s, "account:row:security", 10)
+                s.click_text("account:row:security"); need(s, "security:title:devices")
+                rm = f"devices:remove:{dev}"
+                first = s.snapshot()["targets"][rm]
+                s.click_text(rm, clip=sec_clip(s))
+                # The link turns into "Click again to remove" (wider, so its box moves): wait for that, not a timer.
+                for _ in range(40):
+                    if (s.snapshot()["targets"].get(rm) or first) != first: break
+                    time.sleep(0.25)
+                else: raise AssertionError("Remove did not arm (no 'Click again to remove')")
+                s.click_text(rm, clip=sec_clip(s))
+                for _ in range(40):
+                    if rm not in s.snapshot()["targets"]: break
+                    time.sleep(0.25)
+                else: raise AssertionError("the device row is still listed after the second Remove click")
                 assert other("GET", "/api/users") == 401, "the other device is still signed in after Remove"
                 # Password: the first field has focus when the window opens.
                 s.pg.keyboard.press("Escape"); time.sleep(0.5)
-                s.click_text("account:avatar"); s.click_text("account:row:security"); need(s, "security:title:key"); time.sleep(1)
+                # Escape closes the window (it did not before 2026-12-03: the avatar click then hit the backdrop).
+                assert "security:view:min" not in (s.snapshot().get("targets") or {}), "Escape did not close Sign-in and security"
+                s.click_text("account:avatar"); need(s, "account:row:security", 10)
+                s.click_text("account:row:security"); need(s, "security:title:key"); time.sleep(1)
                 for txt, k in ((pw, "Tab"), (pw2, "Tab"), (pw2, "Enter")):
                     s.pg.keyboard.type(txt); s.pg.keyboard.press(k); time.sleep(0.3)
                 time.sleep(2)
