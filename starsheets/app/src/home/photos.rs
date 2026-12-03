@@ -639,7 +639,9 @@ impl PhotoMode {
         ctx.request_repaint();
     }
 
-    /// Back to the Library (every picture, no folder): how Photos opens.
+    /// Back to the Library (every picture, no folder): how Photos opens. Only the web app switcher opens
+    /// Photos (card 214 removed Drive's Photos mode button), so desktop builds call it from tests only.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(in crate::home) fn open_library(&mut self) {
         self.shell.scope = shell::Scope::All;
         self.sub = true;
