@@ -870,6 +870,11 @@ impl PhotoMode {
         }
     }
 
+    /// Whether the grid had the keyboard last frame (no viewer, dialog or text box in the way).
+    pub(super) fn keys_free(&self) -> bool {
+        self.keys_free
+    }
+
     /// Each frame: answers, and the listing again while pictures are still being read.
     pub fn logic(&mut self, ctx: &egui::Context, store: &Backend, folder: Option<String>) {
         self.frame += 1;
@@ -1469,15 +1474,6 @@ impl PhotoMode {
             if house::menu_row(ui, Some("content_paste"), "Paste", "Ctrl+V", self.can_paste) {
                 chosen = Some(Out::Paste(false));
                 ui.close();
-            }
-            if !self.can_paste {
-                // Greyed on plain http: the browser lets only Ctrl+V hand over other apps' pictures.
-                ui.horizontal(|ui| {
-                    ui.add_space(f32::from(house::MENU_INSET) + 20.0 + ui.spacing().icon_spacing);
-                    let hint = "Use Ctrl+V to paste from other apps";
-                    let r = ui.label(RichText::new(hint).size(house::NOTE).color(theme::text_dim()));
-                    house::target(ui.ctx(), hint, r.rect);
-                });
             }
         });
         self.bg_open = resp.context_menu_opened();

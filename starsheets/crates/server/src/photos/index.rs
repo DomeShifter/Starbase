@@ -14,6 +14,8 @@ use super::decode::Meta;
 
 /// The schema version this server writes.
 pub const SCHEMA: i32 = 13;
+/// The error a picture gets when its file couldn't be read (tried again at the next start).
+pub const UNREADABLE: &str = "couldn't read the file";
 
 /// Where a picture is in the work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -379,6 +381,12 @@ impl Index {
     /// since a newer server may read them.
     pub fn renderer_changed(&self, render: &str) -> rusqlite::Result<usize> {
         self.conn.execute("UPDATE photos SET state = 0 WHERE state IN (1, 2) AND (render IS NULL OR render != ?1)", params![render])
+    }
+
+    /// Pictures that failed only because their file couldn't be read (a network share that
+    /// dropped out, card 221) are read again: they were never shown to be broken.
+    pub fn retry_unreadable(&self) -> rusqlite::Result<usize> {
+        self.conn.execute("UPDATE photos SET state = 0, error = NULL WHERE state = 2 AND error = ?1", params![UNREADABLE])
     }
 
     pub fn get(&self, path: &str) -> rusqlite::Result<Option<Row>> {

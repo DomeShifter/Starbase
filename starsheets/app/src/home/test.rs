@@ -62,6 +62,8 @@ impl Home {
             "selected": self.selected.len(),
             // The last Photos paste: what went where ("copy 1 -> folder"), or why nothing did.
             "photoPaste": self.photo_paste_log,
+            // The shared "Press Ctrl+V now" card is showing (a menu Paste on http, card 108).
+            "pastePromptShown": starbase_clipboard::prompt_shown(),
             "move_to": self.move_to.as_ref().map(|m| { let mut j = m.pick.snapshot(); j["cut"] = json!(m.cut); j["count"] = json!(m.items.len()); j }),
             "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
             // The music bar (musicbar.rs): null while closed.
