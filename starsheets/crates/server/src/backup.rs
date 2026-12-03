@@ -720,7 +720,11 @@ pub fn people(base: &Path) -> Result<Vec<String>, String> {
     let snaps = repo.get_all_snapshots().map_err(|e| unreadable("snapshots", e))?;
     let mut all = std::collections::BTreeSet::new();
     for sn in &snaps {
-        all.extend(top(&repo, &sn.id.to_string())?.1);
+        // A backup damaged outside Starbase (card 212) is left out (its error goes to the log): the
+        // others still say whose files they hold, and Settings > Backups shows no error for it.
+        if let Ok((_, names)) = top(&repo, &sn.id.to_string()) {
+            all.extend(names);
+        }
     }
     Ok(all.into_iter().collect())
 }
@@ -1295,6 +1299,8 @@ mod tests {
         let marks: Vec<&Value> = l.iter().map(|b| &b["damaged"]).collect();
         assert!(marks[0].is_null() && marks[3].is_null(), "the new and the oldest backup are whole: {marks:?}");
         assert_eq!(marks[2]["unreadable"], true, "the second backup's list of files is gone");
+        // Whose files (Settings > Backups) still answers: the unreadable backup is left out, no error.
+        assert_eq!(people(&fx.base).unwrap(), vec!["james"]);
         assert_eq!((marks[1]["unreadable"].clone(), marks[1]["files"].clone()), (json!(false), json!(["james/f1.bin"])));
         // The third backup: f0 and f2 come back, f1 is named; never a crash.
         let (n, skipped) = restore_skipping(&fx.base, l[1]["id"].as_str().unwrap(), "james", &fx.base.join("r3")).unwrap();
