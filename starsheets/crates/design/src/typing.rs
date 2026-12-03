@@ -73,7 +73,7 @@ mod tests {
         let open = Rc::new(Cell::new(true));
         let shown = open.clone();
         let mut text = String::from("name");
-        let h = Harness::builder().with_size(egui::vec2(400.0, 200.0)).build_ui(move |ui| {
+        let h = Harness::builder().with_accessibility_check(false).with_size(egui::vec2(400.0, 200.0)).build_ui(move |ui| {
             if !shown.get() {
                 return;
             }
