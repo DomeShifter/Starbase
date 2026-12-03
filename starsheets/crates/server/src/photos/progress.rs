@@ -230,12 +230,15 @@ pub async fn route(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     if app.auth && me.is_none() {
         return error(401, "Sign in first.");
     }
-    blocking(app, move |a| match service(&a.store) {
-        Some(s) => Ok(s.background(a, &me)),
-        None => Ok(json!({"phase": null})),
+    match blocking(app, move |a| match service(&a.store) {
+        Some(s) => s.background(a, &me),
+        None => json!({"phase": null}),
     })
     .await
-    .map_or_else(|r| r, |v| send_json(&v))
+    {
+        Some(v) => send_json(&v, 200),
+        None => error(503, "Try again in a moment."),
+    }
 }
 
 #[cfg(test)]
