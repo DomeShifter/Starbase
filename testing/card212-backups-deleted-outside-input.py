@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# Last updated: 2026-12-03
+"""Real input for card 212: backups cope with files deleted outside Starbase, Chromium and Firefox.
+Seed (BEFORE starting the test server; plain file writes, no API, never James's real settings):
+  python3 testing/card212-backups-deleted-outside-input.py --seed <server base folder> <throwaway empty backup folder>
+  It writes <base>/.starsheets-backup.json = {"enabled": true, "on": false, "to": <folder>, "key": <new key>, "dev": <its disk>}.
+  The backup folder must be on the same machine as the server and the script (it deletes files in it for step 4).
+Run:  python3 testing/card212-backups-deleted-outside-input.py http://<host>:<port> --browser chromium|firefox --backups <folder> [--shots DIR]
+Checks (clicks are real, through house targets; state from the test hook account.backupList):
+ 1. Empty folder + "Back up now": a new set is started by itself (same disk), one backup listed; again: two.
+ 2. Delete on the newest: the confirm row opens (deleteAsk), says how much it frees (frees set), Cancel closes it, both stay.
+ 3. Delete + Delete: the backup is gone at once (count 1), no error. The grey note under the list is there.
+ 4. Delete the pack files in <folder>/data by hand, "Back up now": the old backup is marked damaged
+    (damaged == 1, label target settings:backups:damaged:<short>, the line above the list), the new one is not.
+ 5. Delete <folder>/config by hand, reopen the tab: folderDamaged, "Start new backups here", confirm: list empty, no error.
+ Smoke: click into, type in and wheel-scroll the Backups tab. Dark shots."""
+import sys, os, time, json, secrets, shutil
+args = sys.argv[1:]
+if args and args[0] == "--seed":
+    base, folder = args[1], args[2]
+    os.makedirs(folder, exist_ok=True)
+    assert not os.listdir(folder), "the backup folder must be empty (throwaway)"
+    key = "-".join(secrets.token_hex(2) for _ in range(8))
+    with open(os.path.join(base, ".starsheets-backup.json"), "w") as f:
+        json.dump({"enabled": True, "on": False, "hour": 3, "to": folder, "key": key, "dev": os.stat(folder).st_dev}, f)
+    print("seeded", folder)
+    sys.exit(0)
+sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
+import starbase_ui as U
+if "--remote" not in args:
+    sys.exit(U.ship_and_run(__file__, args, rd="/tmp/c212-in", shots_to=(args[args.index("--shots") + 1] if "--shots" in args else None)))
+base = next(a for a in args if a.startswith("http"))
+br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
+folder = args[args.index("--backups") + 1]
+fails = []
+def check(n, ok, d=""):
+    print(("PASS " if ok else "FAIL ") + f"[{br}] {n}" + ("" if ok else f" ({str(d)[:400]})"), flush=True)
+    if not ok: fails.append(n)
+
+with U.Session(br, base=base, outdir="shots", theme="dark") as s:
+    s.sign_in("ada"); s.open("drive"); time.sleep(2)
+    acc = lambda: s.snapshot().get("account") or {}
+    bl = lambda: acc().get("backupList") or {}
+    err = lambda: (acc().get("backupNote") or {}).get("error")
+    shorts = lambda: sorted(k.split(":")[-1] for k in (s.snapshot().get("targets") or {}) if k.startswith("settings:backups:delete:"))
+    s.hook("account:backups"); time.sleep(2)
+    s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.5); s.pg.mouse.wheel(0, -300)
+    s.pg.mouse.click(640, 400); s.pg.keyboard.type("x", delay=30); time.sleep(0.5)
+    # 1
+    s.click_text("Back up now")
+    check("1 empty folder: a new set starts, one backup", s.wait_for(lambda: bl().get("count") == 1, secs=90), bl())
+    check("1 README written", os.path.isfile(os.path.join(folder, "README.txt")))
+    time.sleep(3); s.click_text("Back up now")
+    check("1 second backup listed", s.wait_for(lambda: bl().get("count") == 2, secs=90), bl())
+    s.shot("c212-two")
+    # 2
+    rows = shorts()
+    check("2 every row has a Delete target", len(rows) == 2, rows)
+    newest = rows[0] if rows else ""
+    s.click_text(f"settings:backups:delete:{newest}")
+    check("2 Delete asks first", s.wait_for(lambda: bl().get("deleteAsk") == newest, secs=10), bl())
+    check("2 the question says how much it frees", s.wait_for(lambda: bool(bl().get("frees")), secs=20), bl())
+    s.shot("c212-delete-ask")
+    s.click_text(f"settings:backups:delete-ask:{newest}:cancel")
+    check("2 Cancel keeps both", s.wait_for(lambda: bl().get("deleteAsk") is None and bl().get("count") == 2, secs=10), bl())
+    # 3
+    s.click_text(f"settings:backups:delete:{newest}"); s.wait_for(lambda: bl().get("deleteAsk") == newest, secs=10)
+    s.click_text(f"settings:backups:delete-ask:{newest}:confirm")
+    check("3 Delete removes it at once", s.wait_for(lambda: bl().get("count") == 1, secs=60), bl())
+    check("3 no error", not err(), err())
+    check("3 the note under the list", "settings:backups:note" in (s.snapshot().get("targets") or {}))
+    # 4
+    old = shorts()
+    shutil.rmtree(os.path.join(folder, "data")); os.makedirs(os.path.join(folder, "data"))
+    s.click_text("Back up now")
+    check("4 the next backup lists two", s.wait_for(lambda: bl().get("count") == 2, secs=90), bl())
+    check("4 one backup marked damaged", s.wait_for(lambda: bl().get("damaged") == 1, secs=20), bl())
+    t = s.snapshot().get("targets") or {}
+    check("4 the old one carries the label", bool(old) and f"settings:backups:damaged:{old[0]}" in t, list(t)[:40])
+    check("4 the line over the list", "settings:backups:damaged-line" in t)
+    s.shot("c212-damaged")
+    # 5
+    os.remove(os.path.join(folder, "config"))
+    s.hook("account:backups"); time.sleep(3)
+    check("5 the folder is called damaged, with a way out", s.wait_for(lambda: bl().get("folderDamaged") is True, secs=20), bl())
+    s.click_text("settings:backups:fresh")
+    check("5 it asks first", s.wait_for(lambda: bl().get("freshAsk") is True, secs=10), bl())
+    s.shot("c212-fresh-ask")
+    s.click_text("settings:backups:fresh-ask:confirm")
+    check("5 new backups started: list empty, no error", s.wait_for(lambda: bl().get("shown") == "none" and not err(), secs=30), (bl(), err()))
+    body = s.pg.evaluate("() => document.body.innerText || ''").lower()
+    check("no rustic words in the page text", "rustic" not in body, body[:200])
+print("ALL PASS" if not fails else f"FAILED: {fails}")
+sys.exit(1 if fails else 0)
