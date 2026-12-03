@@ -1,1 +1,0 @@
-- Big libraries: Photos keeps its date order and picture layout until the list or window changes, and Drive draws only the rows and cards on screen (card 191).

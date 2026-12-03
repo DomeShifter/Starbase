@@ -1,1 +1,0 @@
-- Photos: pasting a picture from the clipboard (Ctrl+V) into an open folder now works in Firefox too (the browser is made to hand the picture over), and the folder menu's Paste is never greyed: without a Starbase copy it reads the clipboard on https, else shows the usual "Press Ctrl+V now" card, whose Ctrl+V then pastes (card 108).

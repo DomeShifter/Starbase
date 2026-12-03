@@ -1,1 +1,0 @@
-- Photos: videos already in the index (or in folders nobody has opened) now get their length and date filled in the background, at low priority; videos already read are not read again (card 192 follow-up).

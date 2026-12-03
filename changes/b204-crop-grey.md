@@ -1,1 +1,0 @@
-- Photos look-alikes: a crop that is also black and white now joins its original (card 204). When one picture has no colour, the crop search fits the black-and-white mix (average, lightness, one channel, ...) and searches once more; the copy is labelled "Cropped (about N% cut), black and white".

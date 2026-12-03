@@ -1,1 +1,0 @@
-- Photos: the library no longer draws a plain grey scroll bar next to the year strip; the year strip is the one scroll indicator and the pictures run up to it. The mouse wheel and the strip still scroll. Drive keeps its scroll bars. (card 181, mockup F7)

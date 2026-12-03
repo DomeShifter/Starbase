@@ -1,4 +1,0 @@
-- Notes now uses the same top bar as Drive, Photos and Kanban: logo, the round "Search notes" pill, your picture. The notebook drop-down and the save icon are gone from the bar (a save problem shows with a "Try again" button at the top of the page).
-- New side menu in Notes: "+ New" (note, checklist or notebook), Notes / Archive / Bin with counts, a "Notebooks" list (the open one outlined, "+" makes a new one), then Labels and Edit labels.
-- A title row: the notebook's name and how many notes, with Colour and a list / grid switch at the right.
-- In a narrow window the side menu folds into the Menu drawer and "+ New" moves into the title row.

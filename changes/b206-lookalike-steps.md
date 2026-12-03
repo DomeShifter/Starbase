@@ -1,1 +1,0 @@
-- Photos: the look-alike search now works in small steps (at most 256 new pictures or 20 000 suspect pairs per step, each step saved in one go) and compares with the photo index let go, so the photo list keeps answering right after a big import (card 206). The AI look-alike batch is saved in one transaction too.

@@ -1,1 +1,0 @@
-Flaky tests fixed (test-only): Slides local-files tests no longer share a temp folder, the Sheets chain test waits for the messages to stop instead of fixed sleeps, parity.py waits longer and retries a taken port for the server start, and the Photos sidecar timing limit is wider.

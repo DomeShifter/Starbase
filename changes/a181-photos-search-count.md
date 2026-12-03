@@ -1,2 +1,0 @@
-- Photos: the count under the title always matches the pictures shown (search, after a move to the Bin); Photos' Bin note says "Moved to the Bin" / "N pictures moved to the Bin" with Undo; the My files / Everyone's files switch hides while a search is on; the search box lines up with the content panel's left edge (card 181 A1).
-- Photos search (card 181 F5): a clear (x) button in the search box (shared house part, Drive too), search results under day headings like the library, and the count line level with Slideshow.

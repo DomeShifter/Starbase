@@ -1,1 +1,0 @@
-- Every app: Escape in a text box now only leaves the box (cancels the edit); it no longer also closes the panel, dialog or window around it. A second Escape closes it as before (card 167).
