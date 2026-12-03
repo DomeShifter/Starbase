@@ -145,7 +145,7 @@ def library(s, b):
     # middle of the timeline grid (photos:grid rect from the hook), which is a picture after the scroll.
     t = (state(p).get("targets") or {}).get("photos:grid")
     if check(bool(t), f"{b}: photos:grid target"):
-        p.mouse.click(float(t[0] + t[2]) / 2, float(t[1] + t[3]) / 2)
+        p.mouse.click(float(t[0]), float(t[1]))  # targets are [centre x, centre y]
         check(bool(wait(lambda: photos(p).get("viewer") is not None, 10)), f"{b}: smoke click on a picture opens the viewer")
         p.keyboard.press("Escape"); time.sleep(0.8)
     sb = (state(p).get("targets") or {}).get("workspace:search")
