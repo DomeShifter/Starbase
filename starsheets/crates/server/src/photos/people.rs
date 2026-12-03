@@ -170,7 +170,7 @@ fn state(a: &App, owner: bool) -> Value {
     };
     let d = s.ml.dl.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let fetchable = !missing.is_empty() && s.missing_models(super::ml::Purpose::Faces).iter().all(|m| m.get.is_some());
-    json!({
+    let mut v = json!({
         "can_download": owner && cfg!(feature = "ml") && (fetchable || d.busy),
         "download": if owner { json!({"busy": d.busy, "file": d.file, "got": d.got, "total": d.total, "error": d.error}) } else { Value::Null },
         "on": s.faces_on(),
@@ -181,7 +181,12 @@ fn state(a: &App, owner: bool) -> Value {
         "models": if owner { Value::String(s.models_dir().display().to_string()) } else { Value::Null },
         "model": model,
         "progress": {"done": done, "all": all, "faces": nfaces, "recheck": {"done": redone, "all": reall}},
-    })
+    });
+    // The time left for the People page's scan line, from the same rate as the Photos home line (card 194).
+    let left = if done < all { all - done } else { reall.saturating_sub(redone) };
+    let eta = s.ml.bg.per_minute(super::progress::Kind::Faces).and_then(|r| super::progress::minutes_left(left, r));
+    v["progress"]["eta"] = json!(eta.map(super::progress::round_eta));
+    v
 }
 
 fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
