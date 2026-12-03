@@ -1508,8 +1508,8 @@ impl Account {
                     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PHOTOS_SCAN_SAID), ("Looking for new photos…".to_string(), true, None::<f32>)));
                 }
                 "settings" | "photos-settings" | "faces-settings" | "folders" | "backups" | "server-settings" | "storage" => {
+                    // The draft is empty after Save/Cancel; it is kept when the window comes back from the app tab.
                     self.open(Dialog::Settings);
-                    self.draft = SettingsDraft::default();
                     // People's off page (frame 7.4): Settings → Photos scrolled to Face recognition.
                     self.scroll_faces = req == "faces-settings";
                     let owner = me().is_some_and(|m| m.owner);
@@ -2027,8 +2027,8 @@ impl Account {
             // An app tab (e.g. "This spreadsheet"): the app's part takes the window over in place.
             Some(i) if i >= labels.len() => {
                 starbase_design::ui::request_settings_tab(ui.ctx(), app[i - labels.len()]);
-                // Drive's window closes here, so what waited on its Save is put back, like Cancel.
-                self.end_draft(ui.ctx(), false);
+                // Drive's window closes here; its choices keep waiting for Save (self.draft stays) and are
+                // there again when the window comes back to a Drive tab.
                 self.dialog = Dialog::None;
             }
             Some(i) => {
