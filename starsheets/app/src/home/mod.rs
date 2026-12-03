@@ -295,6 +295,8 @@ pub struct Home {
     found_for: String,
     /// Whether grid cards carry a second line (date on, or an owner/snippet line somewhere): sets the card height.
     card_sub: bool,
+    /// Rows or tiles of the folder drawn in the last frame (card 191 test hook: only those on screen).
+    drive_rows_drawn: usize,
     /// The search last sent to the server for text matches.
     asked: String,
     /// The search typed, and when it last changed (ms): the server is asked once it has been
@@ -458,6 +460,9 @@ struct ListingKey {
     place: String,
 }
 
+/// What `contents()` was worked out for: the search key, scope_all, mixed (card 191).
+type ShownKey = (SearchKey, bool, bool);
+
 #[derive(Clone, PartialEq, Default)]
 struct SearchKey {
     listing: ListingKey,
@@ -477,6 +482,8 @@ struct Memo {
     search: Option<(SearchKey, Vec<FolderRow>, Vec<FileRow>)>,
     /// How many times a search really went through the listing (test hook: an idle frame adds none).
     search_runs: usize,
+    /// `contents()` for the folder shown: (search key, scope_all, mixed) → folders, files.
+    shown: Option<(ShownKey, Vec<FolderRow>, Vec<FileRow>)>,
 }
 
 /// At most this many folders and this many files are shown for a search (card 184: typing one
@@ -1329,7 +1336,32 @@ impl Home {
     // ------------------------------------------------------------ what's shown
 
     /// The folders and files of the current place (or the search results).
+    /// What the folder shown holds (or the search found), sorted. Kept until the listing, view,
+    /// sort or search changes (card 191: a folder of 5,000 files was filtered and sorted every frame).
     fn contents(&self) -> (Vec<FolderRow>, Vec<FileRow>) {
+        let key = (
+            SearchKey {
+                listing: self.listing_key(),
+                q: self.search.trim().to_lowercase(),
+                view: self.view.clone(),
+                sort: (self.sort_by, self.descending),
+                filters: self.filters.clone(),
+                found_for: self.found_for.clone(),
+            },
+            self.scope_all,
+            self.mixed,
+        );
+        if let Some((k, folders, files)) = self.memo.borrow().shown.as_ref()
+            && *k == key
+        {
+            return (folders.clone(), files.clone());
+        }
+        let (folders, files) = self.contents_now();
+        self.memo.borrow_mut().shown = Some((key, folders.clone(), files.clone()));
+        (folders, files)
+    }
+
+    fn contents_now(&self) -> (Vec<FolderRow>, Vec<FileRow>) {
         let drive_folders = || self.folders.iter().filter(|f| self.drive_path(&f.path));
         let drive_files = || self.files.iter().filter(|f| self.drive_path(&f.folder));
         let q = self.search.trim().to_lowercase();
@@ -2533,6 +2565,27 @@ mod search_speed_tests {
     }
 
     /// Folder dates/sizes for sorting come from one pass and match the per-folder sum.
+    #[test]
+    fn folder_contents_are_kept_until_the_listing_or_sort_changes() {
+        let mut home = big();
+        home.view = Some(View::Mine("ada".into()));
+        let (fo, fi) = home.contents();
+        assert!(home.memo.borrow().shown.is_some(), "card 191: kept");
+        assert_eq!(home.contents().0.len(), fo.len());
+        // A new file arrives (a new listing): the kept list is not used.
+        let mut f = fi.first().cloned().unwrap_or_default();
+        f.id = "new-191".into();
+        f.name = "aaa-191.txt".into();
+        f.folder = "ada".into();
+        home.files.push(f);
+        home.listing_gen += 1;
+        assert!(home.contents().1.iter().any(|f| f.id == "new-191"), "a new listing is shown");
+        // Another sort: sorted again.
+        home.descending = !home.descending;
+        let again = home.contents().1;
+        assert_eq!(again.first().map(|f| f.id.clone()), home.contents_now().1.first().map(|f| f.id.clone()));
+    }
+
     #[test]
     fn folder_stats_in_one_pass_match_the_slow_way() {
         let home = big();

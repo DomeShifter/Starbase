@@ -344,7 +344,7 @@ impl PhotoMode {
                 } else {
                     let pics: Vec<Pic> = groups[g].pics.iter().map(|p| p.pic.clone()).collect();
                     self.viewer = Some(Viewer::new(i, pics.len()));
-                    self.pics = pics;
+                    self.pics = pics.into();
                 }
                 self.info_detail = None;
             }
