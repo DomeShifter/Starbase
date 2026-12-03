@@ -322,7 +322,7 @@ pub struct Home {
     /// The "+ New" menu (Drive's or Photos') was open in the last frame (test hook).
     new_open: bool,
     /// The shared top bar as last drawn (card 200, test hook `home.top`).
-    top_shown: Option<TopShown>,
+    top_shown: Option<header::TopShown>,
     dragging: Option<Vec<Item>>,
     /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(name))` = one item.
     confirm_purge: Option<Option<String>>,
@@ -1957,36 +1957,18 @@ impl Home {
         }
     }
 
-    /// Drive's top bar: the shared app top bar (card 200) with Drive's search and, beside the
-    /// account picture, the switch into Photos when the open folder has pictures.
+    /// Drive's top bar: the shared app top bar (card 200) with Drive's search. No "Photos" switch
+    /// beside the picture any more (card 214): the app switcher behind the logo opens Photos.
     fn top_ui(&mut self, ui: &mut Ui) {
         let bar = TopBar { photos: false, search_id: "home_search", hint: "Search in Drive", target: "drive:search" };
-        self.app_top_ui(
-            ui,
-            bar,
-            |_, _, _| {},
-            |home, ui| {
-                if home.photos_available()
-                    && home.photos_root().is_some()
-                    && home.search.trim().is_empty()
-                    && home.here().is_some_and(|folder| home.files.iter().any(|f| f.folder == folder && items::photos_image(&f.name)))
-                    && header::switch(ui, "Photos", "drive:photo_mode", true)
-                {
-                    home.photo_nav = Default::default();
-                    home.photos.go(photos::albums::Tab::Photos);
-                    home.photos.open_library();
-                    home.photos.set_on(&home.store, true);
-                    home.search.clear();
-                }
-            },
-        );
+        self.app_top_ui(ui, bar, |_, _, _| {}, |_, _| {});
     }
 
-    /// The ONE top bar of Drive and Photos (card 200; Photos' bar since card 127): the app logos and
-    /// name, the search box starting at the content panel's left edge, then at the right the
-    /// account picture and the app's own buttons (`right`). "+ New" and Upload are at the top of the
-    /// side menu, not here. `after_search` runs straight after the box (Photos hangs its
-    /// suggestions under it).
+    /// Drive's and Photos' parts of the ONE app top bar ([`header::app_bar`], card 200; Kanban
+    /// draws the same bar, card 213): the app logo and name, the search box starting at the content
+    /// panel's left edge, then at the right the account picture and the app's own buttons
+    /// (`right`). "+ New" and Upload are at the top of the side menu, not here. `after_search`
+    /// runs straight after the box (Photos hangs its suggestions under it).
     pub(in crate::home) fn app_top_ui(
         &mut self,
         ui: &mut Ui,
@@ -1994,36 +1976,41 @@ impl Home {
         after_search: impl FnOnce(&mut Self, &mut Ui, &egui::Response),
         right: impl FnOnce(&mut Self, &mut Ui),
     ) {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            #[cfg(target_arch = "wasm32")]
-            {
-                let current = match self.view {
-                    _ if bar.photos => header::Workspace::Photos,
-                    Some(View::Kind(kind)) => header::Workspace::of_kind(kind).unwrap_or(header::Workspace::Drive),
-                    _ => header::Workspace::Drive,
-                };
-                self.workspace_menu(ui, current);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if bar.photos {
-                header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
-            } else {
-                header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
-            }
-            header::to_panel_edge(ui);
-            let input = header::search(ui, &mut self.search, bar.search_id, bar.hint, bar.target);
-            self.top_shown = Some(TopShown {
-                photos: bar.photos,
-                search: header::last_search_rect(ui.ctx()),
-                panel_edge: header::panel_edge(ui.ctx().content_rect().width()),
-            });
-            after_search(self, ui, &input);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = house::S;
-                self.header_account(ui);
-                right(self, ui);
-            });
-        });
+        let app = if bar.photos { "photos" } else { "drive" };
+        let shown = header::app_bar(
+            ui,
+            self,
+            app,
+            |home, ui| {
+                #[cfg(target_arch = "wasm32")]
+                {
+                    let current = match home.view {
+                        _ if bar.photos => header::Workspace::Photos,
+                        Some(View::Kind(kind)) => header::Workspace::of_kind(kind).unwrap_or(header::Workspace::Drive),
+                        _ => header::Workspace::Drive,
+                    };
+                    home.workspace_menu(ui, current);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let _ = home;
+                    if bar.photos {
+                        header::brand(ui, crate::icons::photos_logo(36.0), "Photos", Some("photo-logo"));
+                    } else {
+                        header::brand(ui, crate::icons::drive_logo(36.0), "Starbase Drive", None);
+                    }
+                }
+            },
+            |home, ui| {
+                let input = header::search(ui, &mut home.search, bar.search_id, bar.hint, bar.target);
+                after_search(home, ui, &input);
+            },
+            |home, ui| {
+                home.header_account(ui);
+                right(home, ui);
+            },
+        );
+        self.top_shown = Some(shown);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -2097,17 +2084,6 @@ pub(in crate::home) struct TopBar {
     pub(in crate::home) search_id: &'static str,
     pub(in crate::home) hint: &'static str,
     pub(in crate::home) target: &'static str,
-}
-
-/// The shared top bar as last drawn (test hook `home.top`, card 200).
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
-pub(in crate::home) struct TopShown {
-    pub(in crate::home) photos: bool,
-    /// The search box (the round bar, not only its text field); None in the narrow window's icon.
-    pub(in crate::home) search: Option<Rect>,
-    /// The content panel's left edge; None in the narrow window.
-    pub(in crate::home) panel_edge: Option<f32>,
 }
 
 /// A folder's icon: filled in its colour if it has one, else the grey outline (with people on it
@@ -2607,7 +2583,7 @@ mod search_speed_tests {
 mod card200_top_bar_tests {
     use super::{Home, house};
 
-    fn top(photos: bool, width: f32) -> (super::TopShown, serde_json::Value) {
+    fn top(photos: bool, width: f32) -> (super::header::TopShown, serde_json::Value) {
         let size = egui::vec2(width, super::TOP);
         let mut h = egui_kittest::Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
             move |ui, home: &mut Home| {
@@ -2627,7 +2603,7 @@ mod card200_top_bar_tests {
         for w in [1280.0, 960.0] {
             let (drive, dt) = top(false, w);
             let (photos, pt) = top(true, w);
-            assert!(!drive.photos && photos.photos, "each app went through app_top_ui");
+            assert!(drive.app == "drive" && photos.app == "photos", "each app went through app_top_ui");
             let (d, p) = (drive.search.expect("drive search box"), photos.search.expect("photos search box"));
             assert_eq!(d, p, "at {w}: same search box in Drive and Photos");
             assert_eq!(d.height(), 48.0, "at {w}");
@@ -2651,6 +2627,22 @@ mod card200_top_bar_tests {
         for (app, f) in [("Drive", drive), ("Photos", photos)] {
             assert!(f.contains("self.app_top_ui("), "{app} uses the shared top bar");
             assert!(!f.contains("header::search(") && !f.contains("header::brand("), "{app} draws no top-bar parts of its own");
+        }
+        // Card 213: Kanban draws the same bar; its only search box sits inside it.
+        let kanban_rs = include_str!("kanban.rs");
+        let kanban = body(kanban_rs, "fn ui(&mut self, ui: &mut Ui, photos: bool");
+        let bar = kanban.find("header::app_bar(").expect("Kanban uses the shared top bar");
+        assert_eq!(kanban_rs.matches("header::search(").count(), 1, "Kanban has one search box");
+        assert!(kanban.find("header::search(").is_some_and(|at| at > bar), "Kanban's search box is in the shared bar");
+        assert!(kanban.contains("account::me_ui(") || kanban.contains(".header_account("), "Kanban still shows the picture");
+    }
+
+    /// Card 214: Drive has no "Photos" mode button beside the picture any more.
+    #[test]
+    fn drive_has_no_photos_mode_button() {
+        let gone = concat!("drive:", "photo_mode");
+        for (file, src) in [("mod.rs", include_str!("mod.rs")), ("kanban.rs", include_str!("kanban.rs")), ("photos/shell.rs", include_str!("photos/shell.rs"))] {
+            assert!(!src.contains(gone), "{file} still draws the Photos mode button");
         }
     }
 }
