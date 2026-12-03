@@ -203,7 +203,7 @@ impl Notes {
         self.accept_reply();
         let ctx = ui.ctx().clone();
         let mut exit = self.leave.take();
-        let mut save = std::mem::take(&mut self.retry);
+        let save = std::mem::take(&mut self.retry);
         let w = ctx.content_rect().width();
         let narrow = w < crate::foldertree::DRAWER_BELOW;
         if !narrow {

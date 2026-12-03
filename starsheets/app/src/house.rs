@@ -273,6 +273,7 @@ pub fn side_line(ui: &mut egui::Ui) {
 
 /// A side-menu group heading with an optional "+" ([`ui::side_heading`], card 125), test target
 /// `target` on the "+".
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn side_heading(ui: &mut egui::Ui, word: &str, add: Option<(&str, &str)>) -> Option<egui::Response> {
     let icon = add.and_then(|(icon, _)| crate::icons::icon(icon));
     let r = ui::side_heading(ui, &look(), word, icon)?;
@@ -283,6 +284,7 @@ pub fn side_heading(ui: &mut egui::Ui, word: &str, add: Option<(&str, &str)>) ->
 }
 
 /// A two-part icon switch ([`ui::icon_pair`], card 125); test targets `<key>:<i>`.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn icon_pair(ui: &mut egui::Ui, key: &str, icons: [&str; 2], tips: [&str; 2], chosen: usize) -> Option<usize> {
     let (clicked, parts) = ui::icon_pair(ui, &look(), icons.map(crate::icons::icon), tips, chosen);
     for (i, r) in parts.iter().enumerate() {
