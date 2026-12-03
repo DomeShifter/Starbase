@@ -1,1 +1,2 @@
 - Photos > People: face pictures (the "Same person?" cards, people and unnamed groups) are cut off the server's store lock, so they load side by side instead of one at a time behind every other request (card 208).
+- People: a 'Same person?' card keeps the face it showed when the list re-reads during face finding, until the new face has loaded (no more empty grey circles) (card 208).
