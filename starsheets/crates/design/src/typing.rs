@@ -42,8 +42,8 @@ pub fn consume_escape(ctx: impl Borrow<Context>) -> bool {
 mod tests {
     use super::*;
 
-    fn frame(ctx: &Context, raw: egui::RawInput, f: impl FnOnce(&mut egui::Ui)) {
-        let mut out = ctx.run_ui(raw, f);
+    fn frame(ctx: &Context, raw: egui::RawInput, mut f: impl FnMut(&mut egui::Ui)) {
+        let mut out = ctx.run_ui(raw, &mut f);
         out.textures_delta.clear();
     }
 
