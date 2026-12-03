@@ -230,7 +230,14 @@ fn run_inner(base: &Path, root: &Path, why: &str, left_out: &[String]) -> Result
         return Err(format!("The backup folder {to} isn't there (a disk not plugged in, or a share not mounted?)."));
     }
     if !is_repository(Path::new(&to)) {
-        return Err(no_store(&to));
+        // The folder has no backup store (new, or its old backups were deleted). A person clicking
+        // "Back up now" starts a new one there with the saved key (`prepare` refuses a folder with
+        // other things in it). The nightly run doesn't: an unmounted share looks like an empty
+        // folder, and nobody is watching at 3 am.
+        if why == "daily" {
+            return Err(format!("{} Click \"Back up now\" to start new backups there.", no_store(&to)));
+        }
+        prepare(&to, &key)?;
     }
     let repo = open(&to, &key)?;
     let repo = repo.to_indexed_ids().map_err(|e| failed("index", e))?;
@@ -491,9 +498,13 @@ mod tests {
 
     /// Only one backup runs at a time (RUNNING), and tests run side by side: take turns.
     fn run_one(base: &Path, root: &Path) -> Result<String, String> {
+        run_as(base, root, "test")
+    }
+
+    fn run_as(base: &Path, root: &Path, why: &str) -> Result<String, String> {
         static TURN: Mutex<()> = Mutex::new(());
         let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
-        start(base)?.run(base, root, "test")
+        start(base)?.run(base, root, why)
     }
 
     #[test]
@@ -726,8 +737,16 @@ mod tests {
         let said = restore(&base, "abc", "", &base.join("out")).unwrap_err();
         assert_eq!(said, format!("There are no backups in {} yet.", to.to_string_lossy()));
         let root = tmp("emptied-root");
-        let said = run_one(&base, &root).unwrap_err();
-        assert_eq!(said, no_store(&to.to_string_lossy()));
+        std::fs::create_dir_all(root.join("ada")).unwrap();
+        std::fs::write(root.join("ada/note.txt"), b"hello").unwrap();
+        // The nightly run never starts a new store by itself (an unmounted share looks empty).
+        let said = run_as(&base, &root, "daily").unwrap_err();
+        assert!(said.starts_with(&no_store(&to.to_string_lossy())) && said.contains("Back up now"), "{said}");
+        assert!(!is_repository(&to));
+        // "Back up now" in the emptied folder starts new backups there with the saved key.
+        run_one(&base, &root).unwrap();
+        assert!(is_repository(&to));
+        assert_eq!(list(&base).unwrap().len(), 1);
     }
 
     /// A folder that looks like a backup store but isn't one: rustic's error stays in the log.
