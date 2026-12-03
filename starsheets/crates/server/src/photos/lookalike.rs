@@ -519,6 +519,10 @@ pub fn search_step(ix: &Index, max_new: usize, max_pairs: usize) -> rusqlite::Re
 
 /// Every sketch that can be searched: key, sketch, not yet searched.
 pub type SearchRows = Vec<(String, Sketch, bool)>;
+/// A suspect pair found by a search step: a < b, the turn mapping a onto b.
+pub type SearchPair = (String, String, Turn);
+/// A sketch a search step searched (its key and the sketch compared).
+pub type Searched = (String, Sketch);
 
 /// Reads the sketches for a search step (one query: quick even for a big library).
 pub fn search_load(ix: &Index) -> rusqlite::Result<SearchRows> {
@@ -528,7 +532,7 @@ pub fn search_load(ix: &Index) -> rusqlite::Result<SearchRows> {
 
 /// The comparing of a search step, with no index needed: the suspect pairs (a < b, the turn
 /// mapping a onto b) of up to `max_new` new sketches, and the sketches it searched.
-pub fn search_pairs(all: &SearchRows, max_new: usize, max_pairs: usize) -> (Vec<(String, String, Turn)>, Vec<(String, Sketch)>) {
+pub fn search_pairs(all: &SearchRows, max_new: usize, max_pairs: usize) -> (Vec<SearchPair>, Vec<Searched>) {
     let (mut pairs, mut done) = (Vec::new(), Vec::new());
     if !all.iter().any(|(_, _, new)| *new) {
         return (pairs, done);
@@ -555,7 +559,7 @@ pub fn search_pairs(all: &SearchRows, max_new: usize, max_pairs: usize) -> (Vec<
 
 /// Keeps a step's pairs and marks its sketches searched, in one transaction. A sketch made
 /// again meanwhile (another hash) stays new, to be searched again.
-pub fn search_save(ix: &Index, pairs: &[(String, String, Turn)], done: &[(String, Sketch)]) -> rusqlite::Result<()> {
+pub fn search_save(ix: &Index, pairs: &[SearchPair], done: &[Searched]) -> rusqlite::Result<()> {
     if done.is_empty() {
         return Ok(());
     }
