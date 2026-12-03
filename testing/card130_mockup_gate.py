@@ -43,6 +43,16 @@ def main():
       return [f.path, u.status];
     }""", base64.b64encode(data).decode())
     folder = r[0]; print("upload", r, flush=True)
+    # Does THIS browser have an audio sink? Unmuted play of a data: URI, then 3 s later look for an error (Firefox without
+    # an audio device reports error code 3 OnMediaSinkAudioError after "playing"). No sink = SKIP the play assertion.
+    sink = S.pg.evaluate("""(b64) => new Promise(res => {
+      const a = new Audio(); const t = setTimeout(() => res('timeout'), 10000);
+      a.addEventListener('playing', () => setTimeout(() => { clearTimeout(t); res(a.error ? 'error ' + a.error.code + ' ' + a.error.message : 'ok'); }, 3000));
+      a.addEventListener('error', () => { clearTimeout(t); res('error ' + a.error.code + ' ' + a.error.message); });
+      a.src = 'data:audio/wav;base64,' + b64; a.play().catch(e => { clearTimeout(t); res('reject ' + e.name); });
+    })""", base64.b64encode(data).decode())
+    has_sink = sink == "ok"
+    print("AUDIO_SINK", sink, "" if has_sink else "SKIP: no audio device in this test browser; the play assertion is skipped", flush=True)
     for dark in ((False,) if "--quick" in a else (False, True)):
         th = "dark" if dark else "light"
         # The look lives in the ACCOUNT (Settings > Appearance > Save); the localStorage key is ignored.
@@ -91,6 +101,12 @@ def main():
                 print("FAIL open song", e, [k for k in tg() if k.startswith("item:")][:8], flush=True); bad.append("song")
             if S.wait_for(lambda: "music_bar" in tg(), secs=15):
                 t = tg(); out["bar"] = {k: rect(v) for k, v in t.items() if k.startswith("music_")}
+                time.sleep(3)
+                bar_err = S.snapshot("home.musicBar.error")
+                if has_sink and bar_err:
+                    bad.append(f"music bar error {th} {w}"); print("FAIL music bar shows an error although the browser can play audio", flush=True)
+                elif not has_sink:
+                    print("SKIP play assertion (no audio sink); bar error flag =", bar_err, flush=True)
                 shot("music")
             else:
                 bad.append(f"music bar {th} {w}")
