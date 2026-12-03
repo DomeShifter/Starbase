@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Real input for card #203: switching AI tags on (model already picked) starts the model download at once.
+"""Real input for card #203 (lead decision on PR #468): AI tags on with no model picked downloads nothing
+(card 110) but says what to do next; picking a model then starts the download at once.
 
-Run:  python3 testing/card203-photos-ai-tags-download-input.py --testn N   (a server WITHOUT the picture model)
-Signed in as the owner (ada): the model is picked first through the API while AI tags are off (card 110: no download
-before a choice), then right-click the avatar > Settings > Photos tab > tick AI tags. Expect: within a few seconds the
-download progress bar shows (snapshot account.aiTags.downloading, or the server's download.busy), WITHOUT pressing
-"Download model". Untick AI tags at the end. Card 204 (best copy says why) is checked by
-testing/card199-photos-lookalikes-input.py (actions: "best copy says why"). Shots: dark."""
+Run:  python3 testing/card203-photos-ai-tags-download-input.py --testn N   (a FRESH server WITHOUT the picture model,
+no model picked yet). Signed in as the owner (ada): right-click the avatar > Settings > Photos tab > tick AI tags.
+Firefox first: the "Choose a model / Pick the model ... below" hint shows above the model list (snapshot
+account.aiTags.askToPick + target settings:ai-tags-pick, its left edge = the radio buttons' left edge), no download
+starts, untick. Chromium: same hint, then click "Light" > download progress shows (account.aiTags.downloading)
+WITHOUT pressing "Download model". Firefox again: switch on > progress (or the downloaded model) shows.
+Card 204 is checked by testing/card199-photos-lookalikes-input.py. Shots: dark."""
 import argparse
 import os
 import sys
@@ -23,7 +25,8 @@ FETCH = """async ([method, path, body]) => {
 }"""
 
 
-def check(browser, testn, first):
+def check(browser, testn, pick):
+    """pick: None = hint only (then off), True = hint + pick Light, False = model already picked earlier."""
     with Session(browser, testn=testn, theme="dark") as s:
         s.sign_in("ada")
         s.open("drive")
@@ -32,22 +35,44 @@ def check(browser, testn, first):
         st = lambda: (s.snapshot("account.aiTags") or {})  # noqa: E731
         server = lambda: call("GET", "api/photos/tags", None)[1]  # noqa: E731
         call("POST", "api/photos/tags", {"on": False})
-        call("POST", "api/photos/tags", {"model": "light"})
         sv = server()
-        assert sv["missing"], f"needs a server without the picture model: {sv.get('missing')}"
-        assert not first or not sv["download"].get("busy"), f"a download is already running: {sv['download']}"
+        assert sv.get("missing"), f"needs a server without the picture model: {sv.get('missing')}"
+        if pick is not False:
+            assert sv.get("model_chosen") is False, f"needs a server with no model picked yet: {sv.get('model_chosen')}"
+            assert not sv["download"].get("busy"), f"a download is already running: {sv['download']}"
         s.click_text("account:avatar", button=3)
         assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Photos")
         assert s.wait_for(lambda: tg("settings:ai-tags") and st().get("loaded"), secs=8), "AI tags part missing"
         s.click_text("settings:ai-tags")
         assert s.wait_for(lambda: st().get("on") is True, secs=8), f"did not turn on: {st()}"
-        started = s.wait_for(lambda: st().get("downloading") or st().get("haveModel") or st().get("error"), secs=10)
-        print(browser, "after switch on:", st().get("downloading"), st().get("error"), flush=True)
-        s.shot(f"{browser}-1280-switched-on")
-        assert started, f"switching AI tags on did not start the download: {server()['download']}"
+        if pick is False:
+            ok = s.wait_for(lambda: st().get("downloading") or st().get("haveModel") or st().get("error"), secs=10)
+            s.shot(f"{browser}-1280-picked-earlier")
+            assert ok and not st().get("error"), f"no progress after switching on with a model picked: {st()}"
+            print(browser, "PASS (model picked earlier: progress shows)", st().get("downloading"), flush=True)
+            call("POST", "api/photos/tags", {"on": False})
+            return True
+        hint = s.wait_for(lambda: st().get("askToPick") and tg("settings:ai-tags-pick"), secs=6)
+        s.shot(f"{browser}-1280-pick-hint")
+        assert hint, f"no 'pick a model' hint after switching on with no model: {st()}"
+        h, r = tg("settings:ai-tags-pick"), tg("settings:ai-tags-model-light")
+        assert h and r, f"hint or Light radio target missing: {h} {r}"
+        print(browser, "hint x/y", h[:2] if isinstance(h, list) else h, "light radio", r[:2] if isinstance(r, list) else r, flush=True)
+        time.sleep(3)
+        assert not server()["download"].get("busy"), "a download started before a model was picked (card 110)"
+        if pick is None:
+            call("POST", "api/photos/tags", {"on": False})
+            print(browser, "PASS (hint shows, nothing downloads)", flush=True)
+            return True
+        s.click_text("settings:ai-tags-model-light")
+        started = s.wait_for(lambda: st().get("downloading") or st().get("haveModel") or st().get("error"), secs=12)
+        print(browser, "after picking Light:", st().get("downloading"), st().get("downloadButton"), st().get("error"), flush=True)
+        s.shot(f"{browser}-1280-picked-light")
+        assert started and not st().get("error"), f"picking Light did not start the download: {server()['download']}"
+        assert tg("settings:ai-tags-progress") or st().get("haveModel"), "progress bar not drawn"
         call("POST", "api/photos/tags", {"on": False})
-        print(browser, "PASS")
+        print(browser, "PASS (pick Light starts the download)", flush=True)
         return True
 
 
@@ -59,7 +84,7 @@ if __name__ == "__main__":
     if not args.remote:
         shots = str(Path.home() / ".cache/starbase-shots" / os.environ.get("SHOTS", "card203"))
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-card203", env="set -o pipefail &&", shots_to=shots))
-    # Chromium starts the download; Firefox then sees it running (or the model already here).
-    ok = [check("chromium", args.testn, True), check("firefox", args.testn, False)]
+    # Firefox: hint only; Chromium: hint + pick Light; Firefox: model picked earlier, progress shows.
+    ok = [check("firefox", args.testn, None), check("chromium", args.testn, True), check("firefox", args.testn, False)]
     print("PASS" if all(ok) else "FAIL")
     sys.exit(0 if all(ok) else 1)
