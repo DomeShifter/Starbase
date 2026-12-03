@@ -3,8 +3,10 @@
 Seed (from this machine, test server URL; ada must be the server owner, she turns AI tags on):
   ~/.cache/starbase-venv/bin/python testing/card199c-photos-crops-input.py --seed URL PASSWORD
   -> folder crop199 in ada's My files: scene.jpg (original), scene-crop50.jpg (its middle, about half the area cut),
-     scene-bw.jpg (black and white), other.jpg (an unrelated picture). AI tags on; waits until the API shows one group
-     with "Cropped (about N% cut)" (N 40-60) and "Colours changed", other.jpg in no group. FAILS otherwise.
+     scene-bw.jpg (black and white), scene-crop30-bw.jpg (card 204: a corner crop, about 30% cut, ALSO turned black
+     and white with the plain average of red, green and blue, not our mix), other.jpg (an unrelated picture). AI tags on;
+     waits until the API shows one group with "Cropped (about N% cut)" (N 40-60), "Colours changed" and
+     "Cropped (about N% cut), black and white" (N 20-40), other.jpg in no group. FAILS otherwise.
 Run:  python3 testing/card199c-photos-crops-input.py <TESTN> [chromium|firefox]  (ships itself to the browser box).
 Checks (hook snapshot home.photos.dups.look, real clicks): the Look-alikes tab lists the group with both labels, both
 edited copies ticked for the Bin; untick one -> bin_n drops by 1; smoke: wheel-scroll the list, click search and type.
@@ -16,7 +18,7 @@ import time
 
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 FAILS = []
-NAMES = ["other.jpg", "scene-bw.jpg", "scene-crop50.jpg", "scene.jpg"]
+NAMES = ["other.jpg", "scene-bw.jpg", "scene-crop30-bw.jpg", "scene-crop50.jpg", "scene.jpg"]
 
 
 def check(ok, what):
@@ -41,6 +43,12 @@ def make(out):
     w, h = int(2400 * k), int(1600 * k)
     img.crop(((2400 - w) // 2, (1600 - h) // 2, (2400 - w) // 2 + w, (1600 - h) // 2 + h)).save(f"{out}/scene-crop50.jpg", quality=92)
     ImageOps.grayscale(img).convert("RGB").save(f"{out}/scene-bw.jpg", quality=92)
+    k = 0.8367  # card 204: keep 83.7% of each side (about 30% of the area cut), top-left corner
+    corner = img.crop((0, 0, int(2400 * k), int(1600 * k)))
+    px = [((p[0] + p[1] + p[2]) // 3) for p in corner.getdata()]
+    avg = Image.new("L", corner.size)
+    avg.putdata(px)
+    avg.convert("RGB").save(f"{out}/scene-crop30-bw.jpg", quality=92)
     o = Image.new("RGB", (2000, 1500), (230, 200, 90))
     ImageDraw.Draw(o).rectangle([300, 300, 1500, 1200], fill=(20, 20, 120))
     o.save(f"{out}/other.jpg", quality=90)
@@ -51,8 +59,12 @@ def api_check(groups):
     for g in groups:
         for p in g.get("photos", []):
             m[p["name"]] = (g.get("key"), p.get("reason", ""), p.get("ticked"))
-    crop, bw = m.get("scene-crop50.jpg"), m.get("scene-bw.jpg")
+    crop, bw, cbw = m.get("scene-crop50.jpg"), m.get("scene-bw.jpg"), m.get("scene-crop30-bw.jpg")
     ok = check(crop is not None and bw is not None and "scene.jpg" in m, f"API: scene, crop and black-and-white grouped ({m})")
+    if check(cbw is not None, f"API: the black-and-white crop is grouped too (card 204) ({m})"):
+        n = re.match(r"Cropped \(about (\d+)% cut\), black and white$", cbw[1])
+        check(bool(n) and 20 <= int(n.group(1)) <= 40, f"API: black-and-white crop label {cbw[1]!r}")
+        check(cbw[0] == m["scene.jpg"][0], "API: black-and-white crop in the same group as scene.jpg")
     if ok:
         n = re.match(r"Cropped \(about (\d+)% cut\)", crop[1])
         check(bool(n) and 40 <= int(n.group(1)) <= 60, f"API: crop label {crop[1]!r}")
@@ -86,7 +98,7 @@ def seed(url, password):
             print(f"{time.time() - t0:.0f}s tags {now[0]} dl {now[1]} checking {now[2]} ai {now[3]} groups {now[4]}", flush=True)
             last = now
         names = {p["name"] for g in r.get("groups") or [] for p in g.get("photos", [])}
-        if {"scene-crop50.jpg", "scene-bw.jpg"} <= names:
+        if {"scene-crop50.jpg", "scene-bw.jpg", "scene-crop30-bw.jpg"} <= names:
             break
         time.sleep(5)
     check(r.get("ai_tags") == "on", f"API: ai_tags on ({r.get('ai_tags')})")
@@ -135,6 +147,8 @@ def run(s, b):
     check(crop is not None and re.match(r"Cropped \(about \d+% cut\)$", crop["reason"] or "") is not None, f"{b}: crop label on screen ({crop and crop['reason']!r})")
     check(bw is not None and bw["reason"] == "Colours changed", f"{b}: colour label on screen ({bw and bw['reason']!r})")
     check(bool(crop and crop["ticked"] and bw and bw["ticked"]), f"{b}: edited copies ticked")
+    cbw = why.get("scene-crop30-bw.jpg")
+    check(cbw is not None and re.match(r"Cropped \(about \d+% cut\), black and white$", cbw["reason"] or "") is not None, f"{b}: black-and-white crop label on screen ({cbw and cbw['reason']!r})")
     n0 = g["bin_n"]
     t = tg(s)
     pi = next((j for j, p in enumerate(g["photos"]) if p["name"] == "scene-crop50.jpg"), None)

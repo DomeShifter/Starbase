@@ -767,7 +767,8 @@ impl Photos {
             let (Some(a), Some(b)) = (load_rgb(&fa), load_rgb(&fb)) else { return false };
             match super::lookalike_ai::crop_search(&a, &b, p.flat) {
                 (t, Verdict::Same { colours, shift_pct, corr }) => {
-                    (SAME, super::lookalike_ai::crop_reason(t, colours, shift_pct, (pa, pb)), shift_pct, corr)
+                    let bw = colours && super::lookalike_ai::mono(&a) != super::lookalike_ai::mono(&b);
+                    (SAME, super::lookalike_ai::crop_reason(t, colours, bw, shift_pct, (pa, pb)), shift_pct, corr)
                 }
                 (_, Verdict::Different(why, score)) => (DIFFERENT, why, 0, score),
             }
