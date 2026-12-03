@@ -229,7 +229,7 @@ impl PhotoMode {
         if self.drive_viewer {
             return;
         }
-        self.pics = self.shell.filtered();
+        self.pics = self.shell.filtered().into();
         let ids: std::collections::HashSet<&str> = self.pics.iter().map(|p| p.id.as_str()).collect();
         self.alb.selected.retain(|id| ids.contains(id.as_str()));
         if let Some(id) = self.reveal.take_if(|id| ids.contains(id.as_str())) {

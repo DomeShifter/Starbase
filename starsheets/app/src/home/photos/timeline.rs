@@ -95,18 +95,25 @@ fn sort_key(p: &Pic, offset: i64) -> Option<i64> {
 /// Puts `pics` in date order (newest or oldest first), pictures without a date last. Does
 /// nothing (and returns false) when they already are, so a long library is not re-sorted each frame.
 pub(super) fn order(pics: &mut [Pic], offset: i64, newest: bool) -> bool {
-    // Card 191: each picture's date is read once (it was read twice per neighbouring pair,
-    // ~36,000 date parses a frame at 18,000 pictures). Undated last, ties keep their order.
-    let key = |p: &Pic| match sort_key(p, offset) {
-        Some(k) => (false, if newest { -i128::from(k) } else { i128::from(k) }),
-        None => (true, 0),
-    };
-    let keys: Vec<(bool, i128)> = pics.iter().map(key).collect();
-    if keys.is_sorted() {
+    if is_ordered(pics, offset, newest) {
         return false;
     }
-    pics.sort_by_cached_key(key);
+    pics.sort_by_cached_key(|p| order_key(p, offset, newest));
     true
+}
+
+/// A picture's place in date order. Card 191: each picture's date is read once (it was read
+/// twice per neighbouring pair, ~36,000 date parses a frame at 18,000 pictures). Undated last.
+fn order_key(p: &Pic, offset: i64, newest: bool) -> (bool, i128) {
+    match sort_key(p, offset) {
+        Some(k) => (false, if newest { -i128::from(k) } else { i128::from(k) }),
+        None => (true, 0),
+    }
+}
+
+/// Whether `pics` already are in date order (read only, so the list keeps its number).
+fn is_ordered(pics: &[Pic], offset: i64, newest: bool) -> bool {
+    pics.iter().map(|p| order_key(p, offset, newest)).is_sorted()
 }
 
 /// A day heading as the house writes dates: "Today", "Yesterday", "Sat 28 Nov" this year,
@@ -169,10 +176,10 @@ pub(in crate::home) struct Item {
 /// The library's dated layout, and where its view is.
 #[derive(Default)]
 pub(in crate::home) struct Dated {
-    /// What the layout was built for: width, pictures (count, first, last), shapes known, zone, today.
-    pub key: (u32, usize, String, String, usize, i64, Day),
-    /// What the date order was last checked for: pictures (list, count, first, last), zone, newest first.
-    pub order_key: (usize, usize, String, String, i64, bool),
+    /// What the layout was built for: width, the list's number, the shapes' number, zone, today.
+    pub key: (u32, u64, u64, i64, Day),
+    /// What the date order was last checked for: the list's number, zone, newest first.
+    pub order_key: (u64, i64, bool),
     pub groups: Vec<Group>,
     pub items: Vec<Item>,
     /// The slider's months, newest (or oldest) first: (year, pictures), with each one's label.
@@ -279,21 +286,25 @@ pub(super) fn grid_width(avail: f32) -> f32 {
 }
 
 impl super::PhotoMode {
+    /// Puts the pictures in date order, but only when the list, zone or direction changed since
+    /// the last check (card 191: the whole library was checked every frame).
+    pub(super) fn keep_in_order(&mut self, offset: i64) {
+        if self.dated.order_key != (self.pics.version(), offset, self.newest_first) {
+            if !is_ordered(&self.pics, offset, self.newest_first) {
+                order(&mut self.pics, offset, self.newest_first);
+            }
+            self.dated.order_key = (self.pics.version(), offset, self.newest_first);
+        }
+    }
+
     /// The library grid under day headings, with the date slider on the right. Returns what a
     /// tile was clicked with, as the plain grid does.
     pub(super) fn dated_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, super::Hit)> {
         let (offset, today) = here_now();
-        let id = |p: Option<&Pic>| p.map(|p| p.id.clone()).unwrap_or_default();
-        // Card 191: the order is checked only when the pictures, zone or direction change.
-        let okey = (self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), offset, self.newest_first);
-        if self.dated.order_key != okey {
-            order(&mut self.pics, offset, self.newest_first);
-            self.dated.order_key =
-                (self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), offset, self.newest_first);
-        }
+        self.keep_in_order(offset);
         let avail = ui.available_rect_before_wrap();
         let width = grid_width(avail.width());
-        let key = (width.to_bits(), self.pics.len(), id(self.pics.first()), id(self.pics.last()), self.ratios.len(), offset, today);
+        let key = (width.to_bits(), self.pics.version(), self.ratios_gen, offset, today);
         let mut d = std::mem::take(&mut self.dated);
         if d.key != key {
             let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
