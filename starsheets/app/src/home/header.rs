@@ -211,6 +211,7 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
             let b = house::icon_button(ui, "search", hint, false);
             house::target(ui.ctx(), target, b.rect);
             house::target(ui.ctx(), "workspace:search", b.rect);
+            starbase_design::topbar::mark(ui.ctx(), "search", b.rect);
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(SEARCH_RECT), None::<egui::Rect>));
             if b.clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
@@ -253,6 +254,7 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
         input
     });
     house::target(ui.ctx(), "workspace:search", rect);
+    starbase_design::topbar::mark(ui.ctx(), "search", rect);
     if target == "photo-search" {
         house::target(ui.ctx(), target, rect);
     }
