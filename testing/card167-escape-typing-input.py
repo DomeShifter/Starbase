@@ -55,9 +55,12 @@ def run(b, base):
         import json, secrets
         user, pw = "c167" + secrets.token_hex(3), "pw-" + secrets.token_hex(6)
         s.sign_in("ada")
-        r = s.ctx.request.post(s.base + "/api/users", data=json.dumps({"username": user, "name": "C167", "password": pw}), headers={"content-type": "application/json"})
-        assert r.status in (200, 201), f"create user {r.status}"
-        s.sign_in(user, pw)
+        if os.environ.get("STARBASE_PROD"):  # production: one test account (claude), no user creation (2026-12-03)
+            user = pw = None
+        r = None if user is None else s.ctx.request.post(s.base + "/api/users", data=json.dumps({"username": user, "name": "C167", "password": pw}), headers={"content-type": "application/json"})
+        if r is not None:
+            assert r.status in (200, 201), f"create user {r.status}"
+            s.sign_in(user, pw)
         s.open("drive", tab="photos")
         d = os.environ.get("SBK_SHOTS", "shots"); os.makedirs(d, exist_ok=True)
         pics = [f"{d}/c167-{i}.png" for i in range(2)]
@@ -111,7 +114,8 @@ def run(b, base):
 
 def main():
     base = os.environ.get("SBK_BASE")
-    b = sys.argv[1] if len(sys.argv) > 1 else os.environ.get("SBK_BROWSER", "chromium")  # kit passes ARGS, not env
+    pos = [x for x in sys.argv[1:] if not x.startswith("--")]  # prod-check adds --remote (2026-12-03)
+    b = pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium")  # kit passes ARGS, not env
     run(b, base)
     print("FAILS:", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
