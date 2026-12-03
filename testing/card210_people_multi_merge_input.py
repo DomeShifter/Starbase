@@ -33,6 +33,7 @@ def main():
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
     base, br = a[0].rstrip("/"), opt("--browser", "chromium")
     res = []
+    VW_ = [1280]
     def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, str(d)[:300], flush=True)
     with Session(br, base=base, theme="dark") as s:
         tg = lambda: s.snapshot("targets") or {}
@@ -42,7 +43,9 @@ def main():
         named = lambda: [p.get("name") for p in pp().get("named") or []]
         def click(t, button=1):
             r = tg().get(t)
-            if not r: raise AssertionError(f"no target {t}")
+            if not r:
+                s.shot(f"{br}-{VW_[0]}-missing-{t.replace(':', '_')}")
+                raise AssertionError(f"no target {t}")
             s.click_xy(r[0], r[1], button=button); time.sleep(0.8)
         def wait(f, secs=15):
             t0 = time.time()
@@ -57,12 +60,16 @@ def main():
             if nm not in have and free:
                 g = free.pop(0)
                 s.ctx.request.post(s.base + f"/api/photos/people/{g['id']}/name", data=json.dumps({"name": nm}), headers=J)
-        s.pg.set_viewport_size({"width": 1280, "height": 720})
+        VW = int(opt("--width", "1280")); VW_[0] = VW
+        s.pg.set_viewport_size({"width": VW, "height": 720})
         s.open("drive", tab="photos"); time.sleep(6)
         if "person:0" not in tg():  # the People view, not the photo grid (people data can load without it)
             if "photos:menu:view:people" not in tg() and "photos:menu" in tg():
                 click("photos:menu"); wait(lambda: "photos:menu:view:people" in tg(), 5)
             click("photos:menu:view:people"); time.sleep(3)
+        if "photos:menu:drawer" in tg() and "photos:menu" in tg():  # narrow window: the side menu is a drawer over the content
+            print("NOTE drawer still open after choosing People: Escape closes it", flush=True)
+            s.pg.keyboard.press("Escape"); time.sleep(1.5)
         rec("People view open (person:0 target)", wait(lambda: "person:0" in tg(), 15), sorted(k for k in tg() if k.startswith("photos:"))[:12])
         wait(lambda: count() > 1, 20)
 
@@ -99,7 +106,8 @@ def main():
         rec("A: footer", (m.get("footer") or "").startswith("Picked: 4 unnamed · "), m.get("footer"))
         rec("A: Merge 4", m.get("merge_label") == "Merge 4" and len(m.get("picks") or []) == 4, m.get("merge_label"))
         rec("A: 4 ticked tiles + Clear", sum(1 for t in m.get("tiles") or [] if t.get("picked")) == 4 and "people:merge-clear" in tg(), m.get("picks"))
-        s.shot(f"{br}-picked")
+        s.shot(f"{br}-picked-{VW}")
+        with open(os.path.join(s.outdir, f"{br}-targets-{VW}.json"), "w") as fh: json.dump({"targets": tg(), "merge": mg()}, fh)
         click(f"people:pick:{un[1]}"); click(f"people:pick:{un[1]}")
         rec("A: untick + tick again keeps 4", len(mg().get("picks") or []) == 4, mg().get("picks"))
         click("people:merge-search"); s.pg.keyboard.type("pau"); time.sleep(1)
