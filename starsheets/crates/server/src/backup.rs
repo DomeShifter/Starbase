@@ -233,7 +233,16 @@ fn damage_in<S: IndexedFull>(repo: &Repository<S>, packs: &HashSet<String>) -> R
         let id = sn.id.to_string();
         let node = repo.node_from_snapshot_path(&format!("{id}:{AS_PATH}"), |_| true);
         let opts = LsOptions::default();
-        match node.as_ref().map_err(ToString::to_string).and_then(|node| repo.ls(node, &opts).map_err(|e| e.to_string())) {
+        let ls = match &node {
+            Ok(node) => repo.ls(node, &opts),
+            Err(e) => {
+                eprintln!("backup {id}: unreadable: {e}");
+                h.unreadable = true;
+                hurt.push(h);
+                continue;
+            }
+        };
+        match ls {
             Err(e) => {
                 eprintln!("backup {id}: unreadable: {e}");
                 h.unreadable = true;
@@ -399,7 +408,7 @@ pub fn fresh(base: &Path) -> Result<(), String> {
             s.insert("dev".into(), json!(d));
         }
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| went_wrong("The new backups couldn't be started.", "settings", e))
 }
 
 /// Checks a folder chosen for backups and gets it ready: an empty (or new) folder becomes a new
