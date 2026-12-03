@@ -310,7 +310,7 @@ impl MusicBar {
                             act = Some(Act::ToggleQueue);
                         }
                         let mut v = self.vol;
-                        let r = slider(ui, "Volume", 0.0, 1.0).width(90.0).show(ui, &mut v);
+                        let r = slider("Volume", 0.0, 1.0).width(90.0).show(ui, &mut v);
                         house::target(&ctx, "music_volume", r.rect);
                         if r.changed() {
                             act = Some(Act::Volume(v));
@@ -322,7 +322,7 @@ impl MusicBar {
                         ui.label(RichText::new(clock(self.dur)).size(house::NOTE).color(c.dim));
                         let w = (ui.available_width() - 48.0).max(60.0);
                         let mut p = self.pos as f32;
-                        let r = slider(ui, "Position", 0.0, self.dur.max(1.0) as f32).width(w).show(ui, &mut p);
+                        let r = slider("Position", 0.0, self.dur.max(1.0) as f32).width(w).show(ui, &mut p);
                         let p = f64::from(p);
                         house::target(&ctx, "music_seek", r.rect);
                         if r.changed() {
@@ -460,7 +460,7 @@ fn round_button(ui: &mut Ui, icon: &str, tip: &str, target: &str) -> bool {
 }
 
 /// The bar's sliders: the shared slider, filled from the left in the bar's text colour on its rail.
-fn slider(ui: &Ui, name: &'static str, min: f32, max: f32) -> starbase_design::ui::Slider<'static> {
+fn slider(name: &'static str, min: f32, max: f32) -> starbase_design::ui::Slider<'static> {
     let dark = MUSIC_BAR_DARK.load(std::sync::atomic::Ordering::Relaxed);
     let c = starbase_design::ui::music_bar_colours(dark);
     starbase_design::ui::Slider::new(name, min, max).fill(starbase_design::ui::Fill::Left).colours(c.rail, c.played)
