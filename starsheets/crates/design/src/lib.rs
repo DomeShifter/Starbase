@@ -704,6 +704,8 @@ mod blocks_check;
 
 pub mod browser;
 pub mod drive;
+/// Which rows of a long list or grid are on screen (card 191).
+pub mod virt;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod save;
 pub mod scheme;

@@ -377,6 +377,11 @@ pub const LOCKED_HINT_KEY: &str = "starsheets_home_photos_hint_locked";
 /// The one-time note shown above the pictures in Photo Mode.
 pub const LOCKED_HINT: &str = "Hide private pictures: right-click a picture and choose Move to Locked folder. Find them under Locked on the left.";
 
+/// What the flat grid's layout was built for: width, pictures (list, count, first, last), shapes.
+type FlatKey = (u32, usize, usize, String, String, usize, u64);
+/// The flat grid's layout: each picture's ratio, the rows, each row's top, the height.
+type FlatLayout = (Vec<f32>, Vec<justify::Row>, Vec<f32>, f32);
+
 pub(super) struct PhotoMode {
     /// The switch: show folders as photos.
     pub on: bool,
@@ -418,6 +423,13 @@ pub(super) struct PhotoMode {
     /// The real width / height of pictures whose thumbnail has loaded and differs from the
     /// listing's (turned by EXIF or by an edit): the grid lays out with it.
     ratios: HashMap<String, f32>,
+    /// Bumped whenever `ratios` changes (card 191: the flat grid's layout is kept until then).
+    ratios_gen: u64,
+    /// The flat grid's layout and what it was built for (card 191: it was rebuilt for every
+    /// picture every frame).
+    flat: Option<(FlatKey, std::rc::Rc<FlatLayout>)>,
+    /// How many times the flat layout was built (test hook: an idle frame adds none).
+    pub flat_builds: u64,
     /// Rotations asked for and not yet answered, and the ones that worked (one Undo for all).
     turning: (usize, Vec<super::undo::Step>),
     failed: HashSet<Key>,
@@ -522,6 +534,9 @@ impl Default for PhotoMode {
             asking: HashSet::new(),
             retry_at: HashMap::new(),
             ratios: HashMap::new(),
+            ratios_gen: 0,
+            flat: None,
+            flat_builds: 0,
             turning: (0, Vec::new()),
             failed: HashSet::new(),
             frame: 0,
@@ -1303,6 +1318,7 @@ impl PhotoMode {
                 let was = self.pics.iter().find(|p| p.id == id).map_or(4.0 / 3.0, |p| self.ratio_of(p));
                 self.edited(&id, v);
                 self.ratios.insert(id.clone(), 1.0 / was);
+        self.ratios_gen += 1;
                 self.turning.1.push(super::undo::Step::Rotate { id, left });
             }
             Err(e) => self.error = Some(format!("Couldn't turn the picture: {e}")),
@@ -1320,6 +1336,7 @@ impl PhotoMode {
     pub fn edited(&mut self, id: &str, v: Option<String>) {
         self.tex.forget(id);
         self.ratios.remove(id);
+        self.ratios_gen += 1;
         for p in self.pics.iter_mut().filter(|p| p.id == id) {
             if v.is_some() {
                 p.v = v.clone();
@@ -1500,9 +1517,21 @@ impl PhotoMode {
     /// The plain justified grid (no headings).
     fn flat_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, Hit)> {
         let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
-        let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
-        let rows = justify::rows(&ratios, width, justify::target_for(width), GAP);
-        let (tops, total) = justify::offsets(&rows, GAP);
+        let id = |p: Option<&Pic>| p.map(|p| p.id.clone()).unwrap_or_default();
+        let key = (width.to_bits(), self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), self.ratios.len(), self.ratios_gen);
+        let layout = match self.flat.as_ref().filter(|f| f.0 == key) {
+            Some(f) => f.1.clone(),
+            None => {
+                let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
+                let rows = justify::rows(&ratios, width, justify::target_for(width), GAP);
+                let (tops, total) = justify::offsets(&rows, GAP);
+                let l = std::rc::Rc::new((ratios, rows, tops, total));
+                self.flat = Some((key, l.clone()));
+                self.flat_builds += 1;
+                l
+            }
+        };
+        let (ratios, rows, tops, total) = (&layout.0, &layout.1, &layout.2, layout.3);
         let mut hit = None;
         let mut seen = 0..0;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show_viewport(ui, |ui, view| {
@@ -1609,6 +1638,7 @@ impl PhotoMode {
             let listed = justify::ratio(self.pics[i].width, self.pics[i].height);
             if self.ratios.get(&id).map_or((real / listed - 1.0).abs() > 0.02, |r| (real / r - 1.0).abs() > 0.02) {
                 self.ratios.insert(id, real);
+        self.ratios_gen += 1;
             }
         } else if self.pics[i].is_video() {
             painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::VIDEO_BOX));
@@ -1802,6 +1832,7 @@ impl PhotoMode {
             "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),
             "countLines": count_lines,
             "library": self.dated_state(),
+            "flat_builds": self.flat_builds,
             "tree": {
                 "tree": self.ftree.snapshot(),
                 "side": self.tree_side.map(|s| s.word()),

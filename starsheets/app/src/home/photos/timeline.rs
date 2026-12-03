@@ -95,22 +95,17 @@ fn sort_key(p: &Pic, offset: i64) -> Option<i64> {
 /// Puts `pics` in date order (newest or oldest first), pictures without a date last. Does
 /// nothing (and returns false) when they already are, so a long library is not re-sorted each frame.
 pub(super) fn order(pics: &mut [Pic], offset: i64, newest: bool) -> bool {
-    let cmp = |a: &Pic, b: &Pic| match (sort_key(a, offset), sort_key(b, offset)) {
-        (Some(x), Some(y)) => {
-            if newest {
-                y.cmp(&x)
-            } else {
-                x.cmp(&y)
-            }
-        }
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => std::cmp::Ordering::Equal,
+    // Card 191: each picture's date is read once (it was read twice per neighbouring pair,
+    // ~36,000 date parses a frame at 18,000 pictures). Undated last, ties keep their order.
+    let key = |p: &Pic| match sort_key(p, offset) {
+        Some(k) => (false, if newest { -i128::from(k) } else { i128::from(k) }),
+        None => (true, 0),
     };
-    if pics.is_sorted_by(|a, b| cmp(a, b) != std::cmp::Ordering::Greater) {
+    let keys: Vec<(bool, i128)> = pics.iter().map(key).collect();
+    if keys.is_sorted() {
         return false;
     }
-    pics.sort_by(cmp);
+    pics.sort_by_cached_key(key);
     true
 }
 
@@ -176,6 +171,8 @@ pub(in crate::home) struct Item {
 pub(in crate::home) struct Dated {
     /// What the layout was built for: width, pictures (count, first, last), shapes known, zone, today.
     pub key: (u32, usize, String, String, usize, i64, Day),
+    /// What the date order was last checked for: pictures (list, count, first, last), zone, newest first.
+    pub order_key: (usize, usize, String, String, i64, bool),
     pub groups: Vec<Group>,
     pub items: Vec<Item>,
     /// The slider's months, newest (or oldest) first: (year, pictures), with each one's label.
@@ -286,10 +283,15 @@ impl super::PhotoMode {
     /// tile was clicked with, as the plain grid does.
     pub(super) fn dated_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, super::Hit)> {
         let (offset, today) = here_now();
-        order(&mut self.pics, offset, self.newest_first);
+        let id = |p: Option<&Pic>| p.map(|p| p.id.clone()).unwrap_or_default();
+        // Card 191: the order is checked only when the pictures, zone or direction change.
+        let okey = (self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), offset, self.newest_first);
+        if self.dated.order_key != okey {
+            order(&mut self.pics, offset, self.newest_first);
+            self.dated.order_key = (self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), offset, self.newest_first);
+        }
         let avail = ui.available_rect_before_wrap();
         let width = grid_width(avail.width());
-        let id = |p: Option<&Pic>| p.map(|p| p.id.clone()).unwrap_or_default();
         let key = (width.to_bits(), self.pics.len(), id(self.pics.first()), id(self.pics.last()), self.ratios.len(), offset, today);
         let mut d = std::mem::take(&mut self.dated);
         if d.key != key {
