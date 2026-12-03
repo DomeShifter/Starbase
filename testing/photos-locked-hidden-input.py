@@ -15,7 +15,7 @@ def run(browser, testn):
         s.open("drive", path="/?test&dir=ada/Photos")
         targets = lambda: s.snapshot("targets") or {}
         assert not s.snapshot("home.lockedEntry") and "drive:locked" not in targets()
-        s.click_text("drive:photo_mode")
+        s.hook("home:photos", on=True)
         assert s.wait_for(lambda: s.snapshot("home.photos.shown") and "Duplicates" in targets(), secs=15)
         assert "Locked" not in targets()
         s.click_text("photos:tile:0", button=3)

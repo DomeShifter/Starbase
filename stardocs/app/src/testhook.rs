@@ -222,6 +222,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
     json!({
         "shell": shell_state,
         "targets": crate::shell::targets(ctx),
+        // Card 216: where the shared top bar drew the logo, search box and account picture.
+        "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "pages": pages,
         // The caret on screen (egui points): after typing a word it sits just past the word's end,
         // so a click a few points to its left lands on that word (spelling click tests).

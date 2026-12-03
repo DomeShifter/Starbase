@@ -1,0 +1,1 @@
+- Photos: once a night (just before Starbase's backup, or when idle and the last copy is over 26 h old) the server makes a checked copy of the photo index; a damaged index is now repaired from it in seconds, keeping People's names, enabled folders and removed tags, and Photos shows "Repaired from the copy made 5 hours ago" (how old the copy is) (card 196).

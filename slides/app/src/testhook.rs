@@ -154,6 +154,8 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
     json!({
         "shell": shell.state(app, drive),
         "targets": crate::shell::targets(ctx),
+        // Card 216: where the shared top bar drew the logo, search box and account picture.
+        "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "documents": docs,
         "slides": slides,
         "current": current,

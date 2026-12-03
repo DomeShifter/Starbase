@@ -285,7 +285,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         &json!({
             "folder": folder, "sub": deep, "role": role.name(), "enabled": enabled,
             "can_enable": role >= sharing::Role::Edit, "can_disable": role >= sharing::Role::Owner,
-            "photos": photos, "waiting": waiting,
+            "photos": photos, "waiting": waiting, "repaired": super::repair_note(&app.store),
         }),
         200,
     )

@@ -531,7 +531,10 @@ pub async fn face_image(app: &Shared, me: Option<auth::User>, face: &str, id: St
         return error(401, "Sign in first.");
     }
     let Ok(face) = face.parse::<i64>() else { return error(404, "No such face.") };
-    let got = blocking(app, move |a| -> Result<(Vec<u8>, String), Response<Body>> {
+    // Only the access check and the face's row are read under the store lock; the crop (decode
+    // the 1024 thumbnail, cut, encode: tens of ms) runs off it (card 208: done under the lock,
+    // every face picture of the People page queued behind every other request, one at a time).
+    let found = blocking(app, move |a| -> Result<(std::sync::Arc<super::Photos>, faces::Face, String), Response<Body>> {
         let s = svc(a)?;
         let acc = sharing::Access::with_locked(&a.store, a.auth, me.as_ref());
         if acc.file_role(&id) < sharing::Role::View {
@@ -550,11 +553,18 @@ pub async fn face_image(app: &Shared, me: Option<auth::User>, face: &str, id: St
             .flatten()
             .filter(|f| f.thumb == key)
             .ok_or_else(|| error(404, "No such face."))?;
-        let bytes = s.face_file(&f, FACE_PX).ok_or_else(|| error(404, "No thumbnail yet."))?;
-        Ok((bytes, tag(&key).to_string()))
+        Ok((s, f, tag(&key).to_string()))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "the server is busy")));
+    let (s, f, vtag) = match found {
+        Ok(g) => g,
+        Err(r) => return r,
+    };
+    let got = super::routes::off(move || s.face_file(&f, FACE_PX).ok_or_else(|| error(404, "No thumbnail yet.")))
+        .await
+        .unwrap_or_else(|| Err(error(500, "the server is busy")))
+        .map(|b| (b, vtag));
     let (bytes, vtag) = match got {
         Ok(g) => g,
         Err(r) => return r,

@@ -189,6 +189,49 @@ pub(super) fn to_panel_edge(ui: &mut Ui) {
     }
 }
 
+/// The shared top bar as last drawn (test hook `home.top`, cards 200 and 213).
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+pub(super) struct TopShown {
+    /// "drive", "photos" or "kanban".
+    pub(super) app: &'static str,
+    /// The search box (the round bar, not only its text field); None in the narrow window's icon,
+    /// or while the app shows no search (Kanban before a board is open).
+    pub(super) search: Option<egui::Rect>,
+    /// The content panel's left edge; None in the narrow window.
+    pub(super) panel_edge: Option<f32>,
+}
+
+/// The ONE top bar of every app in the Drive page: Drive, Photos and Kanban (cards 200, 213). From
+/// the left: `left` draws the app logo and name, then the search box (drawn by `middle`, normally
+/// with [`search`]) starts at the content panel's left edge; from the right edge inwards, `right`
+/// draws the account picture first, then the app's own buttons. So the logo, search box and
+/// picture never move when switching apps. `state` is handed to each part in turn.
+pub(super) fn app_bar<S>(
+    ui: &mut Ui,
+    state: &mut S,
+    app: &'static str,
+    left: impl FnOnce(&mut S, &mut Ui),
+    middle: impl FnOnce(&mut S, &mut Ui),
+    right: impl FnOnce(&mut S, &mut Ui),
+) -> TopShown {
+    let mut shown = TopShown { app, search: None, panel_edge: None };
+    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        left(state, ui);
+        to_panel_edge(ui);
+        // No stale box from another app when this one draws none.
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(SEARCH_RECT), None::<egui::Rect>));
+        middle(state, ui);
+        shown.search = last_search_rect(ui.ctx());
+        shown.panel_edge = panel_edge(ui.ctx().content_rect().width());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = house::S;
+            right(state, ui);
+        });
+    });
+    shown
+}
+
 const SEARCH_RECT: &str = "header_search_rect";
 
 /// The round search bar last drawn by [`search`] (None while the narrow window shows only its icon).
@@ -211,6 +254,7 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
             let b = house::icon_button(ui, "search", hint, false);
             house::target(ui.ctx(), target, b.rect);
             house::target(ui.ctx(), "workspace:search", b.rect);
+            starbase_design::topbar::mark(ui.ctx(), "search", b.rect);
             ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(SEARCH_RECT), None::<egui::Rect>));
             if b.clicked() {
                 ui.ctx().data_mut(|d| d.insert_temp(open_id, true));
@@ -253,12 +297,15 @@ pub(super) fn search(ui: &mut Ui, text: &mut String, id: &'static str, hint: &st
         input
     });
     house::target(ui.ctx(), "workspace:search", rect);
+    starbase_design::topbar::mark(ui.ctx(), "search", rect);
     if target == "photo-search" {
         house::target(ui.ctx(), target, rect);
     }
     input.inner
 }
 
+/// Desktop only: Photos' way back to Drive (the web build returns with the Drive logo).
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn switch(ui: &mut Ui, label: &str, target: &str, enabled: bool) -> bool {
     let button = ui.add_enabled_ui(enabled, |ui| ui.add_sized(vec2(126.0, house::BUTTON_HEIGHT), house::quiet_with(None, label, false))).inner;
     house::target(ui.ctx(), target, button.rect);
@@ -274,5 +321,57 @@ mod card181_search_edge_tests {
             assert_eq!(super::panel_edge(w), Some(crate::foldertree::left_width(w)), "at {w}");
         }
         assert_eq!(super::panel_edge(crate::foldertree::DRAWER_BELOW - 1.0), None, "narrow: no side column");
+    }
+}
+
+/// Card 213: whatever an app draws as its logo and buttons, the shared bar puts the search box
+/// and the account picture in the same place (Kanban's logo and Drive's differ on desktop).
+#[cfg(test)]
+mod card213_app_bar_tests {
+    use egui::{Rect, vec2};
+
+    /// (search box, picture) rects for an app whose left part is `left` wide and that has
+    /// `buttons` extra buttons beside the picture.
+    fn bar(width: f32, left: f32, buttons: usize, search: bool) -> (Option<Rect>, Rect) {
+        let mut text = String::new();
+        let mut picture = Rect::NOTHING;
+        let mut shown = None;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(width, super::super::TOP)).with_accessibility_check(false).build_ui(|ui| {
+            shown = Some(super::app_bar(
+                ui,
+                &mut text,
+                "test",
+                |_, ui| {
+                    ui.allocate_exact_size(vec2(left, 36.0), egui::Sense::hover());
+                },
+                |text, ui| {
+                    if search {
+                        super::search(ui, text, "t_search", "Search", "t:search");
+                    }
+                },
+                |_, ui| {
+                    picture = ui.allocate_exact_size(vec2(40.0, 40.0), egui::Sense::hover()).0;
+                    for _ in 0..buttons {
+                        ui.allocate_exact_size(vec2(90.0, 36.0), egui::Sense::hover());
+                    }
+                },
+            ));
+        });
+        h.run_steps(3);
+        drop(h);
+        (shown.expect("drawn").search, picture)
+    }
+
+    #[test]
+    fn search_and_picture_stay_put_across_apps() {
+        for w in [1280.0, 960.0] {
+            let (drive_search, drive_pic) = bar(w, 180.0, 0, true);
+            let (kanban_search, kanban_pic) = bar(w, 140.0, 1, true);
+            assert_eq!(drive_search.expect("search"), kanban_search.expect("search"), "at {w}: same search box");
+            assert_eq!(drive_pic, kanban_pic, "at {w}: same picture");
+            assert_eq!(drive_search.map(|r| r.min.x), super::panel_edge(w), "at {w}: box at the panel edge");
+        }
+        let (none, _) = bar(1280.0, 140.0, 0, false);
+        assert!(none.is_none(), "no stale search box when the app draws none");
     }
 }
