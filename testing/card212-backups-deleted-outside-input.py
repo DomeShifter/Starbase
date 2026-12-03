@@ -75,13 +75,15 @@ with U.Session(br, base=base, outdir="shots", theme="dark") as s:
     check("3 no error", not err(), err())
     check("3 the note under the list", "settings:backups:note" in (s.snapshot().get("targets") or {}))
     # 4
-    old = shorts()
+    scroll = lambda: [(s.pg.mouse.move(640, 450), s.pg.mouse.wheel(0, 400), time.sleep(0.4)) for _ in range(6)]  # rows sit under the fold
+    scroll(); old = shorts()
+    check("4 the backup left before the damage is listed", len(old) == 1, old)
     shutil.rmtree(os.path.join(folder, "data")); os.makedirs(os.path.join(folder, "data"))
     s.click_text("Back up now")
     check("4 the next backup lists two", s.wait_for(lambda: bl().get("count") == 2, secs=90), bl())
     check("4 one backup marked damaged", s.wait_for(lambda: bl().get("damaged") == 1, secs=20), bl())
     check("4 no error line (Whose files still loads)", not err(), err())
-    for _ in range(6): s.pg.mouse.move(640, 450); s.pg.mouse.wheel(0, 400); time.sleep(0.4)  # the rows sit under the fold
+    scroll()
     t = s.snapshot().get("targets") or {}
     check("4 the old one carries the label", bool(old) and f"settings:backups:damaged:{old[0]}" in t, list(t)[:40])
     check("4 the line over the list", "settings:backups:damaged-line" in t)
