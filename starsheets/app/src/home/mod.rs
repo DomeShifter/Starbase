@@ -317,6 +317,8 @@ pub struct Home {
     clipboard: Option<(Vec<Item>, bool)>,
     /// The last Photos paste (test hook): what went where, or why nothing did.
     photo_paste_log: Option<String>,
+    /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).
+    photo_paste_menu: bool,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.
@@ -927,35 +929,54 @@ impl Home {
         }
     }
 
-    /// Opens Drive's preview of file `id` over the file list (filepreview.rs).
+    /// Opens Drive's preview of file `id` over the file list (filepreview.rs). A picture opens in
+    /// the Photos viewer instead, the only picture viewer (card 126): the arrows go through the
+    /// pictures of the view shown, or just this one when it isn't in that view (a test hook, a
+    /// link). With the Photos library on screen nothing opens (Photos has the same viewer); with
+    /// no Photos (the desktop app) a picture gets the plain "No preview available" card.
     fn preview(&mut self, ctx: &egui::Context, id: &str) {
         let Some(f) = self.file(id) else { return };
-        if cfg!(target_arch = "wasm32") && self.store.has_photos() && !self.photos.on && items::photo_preview(&f.name) {
-            let pictures: Vec<photos::Pic> = self
+        if items::photo_preview(&f.name) && self.photos.on {
+            return;
+        }
+        if items::photo_preview(&f.name) && self.photos_from_drive() {
+            let pic = |id: String, name: String, modified: i64, starred: bool, size: u64| photos::Pic {
+                id,
+                name,
+                modified,
+                starred,
+                size,
+                ..Default::default()
+            };
+            let mut pictures: Vec<photos::Pic> = self
                 .contents()
                 .1
                 .into_iter()
                 .filter(|row| items::photo_preview(&row.name))
-                .map(|row| photos::Pic {
-                    id: row.id,
-                    name: row.name,
-                    modified: row.modified,
-                    starred: row.starred,
-                    size: row.size,
-                    ..Default::default()
-                })
+                .map(|row| pic(row.id, row.name, row.modified, row.starred, row.size))
                 .collect();
-            if let Some(index) = pictures.iter().position(|p| p.id == id) {
-                self.file_preview = None;
-                self.photos.open_from_drive(pictures, index);
-                return;
-            }
+            let index = match pictures.iter().position(|p| p.id == id) {
+                Some(i) => i,
+                None => {
+                    pictures = vec![pic(f.id.clone(), f.name.clone(), f.modified, f.starred, f.size)];
+                    0
+                }
+            };
+            self.file_preview = None;
+            self.photos.open_from_drive(pictures, index);
+            return;
         }
         let (name, size, modified, owner) = (f.name.clone(), f.size, f.modified, f.owner.clone());
         let owner = self.person(&owner);
         let list = self.previewable();
         let at = (list.iter().position(|x| x == id).unwrap_or(0), list.len().max(1));
         self.file_preview = Some(filepreview::FilePreview::open(ctx, &self.store, id, &name, size, modified, owner, at));
+    }
+
+    /// Whether a picture opened in Drive can go to the Photos viewer: in the browser, with Photos
+    /// on the server.
+    fn photos_from_drive(&self) -> bool {
+        cfg!(target_arch = "wasm32") && self.store.has_photos()
     }
 
     /// One frame of the preview, if open; whether it was (it takes the keys then).
@@ -1831,7 +1852,11 @@ impl Home {
         self.photos.search_tab = tab;
         let query = if folder.is_some() { self.search.as_str() } else { "" };
         self.photos.shell_query(ctx, &self.store, query);
-        self.photos.can_paste = self.clipboard.is_some() || self.store.can_read_clipboard();
+        // Paste is never greyed (card 108): Starbase's own Copy, an https read, or else the shared
+        // "Press Ctrl+V now" card (starbase-clipboard's Paste standard).
+        self.photos.can_paste = true;
+        // Ctrl+V in the grid: make the browser fire its paste event (Firefox fires none on the canvas).
+        self.store.paste_catch(folder.is_some() && self.photos.keys_free());
         self.photos.logic(ctx, &self.store, folder);
     }
 
@@ -1908,6 +1933,8 @@ impl Home {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // Photos' folder grid switches the paste catcher on again below; everywhere else it is off.
+        self.store.paste_catch(false);
         #[cfg(target_arch = "wasm32")]
         if self.kanban.is_some() {
             self.kanban_ui(ui);

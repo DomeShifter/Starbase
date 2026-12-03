@@ -364,7 +364,10 @@ impl eframe::App for WebShell {
         );
         if self.home.active {
             let ctx = ui.ctx().clone();
+            // The Paste standard's "Press Ctrl+V now" card (a Photos folder's menu Paste on http).
+            crate::pasteprompt::before(&ctx);
             self.home.ui(ui);
+            crate::pasteprompt::ui(&ctx);
             self.share.ui(&ctx);
             self.account.ui(&ctx);
             crate::house::style_tooltips(&ctx);
@@ -821,6 +824,23 @@ pub(crate) fn paste_pictures(from_key: bool, got: Box<dyn FnOnce(crate::store::P
         }
         got(crate::store::Pasted { status, files });
     });
+}
+
+/// Switches index.html's paste catcher (`__sbPasteCatchOn`) on or off; the first time it is
+/// switched on, its Ctrl+V listener goes on the canvas (after eframe's own, so eframe still gets the key).
+pub(crate) fn paste_catch(on: bool) {
+    let Some(w) = web_sys::window() else { return };
+    let was = js_sys::Reflect::get(&w, &"__sbPasteCatchOn".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false);
+    if was == on {
+        return;
+    }
+    let _ = js_sys::Reflect::set(&w, &"__sbPasteCatchOn".into(), &JsValue::from_bool(on));
+    if on
+        && let Some(f) = js_sys::Reflect::get(&w, &"__sbPasteCatchInstall".into()).ok().and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+        && let Some(c) = w.document().and_then(|d| d.query_selector("canvas").ok().flatten())
+    {
+        let _ = f.call1(&JsValue::NULL, &c);
+    }
 }
 
 /// Puts `text` on the computer's clipboard to stand for Starbase's own Copy (index.html `__sbClipMark`).
