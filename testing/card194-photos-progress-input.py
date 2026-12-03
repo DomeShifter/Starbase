@@ -81,6 +81,7 @@ def run(s, b):
     check(isinstance(sc, str) and "left" in sc, f"{b}: People scan line shows time left")
     s.shot(f"c194-{b}-people")
     # Smoke (after the time-left checks: the scan may finish meanwhile)
+    s.hook("home:photos:tab", tab="photos"); time.sleep(3)  # back to the grid: tile 0 lives there
     s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(2)
     s.pg.mouse.move(700, 450); s.pg.mouse.wheel(0, 600); time.sleep(1); s.pg.mouse.wheel(0, -2000); time.sleep(1)
     t0 = tg(s).get("photos:tile:0")
