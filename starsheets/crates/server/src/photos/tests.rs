@@ -533,6 +533,8 @@ fn clone_for_test(p: &Photos) -> Photos {
         screen_jpeg_bytes: AtomicU64::new(0),
         stop: AtomicBool::new(true),
         ml: super::ml::State::new(super::ml::MlConfig::from_env()),
+        meta: p.meta.clone(),
+        repaired: p.repaired,
     }
 }
 
