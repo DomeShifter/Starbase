@@ -160,7 +160,7 @@ pub fn prune_broken(index: &Path) {
             Some((stamp, e.path()))
         })
         .collect();
-    aside.sort_by(|a, b| b.0.cmp(&a.0));
+    aside.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, p) in aside.into_iter().skip(KEEP_BROKEN) {
         let _ = fs::remove_file(p);
     }
