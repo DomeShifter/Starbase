@@ -24,8 +24,9 @@ use egui::{Align2, Color32, FontId, Rect, Sense, Ui, pos2, vec2};
 use super::Look;
 use crate::days::MONTHS;
 
-/// How wide the rail is.
-pub const WIDTH: f32 = 36.0;
+/// How wide the rail is: room for "2019" right-aligned 6 px from the edge plus an 11 px gap to the
+/// pictures (card 209 verify: at 36 a full picture row ended 3 px from the year numbers).
+pub const WIDTH: f32 = 44.0;
 /// Room kept above and below the first and last year.
 pub const PAD: f32 = 10.0;
 /// The least distance between two label centres.

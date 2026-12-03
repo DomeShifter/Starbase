@@ -61,6 +61,11 @@ def labels_ok(rail, scrub, what):
     ys = sorted(centre(l["rect"])[1] for l in labels)
     check(all(b - a >= 19.5 for a, b in zip(ys, ys[1:])), f"{what}: labels >= 20 px apart {ys}")
     check(all(scrub[1] <= y <= scrub[3] for y in ys), f"{what}: labels inside the rail")
+    # Visual refinement: a full picture row ends at the grid's right edge; the year numbers keep >= 8 px off it.
+    grid = rail.get("_grid") or []
+    if check(len(grid) == 4, f"{what}: grid rect present {grid}"):
+        gap = min(l["rect"][0] for l in labels) - grid[2]
+        check(gap >= 8, f"{what}: year numbers {gap:.0f} px right of the pictures (>= 8)")
     return labels
 
 
@@ -75,6 +80,7 @@ def run(browser, size):
         d = lib(s)
         scrub, rail = d.get("scrub"), d.get("rail") or {}
         tag = f"{browser} {w}"
+        rail["_grid"] = d.get("grid") or []
         labels = labels_ok(rail, scrub, tag)
         texts = [l["text"] for l in labels]
         check(texts[:1] == ["2019"] and texts[-1:] == ["2005"], f"{tag}: ends 2019/2005 {texts}")
@@ -141,6 +147,7 @@ def run_long(browser, size):
         tag = f"{browser} {w} long"
         if not check(bool(scrub) and bool(grid), f"{tag}: scrub/grid rects present"):
             return
+        rail["_grid"] = d.get("grid") or []
         labels = labels_ok(rail, scrub, tag)
         texts = [l["text"] for l in labels]
         check(texts[:1] == ["2025"] and texts[-1:] == ["1825"], f"{tag}: ends 2025/1825 {texts}")
