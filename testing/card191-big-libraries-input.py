@@ -164,6 +164,9 @@ def seed(s):
       let i = 0; await Promise.all(Array.from({length: 8}, async () => { while (i < jobs.length) await one(jobs[i++]); }));
       return [ok, bad.slice(0, 5)]; }"""
     for c in range(0, len(jobs), 1000):
+        # A fresh page per batch: in the 18k run every fetch failed ("Failed to fetch") from upload ~16,365 on in one
+        # long-lived Chromium page, while the server still took uploads (curl 201).
+        s.page.goto(s.base + "/api/me", wait_until="commit")
         n, bad = s.page.evaluate(up, jobs[c:c + 1000])
         ok += n
         print(f"seed: {c + len(jobs[c:c + 1000])}/{len(jobs)} sent, {ok} ok, failed e.g. {bad}, {time.time() - t:.0f} s", flush=True)
