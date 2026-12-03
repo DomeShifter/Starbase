@@ -4,8 +4,8 @@
   starbase-browser-kit run c167 testing/card167-escape-typing-input.py     (append `firefox` as an argument for Firefox)
 Fresh account per run (no seeded data assumed): the script uploads its own picture. Per box: click it, type, ONE Escape ->
 panel STAYS, box left; SECOND Escape -> panel closes. Photo viewer with no box focused: Escape closes the viewer.
-Boxes: Photos Info title, Photos album Share (person box), Notes note title. Smoke: wheel-scroll + click into the grid.
-Not yet covered here (assumed from code, see PR body): folder-tree rename, find/replace, people merge. Keep this script."""
+Boxes: Photos Info title, Notes note title. Smoke: wheel-scroll + click into the grid.
+Also: Sheets find/replace dialog (the find bar closes on Escape by design). The album Share dialog and the Drive menu drawer have no always-present text box (select + Add button; folder find only appears with many folders). People merge search needs face-detected pictures (not seedable in a fresh account): not covered here. Keep this script."""
 import os, struct, sys, time, zlib
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools/lib"))
@@ -95,6 +95,18 @@ def run(b, base):
             box_cycle(s, b, "notes-note-title", "notes:note-title", "notes:note-title")
         else:
             check(False, f"{b}: notes: opening the card did not show notes:note-title")
+
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
+        # Sheets: find bar box (bar stays), then the find/replace dialog box (dialog stays)
+        s.open("sheets"); time.sleep(4); s.pg.mouse.click(640, 400); time.sleep(0.5)
+        s.pg.keyboard.press("Control+f"); time.sleep(1.5)
+        # the find BAR keeps its Escape = close (its tooltip says "Close (Esc)"); only the dialog box is a typing box
+        s.pg.keyboard.press("Escape"); time.sleep(1)
+        s.pg.keyboard.press("Control+h"); time.sleep(1.5)
+        if "find:find" in tg(s):
+            box_cycle(s, b, "sheets-find-replace", "find:with", "find:find")
+        else:
+            check(False, f"{b}: Ctrl+H did not open the find/replace dialog")
 
 
 def main():
