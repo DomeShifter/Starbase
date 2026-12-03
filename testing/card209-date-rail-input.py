@@ -24,7 +24,7 @@ Per browser and size:
 Long span (brief 2026-12-03): the parent seeds `claudeold` with 3 pictures 1825, 1900 and 2025 (1725 is rejected by decode.rs: EXIF year < 1800) (card209_seed.py --longspan,
   needs CARD209_URL = the test server's `ready:` URL) and checks at 1280/960/640: labels obey rule 1, first 2025 and last
   1725, exactly two break marks (one per empty run), rail not taller than the grid. Shots c209-<browser>-<w>-long.png.
-Smoke (card 109): click the top search box, type -> cmdsearch.query has the text; wheel the grid -> offset grows.
+Smoke (card 109): click the top search box, type -> home.photos.query has the text; wheel the grid -> offset grows.
 Sizes: 1280x720, 960x720, 640x720 (the mockup gate sizes).
 Shots: c209-<browser>-<w>-*.png; compare 1280 and 1920 shots side by side with mock-209-after.png.
 Exit 1 on any FAIL; missing data FAILS (never a silent pass)."""
@@ -120,7 +120,8 @@ def run(browser, size):
         if check(bool(tg), f"{tag}: smoke search target present {sorted((full.get('targets') or {}))[:12]}"):
             s.click_xy(*list(tg.values())[0][:2], settle=0.6)
             s.pg.keyboard.type("2015", delay=40); time.sleep(0.6)
-            q = ((s.snapshot() or {}).get("cmdsearch") or {}).get("query")
+            # Photos' own search box (home/header.rs search(), target photo-search) writes home.photos.query.
+            q = s.snapshot("home.photos.query")
             check(q == "2015", f"{tag}: smoke typed into search {q!r}")
             s.key("Escape", settle=0.4)
     finally:
