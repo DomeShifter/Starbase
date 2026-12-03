@@ -104,7 +104,7 @@ class Client:
     def call(self, method, path, body=None, gz=False):
         h = {"Content-Type": "application/json"}
         if gz:
-            h["Accept-Encoding"] = "gzip"
+            h["Accept-Encoding"] = "gzip" if gz is True else gz
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         t = time.perf_counter()
@@ -138,6 +138,13 @@ def rss_mb(container):
         if k in ("VmRSS", "VmHWM"):
             got[k] = int(v.split()[0]) / 1024
     return got.get("VmRSS", 0), got.get("VmHWM", 0)
+
+
+def cpu_ms(container):
+    """CPU time (user + system) the server process has used so far, ms."""
+    pid = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", container], capture_output=True, text=True).stdout.strip()
+    f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+    return (int(f[11]) + int(f[12])) * 1000 / os.sysconf("SC_CLK_TCK")
 
 
 def mounts_of(container):
@@ -323,6 +330,14 @@ def main():
     J("B12 photos all=1 ms", [g[2] for g in got], n_all if n_all == want else 0)
     J("B12 photos all=1 raw bytes", [got[-1][3]], n_all)
     J("B12 photos all=1 wire bytes", [got[-1][4]], n_all)
+    # Compression choice (card 202): the same list as br, gzip and uncompressed, with server CPU per request.
+    for enc in ("br", "gzip", "identity"):
+        c0 = cpu_ms(a.container)
+        got = [me.call("GET", "/api/photos?all=1", gz=enc) for _ in range(a.runs)]
+        cpu = (cpu_ms(a.container) - c0) / a.runs
+        J(f"B12 all=1 {enc} ms", [g[2] for g in got], n_all)
+        J(f"B12 all=1 {enc} wire bytes", [got[-1][4]], n_all)
+        J(f"B12 all=1 {enc} server cpu ms", [cpu], n_all)
     # Privacy: the other account sees none of the bench pictures (a correct 0, not a 0-item compare).
     leak = len((other.call("GET", "/api/photos?all=1")[1] or {}).get("photos", []))
     if leak:
