@@ -20,6 +20,7 @@ import re
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import urllib.parse
 import urllib.request
@@ -122,6 +123,21 @@ class Client:
         except ValueError:
             js = None
         return status, js, ms, len(raw), wire
+
+    def raw(self, method, path, data, headers=None):
+        """A request with a raw body (file saves): (status, json, ms)."""
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers or {})
+        t = time.perf_counter()
+        try:
+            with self.op.open(req, timeout=600) as r:
+                body, status = r.read(), r.status
+        except urllib.error.HTTPError as e:
+            body, status = e.read(), e.code
+        ms = (time.perf_counter() - t) * 1000
+        try:
+            return status, json.loads(body), ms
+        except ValueError:
+            return status, None, ms
 
     def login(self, user, pw):
         s, _, _, _, _ = self.call("POST", "/api/login", {"username": user, "password": pw})
@@ -338,6 +354,33 @@ def main():
         J(f"B12 all=1 {enc} ms", [g[2] for g in got], n_all)
         J(f"B12 all=1 {enc} wire bytes", [got[-1][4]], n_all)
         J(f"B12 all=1 {enc} server cpu ms", [cpu], n_all)
+    # Card 187. B30: 40 thumbnails already made (second pass), each timed alone.
+    ids = [p["id"] for p in (got[-1][1] or {}).get("photos", [])[:40] if p.get("id")]
+    for i in ids:  # first pass makes them
+        me.raw("GET", f"/api/photos/thumb/{i}/256", None)
+    thumbs = [me.raw("GET", f"/api/photos/thumb/{i}/256", None) for i in ids]
+    ok_thumbs = [t[2] for t in thumbs if t[0] == 200]
+    J("B30 thumbnail made p50 ms", ok_thumbs, len(ok_thumbs))
+    J("B30 thumbnail made p95 ms", [p95(ok_thumbs)] if ok_thumbs else [], len(ok_thumbs))
+    # B31: a Doc save while 40 thumbnails load (all at once, from other threads).
+    s0, made, _ = me.raw("POST", f"/api/files?folder={BENCH_USER}&name=bench-save.txt&as_is=1", b"v0")
+    fid = (made or {}).get("id", "")
+    saves = []
+    for k in range(a.runs):
+        th = [threading.Thread(target=me.raw, args=("GET", f"/api/photos/thumb/{i}/1024", None)) for i in ids]
+        for t in th:
+            t.start()
+        st, _, ms = me.raw("PUT", f"/api/files/{fid}", f"v{k + 1}".encode(), {"If-Match": "*"})
+        for t in th:
+            t.join()
+        if st == 200:
+            saves.append(ms)
+    J("B31 doc save while 40 thumbnails load ms", saves, len(saves) if s0 == 200 else 0)
+    # B32: Drive list with the short list cache bypassed (a query it has never seen).
+    fresh = [me.call("GET", f"/api/files?nocache={os.urandom(4).hex()}")[2] for _ in range(a.runs)]
+    J("B32 drive list uncached ms", fresh, folders)
+    # B33: server memory with the id maps loaded.
+    J("B33 server RSS id maps loaded MB", [rss_mb(a.container)[0]], folders)
     # Privacy: the other account sees none of the bench pictures (a correct 0, not a 0-item compare).
     leak = len((other.call("GET", "/api/photos?all=1")[1] or {}).get("photos", []))
     if leak:
