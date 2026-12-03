@@ -24,12 +24,9 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, me: Option<au
     let got = tokio::task::spawn_blocking(move || {
         let (mut rows, waiting) = rows_of(&a, mine);
         let secs = |r: &super::index::Row| r.mtime_ns.div_euclid(1_000_000_000);
-        for (_, r, _) in rows.iter_mut().filter(|(_, r, _)| super::video::is_video(&r.media)) {
-            if r.meta.taken.is_none()
-                && let Some(i) = super::video::info_of(&a.store, &r.path, r.size, r.mtime_ns)
-            {
-                r.meta.taken = i.created.map(iso);
-            }
+        // Videos' length and shoot date (kept in the index once read), as in a folder listing.
+        if let Some(svc) = super::service(&a.store) {
+            rows.iter_mut().for_each(|(_, r, _)| svc.video_fields(r));
         }
         let key = |r: &super::index::Row| match sort.as_str() {
             "name" => r.name.to_lowercase(),

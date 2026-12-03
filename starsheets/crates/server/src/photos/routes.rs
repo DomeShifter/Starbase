@@ -240,7 +240,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
             svc.enable(&f2, by).ok()?;
         }
         if !svc.covers(&f2) {
-            return Some((false, Vec::new(), HashMap::new(), 0));
+            return Some((false, Vec::new(), 0));
         }
         // Rescanned by the scanner thread; one folder is waited for (briefly), a whole tree not.
         if let Some(ticket) = svc.look_at(&f2, deep)
@@ -250,23 +250,13 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         }
         let (queued, working) = svc.queued();
         let mut rows = svc.rows(&f2, deep);
-        // Videos aren't read into the index: their length and shoot date come from the file itself.
-        let mut lengths = HashMap::new();
-        for r in rows.iter_mut().filter(|r| super::video::is_video(&r.media)) {
-            if let Some(i) = super::video::info_of(&a.store, &r.path, r.size, r.mtime_ns) {
-                if let Some(d) = i.duration {
-                    lengths.insert(r.path.clone(), d);
-                }
-                if r.meta.taken.is_none() {
-                    r.meta.taken = i.created.map(iso);
-                }
-            }
-        }
-        Some((true, rows, lengths, queued + working))
+        // Videos' length and shoot date: kept in the index once read from the file's header.
+        rows.iter_mut().for_each(|r| svc.video_fields(r));
+        Some((true, rows, queued + working))
     })
     .await
     .flatten();
-    let Some((enabled, rows, lengths, waiting)) = got else { return error(503, super::NOT_SET_UP) };
+    let Some((enabled, rows, waiting)) = got else { return error(503, super::NOT_SET_UP) };
     // Where pictures were taken: for people who may edit, through their account (not a link).
     let places = role >= sharing::Role::Edit && named;
     let mut items: Vec<(String, Value)> = rows
@@ -279,10 +269,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
                 "modified" => format!("{modified:020}"),
                 _ => r.meta.taken.clone().map(|t| t.chars().take(19).collect()).unwrap_or_else(|| iso(modified)),
             };
-            let mut v = photo_json(&r, id, places);
-            if let Some(d) = lengths.get(&r.path) {
-                v["duration"] = json!(d);
-            }
+            let v = photo_json(&r, id, places);
             Some((format!("{key}\u{0}{}", r.path), v))
         })
         .collect();
@@ -436,6 +423,7 @@ pub(super) fn photo_json(r: &super::index::Row, id: &str, places: bool) -> Value
         "height": if ready { Some(r.meta.height) } else { None },
         "orientation": if ready { Some(r.meta.orientation) } else { None },
         "camera": (!camera.is_empty()).then_some(camera),
+        "duration": r.video.as_ref().and_then(|v| v.duration),
         "labels": r.labels.as_deref().map(|l| l.lines().collect::<Vec<_>>()).unwrap_or_default(),
         "gps": r.meta.lat.zip(r.meta.lon).filter(|_| places).map(|(lat, lon)| json!({"lat": lat, "lon": lon, "alt": r.meta.alt, "place": super::albums::place_name(lat, lon)})),
     })
