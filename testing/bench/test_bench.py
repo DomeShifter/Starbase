@@ -53,6 +53,14 @@ class Judging(unittest.TestCase):
         self.assertEqual(b["18k/ct105/x"], {"median": 90, "date": "2026-12-02", "commit": "abc"})
 
 
+class MonthFolder(unittest.TestCase):
+    def test_counts_only_the_month_folders_own_files(self):
+        listing = {"files": [{"folder": "b/Pictures/2020/05"}, {"folder": "b/Pictures/2020/05"},
+                             {"folder": "b/Pictures/2020/06"}, {"folder": "b/Pictures/2020/05/x"}]}
+        self.assertEqual(bench.month_files(listing, "b/Pictures/2020/05"), 2)
+        self.assertEqual(bench.month_files(None, "b/Pictures/2020/05"), 0)
+
+
 class Generator(unittest.TestCase):
     def test_plan_matches_james_library_shape(self):
         items = genlib.plan("18k")
