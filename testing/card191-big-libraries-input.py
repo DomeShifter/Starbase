@@ -19,6 +19,7 @@ ada/c191-pics, and small text files in ada/c191-big. Then per browser:
  4. Typing "f01" in Drive: frame times while typing.
 Prints `FRAMES <where> <browser> scroll median=.. p95=.. idle median=.. p95=..`. Exit 1 on any FAIL.
 """
+import random
 import base64, json, os, sys, time
 from urllib.parse import quote
 from starbase_browser import session
@@ -246,6 +247,13 @@ def drive(s, b):
     H = wait(lambda: (lambda h: h if len(h.get("files") or []) >= FILES else None)(home(p)), 120)
     if not check(bool(H), f"{b}: Drive shows the big folder ({FILES} files)"):
         return
+    # The file list can arrive before the next paint (seen in Chromium at 5,000 files: rows drawn 0, no rects).
+    # Nudge the pointer so egui paints, then wait for the first drawn rows before reading the counters.
+    def painted():
+        p.mouse.move(400 + random.random() * 20, 400)
+        h = home(p)
+        return h if any(f.get("rect") for f in h.get("files") or []) else None
+    H = wait(painted, 60) or H
     if pr_only("only visible rows drawn"):
         n = H.get("drive_rows_drawn")
         check(n is not None and 0 < n < 200, f"{b}: only rows on screen are drawn ({n})")
