@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Card 130 mockup gate: live shots of Drive Settings, Sheets Settings and the music bar at 1280x800, 960x720 and
+640x480, light and dark, for a mockup | live side-by-side, plus MEASURED edges (ALIGN_CHECK) printed as JSON lines.
+Run: card130_mockup_gate.py http://<host>:<port> --browser chromium|firefox
+Uploads a 20 s tone (tone1.wav, made with the stdlib) into the account's folder 'Music c130' for the bar.
+Shots: shots/<browser>-g130-<what>-<theme>-<width>.png. Missing targets FAIL (no silent passes)."""
+import json, os, sys, time
+from urllib.parse import quote
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+import starbase_ui as ui
+
+SIZES = ((1280, 800), (960, 720), (640, 480))
+
+
+def rect(r):
+    if isinstance(r, dict):
+        return [r["x"], r["y"], r.get("w", r.get("width", 0)), r.get("h", r.get("height", 0))]
+    return list(r[:4])
+
+
+def main():
+    a = sys.argv[1:]; a.remove("--remote"); base = a[0]
+    br = a[a.index("--browser") + 1] if "--browser" in a else "chromium"
+    bad = []
+    S = ui.Session(br, base=base); S.sign_in("ada")
+    def tg(): return S.snapshot().get("targets", {})
+    def need(name):
+        t = tg()
+        if name not in t: bad.append(name); print("FAIL missing target", name, flush=True); return None
+        return rect(t[name])
+    import io, math, struct, wave
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(8000)
+        wf.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 8000))) for i in range(8000 * 20)))
+    data = buf.getvalue()
+    S.open("drive", path="/?test"); time.sleep(2)
+    import base64
+    r = S.pg.evaluate("""async (b64) => {
+      const f = await (await fetch('/api/folders?name=Music%20c130', {method: 'POST'})).json();
+      const bin = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+      const u = await fetch('/api/files?folder=' + encodeURIComponent(f.path) + '&name=tone1.wav&as_is=1', {method: 'POST', body: bin});
+      return [f.path, u.status];
+    }""", base64.b64encode(data).decode())
+    folder = r[0]; print("upload", r, flush=True)
+    for dark in ((False,) if "--quick" in a else (False, True)):
+        th = "dark" if dark else "light"
+        ui.set_theme(S.ctx, dark)
+        for (w, h) in (SIZES[:1] if "--quick" in a else SIZES):
+            S.pg.set_viewport_size({"width": w, "height": h})
+            def shot(n): S.pg.screenshot(path=f"shots/{br}-g130-{n}-{th}-{w}.png")
+            out = {"browser": br, "theme": th, "vw": w, "vh": h}
+            S.open("drive", path="/?test"); time.sleep(3)
+            S.click_text("account:avatar", button=3)
+            if S.wait_for(lambda: "settings:window" in tg(), secs=10):
+                t = tg()
+                out["drive"] = {k: rect(v) for k, v in t.items() if k.startswith("settings:") and not k.startswith("settings:folders:server:row")}
+                shot("drive-settings")
+                S.click_text("settings:cancel"); time.sleep(0.5)
+            else:
+                bad.append(f"drive settings {th} {w}")
+            S.open("sheets"); time.sleep(4)
+            S.click_xy(71, 44); time.sleep(0.5)  # File menu (DOM menu bar, as spell-sheets-input.py)
+            S.click_text("Settings")
+            if S.wait_for(lambda: "settings:tab:This spreadsheet" in tg(), secs=10):
+                t = tg()
+                out["sheets"] = {k: rect(v) for k, v in t.items() if k.startswith("settings:")}
+                shot("sheets-settings")
+                S.click_text("settings:cancel"); time.sleep(0.5)
+            else:
+                bad.append(f"sheets settings {th} {w}")
+            S.open("drive", path=f"/?test&dir={quote(folder)}"); time.sleep(3)
+            try:
+                S.double_click_text("item:tone1.wav")
+            except Exception as e:
+                print("FAIL open song", e, [k for k in tg() if k.startswith("item:")][:8], flush=True); bad.append("song")
+            if S.wait_for(lambda: "music_bar" in tg(), secs=15):
+                t = tg(); out["bar"] = {k: rect(v) for k, v in t.items() if k.startswith("music_")}
+                shot("music")
+            else:
+                bad.append(f"music bar {th} {w}")
+            print("MEASURE " + json.dumps(out), flush=True)
+    print("RESULT", "FAIL " + str(bad) if bad else "ok", flush=True)
+    sys.exit(1 if bad else 0)
+
+
+def launcher():
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/g130", pyname="p.py", shots_to=os.path.join(os.getcwd(), "shots")))
+
+
+if __name__ == "__main__":
+    launcher() if "--remote" not in sys.argv else main()
