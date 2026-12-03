@@ -45,7 +45,22 @@ def main():
     folder = r[0]; print("upload", r, flush=True)
     for dark in ((False,) if "--quick" in a else (False, True)):
         th = "dark" if dark else "light"
-        ui.set_theme(S.ctx, dark)
+        # The look lives in the ACCOUNT (Settings > Appearance > Save); the localStorage key is ignored.
+        S.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1)
+        S.open("drive", path="/?test"); time.sleep(3)
+        S.click_text("account:avatar", button=3)
+        if S.wait_for(lambda: "settings:window" in tg(), secs=10):
+            S.click_text("settings:tab:Appearance"); time.sleep(1)
+            S.click_text(f"appearance:scheme:{th}"); time.sleep(1)
+            S.click_text("settings:save"); time.sleep(2)
+            S.open("drive", path="/?test"); time.sleep(3)
+            px = S.pg.screenshot(clip={"x": 700, "y": 300, "width": 1, "height": 1})
+            from PIL import Image; import io
+            lum = sum(Image.open(io.BytesIO(px)).convert("RGB").getpixel((0, 0))) / 3
+            print("LOOK", th, "page lum", lum, flush=True)
+            if (lum < 100) != dark: bad.append("look not applied " + th)
+        else:
+            bad.append("set look " + th)
         for (w, h) in (SIZES[:1] if "--quick" in a else SIZES):
             S.pg.set_viewport_size({"width": w, "height": h})
             def shot(n): S.pg.screenshot(path=f"shots/{br}-g130-{n}-{th}-{w}.png")
