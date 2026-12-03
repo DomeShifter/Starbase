@@ -4,7 +4,7 @@ import time
 from steps import check, typed
 from starbase_ui import dig
 
-JOURNEY = {"id": "J10", "app": "Docs", "smoke": True, "page_white": True}
+JOURNEY = {"id": "J10", "app": "Docs", "smoke": True}
 
 
 def st(s):

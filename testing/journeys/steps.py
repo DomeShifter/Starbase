@@ -66,11 +66,14 @@ def q(x): return U.urllib.parse.quote(x, safe="")
 
 
 def pick_files(s, paths, tries=3):
-    """Drive: New menu -> "Upload file" -> answer the real file chooser. The menu closes when a try finds no chooser,
-    so every try opens it again (kit upload() alone retries without reopening the menu)."""
+    """Drive: New menu -> "Upload file" -> answer the real file chooser. The menu row is checked as an EXACT hook target:
+    a substring/DOM text check also finds the empty-folder button "Upload files" (target `empty:Upload files`), so the menu
+    looked open when it was not (J03 Chromium flake). Every try opens the menu again unless the exact row is showing."""
+    row = lambda: "Upload file" in (s.snapshot("targets") or {})
     for i in range(tries):
-        if "Upload file" not in (s.snapshot("targets") or {}): s.click("New")
-        s.need_text("Upload file", 10)
+        if not s.wait_for(row, secs=0.5):
+            s.click("New", expect=row)
+        check(s.wait_for(row, secs=10), "New menu shows the Upload file row")
         try:
             s.upload(paths, target="Upload file", attempts=1); return
         except AssertionError as e:

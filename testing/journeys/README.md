@@ -24,7 +24,6 @@ Exit 0 all green, 1 any red, 2 setup error. One red journey does not stop the ot
 
 ## Rules for writing a journey (`jNN_name.py`)
 - `JOURNEY = {"id", "app", "smoke"}` and `def run(s)`; `s` is a `starbase_ui.Session` (theme proven by the kit).
-  `"page_white": True` for apps whose sheet/page stays white in dark mode (Sheets, Docs): dark is switched on, not measured.
 - Only the kit: `s.click(..., expect=)`, `s.unique`, `s.need_text/no_text`, `s.upload`, hook `s.snapshot`. No private click/login helpers.
 - Raise on the first failed check (`steps.check`); never print-and-continue. Every name made is `s.unique(...)`; counts are
   compared as changes from a baseline. Seed data comes from `testing/fixtures.py` (generators, no binary files in the repo).

@@ -57,11 +57,7 @@ def remote(a):
                 j = m.JOURNEY; tag = f"{j['id']}-{br}-{theme}"; t0 = time.time(); err = None
                 print(f"== {tag}", flush=True)
                 try:
-                    # page_white: Sheets/Docs keep a white sheet/page in dark mode (dark chrome only), so the kit's
-                    # median-luminance proof would always call them "not dark": dark is switched on (set_theme) but not measured.
-                    white = bool(j.get("page_white"))
-                    with U.Session(br, testn=a.testn, base=a.url, theme=None if white else theme, outdir=f"shots/{tag}") as s:
-                        if white: U.set_theme(s.ctx, theme == "dark")
+                    with U.Session(br, testn=a.testn, base=a.url, theme=theme, outdir=f"shots/{tag}") as s:
                         m.run(s)
                 except BaseException as e:  # a red journey must not stop the others
                     err = f"{type(e).__name__}: {str(e).splitlines()[0] if str(e) else ''}"[:300]; traceback.print_exc()

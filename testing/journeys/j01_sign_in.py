@@ -28,6 +28,7 @@ def run(s):
     check(api(s, "GET", "api/users")[0] == 401, "still signed out after the wrong password")
     s.pg.click("#ss_password"); s.pg.keyboard.press("Control+a"); s.pg.keyboard.type("adapassword", delay=30); s.pg.keyboard.press("Enter")
     check(s.wait_for(lambda: api(s, "GET", "api/users")[0] == 200, secs=15), "typed sign-in works")
+    s.pg.wait_for_load_state("load")  # the sign-in form's own navigation must finish: a goto during it is ERR_ABORTED
     s.open("drive")
     check(isinstance(files(s), list), "Drive lists files after sign-in")
     s.shot("j01-signed-in")
