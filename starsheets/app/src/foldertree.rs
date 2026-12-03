@@ -1199,7 +1199,10 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             let width = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), theme::text_dim()).size().x;
             let shown = progress_variants(text).into_iter().find(|v| width(v) <= room);
             if let Some(v) = shown {
-                let r = ui.add(egui::Label::new(RichText::new(v).size(starbase_design::current::text::CHIP).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+                let r = ui.add(
+                    egui::Label::new(RichText::new(v).size(starbase_design::current::text::CHIP).color(theme::text_dim()))
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                );
                 house::target(ui.ctx(), &format!("{p}:scope:progress"), r.rect);
             }
         }
@@ -1400,7 +1403,10 @@ mod tests {
             let c = crate::house::targets(&h.ctx);
             let y = |k: &str| c[k][1].as_f64().unwrap_or_else(|| panic!("no {k}: {c}"));
             assert!((y("photos:scope:progress") - y("photos:slideshow")).abs() <= 1.0, "at {window}: progress not level: {c}");
-            assert!(c["photos:scope:progress"][0].as_f64().unwrap_or(1e9) < c["photos:slideshow"][0].as_f64().unwrap_or(0.0), "at {window}: progress right of Slideshow: {c}");
+            assert!(
+                c["photos:scope:progress"][0].as_f64().unwrap_or(1e9) < c["photos:slideshow"][0].as_f64().unwrap_or(0.0),
+                "at {window}: progress right of Slideshow: {c}"
+            );
         }
     }
 
