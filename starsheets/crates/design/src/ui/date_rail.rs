@@ -300,7 +300,7 @@ pub struct RailHit {
 }
 
 /// What [`date_rail`] drew and read, for the caller and its test hook.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RailOut {
     pub hit: Option<RailHit>,
     /// Each label's text and screen box.
@@ -308,6 +308,12 @@ pub struct RailOut {
     pub marker: Rect,
     /// Each break's screen box and text.
     pub breaks: Vec<(String, Rect)>,
+}
+
+impl Default for RailOut {
+    fn default() -> Self {
+        RailOut { hit: None, labels: Vec::new(), marker: Rect::NOTHING, breaks: Vec::new() }
+    }
 }
 
 #[derive(Clone, Copy)]
