@@ -75,7 +75,7 @@ def main():
             else:
                 bad.append(f"drive settings {th} {w}")
             S.open("sheets"); time.sleep(4)
-            S.click_xy(71, 44); time.sleep(0.5)  # File menu (DOM menu bar, as spell-sheets-input.py)
+            S.click_text("menu:File"); time.sleep(0.5)
             S.click_text("Settings")
             if S.wait_for(lambda: "settings:tab:This spreadsheet" in tg(), secs=10):
                 t = tg()

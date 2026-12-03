@@ -113,7 +113,7 @@ def main():
 
     # ---- Sheets: same window, "This spreadsheet" tab after the divider, handover both ways
     S.open("sheets"); time.sleep(4)
-    S.click_xy(71, 44); time.sleep(0.5)  # File menu (DOM menu bar, as spell-sheets-input.py)
+    S.click_text("menu:File"); time.sleep(0.5)
     S.click_text("Settings")
     rec("sheets: Settings opens the shared window", S.wait_for(lambda: "settings:tab:This spreadsheet" in tg(), secs=10))
     t = tg()
