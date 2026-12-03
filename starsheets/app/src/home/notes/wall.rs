@@ -478,6 +478,10 @@ impl Notes {
                                 .desired_width(f32::INFINITY),
                         );
                         house::target(ui.ctx(), "notes:new-text", text.rect);
+                        if std::mem::take(&mut self.draft_focus) {
+                            text.request_focus();
+                            focused = true;
+                        }
                         focused |= text.has_focus();
                         if open {
                             ui.horizontal(|ui| {
@@ -696,6 +700,7 @@ impl Notes {
             if let Some(list) = draft {
                 self.view = View::Notes;
                 self.draft_open = true;
+                self.draft_focus = true;
                 self.draft_list = list;
                 self.drawer = false;
                 ui.close();

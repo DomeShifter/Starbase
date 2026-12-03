@@ -91,6 +91,9 @@ pub(in crate::home) struct Notes {
     pub(super) draft_title: String,
     pub(super) draft_text: String,
     pub(super) draft_open: bool,
+    /// "+ New > Note / Checklist" was picked: put the cursor in the box on its next frame,
+    /// or the box closes again at once (it only stays open while focused or not empty).
+    pub(super) draft_focus: bool,
     /// The box is taking a checklist: every line typed becomes a row.
     pub(super) draft_list: bool,
     pub(super) editor: Option<Editor>,
