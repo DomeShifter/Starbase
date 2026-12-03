@@ -315,6 +315,8 @@ pub struct Home {
     clipboard: Option<(Vec<Item>, bool)>,
     /// The last Photos paste (test hook): what went where, or why nothing did.
     photo_paste_log: Option<String>,
+    /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).
+    photo_paste_menu: bool,
     renaming: Option<(Item, String, bool)>,
     /// A folder just made with New folder: shown first until it has been named (then the list
     /// sorts it), as in Drive.

@@ -2,6 +2,7 @@
 //! deleting, copying and moving (with "Move to" and the warning before giving something away), Details.
 
 use super::*;
+use starbase_clipboard::PasteRoute;
 
 impl Home {
     pub(super) fn item_menu(&mut self, ui: &mut Ui, item: &Item) {
