@@ -453,7 +453,7 @@ impl PhotoMode {
             m.picks.clear();
             m.hint = None;
         }
-        let esc = starbase_design::typing::escape(ctx);
+        let esc = starbase_design::typing::escape_pressed(ctx);
         if asking && esc {
             m.ask_names = false;
         } else if close || cancel || esc {
@@ -564,7 +564,7 @@ impl PhotoMode {
             }
             // Back to the picker, the pick kept (Cancel or Escape).
             Answer::Alt => self.alb.ppl.merge.confirm = false,
-            Answer::Close if starbase_design::typing::escape(ctx) => self.alb.ppl.merge.confirm = false,
+            Answer::Close if starbase_design::typing::escape_pressed(ctx) => self.alb.ppl.merge.confirm = false,
             Answer::Close => self.alb.ppl.merge.close(),
             Answer::None => {}
         }
@@ -610,7 +610,7 @@ impl PhotoMode {
             Answer::Go
         } else if cancel {
             Answer::Alt
-        } else if close || starbase_design::typing::escape(ctx) {
+        } else if close || starbase_design::typing::escape_pressed(ctx) {
             Answer::Close
         } else {
             Answer::None

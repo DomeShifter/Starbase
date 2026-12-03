@@ -671,7 +671,7 @@ impl PhotoMode {
                 });
             });
         });
-        if starbase_design::typing::escape(ctx) {
+        if starbase_design::typing::escape_pressed(ctx) {
             close = true;
         }
         if let Some(c) = into {
@@ -742,7 +742,7 @@ impl PhotoMode {
                 None => {}
             }
         });
-        if starbase_design::typing::escape(ctx) {
+        if starbase_design::typing::escape_pressed(ctx) {
             close = true;
         }
         close |= cancel;

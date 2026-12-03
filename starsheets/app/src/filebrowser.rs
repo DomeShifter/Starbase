@@ -505,7 +505,7 @@ impl Browser {
                 None => {}
             }
         });
-        if starbase_design::typing::escape(ctx) {
+        if starbase_design::typing::escape_pressed(ctx) {
             close = true;
         }
         if ok {

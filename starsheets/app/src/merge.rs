@@ -102,7 +102,7 @@ impl MergeGuard {
                 Some(_) => answer = Some(true),
                 None => {}
             }
-            if starbase_design::typing::escape(ui.ctx()) {
+            if starbase_design::typing::escape_pressed(ui.ctx()) {
                 answer = Some(false);
             }
         });

@@ -285,7 +285,7 @@ mod tests {
             share.ui(ui.ctx(), &store, &inbox);
             open.set(share.is_open());
             // The page under the dialog: it would close on an Esc left unused.
-            if starbase_design::typing::escape(ui.ctx()) {
+            if starbase_design::typing::escape_pressed(ui.ctx()) {
                 seen.set(true);
             }
         });

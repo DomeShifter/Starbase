@@ -165,7 +165,7 @@ impl SmartFill {
                     });
                 });
             });
-        if close || starbase_design::typing::escape(ctx) {
+        if close || starbase_design::typing::escape_pressed(ctx) {
             self.dismissed.push((sheet, s.at.col));
         }
         if fill {

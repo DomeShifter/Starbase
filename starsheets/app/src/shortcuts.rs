@@ -163,7 +163,7 @@ impl Help {
                     house::note(ui, "No shortcuts match your search.");
                 }
             });
-            if starbase_design::typing::escape(ui.ctx()) {
+            if starbase_design::typing::escape_pressed(ui.ctx()) {
                 quit = true;
             }
         });

@@ -808,7 +808,7 @@ impl Notes {
         if changed {
             self.dirty = true;
         }
-        if close || starbase_design::typing::escape(ctx) {
+        if close || starbase_design::typing::escape_pressed(ctx) {
             self.labels_ui = None;
         }
     }
@@ -874,7 +874,7 @@ impl Notes {
                 }
             });
         });
-        if !(close || done || delete || archive || starbase_design::typing::escape(ctx)) {
+        if !(close || done || delete || archive || starbase_design::typing::escape_pressed(ctx)) {
             return;
         }
         let Some(mut editor) = self.editor.take() else { return };

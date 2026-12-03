@@ -126,7 +126,7 @@ impl Messages {
             let mut closed = false;
             house::dialog(ctx, "starsheets_formula_problem", 440.0, "There's a problem with this formula", Some(&mut closed), |ui| {
                 house::text(ui, &formula_message(&formula));
-                if starbase_design::typing::escape(ui.ctx()) {
+                if starbase_design::typing::escape_pressed(ui.ctx()) {
                     choice = Some(1);
                 }
                 choice = choice.or(house::actions(ui, &["Add \"'\"", "Keep working…"]));

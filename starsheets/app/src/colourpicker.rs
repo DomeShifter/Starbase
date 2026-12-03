@@ -301,7 +301,7 @@ impl CustomPicker {
                 Some(_) => done = Some(true),
                 None => {}
             }
-            if starbase_design::typing::escape(ui.ctx()) {
+            if starbase_design::typing::escape_pressed(ui.ctx()) {
                 done = Some(false);
             }
         });
