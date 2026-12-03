@@ -510,6 +510,7 @@ pub fn search(ix: &Index) -> rusqlite::Result<usize> {
 /// searched in one transaction. Finds the same pairs as one search of everything. Returns how
 /// many sketches it searched. (The worker runs the three parts with the index let go during the
 /// comparing: [`Photos::lookalike_step`].)
+#[cfg(test)]
 pub fn search_step(ix: &Index, max_new: usize, max_pairs: usize) -> rusqlite::Result<usize> {
     let all = search_load(ix)?;
     let (pairs, done) = search_pairs(&all, max_new, max_pairs);
