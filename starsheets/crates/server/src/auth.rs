@@ -418,7 +418,7 @@ pub fn link(store: &Store, username: &str, iss: &str, sub: &str) -> Result<User,
 }
 
 /// Why an account with no password keeps its link (it couldn't sign in at all without it).
-pub const NO_PASSWORD_UNLINK: &str = "This account has no password, so it signs in only through single sign-on: removing the link would lock it out. Set a password first (your avatar › Your name and colour › Set a password), then remove the link.";
+pub const NO_PASSWORD_UNLINK: &str = "This account has no password, so it signs in only through single sign-on: removing the link would lock it out. Set a password first (your picture › Sign-in and security › Set a password), then remove the link.";
 
 /// Removes `username`'s single sign-on link. An account with no password keeps its link: it
 /// couldn't sign in at all otherwise.
