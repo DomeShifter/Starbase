@@ -59,6 +59,7 @@ pub mod ml;
 pub mod model;
 pub mod people;
 mod people_merge;
+pub mod progress;
 pub mod raw;
 pub mod routes;
 mod scan_now;

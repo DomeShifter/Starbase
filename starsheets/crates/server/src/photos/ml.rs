@@ -272,6 +272,8 @@ pub struct State {
     pub dl: Mutex<Download>,
     /// The AI tags step's own note and "said it once" marks (tag_worker.rs).
     pub tags: super::tag_worker::TagState,
+    /// Progress rates and the per-person answer of `api/photos/background` (progress.rs).
+    pub bg: super::progress::Background,
     /// Descriptive search's text model, phrases and note (describe.rs).
     pub describe: super::describe::DescribeState,
     wake: Condvar,
@@ -288,6 +290,7 @@ impl State {
             dirty: AtomicBool::new(false),
             dl: Mutex::new(Download::default()),
             tags: Default::default(),
+            bg: Default::default(),
             describe: Default::default(),
             wake: Condvar::new(),
             sleep: Mutex::new(()),
@@ -551,6 +554,7 @@ impl Photos {
                 } else {
                     self.with_db(|ix| faces::keep(ix, &thumb, &scoped_model, &found)).ok();
                 }
+                self.ml.bg.finished(super::progress::Kind::Faces);
                 changed.insert(scoped_model);
             }
             for model in changed {

@@ -774,6 +774,7 @@ impl Home {
         let access = (!library).then(|| self.access_of(&current));
         let title = parts.pop().unwrap_or_default();
         let why = access.and_then(|a| foldertree::share_blocked(a, foldertree::Load::Ready));
+        self.photos.background_poll(ui.ctx(), &self.store);
         let head = foldertree::Head {
             crumbs: &parts,
             title: &title,
@@ -787,6 +788,7 @@ impl Home {
             // "▶ Slideshow" after Share, also on All photos (mockup frames 00 and 10); it left the
             // ⋮ menu here (one place for it, as in an album's header).
             slideshow: Some(!self.photos.pics.is_empty()),
+            progress: self.photos.progress_line(),
             empty,
             reason: why,
             note: owner.as_ref().map(|o| foldertree::view_note(o.as_deref())),

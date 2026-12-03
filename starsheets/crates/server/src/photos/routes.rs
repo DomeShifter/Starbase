@@ -75,6 +75,9 @@ pub async fn route(
     if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {
         return Some(super::people::route(app, m, p, q, me, body).await);
     }
+    if m == "GET" && p.len() == 2 && p[1] == "background" {
+        return Some(super::progress::route(app, me).await);
+    }
     if p.len() >= 2 && p[1] == "tags" {
         return Some(super::tags_api::route(app, m, p, me, body).await);
     }

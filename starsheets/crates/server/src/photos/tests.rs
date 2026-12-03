@@ -646,6 +646,8 @@ mod lookalike_route_tests;
 mod people_merge_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
+#[path = "progress_route_tests.rs"]
+mod progress_route_tests;
 #[path = "scan_now_tests.rs"]
 mod scan_now_tests;
 #[path = "shared_albums_tests.rs"]

@@ -1556,7 +1556,15 @@ fn scan_count(st: &Json) -> Option<(&'static str, u64, u64)> {
 /// "Finding faces · 7,120 of 18,730 pictures" (null when no scan runs).
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 fn scan_words(st: &Json) -> Json {
-    scan_count(st).map_or(Json::Null, |(what, done, all)| json!(format!("{what} · {} of {}", starbase_design::ui::thousands(done), pictures(all))))
+    scan_count(st).map_or(Json::Null, |(what, done, all)| {
+        let mut words = format!("{what} · {} of {}", starbase_design::ui::thousands(done), pictures(all));
+        match st["progress"]["eta"].as_str() {
+            Some("less than 5 min") => words.push_str(". Less than 5 min left."),
+            Some(e) => words.push_str(&format!(". About {e} left.")),
+            None => {}
+        }
+        json!(words)
+    })
 }
 
 /// The scan meta line and the progress line under it; false (nothing drawn) when no scan runs.
@@ -1811,6 +1819,10 @@ mod tests {
         assert_eq!(people_view(&done, false), PeopleView::Empty);
         assert_eq!(scan_words(&scanning), "Finding faces · 7,120 of 18,730 pictures");
         assert_eq!(scan_words(&done), Json::Null);
+        let timed = json!({"on": true, "progress": {"done": 7120, "all": 18730, "eta": "3 h"}});
+        assert_eq!(scan_words(&timed), "Finding faces · 7,120 of 18,730 pictures. About 3 h left.");
+        let soon = json!({"on": true, "progress": {"done": 7120, "all": 18730, "eta": "less than 5 min"}});
+        assert_eq!(scan_words(&soon), "Finding faces · 7,120 of 18,730 pictures. Less than 5 min left.");
         let again = json!({"on": true, "progress": {"done": 5, "all": 5, "recheck": {"done": 0, "all": 1}}});
         assert_eq!(scan_words(&again), "Checking older photos again · 0 of 1 picture");
         assert_eq!(PeopleView::Off.word(), "off");

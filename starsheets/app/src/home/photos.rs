@@ -294,6 +294,8 @@ pub(super) enum Got {
     /// How many pictures the subfolders of an empty folder hold.
     Below(String, usize),
     Switched,
+    /// The background work answer (`api/photos/background`, card 194).
+    Background(Json),
     /// The whole-library listing, asked only for the tree's per-folder counts.
     Counted(Json),
     Image(Key, Option<egui::ColorImage>),
@@ -542,6 +544,9 @@ pub(super) struct PhotoMode {
     /// The header had no room for Slideshow last frame: it is the ⋮ menu's last row instead
     /// (card 170 mockup frame 06).
     pub slideshow_in_menu: bool,
+    /// The last `api/photos/background` answer and when it was asked (egui seconds; negative: never).
+    pub bg: Json,
+    pub bg_asked: f64,
     /// The count the grid bar drew this frame (test hook: the count must show once).
     bar_count: Option<String>,
     /// The tree's switch side, remembered (None: not read from the settings yet).
@@ -627,6 +632,8 @@ impl Default for PhotoMode {
             counts_asked: false,
             header_count: None,
             slideshow_in_menu: false,
+            bg: Json::Null,
+            bg_asked: -1e9,
             bar_count: None,
             tree_side: None,
             out: Vec::new(),
@@ -972,6 +979,7 @@ impl PhotoMode {
         got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for g in got {
             match g {
+                Got::Background(v) => self.bg = v,
                 Got::Cards(t, v) => {
                     self.alb.take_cards(t, &v);
                     if t == albums::Tab::Albums {
@@ -2384,4 +2392,61 @@ fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
         }
     }
     c
+}
+
+impl PhotoMode {
+    /// Ask how far face-finding and AI tags have got: every 30 s while work runs, every 5 min
+    /// otherwise (card 194).
+    pub(super) fn background_poll(&mut self, ctx: &egui::Context, store: &Backend) {
+        let now = ctx.input(|i| i.time);
+        let every = if self.bg["phase"].is_string() { 30.0 } else { 300.0 };
+        if now - self.bg_asked >= every {
+            self.bg_asked = now;
+            albums::get(ctx, store, &self.library_inbox, "api/photos/background", Got::Background);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(every));
+    }
+
+    /// The line next to the count on Photos home, or none when nothing is running.
+    pub(super) fn progress_line(&self) -> Option<String> {
+        progress_words(&self.bg)
+    }
+}
+
+/// "Finding faces: 3,085 left, about 3 h" and its siblings; none when no work runs.
+pub(super) fn progress_words(bg: &Json) -> Option<String> {
+    let n = |k: &str| starbase_design::ui::thousands(bg[k].as_u64().unwrap_or(0));
+    let eta = bg["eta"].as_str();
+    let what = match bg["phase"].as_str()? {
+        "faces" => "Finding faces",
+        "recheck" => "Checking older photos again",
+        "tags" => "Adding AI tags",
+        "model" => return Some("AI tags: waiting for the picture model to download".to_string()),
+        _ => return None,
+    };
+    if bg["paused"].as_bool() == Some(true) {
+        return Some(format!("{what}: paused, {} left", n("left")));
+    }
+    Some(match eta {
+        Some(e) => format!("{what}: {} left, about {e}", n("left")),
+        None => format!("{what}: {} left", n("left")),
+    })
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::progress_words;
+    use serde_json::json;
+
+    #[test]
+    fn the_line_for_each_phase() {
+        let w = |v| progress_words(&v);
+        assert_eq!(w(json!({"phase": "faces", "left": 3085, "eta": "3 h"})).unwrap(), "Finding faces: 3,085 left, about 3 h");
+        assert_eq!(w(json!({"phase": "faces", "left": 3085, "eta": null})).unwrap(), "Finding faces: 3,085 left");
+        assert_eq!(w(json!({"phase": "tags", "left": 12, "eta": "2 h"})).unwrap(), "Adding AI tags: 12 left, about 2 h");
+        assert_eq!(w(json!({"phase": "faces", "left": 9, "paused": true, "eta": null})).unwrap(), "Finding faces: paused, 9 left");
+        assert_eq!(w(json!({"phase": "model"})).unwrap(), "AI tags: waiting for the picture model to download");
+        assert_eq!(w(json!({"phase": null, "left": 0})), None);
+        assert_eq!(w(json!(null)), None);
+    }
 }
