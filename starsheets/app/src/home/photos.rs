@@ -1318,7 +1318,7 @@ impl PhotoMode {
                 let was = self.pics.iter().find(|p| p.id == id).map_or(4.0 / 3.0, |p| self.ratio_of(p));
                 self.edited(&id, v);
                 self.ratios.insert(id.clone(), 1.0 / was);
-        self.ratios_gen += 1;
+                self.ratios_gen += 1;
                 self.turning.1.push(super::undo::Step::Rotate { id, left });
             }
             Err(e) => self.error = Some(format!("Couldn't turn the picture: {e}")),
@@ -1518,7 +1518,15 @@ impl PhotoMode {
     fn flat_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend) -> Option<(usize, Hit)> {
         let width = (ui.available_width() - house::SCROLL_ROOM).max(80.0);
         let id = |p: Option<&Pic>| p.map(|p| p.id.clone()).unwrap_or_default();
-        let key = (width.to_bits(), self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), self.ratios.len(), self.ratios_gen);
+        let key = (
+            width.to_bits(),
+            self.pics.as_ptr() as usize,
+            self.pics.len(),
+            id(self.pics.first()),
+            id(self.pics.last()),
+            self.ratios.len(),
+            self.ratios_gen,
+        );
         let layout = match self.flat.as_ref().filter(|f| f.0 == key) {
             Some(f) => f.1.clone(),
             None => {
@@ -1638,7 +1646,7 @@ impl PhotoMode {
             let listed = justify::ratio(self.pics[i].width, self.pics[i].height);
             if self.ratios.get(&id).map_or((real / listed - 1.0).abs() > 0.02, |r| (real / r - 1.0).abs() > 0.02) {
                 self.ratios.insert(id, real);
-        self.ratios_gen += 1;
+                self.ratios_gen += 1;
             }
         } else if self.pics[i].is_video() {
             painter.rect_filled(rect, 0, crate::theme::rgb(starbase_design::current::photos::VIDEO_BOX));

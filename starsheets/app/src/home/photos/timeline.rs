@@ -288,7 +288,8 @@ impl super::PhotoMode {
         let okey = (self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), offset, self.newest_first);
         if self.dated.order_key != okey {
             order(&mut self.pics, offset, self.newest_first);
-            self.dated.order_key = (self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), offset, self.newest_first);
+            self.dated.order_key =
+                (self.pics.as_ptr() as usize, self.pics.len(), id(self.pics.first()), id(self.pics.last()), offset, self.newest_first);
         }
         let avail = ui.available_rect_before_wrap();
         let width = grid_width(avail.width());

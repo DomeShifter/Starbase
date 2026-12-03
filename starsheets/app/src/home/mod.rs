@@ -458,6 +458,9 @@ struct ListingKey {
     place: String,
 }
 
+/// What `contents()` was worked out for: the search key, scope_all, mixed (card 191).
+type ShownKey = (SearchKey, bool, bool);
+
 #[derive(Clone, PartialEq, Default)]
 struct SearchKey {
     listing: ListingKey,
@@ -478,7 +481,7 @@ struct Memo {
     /// How many times a search really went through the listing (test hook: an idle frame adds none).
     search_runs: usize,
     /// `contents()` for the folder shown: (search key, scope_all, mixed) → folders, files.
-    shown: Option<((SearchKey, bool, bool), Vec<FolderRow>, Vec<FileRow>)>,
+    shown: Option<(ShownKey, Vec<FolderRow>, Vec<FileRow>)>,
 }
 
 /// At most this many folders and this many files are shown for a search (card 184: typing one
