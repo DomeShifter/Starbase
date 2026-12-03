@@ -146,6 +146,10 @@ def run(br, testn, apps, theme, widths):
                 go(s, "docs" if "docs" in apps else "slides")
                 s.click_text("account:avatar")
                 s.click_text("account:row:security")
+                # Docs/Slides send the browser to Drive's address; the test hook needs `test`, which that
+                # address drops, so assert the address and reopen it with &test added (rules: re-add it).
+                s.pg.wait_for_url("**/?account=security*", timeout=20000)
+                s.pg.goto(s.base + "/?account=security&test", wait_until="commit")
                 time.sleep(2)
                 for t in SECTIONS:
                     need(s, t)
@@ -172,7 +176,7 @@ def run(br, testn, apps, theme, widths):
         step(f"{br}/{theme} Sign out goes to the sign-in page", signout)
 
 
-if __name__ == "__main__":
+def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--testn", type=int, required=True)
     ap.add_argument("--apps", default="drive,photos,kanban,notes,sheets,docs,slides")
@@ -185,3 +189,12 @@ if __name__ == "__main__":
             run(b, a.testn, a.apps.split(","), th, [int(w) for w in a.widths.split(",")])
     print(f"{sum(res)}/{len(res)} passed", flush=True)
     sys.exit(0 if res and all(res) else 1)
+
+
+if __name__ == "__main__":
+    # Ships itself to the browser box (CT105 or the FW16) and runs under xvfb, like two-step-input.py.
+    if "--remote" in sys.argv: sys.argv.remove("--remote"); main()
+    else:
+        import starbase_ui as ui
+        sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/v215-menu",
+                                 shots_to=os.path.expanduser("~/.cache/starbase-shots/b215")))

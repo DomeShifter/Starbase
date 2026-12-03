@@ -3526,7 +3526,9 @@ impl Account {
         let mut close = false;
         let tall = (ctx.content_rect().height() - 160.0).max(240.0);
         house::dialog(ctx, "starsheets_security", 560.0, "Sign-in and security", Some(&mut close), |ui| {
-            egui::ScrollArea::vertical().max_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+            // min_scrolled_height too: inside a Modal the space below the window's last position caps
+            // the box (it stayed ~240 px and hid Two-step and Your devices); auto_shrink trims it to the content.
+            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
                 let r = ui.scope(|ui| self.change_password(ctx, Some(ui))).response;
                 house::target(ui.ctx(), "security:password", r.rect);
                 house::gap(ui);
