@@ -99,7 +99,7 @@ fn labels_never_overlap_and_the_ends_stay() {
                 assert_eq!(lay.labels.first().map(|l| l.text.as_str()), Some(first.as_str()), "{what}: newest");
                 let last = lay.seg_y[segs.len() - 12].0;
                 if n > 1 && last - lay.seg_y[0].0 >= LABEL_GAP + 1.0 {
-                    let oldest = years[n - 1].to_string();
+                    let oldest = years[years.len() - 1].to_string();
                     assert!(lay.labels.iter().any(|l| l.text == oldest), "{what}: oldest missing");
                 }
             }
