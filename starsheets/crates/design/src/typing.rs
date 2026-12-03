@@ -42,19 +42,24 @@ pub fn consume_escape(ctx: impl Borrow<Context>) -> bool {
 mod tests {
     use super::*;
 
+    fn frame(ctx: &Context, raw: egui::RawInput, f: impl FnOnce(&mut egui::Ui)) {
+        let mut out = ctx.run_ui(raw, f);
+        out.textures_delta.clear();
+    }
+
     fn press(ctx: &Context) -> bool {
         let mut raw = egui::RawInput::default();
         raw.events.push(egui::Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
         remember(ctx);
         let mut got = false;
-        let _ = ctx.run_ui(raw, |ui| got = escape(ui.ctx()));
+        frame(ctx, raw, |ui| got = escape(ui.ctx()));
         got
     }
 
     #[test]
     fn escape_alone_counts() {
         let ctx = Context::default();
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        frame(&ctx, Default::default(), |_| {});
         assert!(press(&ctx));
     }
 
@@ -63,18 +68,18 @@ mod tests {
         let ctx = Context::default();
         let mut text = String::new();
         let id = Id::unique("box");
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        frame(&ctx, Default::default(), |ui| {
             ui.add(egui::TextEdit::singleline(&mut text).id(id));
         });
         ctx.memory_mut(|m| m.request_focus(id));
-        let _ = ctx.run_ui(Default::default(), |ui| {
+        frame(&ctx, Default::default(), |ui| {
             ui.add(egui::TextEdit::singleline(&mut text).id(id));
         });
         assert!(ctx.text_edit_focused(), "box has the focus");
         assert!(!press(&ctx), "Escape inside the box is not a close");
         // the next, quiet frame: focus is gone, typing is over
         remember(&ctx);
-        let _ = ctx.run_ui(Default::default(), |_| {});
+        frame(&ctx, Default::default(), |_| {});
         assert!(!is_typing(&ctx));
         assert!(press(&ctx), "a second Escape now closes");
     }
