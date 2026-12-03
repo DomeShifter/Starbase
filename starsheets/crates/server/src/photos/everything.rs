@@ -34,19 +34,47 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     };
     let t1 = Instant::now();
     let (body, rows) = match reply {
-        Reply::Full { stamp, photos } => {
-            let n = photos.len();
-            (
-                json!({"folder": "", "sub": true, "all": true, "full": true, "gen": stamp, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": photos, "waiting": waiting, "repaired": super::repair_note(&app.store)}),
-                n,
-            )
+        Reply::Full { stamp, photos, n } => {
+            /// The full reply, with the kept list's text put in as it is (no parsed copy).
+            #[derive(serde::Serialize)]
+            struct Full {
+                folder: &'static str,
+                sub: bool,
+                all: bool,
+                full: bool,
+                #[serde(rename = "gen")]
+                stamp: String,
+                role: &'static str,
+                enabled: bool,
+                can_enable: bool,
+                can_disable: bool,
+                photos: Box<serde_json::value::RawValue>,
+                waiting: u64,
+                repaired: Option<String>,
+            }
+            let full = Full {
+                folder: "",
+                sub: true,
+                all: true,
+                full: true,
+                stamp,
+                role: "view",
+                enabled: true,
+                can_enable: false,
+                can_disable: false,
+                photos,
+                waiting,
+                repaired: super::repair_note(&app.store),
+            };
+            (serde_json::to_vec(&full).unwrap_or_default(), n)
         }
         Reply::Changes { stamp, changed, removed } => {
             let n = changed.len() + removed.len();
-            (json!({"all": true, "full": false, "gen": stamp, "changed": changed, "removed": removed, "waiting": waiting}), n)
+            let v = json!({"all": true, "full": false, "gen": stamp, "changed": changed, "removed": removed, "waiting": waiting});
+            (serde_json::to_vec(&v).unwrap_or_default(), n)
         }
     };
-    let out = send_json(&body, 200);
+    let out = crate::send_json_bytes(body, 200);
     // One line per request (card 188 step 0): where a slow list spends its time.
     eprintln!(
         "photos all=1 user={user} rows={rows} waiting={waiting} kept={hit} access_ms={} seen_ms={} rows_ms={} json_ms={} tags_ms={} send_ms={} total_ms={}",

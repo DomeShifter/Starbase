@@ -134,11 +134,78 @@ fn access(a: &App, me: Option<&auth::User>) -> std::sync::Arc<sharing::Access> {
     sharing::Access::cached(&a.store, a.auth, me, false)
 }
 
-/// One listed picture: its index rowid, path and the reply row (stars and AI tags in).
+/// One listed picture, kept small: its reply row (stars and AI tags in) as JSON text plus the
+/// few fields the list sorts, stacks and compares on. A parsed row costs ~15x more (19,110
+/// pictures: ~110 MB parsed, ~10 MB as text), which pushed a test server past its limit (OOM).
 struct Pic {
     path: String,
-    v: Value,
+    json: Box<str>,
+    id: Box<str>,
+    name: Box<str>,
+    folder: Box<str>,
+    media: Box<str>,
+    modified: i64,
+    starred: bool,
+    taken: Option<Box<str>>,
+    /// The thumbnail key its AI words hang on.
+    v: Option<Box<str>>,
+    /// Its AI words as JSON text, to see whether they moved.
+    ai: Option<Box<str>>,
+    /// A raw file: its entry in the jpeg's `stack` (as [`stack_raw_pairs`] makes it), as JSON text.
+    stack_file: Option<Box<str>>,
 }
+
+impl Pic {
+    fn new(path: String, v: &Value) -> Pic {
+        let s = |k: &str| -> Box<str> { v[k].as_str().unwrap_or("").into() };
+        let media = s("media");
+        let stack_file = (&*media == "image/x-raw").then(|| {
+            json!({ "id": v["id"], "name": v["name"], "size": v["size"], "media": v["media"], "v": v["v"], "state": v["state"] }).to_string().into()
+        });
+        Pic {
+            json: v.to_string().into(),
+            id: s("id"),
+            name: s("name"),
+            folder: s("folder"),
+            media,
+            modified: v["modified"].as_i64().unwrap_or(0),
+            starred: v["starred"] == true,
+            taken: v["taken"].as_str().map(Into::into),
+            v: v["v"].as_str().map(Into::into),
+            ai: v.get("ai").map(|a| a.to_string().into()),
+            stack_file,
+            path,
+        }
+    }
+
+    /// The reply row, parsed (only for the few rows a poll sends).
+    fn value(&self) -> Value {
+        serde_json::from_str(&self.json).unwrap_or(Value::Null)
+    }
+
+    /// (folder, lower-case name without extension): a jpeg and its raw file share it.
+    fn stem(&self) -> (String, String) {
+        let name = &*self.name;
+        (self.folder.to_string(), name.rsplit_once('.').map_or(name, |(s, _)| s).to_lowercase())
+    }
+
+    fn bytes(&self) -> usize {
+        let o = |t: &Option<Box<str>>| t.as_ref().map_or(0, |t| t.len());
+        200 + self.path.len()
+            + self.json.len()
+            + self.id.len()
+            + self.name.len()
+            + self.folder.len()
+            + self.media.len()
+            + o(&self.taken)
+            + o(&self.v)
+            + o(&self.ai)
+            + o(&self.stack_file)
+    }
+}
+
+/// Pictures made and tagged at a time while a list is built: the parsed rows never all exist at once.
+const BATCH: usize = 1000;
 
 /// One person's kept list.
 struct Entry {
@@ -155,6 +222,32 @@ struct Entry {
     stars: HashSet<String>,
     used: Instant,
     bytes: usize,
+}
+
+impl Entry {
+    /// No list yet (`boot` 0 never matches a journal): the next request builds it.
+    fn empty() -> Entry {
+        Entry {
+            boot: 0,
+            perm: 0,
+            n: 0,
+            built_at: 0,
+            pics: HashMap::new(),
+            gone: HashMap::new(),
+            seen: HashMap::new(),
+            stars: HashSet::new(),
+            used: Instant::now(),
+            bytes: 0,
+        }
+    }
+
+    /// What the list holds, near enough, for [`CAP_BYTES`].
+    fn measure(&mut self) {
+        let pics: usize = self.pics.values().map(Pic::bytes).sum();
+        let seen: usize = self.seen.iter().map(|(p, (id, _))| 80 + p.len() + id.len()).sum();
+        let gone: usize = self.gone.values().flatten().map(|id| 60 + id.len()).sum();
+        self.bytes = pics + seen + gone;
+    }
 }
 
 type Key = (usize, String);
@@ -223,11 +316,51 @@ fn add_tags(svc: &Photos, vals: &mut [&mut Value]) {
 }
 
 /// The reply row for an index row, with the star in (tags come after, in a batch).
-fn pic_of(svc: &Photos, mut r: Row, id: &str, gps: bool, stars: &HashSet<String>) -> Pic {
+fn pic_of(svc: &Photos, mut r: Row, id: &str, gps: bool, stars: &HashSet<String>) -> (String, Value) {
     svc.video_fields(&mut r);
     let mut v = photo_json(&r, id, gps);
     v["starred"] = json!(stars.contains(&format!("f:{id}")));
-    Pic { path: r.path, v }
+    (r.path, v)
+}
+
+/// Tags a batch of reply rows, then keeps them as text. Returns the time the tags took.
+fn keep(svc: &Photos, batch: &mut Vec<(i64, (String, Value))>, pics: &mut HashMap<i64, Pic>) -> Duration {
+    let t0 = Instant::now();
+    add_tags(svc, &mut batch.iter_mut().map(|(_, (_, v))| v).collect::<Vec<_>>());
+    let took = t0.elapsed();
+    for (rowid, (path, v)) in batch.drain(..) {
+        pics.insert(rowid, Pic::new(path, &v));
+    }
+    took
+}
+
+/// Reads every kept picture's AI words again (not the `skip` ones, just read). Returns the rows
+/// whose words moved (their text is made again).
+fn retag(svc: &Photos, pics: &mut HashMap<i64, Pic>, skip: &HashSet<i64>) -> Vec<i64> {
+    if !svc.tags_on() {
+        return Vec::new();
+    }
+    let want: HashSet<String> = pics.iter().filter(|(k, _)| !skip.contains(*k)).filter_map(|(_, p)| p.v.as_deref().map(str::to_string)).collect();
+    let model = svc.tags_model();
+    let found = svc.with_db(|ix| super::tags::words_by_tag(ix, model, want.iter().map(String::as_str)));
+    let mut moved = Vec::new();
+    for (k, p) in pics.iter_mut().filter(|(k, _)| !skip.contains(*k)) {
+        let ai: Option<Box<str>> = p.v.as_deref().and_then(|v| found.get(v)).map(|w| json!(w).to_string().into());
+        if ai != p.ai {
+            let mut v = p.value();
+            match found.get(p.v.as_deref().unwrap_or("")).filter(|_| ai.is_some()) {
+                Some(w) => v["ai"] = json!(w),
+                None => {
+                    if let Some(o) = v.as_object_mut() {
+                        o.remove("ai");
+                    }
+                }
+            }
+            *p = Pic::new(std::mem::take(&mut p.path), &v);
+            moved.push(*k);
+        }
+    }
+    moved
 }
 
 /// Per-step times of one full build, for the log line (card 188 step 0).
@@ -267,18 +400,22 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
     let t0 = Instant::now();
     let seen: HashMap<String, (String, bool)> = mine.into_iter().map(|(id, path, gps)| (path, (id, gps))).collect();
     let mut pics = HashMap::with_capacity(seen.len());
+    let mut batch = Vec::with_capacity(BATCH);
+    let mut tags = Duration::ZERO;
     for r in rows {
         if let Some((id, gps)) = seen.get(&r.path) {
-            let rowid = r.id;
-            pics.insert(rowid, pic_of(svc, r, id, *gps, &stars));
+            batch.push((r.id, pic_of(svc, r, id, *gps, &stars)));
+            if batch.len() >= BATCH {
+                tags += keep(svc, &mut batch, &mut pics);
+            }
         }
     }
-    t.json_ms = t0.elapsed().as_millis();
-    let t0 = Instant::now();
-    add_tags(svc, &mut pics.values_mut().map(|p| &mut p.v).collect::<Vec<_>>());
-    t.tags_ms = t0.elapsed().as_millis();
-    let bytes = pics.values().map(|p| 400 + p.path.len() * 3).sum();
-    Entry { boot: svc.journal().boot(), perm, n, built_at: n, pics, gone: HashMap::new(), seen, stars, used: Instant::now(), bytes }
+    tags += keep(svc, &mut batch, &mut pics);
+    t.tags_ms = tags.as_millis();
+    t.json_ms = t0.elapsed().saturating_sub(tags).as_millis();
+    let mut e = Entry { boot: svc.journal().boot(), perm, n, built_at: n, pics, gone: HashMap::new(), seen, stars, used: Instant::now(), bytes: 0 };
+    e.measure();
+    e
 }
 
 /// Brings a kept list up to the journal's present. `false` = it can't be (too far behind).
@@ -287,7 +424,7 @@ fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
     if stars != e.stars {
         let moved: HashSet<&String> = stars.symmetric_difference(&e.stars).collect();
         for (rowid, p) in &e.pics {
-            if p.v["id"].as_str().is_some_and(|id| moved.contains(&format!("f:{id}"))) {
+            if moved.contains(&format!("f:{}", p.id)) {
                 j.note_photo(*rowid);
             }
         }
@@ -304,37 +441,37 @@ fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
         });
         let Some((rows, c)) = got else { return false };
         let mut fresh: HashSet<i64> = HashSet::new();
+        let mut batch = Vec::new();
         let mut found: HashMap<i64, Row> = rows.into_iter().map(|r| (r.id, r)).collect();
         for rowid in &c.rows {
             match found.remove(rowid).and_then(|r| e.seen.get(&r.path).cloned().map(|s| (r, s))) {
                 Some((r, (id, gps))) => {
                     // The index reuses a freed rowid: a different picture there means the old one left.
                     if let Some(old) = e.pics.get(rowid).filter(|o| o.path != r.path) {
-                        e.gone.entry(*rowid).or_default().push(old.v["id"].as_str().unwrap_or("").to_string());
+                        e.gone.entry(*rowid).or_default().push(old.id.to_string());
                     }
-                    e.pics.insert(*rowid, pic_of(svc, r, &id, gps, &e.stars));
+                    batch.push((*rowid, pic_of(svc, r, &id, gps, &e.stars)));
                     fresh.insert(*rowid);
+                    if batch.len() >= BATCH {
+                        keep(svc, &mut batch, &mut e.pics);
+                    }
                 }
                 None => {
                     if let Some(p) = e.pics.remove(rowid) {
-                        e.gone.entry(*rowid).or_default().push(p.v["id"].as_str().unwrap_or("").to_string());
+                        e.gone.entry(*rowid).or_default().push(p.id.to_string());
                     }
                 }
             }
         }
+        keep(svc, &mut batch, &mut e.pics);
         if c.tags {
             // Tags were read again somewhere: compare every picture's words, note the ones
             // that moved (every person's kept list then reads those rows again).
-            let before: HashMap<i64, Value> = e.pics.iter().map(|(k, p)| (*k, p.v["ai"].clone())).collect();
-            add_tags(svc, &mut e.pics.values_mut().map(|p| &mut p.v).collect::<Vec<_>>());
-            for (k, p) in &e.pics {
-                if !fresh.contains(k) && before.get(k) != Some(&p.v["ai"]) {
-                    j.note_photo(*k);
-                }
+            for k in retag(svc, &mut e.pics, &fresh) {
+                j.note_photo(k);
             }
-        } else {
-            add_tags(svc, &mut e.pics.iter_mut().filter(|(k, _)| fresh.contains(k)).map(|(_, p)| &mut p.v).collect::<Vec<_>>());
         }
+        e.measure();
         e.n = c.now;
     }
     // Three rounds and still moving (a busy writer): what is in hand is right up to `e.n`.
@@ -354,22 +491,61 @@ fn rows_by_id(ix: &super::index::Index, ids: &[i64]) -> Vec<Row> {
     out
 }
 
-/// The sort key the folder listing uses: (key, path), each made once.
-fn sorted(e: &Entry, sort: &str, desc: bool) -> Vec<Value> {
+/// The full list as JSON text: sorted as the folder listing sorts ((key, path), each made once),
+/// raw files stacked under their jpeg as [`stack_raw_pairs`] does, written straight from the
+/// kept text (no parsed copy of the list). Returns the text and how many rows it has.
+fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
     let mut all: Vec<&Pic> = e.pics.values().collect();
     all.sort_by_cached_key(|p| {
-        let secs = p.v["modified"].as_i64().unwrap_or(0);
         let k = match sort {
-            "name" => p.v["name"].as_str().unwrap_or("").to_lowercase(),
-            "modified" => format!("{secs:020}"),
-            _ => p.v["taken"].as_str().map(|t| t.chars().take(19).collect()).unwrap_or_else(|| iso(secs)),
+            "name" => p.name.to_lowercase(),
+            "modified" => format!("{:020}", p.modified),
+            _ => p.taken.as_deref().map(|t| t.chars().take(19).collect()).unwrap_or_else(|| iso(p.modified)),
         };
         (k, p.path.clone())
     });
     if desc {
         all.reverse();
     }
-    all.into_iter().map(|p| p.v.clone()).collect()
+    let mut jpegs: HashMap<(String, String), usize> = HashMap::new();
+    for (i, p) in all.iter().enumerate() {
+        if &*p.media == "image/jpeg" {
+            jpegs.entry(p.stem()).or_insert(i);
+        }
+    }
+    let mut stacks: HashMap<usize, Vec<&str>> = HashMap::new();
+    let mut hidden = HashSet::new();
+    for (i, p) in all.iter().enumerate() {
+        let Some(f) = p.stack_file.as_deref() else { continue };
+        if let Some(&j) = jpegs.get(&p.stem()) {
+            stacks.entry(j).or_default().push(f);
+            hidden.insert(i);
+        }
+    }
+    let mut out = String::with_capacity(e.pics.values().map(|p| p.json.len() + 1).sum::<usize>() + 2);
+    out.push('[');
+    let mut n = 0;
+    for (i, p) in all.iter().enumerate() {
+        if hidden.contains(&i) {
+            continue;
+        }
+        if n > 0 {
+            out.push(',');
+        }
+        n += 1;
+        match stacks.get(&i) {
+            // A row is an object: its closing brace makes way for the stack.
+            Some(s) if p.json.ends_with('}') => {
+                out.push_str(&p.json[..p.json.len() - 1]);
+                out.push_str(",\"stack\":[");
+                out.push_str(&s.join(","));
+                out.push_str("]}");
+            }
+            _ => out.push_str(&p.json),
+        }
+    }
+    out.push(']');
+    (out, n)
 }
 
 fn gen_of(e: &Entry) -> String {
@@ -390,26 +566,22 @@ fn diff(svc: &Photos, e: &Entry, since: u64) -> Option<(Vec<Value>, Vec<String>)
     let c = svc.journal().since(since)?;
     // Only what the kept list has taken in (it may be a little behind the journal).
     let rows = c.rows;
-    let stem_of = |v: &Value| {
-        let name = v["name"].as_str().unwrap_or("");
-        (v["folder"].as_str().unwrap_or("").to_string(), name.rsplit_once('.').map_or(name, |(s, _)| s).to_lowercase())
-    };
     let mut want: HashSet<(String, String)> = HashSet::new();
     let mut changed_ids: HashSet<&str> = HashSet::new();
     for r in &rows {
         if let Some(p) = e.pics.get(r) {
-            want.insert(stem_of(&p.v));
-            changed_ids.insert(p.v["id"].as_str().unwrap_or(""));
+            want.insert(p.stem());
+            changed_ids.insert(&p.id);
         }
         // The other half of a pair that lost a picture is sent again, unstacked.
         for id in e.gone.get(r).into_iter().flatten() {
-            if let Some(p) = e.pics.values().find(|p| p.v["id"].as_str() == Some(id.as_str())) {
-                want.insert(stem_of(&p.v));
+            if let Some(p) = e.pics.values().find(|p| *p.id == **id) {
+                want.insert(p.stem());
             }
         }
     }
     let changed: Vec<Value> =
-        if want.is_empty() { Vec::new() } else { e.pics.values().filter(|p| want.contains(&stem_of(&p.v))).map(|p| p.v.clone()).collect() };
+        if want.is_empty() { Vec::new() } else { e.pics.values().filter(|p| want.contains(&p.stem())).map(Pic::value).collect() };
     let changed_ids: HashSet<String> =
         changed.iter().filter_map(|v| v["id"].as_str().map(str::to_string)).chain(changed_ids.into_iter().map(str::to_string)).collect();
     let mut removed: Vec<String> = rows.iter().filter_map(|r| e.gone.get(r)).flatten().filter(|id| !changed_ids.contains(*id)).cloned().collect();
@@ -420,7 +592,8 @@ fn diff(svc: &Photos, e: &Entry, since: u64) -> Option<(Vec<Value>, Vec<String>)
 
 /// What one request gets: the full list or the changes, and how many pictures still wait.
 pub enum Reply {
-    Full { stamp: String, photos: Vec<Value> },
+    /// `photos` is the list as JSON text (an array), `n` its length.
+    Full { stamp: String, photos: Box<serde_json::value::RawValue>, n: usize },
     Changes { stamp: String, changed: Vec<Value>, removed: Vec<String> },
 }
 
@@ -437,37 +610,31 @@ pub(super) fn answer(
 ) -> (Reply, Timing, bool) {
     let key = key_of(svc, me);
     let perm = perm_key(&a.store);
+    // One slot per person, made first: a second request waits for the first one's build
+    // instead of building its own (single flight).
     let slot = {
         let mut all = kept();
         evict(&mut all);
-        all.get(&key).cloned()
+        all.entry(key).or_insert_with(|| Arc::new(Mutex::new(Entry::empty()))).clone()
     };
     let mut t = Timing::default();
-    let mut hit = false;
-    let slot = match slot {
-        Some(s) => {
-            let mut e = s.lock().unwrap_or_else(|e| e.into_inner());
-            hit = e.boot == svc.journal().boot() && e.perm == perm && refresh(svc, &mut e, stars.clone());
-            if !hit {
-                *e = build(a, svc, me, stars, perm, &mut t);
-            }
-            drop(e);
-            s
-        }
-        None => {
-            let s = Arc::new(Mutex::new(build(a, svc, me, stars, perm, &mut t)));
-            kept().insert(key, s.clone());
-            s
-        }
-    };
     let mut e = slot.lock().unwrap_or_else(|e| e.into_inner());
+    let hit = e.boot != 0 && e.boot == svc.journal().boot() && e.perm == perm && refresh(svc, &mut e, stars.clone());
+    if !hit {
+        // The old list goes before the new one is built: never two in memory at once (card 188 OOM).
+        *e = Entry::empty();
+        *e = build(a, svc, me, stars, perm, &mut t);
+    }
     e.used = Instant::now();
     let stamp = gen_of(&e);
     let asked = since.and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n && *n >= e.built_at);
     if let Some((changed, removed)) = asked.and_then(|(_, _, n)| diff(svc, &e, n)) {
         return (Reply::Changes { stamp, changed, removed }, t, hit);
     }
-    (Reply::Full { stamp, photos: stack_raw_pairs(sorted(&e, sort, desc)) }, t, hit)
+    let (text, n) = full_json(&e, sort, desc);
+    drop(e);
+    let photos = serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
+    (Reply::Full { stamp, photos, n }, t, hit)
 }
 
 /// How many pictures still wait to be read (the queue and the ones being read).
@@ -489,8 +656,8 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let mut folders: HashMap<String, u64> = HashMap::new();
         let mut fav = 0u64;
         for p in e.pics.values() {
-            *folders.entry(p.v["folder"].as_str().unwrap_or("").to_string()).or_default() += 1;
-            fav += u64::from(p.v["starred"] == true);
+            *folders.entry(p.folder.to_string()).or_default() += 1;
+            fav += u64::from(p.starred);
         }
         Some(json!({"folders": folders, "favourites": fav, "total": e.pics.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
     })
@@ -499,5 +666,36 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         Ok(Some(v)) => send_json(&v, 200),
         Ok(None) => send_json(&json!({"folders": {}, "favourites": 0, "total": 0, "waiting": 0}), 200),
         Err(_) => error(500, "server error"),
+    }
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    fn pic(id: &str, name: &str, media: &str, taken: &str) -> Value {
+        json!({"id": id, "name": name, "folder": "a", "media": media, "size": 1, "modified": 5, "state": "ready", "v": id, "taken": taken, "starred": false})
+    }
+
+    /// The kept text answers exactly what the parsed rows did: same order, raw file stacked under its jpeg.
+    #[test]
+    fn full_text_matches_the_parsed_list() {
+        let rows = [
+            pic("1", "b.jpg", "image/jpeg", "2020-01-02T00:00:00"),
+            pic("2", "B.CR2", "image/x-raw", "2020-01-03T00:00:00"),
+            pic("3", "c.png", "image/png", "2020-01-01T00:00:00"),
+            pic("4", "d.CR2", "image/x-raw", "2020-01-04T00:00:00"),
+        ];
+        let mut e = Entry::empty();
+        for (i, v) in rows.iter().enumerate() {
+            e.pics.insert(i as i64, Pic::new(format!("a/{}", v["name"].as_str().unwrap()), v));
+        }
+        let (text, n) = full_json(&e, "taken", false);
+        let got: Value = serde_json::from_str(&text).unwrap();
+        let want = stack_raw_pairs(vec![rows[2].clone(), rows[0].clone(), rows[1].clone(), rows[3].clone()]);
+        assert_eq!(n, 3);
+        assert_eq!(got, Value::Array(want));
+        e.measure();
+        assert!(e.bytes < 4 * 1000, "kept text is small: {}", e.bytes);
     }
 }
