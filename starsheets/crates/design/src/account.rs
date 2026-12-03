@@ -69,7 +69,8 @@ impl Action {
     }
 }
 
-const ALL: [Action; 8] = [Action::Profile, Action::Security, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
+const ALL: [Action; 8] =
+    [Action::Profile, Action::Security, Action::Password, Action::TwoStep, Action::Devices, Action::Settings, Action::People, Action::SignOut];
 
 /// The menu's rows for `me`, top to bottom: (icon, label, action). `None` = a divider. The one list
 /// every app shows (a test checks Docs/Slides/Sheets all get this from here).
@@ -153,21 +154,21 @@ pub fn rows(ui: &mut Ui, look: &Look, me: &Me, targets: &mut Vec<(String, Rect)>
     });
     // Rows start 12 px in from the menu's edge (the frame's own margin plus this).
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(ROW_INSET, 0)).show(ui, |ui| {
-    for row in row_list(me) {
-        let Some((name, label, action)) = row else {
-            ui.add_space(8.0);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, look.edge));
-            ui.add_space(8.0);
-            continue;
-        };
-        let r = crate::ui::menu_row(ui, look, icon(look, name), label, "", true);
-        targets.push((format!("account:row:{}", action.key()), r.rect));
-        targets.push((label.to_string(), r.rect));
-        if r.clicked() {
-            hit = Some(action);
+        for row in row_list(me) {
+            let Some((name, label, action)) = row else {
+                ui.add_space(8.0);
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+                ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, look.edge));
+                ui.add_space(8.0);
+                continue;
+            };
+            let r = crate::ui::menu_row(ui, look, icon(look, name), label, "", true);
+            targets.push((format!("account:row:{}", action.key()), r.rect));
+            targets.push((label.to_string(), r.rect));
+            if r.clicked() {
+                hit = Some(action);
+            }
         }
-    }
     });
     if hit.is_some() {
         ui.close();
