@@ -28,8 +28,8 @@ fn search(a: &RgbImage, b: &RgbImage) -> (Turn, Verdict) {
 }
 
 /// Fixture pairs: crops (10, 30, 50% cut, mirrored, made smaller), black and white and a strong
-/// filter are found, either way round (a crop that is also black and white is not yet: the block
-/// check rejects it, worst block 0.47 on scene 3; tuning in step 8), with the right label and about the right share cut.
+/// filter are found, either way round, with the right label and about the right share cut (crops
+/// that are also black and white: [`crop_search_finds_black_and_white_crops`]).
 #[test]
 fn crop_search_finds_crops_and_strong_filters() {
     let mut times = Vec::new();
@@ -59,11 +59,12 @@ fn crop_search_finds_crops_and_strong_filters() {
                 match cut {
                     Some(p) => {
                         assert!(shift_pct.abs_diff(p) <= 6, "scene {seed} {name}: cut {shift_pct}% (want about {p}%), corr {corr}");
-                        assert_eq!(crop_reason(t, c, shift_pct, (4, 1)), "cropped");
+                        assert_eq!(crop_reason(t, c, false, shift_pct, (4, 1)), "cropped");
                     }
                     None => {
                         assert!(shift_pct < CROP_LABEL_MIN, "scene {seed} {name}: cut {shift_pct}%");
-                        assert_eq!(crop_reason(t, c, shift_pct, (1, 1)), "colours");
+                        assert_eq!(crop_reason(t, c, false, shift_pct, (1, 1)), "colours");
+                        assert_eq!(crop_reason(t, c, true, shift_pct, (1, 1)), "colours");
                     }
                 }
             }
@@ -76,6 +77,113 @@ fn crop_search_finds_crops_and_strong_filters() {
         times[times.len() * 95 / 100],
         times[times.len() - 1]
     );
+}
+
+/// Black and white made with other mixes than ours: the plain average, the lightness of the
+/// strongest and weakest channel (a common "desaturate"), and ours (luma).
+fn average(img: &RgbImage) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y).0;
+        let v = ((p[0] as u32 + p[1] as u32 + p[2] as u32) / 3) as u8;
+        image::Rgb([v, v, v])
+    })
+}
+
+fn lightness(img: &RgbImage) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let p = img.get_pixel(x, y).0;
+        let v = ((*p.iter().max().unwrap() as u32 + *p.iter().min().unwrap() as u32) / 2) as u8;
+        image::Rgb([v, v, v])
+    })
+}
+
+/// Card 204: a crop that is also black and white joins its original, whatever mix turned it
+/// black and white, either way round, labelled "cropped bw" with about the right share cut.
+/// Before the fix the average and lightness mixes failed the block check (a crop of scene 5
+/// averaged: worst block 0.09, of scene 11 in lightness 0.43).
+#[test]
+fn crop_search_finds_black_and_white_crops() {
+    let (mut times, mut missed) = (Vec::new(), Vec::new());
+    type Mix = fn(&RgbImage) -> RgbImage;
+    let mixes: [(&str, Mix); 3] = [("luma", black_and_white), ("average", average), ("lightness", lightness)];
+    for seed in [3u64, 5, 11, 13] {
+        let o = original(seed);
+        let half = crop(&o, std::f32::consts::FRAC_1_SQRT_2, 0.5, 0.5);
+        let cases: Vec<(&str, RgbImage, u32)> = vec![
+            ("cropped 50%", half.clone(), 50),
+            ("cropped 30% corner", crop(&o, 0.8367, 0.0, 1.0), 30),
+            ("cropped 50% + half size", scaled(&half, 0.5), 50),
+            ("cropped 50% + mirrored", turn_image(&half, 2), 50),
+            ("cropped 30% + quality 40", crop(&o, 0.8367, 0.7, 0.2), 30),
+        ];
+        for (name, c, cut) in &cases {
+            for (mix, f) in mixes {
+                let mut copy = f(c);
+                if name.contains("quality") {
+                    copy = jpeg(&copy, 40);
+                }
+                for swap in [false, true] {
+                    let (a, b) = if swap { (&copy, &o) } else { (&o, &copy) };
+                    let (ta, tb) = (thumb(a, 1024), thumb(b, 1024));
+                    let start = Instant::now();
+                    let (t, v) = crop_search(&ta, &tb, false);
+                    times.push(start.elapsed());
+                    let Verdict::Same { colours, shift_pct, .. } = v else {
+                        missed.push(format!("scene {seed} {name} {mix} (swap {swap}): {v:?}"));
+                        continue;
+                    };
+                    assert!(colours, "scene {seed} {name} {mix}: colour label");
+                    assert!(shift_pct.abs_diff(*cut) <= 6, "scene {seed} {name} {mix}: cut {shift_pct}% (want about {cut}%)");
+                    assert!(mono(&tb) != mono(&ta));
+                    assert_eq!(crop_reason(t, colours, true, shift_pct, (4, 1)), "cropped bw");
+                }
+            }
+        }
+        for (mix, f) in mixes {
+            let v = search(&o, &f(&o)).1;
+            assert!(matches!(v, Verdict::Same { colours: true, .. }), "scene {seed} black and white {mix}: {v:?}");
+        }
+    }
+    times.sort();
+    eprintln!(
+        "crop search, black-and-white crops (decoded 1024 thumbnails, this build): median {:?}, p95 {:?}, max {:?}",
+        times[times.len() / 2],
+        times[times.len() * 95 / 100],
+        times[times.len() - 1]
+    );
+    assert!(missed.is_empty(), "{} of {} missed:\n{}", missed.len(), times.len(), missed.join("\n"));
+}
+
+/// Card 204 near misses: the second search (mix fitted) must not let a black-and-white copy of
+/// ANOTHER picture in: another scene, a crop of it, the subject moved, a crop of that.
+#[test]
+fn black_and_white_near_misses_stay_different() {
+    for seed in [5u64, 13] {
+        let o = original(seed);
+        let moved = scene(seed, 1600, 1200, 0.12);
+        let other = original(seed + 100);
+        for (name, b) in [
+            ("another scene", other.clone()),
+            ("a crop of another scene", crop(&other, std::f32::consts::FRAC_1_SQRT_2, 0.5, 0.5)),
+            ("subject moved", moved.clone()),
+            ("a crop with the subject moved", crop(&moved, 0.8367, 0.5, 0.5)),
+        ] {
+            for (mix, g) in [("luma", black_and_white(&b)), ("average", average(&b)), ("lightness", lightness(&b))] {
+                let v = search(&o, &g).1;
+                assert!(matches!(v, Verdict::Different(..)), "scene {seed}: {name} in {mix} accepted: {v:?}");
+                let v = search(&g, &o).1;
+                assert!(matches!(v, Verdict::Different(..)), "scene {seed}: {name} in {mix} accepted (swapped): {v:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mono_tells_black_and_white_from_colour() {
+    let o = original(3);
+    assert!(!mono(&o));
+    assert!(mono(&black_and_white(&o)));
+    assert!(mono(&jpeg(&average(&o), 40)));
 }
 
 /// Near misses must NOT match: another scene, the same scene with the subject moved (a burst or

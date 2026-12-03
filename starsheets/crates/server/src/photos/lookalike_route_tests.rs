@@ -2,7 +2,7 @@
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
 use super::http::{get, send};
-use super::lookalike_route::{Rank, best_reason, better, dismissed, label, stars, stars_with_sets, why_not};
+use super::lookalike_route::{Rank, best_reason, better, dismissed, edited, label, stars, stars_with_sets, why_not};
 use super::*;
 use crate::{Shared, auth};
 
@@ -82,6 +82,9 @@ fn ticks_and_labels() {
     assert!(why_not(true, false, false, false, false, true).unwrap().contains("shared"));
     assert_eq!(label("smaller", 0), "Smaller copy");
     assert_eq!(label("cropped", 30), "Cropped (about 30% cut)");
+    assert_eq!(label("cropped bw", 30), "Cropped (about 30% cut), black and white");
+    assert_eq!(label("cropped colours", 30), "Cropped (about 30% cut), colours changed");
+    assert!(edited("cropped bw") && edited("cropped colours") && !edited("saved"));
 }
 
 #[tokio::test]

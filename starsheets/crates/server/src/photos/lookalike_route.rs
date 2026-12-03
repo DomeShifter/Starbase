@@ -240,13 +240,15 @@ pub fn label(reason: &str, crop_pct: i64) -> String {
         "colours" => "Colours changed".into(),
         "turned" => "Turned sideways".into(),
         "cropped" => format!("Cropped (about {crop_pct}% cut)"),
+        "cropped bw" => format!("Cropped (about {crop_pct}% cut), black and white"),
+        "cropped colours" => format!("Cropped (about {crop_pct}% cut), colours changed"),
         _ => "Same picture".into(),
     }
 }
 
 /// True for reasons that mean someone changed the picture (the group is "Edited or cropped").
 pub fn edited(reason: &str) -> bool {
-    reason == "colours" || reason == "cropped"
+    matches!(reason, "colours" | "cropped" | "cropped bw" | "cropped colours")
 }
 
 /// Why a copy is not ticked for the Bin (None: ticked).

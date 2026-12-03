@@ -176,7 +176,9 @@ const ROW_H: f32 = 22.0;
 /// BUTTON_HEIGHT minimum, so a ROW_H row let it hang 14 px out of the tile and a wrapped row started
 /// 2 px under it (measured 2026-12-02: link rect 36 px tall).
 const LINK_H: f32 = house::BUTTON_HEIGHT;
-const TILE_H: f32 = PIC_H + house::XS + 2.0 + 2.0 * LINE + house::XS + ROW_H + LINK_H;
+/// Lines kept for the reason under the size line (every tile keeps both, so ticks line up in a row).
+const WHY_ROWS: usize = 2;
+const TILE_H: f32 = PIC_H + house::XS + 2.0 + (1.0 + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H;
 
 enum Act {
     Open(usize, usize),
@@ -411,7 +413,7 @@ impl PhotoMode {
             let r = ui.new_child(egui::UiBuilder::new().max_rect(at)).add(starbase_design::ui::chip(look, "Best copy", true));
             house::target(&ctx, &format!("look:badge:{gi}"), r.rect);
         }
-        // Two text lines LINE apart, painted (not widgets: nothing steals the picture's click).
+        // Text lines LINE apart, painted (not widgets: nothing steals the picture's click).
         let font = egui::FontId::proportional(house::NOTE);
         let y0 = rect.bottom() + house::XS + 2.0;
         let size = format!("{} × {} · {}", p.w, p.h, human(p.pic.size));
@@ -420,11 +422,18 @@ impl PhotoMode {
         if !p.copies.is_empty() {
             why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });
         }
-        painter.text(egui::pos2(tile.left(), y0 + LINE), egui::Align2::LEFT_TOP, why, font.clone(), theme::text_dim());
+        // The reason wraps onto up to WHY_ROWS lines inside the tile (it was clipped at the tile edge:
+        // "Cropped (about 30% cut), black ar", verify 2026-12-03); anything longer ends in "…".
+        let mut job = egui::text::LayoutJob::simple(why, font.clone(), theme::text_dim(), TILE_W);
+        job.wrap.max_rows = WHY_ROWS;
+        let galley = painter.layout_job(job);
+        let why_rect = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + LINE), galley.size());
+        house::target(&ctx, &format!("look:why:{gi}:{pi}"), why_rect);
+        painter.galley(why_rect.min, galley, theme::text_dim());
         if p.best {
             return act;
         }
-        let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + 2.0 * LINE + house::XS), vec2(TILE_W, ROW_H));
+        let tick_row = egui::Rect::from_min_size(egui::pos2(tile.left(), y0 + (1.0 + WHY_ROWS as f32) * LINE + house::XS), vec2(TILE_W, ROW_H));
         let link_row = egui::Rect::from_min_size(tick_row.left_bottom(), vec2(TILE_W, LINK_H));
         // Rows are child Uis (new_child), never scope_builder/put: those allocate in the tile row and
         // move its cursor back, so the next tile was drawn over this one (verify 2026-12-02).

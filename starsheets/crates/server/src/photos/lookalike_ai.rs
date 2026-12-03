@@ -209,13 +209,124 @@ fn work_copy(img: &RgbImage) -> RgbImage {
 /// crop of the other, maybe mirrored, smaller or with its colours changed? The answer's
 /// `shift_pct` is how much of the larger picture's area the crop cut; the turn maps the smaller
 /// one onto the larger (0 or 2, mirrored). `flat`: either is flat (G4).
+///
+/// Black and white (card 204): our grey copy (`grey`) weighs red, green and blue one way; an
+/// editor that turned a copy black and white may have used another mix (the plain average, the
+/// lightness of max and min, one channel), and then edges between colours of about the same
+/// brightness differ and the block check fails (a crop of scene 5 averaged: worst block 0.09).
+/// So when exactly one side has no colour and the first search says Different, the mix is fitted
+/// on that search's best overlap (least squares, see [`fit_mix`]) and the search runs once more
+/// with the colour side in that mix, counting only blocks with clear edges ([`MONO_DETAIL`], [`MONO_B_MIN`]).
+/// Other pairs cost nothing extra.
 pub fn crop_search(a: &RgbImage, b: &RgbImage, flat: bool) -> (Turn, Verdict) {
     let (wa, wb) = (work_copy(a), work_copy(b));
+    let (turn, verdict, cover) = search_once(&wa, &wb, flat, (DETAIL, B_MIN));
+    if matches!(verdict, Verdict::Same { .. }) {
+        return (turn, verdict);
+    }
+    let (ma, mb) = (mono(&wa), mono(&wb));
+    if ma == mb {
+        return (turn, verdict);
+    }
+    let Some((part, shrunk, big_is_a)) = cover else { return (turn, verdict) };
+    // `part` is cut from the larger picture, `shrunk` is the smaller one at its size.
+    let part_is_mono = if big_is_a { ma } else { mb };
+    let (colour, mono_side) = if part_is_mono { (&shrunk, &part) } else { (&part, &shrunk) };
+    let Some(mix) = fit_mix(colour, mono_side) else { return (turn, verdict) };
+    let (wa, wb) = if ma { (wa, apply_mix(&wb, &mix)) } else { (apply_mix(&wa, &mix), wb) };
+    match search_once(&wa, &wb, flat, (MONO_DETAIL, MONO_B_MIN)) {
+        (t, Verdict::Same { corr, shift_pct, .. }, _) => (t, Verdict::Same { colours: true, corr, shift_pct }),
+        _ => (turn, verdict),
+    }
+}
+
+/// Mean spread between the strongest and weakest channel (of 255) under which a picture has no
+/// colour (black and white, maybe saved as JPEG again).
+const MONO_SPREAD: f32 = 3.0;
+
+/// True when `img` has no colour: black and white (or one tint of grey).
+pub fn mono(img: &RgbImage) -> bool {
+    let n = img.pixels().len().max(1) as f64;
+    let spread: f64 = img.pixels().map(|p| (p.0.iter().max().unwrap() - p.0.iter().min().unwrap()) as f64).sum();
+    ((spread / n) as f32) < MONO_SPREAD
+}
+
+/// The second search's blocks need this much detail (edge spread, grey levels; the first
+/// needs `DETAIL`, 6). Measured (card 204): with the mix fitted, a 50% crop of scene 3 averaged
+/// still failed on a block of spread 6.1 (correlation 0.41), one channel only of scene 3 on a
+/// block of 11.5 (0.42): a black-and-white copy loses the colour edges, so faint blocks are
+/// mostly resampling noise. Copies of other pictures stay Different (the near-miss tests).
+const MONO_DETAIL: f32 = 12.0;
+/// ... and each of them this much correlation (the first: `B_MIN`, 0.60). Measured: a 50% crop of
+/// scene 5 in lightness (max + min) / 2 has whole-frame correlation 0.89 but blocks of 0.50 and
+/// 0.56 at spread 12-13 (its edges are fainter and noisier than in colour).
+const MONO_B_MIN: f32 = 0.45;
+
+/// What a colour pixel adds to the mix: red, green, blue, the strongest, the weakest, 1. The
+/// common black-and-white mixes are all sums of these (luma, average, lightness, one channel).
+fn mix_terms(p: [u8; 3]) -> [f64; 6] {
+    let [r, g, b] = p.map(|v| v as f64 / 255.0);
+    [r, g, b, r.max(g).max(b), r.min(g).min(b), 1.0]
+}
+
+/// The mix that best turns `colour` into `mono` (same size, the same place): least squares
+/// over every pixel, a little ridge so a picture with few colours still solves. None when it
+/// cannot be solved.
+fn fit_mix(colour: &RgbImage, mono: &RgbImage) -> Option<[f64; 6]> {
+    let mut m = [[0f64; 7]; 6];
+    for (c, g) in colour.pixels().zip(mono.pixels()) {
+        let f = mix_terms(c.0);
+        let y = g.0[1] as f64 / 255.0;
+        for i in 0..6 {
+            for j in 0..6 {
+                m[i][j] += f[i] * f[j];
+            }
+            m[i][6] += f[i] * y;
+        }
+    }
+    let ridge = 1e-4 * colour.pixels().len().max(1) as f64;
+    for (i, row) in m.iter_mut().enumerate() {
+        row[i] += ridge;
+    }
+    // Gauss-Jordan with partial pivoting.
+    for col in 0..6 {
+        let piv = (col..6).max_by(|&p, &q| m[p][col].abs().total_cmp(&m[q][col].abs()))?;
+        if m[piv][col].abs() < 1e-12 {
+            return None;
+        }
+        m.swap(col, piv);
+        for row in 0..6 {
+            if row != col {
+                let k = m[row][col] / m[col][col];
+                for j in col..7 {
+                    m[row][j] -= k * m[col][j];
+                }
+            }
+        }
+    }
+    Some(std::array::from_fn(|i| m[i][6] / m[i][i]))
+}
+
+/// `img` turned black and white with `mix` (from [`fit_mix`]).
+fn apply_mix(img: &RgbImage, mix: &[f64; 6]) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let f = mix_terms(img.get_pixel(x, y).0);
+        let v = (f.iter().zip(mix).map(|(a, b)| a * b).sum::<f64>() * 255.0).round().clamp(0.0, 255.0) as u8;
+        image::Rgb([v, v, v])
+    })
+}
+
+/// The part of the larger picture the best fit covers, the smaller one at that size, and whether
+/// `a` is the larger one: what [`fit_mix`] compares.
+type Cover = Option<(RgbImage, RgbImage, bool)>;
+
+/// One crop search on work copies, in our grey mix.
+fn search_once(wa: &RgbImage, wb: &RgbImage, flat: bool, (detail, b_min): (f32, f32)) -> (Turn, Verdict, Cover) {
     // The four ways: a is the larger or the crop, the crop mirrored or not.
     let ways: Vec<(&RgbImage, RgbImage, Turn)> = [(true, 0), (true, 2), (false, 0), (false, 2)]
         .into_iter()
         .map(|(a_big, t)| {
-            let (big, small) = if a_big { (&wa, &wb) } else { (&wb, &wa) };
+            let (big, small) = if a_big { (wa, wb) } else { (wb, wa) };
             (big, super::lookalike::turn_image(small, t), t)
         })
         .collect();
@@ -255,13 +366,20 @@ pub fn crop_search(a: &RgbImage, b: &RgbImage, flat: bool) -> (Turn, Verdict) {
         }
         ds /= 2.0;
     }
-    let Some(fit) = fits.into_iter().max_by(|p, q| p.corr.total_cmp(&q.corr)) else { return (0, Verdict::Different("edges", 0.0)) };
+    let Some(fit) = fits.into_iter().max_by(|p, q| p.corr.total_cmp(&q.corr)) else { return (0, Verdict::Different("edges", 0.0), None) };
     let turn = ways[fit.way].2;
+    let (cw, ch) = size(fit.way, fit.s);
+    // Colours: the crop against the part of the larger picture it covers.
+    let (bigc, smallc) = (ways[fit.way].0, &ways[fit.way].1);
+    let (bw, bh) = bigc.dimensions();
+    let (px, py) = ((fit.x.max(0) as u32).min(bw - 1), (fit.y.max(0) as u32).min(bh - 1));
+    let part = imageops::crop_imm(bigc, px, py, cw.min(bw - px), ch.min(bh - py)).to_image();
+    let shrunk = imageops::resize(smallc, part.width(), part.height(), imageops::FilterType::Triangle);
+    let big_is_a = fit.way < 2;
     if fit.corr < C_MIN {
-        return (turn, Verdict::Different("edges", fit.corr.max(0.0)));
+        return (turn, Verdict::Different("edges", fit.corr.max(0.0)), Some((part, shrunk, big_is_a)));
     }
     // Block check on the fit: every 8 x 8 block with detail must agree too.
-    let (cw, ch) = size(fit.way, fit.s);
     let small = edges_at(&greys[fit.way].1, (cw, ch), 1);
     let big = &pyramids[fit.way][LEVELS.len() - 1];
     let (x0, y0, x1, y1) = overlap(&small, big, fit.x, fit.y);
@@ -270,34 +388,35 @@ pub fn crop_search(a: &RgbImage, b: &RgbImage, flat: bool) -> (Turn, Verdict) {
         for bx in 0..8 {
             let r = (x0 + (x1 - x0) * bx / 8, y0 + (y1 - y0) * by / 8, x0 + (x1 - x0) * (bx + 1) / 8, y0 + (y1 - y0) * (by + 1) / 8);
             let (c, spread) = ncc(&small, big, fit.x, fit.y, r);
-            if spread >= DETAIL {
+            if spread >= detail {
                 detailed += 1;
                 worst = worst.min(c);
             }
         }
     }
-    if worst < B_MIN {
-        return (turn, Verdict::Different("moved", worst));
+    if worst < b_min {
+        return (turn, Verdict::Different("moved", worst), Some((part, shrunk, big_is_a)));
     }
     if flat && (detailed as f32) < FLAT_DETAIL_SHARE * 64.0 {
-        return (turn, Verdict::Different("flat", fit.corr));
+        return (turn, Verdict::Different("flat", fit.corr), None);
     }
-    // Colours: the crop against the part of the larger picture it covers.
-    let (bigc, smallc) = (ways[fit.way].0, &ways[fit.way].1);
-    let (bw, bh) = bigc.dimensions();
-    let (px, py) = ((fit.x.max(0) as u32).min(bw - 1), (fit.y.max(0) as u32).min(bh - 1));
-    let part = imageops::crop_imm(bigc, px, py, cw.min(bw - px), ch.min(bh - py)).to_image();
-    let shrunk = imageops::resize(smallc, part.width(), part.height(), imageops::FilterType::Triangle);
     let (sa, sb) = (colour_stats(&part), colour_stats(&shrunk));
     let colours = (0..3).any(|i| (sa[i] - sb[i]).abs() > COLOUR_DIFF) || (sa[3] - sb[3]).abs() > SAT_DIFF;
     let kept = (cw * ch) as f32 / (bw * bh) as f32;
-    (turn, Verdict::Same { colours, corr: fit.corr, shift_pct: ((1.0 - kept) * 100.0).round().max(0.0) as u32 })
+    (turn, Verdict::Same { colours, corr: fit.corr, shift_pct: ((1.0 - kept) * 100.0).round().max(0.0) as u32 }, None)
 }
 
 /// The label of a pair the crop search confirmed: "cropped" when it cut at least
-/// [`CROP_LABEL_MIN`] percent, else as for a same-frame copy ("colours", "turned", ...).
-pub fn crop_reason(turn: Turn, colours: bool, crop_pct: u32, pixels: (u64, u64)) -> &'static str {
-    if crop_pct >= CROP_LABEL_MIN { "cropped" } else { super::lookalike::reason(turn, colours, pixels) }
+/// [`CROP_LABEL_MIN`] percent ("cropped bw" when one side is also black and white, `bw`, and
+/// "cropped colours" when its colours changed otherwise), else as for a same-frame copy
+/// ("colours", "turned", ...).
+pub fn crop_reason(turn: Turn, colours: bool, bw: bool, crop_pct: u32, pixels: (u64, u64)) -> &'static str {
+    match (crop_pct >= CROP_LABEL_MIN, colours, bw) {
+        (true, _, true) => "cropped bw",
+        (true, true, false) => "cropped colours",
+        (true, false, false) => "cropped",
+        _ => super::lookalike::reason(turn, colours, pixels),
+    }
 }
 
 impl Photos {
