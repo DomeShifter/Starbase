@@ -915,6 +915,18 @@ thread_local! {
     static SETTINGS_RECT: std::cell::Cell<Option<egui::Rect>> = const { std::cell::Cell::new(None) };
 }
 
+/// The room a Settings tab's scroll area has under the title and tabs.
+fn settings_room(ctx: &egui::Context) -> f32 {
+    SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0
+}
+
+/// A Settings tab's one scroll area (card 205): the shared dialog scroll bar, its rect for the test hook.
+fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mut Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
+    let out = starbase_design::ui::dialog_scroll(ui, area, body);
+    house::target(ui.ctx(), "settings:scroll", out.inner_rect);
+    out
+}
+
 /// Settings tabs (card 116 A3: Server and Storage are sections of Folders now).
 /// Settings tab shown at each place, by its number inside (0 Appearance, 1 Photos, 2 Folders, 3 Backups).
 const TAB_ORDER: [usize; 4] = [0, 2, 1, 3];
@@ -928,8 +940,10 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
     let height = SETTINGS_HEIGHT.min((screen.height() - 160.0).max(240.0));
     house::dialog(ctx, "starsheets_settings", SETTINGS_WIDTH, "Settings", Some(close), |ui| {
         let top = ui.min_rect().top();
-        // A tab taller than the dialog scrolls inside it, so the dialog always fits the window.
-        let out = egui::ScrollArea::vertical().max_height(height - 56.0).auto_shrink([false, true]).show(ui, body).inner;
+        // The title and tabs stay put; each tab scrolls its own content in ONE scroll area
+        // (`settings_scroll`), so the dialog always fits the window. A scroll area round the whole
+        // body as well drew two bars, in two broken pieces (card 205).
+        let out = body(ui);
         // Pad the body so the dialog is `height` tall in all (title row + tabs + content).
         let used = ui.min_rect().bottom() - top;
         if used < height {
@@ -942,6 +956,8 @@ fn settings_dialog<R>(ctx: &egui::Context, close: &mut bool, body: impl FnOnce(&
                 "width": r.width(),
                 "height": r.height(),
                 "centreOffset": [r.center().x - screen.center().x, (r.center().y + 20.0) - screen.center().y],
+                // Card 205: the scroll handle colour drawn in this look ([r, g, b]).
+                "scrollHandle": &starbase_design::ui::dialog_scroll_handle(ui.visuals().dark_mode).to_array()[..3],
             })
         });
         out
@@ -1792,7 +1808,8 @@ impl Account {
                 return;
             }
             if self.settings_tab == 0 {
-                if let Some(picked) = crate::appearance::ui(ui) {
+                let area = egui::ScrollArea::vertical().id_salt("settings-appearance").max_height(settings_room(ctx)).auto_shrink([false, true]);
+                if let Some(picked) = settings_scroll(ui, area, crate::appearance::ui).inner {
                     // Saved to the account; this browser keeps a copy for the next load (and offline).
                     let body = serde_json::to_vec(&json!({ "scheme": picked.word() })).ok();
                     wasm_bindgen_futures::spawn_local(async move {
@@ -1803,8 +1820,8 @@ impl Account {
                 self.folders_ui(ui, ctx);
             } else {
                 // Scrolls inside the fixed-height dialog when the window is short.
-                let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0;
-                egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| self.photos_settings_ui(ui, ctx));
+                let area = egui::ScrollArea::vertical().id_salt("settings-photos").max_height(settings_room(ctx)).auto_shrink([false, true]);
+                settings_scroll(ui, area, |ui| self.photos_settings_ui(ui, ctx));
             }
             self.messages(ui);
         });
@@ -1917,7 +1934,7 @@ impl Account {
         let pending = owner && self.storage_pending();
         let bar_h = if pending { 44.0 } else { 0.0 };
         // One scroll area under the fixed title and tabs; it leaves room for the sticky Save bar.
-        let room = SETTINGS_HEIGHT.min((ctx.content_rect().height() - 160.0).max(240.0)) - 150.0 - strip_h - bar_h;
+        let room = settings_room(ctx) - strip_h - bar_h;
         let mut area = egui::ScrollArea::vertical()
             .id_salt("settings-folders")
             .max_height(room)
@@ -1928,7 +1945,7 @@ impl Account {
         }
         let mut tops = [0.0f32; 3];
         let mut own_bar = None;
-        let out = area.show(ui, |ui| {
+        let out = settings_scroll(ui, area, |ui| {
             let origin = ui.min_rect().top();
             self.shared_notes_ui(ui, ctx);
             tops[0] = ui.cursor().top() - origin;
@@ -2736,117 +2753,121 @@ impl Account {
                 return;
             }
             let enabled = v["enabled"].as_bool().unwrap_or(true);
-            ui.horizontal(|ui| {
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    let (track, response) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
-                    let fill = if enabled { house::house_look().accent } else { theme::text_dim() };
-                    ui.painter().rect_filled(track, 12.0, fill);
-                    let x = if enabled { track.right() - 12.0 } else { track.left() + 12.0 };
-                    ui.painter().circle_filled(egui::pos2(x, track.center().y), 8.0, Color32::WHITE);
-                    if response.has_focus() || response.hovered() {
-                        ui.painter().rect_stroke(track.expand(2.0), 14.0, egui::Stroke::new(1.0, fill), egui::StrokeKind::Outside);
-                    }
-                    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), enabled, "Enable backups"));
-                    house::target(ctx, "settings:backups-enabled", track);
-                    if response.clicked() {
-                        master = Some(!enabled);
-                    }
+            // One scroll area for the whole tab (card 205); the buttons stay below it.
+            let area = egui::ScrollArea::vertical().id_salt("settings-backups").max_height(settings_room(ctx) - 56.0).auto_shrink([false, true]);
+            settings_scroll(ui, area, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_enabled_ui(!self.busy, |ui| {
+                        let (track, response) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
+                        let fill = if enabled { house::house_look().accent } else { theme::text_dim() };
+                        ui.painter().rect_filled(track, 12.0, fill);
+                        let x = if enabled { track.right() - 12.0 } else { track.left() + 12.0 };
+                        ui.painter().circle_filled(egui::pos2(x, track.center().y), 8.0, Color32::WHITE);
+                        if response.has_focus() || response.hovered() {
+                            ui.painter().rect_stroke(track.expand(2.0), 14.0, egui::Stroke::new(1.0, fill), egui::StrokeKind::Outside);
+                        }
+                        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), enabled, "Enable backups"));
+                        house::target(ctx, "settings:backups-enabled", track);
+                        if response.clicked() {
+                            master = Some(!enabled);
+                        }
+                    });
+                    house::text(ui, if enabled { "Backups on" } else { "Backups off" });
                 });
-                house::text(ui, if enabled { "Backups on" } else { "Backups off" });
-            });
-            if !enabled {
-                house::note(ui, "Scheduled and manual backups are off. Existing backups can still be restored.");
-            }
-            house::note(
-                ui,
-                "Starbase can back up files, versions, the bin and accounts daily to a folder you choose: best a disk or NAS share that isn't the one your files are on. Backups are locked with a recovery key.",
-            );
-            house::gap(ui);
-            if set_up {
-                let last = &v["last"];
-                if running {
-                    house::text(ui, "Backing up now…");
-                } else if let Some(w) = last["when"].as_str() {
-                    let ok = last["ok"].as_bool().unwrap_or(false);
-                    let msg = last["message"].as_str().unwrap_or("");
-                    let line = if ok { format!("Last backup: {} · {msg}", when(w)) } else { format!("The last backup failed ({}): {msg}", when(w)) };
-                    ui.label(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR }));
-                } else {
-                    house::text(ui, "No backup made yet.");
+                if !enabled {
+                    house::note(ui, "Scheduled and manual backups are off. Existing backups can still be restored.");
                 }
-                house::gap(ui);
-            }
-            house::section(ui, "Backup folder");
-            house::note(
-                ui,
-                "The whole path, as the server sees it (with Docker: a disk or share mounted into the container, such as /backups). Empty the first time.",
-            );
-            ui.add_space(house::S);
-            Self::field(ui, &mut self.backup_to, "/backups", false);
-            ui.add_space(house::S);
-            house::gap(ui);
-            house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backup_on, true);
-            house::gap(ui);
-            let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
-            let labels: Vec<&str> = hours.iter().map(String::as_str).collect();
-            let zone = format!("Server time ({}).", v["timezone"].as_str().unwrap_or("UTC"));
-            let hour = &mut self.backup_hour;
-            house::setting_row(ui, "Time of day", &zone, |ui| house::select(ui, "backup_hour", 96.0, hour, &labels, &[]));
-            if !set_up || self.backup_has_old {
-                house::gap(ui);
-                house::switch_row(
-                    ui,
-                    "settings:backup-old",
-                    "That folder has backups from before",
-                    "Use my recovery key to open them.",
-                    &mut self.backup_has_old,
-                    true,
-                );
-                if self.backup_has_old {
-                    ui.add_space(house::S);
-                    Self::field(ui, &mut self.backup_old_key, "Recovery key (xxxx-xxxx-…)", false);
-                }
-            }
-            if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
-                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!(folders));
-                BACKUP_NOTE_STATE.with(|s| *s.borrow_mut() = json!({ "done": self.done, "error": self.error }));
-                house::gap(ui);
-                house::section(ui, "Extra folders");
                 house::note(
                     ui,
-                    "Folders the server's administrator connected to an account. Big folders on a NAS are usually better left to the NAS's own snapshots.",
+                    "Starbase can back up files, versions, the bin and accounts daily to a folder you choose: best a disk or NAS share that isn't the one your files are on. Backups are locked with a recovery key.",
+                );
+                house::gap(ui);
+                if set_up {
+                    let last = &v["last"];
+                    if running {
+                        house::text(ui, "Backing up now…");
+                    } else if let Some(w) = last["when"].as_str() {
+                        let ok = last["ok"].as_bool().unwrap_or(false);
+                        let msg = last["message"].as_str().unwrap_or("");
+                        let line =
+                            if ok { format!("Last backup: {} · {msg}", when(w)) } else { format!("The last backup failed ({}): {msg}", when(w)) };
+                        ui.label(RichText::new(line).size(house::BODY).color(if ok { house::GREEN } else { house::ERROR }));
+                    } else {
+                        house::text(ui, "No backup made yet.");
+                    }
+                    house::gap(ui);
+                }
+                house::section(ui, "Backup folder");
+                house::note(
+                    ui,
+                    "The whole path, as the server sees it (with Docker: a disk or share mounted into the container, such as /backups). Empty the first time.",
                 );
                 ui.add_space(house::S);
-                for (i, f) in folders.iter().enumerate() {
-                    let path = f["path"].as_str().unwrap_or("");
-                    let mut on = f["included"].as_bool().unwrap_or(true);
-                    let hint = match (on, f["network"].as_bool().unwrap_or(false)) {
-                        (true, _) => "Included in Starbase's backup",
-                        (false, true) => "Not included: on a network share, which keeps its own snapshots",
-                        (false, false) => "Not included in Starbase's backup",
-                    };
-                    let label = format!("{} › {}", f["account"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
-                    if house::switch_row(ui, &format!("backups:folder:{path}"), &label, hint, &mut on, !self.busy).changed() {
-                        folder_switch = Some((path.to_string(), on));
-                        if let Some(b) = &mut self.backup {
-                            b["folders"][i]["included"] = json!(on);
+                Self::field(ui, &mut self.backup_to, "/backups", false);
+                ui.add_space(house::S);
+                house::gap(ui);
+                house::switch_row(ui, "settings:backup-daily", "Back up every day", "Runs once a day at the time below.", &mut self.backup_on, true);
+                house::gap(ui);
+                let hours: Vec<String> = (0..24).map(|h| format!("{h:02}:00")).collect();
+                let labels: Vec<&str> = hours.iter().map(String::as_str).collect();
+                let zone = format!("Server time ({}).", v["timezone"].as_str().unwrap_or("UTC"));
+                let hour = &mut self.backup_hour;
+                house::setting_row(ui, "Time of day", &zone, |ui| house::select(ui, "backup_hour", 96.0, hour, &labels, &[]));
+                if !set_up || self.backup_has_old {
+                    house::gap(ui);
+                    house::switch_row(
+                        ui,
+                        "settings:backup-old",
+                        "That folder has backups from before",
+                        "Use my recovery key to open them.",
+                        &mut self.backup_has_old,
+                        true,
+                    );
+                    if self.backup_has_old {
+                        ui.add_space(house::S);
+                        Self::field(ui, &mut self.backup_old_key, "Recovery key (xxxx-xxxx-…)", false);
+                    }
+                }
+                if let Some(folders) = v["folders"].as_array().filter(|f| !f.is_empty()) {
+                    BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!(folders));
+                    BACKUP_NOTE_STATE.with(|s| *s.borrow_mut() = json!({ "done": self.done, "error": self.error }));
+                    house::gap(ui);
+                    house::section(ui, "Extra folders");
+                    house::note(
+                        ui,
+                        "Folders the server's administrator connected to an account. Big folders on a NAS are usually better left to the NAS's own snapshots.",
+                    );
+                    ui.add_space(house::S);
+                    for (i, f) in folders.iter().enumerate() {
+                        let path = f["path"].as_str().unwrap_or("");
+                        let mut on = f["included"].as_bool().unwrap_or(true);
+                        let hint = match (on, f["network"].as_bool().unwrap_or(false)) {
+                            (true, _) => "Included in Starbase's backup",
+                            (false, true) => "Not included: on a network share, which keeps its own snapshots",
+                            (false, false) => "Not included in Starbase's backup",
+                        };
+                        let label = format!("{} › {}", f["account"].as_str().unwrap_or(""), f["name"].as_str().unwrap_or(""));
+                        if house::switch_row(ui, &format!("backups:folder:{path}"), &label, hint, &mut on, !self.busy).changed() {
+                            folder_switch = Some((path.to_string(), on));
+                            if let Some(b) = &mut self.backup {
+                                b["folders"][i]["included"] = json!(on);
+                            }
                         }
                     }
+                } else {
+                    BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!([]));
                 }
-            } else {
-                BACKUP_FOLDERS_STATE.with(|s| *s.borrow_mut() = json!([]));
-            }
-            if set_up {
-                house::gap(ui);
-                house::section(ui, "Recovery key");
-                house::note(
-                    ui,
-                    "Backups can't be opened without it, and it is kept on this server: if the server is lost, so is the key. Keep a copy somewhere else (a password manager, or printed).",
-                );
-                ui.add_space(house::S);
-                match &key {
-                    Some(k) => {
-                        ui.horizontal(|ui| {
+                if set_up {
+                    house::gap(ui);
+                    house::section(ui, "Recovery key");
+                    house::note(
+                        ui,
+                        "Backups can't be opened without it, and it is kept on this server: if the server is lost, so is the key. Keep a copy somewhere else (a password manager, or printed).",
+                    );
+                    ui.add_space(house::S);
+                    match &key {
+                        Some(k) => {
+                            ui.horizontal(|ui| {
                             ui.label(RichText::new(k).monospace().size(house::BODY).color(theme::text()));
                             if ui.add(house::link("Copy")).clicked() {
                                 ui.ctx().copy_text(k.clone());
@@ -2862,30 +2883,35 @@ impl Account {
                                 }
                             }
                         });
-                    }
-                    None => {
-                        if ui.add(house::link("Show recovery key")).clicked() {
-                            show_key = true;
+                        }
+                        None => {
+                            if ui.add(house::link("Show recovery key")).clicked() {
+                                show_key = true;
+                            }
                         }
                     }
-                }
-                house::gap(ui);
-                house::section(ui, "Backups kept");
-                house::note(ui, "The last 7 days, 4 weeks and 12 months. Restore copies files from then into a new folder; nothing is overwritten.");
-                ui.add_space(house::S);
-                if whose.len() > 1 {
-                    ui.horizontal(|ui| {
-                        house::text(ui, "Whose files");
-                        let labels: Vec<&str> = whose.iter().map(|(l, _)| l.as_str()).collect();
-                        house::select(ui, "backup_whose", 260.0, &mut self.backup_whose, &labels, &[0, labels.len() - 2]);
-                    });
-                    house::note(ui, "Someone else's come back beside their own folder; if they have no account here, into yours, named after them.");
-                }
-                match &list {
-                    None => house::note(ui, "Loading…"),
-                    Some(l) if l.is_empty() => house::note(ui, "None yet."),
-                    Some(l) => {
-                        egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
+                    house::gap(ui);
+                    house::section(ui, "Backups kept");
+                    house::note(
+                        ui,
+                        "The last 7 days, 4 weeks and 12 months. Restore copies files from then into a new folder; nothing is overwritten.",
+                    );
+                    ui.add_space(house::S);
+                    if whose.len() > 1 {
+                        ui.horizontal(|ui| {
+                            house::text(ui, "Whose files");
+                            let labels: Vec<&str> = whose.iter().map(|(l, _)| l.as_str()).collect();
+                            house::select(ui, "backup_whose", 260.0, &mut self.backup_whose, &labels, &[0, labels.len() - 2]);
+                        });
+                        house::note(
+                            ui,
+                            "Someone else's come back beside their own folder; if they have no account here, into yours, named after them.",
+                        );
+                    }
+                    match &list {
+                        None => house::note(ui, "Loading…"),
+                        Some(l) if l.is_empty() => house::note(ui, "None yet."),
+                        Some(l) => {
                             for b in l {
                                 let id = b["id"].as_str().unwrap_or("").to_string();
                                 ui.horizontal(|ui| {
@@ -2903,10 +2929,10 @@ impl Account {
                                     });
                                 });
                             }
-                        });
+                        }
                     }
                 }
-            }
+            });
             self.messages(ui);
             let can_run = set_up && enabled;
             let labels: &[&str] = if can_run {

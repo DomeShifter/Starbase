@@ -139,6 +139,11 @@ pub mod current {
         /// The same handle (and resting widget fill) in the dark look: a light grey there hid the
         /// light tick of a ticked box (Photos > Duplicates, 2026-12-03).
         pub const SCROLL_HANDLE_DARK: Hex = 0x4A4E54;
+        /// A dialog's scroll handle (`ui::dialog_scroll`): at least 3:1 against the dialog card, so a
+        /// long Settings tab plainly scrolls (card 205; DADCE0 on white was 1.4:1).
+        pub const DIALOG_SCROLL_HANDLE: Hex = 0x80868B;
+        /// The same in the dark look (card 205: the handle was near-invisible on the 1B1D21 card).
+        pub const DIALOG_SCROLL_HANDLE_DARK: Hex = 0x6B7079;
         pub const ERROR: Hex = 0xB3261E;
         /// Drive's "Delete forever" red.
         pub const DELETE: Hex = 0xC53929;

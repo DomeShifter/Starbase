@@ -47,6 +47,8 @@ fn sheets_colours_match_old_theme() {
         ("house SELECTED", house::SELECTED, 0xE8F0FE),
         ("house SCROLL_HANDLE", house::SCROLL_HANDLE, 0xDADCE0),
         ("house SCROLL_HANDLE_DARK", house::SCROLL_HANDLE_DARK, 0x4A4E54),
+        ("house DIALOG_SCROLL_HANDLE", house::DIALOG_SCROLL_HANDLE, 0x80868B),
+        ("house DIALOG_SCROLL_HANDLE_DARK", house::DIALOG_SCROLL_HANDLE_DARK, 0x6B7079),
         ("house ERROR", house::ERROR, 0xB3261E),
         ("drive DELETE", house::DELETE, 0xC53929),
         ("house TIP_BG", house::TIP_BG, 0x3C4043),
