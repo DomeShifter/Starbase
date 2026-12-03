@@ -88,6 +88,15 @@ impl Row {
     }
 }
 
+/// What [`Index::open_or_rebuild`] had to do.
+#[derive(Debug, Default)]
+pub struct Opened {
+    /// Where a damaged index was moved to.
+    pub aside: Option<std::path::PathBuf>,
+    /// The copy it was repaired from, and how old that copy was.
+    pub restored: Option<(std::path::PathBuf, std::time::Duration)>,
+}
+
 pub struct Index {
     conn: Connection,
 }
@@ -297,23 +306,38 @@ impl Index {
     }
 
     /// [`Self::open`], and when the file can't be used (damaged, or not a database at all), it is
-    /// moved aside (`index.sqlite.broken-<time>`, with its journal) and a new one started: the
-    /// index is only a cache. Returns the index and the name it was moved to, if it was.
-    pub fn open_or_rebuild(path: &Path) -> rusqlite::Result<(Index, Option<std::path::PathBuf>)> {
+    /// moved aside (`index.sqlite.broken-<time>`, with its journal) and repaired from the first of
+    /// `copies` that opens and passes the check (index_copy.rs, card 196); with none usable, a new
+    /// one is started (pictures are read again). Only the newest two broken files are kept.
+    pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
-            Ok(ix) => Ok((ix, None)),
+            Ok(ix) => Ok((ix, Opened::default())),
             Err(e) => {
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
                 if std::fs::rename(path, &aside).is_err() {
                     return Err(e);
                 }
-                for ext in ["-wal", "-shm", "-journal"] {
-                    let mut side = path.as_os_str().to_owned();
-                    side.push(ext);
-                    let _ = std::fs::remove_file(std::path::PathBuf::from(side));
+                let sides = || {
+                    for ext in ["-wal", "-shm", "-journal"] {
+                        let mut side = path.as_os_str().to_owned();
+                        side.push(ext);
+                        let _ = std::fs::remove_file(std::path::PathBuf::from(side));
+                    }
+                };
+                sides();
+                super::index_copy::prune_broken(path);
+                for c in copies.iter().filter(|c| c.is_file()) {
+                    let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+                    if std::fs::copy(c, path).is_ok()
+                        && let Ok(ix) = Index::open(path)
+                    {
+                        return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) }));
+                    }
+                    let _ = std::fs::remove_file(path);
+                    sides();
                 }
-                Ok((Index::open(path)?, Some(aside)))
+                Ok((Index::open(path)?, Opened { aside: Some(aside), restored: None }))
             }
         }
     }
@@ -621,8 +645,8 @@ mod tests {
         // A damaged index is moved aside and started again.
         std::fs::write(dir.join("index.sqlite"), b"this is not a database, just some bytes that are long enough to look like a header..........")
             .unwrap();
-        let (ix, aside) = Index::open_or_rebuild(&dir.join("index.sqlite")).unwrap();
-        assert!(aside.is_some_and(|a| a.is_file()), "the broken file is kept aside");
+        let (ix, opened) = Index::open_or_rebuild(&dir.join("index.sqlite"), &[]).unwrap();
+        assert!(opened.aside.is_some_and(|a| a.is_file()), "the broken file is kept aside");
         assert_eq!(ix.enabled().unwrap().len(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
