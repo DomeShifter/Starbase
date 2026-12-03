@@ -39,7 +39,7 @@ def check(browser, testn):
         s.click_text("settings:folders:photos:use")
         assert s.wait_for(lambda: any(r["path"] == child for r in state().get("photos", [])), secs=15), state()
         s.key("Escape")
-        s.click_text("drive:photo_mode")
+        s.hook("home:photos", on=True)
         assert s.wait_for(lambda: s.snapshot("home.photos.folder") == child, secs=15)
         print(f"PASS {browser}: leading slash saves, nested browse goes up and down, and Photos opens the chosen folder", flush=True)
 

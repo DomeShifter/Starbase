@@ -29,6 +29,17 @@ def check(browser, testn):
             assert response.ok
             return response.json()
 
+        def photos_opens():
+            # Card 214: Drive has no Photos mode button; Photos opens from the app switcher (logo, then Photos).
+            s.open("drive")
+            assert s.wait_text("bar:logo")
+            s.click_text("bar:logo"); s.pg.wait_for_timeout(1000)
+            assert s.wait_text("bar:app:photos"), "The app switcher has no Photos icon"
+            s.click_text("bar:app:photos")
+            opened = s.wait_for(lambda: target("photos:upload"), secs=6)
+            s.open("drive")
+            return bool(opened)
+
         settings()
         s.click_text("appearance:now")
         check_setting("starbase_drive_dark", "1")
@@ -38,19 +49,18 @@ def check(browser, testn):
         settings()
         s.click_text("appearance:now")
         check_setting("starbase_drive_dark", "0")
-        assert s.wait_for(lambda: target("drive:photo_mode"), secs=6), "Photo Mode is not offered by default"
+        assert photos_opens(), "Photos is not offered by default"
 
         s.click_text("tab:Photos")
         s.click_text("settings:photos-enabled")
         check_setting("starbase_photos_available", "0")
-        assert s.wait_for(lambda: not target("drive:photo_mode"), secs=6), "The Photo Mode button is still visible"
-        s.open("drive")
-        assert not target("drive:photo_mode"), "Photo Mode returned after reload"
+        assert not photos_opens(), "Photos still opens from the app switcher"
+        assert not photos_opens(), "Photos returned after reload"
         settings()
         s.click_text("tab:Photos")
         s.click_text("settings:photos-enabled")
         check_setting("starbase_photos_available", "1")
-        assert s.wait_for(lambda: target("drive:photo_mode"), secs=6), "Re-enabling did not restore Photo Mode"
+        assert photos_opens(), "Re-enabling did not restore Photos"
 
         original_faces = s.pg.request.get(s.base + "/api/photos/faces").json()
         if original_faces.get("can_toggle"):
