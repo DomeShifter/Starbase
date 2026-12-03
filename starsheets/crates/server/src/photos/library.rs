@@ -17,7 +17,7 @@ use axum::http::Response;
 use rusqlite::hooks::Action;
 use serde_json::{Value, json};
 
-use super::albums::{Seen, seen};
+use super::albums::{Seen, seen_in};
 use super::index::{COLUMNS, Row, row};
 use super::routes::{iso, photo_json, stack_raw_pairs, stars_of};
 use super::{Photos, service};
@@ -145,9 +145,11 @@ struct Entry {
     boot: u64,
     perm: u64,
     n: u64,
+    /// The journal number this list was built at: a client older than that can't be told what left.
+    built_at: u64,
     pics: HashMap<i64, Pic>,
     /// Rows that left the list (rowid → picture id), for `removed`.
-    gone: HashMap<i64, String>,
+    gone: HashMap<i64, Vec<String>>,
     /// Paths this person may see → (picture id, may see its position).
     seen: HashMap<String, (String, bool)>,
     stars: HashSet<String>,
@@ -185,6 +187,12 @@ fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>) {
         all.remove(&k);
         total -= b;
     }
+}
+
+/// Throws every kept list away, as eviction does (tests).
+#[cfg(test)]
+pub fn drop_kept() {
+    kept().clear();
 }
 
 /// How many kept lists there are and their size together (tests).
@@ -241,7 +249,9 @@ fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>,
         let acc = access(a, me);
         t.access_ms = t0.elapsed().as_millis();
         let t0 = Instant::now();
-        let mine = acc.file_paths.keys().filter_map(|id| seen(a, &acc, id)).collect();
+        // Folder link checks once per folder, never one file check each (card 187).
+        let mut dirs = HashMap::new();
+        let mine = acc.file_paths.keys().filter_map(|id| seen_in(a, &acc, id, &mut dirs)).collect();
         t.seen_ms = t0.elapsed().as_millis();
         mine
     };
@@ -268,7 +278,7 @@ fn entry_of(svc: &Photos, mine: Vec<Seen>, stars: HashSet<String>, perm: u64, t:
     add_tags(svc, &mut pics.values_mut().map(|p| &mut p.v).collect::<Vec<_>>());
     t.tags_ms = t0.elapsed().as_millis();
     let bytes = pics.values().map(|p| 400 + p.path.len() * 3).sum();
-    Entry { boot: svc.journal().boot(), perm, n, pics, gone: HashMap::new(), seen, stars, used: Instant::now(), bytes }
+    Entry { boot: svc.journal().boot(), perm, n, built_at: n, pics, gone: HashMap::new(), seen, stars, used: Instant::now(), bytes }
 }
 
 /// Brings a kept list up to the journal's present. `false` = it can't be (too far behind).
@@ -298,13 +308,16 @@ fn refresh(svc: &Photos, e: &mut Entry, stars: HashSet<String>) -> bool {
         for rowid in &c.rows {
             match found.remove(rowid).and_then(|r| e.seen.get(&r.path).cloned().map(|s| (r, s))) {
                 Some((r, (id, gps))) => {
-                    e.gone.remove(rowid);
+                    // The index reuses a freed rowid: a different picture there means the old one left.
+                    if let Some(old) = e.pics.get(rowid).filter(|o| o.path != r.path) {
+                        e.gone.entry(*rowid).or_default().push(old.v["id"].as_str().unwrap_or("").to_string());
+                    }
                     e.pics.insert(*rowid, pic_of(svc, r, &id, gps, &e.stars));
                     fresh.insert(*rowid);
                 }
                 None => {
                     if let Some(p) = e.pics.remove(rowid) {
-                        e.gone.insert(*rowid, p.v["id"].as_str().unwrap_or("").to_string());
+                        e.gone.entry(*rowid).or_default().push(p.v["id"].as_str().unwrap_or("").to_string());
                     }
                 }
             }
@@ -387,9 +400,10 @@ fn diff(svc: &Photos, e: &Entry, since: u64) -> Option<(Vec<Value>, Vec<String>)
         if let Some(p) = e.pics.get(r) {
             want.insert(stem_of(&p.v));
             changed_ids.insert(p.v["id"].as_str().unwrap_or(""));
-        } else if let Some(id) = e.gone.get(r) {
-            // The other half of a pair that lost a picture is sent again, unstacked.
-            if let Some(p) = e.pics.values().find(|p| p.v["id"].as_str() == Some(id)) {
+        }
+        // The other half of a pair that lost a picture is sent again, unstacked.
+        for id in e.gone.get(r).into_iter().flatten() {
+            if let Some(p) = e.pics.values().find(|p| p.v["id"].as_str() == Some(id.as_str())) {
                 want.insert(stem_of(&p.v));
             }
         }
@@ -398,7 +412,7 @@ fn diff(svc: &Photos, e: &Entry, since: u64) -> Option<(Vec<Value>, Vec<String>)
         if want.is_empty() { Vec::new() } else { e.pics.values().filter(|p| want.contains(&stem_of(&p.v))).map(|p| p.v.clone()).collect() };
     let changed_ids: HashSet<String> =
         changed.iter().filter_map(|v| v["id"].as_str().map(str::to_string)).chain(changed_ids.into_iter().map(str::to_string)).collect();
-    let mut removed: Vec<String> = rows.iter().filter_map(|r| e.gone.get(r)).filter(|id| !changed_ids.contains(*id)).cloned().collect();
+    let mut removed: Vec<String> = rows.iter().filter_map(|r| e.gone.get(r)).flatten().filter(|id| !changed_ids.contains(*id)).cloned().collect();
     removed.sort();
     removed.dedup();
     Some((stack_raw_pairs(changed), removed))
@@ -449,7 +463,7 @@ pub(super) fn answer(
     let mut e = slot.lock().unwrap_or_else(|e| e.into_inner());
     e.used = Instant::now();
     let stamp = gen_of(&e);
-    let asked = since.and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n);
+    let asked = since.and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n && *n >= e.built_at);
     if let Some((changed, removed)) = asked.and_then(|(_, _, n)| diff(svc, &e, n)) {
         return (Reply::Changes { stamp, changed, removed }, t, hit);
     }

@@ -151,6 +151,47 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     merge(&mut bobs, &g);
     assert!(bobs.is_empty(), "the share taken away: gone on the next poll: {}", g.json);
     assert!(library::kept_size().0 >= 2, "one kept list per person");
+
+    // A kept list thrown away (idle or over the size cap) and a row deleted before the next
+    // poll: the rebuilt list can't say what left, so the old stamp gets the full list.
+    let base = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
+    let mut have = by_id(&base.json["photos"]);
+    let stamp = base.json["gen"].as_str().unwrap().to_string();
+    library::drop_kept();
+    svc.with_db(|ix| ix.remove("ada/Pics/Old/c.jpg").unwrap());
+    let g = poll(&app, "ada", &stamp).await;
+    assert_eq!(g.json["full"], true, "an evicted list can't send removals: {}", g.json);
+    merge(&mut have, &g);
+    assert_eq!(have, by_id(&get(&app, "/api/photos?all=1", Some("ada"), &[]).await.json["photos"]), "merged == full after eviction");
+
+    // A freed rowid taken by another picture between polls: the old one is under `removed`.
+    std::fs::write(app.store.full("ada/Pics/z.jpg"), jpeg(&halves(10, 20))).unwrap();
+    app.store.synced_index().unwrap();
+    let t = Instant::now();
+    let base = loop {
+        let g = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
+        if g.json["photos"].as_array().unwrap().iter().any(|p| p["name"] == "z.jpg") {
+            break g;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "z.jpg not listed: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let mut have = by_id(&base.json["photos"]);
+    let stamp = base.json["gen"].as_str().unwrap().to_string();
+    let a_id = have.values().find(|p| p["name"] == "a.jpg").unwrap()["id"].as_str().unwrap().to_string();
+    svc.with_db(|ix| {
+        let c = ix.conn();
+        let rowid: i64 = c.query_row("SELECT id FROM photos WHERE path = 'ada/Pics/a.jpg'", [], |r| r.get(0)).unwrap();
+        c.execute("DELETE FROM photos WHERE id = ?1", [rowid]).unwrap();
+        c.execute("UPDATE photos SET id = ?1 WHERE path = 'ada/Pics/z.jpg'", [rowid]).unwrap();
+    });
+    let g = poll(&app, "ada", &stamp).await;
+    if g.json["full"] == false {
+        assert!(g.json["removed"].as_array().unwrap().iter().any(|r| r == a_id.as_str()), "the old picture is removed: {}", g.json);
+    }
+    merge(&mut have, &g);
+    assert!(!have.contains_key(&a_id), "a.jpg is gone from the merged list");
+    assert_eq!(have, by_id(&get(&app, "/api/photos?all=1", Some("ada"), &[]).await.json["photos"]), "merged == full after rowid reuse");
     svc.stop();
     let _ = std::fs::remove_dir_all(&root);
 }

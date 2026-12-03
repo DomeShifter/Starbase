@@ -1161,6 +1161,24 @@ impl Store {
         true
     }
 
+    /// [`Self::safe_file`] for a path taken from the snapshot (`index()`), which holds only what
+    /// [`Self::walk`] or a create/upload recorded as a plain, non-hidden, non-linked file. The
+    /// file's own type is that recorded entry, so no per-file call is made (over a NAS share each
+    /// `lstat` costs ~0.1 ms, 19k pictures = seconds, card 187). Only the folder part is checked,
+    /// once per folder. Reads still go through [`Self::open_safe`], which re-checks the file.
+    pub fn safe_listed_in(&self, relpath: &str, dirs: &mut std::collections::HashMap<String, bool>) -> bool {
+        if relpath.split('/').any(|p| p.is_empty() || p.starts_with('.')) {
+            return false;
+        }
+        let parent = parent_of(relpath);
+        if let Some(c) = dirs.get(&parent) {
+            return *c;
+        }
+        let c = self.no_links(&parent) && !(!self.spaces && crate::mounts::private_path(relpath));
+        dirs.insert(parent, c);
+        c
+    }
+
     /// The file at `relpath` on disk, if it is a plain file reached without any symbolic link
     /// (never a pipe, never a hidden one). Every file read or written by id is checked with this
     /// ([`Self::path_of`]); reads open it with [`Self::open_safe`].
@@ -3138,7 +3156,9 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// The walk skips links, so a symlinked file or folder is never in the snapshot.
+    /// Card 187: the listing takes a file's type from the snapshot, so a symlinked file pointing
+    /// outside the library is never in the snapshot (the walk skips links) and a linked folder is
+    /// refused at folder level by `safe_listed_in`.
     #[test]
     fn listing_refuses_symlinks_without_per_file_calls() {
         let (dir, store, _) = undo_store();
@@ -3152,6 +3172,10 @@ mod tests {
         let (files, _) = store.walk();
         assert!(files.iter().any(|f| f == "real/p.jpg"));
         assert!(!files.iter().any(|f| f.ends_with("linkfile.jpg") || f.starts_with("linkdir")), "{files:?}");
+        let mut memo = std::collections::HashMap::new();
+        assert!(store.safe_listed_in("real/p.jpg", &mut memo));
+        assert!(!store.safe_listed_in("linkdir/o.jpg", &mut memo));
+        assert!(!store.safe_listed_in("real/.hid.jpg", &mut memo));
         assert!(store.safe_file("real/linkfile.jpg").is_none(), "reads still refuse the linked file");
         let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&dir);
