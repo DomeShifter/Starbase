@@ -263,13 +263,13 @@ impl Access {
         let file_paths = store
             .index()
             .iter()
+            .map(|(id, p)| (id.clone(), p.clone()))
             .filter(|(id, p)| {
                 if !allowed(p) {
                     hidden.insert(id.clone());
                 }
                 !hidden.contains(id)
             })
-            .map(|(id, p)| (id.clone(), p.clone()))
             .collect();
         Access {
             auth,
