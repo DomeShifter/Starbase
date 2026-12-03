@@ -148,6 +148,9 @@ def run(s, b):
     check(bw is not None and bw["reason"] == "Colours changed", f"{b}: colour label on screen ({bw and bw['reason']!r})")
     check(bool(crop and crop["ticked"] and bw and bw["ticked"]), f"{b}: edited copies ticked")
     cbw = why.get("scene-crop30-bw.jpg")
+    for k, p in enumerate(g["photos"]):  # card 204: every reason fits its tile (it was clipped at 180 px)
+        wr = (s.snapshot("target_sizes") or {}).get(f"look:why:{i}:{k}")
+        check(wr is not None and wr[0] <= 180.5 and wr[1] <= 2 * 16 + 2, f"{b}: reason of {p['name']} fits its tile (w, h {wr})")
     check(cbw is not None and re.match(r"Cropped \(about \d+% cut\), black and white$", cbw["reason"] or "") is not None, f"{b}: black-and-white crop label on screen ({cbw and cbw['reason']!r})")
     n0 = g["bin_n"]
     t = tg(s)
