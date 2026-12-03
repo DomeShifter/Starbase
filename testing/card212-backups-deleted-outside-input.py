@@ -49,8 +49,16 @@ with U.Session(br, base=base, outdir="shots", theme="dark") as s:
     err = lambda: (acc().get("backupNote") or {}).get("error")
     shorts = lambda: sorted(k.split(":")[-1] for k in (s.snapshot().get("targets") or {}) if k.startswith("settings:backups:delete:"))
     s.hook("account:backups"); time.sleep(2)
-    s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.5); s.pg.mouse.wheel(0, -300)
-    s.pg.mouse.click(640, 400); s.pg.keyboard.type("x", delay=30); time.sleep(0.5)
+    # Smoke: click into the folder box, type, and prove the typed text was drawn (pixels of the box change,
+    # and go back when it is deleted again: the saved folder is never changed).
+    tg = lambda k: (s.snapshot().get("targets") or {}).get(k)
+    fx = tg("/backups")
+    check("smoke: the folder box is there", bool(fx), fx)
+    box = lambda: s.pg.screenshot(clip={"x": fx[0] - 150, "y": fx[1] - 10, "width": 300, "height": 20}) if fx else b""
+    before = box(); s.click_text("/backups", clip=BODY); s.pg.keyboard.press("End"); s.pg.keyboard.type("zz", delay=30); time.sleep(0.6)
+    typed = box(); s.pg.keyboard.press("Backspace"); s.pg.keyboard.press("Backspace"); time.sleep(0.6)
+    check("smoke: typed text shows in the box", bool(fx) and typed != before)
+    s.pg.mouse.click(fx[0] + 300 if fx else 640, 600); time.sleep(0.3)
     # 1
     s.click_text("Back up now")
     check("1 empty folder: a new set starts, one backup", s.wait_for(lambda: bl().get("count") == 1, secs=90), bl())
@@ -58,6 +66,12 @@ with U.Session(br, base=base, outdir="shots", theme="dark") as s:
     time.sleep(3); s.click_text("Back up now")
     check("1 second backup listed", s.wait_for(lambda: bl().get("count") == 2, secs=90), bl())
     s.shot("c212-two")
+    # Smoke: the wheel scrolls the tab (two rows now reach under the fold).
+    y0 = (tg("settings:backups-enabled") or [0, 0])[1]
+    s.pg.mouse.move(640, 450); s.pg.mouse.wheel(0, 300); time.sleep(0.6)
+    y1 = (tg("settings:backups-enabled") or [0, y0])[1]
+    check("smoke: the wheel scrolled the tab", y0 > 0 and y1 < y0, (y0, y1))
+    s.pg.mouse.wheel(0, -300); time.sleep(0.4)
     # 2
     rows = shorts()
     check("2 every row has a Delete target", len(rows) == 2, rows)
@@ -85,7 +99,12 @@ with U.Session(br, base=base, outdir="shots", theme="dark") as s:
     check("4 no error line (Whose files still loads)", not err(), err())
     scroll()
     t = s.snapshot().get("targets") or {}
-    check("4 the old one carries the label", bool(old) and f"settings:backups:damaged:{old[0]}" in t, list(t)[:40])
+    # The repair gives the damaged backup a new id (rustic's repair_snapshots), so find it by its place: the list is
+    # newest first, so the backup left from before the damage is the lower row, and only it carries the label.
+    dmg = [k.split(":")[-1] for k in t if k.startswith("settings:backups:damaged:")]
+    rows = sorted((t[k][1], k.split(":")[-1]) for k in t if k.startswith("settings:backups:delete:"))
+    check("4 the old one carries the label", len(dmg) == 1 and len(rows) == 2 and rows[-1][1] == dmg[0]
+          and abs(t[f"settings:backups:damaged:{dmg[0]}"][1] - rows[-1][0]) < 12, (dmg, rows))
     check("4 the line over the list", "settings:backups:damaged-line" in t)
     s.shot("c212-damaged")
     # 5
