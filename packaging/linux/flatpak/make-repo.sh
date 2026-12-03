@@ -65,7 +65,7 @@ sign=(--gpg-sign="$key" --gpg-homedir="$GNUPGHOME")
 flatpak build-commit-from --src-repo="$tmp/src" --src-ref="$src_ref" "${sign[@]}" \
   --no-update-summary "$site/repo" "app/$APP_ID/$arch/$BRANCH"
 flatpak build-update-repo "${sign[@]}" --gpg-import="$tmp/key.gpg" \
-  --title="Starbase" --comment="Starbase: spreadsheets and documents, familiar to Google Workspace users" \
+  --title="Starbase" --comment="Starbase: spreadsheets and documents you host yourself" \
   --homepage="https://github.com/DomeShifter/Starbase" --default-branch="$BRANCH" \
   --generate-static-deltas --prune --prune-depth=1 "$site/repo"
 # The lock file is not part of the repository (and Pages leaves out dotfiles anyway).
@@ -90,7 +90,7 @@ cat > "$site/starbase.flatpakrepo" <<EOF
 Title=Starbase
 Url=$url/repo/
 Homepage=https://github.com/DomeShifter/Starbase
-Comment=Starbase: spreadsheets and documents, familiar to Google Workspace users
+Comment=Starbase: spreadsheets and documents you host yourself
 DefaultBranch=$BRANCH
 GPGKey=$gpgkey
 EOF
