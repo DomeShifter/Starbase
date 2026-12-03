@@ -404,6 +404,8 @@ pub(super) struct PhotoMode {
     pub loading: bool,
     pub error: Option<String>,
     pub waiting: u64,
+    /// The server's note after it repaired the photo index from a copy (card 196).
+    pub repaired: Option<String>,
     /// Until this time the open folder is listed again every RELIST seconds: a copy pasted in
     /// reaches the server's Photos index a moment after the copy itself (Ctrl+V showed nothing).
     pub relist_until: f64,
@@ -510,6 +512,7 @@ impl Default for PhotoMode {
             loading: false,
             error: None,
             waiting: 0,
+            repaired: None,
             relist_until: 0.0,
             listed_at: -1e9,
             list_request: 0,
@@ -767,6 +770,7 @@ impl PhotoMode {
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
             self.counts = Some(folder_counts(v));
         }
@@ -1721,9 +1725,14 @@ impl PhotoMode {
             if self.waiting > 0 {
                 text.push_str(&format!("{}preparing {}", if text.is_empty() { "" } else { " · " }, self.waiting));
             }
+            if let Some(note) = &self.repaired {
+                text.push_str(&format!("{}{note}", if text.is_empty() { "" } else { " · " }));
+            }
             self.bar_count = Some(text.clone()).filter(|t| !t.is_empty());
             if !text.is_empty() {
-                ui.add(egui::Label::new(RichText::new(text).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+                let r =
+                    ui.add(egui::Label::new(RichText::new(text).size(house::NOTE).color(theme::text_dim())).wrap_mode(egui::TextWrapMode::Extend));
+                house::target(ui.ctx(), "photos:bar-count", r.rect);
             }
             self.folder_chip_ui(ui);
         });
@@ -1799,6 +1808,7 @@ impl PhotoMode {
             // Card 170 frame 9: grey placeholder tiles shown in place of the grid.
             "skeleton": self.skeleton_shown(),
             "waiting": self.waiting,
+            "repaired": self.repaired,
             "error": self.error,
             "count": self.pics.len(),
             "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),

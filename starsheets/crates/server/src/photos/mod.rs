@@ -43,6 +43,7 @@ pub mod faces;
 mod faces_tests;
 pub mod forget;
 pub mod index;
+pub mod index_copy;
 pub mod info;
 pub mod jxl;
 pub mod locked;
@@ -340,6 +341,10 @@ pub struct Photos {
     stop: AtomicBool,
     /// The face worker's state (ml.rs).
     pub ml: ml::State,
+    /// The store's settings folder, where one copy of the index is kept (index_copy.rs).
+    meta: PathBuf,
+    /// When the index was repaired from a copy at start-up, and how old that copy was.
+    repaired: Option<(Instant, Duration)>,
 }
 
 static SERVICES: LazyLock<Mutex<HashMap<PathBuf, Arc<Photos>>>> = LazyLock::new(Default::default);
@@ -402,6 +407,24 @@ fn sidecar_edits_at(store: &Store, path: &str, geo: impl FnOnce() -> Option<side
 }
 
 /// The photo service of `store`, started on first use.
+/// Copies the index of `store`'s Photos, if it runs (Starbase's backup calls this first, so the
+/// backup carries a fresh copy in the settings folder).
+pub fn copy_index_of(store: &Store) {
+    if let Some(p) = running(store) {
+        let _ = p.copy_index();
+    }
+}
+
+/// The note after a repair of `store`'s index, for the Photos lists.
+pub fn repair_note(store: &Store) -> Option<String> {
+    running(store)?.repair_note()
+}
+
+/// `store`'s Photos if it already runs (never starts it).
+fn running(store: &Store) -> Option<Arc<Photos>> {
+    SERVICES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned()
+}
+
 /// The folder Photos keeps its index and thumbnails in for `store` ([`pick_cache`]: a local disk,
 /// normally the volume at /cache), worked out without starting Photos. Other copies the server can
 /// make again (prepared videos) are kept beside it, never in anyone's Drive.
@@ -459,10 +482,24 @@ impl Photos {
         );
         eprintln!("Photos: index and thumbnails in {} ({why})", cache.display());
         std::fs::create_dir_all(cache.join("thumbs")).map_err(|e| format!("{}: {e}", cache.display()))?;
-        let (db, aside) = Index::open_or_rebuild(&cache.join("index.sqlite")).map_err(|e| e.to_string())?;
-        if let Some(a) = aside {
-            eprintln!("Photos: the index was damaged; kept it as {} and started a new one (pictures are read again).", a.display());
+        let index = cache.join("index.sqlite");
+        let (db, opened) = Index::open_or_rebuild(&index, &index_copy::copies(&index, Some(&store.meta()))).map_err(|e| e.to_string())?;
+        match (&opened.aside, &opened.restored) {
+            (Some(a), Some((from, age))) => eprintln!(
+                "Photos: the index was damaged; kept it as {} and repaired it from {} (made {} h ago). Pictures changed since are read again; names given since then are lost.",
+                a.display(),
+                from.display(),
+                age.as_secs() / 3600
+            ),
+            (Some(a), None) => {
+                eprintln!(
+                    "Photos: the index was damaged and no good copy was found; kept it as {} and started a new one (pictures are read again).",
+                    a.display()
+                )
+            }
+            _ => {}
         }
+        let repaired = opened.restored.map(|(_, age)| (Instant::now(), age));
         db.renderer_changed(decode::RENDER).map_err(|e| e.to_string())?;
         let enabled = db.enabled().map_err(|e| e.to_string())?;
         let p = Arc::new(Photos {
@@ -490,6 +527,8 @@ impl Photos {
             screen_jpeg_bytes: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             ml: ml::State::new(ml::MlConfig::from_env()),
+            meta: store.meta(),
+            repaired,
         });
         let waiting = p.db().pending().unwrap_or_default();
         p.enqueue(waiting, false);
@@ -503,6 +542,39 @@ impl Photos {
         let me = p.clone();
         std::thread::Builder::new().name("photos-faces".into()).spawn(move || me.face_worker()).map_err(|e| e.to_string())?;
         Ok(p)
+    }
+
+    /// Makes a checked copy of the index (index_copy.rs): `VACUUM INTO` under the index lock, the
+    /// check and the renames after it. Logs and returns the size, the lock hold and the total time.
+    pub fn copy_index(&self) -> Result<(u64, Duration, Duration), String> {
+        let index = self.cache.join("index.sqlite");
+        let tmp = index_copy::tmp_of(&index_copy::local_copies(&index)[0]);
+        let t0 = Instant::now();
+        self.db().vacuum_into(&tmp).map_err(|e| e.to_string())?;
+        let lock = t0.elapsed();
+        let r = index_copy::keep(&tmp, &index, Some(&self.meta));
+        let total = t0.elapsed();
+        match &r {
+            Ok((bytes, meta_err)) => eprintln!(
+                "Photos: index copy {:.1} MB in {} ms (lock {} ms){}",
+                *bytes as f64 / 1e6,
+                total.as_millis(),
+                lock.as_millis(),
+                meta_err.as_ref().map(|e| format!("; the copy in the settings folder failed: {e}")).unwrap_or_default()
+            ),
+            Err(e) => eprintln!("Photos: index copy not kept: {e}"),
+        }
+        r.map(|(bytes, _)| (bytes, lock, total))
+    }
+
+    /// The note shown above the grid for a day after a repair (None otherwise).
+    pub fn repair_note(&self) -> Option<String> {
+        let (at, age) = self.repaired?;
+        if at.elapsed() > Duration::from_secs(24 * 3600) {
+            return None;
+        }
+        let (queued, working) = self.queued();
+        Some(index_copy::note(age, queued + working > 0 || self.scanning.load(Ordering::Relaxed)))
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -1334,6 +1406,7 @@ impl Photos {
         low_priority();
         let mut next_full = Instant::now();
         let mut next_settle = Instant::now();
+        let mut next_copy = Instant::now() + Duration::from_secs(600);
         while !self.stop.load(Ordering::Relaxed) {
             let job = self.scans.lock().unwrap_or_else(|e| e.into_inner()).order.pop_front();
             if let Some((folder, deep, ticket)) = job {
@@ -1357,6 +1430,14 @@ impl Photos {
             if Instant::now() >= next_settle {
                 self.settle();
                 next_settle = Instant::now() + Duration::from_secs(2);
+            }
+            // A missed nightly copy (no backup set up, or the server was off): made when idle.
+            if Instant::now() >= next_copy {
+                next_copy = Instant::now() + Duration::from_secs(600);
+                let idle = self.queued() == (0, 0) && self.scans.lock().unwrap_or_else(|e| e.into_inner()).order.is_empty();
+                if idle && index_copy::newest_age(&self.cache.join("index.sqlite")).is_none_or(|a| a > index_copy::STALE) {
+                    let _ = self.copy_index();
+                }
             }
             let s = self.scans.lock().unwrap_or_else(|e| e.into_inner());
             if s.order.is_empty() {
