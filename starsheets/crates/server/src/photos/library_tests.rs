@@ -152,10 +152,12 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let folder_id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ada/Pics").unwrap().0;
     let share = |people: Vec<(String, sharing::Role)>| sharing::Share { people, link: sharing::Role::None, ..Default::default() };
     sharing::set(&app.store, sharing::Item::Folder(&folder_id), &share(vec![("bob".into(), sharing::Role::View)])).unwrap();
+    crate::listcache::changed(); // the router does this for a real request
     let g = get(&app, "/api/photos?all=1", Some("bob"), &[]).await;
     assert_eq!(g.json["photos"].as_array().map(Vec::len), Some(2), "{}", g.json);
     let mut bobs = by_id(&g.json["photos"]);
     sharing::set(&app.store, sharing::Item::Folder(&folder_id), &share(vec![])).unwrap();
+    crate::listcache::changed(); // the router does this for a real request
     let g = poll(&app, "bob", g.json["gen"].as_str().unwrap()).await;
     merge(&mut bobs, &g);
     assert!(bobs.is_empty(), "the share taken away: gone on the next poll: {}", g.json);
