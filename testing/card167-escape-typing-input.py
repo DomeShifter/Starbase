@@ -220,8 +220,10 @@ def others(s, b):
     # 4. Photos Info tag box.
     hook = lambda name, **kw: p.evaluate("async a => JSON.stringify(await starsheets.wait(starsheets.run(a[0], a[1])))", [name, kw])
     png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
-    p.evaluate("""async b => { const bin = Uint8Array.from(atob(b), c => c.charCodeAt(0)); await fetch('api/files?name=c167-pic-'+Date.now()+'.png&folder=&as_is=1', {method:'POST', body: bin}); }""", png)
-    hook("home:folder", path="")
+    folder = p.evaluate("""async b => { const f = await (await fetch('api/folders?name=c167pics'+Date.now(), {method:'POST'})).json();
+        const bin = Uint8Array.from(atob(b), c => c.charCodeAt(0));
+        await fetch('api/files?name=c167-pic.png&folder='+encodeURIComponent(f.path)+'&as_is=1', {method:'POST', body: bin}); return f.path; }""", png)
+    hook("home:folder", path=folder)
     time.sleep(2)
     hook("home:photos", on=True)
     time.sleep(2)
