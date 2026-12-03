@@ -269,9 +269,7 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
     let groups = entries(&all, &vis);
     // "Same person?": one per group (or loose face) and person, while the person shows. Biggest
     // group first, the closest match first among equals (see [`order_questions`]).
-    let means = s
-        .with_db(|ix| faces::means(ix, &model, &|t: &str| vis.contains_key(t)))
-        .map_err(|_| error(500, "couldn't read the faces"))?;
+    let means = s.with_db(|ix| faces::means(ix, &model, &|t: &str| vis.contains_key(t))).map_err(|_| error(500, "couldn't read the faces"))?;
     let mut in_group: HashMap<i64, Vec<&Face>> = HashMap::new();
     for f in all.iter().filter(|f| f.person.is_none()) {
         if let Some(g) = f.grp {

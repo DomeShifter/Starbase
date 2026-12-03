@@ -914,7 +914,11 @@ impl PhotoMode {
         // A button-high row like the other sections: the heading and "See all" share one centre line
         // (was ui.horizontal: "See all" sat 6 px lower than the heading).
         ui.allocate_ui_with_layout(vec2(ui.available_width(), house::BUTTON_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            let h = house::group_heading(ui, "Same person?", &shown_count(self.alb.ppl.questions_total, self.alb.ppl.questions.len(), qs.len()).to_string());
+            let h = house::group_heading(
+                ui,
+                "Same person?",
+                &shown_count(self.alb.ppl.questions_total, self.alb.ppl.questions.len(), qs.len()).to_string(),
+            );
             house::target(ctx, "people:same-heading", h.rect);
             if qs.len() > cap {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
