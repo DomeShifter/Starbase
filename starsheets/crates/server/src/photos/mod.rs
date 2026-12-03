@@ -1220,6 +1220,25 @@ impl Photos {
         self.db().get(path).ok().flatten()
     }
 
+    /// A video row's length and shoot date: from the index when read before, else from the file's
+    /// header (once: then kept in the index, so a restart doesn't read it again). The shoot date
+    /// stands in for a missing EXIF date. Rows that aren't videos are left alone.
+    pub fn video_fields(&self, r: &mut index::Row) {
+        if !video::is_video(&r.media) {
+            return;
+        }
+        if r.video.is_none() {
+            let got = video::info_of(&self.store, &r.path, r.size, r.mtime_ns);
+            let info = index::VideoInfo { duration: got.and_then(|i| i.duration), created: got.and_then(|i| i.created).map(routes::iso) };
+            // Kept only while the file is the one read (a changed file is read again).
+            let _ = self.db().video_read(&r.path, r.size, r.mtime_ns, &info);
+            r.video = Some(info);
+        }
+        if r.meta.taken.is_none() {
+            r.meta.taken = r.video.as_ref().and_then(|v| v.created.clone());
+        }
+    }
+
     pub fn rows(&self, folder: &str, deep: bool) -> Vec<index::Row> {
         self.db().in_folder(folder, deep).unwrap_or_default()
     }
@@ -1424,6 +1443,7 @@ impl Photos {
             "folders": self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             "pictures": { "pending": pending, "ready": ready, "failed": failed, "unsupported": unsupported },
             "made_since_start": self.made.load(Ordering::Relaxed),
+            "video_header_reads_since_start": video::header_reads(),
             "workers": self.cfg.workers,
             "child_memory_mb": self.cfg.child_memory / 1024 / 1024,
             "isolation": if WORKER_EXE.get().is_some() { "process" } else { "thread" },
