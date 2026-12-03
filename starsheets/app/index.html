@@ -263,6 +263,42 @@
       try { text = (e.clipboardData && e.clipboardData.getData('text/plain')) || ''; } catch (_) {}
       window.__sbPasteEv = { at: performance.now(), files, mine: text === window.__sbMark };
     }, true);
+    // Photos' Ctrl+V (card 108): Firefox fires no paste event while the focus sits on the canvas
+    // (nothing editable), so the pictures never arrived. While a Photos folder grid has the keys
+    // (web.rs paste_catch sets __sbPasteCatchOn), Ctrl+V moves the focus for a moment to a hidden
+    // editable box: the browser then fires its paste there (Chrome and Firefox, http and https),
+    // the listener above keeps the pictures, and the focus goes straight back to the canvas. The
+    // keydown listener sits on the canvas after eframe's, so the app still sees the key.
+    window.__sbPasteCatchOn = false;
+    let sbCatcher = null, sbCatchFrom = null;
+    const sbCatchBack = () => {
+      if (!sbCatchFrom) return;
+      const c = sbCatchFrom; sbCatchFrom = null;
+      if (sbCatcher) sbCatcher.textContent = '';
+      c.focus({ preventScroll: true });
+    };
+    window.__sbPasteCatchInstall = function (canvas) {
+      if (!canvas || canvas.__sbCatch) return;
+      canvas.__sbCatch = true;
+      canvas.addEventListener('keydown', (e) => {
+        if (!window.__sbPasteCatchOn || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+        if ((e.key || '').toLowerCase() !== 'v' || document.activeElement !== canvas) return;
+        if (!sbCatcher) {
+          sbCatcher = document.createElement('div');
+          sbCatcher.id = 'starbase_paste_catcher';
+          sbCatcher.contentEditable = 'true';
+          sbCatcher.setAttribute('aria-hidden', 'true');
+          sbCatcher.style.cssText = 'position:fixed;left:-10000px;top:0;width:1px;height:1px;opacity:0;overflow:hidden;';
+          document.body.appendChild(sbCatcher);
+        }
+        sbCatchFrom = canvas;
+        sbCatcher.focus({ preventScroll: true });
+        setTimeout(sbCatchBack, 0); // no paste came (nothing on the clipboard): give the focus back anyway
+      });
+    };
+    window.addEventListener('paste', (e) => {
+      if (sbCatcher && e.target === sbCatcher) { e.preventDefault(); sbCatchBack(); }
+    }, true);
     // "Pasted image 2026-11-29 21.40.png" (local time); a second picture in the same paste gets " (2)".
     const sbPasteName = (type, n) => {
       const d = new Date(), p = (x) => String(x).padStart(2, '0');

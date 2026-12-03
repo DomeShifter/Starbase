@@ -276,11 +276,24 @@ impl Home {
             self.photo_paste_log = Some("no folder".into());
             return;
         }
-        if key || self.clipboard.is_none() {
-            self.photo_paste_log = Some(format!("computer clipboard ({})", if key { "Ctrl+V" } else { "menu" }));
-            self.photos.paste_os_pictures(ctx, &self.store, key);
-        } else {
-            self.photo_paste_own(ctx, "mine");
+        self.photo_paste_menu = !key;
+        if key {
+            // The Ctrl+V the "Press Ctrl+V now" card waited for (its paste carries no text, so
+            // the card's own check doesn't see it).
+            starbase_clipboard::close_prompt();
+            self.photo_paste_log = Some("computer clipboard (Ctrl+V)".into());
+            return self.photos.paste_os_pictures(ctx, &self.store, true);
+        }
+        match photo_menu_route(self.clipboard.is_some(), self.store.can_read_clipboard(), false) {
+            PasteRoute::Own(_) => self.photo_paste_own(ctx, "mine"),
+            PasteRoute::Read => {
+                self.photo_paste_log = Some("computer clipboard (menu)".into());
+                self.photos.paste_os_pictures(ctx, &self.store, false);
+            }
+            PasteRoute::Prompt => {
+                self.photo_paste_log = Some("prompt".into());
+                starbase_clipboard::show_prompt();
+            }
         }
     }
 
@@ -289,6 +302,12 @@ impl Home {
     fn photo_paste_own(&mut self, ctx: &egui::Context, status: &str) {
         let Some(folder) = self.photo_folder() else { return };
         let Some((items, cut)) = self.clipboard.clone() else {
+            // A menu Paste whose read the browser refused: the card, then Ctrl+V (Paste standard).
+            if self.photo_paste_menu && photo_menu_route(false, true, status == "denied") == PasteRoute::Prompt {
+                self.photo_paste_log = Some(format!("prompt ({status})"));
+                starbase_clipboard::show_prompt();
+                return;
+            }
             let why = paste_message(status);
             self.photo_paste_log = Some(format!("nothing ({status})"));
             self.photos.say(ctx, why.into(), None);
@@ -865,6 +884,12 @@ fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::
     });
 }
 
+/// What a Photos folder's menu Paste does, by the shared Paste standard: Starbase's own Copy
+/// (`own`), else read the computer's clipboard (https), else the "Press Ctrl+V now" card.
+pub(super) fn photo_menu_route(own: bool, can_read: bool, read_failed: bool) -> PasteRoute {
+    starbase_clipboard::decide(own.then_some("Starbase copy"), can_read, read_failed)
+}
+
 /// What Photos says when a Paste found nothing to paste (`status` from `store::Pasted`).
 pub(super) fn paste_message(status: &str) -> &'static str {
     match status {
@@ -1026,5 +1051,42 @@ mod card181_bin_note_tests {
         assert_eq!(super::bin_note(12, "pictures", "the Bin"), "12 pictures moved to the Bin");
         assert_eq!(super::bin_note(1, "items", "bin"), "Moved to bin", "Drive unchanged");
         assert_eq!(super::bin_note(3, "items", "bin"), "3 items moved to bin", "Drive unchanged");
+    }
+}
+
+#[cfg(test)]
+mod photo_paste_tests {
+    use super::{PasteRoute, paste_message, photo_menu_route};
+
+    /// Card 108: a Photos folder's menu Paste follows the shared Paste standard; it is never a
+    /// dead, greyed row.
+    #[test]
+    fn menu_paste_routes_like_the_other_apps() {
+        // Starbase's own Copy pastes at once, http or https.
+        assert!(matches!(photo_menu_route(true, false, false), PasteRoute::Own(_)));
+        assert!(matches!(photo_menu_route(true, true, false), PasteRoute::Own(_)));
+        // https: read the computer's clipboard first.
+        assert_eq!(photo_menu_route(false, true, false), PasteRoute::Read);
+        // http, or the browser refused the read: the "Press Ctrl+V now" card.
+        assert_eq!(photo_menu_route(false, false, false), PasteRoute::Prompt);
+        assert_eq!(photo_menu_route(false, true, true), PasteRoute::Prompt);
+    }
+
+    #[test]
+    fn nothing_pasted_always_says_why() {
+        for status in ["denied", "insecure", "none", "anything"] {
+            assert!(!paste_message(status).is_empty());
+        }
+        assert!(paste_message("insecure").contains("Ctrl+V"));
+    }
+
+    /// The card a menu Paste shows closes on the Ctrl+V it asked for.
+    #[test]
+    fn ctrl_v_closes_the_card() {
+        starbase_clipboard::suppress_prompt(false);
+        starbase_clipboard::show_prompt();
+        assert!(starbase_clipboard::prompt_shown());
+        starbase_clipboard::close_prompt();
+        assert!(!starbase_clipboard::prompt_shown());
     }
 }
