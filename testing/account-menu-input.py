@@ -176,6 +176,8 @@ def run(br, testn, apps, theme, widths):
                 # address drops, so assert the address and reopen it with &test added (rules: re-add it).
                 s.pg.wait_for_url("**/?account=security*", timeout=20000)
                 s.pg.goto(s.base + "/?account=security&test", wait_until="commit")
+                # Now on Drive: query Drive's test hook, not the Docs one the session opened with.
+                s.hookname = "starsheets"
                 time.sleep(2)
                 ok = s.wait_text(SECTIONS[0], 30)
                 if not ok:
