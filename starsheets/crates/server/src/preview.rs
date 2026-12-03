@@ -290,7 +290,7 @@ async fn stream(f: Found, headers: &HeaderMap, extra: &[(header::HeaderName, Str
             Err(e) => Some((Err(e), (file, 0, ticket))),
         }
     });
-    b.header(header::CONTENT_LENGTH, count).body(Body::from_stream(body)).unwrap()
+    b.header(header::CONTENT_LENGTH, count).body(Body::from_stream(futures_util::StreamExt::fuse(body))).unwrap()
 }
 
 /// A prepared, playable copy of a video (playable.rs; access already checked), sent like `/raw`.

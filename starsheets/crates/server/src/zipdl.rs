@@ -247,6 +247,6 @@ pub async fn zip(app: &Shared, me: Option<auth::User>, q: &HashMap<String, Strin
         .header(header::CONTENT_DISPOSITION, preview::disposition("attachment", &name))
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::HeaderName::from_static("x-file-name"), crate::json_ascii(&name))
-        .body(Body::from_stream(body))
+        .body(Body::from_stream(futures_util::StreamExt::fuse(body)))
         .unwrap()
 }

@@ -37,6 +37,11 @@ class Refused(SystemExit):
 
 # ---------- pure logic (unit tested) ----------
 
+def month_files(listing, folder):
+    """How many files the whole-tree Drive list holds directly in `folder`."""
+    return sum(1 for f in (listing or {}).get("files", []) if f.get("folder") == folder)
+
+
 def guard(container, base, lib, mounts):
     """Refuse anything but a local test container that has the bench library mounted."""
     if not re.fullmatch(r"sstest\d+", container or ""):
@@ -99,7 +104,7 @@ class Client:
     def call(self, method, path, body=None, gz=False):
         h = {"Content-Type": "application/json"}
         if gz:
-            h["Accept-Encoding"] = "gzip"
+            h["Accept-Encoding"] = "gzip" if gz is True else gz
         data = None if body is None else json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method=method, headers=h)
         t = time.perf_counter()
@@ -133,6 +138,13 @@ def rss_mb(container):
         if k in ("VmRSS", "VmHWM"):
             got[k] = int(v.split()[0]) / 1024
     return got.get("VmRSS", 0), got.get("VmHWM", 0)
+
+
+def cpu_ms(container):
+    """CPU time (user + system) the server process has used so far, ms."""
+    pid = subprocess.run(["docker", "inspect", "-f", "{{.State.Pid}}", container], capture_output=True, text=True).stdout.strip()
+    f = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+    return (int(f[11]) + int(f[12])) * 1000 / os.sysconf("SC_CLK_TCK")
 
 
 def mounts_of(container):
@@ -303,15 +315,29 @@ def main():
     # B1 warm + B5: Drive list (the account root, then one month folder).
     warm = [me.call("GET", "/api/files")[2] for _ in range(a.runs)]
     J("B1/B5 drive list root ms", warm, folders)
-    month = urllib.parse.quote(f"{BENCH_USER}/{LIBRARY_FOLDER}/2020/05")
-    got = [me.call("GET", f"/api/files?folder={month}") for _ in range(a.runs)]
-    J("B5 drive list month ms", [g[2] for g in got], len((got[-1][1] or {}).get("files", [])))
+    # The month folder is an ordinary folder of the account, not an extra (mounted) folder: the
+    # server answers `?folder=` only for extra folders (404 here, which counted 0 items before
+    # card 202). The Drive opens an ordinary folder from the whole-tree list, so B5 times that
+    # list and counts the month folder's files in it.
+    month = f"{BENCH_USER}/{LIBRARY_FOLDER}/2020/05"
+    got = [me.call("GET", "/api/files", gz=True) for _ in range(a.runs)]
+    J("B5 drive list month ms", [g[2] for g in got], month_files(got[-1][1], month))
+    J("B1 drive list raw bytes", [got[-1][3]], folders)
+    J("B1 drive list wire bytes", [got[-1][4]], folders)
     # B12 (and B10 total until the per-step server log lines land): first Photos page, all=1.
     got = [me.call("GET", "/api/photos?all=1", gz=True) for _ in range(a.runs)]
     n_all = len((got[-1][1] or {}).get("photos", []))
     J("B12 photos all=1 ms", [g[2] for g in got], n_all if n_all == want else 0)
     J("B12 photos all=1 raw bytes", [got[-1][3]], n_all)
     J("B12 photos all=1 wire bytes", [got[-1][4]], n_all)
+    # Compression choice (card 202): the same list as br, gzip and uncompressed, with server CPU per request.
+    for enc in ("br", "gzip", "identity"):
+        c0 = cpu_ms(a.container)
+        got = [me.call("GET", "/api/photos?all=1", gz=enc) for _ in range(a.runs)]
+        cpu = (cpu_ms(a.container) - c0) / a.runs
+        J(f"B12 all=1 {enc} ms", [g[2] for g in got], n_all)
+        J(f"B12 all=1 {enc} wire bytes", [got[-1][4]], n_all)
+        J(f"B12 all=1 {enc} server cpu ms", [cpu], n_all)
     # Privacy: the other account sees none of the bench pictures (a correct 0, not a 0-item compare).
     leak = len((other.call("GET", "/api/photos?all=1")[1] or {}).get("photos", []))
     if leak:
