@@ -6,7 +6,7 @@ skipped (the app then draws it from the regular face). Each font's licence (OFL 
 saved beside it as LICENSE.txt, and app/webfonts/NOTICE.txt lists every font, its licence and
 where it came from; a font without a licence fails the build. Run before `trunk build`.
 Usage: scripts/fetch-fonts.py [--check]   (--check: only report what each family has)"""
-import os, re, sys, urllib.parse, urllib.request
+import os, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "app")
 OUT = os.path.join(ROOT, "webfonts")
@@ -19,9 +19,19 @@ def slug(name):
 
 
 def get(url):
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read()
+    # Google Fonts sometimes answers 5xx or times out for a moment (CI failed on
+    # a 502 twice): try up to 4 times with a growing pause before giving up.
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                return r.read()
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+            code = getattr(e, "code", None)
+            if attempt == 3 or (code is not None and code < 500 and code != 429):
+                raise
+            print(f"fetch-fonts: {e}; retrying in {5 * (attempt + 1)} s", file=sys.stderr)
+            time.sleep(5 * (attempt + 1))
 
 
 def licence(family):
