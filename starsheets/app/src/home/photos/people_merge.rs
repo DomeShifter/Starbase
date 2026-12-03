@@ -6,6 +6,10 @@
 //!
 //! The named one always wins: picking Sam on a not-named group's page joins the group into Sam;
 //! otherwise the pick joins the page's (or right-clicked card's) entry.
+//!
+//! Card 210: tiles tick and untick, so several can be merged at once (up to [`MAX_PICKS`]): one
+//! call, one Undo. Merge goes at once (Undo after) unless a named person would lose their name:
+//! then one pick opens the confirm dialog, several ask in the footer first (James 2026-12-03).
 
 use egui::{Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
@@ -16,6 +20,7 @@ use super::{one_line, pictures};
 use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
+use starbase_design::ui::TileInput;
 
 /// How long the "Merged … · Undo" bar stays (seconds).
 const NOTE_SECS: f64 = 10.0;
@@ -29,6 +34,8 @@ const PICKER_W: f32 = 600.0;
 const CONFIRM_W: f32 = 460.0;
 /// Below this window width the picker drops its help line and uses the small faces.
 const NARROW: f32 = 760.0;
+/// The most tiles ticked at once (James 2026-12-03: 50 tiles, people or groups).
+pub(super) const MAX_PICKS: usize = 50;
 
 /// The picker, its confirm and the Undo bar.
 #[derive(Default)]
@@ -38,10 +45,20 @@ pub(in crate::home) struct Merge {
     pub query: String,
     /// Every other entry, most alike first; None while it loads.
     pub alike: Option<Vec<Card>>,
-    /// The picked entry's id; the confirm shows while `confirm` is set.
-    pub picked: Option<String>,
+    /// The ticked entries' ids, in the order ticked.
+    pub picks: Vec<String>,
+    /// One pick: its confirm dialog shows while set.
     pub confirm: bool,
+    /// Several picks with named people among them: the footer asks "… Their names will go."
+    pub ask_names: bool,
+    /// A short line after the footer's picked line ("Up to 50 at a time").
+    pub hint: Option<String>,
     pub note: Option<Note>,
+    /// The tile with the keyboard focus (its `people:pick:N` number), for the snapshot.
+    pub focus: Option<usize>,
+    /// This opening's number (from [`OPENINGS`]): the list's scroll id, so every opening starts at
+    /// the top (verify 2026-12-03: a reopened picker kept the old scroll, the named row was hidden above).
+    pub opens: u32,
 }
 
 /// A join question's answer.
@@ -66,7 +83,13 @@ impl Merge {
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn test_state(&self) -> Json {
         let (people, groups) = self.alike.as_deref().map(|a| filter(a, &self.query)).unwrap_or_default();
-        let tiles: Vec<Json> = people.iter().chain(&groups).map(|c| json!({"id": c.id, "name": c.name, "count": c.count})).collect();
+        let tiles: Vec<Json> = people
+            .iter()
+            .chain(&groups)
+            .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "picked": self.picks.contains(&c.id)}))
+            .collect();
+        let picks = self.picked_cards();
+        let names = self.from.as_ref().map(|f| plan(f, &picks)).map(|pl| names_line(&pl.going, pl.kept));
         json!({
             "open": self.from.is_some(),
             "from": self.from.as_ref().map(|c| c.id.clone()),
@@ -74,9 +97,17 @@ impl Merge {
             "loading": self.from.is_some() && self.alike.is_none(),
             "tiles": tiles,
             "people_tiles": people.len(),
-            "picked": self.picked,
-            "can_merge": self.picked.is_some(),
+            "picked": self.picks.last(),
+            "picks": self.picks,
+            "picks_named": picks.iter().filter(|c| named(c)).count(),
+            "footer": self.footer().concat(),
+            "merge_label": merge_label(self.picks.len()),
+            "ask_names": self.ask_names,
+            "names_line": names,
+            "hint": self.hint,
+            "can_merge": !self.picks.is_empty(),
             "confirm": self.confirm,
+            "focus": self.focus,
             "note": self.note.as_ref().map(|n| n.text.clone()),
             "note_undo": self.note.as_ref().is_some_and(|n| n.merge.is_some()),
         })
@@ -85,9 +116,40 @@ impl Merge {
     fn close(&mut self) {
         self.from = None;
         self.alike = None;
-        self.picked = None;
+        self.picks.clear();
         self.confirm = false;
+        self.ask_names = false;
+        self.hint = None;
+        self.focus = None;
         self.query.clear();
+    }
+
+    /// A tile clicked: tick it, or untick it; the 51st tick is refused with a hint.
+    pub(super) fn toggle(&mut self, id: &str) {
+        self.hint = None;
+        self.ask_names = false;
+        if let Some(i) = self.picks.iter().position(|x| x == id) {
+            self.picks.remove(i);
+        } else if self.picks.len() >= MAX_PICKS {
+            self.hint = Some(format!("Up to {MAX_PICKS} at a time"));
+        } else {
+            self.picks.push(id.to_string());
+        }
+    }
+
+    /// The ticked entries still in the list, in the order ticked (search never hides them here).
+    pub(super) fn picked_cards(&self) -> Vec<&Card> {
+        let all = self.alike.as_deref().unwrap_or_default();
+        self.picks.iter().filter_map(|id| all.iter().find(|c| &c.id == id)).collect()
+    }
+
+    /// The footer's note, `[before, bold, after]`.
+    pub(super) fn footer(&self) -> [String; 3] {
+        let mut f = picked_line(&self.picked_cards());
+        if let Some(h) = &self.hint {
+            f[2] = format!("{} · {h}", f[2]);
+        }
+        f
     }
 }
 
@@ -115,13 +177,83 @@ pub(super) fn picker_title(from: &Card) -> String {
     if named(from) { format!("Who else is {}?", from.name) } else { "Who else is this person?".into() }
 }
 
-/// The picker's footer: what is picked and its size.
-pub(super) fn picked_line(pick: Option<&Card>) -> String {
-    match pick {
-        Some(c) if named(c) => format!("Picked: {} · {}", c.name, pictures(c.count)),
-        Some(c) => format!("Picked: Not named yet · {}", pictures(c.count)),
-        None => "Pick who it is".into(),
-    }
+/// The picker's footer: what is picked and its size, `[before, bold, after]` ("Picked: ",
+/// "Janice Hyde + 4 unnamed", " · 48 pictures"). The count adds up the tiles (a picture two of
+/// them share counts twice; the Undo bar has the server's exact count).
+pub(super) fn picked_line(picks: &[&Card]) -> [String; 3] {
+    let total: u64 = picks.iter().map(|c| c.count).sum();
+    let who = match picks {
+        [] => return ["Pick who it is (pick as many as you like)".into(), String::new(), String::new()],
+        [c] if named(c) => c.name.clone(),
+        [_] => "Not named yet".into(),
+        _ => {
+            let names: Vec<&str> = picks.iter().filter(|c| named(c)).map(|c| c.name.as_str()).collect();
+            let unnamed = picks.len() - names.len();
+            let named_part = match names.as_slice() {
+                [] => String::new(),
+                [a] => (*a).to_string(),
+                [a, b] => format!("{a}, {b}"),
+                [a, b, rest @ ..] => format!("{a}, {b} + {} more named", rest.len()),
+            };
+            match (named_part.is_empty(), unnamed) {
+                (true, u) => format!("{u} unnamed"),
+                (false, 0) => named_part,
+                (false, u) => format!("{named_part} + {u} unnamed"),
+            }
+        }
+    };
+    ["Picked: ".into(), who, format!(" · {}", pictures(total))]
+}
+
+/// The main button: "Merge", or "Merge 5" with five ticked (the page itself not counted).
+/// Enter this frame.
+fn enter_key(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.key_pressed(egui::Key::Enter))
+}
+
+/// What a screen reader says for a tile: "Janice Hyde, 44 pictures" / "Not named, 1 picture".
+fn tile_label(c: &Card) -> String {
+    let who = if named(c) { c.name.as_str() } else { "Not named" };
+    format!("{who}, {}", pictures(c.count))
+}
+
+pub(super) fn merge_label(n: usize) -> String {
+    if n >= 2 { format!("Merge {n}") } else { "Merge".into() }
+}
+
+/// What a merge of several does: the entry kept (the page when it is named, else the first named
+/// pick, else the page), every other id joining it, and the named picks whose names go.
+pub(super) struct Plan<'a> {
+    pub kept: &'a Card,
+    pub ids: Vec<String>,
+    pub going: Vec<&'a Card>,
+}
+
+pub(super) fn plan<'a>(from: &'a Card, picks: &[&'a Card]) -> Plan<'a> {
+    let kept = if named(from) { from } else { picks.iter().copied().find(|c| named(c)).unwrap_or(from) };
+    let ids = std::iter::once(from).chain(picks.iter().copied()).filter(|c| c.id != kept.id).map(|c| c.id.clone()).collect();
+    let going = picks.iter().copied().filter(|c| named(c) && c.id != kept.id).collect();
+    Plan { kept, ids, going }
+}
+
+/// The footer's question when names go: "Pauline and Ellie Durant will become Janice Hyde.
+/// Their names will go." (None when no name goes.)
+pub(super) fn names_line(going: &[&Card], kept: &Card) -> Option<String> {
+    let names: Vec<&str> = going.iter().map(|c| c.name.as_str()).collect();
+    let who = match names.as_slice() {
+        [] => return None,
+        [a] => (*a).to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    let into = if named(kept) { kept.name.as_str() } else { "one person" };
+    let theirs = if names.len() == 1 { "Their name will go." } else { "Their names will go." };
+    Some(format!("{who} will become {into}. {theirs}"))
+}
+
+/// The Undo bar after merging several: "Merged 48 pictures (5 groups) into Janice Hyde".
+pub(super) fn many_merged_words(pics: u64, joined: usize, kept: &str) -> String {
+    let into = if kept.trim().is_empty() { "one group" } else { kept };
+    format!("Merged {} ({}) into {into}", pictures(pics), starbase_design::ui::plural(joined as u64, "group", "groups"))
 }
 
 /// The confirm's title and words for joining `moved` into `kept`.
@@ -144,12 +276,19 @@ pub(super) fn merged_words(moved: &Card, kept: &Card) -> String {
     format!("Merged {} into {into}", pictures(moved.count))
 }
 
+/// Picker openings so far. Kept outside the merge state on purpose: leaving a person's page resets
+/// that state, and a per-state counter then gave the next picker the scroll id (and so the scroll
+/// position) of an earlier one (real input 2026-12-03: a wheel in one picker, then a picker opened
+/// from another page started 128 px down with the named row hidden).
+static OPENINGS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
 impl PhotoMode {
     /// "This is also…" pressed for `c`: open the picker and ask for the entries most like it.
     pub(super) fn merge_open(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
         let m = &mut self.alb.ppl.merge;
         m.close();
         m.from = Some(c.clone());
+        m.opens = OPENINGS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let id = c.id.clone();
         albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}/alike"), move |v| Got::Alike(id, v));
     }
@@ -158,6 +297,14 @@ impl PhotoMode {
         let m = &mut self.alb.ppl.merge;
         if m.from.as_ref().is_some_and(|c| c.id == id) {
             m.alike = Some(albums::cards(&json!({ "a": v }), "a").into_iter().filter(|c| c.id != id).collect());
+            let before = m.picks.len();
+            let all = m.alike.as_deref().unwrap_or_default();
+            let kept: Vec<String> = m.picks.iter().filter(|p| all.iter().any(|c| &c.id == *p)).cloned().collect();
+            m.picks = kept;
+            if m.picks.len() < before {
+                let gone = before - m.picks.len();
+                m.hint = Some(if gone == 1 { "1 pick is no longer there".into() } else { format!("{gone} picks are no longer there") });
+            }
         }
     }
 
@@ -211,19 +358,27 @@ impl PhotoMode {
         self.merge_note(ctx, store);
         let Some(from) = self.alb.ppl.merge.from.clone() else { return };
         let alike = self.alb.ppl.merge.alike.clone();
-        let pick = self.alb.ppl.merge.picked.as_ref().and_then(|id| alike.iter().flatten().find(|c| &c.id == id)).cloned();
+        let picks: Vec<Card> = self.alb.ppl.merge.picked_cards().into_iter().cloned().collect();
         if self.alb.ppl.merge.confirm
-            && let Some(pick) = pick
+            && let [pick] = picks.as_slice()
         {
-            self.merge_confirm(ctx, store, &from, &pick);
+            self.merge_confirm(ctx, store, &from, pick);
             return;
         }
         let screen = ctx.content_rect();
         let narrow = screen.width() < NARROW;
         let width = PICKER_W.min(screen.width() - 2.0 * house::L);
-        let (mut close, mut cancel, mut go) = (false, false, false);
+        let (mut close, mut cancel, mut go, mut clear) = (false, false, false, false);
         let mut query = std::mem::take(&mut self.alb.ppl.merge.query);
         let mut clicked = None;
+        let mut enter = false;
+        self.alb.ppl.merge.focus = None;
+        let footer = self.alb.ppl.merge.footer();
+        let ask =
+            if self.alb.ppl.merge.ask_names { self.alb.ppl.merge.from.as_ref().map(|f| plan(f, &picks.iter().collect::<Vec<_>>())) } else { None };
+        let ask = ask.and_then(|pl| names_line(&pl.going, pl.kept));
+        let label = merge_label(picks.len());
+        let opens = self.alb.ppl.merge.opens;
         house::dialog(ctx, "people_merge_picker", width, &picker_title(&from), Some(&mut close), |ui| {
             if !narrow {
                 let who = if named(&from) { from.name.as_str() } else { "this person" };
@@ -240,55 +395,127 @@ impl PhotoMode {
             let (people, groups) = filter(alike, &query);
             let face = if narrow { TILE_FACE_NARROW } else { TILE_FACE };
             let max_h = (screen.height() - 300.0).max(160.0);
-            let r = egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+            let r = egui::ScrollArea::vertical().id_salt(("people_merge_list", opens)).max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
                 let like = if named(&from) { format!("most like {} first", from.name) } else { "most alike first".into() };
                 house::group_heading(ui, "People", &like);
                 let mut n = 0;
-                clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &people, face, &mut n));
+                clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &people, face, &mut n, &mut enter));
                 if people.is_empty() {
                     house::note(ui, if query.trim().is_empty() { "No named people yet." } else { "No names match." });
                 }
                 if !groups.is_empty() {
                     ui.add_space(house::M);
                     house::group_heading(ui, "Not named yet", &groups.len().to_string());
-                    clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &groups, face, &mut n));
+                    clicked = clicked.take().or(self.merge_tiles(ui, ctx, store, &groups, face, &mut n, &mut enter));
                 }
             });
             house::target(ctx, "people:merge-list", r.inner_rect);
-            let picked = self.alb.ppl.merge.picked.as_ref().and_then(|id| alike.iter().find(|c| &c.id == id));
             let look = theme::look();
-            let (note, b) = starbase_design::ui::dialog_footer_note(ui, look, &picked_line(picked), &["Cancel", "Merge"], picked.is_some());
+            if let Some(line) = &ask {
+                // Several picks and a name would go: ask in the footer first (James 2026-12-03).
+                ui.add_space(house::S);
+                let r = ui.add(egui::Label::new(egui::RichText::new(line).size(house::NOTE).color(theme::text())).wrap());
+                house::target(ctx, "people:merge-names", r.rect);
+                let b = starbase_design::ui::dialog_footer(ui, look, &["Cancel", "Merge"], true);
+                house::target(ctx, "people:merge-names-cancel", b[0].rect);
+                house::target(ctx, "people:merge-names-go", b[1].rect);
+                if b[0].clicked() {
+                    self.alb.ppl.merge.ask_names = false;
+                }
+                // Enter here is Merge too (unless Cancel has the focus: then it clicks Cancel).
+                go = b[1].clicked() || (enter_key(ctx) && !b[0].has_focus());
+                return;
+            }
+            let link = (picks.len() >= 2).then_some("Clear");
+            let f = [footer[0].as_str(), footer[1].as_str(), footer[2].as_str()];
+            let (note, l, b) = starbase_design::ui::dialog_footer_rich(ui, look, f, link, &["Cancel", &label], !picks.is_empty());
             house::target(ctx, "people:merge-picked", note);
+            if let Some(l) = l {
+                house::target(ctx, "people:merge-clear", l.rect);
+                clear = l.clicked();
+            }
             house::target(ctx, "people:merge-cancel", b[0].rect);
             house::target(ctx, "people:merge-go", b[1].rect);
             cancel = b[0].clicked();
-            go = b[1].clicked() && picked.is_some();
+            // Enter = Merge (a tile's Enter, or Enter with nothing focused); a focused Cancel /
+            // Clear answers Enter itself.
+            let free = ctx.memory(|m| m.focused().is_none());
+            enter |= enter_key(ctx) && free;
+            go = (b[1].clicked() || enter) && !picks.is_empty();
         });
+        let asking = ask.is_some();
         let m = &mut self.alb.ppl.merge;
         m.query = query;
         if let Some(id) = clicked {
-            m.picked = Some(id);
+            m.toggle(&id);
         }
-        if close || cancel || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if clear {
+            m.picks.clear();
+            m.hint = None;
+        }
+        let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if asking && esc {
+            m.ask_names = false;
+        } else if close || cancel || esc {
             m.close();
-        } else if go {
-            m.confirm = true;
+        } else if go && !picks.is_empty() {
+            // Only not-named faces (or a group joining a named person): merge at once, Undo
+            // after. A confirm only when a named person would lose their name (James 2026-12-03).
+            let refs: Vec<&Card> = picks.iter().collect();
+            let pl = plan(&from, &refs);
+            if !asking && !pl.going.is_empty() {
+                if picks.len() >= 2 {
+                    m.ask_names = true;
+                } else {
+                    m.confirm = true;
+                }
+            } else if picks.len() == 1 {
+                let (moved, kept) = direction(&from, &picks[0]);
+                let (moved, kept) = (moved.clone(), kept.clone());
+                m.close();
+                self.join(ctx, store, &moved, &kept);
+            } else {
+                let (ids, kept) = (pl.ids, pl.kept.clone());
+                let guess: u64 = std::iter::once(&from).chain(picks.iter()).filter(|c| c.id != kept.id).map(|c| c.count).sum::<u64>() + kept.count;
+                m.close();
+                self.join_many(ctx, store, ids, &kept, guess);
+            }
         }
     }
 
     /// One wrapped row of face tiles; returns the clicked one's id. `n` numbers the tiles across
     /// both lists (`people:pick:N`, in the snapshot's `tiles` order).
-    fn merge_tiles(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, list: &[&Card], face: f32, n: &mut usize) -> Option<String> {
+    #[allow(clippy::too_many_arguments)]
+    fn merge_tiles(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        store: &Backend,
+        list: &[&Card],
+        face: f32,
+        n: &mut usize,
+        enter: &mut bool,
+    ) -> Option<String> {
         let mut out = None;
-        let picked = self.alb.ppl.merge.picked.clone();
+        let picked = self.alb.ppl.merge.picks.clone();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(house::S, house::S);
             for c in list {
                 let h = house::S + face + house::XS + if named(c) { 2.0 * LINE } else { LINE } + house::S;
                 let (rect, resp) = ui.allocate_exact_size(vec2(TILE_W, h), Sense::click());
                 house::target(ctx, &format!("people:pick:{n}"), rect);
+                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                match starbase_design::ui::tile_input(ui, &resp) {
+                    TileInput::Toggle => out = Some(c.id.clone()),
+                    TileInput::Enter => *enter = true,
+                    TileInput::None => {}
+                }
+                if resp.has_focus() {
+                    self.alb.ppl.merge.focus = Some(*n);
+                }
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, picked.contains(&c.id), tile_label(c)));
                 *n += 1;
-                let on = picked.as_deref() == Some(c.id.as_str());
+                let on = picked.contains(&c.id);
                 let p = ui.painter_at(rect);
                 if on {
                     p.rect_filled(rect, house::PANEL_RADIUS, theme::BLUE.gamma_multiply(0.25));
@@ -304,6 +531,10 @@ impl PhotoMode {
                 }
                 if on {
                     p.circle_stroke(centre, face / 2.0 + 1.5, egui::Stroke::new(3.0, theme::BLUE));
+                    // The tick badge (not colour alone), at the face's top right.
+                    let at = centre + vec2(face * 0.36, -face * 0.36);
+                    p.circle_filled(at, 11.5, theme::look().card);
+                    starbase_design::ui::tick_mark(&p, theme::look(), at, 10.0, true);
                 }
                 let mut y = rect.min.y + house::S + face + house::XS;
                 if named(c) {
@@ -311,8 +542,8 @@ impl PhotoMode {
                     y += LINE;
                 }
                 one_line(&p, egui::pos2(rect.center().x, y), &pictures(c.count), TILE_W - house::S, house::NOTE, theme::text_dim());
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    out = Some(c.id.clone());
+                if resp.has_focus() {
+                    starbase_design::ui::focus_ring(&p, theme::look(), rect.shrink(1.0), house::PANEL_RADIUS.into());
                 }
             }
         });
@@ -323,13 +554,17 @@ impl PhotoMode {
     fn merge_confirm(&mut self, ctx: &egui::Context, store: &Backend, from: &Card, pick: &Card) {
         let (moved, kept) = direction(from, pick);
         let (title, body) = confirm_words(moved, kept);
-        match self.join_dialog(ctx, store, "people_merge_confirm", (moved, kept), (&title, &body), "Cancel", "people:merge-confirm") {
+        let answer = self.join_dialog(ctx, store, "people_merge_confirm", (moved, kept), (&title, &body), "Cancel", "people:merge-confirm");
+        // Enter = Merge (a focused Cancel answers Enter itself, as Alt).
+        let answer = if answer == Answer::None && enter_key(ctx) { Answer::Go } else { answer };
+        match answer {
             Answer::Go => {
                 self.alb.ppl.merge.close();
                 self.join(ctx, store, moved, kept);
             }
-            // Back to the picker, the pick kept.
+            // Back to the picker, the pick kept (Cancel or Escape).
             Answer::Alt => self.alb.ppl.merge.confirm = false,
+            Answer::Close if ctx.input(|i| i.key_pressed(egui::Key::Escape)) => self.alb.ppl.merge.confirm = false,
             Answer::Close => self.alb.ppl.merge.close(),
             Answer::None => {}
         }
@@ -390,6 +625,17 @@ impl PhotoMode {
         self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| Got::Merged(v, words, name));
     }
 
+    /// Join every one of `ids` into `kept` in one call (all or nothing on the server, one Undo).
+    /// `guess` (the tiles' sum) words the bar only if the answer lacks the exact count.
+    fn join_many(&mut self, ctx: &egui::Context, store: &Backend, ids: Vec<String>, kept: &Card, guess: u64) {
+        let (name, joined) = (kept.name.clone(), ids.len());
+        let body = json!({"ids": ids, "into": kept.id});
+        self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| {
+            let words = many_merged_words(v["pictures"].as_u64().unwrap_or(guess), joined, &name);
+            Got::Merged(v, words, name)
+        });
+    }
+
     /// The shared message bar: "Merged 14 pictures into Sam · Undo", then "Merge undone".
     fn merge_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some(note) = self.alb.ppl.merge.note.as_ref() else { return };
@@ -442,11 +688,89 @@ mod tests {
     fn merge_waits_for_a_pick() {
         let mut m = Merge { from: Some(card("p1", "Sam", 214)), alike: Some(vec![card("g1", "", 14)]), ..Default::default() };
         assert_eq!(m.test_state()["can_merge"], false);
-        assert_eq!(picked_line(None), "Pick who it is");
-        m.picked = Some("g1".into());
+        assert_eq!(picked_line(&[]).concat(), "Pick who it is (pick as many as you like)");
+        m.toggle("g1");
         assert_eq!(m.test_state()["can_merge"], true);
-        assert_eq!(picked_line(Some(&card("g1", "", 14))), "Picked: Not named yet · 14 pictures");
-        assert_eq!(picked_line(Some(&card("p2", "Mae", 1))), "Picked: Mae · 1 picture");
+        assert_eq!(m.test_state()["picked"], "g1");
+        assert_eq!(picked_line(&[&card("g1", "", 14)]).concat(), "Picked: Not named yet · 14 pictures");
+        assert_eq!(picked_line(&[&card("p2", "Mae", 1)]).concat(), "Picked: Mae · 1 picture");
+    }
+
+    fn janice_row() -> Vec<Card> {
+        let mut v = vec![card("p1", "Janice Hyde", 44), card("p2", "Pauline", 4), card("p3", "Ellie Durant", 262)];
+        v.extend((1..=5).map(|i| card(&format!("g{i}"), "", 1)));
+        v
+    }
+
+    #[test]
+    fn several_picks_line_label_and_toggle() {
+        let all = janice_row();
+        let mut m = Merge { from: Some(card("g0", "", 1)), alike: Some(all), ..Default::default() };
+        for id in ["p1", "g1", "g2", "g3", "g4"] {
+            m.toggle(id);
+        }
+        assert_eq!(m.footer(), ["Picked: ".to_string(), "Janice Hyde + 4 unnamed".into(), " · 48 pictures".into()]);
+        assert_eq!(merge_label(m.picks.len()), "Merge 5");
+        assert_eq!(merge_label(1), "Merge");
+        m.toggle("g2");
+        assert_eq!(m.picks, ["p1", "g1", "g3", "g4"], "untick keeps the order");
+        m.toggle("g2");
+        assert_eq!(m.picks.last().map(String::as_str), Some("g2"));
+        // Picks stay while a search hides the groups.
+        m.query = "jan".into();
+        assert_eq!(m.test_state()["tiles"].as_array().map(Vec::len), Some(1));
+        assert_eq!(m.test_state()["picks"].as_array().map(Vec::len), Some(5));
+        assert_eq!(m.footer()[1], "Janice Hyde + 4 unnamed");
+        m.query.clear();
+        assert_eq!(m.test_state()["tiles"][3]["picked"], true);
+        let five: Vec<Card> = (1..=5).map(|i| card(&format!("g{i}"), "", 1)).collect();
+        assert_eq!(picked_line(&five.iter().collect::<Vec<_>>())[1], "5 unnamed");
+        let named = [card("a", "A", 1), card("b", "B", 1), card("c", "C", 1), card("d", "D", 1)];
+        assert_eq!(picked_line(&named.iter().collect::<Vec<_>>())[1], "A, B + 2 more named");
+    }
+
+    #[test]
+    fn at_most_fifty_ticks() {
+        let all: Vec<Card> = (0..60).map(|i| card(&format!("g{i}"), "", 1)).collect();
+        let mut m = Merge { from: Some(card("x", "", 1)), alike: Some(all), ..Default::default() };
+        for i in 0..51 {
+            m.toggle(&format!("g{i}"));
+        }
+        assert_eq!(m.picks.len(), MAX_PICKS);
+        assert_eq!(m.hint.as_deref(), Some("Up to 50 at a time"));
+        assert!(m.footer()[2].ends_with("· Up to 50 at a time"));
+        m.toggle("g0");
+        assert_eq!((m.picks.len(), m.hint.is_none()), (49, true), "unticking still works and clears the hint");
+    }
+
+    #[test]
+    fn plan_keeps_the_page_or_the_first_named_and_says_which_names_go() {
+        let all = janice_row();
+        let by = |id: &str| all.iter().find(|c| c.id == id).unwrap();
+        let g0 = card("g0", "", 1);
+        // James's case: a not-named page, Janice + 4 groups: everything joins Janice, no name goes.
+        let pl = plan(&g0, &[by("p1"), by("g1"), by("g2"), by("g3"), by("g4")]);
+        assert_eq!((pl.kept.id.as_str(), pl.ids.clone()), ("p1", vec!["g0".to_string(), "g1".into(), "g2".into(), "g3".into(), "g4".into()]));
+        assert_eq!(names_line(&pl.going, pl.kept), None);
+        // A named page keeps its name; ticked named people lose theirs.
+        let jan = by("p1").clone();
+        let pl = plan(&jan, &[by("p2"), by("g1"), by("p3")]);
+        assert_eq!((pl.kept.id.as_str(), pl.ids.len()), ("p1", 3));
+        assert_eq!(names_line(&pl.going, pl.kept).as_deref(), Some("Pauline and Ellie Durant will become Janice Hyde. Their names will go."));
+        let pl = plan(&jan, &[by("p2")]);
+        assert_eq!(names_line(&pl.going, pl.kept).as_deref(), Some("Pauline will become Janice Hyde. Their name will go."));
+        assert_eq!(many_merged_words(48, 5, "Janice Hyde"), "Merged 48 pictures (5 groups) into Janice Hyde");
+    }
+
+    #[test]
+    fn a_reload_drops_picks_that_are_gone() {
+        let mut p = PhotoMode::default();
+        p.alb.ppl.merge.from = Some(card("g0", "", 1));
+        p.alb.ppl.merge.alike = Some(janice_row());
+        p.alb.ppl.merge.picks = vec!["p1".into(), "g9".into()];
+        p.take_alike("g0", &json!([{"id": "p1", "name": "Janice Hyde", "count": 44}]));
+        let m = &p.alb.ppl.merge;
+        assert_eq!((m.picks.clone(), m.hint.as_deref()), (vec!["p1".to_string()], Some("1 pick is no longer there")));
     }
 
     #[test]
@@ -511,11 +835,10 @@ mod tests {
         press(&mut h, "people:merge-go");
         assert!(!h.state().alb.ppl.merge.confirm, "Merge must wait for a pick");
         press(&mut h, "people:pick:0");
-        assert_eq!(h.state().alb.ppl.merge.picked.as_deref(), Some("p2"));
+        assert_eq!(h.state().alb.ppl.merge.picks, ["p2"]);
         press(&mut h, "people:merge-go");
-        assert!(h.state().alb.ppl.merge.confirm, "Merge after a pick opens the confirm");
-        assert!(h.query_by_label_contains("Merge into Mae?").is_some(), "confirm title");
-        assert!(h.query_by_label_contains("Join 3 pictures of this not-named group into Mae?").is_some(), "confirm body");
+        let m = &h.state().alb.ppl.merge;
+        assert!(!m.confirm && m.from.is_none(), "no name goes: Merge goes at once, no confirm");
     }
 
     /// Back to the People list after a merge: the picker closes but the Undo bar stays.
@@ -542,6 +865,99 @@ mod tests {
         let photos: Vec<Json> = (0..6).map(|i| json!({ "id": format!("x{i}") })).collect();
         p.take_opened(albums::Tab::People, &key, &json!({ "id": "p1", "name": "Mae", "faces": [], "photos": photos }));
         assert_eq!(p.alb.open.as_ref().map(|c| c.count), Some(6));
+    }
+
+    /// Rendered (card 210): tick Sam and a group from a not-named page, Merge 2 goes at once (no
+    /// name goes); tick Mae and Sam from a group page: the footer asks first, Cancel keeps the picks.
+    #[test]
+    fn kittest_several_picks_merge_and_ask_when_names_go() {
+        let mut h = picker(card("g1", "", 3));
+        press(&mut h, "people:pick:1");
+        press(&mut h, "people:pick:2");
+        let s = h.state().alb.ppl.merge.test_state();
+        assert_eq!((s["merge_label"].as_str(), s["footer"].as_str()), (Some("Merge 2"), Some("Picked: Sam + 1 unnamed · 228 pictures")));
+        assert!(house::targets(&h.ctx).get("people:merge-clear").is_some(), "Clear shows with two picks");
+        press(&mut h, "people:pick:1");
+        press(&mut h, "people:pick:1");
+        assert_eq!(h.state().alb.ppl.merge.picks, ["g2", "p3"]);
+        press(&mut h, "people:merge-go");
+        assert!(h.state().alb.ppl.merge.from.is_none(), "no name goes: merged at once, picker closed");
+
+        let mut h = picker(card("p9", "Ada", 5));
+        press(&mut h, "people:pick:0");
+        press(&mut h, "people:pick:1");
+        press(&mut h, "people:merge-go");
+        let s = h.state().alb.ppl.merge.test_state();
+        assert_eq!(s["ask_names"], true);
+        assert_eq!(s["names_line"], "Mae and Sam will become Ada. Their names will go.");
+        assert!(h.query_by_label_contains("Their names will go.").is_some(), "the question shows");
+        press(&mut h, "people:merge-names-cancel");
+        assert_eq!((h.state().alb.ppl.merge.ask_names, h.state().alb.ppl.merge.picks.len()), (false, 2));
+        press(&mut h, "people:merge-clear");
+        assert!(h.state().alb.ppl.merge.picks.is_empty(), "Clear unticks all");
+    }
+
+    fn key(h: &mut egui_kittest::Harness<'_, PhotoMode>, k: egui::Key, shift: bool) {
+        h.key_press_modifiers(if shift { egui::Modifiers::SHIFT } else { egui::Modifiers::NONE }, k);
+        h.run_steps(3);
+    }
+
+    /// Tab until the first tile has the keyboard focus (the search box comes first).
+    fn tab_to_first_tile(h: &mut egui_kittest::Harness<'_, PhotoMode>) {
+        for _ in 0..6 {
+            if h.state().alb.ppl.merge.focus == Some(0) {
+                return;
+            }
+            key(h, egui::Key::Tab, false);
+        }
+        panic!("Tab never reached the first tile: {:?}", h.state().alb.ppl.merge.focus);
+    }
+
+    /// Keyboard (card 210, spec 5): Tab / Shift+Tab move between tiles, Space ticks and unticks,
+    /// Enter is Merge (never a tick), Escape in the confirm goes back with the pick kept, Enter in
+    /// the confirm merges.
+    #[test]
+    fn kittest_keyboard_tab_space_enter_escape() {
+        // From a named person, so ticking Mae (her name would go) needs the confirm.
+        let mut h = picker(card("p1", "Ada", 188));
+        tab_to_first_tile(&mut h);
+        key(&mut h, egui::Key::Tab, false);
+        assert_eq!(h.state().alb.ppl.merge.focus, Some(1), "Tab moves to the next tile");
+        key(&mut h, egui::Key::Tab, true);
+        assert_eq!(h.state().alb.ppl.merge.focus, Some(0), "Shift+Tab moves back");
+        key(&mut h, egui::Key::Space, false);
+        assert_eq!(h.state().alb.ppl.merge.picks, ["p2"], "Space ticks");
+        key(&mut h, egui::Key::Space, false);
+        assert!(h.state().alb.ppl.merge.picks.is_empty(), "Space again unticks");
+        key(&mut h, egui::Key::Enter, false);
+        assert!(!h.state().alb.ppl.merge.confirm && h.state().alb.ppl.merge.picks.is_empty(), "Enter with no pick does nothing");
+        key(&mut h, egui::Key::Space, false);
+        key(&mut h, egui::Key::Enter, false);
+        let m = &h.state().alb.ppl.merge;
+        assert!(m.confirm && m.picks == ["p2"], "Enter = Merge: the confirm opens, the tile is not unticked");
+        key(&mut h, egui::Key::Escape, false);
+        let m = &h.state().alb.ppl.merge;
+        assert!(m.from.is_some() && !m.confirm && m.picks == ["p2"], "Escape in the confirm: back to the picker, pick kept");
+        key(&mut h, egui::Key::Enter, false);
+        assert!(h.state().alb.ppl.merge.confirm, "Enter opens the confirm again");
+        key(&mut h, egui::Key::Enter, false);
+        assert!(h.state().alb.ppl.merge.from.is_none(), "Enter in the confirm merges and closes");
+
+        let mut h = picker(card("g1", "", 3));
+        tab_to_first_tile(&mut h);
+        key(&mut h, egui::Key::Space, false);
+        key(&mut h, egui::Key::Escape, false);
+        let m = &h.state().alb.ppl.merge;
+        assert!(m.from.is_none() && m.picks.is_empty() && m.focus.is_none(), "Escape in the picker closes it, picks cleared");
+    }
+
+    /// A mouse click ticks without leaving a focus ring behind.
+    #[test]
+    fn kittest_click_leaves_no_focus_ring() {
+        let mut h = picker(card("g1", "", 3));
+        press(&mut h, "people:pick:1");
+        let m = &h.state().alb.ppl.merge;
+        assert_eq!((m.picks.clone(), m.focus), (vec!["p3".to_string()], None));
     }
 
     /// Rendered: a named person picked from a named page: the pick's name goes.

@@ -399,6 +399,8 @@ enum Reply {
     /// Whose folders the backups hold (GET /api/backup/people).
     BackupPeople(Vec<Json>),
     BackupKey(String),
+    /// What deleting a backup frees: its id and the size in words (card 212).
+    BackupFrees(String, String),
     /// Settings saved, a backup started or a restore done: say so and look again.
     BackupDone(String),
     /// The desktop apps connected to an account (GET /api/devices).
@@ -802,6 +804,13 @@ pub struct Account {
     backup_old_key: String,
     backup_has_old: bool,
     backup_armed: Option<String>,
+    /// Card 212: the backup whose Delete was clicked (it asks first), and what deleting it frees
+    /// (its id and size, from POST api/backup/frees).
+    backup_delete_ask: Option<String>,
+    backup_frees: Option<(String, String)>,
+    /// The files that open the backup folder were deleted outside Starbase: offer to start again.
+    backup_folder_damaged: bool,
+    backup_fresh_ask: bool,
     backup_polled: f64,
     /// The next Reply::Backup is the answer to our own save: no "Changed on another device".
     backup_mine: bool,
@@ -897,6 +906,21 @@ fn call_with(
 
 /// What Settings > Backups > Backups kept shows while backups are off and none can be listed.
 const BACKUPS_OFF: &str = "Backups are off.";
+/// How the server's message for a backup folder whose opening files were deleted starts (card 212).
+const BACKUP_FOLDER_DAMAGED: &str = "The backup folder is damaged";
+/// Under the backups list (card 212).
+const BACKUP_DELETE_NOTE: &str =
+    "To remove a backup, use Delete here, not a file browser: backups share pieces, so deleting files by hand can damage other backups.";
+
+/// The line over the list when backups lost pieces to files deleted outside Starbase.
+fn backups_damaged_line(n: usize) -> Option<String> {
+    let what = match n {
+        0 => return None,
+        1 => "1 backup can't".to_string(),
+        n => format!("{n} backups can't"),
+    };
+    Some(format!("Some backup files were deleted outside Starbase. {what} be fully restored (marked below). The next backup puts back what it can."))
+}
 /// The line above the list while backups are off (restore keeps working).
 const BACKUPS_OFF_RESTORE: &str = "Existing backups can still be restored.";
 
@@ -1309,8 +1333,13 @@ impl Account {
                     call(&self.inbox, ctx, Method::Get, "api/backup", None, Reply::Backup);
                     self.done = Some(if enabled { "Backups enabled." } else { "Backups turned off." }.into());
                 }
-                Reply::BackupList(l) => self.backup_list = Some(l),
+                Reply::BackupList(l) => {
+                    self.backup_folder_damaged = false;
+                    self.backup_list = Some(l);
+                }
+                Reply::BackupFrees(id, size) => self.backup_frees = Some((id, size)),
                 Reply::BackupListFailed(e) => {
+                    self.backup_folder_damaged = e.starts_with(BACKUP_FOLDER_DAMAGED);
                     let enabled = self.backup.as_ref().is_none_or(|b| b["enabled"].as_bool().unwrap_or(true));
                     match backup_list_failed(enabled, e) {
                         Ok(none) => self.backup_list = Some(none),
@@ -2785,6 +2814,7 @@ impl Account {
         let mut save = false;
         let mut now = false;
         let mut restore = None;
+        let (mut ask_delete, mut delete, mut cancel_delete, mut fresh_now): (Option<String>, Option<String>, bool, bool) = (None, None, false, false);
         let mut master = None;
         let mut show_key = false;
         let mut folder_switch: Option<(String, bool)> = None;
@@ -2991,7 +3021,15 @@ impl Account {
                         );
                     }
                     let shown = backup_list_shown(enabled, list.as_deref());
-                    BACKUP_LIST_STATE.with(|s| *s.borrow_mut() = json!({ "shown": shown, "count": list.as_ref().map_or(0, Vec::len) }));
+                    let hurt = list.as_ref().map_or(0, |l| l.iter().filter(|b| b["damaged"].is_object()).count());
+                    let asked = self.backup_delete_ask.as_deref().map(|i| i.chars().take(8).collect::<String>());
+                    BACKUP_LIST_STATE.with(|s| {
+                        *s.borrow_mut() = json!({
+                            "shown": shown, "count": list.as_ref().map_or(0, Vec::len), "damaged": hurt, "deleteAsk": asked,
+                            "frees": self.backup_frees.as_ref().map(|f| f.1.clone()), "folderDamaged": self.backup_folder_damaged,
+                            "freshAsk": self.backup_fresh_ask,
+                        })
+                    });
                     if shown == "off-list" {
                         house::note(ui, BACKUPS_OFF_RESTORE);
                     }
@@ -3002,14 +3040,34 @@ impl Account {
                             house::note(ui, &format!("There are no backups in {} yet.", v["to"].as_str().unwrap_or("that folder")))
                         }
                         Some(l) => {
+                            if let Some(line) = backups_damaged_line(hurt) {
+                                let r = ui.scope(|ui| house::note(ui, &line)).response.rect;
+                                house::target(ctx, "settings:backups:damaged-line", r);
+                            }
                             for b in l {
                                 let id = b["id"].as_str().unwrap_or("").to_string();
+                                let short = b["short"].as_str().unwrap_or("").to_string();
+                                let when = format!("{} UTC", b["label"].as_str().unwrap_or("").replace('.', ":"));
+                                let damaged = b["damaged"].is_object();
+                                let unreadable = b["damaged"]["unreadable"] == true;
                                 ui.horizontal(|ui| {
-                                    house::text(ui, &format!("{} UTC", b["label"].as_str().unwrap_or("").replace('.', ":")));
+                                    house::text(ui, &when);
                                     house::note(ui, &format!("{} files · {}", b["files"].as_u64().unwrap_or(0), b["size"].as_str().unwrap_or("")));
+                                    if damaged {
+                                        let mark = if unreadable { "can't be restored" } else { "can't be fully restored" };
+                                        let r = ui.scope(|ui| house::note(ui, mark)).response.rect;
+                                        house::target(ui.ctx(), &format!("settings:backups:damaged:{short}"), r);
+                                    }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let del = ui.add_enabled(!self.busy, house::link("Delete"));
+                                        house::target(ui.ctx(), &format!("settings:backups:delete:{short}"), del.rect);
+                                        if del.clicked() {
+                                            ask_delete = Some(id.clone());
+                                        }
                                         let armed = self.backup_armed.as_deref() == Some(id.as_str());
-                                        if ui.add(house::link(if armed { "Click again to restore" } else { "Restore" })).clicked() {
+                                        let r = ui.add_enabled(!unreadable, house::link(if armed { "Click again to restore" } else { "Restore" }));
+                                        house::target(ui.ctx(), &format!("settings:backups:restore:{short}"), r.rect);
+                                        if r.clicked() {
                                             if armed {
                                                 restore = Some(id.clone());
                                             } else {
@@ -3018,6 +3076,53 @@ impl Account {
                                         }
                                     });
                                 });
+                                if self.backup_delete_ask.as_deref() == Some(id.as_str()) {
+                                    let size = self.backup_frees.as_ref().filter(|(i, _)| *i == id).map(|(_, s)| s.clone());
+                                    let mut safe = match size {
+                                        Some(s) => format!(
+                                            "Frees about {s} (files only this backup holds). Your other backups are not affected. This can't be undone."
+                                        ),
+                                        None => "Working out the size\u{2026} Your other backups are not affected. This can't be undone.".to_string(),
+                                    };
+                                    if l.len() == 1 {
+                                        safe = format!("This is your only backup. {safe}");
+                                    }
+                                    let t = format!("settings:backups:delete-ask:{short}");
+                                    let question = format!("Delete the backup from {when}?");
+                                    match ui.add_enabled_ui(!self.busy, |ui| house::confirm_inline(ui, &t, &question, &safe, "Delete")).inner {
+                                        Some(true) => delete = Some(id.clone()),
+                                        Some(false) => cancel_delete = true,
+                                        None => {}
+                                    }
+                                }
+                            }
+                            let r = ui.scope(|ui| house::note(ui, BACKUP_DELETE_NOTE)).response.rect;
+                            house::target(ctx, "settings:backups:note", r);
+                        }
+                    }
+                    if self.backup_folder_damaged {
+                        if self.backup_fresh_ask {
+                            let answer = ui
+                                .add_enabled_ui(!self.busy, |ui| {
+                                    house::confirm_inline(
+                                        ui,
+                                        "settings:backups:fresh-ask",
+                                        "Start new backups in this folder?",
+                                        "The unreadable backup files there are removed. The same recovery key opens the new backups.",
+                                        "Start new backups",
+                                    )
+                                })
+                                .inner;
+                            match answer {
+                                Some(true) => fresh_now = true,
+                                Some(false) => self.backup_fresh_ask = false,
+                                None => {}
+                            }
+                        } else {
+                            let r = ui.add_enabled(!self.busy, house::link("Start new backups here"));
+                            house::target(ctx, "settings:backups:fresh", r.rect);
+                            if r.clicked() {
+                                self.backup_fresh_ask = true;
                             }
                         }
                     }
@@ -3081,11 +3186,43 @@ impl Account {
                 body["whose"] = json!(w);
             }
             call(&self.inbox, ctx, Method::Post, "api/backup/restore", Some(body), |v| {
-                Reply::BackupDone(format!(
-                    "Copied {} files into the folder \"{}\".",
-                    v["files"].as_u64().unwrap_or(0),
-                    v["folder"].as_str().unwrap_or("")
-                ))
+                let mut said =
+                    format!("Copied {} files into the folder \"{}\".", v["files"].as_u64().unwrap_or(0), v["folder"].as_str().unwrap_or(""));
+                // Card 212: files whose backup pieces were deleted outside Starbase are named.
+                let left = v["skipped_count"].as_u64().unwrap_or(0);
+                if left > 0 {
+                    let names: Vec<&str> = v["skipped"].as_array().into_iter().flatten().filter_map(|n| n.as_str()).collect();
+                    let more = if left as usize > names.len() { ", \u{2026}" } else { "" };
+                    said.push_str(&format!(
+                        " {left} {} couldn't be restored because their backup pieces were deleted: {}{more}",
+                        if left == 1 { "file" } else { "files" },
+                        names.join(", ")
+                    ));
+                }
+                Reply::BackupDone(said)
+            });
+        } else if let Some(id) = ask_delete {
+            self.backup_delete_ask = Some(id.clone());
+            self.backup_frees = None;
+            call(&self.inbox, ctx, Method::Post, "api/backup/frees", Some(json!({ "id": id })), move |v| {
+                Reply::BackupFrees(id, v["size"].as_str().unwrap_or("").to_string())
+            });
+        } else if cancel_delete {
+            self.backup_delete_ask = None;
+        } else if let Some(id) = delete {
+            self.busy = true;
+            self.error = None;
+            self.backup_delete_ask = None;
+            call(&self.inbox, ctx, Method::Delete, &format!("api/backup/{id}"), None, |v| {
+                Reply::BackupDone(format!("Backup deleted: {} freed.", v["size"].as_str().unwrap_or("")))
+            });
+        } else if fresh_now {
+            self.busy = true;
+            self.error = None;
+            self.backup_fresh_ask = false;
+            self.backup_folder_damaged = false;
+            call(&self.inbox, ctx, Method::Post, "api/backup/fresh", None, |_| {
+                Reply::BackupDone("New backups were started in that folder; the next backup fills it.".into())
             });
         } else if let Some((path, included)) = folder_switch {
             self.busy = true;
@@ -3816,6 +3953,9 @@ mod backup_list_tests {
         assert_eq!(backup_list_failed(true, "x".into()), Err("x".to_string()));
         assert_eq!(backup_list_shown(true, Some(&[])), "none");
         assert_eq!(backup_list_shown(true, None), "loading");
+        assert_eq!(super::backups_damaged_line(0), None);
+        assert!(super::backups_damaged_line(1).unwrap().contains(" 1 backup can't be fully restored"));
+        assert!(super::backups_damaged_line(2).unwrap().contains(" 2 backups can't be fully restored"));
     }
 }
 

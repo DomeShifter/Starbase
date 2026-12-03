@@ -89,6 +89,44 @@ pub fn tick_mark(p: &Painter, look: &Look, centre: Pos2, radius: f32, on: bool) 
     }
 }
 
+/// The keyboard focus ring on a tile or item: a 2 px light outline inside its rect, so it never
+/// looks like the blue "ticked" ring. Draw it only while the item has the keyboard focus.
+pub fn focus_ring(p: &Painter, look: &Look, rect: egui::Rect, corner: CornerRadius) {
+    p.rect_stroke(rect, corner, Stroke::new(2.0, look.text), egui::StrokeKind::Inside);
+}
+
+/// What a click or key did to a tickable tile (see [`tile_input`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TileInput {
+    None,
+    /// A mouse click, or Space while the tile has the keyboard focus: tick / untick it.
+    Toggle,
+    /// Enter while the tile has the keyboard focus: the caller's main action (e.g. Merge).
+    Enter,
+}
+
+/// The shared keyboard rules for a grid of tickable tiles (allocated with `Sense::click()`, so Tab /
+/// Shift+Tab already reach them): Space ticks, Enter is the dialog's main action (never a tick),
+/// a mouse click ticks and gives the focus back (no ring left behind), and a tile reached by Tab
+/// scrolls into view.
+pub fn tile_input(ui: &Ui, r: &Response) -> TileInput {
+    if r.gained_focus() {
+        r.scroll_to_me(None);
+    }
+    if !r.clicked() {
+        return TileInput::None;
+    }
+    let (space, enter) = ui.input(|i| (i.key_pressed(egui::Key::Space), i.key_pressed(egui::Key::Enter)));
+    if !(r.has_focus() && (space || enter)) {
+        r.surrender_focus();
+        TileInput::Toggle
+    } else if enter && !space {
+        TileInput::Enter
+    } else {
+        TileInput::Toggle
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
