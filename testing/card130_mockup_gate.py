@@ -31,8 +31,8 @@ def main():
     import io, math, struct, wave
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
-        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(8000)
-        wf.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 8000))) for i in range(8000 * 20)))
+        wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(44100)
+        wf.writeframes(b"".join(struct.pack("<h", int(8000 * math.sin(2 * math.pi * 440 * i / 44100))) for i in range(44100 * 20)))
     data = buf.getvalue()
     S.open("drive", path="/?test"); time.sleep(2)
     import base64

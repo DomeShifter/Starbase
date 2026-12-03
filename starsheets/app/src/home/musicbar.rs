@@ -25,6 +25,8 @@ use crate::house;
 pub(super) const BAR_H: f32 = 64.0;
 /// The cover square at the left of the bar (card 130 mockup: 48 px).
 const COVER: f32 = 48.0;
+const RIGHT_FULL: f32 = 400.0;
+const RIGHT_NARROW: f32 = 260.0;
 
 thread_local! {
     /// The volume (0 to 1) stays between songs and after the bar is closed.
@@ -286,7 +288,12 @@ impl MusicBar {
                     }
                     ui.add_space(10.0);
                     let (title, artist) = self.heading();
-                    let w = (ui.available_width() * 0.25).clamp(120.0, 300.0);
+                    // The right-hand group (seek, clocks, queue, close, volume) keeps its room first; the title takes
+                    // what is left and truncates inside its own box, so it can never run over the seek bar.
+                    let avail = ui.available_width();
+                    let show_volume = avail - 20.0 - 120.0 >= RIGHT_FULL;
+                    let right_min = if show_volume { RIGHT_FULL } else { RIGHT_NARROW };
+                    let w = (avail * 0.25).clamp(120.0, 300.0).min(avail - 20.0 - right_min).max(40.0);
                     // Title and artist centred on the controls' line (mockup), not stuck at the top.
                     let two = artist.is_some() && !self.error;
                     let text_h = if two { house::BODY + house::NOTE + 8.0 } else { house::BODY + 4.0 };
@@ -309,16 +316,18 @@ impl MusicBar {
                         if round_button(ui, "queue_music", "Queue", "music_queue") {
                             act = Some(Act::ToggleQueue);
                         }
-                        let mut v = self.vol;
-                        let r = slider("Volume", 0.0, 1.0).width(90.0).show(ui, &mut v);
-                        house::target(&ctx, "music_volume", r.rect);
-                        if r.changed() {
-                            act = Some(Act::Volume(v));
+                        if show_volume {
+                            let mut v = self.vol;
+                            let r = slider("Volume", 0.0, 1.0).width(90.0).show(ui, &mut v);
+                            house::target(&ctx, "music_volume", r.rect);
+                            if r.changed() {
+                                act = Some(Act::Volume(v));
+                            }
+                            if let Some(img) = crate::icons::icon_in("volume_up", c.text) {
+                                ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
+                            }
+                            ui.add_space(14.0);
                         }
-                        if let Some(img) = crate::icons::icon_in("volume_up", c.text) {
-                            ui.add(img.fit_to_exact_size(vec2(20.0, 20.0)));
-                        }
-                        ui.add_space(14.0);
                         ui.label(RichText::new(clock(self.dur)).size(house::NOTE).color(c.dim));
                         let w = (ui.available_width() - 48.0).max(60.0);
                         let mut p = self.pos as f32;
@@ -691,6 +700,25 @@ mod tests {
         h.get_by_label("Close").click();
         h.run();
         assert!(h.state().1, "Close");
+    }
+
+    /// A long title in a narrow window truncates inside its own box: it never reaches the seek bar (card 130b).
+    #[test]
+    fn a_long_title_stays_clear_of_the_seek_bar() {
+        let long = "A very long song title that cannot possibly fit in a narrow bar at all.mp3";
+        for width in [640.0_f32, 960.0, 1280.0] {
+            let bar = MusicBar::open(&egui::Context::default(), "a.mp3", long, queue());
+            let mut h = Harness::builder().with_size(vec2(width, 200.0)).build_ui_state(
+                |ui, st: &mut MusicBar| {
+                    st.ui(ui);
+                },
+                bar,
+            );
+            h.run();
+            let title = h.get_by_label_contains("A very long").rect();
+            let seek = h.get_by_label("Position").rect();
+            assert!(title.right() <= seek.left(), "{width}: title {title:?} overlaps seek {seek:?}");
+        }
     }
 
     fn names(m: &MusicBar) -> Vec<&str> {
