@@ -1057,8 +1057,6 @@ fn settings_scroll<R>(ui: &mut Ui, area: egui::ScrollArea, body: impl FnOnce(&mu
     out
 }
 
-/// Settings tabs (card 116 A3: Server and Storage are sections of Folders now).
-/// Settings tab shown at each place, by its number inside (0 Appearance, 1 Photos, 2 Folders, 3 Backups).
 
 /// The Settings tabs the signed-in account sees (card 130: the sheet's Settings window shows them too).
 pub fn settings_tab_labels() -> &'static [&'static str] {
