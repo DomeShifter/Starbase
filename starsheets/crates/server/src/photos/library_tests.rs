@@ -74,15 +74,18 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let t = Instant::now();
     let first = loop {
         let g = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
-        if g.json["photos"].as_array().map(Vec::len) == Some(3) && g.json["waiting"] == 0 && g.json["photos"].as_array().unwrap().iter().all(|p| p["state"] == "ready") {
+        if g.json["photos"].as_array().map(Vec::len) == Some(3)
+            && g.json["waiting"] == 0
+            && g.json["photos"].as_array().unwrap().iter().all(|p| p["state"] == "ready")
+        {
             break g;
         }
         assert!(t.elapsed() < Duration::from_secs(20), "not read: {}", g.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(first.json["full"], true);
-    let mut have;
-    let mut stamp;
+    let mut have: HashMap<String, Value>;
+    let mut stamp: String;
     assert!(first.json["gen"].is_string());
 
     // Index changes (a picture's labels, a row gone): only those, and the merge equals a fresh list.
@@ -134,7 +137,12 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
 
     // Folder counts for the tree, from the kept list.
     let c = get(&app, "/api/photos?counts=1", Some("ada"), &[]).await;
-    assert_eq!((c.json["folders"].clone(), c.json["favourites"].clone(), c.json["total"].clone()), (json!({"ada/Pics": 1, "ada/Pics/Old": 1}), json!(1), json!(2)), "{}", c.json);
+    assert_eq!(
+        (c.json["folders"].clone(), c.json["favourites"].clone(), c.json["total"].clone()),
+        (json!({"ada/Pics": 1, "ada/Pics/Old": 1}), json!(1), json!(2)),
+        "{}",
+        c.json
+    );
     assert_eq!(get(&app, "/api/photos?counts=1", None, &[]).await.status, 401, "signed in only");
 
     // Privacy: Bob sees nothing; shared, he sees it; the share taken away, his next poll drops it.

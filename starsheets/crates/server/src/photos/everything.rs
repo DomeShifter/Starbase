@@ -27,13 +27,19 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     .await;
     let Ok(got) = got else { return error(500, "server error") };
     let Some((reply, t, hit, waiting, user)) = got else {
-        return send_json(&json!({"folder": "", "sub": true, "all": true, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": [], "waiting": 0, "repaired": super::repair_note(&app.store)}), 200);
+        return send_json(
+            &json!({"folder": "", "sub": true, "all": true, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": [], "waiting": 0, "repaired": super::repair_note(&app.store)}),
+            200,
+        );
     };
     let t1 = Instant::now();
     let (body, rows) = match reply {
         Reply::Full { stamp, photos } => {
             let n = photos.len();
-            (json!({"folder": "", "sub": true, "all": true, "full": true, "gen": stamp, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": photos, "waiting": waiting, "repaired": super::repair_note(&app.store)}), n)
+            (
+                json!({"folder": "", "sub": true, "all": true, "full": true, "gen": stamp, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": photos, "waiting": waiting, "repaired": super::repair_note(&app.store)}),
+                n,
+            )
         }
         Reply::Changes { stamp, changed, removed } => {
             let n = changed.len() + removed.len();

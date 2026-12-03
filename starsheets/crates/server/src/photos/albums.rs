@@ -152,7 +152,9 @@ pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>,
     let mut by_path: HashMap<String, Row> = svc.all_rows().into_iter().map(|r| (r.path.clone(), r)).collect();
     let mut out: Vec<(String, Row, bool)> = seen.into_iter().filter_map(|(id, path, gps)| by_path.remove(&path).map(|r| (id, r, gps))).collect();
     // Newest first; each key made once (a sort compares each picture ~15 times at 18k).
-    out.sort_by_cached_key(|(_, r, _)| std::cmp::Reverse((r.meta.taken.as_deref().map(|t| t.chars().take(19).collect::<String>()).unwrap_or_default(), r.path.clone())));
+    out.sort_by_cached_key(|(_, r, _)| {
+        std::cmp::Reverse((r.meta.taken.as_deref().map(|t| t.chars().take(19).collect::<String>()).unwrap_or_default(), r.path.clone()))
+    });
     let (q, w) = svc.queued();
     (out, (q + w) as u64)
 }

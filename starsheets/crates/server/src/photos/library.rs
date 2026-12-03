@@ -168,10 +168,7 @@ fn key_of(svc: &Arc<Photos>, me: Option<&auth::User>) -> Key {
 
 /// Drops lists unused for [`IDLE`], then the oldest-used until all fit in [`CAP_BYTES`].
 fn evict(all: &mut HashMap<Key, Arc<Mutex<Entry>>>) {
-    let mut sizes: Vec<(Key, Instant, usize)> = all
-        .iter()
-        .filter_map(|(k, e)| e.try_lock().ok().map(|e| (k.clone(), e.used, e.bytes)))
-        .collect();
+    let mut sizes: Vec<(Key, Instant, usize)> = all.iter().filter_map(|(k, e)| e.try_lock().ok().map(|e| (k.clone(), e.used, e.bytes))).collect();
     sizes.retain(|(k, used, _)| {
         let old = used.elapsed() > IDLE;
         if old {
@@ -397,8 +394,10 @@ fn diff(svc: &Photos, e: &Entry, since: u64) -> Option<(Vec<Value>, Vec<String>)
             }
         }
     }
-    let changed: Vec<Value> = if want.is_empty() { Vec::new() } else { e.pics.values().filter(|p| want.contains(&stem_of(&p.v))).map(|p| p.v.clone()).collect() };
-    let changed_ids: HashSet<String> = changed.iter().filter_map(|v| v["id"].as_str().map(str::to_string)).chain(changed_ids.into_iter().map(str::to_string)).collect();
+    let changed: Vec<Value> =
+        if want.is_empty() { Vec::new() } else { e.pics.values().filter(|p| want.contains(&stem_of(&p.v))).map(|p| p.v.clone()).collect() };
+    let changed_ids: HashSet<String> =
+        changed.iter().filter_map(|v| v["id"].as_str().map(str::to_string)).chain(changed_ids.into_iter().map(str::to_string)).collect();
     let mut removed: Vec<String> = rows.iter().filter_map(|r| e.gone.get(r)).filter(|id| !changed_ids.contains(*id)).cloned().collect();
     removed.sort();
     removed.dedup();
@@ -413,7 +412,15 @@ pub enum Reply {
 
 /// The kept list for `me`, up to date (built when missing or out of date), and the reply.
 /// Call without the store lock held. The last value says whether the kept list answered.
-pub(super) fn answer(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>, stars: HashSet<String>, sort: &str, desc: bool, since: Option<&str>) -> (Reply, Timing, bool) {
+pub(super) fn answer(
+    a: &App,
+    svc: &Arc<Photos>,
+    me: Option<&auth::User>,
+    stars: HashSet<String>,
+    sort: &str,
+    desc: bool,
+    since: Option<&str>,
+) -> (Reply, Timing, bool) {
     let key = key_of(svc, me);
     let perm = perm_key();
     let slot = {

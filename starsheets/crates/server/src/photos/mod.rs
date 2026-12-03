@@ -37,7 +37,6 @@ mod describe_tests;
 pub mod edits;
 mod events;
 mod everything;
-pub mod library;
 pub mod export;
 pub mod faces;
 #[cfg(test)]
@@ -47,6 +46,7 @@ pub mod index;
 pub mod index_copy;
 pub mod info;
 pub mod jxl;
+pub mod library;
 pub mod locked;
 pub mod lookalike;
 pub mod lookalike_ai;
