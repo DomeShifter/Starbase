@@ -136,6 +136,9 @@ pub mod current {
         pub const BLUE: Hex = 0x0B57D0;
         pub const SELECTED: Hex = 0xE8F0FE;
         pub const SCROLL_HANDLE: Hex = 0xDADCE0;
+        /// The same handle (and resting widget fill) in the dark look: a light grey there hid the
+        /// light tick of a ticked box (Photos > Duplicates, 2026-12-03).
+        pub const SCROLL_HANDLE_DARK: Hex = 0x4A4E54;
         pub const ERROR: Hex = 0xB3261E;
         /// Drive's "Delete forever" red.
         pub const DELETE: Hex = 0xC53929;
