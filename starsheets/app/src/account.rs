@@ -3525,10 +3525,16 @@ impl Account {
     fn security_ui(&mut self, ctx: &egui::Context) {
         let mut close = false;
         let tall = (ctx.content_rect().height() - 160.0).max(240.0);
+        // Inside a Modal the space below the window's last position caps a scroll box, so after a
+        // change (Turn on) it collapsed to ~300 px and hid Two-step and Your devices. Reserve the
+        // height outright: last frame's content height, at most the screen's room.
+        let hid = egui::Id::new("starsheets_security_content_h");
+        let want = ctx.data(|d| d.get_temp::<f32>(hid)).unwrap_or(tall).min(tall);
         house::dialog(ctx, "starsheets_security", 560.0, "Sign-in and security", Some(&mut close), |ui| {
-            // min_scrolled_height too: inside a Modal the space below the window's last position caps
-            // the box (it stayed ~240 px and hid Two-step and Your devices); auto_shrink trims it to the content.
-            egui::ScrollArea::vertical().max_height(tall).min_scrolled_height(tall).auto_shrink([false, true]).show(ui, |ui| {
+            let w = ui.available_width();
+            let out = ui.allocate_ui(egui::vec2(w, want), |ui| {
+            ui.set_min_height(want);
+            egui::ScrollArea::vertical().max_height(want).min_scrolled_height(want).auto_shrink([false, true]).show(ui, |ui| {
                 let r = ui.scope(|ui| self.change_password(ctx, Some(ui))).response;
                 house::target(ui.ctx(), "security:password", r.rect);
                 house::gap(ui);
@@ -3540,7 +3546,9 @@ impl Account {
                 let r = ui.scope(|ui| self.devices_ui(ctx, Some(ui))).response;
                 house::target(ui.ctx(), "security:devices", r.rect);
                 self.messages(ui);
-            });
+            })
+            }).inner;
+            ui.ctx().data_mut(|d| d.insert_temp(hid, out.content_size.y.max(120.0)));
         });
         if close && self.dialog == Dialog::Security {
             self.dialog = Dialog::None;
