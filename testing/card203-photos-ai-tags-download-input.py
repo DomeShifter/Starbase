@@ -23,7 +23,7 @@ FETCH = """async ([method, path, body]) => {
 }"""
 
 
-def check(browser, testn):
+def check(browser, testn, first):
     with Session(browser, testn=testn, theme="dark") as s:
         s.sign_in("ada")
         s.open("drive")
@@ -35,7 +35,7 @@ def check(browser, testn):
         call("POST", "api/photos/tags", {"model": "light"})
         sv = server()
         assert sv["missing"], f"needs a server without the picture model: {sv.get('missing')}"
-        assert not sv["download"].get("busy"), f"a download is already running: {sv['download']}"
+        assert not first or not sv["download"].get("busy"), f"a download is already running: {sv['download']}"
         s.click_text("account:avatar", button=3)
         assert s.wait_for(lambda: tg("appearance:now"), secs=6), "Settings did not open"
         s.click_text("tab:Photos")
@@ -60,6 +60,6 @@ if __name__ == "__main__":
         shots = str(Path.home() / ".cache/starbase-shots" / os.environ.get("SHOTS", "card203"))
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-card203", env="set -o pipefail &&", shots_to=shots))
     # Chromium starts the download; Firefox then sees it running (or the model already here).
-    ok = [check("chromium", args.testn), check("firefox", args.testn)]
+    ok = [check("chromium", args.testn, True), check("firefox", args.testn, False)]
     print("PASS" if all(ok) else "FAIL")
     sys.exit(0 if all(ok) else 1)
