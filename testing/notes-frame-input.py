@@ -97,6 +97,11 @@ def check(browser, testn):
         s.click_text(f"notes:notebook:{i}")
         assert s.wait_for(lambda: saved() and nt().get("id") == first_id), f"switched back: {nt().get('id')}"
         assert len(titles()) == before + 6, f"first notebook after switching back: {titles()}"
+        # 5b. A count on EVERY notebook row (the server's file list), not only the open one.
+        assert len(nt().get("notebooks") or []) >= 2, f"notebooks listed: {nt().get('notebooks')}"
+        assert s.wait_for(lambda: all(isinstance(b.get("count"), int) for b in nt().get("notebooks") or [])), \
+            f"a notebook row has no count: {nt().get('notebooks')}"
+        print("counts:", [(b.get("name"), b.get("count")) for b in nt()["notebooks"]])
 
         # 6. List / grid switch in the title row.
         s.click_text("notes:layout:0")
