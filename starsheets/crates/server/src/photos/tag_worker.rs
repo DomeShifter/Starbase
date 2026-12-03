@@ -383,12 +383,18 @@ impl Photos {
         move |path: &str| libraries.is_empty() || Self::library_allows(path, libraries.get(crate::store::space_of(path)).map(Vec::as_slice))
     }
 
+    /// AI tags are on, a model is picked (card 110) and its file isn't in the models folder: the
+    /// owner's go-ahead to download it (the worker below, and at once on the switch, card 203).
+    pub(super) fn tag_model_wanted(&self) -> bool {
+        self.tags_on() && self.tags_model_chosen() && !self.missing_models(Purpose::Tags).is_empty()
+    }
+
     /// AI tags are on and their picture model isn't in the models folder: starts its download
     /// (the pinned release file, size and SHA-256 checked, like the word file). Turning AI tags
     /// on AND picking a model (card 110) is the owner's go-ahead for this outgoing request. A download that failed is started
     /// again after [`RETRY`], not in a loop.
     pub(super) fn fetch_tag_model(self: &std::sync::Arc<Self>) {
-        if !self.tags_on() || self.missing_models(Purpose::Tags).is_empty() || !self.tags_model_chosen() {
+        if !self.tag_model_wanted() {
             return;
         }
         let mut tried = self.ml.tags.model_tried.lock().unwrap_or_else(|e| e.into_inner());

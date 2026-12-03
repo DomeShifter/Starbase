@@ -3,7 +3,9 @@
 //!
 //! - `GET /api/photos/lookalikes?folder=PATH` (or `folder_id`): the groups inside the folder and
 //!   below, only pictures I may view (the same rule as `duplicates`). Groups are stars, not
-//!   chains: every member was confirmed directly against the best copy. Each distinct picture
+//!   chains: every member was confirmed directly against the best copy, except that a set of
+//!   identical copies (card 207, pictures with the very same sketch) always joins whole, with
+//!   the group's best copy on top. Each distinct picture
 //!   (same file content) shows once, its exact copies ride along as `copies`.
 //! - `POST /api/photos/lookalikes/dismiss` / `undismiss` `{"pairs": [[a, b], ...]}`: "Not
 //!   duplicates" and its Undo, per person, keyed by thumbnail key (survives moves and renames).
@@ -17,7 +19,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::index::{Index, Row};
-use super::lookalike::{self, SAME};
+use super::lookalike::{self, SAME, TIER_IDENTICAL};
 use super::routes::{folder_of, off, photo_json, stars_of, tag};
 use super::service;
 use crate::{Shared, auth, blocking, error, send_json, sharing, store};
@@ -33,10 +35,76 @@ pub const SCHEMA_V12: &str = "BEGIN;
     PRAGMA user_version = 12;
     COMMIT;";
 
-/// Confirmed pairs: (a, b, reason, crop_pct).
-pub fn confirmed(ix: &Index) -> rusqlite::Result<Vec<(String, String, String, i64)>> {
-    let mut s = ix.conn().prepare("SELECT a, b, COALESCE(reason, ''), COALESCE(crop_pct, 0) FROM lookalike_pair WHERE verdict = ?1")?;
-    s.query_map([SAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect()
+/// A confirmed pair: a, b, reason, crop_pct, whether it links identical copies (card 207).
+pub type Confirmed = (String, String, String, i64, bool);
+
+/// Confirmed pairs.
+pub fn confirmed(ix: &Index) -> rusqlite::Result<Vec<Confirmed>> {
+    let mut s = ix.conn().prepare("SELECT a, b, COALESCE(reason, ''), COALESCE(crop_pct, 0), tier FROM lookalike_pair WHERE verdict = ?1")?;
+    s.query_map([SAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? == TIER_IDENTICAL)))?.collect()
+}
+
+fn root(up: &mut [usize], mut i: usize) -> usize {
+    while up[i] != i {
+        up[i] = up[up[i]];
+        i = up[i];
+    }
+    i
+}
+
+/// Groups when some pictures are identical copies (card 207). `same` links identical copies
+/// (any shape: chains through a representative), `edges` the other confirmed look-alikes. Each
+/// identical set stands as one picture (its best copy) in [`stars`]; then every set joins its
+/// group whole, and the group's best copy is on top. 50 identical copies are one group. With no
+/// `same` links this is [`stars`] exactly.
+pub fn stars_with_sets(ranks: &[Rank], edges: &[(usize, usize)], same: &[(usize, usize)]) -> Vec<(usize, Vec<usize>)> {
+    let n = ranks.len();
+    let mut up: Vec<usize> = (0..n).collect();
+    for &(a, b) in same.iter().filter(|&&(a, b)| a < n && b < n) {
+        let (ra, rb) = (root(&mut up, a), root(&mut up, b));
+        up[ra.max(rb)] = ra.min(rb);
+    }
+    // The sets (in order of their lowest picture) and their best copies: the set's node.
+    let mut node = vec![usize::MAX; n];
+    let mut sets: Vec<Vec<usize>> = Vec::new();
+    for i in 0..n {
+        let r = root(&mut up, i);
+        if node[r] == usize::MAX {
+            node[r] = sets.len();
+            sets.push(Vec::new());
+        }
+        node[i] = node[r];
+        sets[node[i]].push(i);
+    }
+    let best_of = |m: &[usize]| *m.iter().max_by(|&&x, &&y| better(&ranks[x], &ranks[y]).then(y.cmp(&x))).unwrap_or(&m[0]);
+    let bests: Vec<usize> = sets.iter().map(|m| best_of(m)).collect();
+    let node_ranks: Vec<Rank> = bests.iter().map(|&b| ranks[b].clone()).collect();
+    let node_edges: Vec<(usize, usize)> =
+        edges.iter().filter(|&&(a, b)| a < n && b < n && node[a] != node[b]).map(|&(a, b)| (node[a], node[b])).collect();
+    let mut grouped = vec![false; sets.len()];
+    let mut out = Vec::new();
+    let mut emit = |centre: usize, others: &[usize], grouped: &mut Vec<bool>| {
+        let best = bests[centre];
+        let mut members: Vec<usize> =
+            std::iter::once(centre).chain(others.iter().copied()).flat_map(|s| sets[s].iter().copied()).filter(|&u| u != best).collect();
+        members.sort_by(|&x, &y| better(&ranks[y], &ranks[x]).then(x.cmp(&y)));
+        for &s in std::iter::once(&centre).chain(others) {
+            grouped[s] = true;
+        }
+        if !members.is_empty() {
+            out.push((best, members));
+        }
+    };
+    for (c, others) in stars(&node_ranks, &node_edges) {
+        emit(c, &others, &mut grouped);
+    }
+    // A set of identical copies with no other look-alike is a group of its own.
+    for s in 0..sets.len() {
+        if !grouped[s] && sets[s].len() > 1 {
+            emit(s, &[], &mut grouped);
+        }
+    }
+    out
 }
 
 /// The pairs `user` marked "Not duplicates".
@@ -96,6 +164,34 @@ pub fn better(a: &Rank, b: &Rank) -> Ordering {
             _ => Ordering::Equal,
         })
         .then(b.mtime.cmp(&a.mtime))
+}
+
+/// The line under the best copy: why it was chosen (spec §5), next to its "Best copy" badge
+/// (card 204). Leads with what beat the strongest other copy, then what else it has, e.g.
+/// "Biggest · has place and date".
+pub fn best_reason(best: &Rank, others: &[&Rank]) -> String {
+    let next = others.iter().copied().max_by(|a, b| better(a, b));
+    let lead = match next {
+        None => "Only copy",
+        Some(n) if best.pixels > n.pixels => "Biggest",
+        Some(n) if (best.camera && best.taken.is_some()) && !(n.camera && n.taken.is_some()) => "Has camera details",
+        Some(n) if best.place && !n.place => "Has place",
+        Some(n) if best.size > n.size => "Biggest file",
+        Some(n) if best.taken != n.taken || best.mtime != n.mtime => "Oldest",
+        Some(_) => "Same as the others",
+    };
+    let mut has = Vec::new();
+    if best.place && lead != "Has place" {
+        has.push("place");
+    }
+    if best.taken.is_some() && lead != "Has camera details" {
+        has.push("date");
+    }
+    match has.as_slice() {
+        [] => lead.to_string(),
+        [one] => format!("{lead} · has {one}"),
+        _ => format!("{lead} · has {}", has.join(" and ")),
+    }
 }
 
 /// Star groups from confirmed edges between pictures `0..ranks.len()`: in each connected part
@@ -249,7 +345,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     };
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let (a, f2) = (app.clone(), folder.clone());
-    type Got = (Vec<Row>, Vec<(String, String, String, i64)>, HashSet<(String, String)>, [i64; 4], bool);
+    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, [i64; 4], bool);
     let got: Option<Option<Got>> = off(move || {
         let svc = service(&a.store)?;
         if !svc.covers(&f2) {
@@ -296,8 +392,67 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let stem = |r: &Row| (r.folder.clone(), r.name.rsplit_once('.').map(|(s, _)| s.to_lowercase()).unwrap_or_default());
     // Confirmed edges between distinct pictures, split into shown and "Not duplicates".
     let (mut shown, mut hidden, mut why) = (Vec::new(), Vec::new(), HashMap::<(usize, usize), (String, i64)>::new());
-    for (ta, tb, reason, crop) in pairs {
-        let (Some(&ua), Some(&ub)) = (by_thumb.get(&ta), by_thumb.get(&tb)) else { continue };
+    // Identical copies (card 207) link through their set's representative, which may be a
+    // picture I cannot see here: the sets are found over all thumbnail keys first, and the
+    // copies I can see are linked to the first of them (`lead`), standing for the whole set.
+    let mut tid: HashMap<String, usize> = HashMap::new();
+    let mut up: Vec<usize> = Vec::new();
+    for (ta, tb, ..) in pairs.iter().filter(|p| p.4) {
+        for t in [ta, tb] {
+            if !tid.contains_key(t) {
+                tid.insert(t.clone(), up.len());
+                up.push(up.len());
+            }
+        }
+        let (ra, rb) = (root(&mut up, tid[ta]), root(&mut up, tid[tb]));
+        up[ra.max(rb)] = ra.min(rb);
+    }
+    let mut set_lead: HashMap<usize, (usize, String)> = HashMap::new();
+    let mut seen: Vec<(&String, usize)> = by_thumb.iter().filter(|(t, _)| tid.contains_key(*t)).map(|(t, &u)| (t, u)).collect();
+    seen.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(b.0)));
+    for (t, u) in &seen {
+        let r = root(&mut up, tid[*t]);
+        set_lead.entry(r).or_insert((*u, (*t).clone()));
+    }
+    let mut lead: HashMap<usize, usize> = HashMap::new();
+    let (mut shown_same, mut hidden_same) = (Vec::new(), Vec::new());
+    let mut links = Vec::new();
+    for (ta, tb, reason, crop, same) in &pairs {
+        if *same {
+            // Each copy I can see links to its set's lead (the lead's own pair gives it a reason).
+            for t in [ta, tb] {
+                let (Some(&u), Some(r)) = (by_thumb.get(t), tid.get(t).copied()) else { continue };
+                let r = root(&mut up, r);
+                let (l, lt) = set_lead[&r].clone();
+                lead.insert(u, l);
+                if u != l {
+                    links.push((t.clone(), lt, u, l, reason.clone(), *crop));
+                } else {
+                    why.entry((l, l)).or_insert((reason.clone(), *crop));
+                }
+            }
+        }
+    }
+    for (t, lt, u, l, reason, crop) in links {
+        // A RAW and its own JPEG are one stack, never look-alikes.
+        if stem(&units[u].rows[0]) == stem(&units[l].rows[0]) {
+            continue;
+        }
+        let k = (u.min(l), u.max(l));
+        if why.insert(k, (reason, crop)).is_some() {
+            continue;
+        }
+        if gone.contains(&sorted(&t, &lt)) { hidden_same.push(k) } else { shown_same.push(k) }
+    }
+    let mut unit_of = |t: &String| -> Option<usize> {
+        let r = tid.get(t).map(|&i| root(&mut up, i));
+        by_thumb.get(t).copied().or_else(|| r.and_then(|r| set_lead.get(&r)).map(|l| l.0))
+    };
+    for (ta, tb, reason, crop, same) in pairs {
+        if same {
+            continue;
+        }
+        let (Some(ua), Some(ub)) = (unit_of(&ta), unit_of(&tb)) else { continue };
         // A RAW and its own JPEG are one stack, never look-alikes.
         if ua == ub || stem(&units[ua].rows[0]) == stem(&units[ub].rows[0]) {
             continue;
@@ -322,7 +477,13 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             }
         })
         .collect();
-    let group = |best: usize, members: &[usize]| -> Value {
+    // A member's reason: its own pair with the best copy, else its set's, else its identical link.
+    let reason_of = |u: usize, best: usize| -> (String, i64) {
+        let w = |a: usize, b: usize| why.get(&(a.min(b), a.max(b))).cloned();
+        let l = lead.get(&u).copied().unwrap_or(u);
+        w(u, best).or_else(|| w(l, best)).or_else(|| w(u, l)).or_else(|| why.get(&(l, l)).cloned()).unwrap_or_default()
+    };
+    let group = |best: usize, members: &[usize], links: &[(usize, usize)]| -> Value {
         let mut free = 0u64;
         let mut bin_n = 0usize;
         let mut kind_edited = false;
@@ -331,7 +492,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             let r = &units[u].rows[0];
             let id = ids[&r.path].clone();
             let can_bin = bin.contains(&id);
-            let (reason, crop) = if u == best { (String::new(), 0) } else { why.get(&(u.min(best), u.max(best))).cloned().unwrap_or_default() };
+            let (reason, crop) = if u == best { (String::new(), 0) } else { reason_of(u, best) };
             kind_edited |= edited(&reason);
             let wn = if u == best {
                 None
@@ -358,18 +519,29 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             j["ticked"] = json!(ticked);
             j["can_bin"] = json!(can_bin);
             j["why_not"] = json!(wn);
-            j["reason"] = json!(if u == best { "Best copy".to_string() } else { label(&reason, crop) });
+            j["reason"] = json!(if u == best {
+                best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>())
+            } else {
+                label(&reason, crop)
+            });
             j["edited"] = json!(edited(&reason));
             j["copies"] = json!(copies);
             j["copies_size"] = json!(size - r.size);
             j["pixels"] = json!([r.meta.width, r.meta.height]);
             pics.push(j);
         }
-        let thumbs: Vec<&String> = std::iter::once(&best).chain(members).flat_map(|&u| units[u].thumbs.iter()).collect();
+        // "Not duplicates" marks the group's own links (every pair of a group of 3000 identical
+        // copies would be millions).
+        let inside: HashSet<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
+        let mut own: Vec<(usize, usize)> = links.iter().filter(|(a, b)| inside.contains(a) && inside.contains(b)).copied().collect();
+        own.sort_unstable();
+        own.dedup();
         let mut pairs = Vec::new();
-        for (i, a) in thumbs.iter().enumerate() {
-            for b in &thumbs[i + 1..] {
-                pairs.push(json!([a, b]));
+        for (a, b) in own {
+            for ta in &units[a].thumbs {
+                for tb in &units[b].thumbs {
+                    pairs.push(json!([ta, tb]));
+                }
             }
         }
         let key = units[best].rows[0].hash.as_deref().map(tag).unwrap_or("").to_string();
@@ -379,9 +551,11 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             "free": free, "bin_n": bin_n, "photos": pics, "pairs": pairs,
         })
     };
-    let mut groups: Vec<Value> = stars(&ranks, &shown).iter().map(|(b, m)| group(*b, m)).collect();
+    let all_shown: Vec<(usize, usize)> = shown.iter().chain(&shown_same).copied().collect();
+    let all_hidden: Vec<(usize, usize)> = hidden.iter().chain(&hidden_same).copied().collect();
+    let mut groups: Vec<Value> = stars_with_sets(&ranks, &shown, &shown_same).iter().map(|(b, m)| group(*b, m, &all_shown)).collect();
     groups.sort_by(|a, b| b["free"].as_u64().cmp(&a["free"].as_u64()).then(a["key"].as_str().cmp(&b["key"].as_str())));
-    let hidden: Vec<Value> = stars(&ranks, &hidden).iter().map(|(b, m)| group(*b, m)).collect();
+    let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
     let free: u64 = groups.iter().filter_map(|g| g["free"].as_u64()).sum();
     send_json(
         &json!({

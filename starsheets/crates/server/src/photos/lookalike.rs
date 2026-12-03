@@ -68,6 +68,9 @@ pub const MAX_CHECKS: usize = 5000;
 /// Suspects from the sketch hash; the AI neighbours (PR-c) will add [`TIER_AI`].
 pub const TIER_SKETCH: i64 = 1;
 pub const TIER_AI: i64 = 2;
+/// Card 207: a picture linked to its identical set's representative (see [`search_pairs`]).
+/// Checked like tier 1 (turn 0): two 64-bit hashes cannot tell two frames of a burst apart.
+pub const TIER_IDENTICAL: i64 = 3;
 /// `lookalike_pair.verdict`.
 pub const WAITING: i64 = 0;
 pub const SAME: i64 = 1;
@@ -111,7 +114,7 @@ pub const SCHEMA_V11: &str = "BEGIN;
 /// A picture's sketch: pHash (signs of the 8 x 8 lowest DCT frequencies of a 32 x 32 grey copy,
 /// bit `v * 8 + u`, the DC bit always 0), dHash (64 bits), the thumbnail's shape and its count
 /// of strong edges.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Sketch {
     pub phash: u64,
     pub dhash: u64,
@@ -485,35 +488,135 @@ fn row_sketch(r: &rusqlite::Row) -> rusqlite::Result<(String, Sketch, bool)> {
     ))
 }
 
+/// Sketches searched per step at most (card 206: the index is held for one step).
+pub const SEARCH_BATCH: usize = 256;
+/// Suspect pairs kept per step at most: a step stops after the sketch that reached it (thousands
+/// of copies of one scene would otherwise make one sketch a step of thousands of pairs each).
+pub const SEARCH_PAIRS: usize = 20_000;
+
 /// Compares every sketch not yet searched with all the others (the 8 turns) and keeps the
-/// suspect pairs. Returns how many sketches it searched.
+/// suspect pairs, step by step. Returns how many sketches it searched. (The worker runs one
+/// step at a time: [`Photos::lookalike_step`].)
+#[cfg(test)]
 pub fn search(ix: &Index) -> rusqlite::Result<usize> {
-    let all: Vec<(String, Sketch, bool)> = {
-        let mut s = ix.conn().prepare("SELECT thumb, phash, dhash, w, h, flat, searched FROM lookalike_hash WHERE flat >= 0 AND version = ?1")?;
-        s.query_map([HASH_VERSION], row_sketch)?.collect::<rusqlite::Result<_>>()?
-    };
-    if !all.iter().any(|(_, _, new)| *new) {
-        return Ok(0);
-    }
-    let bands = Bands::new(all.iter().map(|(_, s, _)| s.phash).collect());
-    let mut add = ix.conn().prepare("INSERT OR IGNORE INTO lookalike_pair(a, b, turn, tier) VALUES(?1, ?2, ?3, ?4)")?;
     let mut n = 0;
-    for (key, a, _) in all.iter().filter(|(_, _, new)| *new) {
-        n += 1;
-        for t in 0..8u8 {
-            for j in bands.near(turn_bits(t, a.phash), NEAR_BITS) {
-                let (other, b, _) = &all[j];
-                if other == key || !suspect(a, b, t) {
-                    continue;
-                }
-                // Kept with a < b; the turn maps a onto b.
-                let (x, y, turn) = if key < other { (key, other, t) } else { (other, key, inverse(t)) };
-                add.execute(params![x, y, turn, TIER_SKETCH])?;
+    loop {
+        match search_step(ix, SEARCH_BATCH, SEARCH_PAIRS)? {
+            0 => return Ok(n),
+            k => n += k,
+        }
+    }
+}
+
+/// One step of [`search`]: up to `max_new` sketches not yet searched, compared with all the
+/// others, stopping early once `max_pairs` pairs were found; their pairs kept and they marked
+/// searched in one transaction. Finds the same pairs as one search of everything. Returns how
+/// many sketches it searched. (The worker runs the three parts with the index let go during the
+/// comparing: [`Photos::lookalike_step`].)
+#[cfg(test)]
+pub fn search_step(ix: &Index, max_new: usize, max_pairs: usize) -> rusqlite::Result<usize> {
+    let all = search_load(ix)?;
+    let (pairs, done) = search_pairs(&all, max_new, max_pairs);
+    search_save(ix, &pairs, &done)?;
+    Ok(done.len())
+}
+
+/// Every sketch that can be searched: key, sketch, not yet searched.
+pub type SearchRows = Vec<(String, Sketch, bool)>;
+/// A suspect pair found by a search step: a < b, the turn mapping a onto b, the tier.
+pub type SearchPair = (String, String, Turn, i64);
+/// A sketch a search step searched (its key and the sketch compared).
+pub type Searched = (String, Sketch);
+
+/// Reads the sketches for a search step (one query: quick even for a big library).
+pub fn search_load(ix: &Index) -> rusqlite::Result<SearchRows> {
+    let mut s = ix.conn().prepare_cached("SELECT thumb, phash, dhash, w, h, flat, searched FROM lookalike_hash WHERE flat >= 0 AND version = ?1")?;
+    s.query_map([HASH_VERSION], row_sketch)?.collect()
+}
+
+fn ordered(x: &str, y: &str, t: Turn, tier: i64) -> SearchPair {
+    // Kept with a < b; the turn maps a onto b.
+    if x < y { (x.to_string(), y.to_string(), t, tier) } else { (y.to_string(), x.to_string(), inverse(t), tier) }
+}
+
+/// The comparing of a search step, with no index needed: the suspect pairs of up to `max_new`
+/// new sketches, and the sketches it searched.
+///
+/// Identical sketches (card 207): sketches equal in every field (pHash, dHash, the 256-pixel
+/// thumbnail's width and height in pixels, its edge count) form one identical set; exact copies
+/// of a picture always do. Only the set's representative (its lowest key among all sketches)
+/// takes part in the band search; every other member gets one pair, with the representative
+/// ([`TIER_IDENTICAL`]). So 3000 copies of a scene make about 3000 pairs, not 4.5 million. A new
+/// representative (a copy with a lower key came later) also links to the set's lowest searched
+/// member, which keeps the set joined; with nothing added in between that pair is one a member
+/// already made, so small steps still find exactly the pairs of one search of everything.
+pub fn search_pairs(all: &SearchRows, max_new: usize, max_pairs: usize) -> (Vec<SearchPair>, Vec<Searched>) {
+    let (mut pairs, mut done) = (Vec::new(), Vec::new());
+    if !all.iter().any(|(_, _, new)| *new) {
+        return (pairs, done);
+    }
+    // Per identical set: its representative and its lowest-key member already searched.
+    let mut rep: HashMap<Sketch, usize> = HashMap::new();
+    let mut old: HashMap<Sketch, usize> = HashMap::new();
+    for (i, (k, s, new)) in all.iter().enumerate() {
+        let r = rep.entry(*s).or_insert(i);
+        if *k < all[*r].0 {
+            *r = i;
+        }
+        if !new {
+            let o = old.entry(*s).or_insert(i);
+            if *k < all[*o].0 {
+                *o = i;
             }
         }
     }
-    ix.conn().execute("UPDATE lookalike_hash SET searched = 1 WHERE searched = 0", [])?;
-    Ok(n)
+    let mut reps: Vec<usize> = rep.values().copied().collect();
+    reps.sort_unstable();
+    let bands = Bands::new(reps.iter().map(|&i| all[i].1.phash).collect());
+    for (i, (key, a, _)) in all.iter().enumerate().filter(|(_, (_, _, new))| *new) {
+        if done.len() >= max_new || (!done.is_empty() && pairs.len() >= max_pairs) {
+            break;
+        }
+        done.push((key.clone(), *a));
+        let r = rep[a];
+        if r != i {
+            pairs.push(ordered(key, &all[r].0, 0, TIER_IDENTICAL));
+            continue;
+        }
+        if let Some(&o) = old.get(a) {
+            pairs.push(ordered(key, &all[o].0, 0, TIER_IDENTICAL));
+        }
+        for t in 0..8u8 {
+            for j in bands.near(turn_bits(t, a.phash), NEAR_BITS) {
+                let (other, b, _) = &all[reps[j]];
+                if other == key || !suspect(a, b, t) {
+                    continue;
+                }
+                pairs.push(ordered(key, other, t, TIER_SKETCH));
+            }
+        }
+    }
+    (pairs, done)
+}
+
+/// Keeps a step's pairs and marks its sketches searched, in one transaction. A sketch made
+/// again meanwhile (another hash) stays new, to be searched again.
+pub fn search_save(ix: &Index, pairs: &[SearchPair], done: &[Searched]) -> rusqlite::Result<()> {
+    if done.is_empty() {
+        return Ok(());
+    }
+    let tx = ix.conn().unchecked_transaction()?;
+    {
+        let mut add = tx.prepare_cached("INSERT OR IGNORE INTO lookalike_pair(a, b, turn, tier) VALUES(?1, ?2, ?3, ?4)")?;
+        for (x, y, turn, tier) in pairs {
+            add.execute(params![x, y, turn, tier])?;
+        }
+        let mut mark = tx.prepare_cached("UPDATE lookalike_hash SET searched = 1 WHERE thumb = ?1 AND phash = ?2 AND dhash = ?3 AND version = ?4")?;
+        for (k, s) in done {
+            mark.execute(params![k, s.phash as i64, s.dhash as i64, HASH_VERSION])?;
+        }
+    }
+    tx.commit()
 }
 
 /// A suspect pair waiting for the close check.
@@ -625,8 +728,13 @@ impl Photos {
         if self.with_db(|ix| backfill(ix, &thumb256, BACKFILL_BATCH)).unwrap_or(0) > 0 {
             return true;
         }
-        if self.with_db(search).unwrap_or(0) > 0 {
-            return true;
+        // The search compares with the index let go: only reading the sketches and keeping a
+        // step's pairs hold it (card 206: the photo list answers in between).
+        let all = self.with_db(search_load).unwrap_or_default();
+        let (pairs, done) = search_pairs(&all, SEARCH_BATCH, SEARCH_PAIRS);
+        if !done.is_empty() {
+            // An error is not "did something": the worker sleeps instead of spinning.
+            return self.with_db(|ix| search_save(ix, &pairs, &done)).is_ok();
         }
         // Tier 2 and its crop search run only while AI tags are on (with them off nothing changes).
         let ai = self.tags_on();

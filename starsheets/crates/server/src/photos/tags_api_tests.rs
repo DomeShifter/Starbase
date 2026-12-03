@@ -71,6 +71,14 @@ async fn ai_tags_are_the_owners_switch_and_stay_apart_from_labels() {
     assert_eq!((own.status, &own.json["model"]), (200, &json!("light")), "{}", own.json);
     assert_eq!(own.json["model_chosen"], true, "picking a size is the choice");
     assert!(own.json["download"].is_object(), "the owner sees the download state");
+    // Card 203: with a model picked and its file missing, switching on is the go-ahead the switch
+    // acts on at once (the download itself only in an `ml` build). Tests never download: the
+    // always-running photo worker would otherwise start a real fetch here, racing the checks below.
+    let on = post(&app, "/api/photos/tags", "boss", json!({"on": true})).await;
+    assert!(ph.tag_model_wanted(), "{}", on.json);
+    ph.with_db(|ix| tags::set_on(ix, false)).unwrap();
+    assert!(!ph.tag_model_wanted(), "off: nothing wanted");
+    assert_eq!(on.json["download"]["busy"], false, "tests never start a real download");
     assert_eq!(post(&app, "/api/photos/tags", "boss", json!({"model": "huge"})).await.status, 400);
     assert_eq!(post(&app, "/api/photos/tags", "boss", json!({})).await.status, 400);
     assert_eq!(post(&app, "/api/photos/tags", "boss", json!({"model": "standard"})).await.json["model"], "standard");

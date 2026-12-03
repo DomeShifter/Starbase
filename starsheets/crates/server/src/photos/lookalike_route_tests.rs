@@ -2,7 +2,7 @@
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
 use super::http::{get, send};
-use super::lookalike_route::{Rank, better, dismissed, label, stars, why_not};
+use super::lookalike_route::{Rank, best_reason, better, dismissed, label, stars, stars_with_sets, why_not};
 use super::*;
 use crate::{Shared, auth};
 
@@ -23,6 +23,28 @@ fn groups_are_stars_not_chains() {
     assert!(stars(&r, &[]).is_empty());
 }
 
+/// Card 207: a set of identical copies joins whole, with the best copy (by rank) on top.
+#[test]
+fn identical_copies_are_one_group_best_on_top() {
+    // 50 identical copies, linked only through their representative (0); copy 37 is the best.
+    let r: Vec<Rank> = (0..50).map(|i| rank(if i == 37 { 500 } else { 100 + i })).collect();
+    let same: Vec<(usize, usize)> = (1..50).map(|i| (0, i)).collect();
+    let g = stars_with_sets(&r, &[], &same);
+    assert_eq!(g.len(), 1);
+    assert_eq!(g[0].0, 37);
+    assert_eq!(g[0].1.len(), 49);
+    assert_eq!(g[0].1[0], 49, "members best first");
+    // A smaller copy (3) of the set's representative only: one group of all four.
+    let r = [rank(100), rank(100), rank(100), rank(900)];
+    assert_eq!(stars_with_sets(&r, &[(0, 3)], &[(0, 1), (1, 2)]), vec![(3, vec![0, 1, 2])]);
+    // Without identical sets nothing changes: stars, not chains.
+    let r = [rank(100), rank(50), rank(10)];
+    assert_eq!(stars_with_sets(&r, &[(0, 1), (1, 2)], &[]), stars(&r, &[(0, 1), (1, 2)]));
+    let r = [rank(40), rank(100), rank(40)];
+    assert_eq!(stars_with_sets(&r, &[(0, 1), (1, 2)], &[]), vec![(1, vec![0, 2])]);
+    assert!(stars_with_sets(&r, &[], &[]).is_empty());
+}
+
 #[test]
 fn best_copy_rule() {
     let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01 10:00:00".into()), ..Rank::default() };
@@ -31,6 +53,22 @@ fn best_copy_rule() {
     assert_eq!(better(&rank(200), &cam), std::cmp::Ordering::Greater, "pixels first");
     let older = Rank { taken: Some("2020-01-01".into()), ..cam.clone() };
     assert_eq!(better(&older, &cam), std::cmp::Ordering::Greater, "oldest taken date");
+}
+
+#[test]
+fn best_copy_says_why() {
+    // Card 204: the best copy's line says why it won, never "Best copy" again under the badge.
+    let place = Rank { pixels: 200, place: true, ..Rank::default() };
+    assert_eq!(best_reason(&place, &[&rank(100)]), "Biggest · has place");
+    let both = Rank { taken: Some("2024-01-01".into()), ..place.clone() };
+    assert_eq!(best_reason(&both, &[&rank(100), &rank(50)]), "Biggest · has place and date");
+    let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01".into()), ..Rank::default() };
+    assert_eq!(best_reason(&cam, &[&rank(100)]), "Has camera details");
+    let at = Rank { pixels: 100, place: true, ..Rank::default() };
+    assert_eq!(best_reason(&at, &[&rank(100)]), "Has place");
+    assert_eq!(best_reason(&Rank { pixels: 100, size: 9, ..Rank::default() }, &[&rank(100)]), "Biggest file");
+    assert_eq!(best_reason(&rank(100), &[&rank(100)]), "Same as the others");
+    assert_eq!(best_reason(&rank(100), &[]), "Only copy");
 }
 
 #[test]
@@ -113,6 +151,8 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let why = |n: &str| ph.iter().find(|p| p["name"] == n).map(|p| p["reason"].clone()).unwrap_or_else(|| panic!("{n} missing: {}", g.json));
     assert_eq!(why("b.jpg"), "Cropped (about 30% cut)", "{}", g.json);
     assert_eq!(why("c.jpg"), "Colours changed", "{}", g.json);
+    let best_why = why("a.jpg");
+    assert!(best_why.as_str().is_some_and(|w| !w.is_empty() && w != "Best copy"), "the best copy says why: {}", g.json);
     assert_eq!(groups[0]["bin_n"], 2);
     // Someone with no access is refused.
     assert_eq!(get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await.status, 403);
@@ -129,4 +169,28 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert_eq!(g.json["groups"].as_array().unwrap().len(), 1, "{}", g.json);
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], "{}").await.status, 400);
+    // Card 207: b and c are identical copies whose set's representative is a picture ann cannot
+    // see; they still group (with a, the best), and Not duplicates hides the whole group.
+    svc.with_db(|ix| {
+        for y in ["b.jpg", "c.jpg"] {
+            let (ta, tb) = ("0".repeat(64), thumbs[y].clone());
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 1, 1, 'saved')",
+                    rusqlite::params![ta, tb],
+                )
+                .unwrap();
+        }
+    });
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    assert_eq!(groups[0]["photos"].as_array().unwrap().len(), 3, "{}", g.json);
+    assert_eq!(groups[0]["photos"][0]["name"], "a.jpg");
+    let body = format!("{{\"pairs\":{}}}", groups[0]["pairs"]);
+    assert!(!body.contains(&"0".repeat(64)), "never a picture I cannot see: {body}");
+    assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], &body).await.status, 200);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
+    assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
+    assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
 }

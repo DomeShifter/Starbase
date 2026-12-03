@@ -4,6 +4,8 @@ Seed (from this machine, test server URL):
   ~/.cache/starbase-venv/bin/python testing/card199-photos-lookalikes-input.py --seed URL PASSWORD
   -> enables Photos on ada's My files (the Duplicates view works per folder), folder look199: original + smaller + re-saved (q40) + turned + mirrored + warm filter, a second picture + its
      smaller copy, one unrelated picture; the turned copy goes in an album (it must never be ticked).
+     Card 207: five identical copies (same pixels, different bytes: copy-1..5.jpg, copy-5 the biggest file) must
+     become ONE group of five with copy-5 on top; the seed checks it through the API and fails otherwise.
 Run:  python3 testing/card199-photos-lookalikes-input.py <TESTN> [chromium|firefox]  (ships itself to the browser box).
 Checks (hook snapshot home.photos.dups.look, real xdotool clicks):
  1. per width: tab:Look-alikes is drawn, groups load, shot (for the mockup side-by-side).
@@ -50,6 +52,10 @@ def make(out):
     two.save(f"{out}/beach.jpg", quality=95)
     two.resize((800, 600)).save(f"{out}/beach-small.jpg", quality=80)
     Image.new("RGB", (1600, 1200), (200, 40, 40)).save(f"{out}/other.jpg")
+    # Card 207: identical pixels, different files (a longer comment makes a bigger file: copy-5 is best).
+    same = scene(5, (1800, 1200))
+    for i in range(1, 6):
+        same.save(f"{out}/copy-{i}.jpg", quality=90, comment=b"x" * (i * 2000))
 
 
 def seed(url, password):
@@ -79,8 +85,13 @@ def seed(url, password):
     print("album", alb)
     while time.time() - t0 < 600:
         g = c.call("GET", "api/photos/lookalikes?" + q(folder="ada")).get("groups") or []
-        if g:
+        copies = [grp for grp in g if any(p["name"].startswith("copy-") for p in grp["photos"])]
+        if g and copies:
             print(f"look-alike groups: {len(g)} after {time.time() - t0:.0f}s")
+            names = [[p["name"] for p in grp["photos"]] for grp in copies]
+            print("identical copies:", names)
+            if len(copies) != 1 or len(names[0]) != 5 or names[0][0] != "copy-5.jpg":
+                sys.exit("FAIL: five identical copies are not one group with copy-5.jpg on top")
             return
         time.sleep(5)
     sys.exit("FAIL: no look-alike groups after 600 s")
@@ -168,6 +179,58 @@ def layout(s, b, w):
         print(f"INFO {b} {w}: group 0 fits on one row, row gap not measured here")
 
 
+def identical(s, b):
+    """Card 207 in the UI: the five identical copies are ONE group, copy-5 first with the badge and a why-text;
+    unticking one copy drops Keep best by one; Not duplicates hides the whole group, Show again brings it back."""
+    def ci():
+        gs = look(s).get("groups") or []
+        return next((i for i, g in enumerate(gs) if any(p["name"].startswith("copy-") for p in g["photos"])), None)
+    i = ci()
+    if not check(i is not None, f"{b}: identical copies group listed"):
+        return
+    g = look(s)["groups"][i]
+    names = [p["name"] for p in g["photos"]]
+    check(len(names) == 5 and all(n.startswith("copy-") for n in names) and names[0] == "copy-5.jpg", f"{b}: copies = one group of five, copy-5 first {names}")
+    first = g["photos"][0]
+    check(bool(first.get("best")) and bool(first.get("reason")) and first["reason"] != "Best copy", f"{b}: copy-5 is best with a why-text ({first.get('reason')!r})")
+    t = tg(s)
+    badge, p0 = t.get(f"look:badge:{i}"), t.get(f"look:pic:{i}:0")
+    check(bool(badge and p0) and abs(badge[1] - p0[1]) < 60, f"{b}: best-copy badge on copy-5 ({badge}, {p0})")
+    for _ in range(12):  # bring the copies group into view (wheel over the list, never guessed positions)
+        y = (tg(s).get(f"look:pic:{i}:0") or [0, 0])[1]
+        if 120 < y < 600:
+            break
+        anchor = tg(s).get("look:group:0") or p0
+        s.pg.mouse.move(float(anchor[0]), 450.0); s.pg.mouse.wheel(0, 250 if y >= 600 else -250); time.sleep(0.6)
+    t = tg(s)
+    check(120 < (t.get(f"look:pic:{i}:0") or [0, 0])[1] < 820, f"{b}: copies group in view ({t.get(f'look:pic:{i}:0')})")
+    s.shot(f"c207-{b}-1280-copies")
+    n0 = g["bin_n"]
+    j = next((k for k, p in enumerate(g["photos"]) if p["ticked"]), None)
+    if not check(j is not None and n0 == 4, f"{b}: four copies ticked for the bin (bin_n={n0})"):
+        return
+    s.click_text(f"look:tick:{i}:{j}")
+    check(bool(s.wait_for(lambda: look(s)["groups"][ci()]["bin_n"] == n0 - 1, secs=5)), f"{b}: untick a copy drops Keep best {n0}->{n0 - 1}")
+    s.click_text(f"look:tick:{i}:{j}")
+    check(bool(s.wait_for(lambda: look(s)["groups"][ci()]["bin_n"] == n0, secs=5)), f"{b}: tick again restores {n0}")
+    h0, g0 = len(look(s).get("hidden") or []), len(look(s)["groups"])
+    s.click_text(f"look:not:{i}")
+    check(bool(s.wait_for(lambda: ci() is None and len(look(s)["groups"]) == g0 - 1 and len(look(s).get("hidden") or []) == h0 + 1, secs=10)),
+          f"{b}: Not duplicates moves the copies group to the hidden list")
+    if tg(s).get("message-bar:close"):
+        s.click_text("message-bar:close"); time.sleep(1)
+    s.click_text("look:hidden-link"); time.sleep(1)
+    hid = look(s).get("hidden") or []
+    hi = next((k for k, h in enumerate(hid) if any(p["name"].startswith("copy-") for p in h["photos"])), None)
+    if not check(hi is not None and len(hid[hi]["photos"]) == 5, f"{b}: hidden list holds the five copies"):
+        return
+    s.click_text(f"look:show-again:{hi}")
+    ok = s.wait_for(lambda: ci() is not None and len(look(s)["groups"][ci()]["photos"]) == 5 and len(look(s).get("hidden") or []) == h0, secs=10)
+    check(bool(ok), f"{b}: Show again brings the copies back as one group of five")
+    s.pg.reload(wait_until="commit"); time.sleep(4)
+    open_looks(s, b, 1280)
+
+
 def actions(s, b):
     w = 1280
     gs = look(s)["groups"]
@@ -177,6 +240,9 @@ def actions(s, b):
     if turned:
         check(not turned[0]["ticked"] and bool(turned[0]["why_not"]), f"{b}: album picture never ticked ({turned[0]})")
     print("KINDS", [(g["kind"], [(p["name"], p["reason"], p["ticked"]) for p in g["photos"]]) for g in gs], flush=True)
+    # Card 204: the best copy's second line says why it was chosen ("Biggest · has place"), not "Best copy" again.
+    bests = [p for p in pics if p.get("best")]
+    check(bool(bests) and all(p["reason"] and p["reason"] != "Best copy" for p in bests), f"{b}: best copy says why ({[p['reason'] for p in bests]})")
     g = gs[0]
     n0 = g["bin_n"]
     ticked = [i for i, p in enumerate(g["photos"]) if p["ticked"]]
@@ -210,6 +276,9 @@ def actions(s, b):
     s.shot(f"c199-{b}-1280-hidden")
     s.click_text("look:show-again:0")
     check(bool(s.wait_for(lambda: len(look(s).get("hidden") or []) == h0, secs=10)), f"{b}: Show again brings it back")
+    # Group 0 (the five copies, two rows) can sit above the view after Show again: wheel the list back to the top first.
+    s.pg.mouse.move(float((tg(s).get("look:group:0") or [640, 0])[0]), 450.0); s.pg.mouse.wheel(0, -4000); time.sleep(1)
+    check(80 < (tg(s).get("look:pic:0:1") or [0, -1])[1] < 860, f"{b}: group 0 pictures in view before tapping ({tg(s).get('look:pic:0:0')})")
     s.click_text("look:pic:0:0"); time.sleep(2)
     v = s.snapshot("home.photos.viewer")
     check(v is not None, f"{b}: tapping a picture opens the viewer ({str(v)[:80]})")
@@ -249,6 +318,7 @@ def main():
                     s.shot(f"c199-{b}-{w}-lookalikes")
                     layout(s, b, w)
                 s.pg.set_viewport_size({"width": 1280, "height": 900}); time.sleep(1.5)
+                identical(s, b)
                 actions(s, b)
             smoke(s, b)
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
@@ -263,4 +333,4 @@ if __name__ == "__main__":
         main()
     else:
         from starbase_ui import ship_and_run
-        sys.exit(ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c199", shots_to=os.path.expanduser("~/.cache/starbase-shots/b199b")))
+        sys.exit(ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c199", shots_to=os.path.expanduser("~/.cache/starbase-shots/b207")))
