@@ -334,7 +334,7 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
         // The time left, from the same rate as the Photos home line (card 194).
         let left = if done < all { all - done } else { done - rechecked };
         let eta = s.ml.bg.per_minute(super::progress::Kind::Faces).and_then(|r| super::progress::minutes_left(left, r));
-        v["progress"]["eta"] = json!(eta.filter(|_| s.queued() == (0, 0)).map(super::progress::round_eta));
+        v["progress"]["eta"] = json!(eta.map(super::progress::round_eta));
     }
     for (key, mut list) in v_marks {
         v[format!("{key}_count")] = json!(list.len());

@@ -54,6 +54,8 @@ def bg(s):
 def run(s, b):
     s.sign_in("ada")
     s.open("drive", tab="photos")
+    # Wait until the server knows a time left (it needs some finished work for a rate).
+    s.wait_for(lambda: bool(bg(s).get("eta")), secs=120)
     for w in (1280, 960):
         s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(3)
         a = bg(s)
@@ -80,6 +82,7 @@ def run(s, b):
         check(not s.snapshot("home.photos.viewer"), f"{b}: Escape closes it")
     # People
     s.hook("home:photos:tab", tab="people"); time.sleep(4)
+    s.wait_for(lambda: isinstance(s.snapshot("home.photos.people.scan"), str), secs=30)
     sc = s.snapshot("home.photos.people.scan")
     print(f"{b}: people scan = {sc!r}", flush=True)
     check(isinstance(sc, str) and "left" in sc, f"{b}: People scan line shows time left")
