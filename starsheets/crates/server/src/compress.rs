@@ -162,7 +162,11 @@ mod tests {
         let req = axum::http::Request::get("/pre.js").header(header::ACCEPT_ENCODING, "gzip").body(axum::body::Body::empty()).unwrap();
         let r = svc.clone().oneshot(req).await.unwrap();
         assert_eq!(r.headers()[header::CONTENT_ENCODING], "gzip");
-        assert_eq!(axum::body::to_bytes(axum::body::Body::new(r.into_body()), 1 << 20).await.unwrap().as_ref(), b"already-gzipped-bytes", "not gzipped twice");
+        assert_eq!(
+            axum::body::to_bytes(axum::body::Body::new(r.into_body()), 1 << 20).await.unwrap().as_ref(),
+            b"already-gzipped-bytes",
+            "not gzipped twice"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
