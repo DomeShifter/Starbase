@@ -172,7 +172,11 @@ fn index_copy_bench_18k() {
                 rusqlite::params![format!("ann/Trip/2020/05/p{i}.jpg"), format!("p{i}.jpg"), h],
             )
             .unwrap();
-            c.execute("INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, person) VALUES (?1, 'm', 0, 0, 1, 1, 0.9, 80, ?2, 7)", rusqlite::params![h, emb]).unwrap();
+            c.execute(
+                "INSERT INTO faces(thumb, model, x, y, w, h, score, px, emb, person) VALUES (?1, 'm', 0, 0, 1, 1, 0.9, 80, ?2, 7)",
+                rusqlite::params![h, emb],
+            )
+            .unwrap();
             c.execute("INSERT INTO faces_done(thumb, model) VALUES (?1, 'm')", [&h]).unwrap();
             c.execute("INSERT INTO ai_fingerprints(thumb, model, emb) VALUES (?1, 'm', ?2)", rusqlite::params![h, emb]).unwrap();
             for w in ["beach", "sky", "tree", "dog", "car"] {
