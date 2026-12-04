@@ -26,11 +26,14 @@ def run(base, testn, long_doc):
                     T = lambda: s.snapshot("targets") or {}  # noqa: E731
                     def find(pred, secs=8):
                         return s.wait_for(lambda: next(((k, v) for k, v in T().items() if pred(k)), None), secs)
+                    s.pg.on("response", lambda r, tag=tag: print(f"  [{tag}] HTTP {r.status} {r.request.method} {r.url[-70:]}", flush=True) if r.status >= 400 else None)
+                    s.pg.on("console", lambda m, tag=tag: print(f"  [{tag}] console.{m.type}: {m.text[:200]}", flush=True) if m.type in ("error", "warning") else None)
                     s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
                     print(f"  [{tag}] save state: {(s.snapshot('shell') or {}).get('saved')}", flush=True)
                     for _ in range(3):
                         s.hook("text.insert", text=TEXT); s.hook("text.newParagraph")
                     time.sleep(1.5)
+                    print(f"  [{tag}] save state after typing: {s.snapshot('shell.saved')} / {s.snapshot('shell.saveError')}", flush=True)
                     total = 54
                     for w in (1280, 960, 640):
                         s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
@@ -45,7 +48,7 @@ def run(base, testn, long_doc):
                     s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(1.5)
                     # selection: 11 words from the top
                     s.key("ctrl+Home")
-                    for _ in range(11): s.key("ctrl+shift+Right", settle=0.15)
+                    for _ in range(11): s.key("ctrl+shift+Right", settle=0.3)
                     sel = find(lambda k: k.startswith("details bar: ") and " of " in k and k.endswith("words"))
                     print(f"  [{tag}] selection target {sel}", flush=True)
                     res["selection"] = bool(sel) and sel[0].startswith("details bar: 11 of 54")
@@ -115,6 +118,15 @@ def run(base, testn, long_doc):
                         db = s.snapshot("shell.detailsBar") or {}
                         print(f"  [{tag}] RECOUNT detailsBar={db} words target={find(lambda k: k.startswith('details bar: ') and k.endswith('words'))}", flush=True)
                         res["recount-measured"] = db.get("recountMs") is not None
+                        # the bar must show the same number as Tools > Word count (the engine's own count, also in the window)
+                        eng = (s.snapshot("words") or {}).get("words")
+                        bar = find(lambda k: k.startswith("details bar: ") and k.endswith("words"))
+                        barn = int(bar[0].split(": ")[1].split(" ")[0].replace(",", "")) if bar else None
+                        print(f"  [{tag}] bar words {barn} engine words {eng} (54 + zzz + 200x256 + x = {54 + 1 + 51200 + 1})", flush=True)
+                        res["bar-equals-engine"] = barn is not None and barn == eng == 54 + 1 + 51200 + 1
+                        s.click_text("menu:Tools"); time.sleep(1); s.click_text("Word count"); time.sleep(2)
+                        s.shot(f"{tag}-wordcount-long")
+                        s.key("Escape"); time.sleep(0.5)
             except Exception as e:
                 res["error"] = False; print(f"  [{br}-{theme}] {type(e).__name__}: {str(e)[:300]}", flush=True)
             ok = bool(res) and all(res.values())
