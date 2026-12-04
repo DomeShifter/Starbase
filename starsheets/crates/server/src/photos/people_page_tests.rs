@@ -5,8 +5,8 @@ use super::http::{Got, get, send};
 use super::people_tests::one_picture;
 use super::*;
 use crate::Shared;
-use crate::photos::people_page::{PAGE_MAX, SURE_LINE, sure_values};
 use crate::photos::faces::{self, Who};
+use crate::photos::people_page::{PAGE_MAX, SURE_LINE, sure_values};
 
 async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
     send(app, "POST", uri, Some(who), &[], &body.to_string()).await
@@ -213,7 +213,15 @@ async fn remove_moves_only_faces_still_there_and_resends_after_the_person_emptie
     let (n, _) = ph.with_db(|ix| crate::photos::people_page::remove_and_move(ix, Who::Person(1), &[f[0]], None, "ada")).unwrap();
     assert_eq!(n, 0);
     let (n, to) = ph
-        .with_db(|ix| crate::photos::people_page::remove_and_move(ix, Who::Person(1), &[f[0], f[1]], Some(&crate::photos::people_page::MoveTo::Person(t)), "ada"))
+        .with_db(|ix| {
+            crate::photos::people_page::remove_and_move(
+                ix,
+                Who::Person(1),
+                &[f[0], f[1]],
+                Some(&crate::photos::people_page::MoveTo::Person(t)),
+                "ada",
+            )
+        })
         .unwrap();
     assert_eq!((n, to), (1, Some(t)));
     // Review 3: the last face leaves; the same chunk sent again is fine.

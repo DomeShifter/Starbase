@@ -254,7 +254,13 @@ pub(super) enum MoveTo {
 /// A name means this account's person with exactly that name (not `who`), else a new one, so
 /// chunks and resends land on one person. Returns how many faces left `who`, and the person
 /// they are with now (when `to`; on a resend that moved nothing, the named person if any).
-pub(super) fn remove_and_move(ix: &super::index::Index, who: Who, list: &[i64], to: Option<&MoveTo>, user: &str) -> rusqlite::Result<(usize, Option<i64>)> {
+pub(super) fn remove_and_move(
+    ix: &super::index::Index,
+    who: Who,
+    list: &[i64],
+    to: Option<&MoveTo>,
+    user: &str,
+) -> rusqlite::Result<(usize, Option<i64>)> {
     let c = ix.conn();
     let tx = c.unchecked_transaction()?;
     let mut gone = Vec::new();
