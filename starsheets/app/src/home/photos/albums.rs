@@ -261,7 +261,7 @@ fn buttons_key(head: &[Head], more: &[More]) -> egui::Id {
 /// The house button for one of an album's title-row buttons.
 fn head_pill(h: Head) -> starbase_design::ui::Pill {
     match h {
-        Head::Share => house::primary("Share"),
+        Head::Share => house::primary(starbase_design::ui::SHARE_WORD),
         Head::Slideshow => house::secondary("Slideshow"),
         Head::AddPhotos => house::secondary("Add photos"),
     }
@@ -286,13 +286,22 @@ pub(super) fn album_share_allowed(role: &str) -> bool {
 
 /// The album's Share pill: enabled for its Managers; greyed for everyone else, with the note on
 /// hover and after a click or tap (starbase_design::share_rule). A greyed pill never reports a click.
-pub(super) fn share_pill(ui: &mut egui::Ui, role: &str) -> egui::Response {
+/// It is the two-part pill [Share | Shared with 2] (card 232): `others` is how many other people
+/// are in the album. Either half opens the share window; the result covers both halves.
+pub(super) fn share_pill(ui: &mut egui::Ui, role: &str, others: usize) -> egui::Response {
     let may = album_share_allowed(role);
-    let r = ui.add_enabled(may, house::primary("Share"));
-    if !may && starbase_design::share_rule::note(ui, r.rect, ui.scope_id().with("album_share_note")) {
-        house::target(ui.ctx(), "share:note", r.rect);
+    let (icon, words) = album_access(others);
+    let (s, a) = house::share_pill(ui, "album:share", "album:shared_with", icon, &words, may);
+    house::target(ui.ctx(), "pill-Share", s.rect);
+    if !may && starbase_design::share_rule::note(ui, s.rect, ui.scope_id().with("album_share_note")) {
+        house::target(ui.ctx(), "share:note", s.rect);
     }
-    r
+    s | a
+}
+
+/// The access half of an album's share pill: its icon and words ("Only you", "Shared with 2").
+fn album_access(others: usize) -> (&'static str, String) {
+    if others == 0 { ("lock", "Only you".to_string()) } else { ("group", format!("Shared with {others}")) }
 }
 
 pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, Vec<More>) {
@@ -897,12 +906,6 @@ impl PhotoMode {
                 RichText::new(format!("Shared by {} · {}", c.owner_name, role_words(&self.alb.role))).size(house::NOTE).color(theme::text_dim()),
             );
             house::target(&ctx, "album:shared_by", r.rect);
-        } else if albums && self.alb.members.len() > 1 {
-            let n = self.alb.members.len() - 1;
-            let r = ui.label(
-                RichText::new(format!("Shared with {n} {}", if n == 1 { "person" } else { "people" })).size(house::NOTE).color(theme::text_dim()),
-            );
-            house::target(&ctx, "album:shared_with", r.rect);
         }
     }
 
@@ -910,7 +913,14 @@ impl PhotoMode {
     /// larger of the estimate and what the buttons really took when last drawn (any role's set).
     fn album_buttons_width(&self, ui: &Ui, head: &[Head], more: &[More]) -> f32 {
         let gap = ui.spacing().item_spacing.x;
-        let pills: f32 = head.iter().map(|h| head_pill(*h).width(ui) + gap).sum();
+        let others = self.alb.members.len().saturating_sub(1);
+        let pills: f32 = head
+            .iter()
+            .map(|h| match h {
+                Head::Share => starbase_design::ui::share_pill_width(ui, &album_access(others).1),
+                _ => head_pill(*h).width(ui),
+            } + gap)
+            .sum();
         let guess = pills + if more.is_empty() { 0.0 } else { house::BUTTON_HEIGHT + gap };
         let drawn: f32 = ui.ctx().data(|d| d.get_temp(buttons_key(head, more))).unwrap_or(0.0);
         guess.max(drawn)
@@ -964,7 +974,8 @@ impl PhotoMode {
             let (r, names): (egui::Response, &[&str]) = match h {
                 Head::AddPhotos => (ui.add(head_pill(*h)), &["album:add", "pill-Add photos"]),
                 Head::Slideshow => (ui.add(head_pill(*h)), &["album:slideshow"]),
-                Head::Share => (share_pill(ui, &self.alb.role), &["album:share", "pill-Share"]),
+                // The pill registers its own halves (album:share, album:shared_with, pill-Share).
+                Head::Share => (share_pill(ui, &self.alb.role, self.alb.members.len().saturating_sub(1)), &[]),
             };
             for n in names {
                 house::target(&ctx, n, r.rect);
@@ -1268,7 +1279,7 @@ mod tests {
             let opened = std::rc::Rc::new(std::cell::Cell::new(false));
             let o = opened.clone();
             let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 120.0)).build_ui(move |ui| {
-                if share_pill(ui, role).clicked() {
+                if share_pill(ui, role, 0).clicked() {
                     o.set(true);
                 }
             });

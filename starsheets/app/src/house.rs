@@ -317,6 +317,16 @@ pub fn segmented(ui: &mut Ui, labels: &[&str], chosen: usize, widths: &[f32]) ->
     ui::segmented(ui, &look(), labels, chosen, widths)
 }
 
+/// The two-part share pill ([`ui::share_pill`], card 232): [Share | access words], its parts
+/// registered as test targets `share` and `chip`. Returns the Share half, then the access half;
+/// a click on either opens the share window.
+pub fn share_pill(ui: &mut Ui, share: &str, chip: &str, access_icon: &str, access: &str, can_share: bool) -> (egui::Response, egui::Response) {
+    let (s, a) = ui::share_pill(ui, &look(), crate::icons::icon("share"), crate::icons::icon(access_icon), access, can_share);
+    target(ui.ctx(), share, s.rect);
+    target(ui.ctx(), chip, a.rect);
+    (s, a)
+}
+
 /// [`text_box`] for a password (dots instead of the text).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn password_box(ui: &mut Ui, salt: &str, text: &mut dyn egui::TextBuffer, hint: &str) -> egui::Response {
