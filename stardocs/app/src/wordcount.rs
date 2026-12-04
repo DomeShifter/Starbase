@@ -123,23 +123,27 @@ impl WordCount {
                 &look,
                 |ui| {
                     if print {
-                        bar::text_item(ui, &look, &format!("Page {page} of {pages}"));
+                        let pr = bar::text_item(ui, &look, &format!("Page {page} of {pages}"));
+                        crate::shell::target(ui.ctx(), "details bar: page", pr.rect);
                         bar::text_item(ui, &look, "·");
                     }
                     let slot = bar::slot_width(ui, WIDEST);
                     let r = bar::button_item(ui, &look, &text, self.selected.is_some(), false, slot).on_hover_text(counted_note(notes));
+                    crate::shell::target(ui.ctx(), &format!("details bar: {text}"), r.rect);
                     open_count = r.clicked();
                 },
                 |ui| {
                     let label = format!("Spelling: {} ⌄", lang.map_or("Not checked", Language::label));
                     let differs = lang.is_some_and(|l| l != usual);
                     let r = bar::button_item(ui, &look, &label, false, differs, 0.0);
+                    crate::shell::target(ui.ctx(), "details bar: language", r.rect);
                     egui::Popup::menu(&r).show(|ui| {
                         ui.label(egui::RichText::new("Spelling language for this document").strong());
                         for l in Language::ALL {
                             let name = if l == usual { format!("{} (your usual)", l.label()) } else { l.label().to_owned() };
                             let item = ui.add_enabled(may_edit, egui::Button::selectable(lang == Some(l), name));
                             let item = if may_edit { item } else { item.on_disabled_hover_text("You can view this document but not change it") };
+                            crate::shell::target(ui.ctx(), &format!("details bar language: {}", l.label()), item.rect);
                             if item.clicked() {
                                 set_lang = Some(l);
                             }
@@ -192,8 +196,11 @@ pub fn unit_choice(app: &mut WordApp, ctx: &egui::Context) {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Show in the bar:");
-                    ui.radio_value(&mut app.ui.status_count, StatusCount::Words, "Words");
-                    if ui.radio(app.ui.status_count != StatusCount::Words, "Characters").clicked() {
+                    let w = ui.radio_value(&mut app.ui.status_count, StatusCount::Words, "Words");
+                    crate::shell::target(ui.ctx(), "word count: Words", w.rect);
+                    let c = ui.radio(app.ui.status_count != StatusCount::Words, "Characters");
+                    crate::shell::target(ui.ctx(), "word count: Characters", c.rect);
+                    if c.clicked() {
                         app.ui.status_count = StatusCount::Characters;
                     }
                 });
