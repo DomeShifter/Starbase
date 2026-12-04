@@ -81,8 +81,9 @@ def check_moving(s, pid, tag, shot=None):
     # Zoom in then out: the <img> follows (its box grows, then fits again).
     w0 = s.pg.evaluate(f"document.getElementById('{IMG}').getBoundingClientRect().width")
     s.hook("home:photos:key", key="zoomin"); s.hook("home:photos:key", key="zoomin"); time.sleep(1.5)
+    z = s.snapshot("home.photos.viewer.zoom")
     w1 = s.pg.evaluate(f"document.getElementById('{IMG}').getBoundingClientRect().width")
-    assert w1 > w0 * 1.1, f"{tag}: zoom in did not grow the picture ({w0} -> {w1})"
+    assert w1 > w0 * 1.1, f"{tag}: zoom in did not grow the picture ({w0} -> {w1}, viewer zoom {z})"
     s.key("0"); time.sleep(1.5)
     w2 = s.pg.evaluate(f"document.getElementById('{IMG}').getBoundingClientRect().width")
     assert abs(w2 - w0) < 2, f"{tag}: back to fit did not restore the size ({w0} vs {w2})"
