@@ -102,7 +102,7 @@ impl WordCount {
     /// The bar, as a bottom panel. Call before the page is drawn so it takes its own room.
     pub fn ui(&mut self, app: &mut WordApp, ui: &mut Ui, may_edit: bool) {
         self.update(app, ui.ctx());
-        let look = BarLook::from_look(&starbase_design::ui::Look::pick(crate::theme::is_dark()));
+        let look = BarLook::from_look(starbase_design::ui::Look::pick(crate::theme::is_dark()));
         let unit = if app.ui.status_count == StatusCount::Words { StatusCount::Words } else { StatusCount::Characters };
         let (words, chars) = self.total.unwrap_or((0, 0));
         let total = if unit == StatusCount::Words { words } else { chars };
@@ -148,7 +148,13 @@ impl WordCount {
                             ui.label(egui::RichText::new(format!("Your usual is {}.", usual.label())).weak());
                         }
                         ui.separator();
-                        if ui.add_enabled(may_edit, starbase_design::ui::menu_row_button(None, "Language for new documents…", "", ui.visuals().text_color())).clicked() {
+                        if ui
+                            .add_enabled(
+                                may_edit,
+                                starbase_design::ui::menu_row_button(None, "Language for new documents…", "", ui.visuals().text_color()),
+                            )
+                            .clicked()
+                        {
                             open_settings = true;
                         }
                     });
