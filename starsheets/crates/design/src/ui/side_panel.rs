@@ -238,6 +238,7 @@ pub fn with_pinned_footer<S>(ui: &mut Ui, state: &mut S, middle: impl FnOnce(&mu
     let split = rect.bottom() - h;
     let layout = egui::Layout::top_down(egui::Align::Min);
     let mut mid = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(rect.min, pos2(rect.right(), split))).layout(layout));
+    mid.set_clip_rect(mid.max_rect().intersect(ui.clip_rect()));
     middle(&mut mid, state);
     let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(Rect::from_min_max(pos2(rect.left(), split), rect.max)).layout(layout));
     footer(&mut foot, state);
@@ -446,9 +447,10 @@ fn panel_header(c: &mut Ui, look: &Look, title: &str) -> Option<Response> {
     }
     let mut close = None;
     c.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.add_space(space::S); // centres the title on the 36 px close button
-            ui.label(RichText::new(title).size(text::PANEL_TITLE).color(look.text));
+        // The title is cut with an ellipsis before the close button, never runs under it.
+        let room = (ui.available_width() - super::big_dialog::ROUND_BUTTON - ui.spacing().item_spacing.x).max(0.0);
+        ui.allocate_ui_with_layout(vec2(room, super::big_dialog::ROUND_BUTTON), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(title).size(text::PANEL_TITLE).color(look.text)).truncate());
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             close = Some(super::close_button(ui, look, &format!("Close {title}")));

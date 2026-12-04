@@ -181,21 +181,18 @@ impl Home {
         let look = crate::theme::look();
         let body = |ui: &mut Ui| {
             if tabs.len() > 1 {
-                let at = ui.cursor().min;
                 let mut i = tabs.iter().position(|t| *t == self.details_tab).unwrap_or(0);
                 let labels: Vec<&str> = tabs.iter().map(|t| TABS[*t]).collect();
                 // Four tabs are wider than a narrow panel: the strip scrolls sideways instead of widening the whole body.
-                egui::ScrollArea::horizontal()
+                let rects = egui::ScrollArea::horizontal()
                     .id_salt("drive_panel_tabs")
                     .auto_shrink([false, true])
                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .show(ui, |ui| {
-                        house::tabs(ui, &mut i, &labels);
-                    });
+                    .show(ui, |ui| house::tabs_rects(ui, &mut i, &labels).1)
+                    .inner;
                 self.details_tab = tabs[i];
-                for (i, l) in labels.iter().enumerate() {
-                    let c = egui::pos2(at.x + 44.0 + 88.0 * i as f32, at.y + 16.0);
-                    house::target(ui.ctx(), &format!("details tab {l}"), Rect::from_center_size(c, vec2(80.0, 28.0)));
+                for (l, r) in labels.iter().zip(&rects) {
+                    house::target(ui.ctx(), &format!("details tab {l}"), *r);
                 }
                 ui.add_space(house::M);
             }
@@ -271,6 +268,8 @@ impl Home {
             ui,
             act,
             |ui, act| {
+                // All of it scrolls above the pinned button (a short sheet never lets rows run under it).
+                egui::ScrollArea::vertical().id_salt("drive_panel_sharing").auto_shrink([false, false]).show(ui, |ui| {
                 // Stacked, not side by side: the note wraps inside the panel instead of widening it.
                 let (hit, r) = super::actions::share_button(ui, may);
                 house::target(ui.ctx(), &format!("sharing:manage:{key}"), r);
@@ -288,7 +287,6 @@ impl Home {
                     house::note(ui, "Only you can open this. Share… adds people or makes a link.");
                     return;
                 }
-                egui::ScrollArea::vertical().id_salt("drive_panel_sharing").auto_shrink([false, false]).show(ui, |ui| {
                     if share.link != "none" || share.public {
                         heading(ui, "Links");
                     }
