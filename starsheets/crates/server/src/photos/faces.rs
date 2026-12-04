@@ -963,10 +963,10 @@ pub fn mark(ix: &Index, ids: &[i64], state: i64) -> rusqlite::Result<usize> {
     let mut found: Vec<Face> = Vec::new();
     for &id in ids {
         // A read error fails the whole call (it runs in one transaction), never a silent partial mark.
-        if let Some(f) = self::face(ix, id)? {
-            if f.state == 0 || f.state == 2 {
-                found.push(f);
-            }
+        if let Some(f) = self::face(ix, id)?
+            && (f.state == 0 || f.state == 2)
+        {
+            found.push(f);
         }
     }
     // A person's marked faces stay together as one group (named by its smallest face id); only
