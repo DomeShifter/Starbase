@@ -116,6 +116,85 @@ pub fn draw(wb: &Workbook) -> Result<Vec<u8>, String> {
     encode(&pm)
 }
 
+/// What a board picture needs from a `.kanban` file: column names and colours, card titles.
+#[derive(serde::Deserialize)]
+struct BoardPic {
+    columns: Vec<ColumnPic>,
+}
+
+#[derive(serde::Deserialize)]
+struct ColumnPic {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    colour: Option<[u8; 3]>,
+    #[serde(default)]
+    cards: Vec<CardPic>,
+}
+
+#[derive(serde::Deserialize)]
+struct CardPic {
+    #[serde(default)]
+    title: String,
+}
+
+/// Draws the left of a Kanban board (a `.kanban` file's bytes) as a PNG the size of a sheet's
+/// picture: columns as grey panels with their names (on the column's colour, if it has one) and
+/// cards as white blocks with their titles, on white.
+pub fn draw_board(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let board: BoardPic = serde_json::from_slice(bytes).map_err(|_| "not a Kanban board")?;
+    let mut pm = Pixmap::new(WIDTH, HEIGHT).ok_or("no picture")?;
+    pm.fill(Color::WHITE);
+    let fonts = [REGULAR, BOLD].map(|b| FontRef::try_from_slice(b).map_err(|e| e.to_string()));
+    let [regular, bold] = fonts;
+    let (regular, bold) = (regular?, bold?);
+    let mut paint = Paint::default();
+    let mut fill = |pm: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, c: [u8; 3]| {
+        if let Some(r) = Rect::from_xywh(x, y, w, h) {
+            paint.set_color(rgb(c));
+            pm.fill_rect(r, &paint, Transform::identity(), None);
+        }
+    };
+    let (gap, col_w, head_h, card_h) = (16.0f32, 210.0f32, 40.0f32, 52.0f32);
+    let mut x = gap;
+    for col in &board.columns {
+        if x >= WIDTH as f32 {
+            break;
+        }
+        let bottom = HEIGHT as f32 - gap;
+        fill(&mut pm, x, gap, col_w, bottom - gap, [0xF1, 0xF3, 0xF4]);
+        let head = col.colour.unwrap_or([0xE1, 0xE3, 0xE1]);
+        fill(&mut pm, x, gap, col_w, head_h, head);
+        // Dark text on light colours, white on dark ones.
+        let light = u32::from(head[0]) * 299 + u32::from(head[1]) * 587 + u32::from(head[2]) * 114 > 140_000;
+        let ink = if light { [0x20, 0x21, 0x24] } else { [0xFF, 0xFF, 0xFF] };
+        let right = x + col_w;
+        text_at(&mut pm, &bold, 20.0, &col.name, (x, right, right - 6.0), (gap, gap + head_h - 4.0), false, false, ink);
+        let mut y = gap + head_h + 10.0;
+        for card in &col.cards {
+            if y + card_h > bottom {
+                break;
+            }
+            fill(&mut pm, x + 10.0, y, col_w - 20.0, card_h, [0xDA, 0xDC, 0xE0]);
+            fill(&mut pm, x + 11.0, y + 1.0, col_w - 22.0, card_h - 2.0, [0xFF, 0xFF, 0xFF]);
+            text_at(
+                &mut pm,
+                &regular,
+                18.0,
+                &card.title,
+                (x + 14.0, right - 14.0, right - 14.0),
+                (y, y + card_h - 12.0),
+                false,
+                false,
+                [0x20, 0x21, 0x24],
+            );
+            y += card_h + 10.0;
+        }
+        x += col_w + gap;
+    }
+    encode(&pm)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn text_at(
     pm: &mut Pixmap,
