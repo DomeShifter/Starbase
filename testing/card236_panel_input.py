@@ -109,7 +109,7 @@ def run(browser, base):
                 s.shot(f"6-narrow-{w}")
                 for k in ("sharing:linkoff", "sharing:role:bob", f"sharing:stop:{il}"):
                     print("   ", w, k, t.get(k))
-                res[f"{theme} 6 narrow {w}"] = step(f"6 narrow {w}", all(k in t for k in ("sharing:linkoff", "sharing:role:bob")), f"rects={ {k: t.get(k) for k in ('sharing:linkoff','sharing:role:bob')} }")
+                res[f"{theme} 6 narrow {w}"] = step(f"6 narrow {w}", all(k in t and t[k][0] < w - 8 for k in ("sharing:linkoff", "sharing:role:bob")), f"rects={ {k: t.get(k) for k in ('sharing:linkoff','sharing:role:bob')} }")
             api(s, "DELETE", f"api/files/{il}")
             s.pg.set_viewport_size({"width": 1280, "height": 800})
             for fid in (ia, ib): api(s, "DELETE", f"api/files/{fid}")
