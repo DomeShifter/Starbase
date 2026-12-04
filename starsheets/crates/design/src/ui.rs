@@ -446,6 +446,12 @@ pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<
     r
 }
 
+/// [`text_field_at`] for plain one-line text (a name typed in place on a tree row or a tile):
+/// the caller hands over the text, the house builds the box.
+pub fn line_field_at(ui: &mut Ui, look: &Look, rect: Rect, value: &mut dyn egui::TextBuffer, id: egui::Id, font: f32, hint: &str) -> Response {
+    text_field_at(ui, look, rect, egui::TextEdit::singleline(value), id, font, hint)
+}
+
 /// A search bar: a fully rounded field with [`text::SEARCH`] text.
 pub fn search_field(ui: &mut Ui, look: &Look, id_salt: &str, value: &mut dyn egui::TextBuffer, hint: &str) -> Response {
     let id = ui.scope_id().with(("starbase_search", id_salt));
