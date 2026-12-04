@@ -56,8 +56,13 @@ def drive(s, br):
     s.pg.keyboard.press("Control+a"); s.pg.keyboard.type("Renamed" + st, delay=30); s.pg.keyboard.press("Enter")
     assert s.wait_for(lambda: any(("Renamed" + st) == l for l in tree(s).get("labels", [])), secs=15), tree(s).get("labels")
     # Drop: drag the file onto the renamed folder row.
-    s.click_text(f"drive:tree:row:m:{a}")
-    assert s.wait_for(lambda: f"item:drag{st}.txt" in tg(s), secs=15), "file not listed"
+    time.sleep(1.5)
+    for _try in range(3):
+        s.click_text(f"drive:tree:row:m:{a}")
+        if s.wait_for(lambda: f"item:drag{st}.txt" in tg(s), secs=6): break
+    else:
+        s.shot(f"drive-notlisted-{br}")
+        raise AssertionError(("file not listed", tree(s), [k for k in tg(s) if k.startswith("item:")][:5]))
     nb = f"m:ada/Renamed{st}"; assert nb in tree(s)["rows"], tree(s)["rows"]
     src, dst = tg(s)[f"item:drag{st}.txt"], tg(s)[f"drive:tree:row:{nb}"]
     s.pg.mouse.move(*src); s.pg.mouse.down(); s.pg.mouse.move(*dst, steps=20); time.sleep(0.4)
