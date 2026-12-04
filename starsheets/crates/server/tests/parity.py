@@ -121,6 +121,11 @@ def run(server, norm, steps):
             reply = json.loads(data) if data else None
         except ValueError:
             reply = data.decode("latin-1")
+        # The bin lists newest first by whole seconds. Two deletes that fall either side of a
+        # second boundary on one server only (a loaded box: ci-local, card 233) swapped the order,
+        # so the "first" entry put back was a different one. Compare (and pick) by name instead.
+        if method == "GET" and path == "/api/bin" and isinstance(reply, list):
+            reply = sorted(reply, key=lambda b: b.get("name", ""))
         if keep and isinstance(reply, dict):
             for name, key in keep.items():
                 ctx[name] = reply[key]

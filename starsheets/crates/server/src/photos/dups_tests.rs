@@ -110,7 +110,18 @@ async fn whole_library_and_only_mine() {
     // Bob: his own two copies, plus Ann's Home if Photos lets him see that shared folder, shown
     // from the shared folder's own name and never binnable; never Trip (not shared) or Linked
     // (only a link), and nothing of Cat's.
-    let bob = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await.json;
+    // Bob's own photos are indexed by his own job, which can still be running once Ann's group is
+    // ready (a loaded box failed `total 0` here, card 233): wait for his group the same way.
+    let t = Instant::now();
+    let bob = loop {
+        let g = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        if g.json["total"] == 1 {
+            break g.json;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "bob never grouped: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     let text = bob.to_string();
     assert!(!text.contains("Trip") && !text.contains("Linked") && !text.contains("cat/") && !text.contains("ann/"), "{bob}");
     assert_eq!(bob["total"], 1, "{bob}");
