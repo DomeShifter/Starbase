@@ -11,6 +11,9 @@
 use super::sharing::MyShare;
 use super::*;
 
+/// Room kept at the right of a Sharing-tab row for its "Turn off" button or role menu.
+const ROW_BUTTON: f32 = 96.0;
+
 pub(super) const PANEL_ID: &str = "drive_panel";
 /// Every tab the panel can show, in order; an item shows those that apply to it.
 pub(super) const TABS: [&str; 4] = ["Sharing", "Details", "Activity", "Versions"];
@@ -261,16 +264,15 @@ impl Home {
             ui,
             act,
             |ui, act| {
-                ui.horizontal(|ui| {
-                    let (hit, r) = super::actions::share_button(ui, may);
-                    house::target(ui.ctx(), &format!("sharing:manage:{key}"), r);
-                    if hit {
-                        *act = Some(ShareAct::Share);
-                    }
-                    if may {
-                        house::note(ui, "Add people or change the link in the Share window");
-                    }
-                });
+                // Stacked, not side by side: the note wraps inside the panel instead of widening it.
+                let (hit, r) = super::actions::share_button(ui, may);
+                house::target(ui.ctx(), &format!("sharing:manage:{key}"), r);
+                if hit {
+                    *act = Some(ShareAct::Share);
+                }
+                if may {
+                    house::note(ui, "Add people or change the link in the Share window");
+                }
                 if kind == "folder" {
                     house::note(ui, "Changes here apply to everything in this folder.");
                 }
@@ -284,10 +286,12 @@ impl Home {
                         heading(ui, "Links");
                     }
                     let mut link_row = |ui: &mut Ui, title: &str, sub: String, target: &str, what: ShareAct| {
+                        // The words wrap in the room the button leaves, so the row never widens the panel.
                         ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(title).size(house::BODY).color(theme::text()));
-                                ui.label(RichText::new(sub).size(house::NOTE).color(theme::text_dim()));
+                            let words = (ui.available_width() - if may { ROW_BUTTON } else { 0.0 }).max(ROW_BUTTON);
+                            ui.allocate_ui_with_layout(vec2(words, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.add(egui::Label::new(RichText::new(title).size(house::BODY).color(theme::text())).wrap());
+                                ui.add(egui::Label::new(RichText::new(sub).size(house::NOTE).color(theme::text_dim())).wrap());
                             });
                             if may {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -319,9 +323,13 @@ impl Home {
                     }
                     for (u, r) in &share.people {
                         let name = self.person(u);
+                        // A long name is cut short in the room the role menu leaves.
                         ui.horizontal(|ui| {
                             starbase_design::ui::avatar(ui, &name, "", 28.0);
-                            ui.label(RichText::new(&name).size(house::BODY).color(theme::text()));
+                            let room = (ui.available_width() - ROW_BUTTON).max(ROW_BUTTON);
+                            ui.allocate_ui_with_layout(vec2(room, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.add(egui::Label::new(RichText::new(&name).size(house::BODY).color(theme::text())).truncate());
+                            });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if !may {
                                     ui.label(RichText::new(role_word(r)).size(house::BODY).color(theme::text_dim()));
@@ -425,6 +433,45 @@ mod tests {
         }
         assert_eq!(change_bodies(&share(), &ShareAct::Role("sam".into(), "edit".into())), None, "the same role changes nothing");
         assert_eq!(change_bodies(&share(), &ShareAct::Role("zed".into(), "view".into())), None, "not shared with zed");
+    }
+
+    /// kittest: in a narrow panel every button and role menu of the Sharing tab stays inside it
+    /// (a long note beside Share… used to widen the content off the right edge).
+    #[test]
+    fn kittest_sharing_tab_fits_a_narrow_panel() {
+        const W: f32 = 320.0;
+        const WANT: [&str; 5] = [
+            "sharing:manage:f1",
+            "sharing:linkoff",
+            "sharing:publicoff",
+            "sharing:role:someone_with_a_very_long_user_name_indeed",
+            "sharing:stop:f1",
+        ];
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen2 = seen.clone();
+        let mut home = Home::default();
+        home.files = vec![FileRow { id: "f1".into(), name: "plan.txt".into(), folder: "ada".into(), ..Default::default() }];
+        let long = MyShare { people: vec![("someone_with_a_very_long_user_name_indeed".into(), "comment".into())], ..share() };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(W, 600.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, home: &mut Home| {
+                // "▾" is in the app's fonts but not the harness's defaults.
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                let mut act = None;
+                home.sharing_tab(ui, &Item::File("f1".into()), "f1", &long, true, &mut act);
+                // Read the spots in the pass that drew them (target_rect only answers for the current pass).
+                let mut seen = seen2.borrow_mut();
+                seen.clear();
+                for t in WANT {
+                    seen.push((t.to_string(), house::target_rect(ui.ctx(), t)));
+                }
+            },
+            home,
+        );
+        h.run();
+        for (t, r) in seen.borrow().iter() {
+            let r = r.unwrap_or_else(|| panic!("{t} drawn"));
+            assert!(r.left() >= 0.0 && r.right() <= W, "{t} at {r:?} is outside the {W} px panel");
+        }
     }
 
     #[test]

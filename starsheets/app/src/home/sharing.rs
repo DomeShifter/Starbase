@@ -165,10 +165,8 @@ impl Home {
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 house::target(ui.ctx(), &format!("sharing:row:{key}"), r);
                 let p = ui.painter().clone();
-                if self.selected.contains(&item) {
-                    p.rect_filled(r, 6, house::SELECTED);
-                } else if resp.hovered() {
-                    p.rect_filled(r, 6, theme::menu_hover());
+                if let Some(fill) = row_fill(self.selected.contains(&item), resp.hovered()) {
+                    p.rect_filled(r, 6, fill);
                 }
                 let icon_rect = Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(20.0, 20.0));
                 let (location, modified) = match &item {
@@ -244,6 +242,18 @@ pub(super) fn sharing_columns(w: f32, panel_open: bool) -> Vec<(&'static str, f3
     }
 }
 
+/// A Sharing row's background: Drive's selected colour (dark in the dark look, like the grid's
+/// tiles), the hover colour, or none.
+fn row_fill(selected: bool, hovered: bool) -> Option<egui::Color32> {
+    if selected {
+        Some(theme::drive_selection())
+    } else if hovered {
+        Some(theme::menu_hover())
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,6 +303,21 @@ mod tests {
         let heads = |open| sharing_columns(1000.0, open).into_iter().map(|c| c.0).collect::<Vec<_>>();
         assert_eq!(heads(false), ["Name", "Who has access", "Location", "Last modified"]);
         assert_eq!(heads(true), ["Name", "Who has access"], "the panel open: two columns");
+    }
+
+    /// Dark look: the selected row uses Drive's dark selection, not the fixed light one.
+    #[test]
+    fn selected_row_follows_the_dark_look() {
+        let was = theme::photo_dark();
+        for dark in [false, true] {
+            theme::set_photo_dark(dark);
+            assert_eq!(row_fill(true, false), Some(theme::drive_selection()));
+            assert_eq!(row_fill(false, true), Some(theme::menu_hover()));
+            assert_eq!(row_fill(false, false), None);
+        }
+        theme::set_photo_dark(true);
+        assert_ne!(row_fill(true, true), Some(house::SELECTED), "the light colour made dark text unreadable");
+        theme::set_photo_dark(was);
     }
 
     #[test]
