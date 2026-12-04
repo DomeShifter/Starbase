@@ -79,7 +79,7 @@ pub struct Pages {
     /// The "where am I" bubble's words and until when it shows (egui time).
     bubble: Option<(String, f64)>,
     offset: f32,
-    /// The server's version (fingerprint) of this person's faces in this sort (slice 1, ADD-only field):
+    /// The server's `version` of this person's faces (slice 1 PR #525, ADD-only field):
     /// when a later page carries another one, everything held is dropped and asked again from the top.
     version: Option<String>,
     /// Test hook: rows drawn, faces drawn and faces on screen last frame.
@@ -136,10 +136,10 @@ impl Pages {
         self.asked.remove(&page);
         match v {
             Some(v) => {
-                let ver = v.get("version").or_else(|| v.get("fingerprint")).map(|x| x.to_string());
+                let ver = v["version"].as_str().map(str::to_owned);
                 if ver.is_some() && self.version.is_some() && ver != self.version {
-                    self.version = ver;
                     self.forget();
+                    self.version = ver;
                     self.jump = Some(0.0);
                     return;
                 }
@@ -415,7 +415,11 @@ impl PhotoMode {
                     };
                     drawn.1 += 1;
                     let resp = ui.interact(rect, ui.scope_id().with(("face", f.face)), Sense::click());
-                    house::target(ctx, &format!("face:{i}"), rect);
+                    // Only the part on screen is a target (a row half under the pinned toolbar is not clickable there).
+                    let shown = rect.intersect(ui.clip_rect());
+                    if shown.height() >= FACE / 2.0 {
+                        house::target(ctx, &format!("face:{i}"), shown);
+                    }
                     let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
                     house::target(ctx, &format!("people:face-select:{i}"), dot);
                     self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), FACE / 2.0);
@@ -530,6 +534,27 @@ mod tests {
         assert_eq!(p.plan(150_000..150_300), vec![750, 751]);
         assert_eq!(p.held(), 0);
         assert!(p.held() <= 3 * PAGE);
+    }
+
+    #[test]
+    fn a_new_faces_version_starts_again_from_the_top() {
+        let mut p = Pages::default();
+        p.open("9");
+        p.take_person(&json!({"faces_total": 500, "photos_total": 500}));
+        assert_eq!(p.plan(0..400), vec![0, 1]);
+        let g = p.generation;
+        let mut a = page(0, PAGE, 500);
+        a["version"] = json!("v1");
+        p.take_page(g, 0, Some(&a));
+        assert_eq!(p.held(), PAGE);
+        let mut b = page(PAGE, PAGE, 500);
+        b["version"] = json!("v2");
+        p.take_page(g, 1, Some(&b));
+        // The faces changed under us: nothing old is kept, back to the top, ask again.
+        assert_eq!((p.held(), p.jump), (0, Some(0.0)));
+        assert_ne!(p.generation, g);
+        assert_eq!(p.version.as_deref(), Some("v2"));
+        assert_eq!(p.plan(0..400), vec![0, 1]);
     }
 
     #[test]

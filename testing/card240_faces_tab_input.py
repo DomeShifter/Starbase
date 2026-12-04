@@ -33,7 +33,7 @@ def main():
         def click(t, button=1):
             r = tg().get(t)
             if not r:
-                raise AssertionError(f"no target {t}")
+                raise AssertionError(f"no target {t}; have {sorted(tg())[:40]}")
             s.click_xy(r[0], r[1], button=button)
             time.sleep(0.8)  # targets are [centre x, centre y]
 
@@ -61,8 +61,9 @@ def main():
                     if "people:back" in tg():
                         click("people:back")
                         time.sleep(1.5)
-                    if not pp().get("named"):
-                        click("photos:menu:view:people")
+                    if "person:0" not in tg():
+                        click("People")  # the sidebar entry (the People state may be loaded while another view shows)
+                        s.wait_for(lambda: "person:0" in tg(), 30)
                     s.wait_for(lambda: any(c["name"] == who for c in pp().get("named") or []), 40)
                     named = pp().get("named") or []
                     i = next((k for k, c in enumerate(named) if c["name"] == who), None)
