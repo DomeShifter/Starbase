@@ -50,6 +50,8 @@ impl Home {
             // The left-bar folder tree and the scope switch (card tree, PR 2).
             "tree": tree,
             "kanban": kanban,
+            // A board clicked on the Kanban home, until it has opened (card 235).
+            "board_to_open": self.pending_board,
             "notes": notes,
             // The "+ New" button of the top bar (targets "New" in Drive, "photos:new" in Photos).
             "new": json!({ "menu_open": self.new_open }),

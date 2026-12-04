@@ -213,8 +213,8 @@ struct PendingMove {
 pub struct Home {
     #[cfg(target_arch = "wasm32")]
     kanban: Option<kanban::Kanban>,
-    /// The board named in the address bar, opened when the file list arrives (kanban.rs).
-    #[cfg(target_arch = "wasm32")]
+    /// The board to open: named in the address bar (opened when the file list arrives), or clicked
+    /// on the Kanban home (kanban.rs).
     pending_board: Option<String>,
     /// Starbase Notes, when a notebook is open or being chosen (notes/).
     #[cfg(target_arch = "wasm32")]
@@ -2117,7 +2117,6 @@ impl Home {
             self.photos.take_album_link();
         }
         if next == Workspace::Kanban {
-            self.show_kanban_picker();
             self.refresh(ctx);
         }
         if next == Workspace::Notes {
@@ -2646,6 +2645,39 @@ mod search_speed_tests {
             assert!(key < std::time::Duration::from_secs(3) && results < std::time::Duration::from_secs(2), "{q}");
             assert!(idle < std::time::Duration::from_millis(500), "{q}: idle frame {idle:?}");
         }
+    }
+
+    /// Card 235: Kanban's home is Drive's file-type page for boards, as for Sheets and Docs: boards
+    /// only, newest first, drawn as cards with the board icon; one click opens the board.
+    #[test]
+    fn kanban_home_shows_boards_as_cards_and_one_click_opens() {
+        let f = |id: &str, name: &str, modified| FileRow { id: id.into(), name: name.into(), folder: "ada".into(), modified, ..Default::default() };
+        let mut home = Home::default();
+        home.files = vec![f("b1", "Old.kanban", 1), f("s1", "Plan.xlsx", 2), f("b2", "New.kanban", 3)];
+        home.view = Some(View::Kind("board"));
+        let names: Vec<String> = home.contents().1.into_iter().map(|r| r.name).collect();
+        assert_eq!(names, ["New.kanban", "Old.kanban"], "boards only, newest first");
+        assert_eq!(home.title()[0].0, "Kanban boards");
+        assert_eq!(items::kind_icon("New.kanban"), "starkanban");
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 720.0)).build_ui_state(|ui, home: &mut Home| home.ui(ui), home);
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        crate::theme::install(&h.ctx);
+        h.step();
+        h.step();
+        assert!(!h.state().list, "cards, not the list view");
+        let rects = h.state().tile_rects.clone();
+        assert!(rects.contains_key("b1") && rects.contains_key("b2") && !rects.contains_key("s1"), "board cards drawn: {rects:?}");
+        assert!(rects["b2"].top() <= rects["b1"].top() && rects["b2"].left() < rects["b1"].left(), "newest board first");
+        let at = rects["b2"].center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run();
+        }
+        assert_eq!(h.state().pending_board.as_deref(), Some("b2"), "one click opens the board");
+        assert_eq!(h.state().view, Some(View::Kind("board")), "the page stays under the board, for Back");
     }
 
     /// A changed listing (a folder loaded) or a new server text match is searched again, not served
