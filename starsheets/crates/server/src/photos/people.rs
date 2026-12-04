@@ -543,7 +543,8 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
     // Remove, Hide and Not a face may be sent again (a lost reply, chunks): the person may have
     // no faces left by then, and that is not an error.
     let (mine, _) = match faces_of(a, &s, &me, who) {
-        Err(_) if matches!(act, "remove" | "ignore" | "notface") => (Vec::new(), Vis::new()),
+        // Only "no such person" (404) is expected on a resend; a read failure (500) is passed on.
+        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface") => (Vec::new(), Vis::new()),
         r => r?,
     };
     let db_err = |_| error(500, "couldn't save");

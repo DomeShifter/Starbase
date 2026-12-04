@@ -960,7 +960,15 @@ pub fn answer(ix: &Index, face: i64, p: i64, yes: bool) -> rusqlite::Result<bool
 /// [`unmark`] brings a group back together. Nothing is deleted.
 pub fn mark(ix: &Index, ids: &[i64], state: i64) -> rusqlite::Result<usize> {
     let c = conn(ix);
-    let found: Vec<Face> = ids.iter().filter_map(|&id| self::face(ix, id).ok().flatten()).filter(|f| f.state == 0 || f.state == 2).collect();
+    let mut found: Vec<Face> = Vec::new();
+    for &id in ids {
+        // A read error fails the whole call (it runs in one transaction), never a silent partial mark.
+        if let Some(f) = self::face(ix, id)? {
+            if f.state == 0 || f.state == 2 {
+                found.push(f);
+            }
+        }
+    }
     // A person's marked faces stay together as one group (named by its smallest face id); only
     // faces taken from a person who keeps others are "not this person".
     let mut of_person: HashMap<i64, Vec<i64>> = HashMap::new();
@@ -971,6 +979,7 @@ pub fn mark(ix: &Index, ids: &[i64], state: i64) -> rusqlite::Result<usize> {
     }
     let mut whole = HashSet::new();
     for (p, mine) in &of_person {
+        let mine: HashSet<i64> = mine.iter().copied().collect(); // not Vec::contains: n² inside the index lock
         if ids_of(c, Who::Person(*p))?.iter().all(|i| mine.contains(i)) {
             whole.insert(*p);
         }

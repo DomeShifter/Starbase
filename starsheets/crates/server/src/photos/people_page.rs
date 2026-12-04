@@ -38,7 +38,8 @@ pub const PAGE_MAX: usize = 200;
 /// owner to check it ("N to check").
 pub const SURE_LINE: u8 = 60;
 
-/// What the cached "how sure" values were worked out from: (faces, sum of ids, sum of squares).
+/// What the cached "how sure" values were worked out from: (faces, sum of ids, hash of the sorted ids).
+/// Power sums alone collide ({1,5,6} and {2,3,7}), so the last part hashes the exact set.
 pub(super) type SureKey = (i64, i64, i64);
 /// Per (model, person or group, the faces it was worked out from): each face's value.
 pub(super) type SureCache = HashMap<(String, Who, SureKey), Arc<HashMap<i64, u8>>>;
@@ -47,7 +48,12 @@ const SURE_CACHE_MAX: usize = 512;
 
 /// The faces `mine` stand for: changes when one joins or leaves.
 fn fingerprint(mine: &[Face]) -> SureKey {
-    mine.iter().fold((0, 0, 0), |(n, a, b), f| (n + 1, a.wrapping_add(f.id), b.wrapping_add(f.id.wrapping_mul(f.id))))
+    use std::hash::{Hash, Hasher};
+    let mut ids: Vec<i64> = mine.iter().map(|f| f.id).collect();
+    ids.sort_unstable();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ids.hash(&mut h);
+    (ids.len() as i64, ids.iter().fold(0i64, |a, i| a.wrapping_add(*i)), h.finish() as i64)
 }
 
 /// The page `version`: changes whenever the person's faces I may see change, so the app starts
