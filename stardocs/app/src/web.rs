@@ -280,6 +280,26 @@ fn fetch_dictionaries(ctx: &egui::Context, default_language: Option<&str>) {
     });
 }
 
+/// Download the synonyms list (card 239) once per page, after the document has opened and drawn.
+/// Its URL carries the build hash, so the browser keeps it for offline use; a failed fetch is
+/// tried again on a later frame (no strip until it arrives).
+fn fetch_thesaurus(ctx: &egui::Context) {
+    thread_local! {
+        static STARTED: std::cell::Cell<f64> = const { std::cell::Cell::new(f64::NEG_INFINITY) };
+    }
+    let now = ctx.input(|i| i.time);
+    if starbase_spell::thesaurus::get().is_some() || now - STARTED.get() < 60.0 {
+        return;
+    }
+    STARTED.set(now);
+    wasm_bindgen_futures::spawn_local(async move {
+        match starbase_spell::web::fetch_thesaurus().await {
+            Ok(t) => starbase_spell::thesaurus::install(t),
+            Err(e) => log::warn!("synonyms: {e}"),
+        }
+    });
+}
+
 impl WebShell {
     /// Own spelling words: apply the server's list once it arrives, then send each change of the
     /// engine's list (right-click "Add to Dictionary", the Proofing tab) back to the account.
@@ -288,6 +308,7 @@ impl WebShell {
         if self.app.session.view.proofing {
             fetch_dictionaries(ctx, self.app.session.prefs.default_language.as_deref());
         }
+        fetch_thesaurus(ctx);
         let answer = self.words_inbox.borrow_mut().take();
         if let Some(answer) = answer {
             match answer {

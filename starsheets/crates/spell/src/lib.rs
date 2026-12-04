@@ -11,6 +11,7 @@
 //! - a modern-words add-on ([`MODERN_WORDS`] plus craft-i18n's supplement) and the user's own
 //!   words ([`Speller::set_user_words`]), both matched without regard to case.
 
+pub mod thesaurus;
 pub mod web;
 
 use std::collections::HashSet;
