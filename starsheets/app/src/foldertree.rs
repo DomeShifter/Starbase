@@ -173,6 +173,26 @@ pub struct Tree {
     sel_at: Option<(String, f32, f32)>,
     /// How far the folder list was scrolled last frame.
     list_offset: f32,
+    /// A row being renamed in place (card 229): its id, the text typed so far, and whether the
+    /// box still has to take the keyboard (its first frame). Enter gives [`Event::Rename`],
+    /// Escape or a click elsewhere leaves it unchanged.
+    pub renaming: Option<(String, String, bool)>,
+    /// While the app drags files (card 230): `Some(rows that refuse them)`, e.g. the folder they
+    /// are in already. The row under the pointer is then outlined and becomes [`Tree::drop_on`].
+    pub drag_refuse: Option<BTreeSet<String>>,
+    /// The row the dragged files would land on this frame (see [`Tree::drag_refuse`]).
+    pub drop_on: Option<String>,
+    /// Every row drawn this frame with its response, so the app can hang its right-click menu
+    /// on them with [`row_menus`] (card 229).
+    pub row_seen: Vec<(String, egui::Response)>,
+}
+
+/// The app's right-click menu on the tree's rows (card 229, Drive and Photos): `menu` draws the
+/// menu for the row id it is given. Call after [`side_menu`], every frame.
+pub fn row_menus(rows: Vec<(String, egui::Response)>, mut menu: impl FnMut(&mut Ui, &str)) {
+    for (id, resp) in rows {
+        resp.context_menu(|ui| menu(ui, &id));
+    }
 }
 
 /// What [`side_menu`] drew last frame.
@@ -201,6 +221,8 @@ pub enum Event {
     Open(String),
     /// A row was opened up: the app should list its folders if it has not yet.
     Expand(String),
+    /// A row was renamed in place (card 229): its id and the new name (trimmed, not empty).
+    Rename(String, String),
 }
 
 /// A tree key (the standard ARIA tree pattern).
@@ -477,7 +499,7 @@ pub enum Who<'a> {
 /// - still counting: "224 in this folder · counting subfolders…";
 /// - a folder you can only view: the chosen side's number and its owner ("388 items · owner Sam").
 ///
-/// An empty folder has no count line: the chip says "Empty" (see [`is_empty`]).
+/// An empty folder's count line says "Empty folder" (see [`is_empty`]); the chip still says who has access.
 pub fn count_line(scope: Scope, here: u64, all: Option<u64>, subfolders: bool, noun: (&str, &str), who: Who<'_>) -> String {
     let n = |c: u64| format!("{} {}", thousands(c), if c == 1 { noun.0 } else { noun.1 });
     let Some(all) = all else {
@@ -499,7 +521,7 @@ pub fn count_line(scope: Scope, here: u64, all: Option<u64>, subfolders: bool, n
     }
 }
 
-/// Nothing in the folder or below it: the chip row says "Empty" instead of a count.
+/// Nothing in the folder or below it: the count line says "Empty folder" (card 241).
 pub fn is_empty(here: u64, all: Option<u64>) -> bool {
     here == 0 && all == Some(0)
 }
@@ -704,9 +726,9 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
                 let start = ui.cursor().top();
                 let e = folder_part(ui, p, tree, room, find_id);
                 tree.part_extra = (ui.cursor().top() - start - room).max(0.0);
-                // The folder part takes all its room, so the line, views and Storage sit at the
-                // bottom of the column (approved mockup, D-frames), however few folders there are.
-                ui.add_space((top + menu.height - bottom - ui.cursor().top()).max(0.0));
+                // Card 242: a short tree is followed directly by the line, views and Storage (no
+                // gap). A tree taller than its room scrolls inside `room`, which already ends
+                // where the views start, so they stay at the bottom edge of the window.
                 e
             }
             None => {
@@ -834,6 +856,8 @@ fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
 
 fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Event> {
     let mut event = None;
+    tree.row_seen.clear();
+    tree.drop_on = None;
     if tree.selected.is_none() {
         tree.scrolled_for = None;
     }
@@ -916,6 +940,15 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
     );
     let r = out.response.rect;
     house::target(ui.ctx(), &format!("{p}:tree:row:{id}"), r);
+    tree.row_seen.push((id.to_string(), out.response.clone()));
+    // Files dragged over a row that takes them: outlined, and it is where they land (card 230).
+    if tree.drag_refuse.as_ref().is_some_and(|no| !no.contains(id)) && !bad && ui.rect_contains_pointer(r) {
+        ui.painter().rect_stroke(r, 17, egui::Stroke::new(2.0, house::BLUE), egui::StrokeKind::Inside);
+        tree.drop_on = Some(id.to_string());
+    }
+    if let Some(done) = rename_ui(ui, p, tree, id, r, depth) {
+        return done;
+    }
     // The open folder's row: where it sits in the list, for [`folder_part`]'s scroll to it.
     // Once it is wholly in sight it is left alone, so the wheel is never fought ("More
     // folders below" may take room the frame after the scroll: then it scrolls again).
@@ -951,6 +984,38 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
         return Some(Event::Open(id.to_string()));
     }
     None
+}
+
+/// The in-place name box over a row being renamed (card 229), target `<p>:tree:rename`.
+/// `Some(event)` ends the row's drawing: `Some(None)` while typing or when left unchanged.
+fn rename_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, r: egui::Rect, depth: usize) -> Option<Option<Event>> {
+    let (rid, text, focus) = tree.renaming.as_mut()?;
+    if rid != id {
+        return None;
+    }
+    let left = r.left() + 6.0 + depth.min(MAX_INDENT) as f32 * INDENT + 40.0;
+    let at = egui::Rect::from_min_max(egui::pos2(left.min(r.right() - 60.0), r.top() + 4.0), egui::pos2(r.right() - 8.0, r.bottom() - 4.0));
+    let tid = ui.make_persistent_id(("tree_rename", id));
+    let te = starbase_design::ui::line_field_at(ui, theme::look(), at, text, tid, house::BODY, "Name");
+    house::target(ui.ctx(), &format!("{p}:tree:rename"), at);
+    if *focus {
+        te.request_focus();
+        *focus = false;
+        ui.ctx().request_repaint();
+        return Some(None);
+    }
+    if !te.lost_focus() {
+        return Some(None);
+    }
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let name = text.trim().to_string();
+    let id = id.to_string();
+    tree.renaming = None;
+    if enter {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
+    let old = tree.node(&id).map(|n| n.name.clone());
+    Some((enter && !name.is_empty() && old.as_deref() != Some(name.as_str())).then_some(Event::Rename(id, name)))
 }
 
 /// A tree row's name: always one line, cut with "…" to `width`.
@@ -1070,7 +1135,7 @@ pub struct Head<'a> {
     pub slideshow: Option<bool>,
     /// Background work line ("Finding faces: 3,085 left, about 3 h"), Photos home only (card 194).
     pub progress: Option<String>,
-    /// Nothing in the folder: the chip says "Empty" (folder icon) and there is no count line.
+    /// Nothing in the folder: the count line says "Empty folder"; the chip still says who has access.
     pub empty: bool,
     /// Why Share is greyed, in small dim words under it ("Only people who can change this folder
     /// can share it"); none when it can be used.
@@ -1081,6 +1146,11 @@ pub struct Head<'a> {
 }
 
 impl Head<'_> {
+    /// The grey line beside the chip: the count, or "Empty folder" when there is nothing here.
+    pub fn count_text(&self) -> Option<String> {
+        if self.empty { Some("Empty folder".to_string()) } else { self.count.clone() }
+    }
+
     /// The switch as drawn: the side shown and whether it can be used. No subfolders: "This
     /// folder", greyed, whatever side is remembered.
     pub fn switch(&self) -> Option<(Scope, bool)> {
@@ -1093,8 +1163,8 @@ impl Head<'_> {
             "switch": self.switch().map(|(s, on)| serde_json::json!({"side": s.word(), "enabled": on, "subfolders": self.subfolders})),
             "title": self.title,
             "page": self.page,
-            "chip": if self.empty { Some("Empty".to_string()) } else { self.access.map(Access::chip_word) },
-            "count": if self.empty { None } else { self.count.clone() },
+            "chip": self.access.map(Access::chip_word),
+            "count": self.count_text(),
             "reason": self.reason,
             "note": self.note,
             "slideshow": self.slideshow,
@@ -1180,11 +1250,11 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
         // Slideshow stays on the row only while the count line keeps COUNT_KEEP and everything
         // stays inside the files area; else it moves to the ⋮ menu (decided by measured width, not
         // a window breakpoint). Share always keeps its word.
-        let counted = head.count.is_some() && !head.empty;
-        let keep = if counted { COUNT_KEEP } else { 0.0 };
+        let count_text = head.count_text();
+        let keep = if count_text.is_some() { COUNT_KEEP } else { 0.0 };
         let show_here = head.slideshow.is_some() && ui.available_width() - reserve - show_w >= keep;
         let reserve = if show_here { reserve + show_w } else { reserve };
-        if let Some(c) = head.count.as_ref().filter(|_| !head.empty) {
+        if let Some(c) = count_text.as_ref() {
             let room = (ui.available_width() - reserve).max(40.0);
             let r = ui
                 .scope(|ui| {
@@ -1211,7 +1281,7 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
             }
         }
         let rest_from = ui.cursor().min.x;
-        let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
+        let chip = head.access.map(|a| (a.icon(), a.chip_word()));
         match (head.share, chip) {
             // One two-part pill, Share first: [Share | Shared with 1] (card 232); either half
             // opens the share window.
@@ -2360,7 +2430,7 @@ mod tests {
         }
 
         /// Card 181 row 5: with `folders: false` (Photos while a search is on) the folders part
-        /// is not drawn and the views keep their place at the bottom; back on, it returns with
+        /// is not drawn and the views do not move up (card 242: with a short tree they follow the folders); back on, it returns with
         /// the same selection.
         #[test]
         fn folders_part_hides_and_comes_back() {
@@ -2383,9 +2453,11 @@ mod tests {
             h.run_steps(2);
             assert!(house::targets(&h.ctx).get("photos:menu:folders").is_none(), "switch hidden while searching");
             assert!(!h.state().menu.folders);
-            assert_eq!(house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64(), view_at, "views stay at the bottom");
+            let hidden_at = house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64();
+            assert!(hidden_at >= view_at, "views do not jump up while the folders part is hidden");
             SHOW.store(true, Ordering::SeqCst);
             h.run_steps(2);
+            assert_eq!(house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64(), view_at, "short tree: views follow the folders again");
             assert!(house::targets(&h.ctx).get("photos:menu:folders").is_some());
             assert_eq!(h.state().selected, chosen, "same choice as before the search");
         }
@@ -2405,6 +2477,18 @@ mod tests {
             assert_eq!(row_count(&zero, false), None);
             assert_eq!(row_count(&Node { count: Some(1234), ..zero.clone() }, false).as_deref(), Some("1,234"));
             assert_eq!(row_count(&Node { count: Some(5), ..zero }, true), None);
+        }
+
+        /// Card 242: with few folders the line, views and Storage follow the tree directly (no
+        /// gap); with many they stay at the bottom edge.
+        #[test]
+        fn views_follow_a_short_tree_and_stick_for_a_tall_one() {
+            let short = menu_h(many(2), vec2(300.0, 736.0), None, false);
+            let tall = menu_h(many(12), vec2(300.0, 736.0), None, false);
+            let gap = y(&short, "drive:menu:storage") - y(&short, "drive:tree:row:m:");
+            assert!(gap < 400.0, "storage follows the short tree, gap {gap}");
+            assert!(y(&short, "drive:menu:storage") < y(&tall, "drive:menu:storage") - 100.0, "short tree: views float up");
+            assert!(y(&tall, "drive:menu:storage") < 736.0 && y(&tall, "drive:menu:storage") > 600.0, "tall tree: views at the bottom");
         }
 
         /// F twelve-folders frame (1280x800): "Find a folder" shows, the folders scroll on their

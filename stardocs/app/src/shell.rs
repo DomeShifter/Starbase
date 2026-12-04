@@ -542,6 +542,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Cmd("Word count", "ui.dialog:wordCount", NO, "Ctrl+Shift+C"),
             Sep,
             Toggle("Suggesting (track changes)", "review.trackChanges", "trackChanges", ""),
+            Toggle("Synonyms on double-click", "stardocs.synonyms", "stardocs.synonyms", ""),
             Sub(
                 "Review suggested edits",
                 &[
@@ -617,6 +618,8 @@ const HIGHLIGHTS: &[(&str, &str)] = &[
 /// Our part of the window. Fonts are listed once from WordCraft (`font.list`).
 #[derive(Default)]
 pub struct Shell {
+    /// Synonyms on double-click (card 239, synonyms.rs).
+    pub(crate) synonyms: crate::synonyms::Synonyms,
     fonts: Option<Vec<String>>,
     /// The title being typed over (server documents: the file's name).
     renaming: Option<String>,
@@ -879,6 +882,7 @@ const RENAME: &str = "stardocs_rename";
 fn is_on(app: &mut WordApp, flags: &Flags, key: &str) -> bool {
     match key {
         "stardocs.words" => flags.words,
+        "stardocs.synonyms" => crate::synonyms::is_on(),
         "stardocs.menus" => !flags.compact,
         k if Pages::from_id(k).is_some() => Pages::from_id(k) == Some(flags.pages),
         k if Comments::from_id(k).is_some() => Comments::from_id(k) == Some(flags.comments),
@@ -1007,6 +1011,7 @@ fn is_own(id: &str) -> bool {
 fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Option<&Link>, id: &str, p: Value) {
     match (id, link) {
         ("stardocs.words", _) => flags.words = !flags.words,
+        ("stardocs.synonyms", _) => crate::synonyms::set_on(!crate::synonyms::is_on()),
         ("stardocs.compact", _) => flags.compact = !flags.compact,
         (id, _) if Pages::from_id(id).is_some() => {
             flags.pages = Pages::from_id(id).unwrap_or_default();
@@ -1380,6 +1385,7 @@ impl Shell {
         self.flags.sync(before);
         self.settle_comments(app);
         crate::pasting::frame(app, ui.ctx());
+        self.synonyms.before(app, ui.ctx());
         self.keys(app, ui.ctx());
         egui::Panel::top("stardocs_head").frame(starbase_design::header::frame(chrome_palette().page, 6)).show(ui, |ui| {
             self.share.logic(link, ui.ctx());
@@ -1424,6 +1430,8 @@ impl Shell {
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
         self.command_search(app, ui.ctx(), link);
+        let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
+        self.synonyms.show(app, ui.ctx(), &look);
         self.flags.sync(before);
     }
 

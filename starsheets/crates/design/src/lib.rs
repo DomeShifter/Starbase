@@ -49,6 +49,8 @@ pub mod current {
         pub const FOLDER_TITLE: f32 = 20.0;
         /// The access chip and count line under the folder title (card tree, mockup A).
         pub const CHIP: f32 = 13.0;
+        /// List column headings and the dim detail line in a list row (Drive "Shared" list).
+        pub const LIST_META: f32 = 13.0;
         /// Info panel section headings (card-info option A).
         pub const INFO_HEAD: f32 = 16.0;
         /// The title of a side panel ("Info", card-info option A mockup).

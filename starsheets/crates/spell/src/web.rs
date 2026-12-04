@@ -37,6 +37,11 @@ include!(concat!(env!("OUT_DIR"), "/dict_hash.rs"));
 
 /// URL of one of a language's files (`aff` or `dic`). The hash of this build's dictionary is in the
 /// path, so the server can let the browser keep the file for good: a new dictionary is a new URL.
+/// The thesaurus file's URL: under the same build hash, so a new list is never mixed with an old cached one.
+pub fn thesaurus_url() -> String {
+    format!("{DICT_BASE}/{DICT_HASH}/{}", crate::thesaurus::FILE)
+}
+
 pub fn dict_url(lang: Language, ext: &str) -> String {
     format!("{DICT_BASE}/{DICT_HASH}/{}/spelling.{ext}", lang.dir())
 }
@@ -146,10 +151,16 @@ mod net {
         let (aff, dic) = fetch_dictionary_files(lang).await?;
         speller_from(lang, &aff, &dic)
     }
+
+    /// Fetches the thesaurus (Docs' synonyms on double-click, card 239). Lazy: after a document opens.
+    pub async fn fetch_thesaurus() -> Result<crate::thesaurus::Thesaurus, String> {
+        let (status, text) = request("GET", &thesaurus_url(), None).await?;
+        if status == 200 { Ok(crate::thesaurus::Thesaurus::parse(text)) } else { Err(format!("the thesaurus answered {status}")) }
+    }
 }
 
 #[cfg(all(target_arch = "wasm32", feature = "web"))]
-pub use net::{add, fetch_dictionary, fetch_dictionary_files, import, list, remove};
+pub use net::{add, fetch_dictionary, fetch_dictionary_files, fetch_thesaurus, import, list, remove};
 
 #[cfg(test)]
 mod tests {
@@ -160,6 +171,7 @@ mod tests {
         assert_eq!(dict_url(Language::EnGb, "dic"), format!("/spell/{DICT_HASH}/en-gb/spelling.dic"));
         assert_eq!(dict_url(Language::EnUs, "aff"), format!("/spell/{DICT_HASH}/en-us/spelling.aff"));
         assert_eq!(DICT_HASH.len(), 16);
+        assert_eq!(thesaurus_url(), format!("/spell/{DICT_HASH}/thesaurus/en.tsv"));
         assert_eq!(remove_url("kanban"), "/api/words/kanban");
         assert_eq!(remove_url("o'neil/é?"), "/api/words/o%27neil%2F%C3%A9%3F");
     }

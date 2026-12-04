@@ -4,7 +4,53 @@
 use super::*;
 use starbase_clipboard::PasteRoute;
 
+/// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
+pub(super) type DetailRows = (String, Vec<(&'static str, String)>, Vec<String>);
+
 impl Home {
+    /// Stars (`on`) or unstars files and folders: the card menu and the folder tree's menu (card 229).
+    pub(super) fn star(&self, ctx: &egui::Context, targets: &[Item], on: bool) {
+        for t in targets {
+            let url = match t {
+                Item::File(id) => format!("api/files/{id}/star"),
+                Item::Folder(p) => format!("api/folders/star?path={}", enc(p)),
+            };
+            call(&self.store, &self.inbox, ctx, Method::Post, url, Some(format!("{{\"on\":{on}}}").into_bytes()), refresh_after);
+        }
+    }
+
+    /// Photos' folder-tree row menu (card 229): Star / Remove star and Rename, the same rows
+    /// and calls as Drive's folder menu; Rename edits the name in the row itself.
+    pub(super) fn photo_tree_menu(&mut self, ui: &mut Ui, id: &str) {
+        let root = self.photos.ftree.node(id).is_none_or(|n| n.parent.is_none() && n.kind == crate::foldertree::Kind::MyFiles);
+        let path = id.strip_prefix("e:").unwrap_or(id).to_string();
+        if root || path.is_empty() {
+            ui.close();
+            return;
+        }
+        house::menu(ui, 240.0);
+        // Each row's rect, for the test hook (as in the card menu).
+        let mut rects = Vec::new();
+        let mut row = |ui: &mut Ui, icon: &str, label: &str, keys: &str, enabled: bool| {
+            let top = ui.cursor().top();
+            let clicked = house::menu_row(ui, Some(icon), label, keys, enabled);
+            rects.push((label.to_string(), egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), top..=top + 32.0)));
+            clicked
+        };
+        let starred = self.folder(&path).is_some_and(|f| f.starred);
+        if self.accounts && row(ui, if starred { "star_fill" } else { "star" }, if starred { "Remove star" } else { "Star" }, "", true) {
+            self.star(ui.ctx(), &[Item::Folder(path.clone())], !starred);
+            ui.close();
+        }
+        let can_edit = all_editable([self.role_of(&Item::Folder(path.clone()))].into_iter());
+        let space = self.accounts && !path.contains('/');
+        if row(ui, "edit", "Rename", "F2", can_edit && !space) {
+            self.photos.ftree.renaming = Some((id.to_string(), name_of(&path).to_string(), true));
+            ui.close();
+        }
+        self.menu_rects = rects;
+    }
+
     pub(super) fn item_menu(&mut self, ui: &mut Ui, item: &Item) {
         house::menu(ui, 280.0);
         let targets = if self.selected.contains(item) { self.selected.clone() } else { vec![item.clone()] };
@@ -88,13 +134,7 @@ impl Home {
             Item::File(id) => self.file(id).is_some_and(|f| f.starred),
         };
         if self.accounts && row(ui, if starred { "star_fill" } else { "star" }, if starred { "Remove star" } else { "Star" }, "", true) {
-            for t in &targets {
-                let url = match t {
-                    Item::File(id) => format!("api/files/{id}/star"),
-                    Item::Folder(p) => format!("api/folders/star?path={}", enc(p)),
-                };
-                call(&self.store, &self.inbox, ui.ctx(), Method::Post, url, Some(format!("{{\"on\":{}}}", !starred).into_bytes()), refresh_after);
-            }
+            self.star(ui.ctx(), &targets, !starred);
             ui.close();
         }
         if let Item::Folder(path) = item
@@ -125,7 +165,7 @@ impl Home {
             && row(ui, "history", "Version history", "", single)
         {
             self.show_details(ui.ctx(), item.clone());
-            self.details_tab = 2;
+            self.details_tab = super::panel::TAB_VERSIONS;
             ui.close();
         }
         house::menu_sep(ui);
@@ -558,7 +598,7 @@ impl Home {
 
     pub(super) fn show_details(&mut self, ctx: &egui::Context, item: Item) {
         self.details = Some((item.clone(), None));
-        self.details_tab = 0;
+        self.details_tab = super::panel::TAB_DETAILS;
         self.activity = None;
         self.versions = None;
         self.version_st = Some(history::new_state());
@@ -583,7 +623,7 @@ impl Home {
 
     /// A click in Details › Versions: download an earlier version, restore it (a new version;
     /// the list is asked for again), or put a picked file over this one as its newest version.
-    fn version_act(&mut self, ctx: &egui::Context, id: &str, act: history::Act) {
+    pub(super) fn version_act(&mut self, ctx: &egui::Context, id: &str, act: history::Act) {
         let name = self.label_of(&Item::File(id.to_string()));
         match act {
             history::Act::Download(v) => {
@@ -636,17 +676,14 @@ impl Home {
         parts.join(" › ")
     }
 
-    /// Details: what it is, where, whose, how big, when it changed and by whom, who can open it.
-    pub(super) fn details_ui(&mut self, ctx: &egui::Context) {
-        let Some((item, access)) = self.details.clone() else { return };
-        let mut rows: Vec<(&str, String)> = Vec::new();
+    /// Details: what it is, where, whose, how big, when it changed and by whom, who can open it:
+    /// (title, the rows, the who-has-access lines). None when the item is gone.
+    pub(super) fn detail_rows(&self, item: &Item, access: Option<&Json>) -> Option<DetailRows> {
+        let mut rows: Vec<(&'static str, String)> = Vec::new();
         let title;
-        match &item {
+        match item {
             Item::File(id) => {
-                let Some(f) = self.file(id).cloned() else {
-                    self.details = None;
-                    return;
-                };
+                let f = self.file(id).cloned()?;
                 title = f.name.clone();
                 let ext = f.name.rsplit_once('.').map_or("xlsx".to_string(), |(_, e)| e.to_lowercase());
                 rows.push(("Type", format!("Spreadsheet (.{ext})")));
@@ -680,10 +717,7 @@ impl Home {
                 }
             }
             Item::Folder(p) => {
-                let Some(f) = self.folder(p).cloned() else {
-                    self.details = None;
-                    return;
-                };
+                let f = self.folder(p).cloned()?;
                 title = self.folder_label(p);
                 rows.push(("Type", "Folder".into()));
                 if p.contains('/') || !self.accounts {
@@ -709,7 +743,7 @@ impl Home {
         }
         // Who has access: the owner, the people it's shared with, and the link setting.
         let mut access_lines: Vec<String> = Vec::new();
-        if let Some(a) = &access {
+        if let Some(a) = access {
             for person in a["people"].as_array().into_iter().flatten() {
                 let role = match starbase_design::Role::or_viewer(person["role"].as_str()) {
                     starbase_design::Role::Owner => "owner",
@@ -726,73 +760,7 @@ impl Home {
                 _ => {}
             }
         }
-        let mut close = false;
-        let mut done = false;
-        let mut share = false;
-        let mut version_act = None;
-        house::dialog(ctx, "home_details", 480.0, &title, Some(&mut close), |ui| {
-            let is_file = matches!(&item, Item::File(_));
-            if is_file && self.accounts {
-                let at = ui.cursor().min;
-                house::tabs(ui, &mut self.details_tab, &["Details", "Activity", "Versions"]);
-                for (i, l) in ["Details", "Activity", "Versions"].iter().enumerate() {
-                    let c = egui::pos2(at.x + 44.0 + 88.0 * i as f32, at.y + 16.0);
-                    house::target(ui.ctx(), &format!("details tab {l}"), egui::Rect::from_center_size(c, vec2(80.0, 28.0)));
-                }
-            }
-            if self.details_tab == 2 && is_file {
-                let list = self.versions.as_ref().map(|(_, j)| j);
-                let st = self.version_st.get_or_insert_with(history::new_state);
-                version_act = history::ui(ui, list, st);
-            } else if self.details_tab == 1 && is_file {
-                let list = self.activity.as_ref().map(|(_, j)| j);
-                activity::ui(ui, list);
-            } else {
-                egui::Grid::new("home_details_grid").num_columns(2).spacing(vec2(house::L, house::S)).show(ui, |ui| {
-                    for (k, v) in &rows {
-                        ui.label(RichText::new(*k).size(house::BODY).color(theme::text_dim()));
-                        ui.label(RichText::new(v).size(house::BODY).color(theme::text()));
-                        ui.end_row();
-                    }
-                    if self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/')) {
-                        ui.label(RichText::new("Who has access").size(house::BODY).color(theme::text_dim()));
-                        ui.vertical(|ui| {
-                            if access.is_none() {
-                                ui.label(RichText::new("Loading…").size(house::BODY).color(theme::text_dim()));
-                            }
-                            for l in &access_lines {
-                                ui.label(RichText::new(l).size(house::BODY).color(theme::text()));
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-            }
-            // One Share rule: shown to everyone who can open the item, greyed with the note for
-            // viewers and commenters (share_rule, James 2026-11-30). Top-level spaces have none.
-            let shown = self.accounts && !matches!(&item, Item::Folder(p) if !p.contains('/'));
-            match details_footer(ui, shown, drive_share_allowed(self.role_of(&item))) {
-                Footer::Share => share = true,
-                Footer::Close => done = true,
-                Footer::None => {}
-            }
-        });
-        if let (Some(act), Item::File(id)) = (version_act, &item) {
-            self.version_act(ctx, id, act);
-        }
-        if share {
-            let (folder, key) = match &item {
-                Item::Folder(p) => (true, p.clone()),
-                Item::File(id) => (false, id.clone()),
-            };
-            #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ctx, folder, &key, &title);
-            #[cfg(not(target_arch = "wasm32"))]
-            let _ = (folder, key, title);
-            self.details = None;
-        } else if close || done || starbase_design::typing::escape_pressed(ctx) {
-            self.details = None;
-        }
+        Some((title, rows, access_lines))
     }
 
     pub(super) fn pending_move_ui(&mut self, ctx: &egui::Context) {
@@ -900,63 +868,50 @@ pub(super) fn paste_message(status: &str) -> &'static str {
     }
 }
 
-/// What was clicked in the details dialog's footer.
-#[derive(Debug, PartialEq, Eq)]
-enum Footer {
-    None,
-    Share,
-    Close,
-}
-
-/// The details dialog's footer: Share (when `shown`; greyed with the note unless `may`) and Close.
-fn details_footer(ui: &mut egui::Ui, shown: bool, may: bool) -> Footer {
-    let labels: &[&str] = if shown { &["Share…", "Close"] } else { &["Close"] };
-    let (hit, rects) = house::actions_each(ui, labels, ACCENT, &[!shown || may, true]);
-    if shown && !may && starbase_design::share_rule::note(ui, rects[0], ui.scope_id().with("details_share_note")) {
+/// The panel's Share… button (opens the card 159 Share window): greyed with the share rule's
+/// note unless `may`. True when it was clicked and may share.
+pub(super) fn share_button(ui: &mut egui::Ui, may: bool) -> (bool, egui::Rect) {
+    let (hit, rects) = house::actions_each(ui, &["Share…"], ACCENT, &[may]);
+    if !may && starbase_design::share_rule::note(ui, rects[0], ui.scope_id().with("details_share_note")) {
         house::target(ui.ctx(), "share:note", rects[0]);
     }
-    match hit {
-        Some(0) if shown && may => Footer::Share,
-        Some(i) if i + 1 == labels.len() => Footer::Close,
-        _ => Footer::None,
-    }
+    (hit == Some(0) && may, rects[0])
 }
 
 /// The one Share rule for Drive items (starbase_design::share_rule): editors and owners.
-fn drive_share_allowed(role: &str) -> bool {
+pub(super) fn drive_share_allowed(role: &str) -> bool {
     starbase_design::share_rule::can_share(role)
 }
 
 #[cfg(test)]
 mod details_share_tests {
-    use super::{Footer, details_footer, drive_share_allowed};
+    use super::{drive_share_allowed, share_button};
     use egui_kittest::{Harness, kittest::Queryable};
 
     /// Runs the details footer for `role` and clicks Share; (what the click did, note shows).
-    fn click_share(role: &str) -> (Footer, bool) {
+    fn click_share(role: &str) -> (bool, bool) {
         let may = drive_share_allowed(role);
-        let got = std::rc::Rc::new(std::cell::RefCell::new(Footer::None));
+        let got = std::rc::Rc::new(std::cell::RefCell::new(false));
         let g = got.clone();
         let mut h = Harness::builder().with_size(egui::vec2(500.0, 200.0)).build_ui(move |ui| {
-            let f = details_footer(ui, true, may);
-            if f != Footer::None {
-                *g.borrow_mut() = f;
+            if share_button(ui, may).0 {
+                *g.borrow_mut() = true;
             }
         });
         h.run();
         h.get_by_label("Share…").click();
         h.run();
         let note = h.query_by_label(starbase_design::share_rule::NOTE).is_some();
-        let f = std::mem::replace(&mut *got.borrow_mut(), Footer::None);
+        let f = *got.borrow();
         (f, note)
     }
 
     #[test]
     fn viewer_and_commenter_greyed_with_note_editor_enabled() {
-        assert_eq!(click_share("view"), (Footer::None, true), "viewer");
-        assert_eq!(click_share("comment"), (Footer::None, true), "commenter");
-        assert_eq!(click_share("edit"), (Footer::Share, false), "editor");
-        assert_eq!(click_share("owner"), (Footer::Share, false), "owner");
+        assert_eq!(click_share("view"), (false, true), "viewer");
+        assert_eq!(click_share("comment"), (false, true), "commenter");
+        assert_eq!(click_share("edit"), (true, false), "editor");
+        assert_eq!(click_share("owner"), (true, false), "owner");
     }
 }
 

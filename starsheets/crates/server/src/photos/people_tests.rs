@@ -148,7 +148,10 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
     assert_eq!(post(&app, "/api/photos/people/faces/ignore", "ada", json!({"faces": [ids[0]]})).await.status, 200);
     faces::regroup(ph.db_lock(), &model).unwrap();
     assert_eq!(post(&app, "/api/photos/people/faces/notface", "ada", json!({"faces": [ids[1]]})).await.status, 200);
-    assert_eq!(post(&app, "/api/photos/people/faces/notface", "ada", json!({"faces": [ids[1]]})).await.status, 404, "already marked");
+    // Sent again (a lost reply): safe, nothing more changes (card 240 review). Marked otherwise: refused.
+    let again = post(&app, "/api/photos/people/faces/notface", "ada", json!({"faces": [ids[1]]})).await;
+    assert_eq!((again.status, again.json["changed"].clone()), (200, json!(0)), "already marked");
+    assert_eq!(post(&app, "/api/photos/people/faces/notface", "ada", json!({"faces": [ids[0]]})).await.status, 404, "ignored, not 'not a face'");
     let v = list("ada").await;
     assert_eq!((v["ignored_count"].clone(), v["notfaces_count"].clone()), (json!(1), json!(1)), "{v}");
     assert!(v["ignored"][0]["grp"].as_i64().is_some(), "marked faces say their group: {v}");
@@ -192,7 +195,7 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
 
 /// A server with Ada's one picture whose faces `embs` are kept as the face worker would, and
 /// regrouped when `group` (automatic grouping leaves singletons without a group).
-async fn one_picture(name: &str, embs: &[[f32; 4]], group: bool) -> (Shared, std::path::PathBuf, String) {
+pub(super) async fn one_picture(name: &str, embs: &[[f32; 4]], group: bool) -> (Shared, std::path::PathBuf, String) {
     let root = tmp(name);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     auth::add(&s, "ada", "Ada", "adapassword").unwrap();
