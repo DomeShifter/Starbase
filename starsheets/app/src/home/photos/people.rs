@@ -67,6 +67,8 @@ fn face_card(f: &Json) -> Option<FaceCard> {
 
 #[path = "people_faces.rs"]
 mod faces;
+#[path = "people_fix.rs"]
+mod fix;
 #[path = "people_merge.rs"]
 mod merge;
 #[path = "people_naming.rs"]
@@ -130,6 +132,8 @@ pub(in crate::home) struct People {
     /// The list's select mode (Select → tick cards → Merge into one / Hide).
     pub many: select::Many,
     confirm: Option<Vec<i64>>,
+    /// Card 240: Shift+click, "Not Sam…" with a name, Undo (people_fix.rs).
+    pub fix: fix::Fix,
     /// "Not this person" (person page ⋮): clicking a face selects it, to take the selected ones
     /// out of the person.
     pub picking: bool,
@@ -198,7 +202,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
+        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -1068,48 +1072,6 @@ impl PhotoMode {
         );
     }
 
-    /// The "Remove N faces from X?" question; Remove sends them back to the unnamed groups.
-    fn remove_dialog(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
-        let Some(ids) = self.alb.ppl.confirm.clone() else { return };
-        let n = ids.len();
-        let title = format!("Remove {} from {}?", starbase_design::ui::plural(n as u64, "face", "faces"), who_label(&c.name));
-        let (mut close, mut yes, mut cancel) = (false, false, false);
-        house::dialog(ctx, "people_remove_confirm", 380.0, &title, Some(&mut close), |ui| {
-            let body = if c.id.starts_with('p') {
-                if n == 1 { "It will go back to Not named yet." } else { "They will go back to Not named yet." }
-            } else {
-                "They will be taken out of this group."
-            };
-            house::note(ui, body);
-            ui.add_space(house::L);
-            ui.horizontal(|ui| {
-                let y = ui.add(house::primary("Remove"));
-                house::target(ctx, "people:remove-yes", y.rect);
-                yes = y.clicked();
-                let no = ui.add(house::secondary("Cancel"));
-                house::target(ctx, "people:remove-cancel", no.rect);
-                cancel = no.clicked();
-            });
-        });
-        if starbase_design::typing::escape_pressed(ctx) {
-            close = true;
-        }
-        if yes {
-            self.alb.ppl.confirm = None;
-            self.alb.ppl.selected.clear();
-            self.alb.ppl.picking = false;
-            self.alb.ppl.faces.retain(|f| !ids.contains(&f.face));
-            self.alb.ppl.pages.drop_faces(&ids);
-            self.people_post(ctx, store, &format!("api/photos/people/{}/remove", c.id), json!({"faces": ids}));
-            if self.alb.ppl.faces.is_empty() {
-                self.person_close();
-                self.alb.ppl.asked = false;
-            }
-        } else if close || cancel {
-            self.alb.ppl.confirm = None;
-        }
-    }
-
     /// A person's page (card 182 frames 2.1-2.4): "People ›", then the round face beside the name
     /// (click to rename) and, under it, the count, the filled "This is also…", Slideshow and ⋮
     /// (Rename, Not Sam: remove faces, Hide Sam; Slideshow too at 640); then the faces and the
@@ -1193,7 +1155,8 @@ impl PhotoMode {
                 self.alb.ppl.merge = Default::default();
                 self.alb.ppl.selected.clear();
                 self.alb.ppl.picking = true;
-                self.alb.ppl.pages.tab = faces::FACES;
+                self.alb.ppl.pages.open_to_check();
+                self.alb.ppl.pages.jump = Some(0.0);
             }
             Some(PageAct::Hide) => {
                 // The group leaves People: back to the list, then mark it.
@@ -1224,9 +1187,11 @@ impl PhotoMode {
                 house::target(ctx, "people:no-photos", r.rect);
             }
         } else {
+            self.photos_fix_bar(ui, ctx, c);
             self.grid(ui, store);
         }
-        self.remove_dialog(ctx, store, c);
+        self.not_dialog(ctx, store, c);
+        self.fix_note(ctx, store);
     }
 }
 
@@ -1333,7 +1298,7 @@ fn person_menu(name: &str, narrow: bool) -> Vec<(&'static str, String, &'static 
     }
     let rename = if name.trim().is_empty() { "Add a name" } else { "Rename" };
     out.push(("edit", rename.to_string(), "people:menu-rename", PageAct::Rename));
-    out.push(("close", "Remove wrong faces".to_string(), "people:menu-not", PageAct::NotThis));
+    out.push(("check", "Check faces".to_string(), "people:menu-not", PageAct::NotThis));
     out.push(("visibility_off", format!("Hide {who}"), "people:menu-hide", PageAct::Hide));
     out
 }

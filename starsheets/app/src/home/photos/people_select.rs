@@ -161,17 +161,45 @@ impl PhotoMode {
 
     /// A person page's face bar (frame 2.3): "2 faces selected · Not Sam · Cancel", in place of
     /// the "Faces 214" heading while choosing. Not Sam asks first (the existing remove).
-    pub(super) fn faces_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, c: &Card) {
+    pub(super) fn faces_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let n = self.alb.ppl.selected.len();
-        let not = format!("Not {}", who_label(&c.name));
-        let acts = [SelectionAction::main(&not, n >= 1), SelectionAction::plain("Cancel", true)];
+        let not = format!("Not {}…", who_label(&c.name));
+        let acts = [
+            SelectionAction::main(&not, n >= 1),
+            SelectionAction::plain("Not a face", n >= 1),
+            SelectionAction::plain("Hide", n >= 1),
+            SelectionAction::plain("Select all shown", true),
+            SelectionAction::plain("Next 100", true),
+            SelectionAction::plain("Cancel", true),
+        ];
         let (bar, b) = selection_bar(ui, theme::look(), &faces_words(n), &acts);
         house::target(ctx, "people:faces-bar", bar.rect);
-        house::target(ctx, "people:remove-selected", b[0].rect);
-        house::target(ctx, "people:select-cancel", b[1].rect);
+        for (r, t) in b.iter().zip([
+            "people:remove-selected",
+            "people:notface-selected",
+            "people:hide-selected",
+            "people:select-shown",
+            "people:select-next",
+            "people:select-cancel",
+        ]) {
+            house::target(ctx, t, r.rect);
+        }
+        let ids: Vec<i64> = self.alb.ppl.selected.iter().copied().collect();
+        let ppl = &mut self.alb.ppl;
+        let (lo, hi) = ppl.pages.shown;
         if b[0].clicked() {
-            self.alb.ppl.confirm = Some(self.alb.ppl.selected.iter().copied().collect());
-        } else if b[1].clicked() || (self.alb.ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
+            ppl.fix.name.clear();
+            ppl.confirm = Some(ids);
+        } else if b[1].clicked() || b[2].clicked() {
+            let job = if b[1].clicked() { super::fix::Job::NotFace } else { super::fix::Job::Hide };
+            self.fix_faces(ctx, store, c, job, ids, "");
+        } else if b[3].clicked() {
+            ppl.selected.extend(super::fix::shown_ids(&ppl.pages, lo..hi));
+        } else if b[4].clicked() {
+            let next = super::fix::next_ids(&ppl.pages, ppl.fix.anchor, super::fix::NEXT);
+            ppl.fix.anchor = next.last().and_then(|l| (0..ppl.pages.total).find(|&i| ppl.pages.face(i).is_some_and(|f| f.face == *l)));
+            ppl.selected.extend(next);
+        } else if b[5].clicked() || (self.alb.ppl.confirm.is_none() && starbase_design::typing::escape_pressed(ctx)) {
             self.alb.ppl.selected.clear();
             self.alb.ppl.picking = false;
         }
