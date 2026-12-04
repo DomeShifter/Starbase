@@ -82,6 +82,7 @@ def drive(s, br):
 
 
 def photos(s, br):
+    s.pg.request.put(f"{s.base}/api/library-roots", data=json.dumps({"my_files": None, "photos": {"folder": "seed-dates"}}), headers={"Content-Type": "application/json"})
     s.open("photos", path="/?test")
     pt = lambda: (s.snapshot("home.photos") or {}).get("tree") or {}
     assert s.wait_for(lambda: len(pt().get("rows", [])) > 1, secs=30), ("no photo tree rows (seed first)", pt())
