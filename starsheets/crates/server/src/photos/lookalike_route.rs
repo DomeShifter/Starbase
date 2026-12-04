@@ -1,8 +1,9 @@
 //! Photos > Duplicates > Look-alikes (card #199 PR-b, spec steps 4 and 5): the pictures the
 //! close check confirmed as the same picture (lookalike.rs), grouped around a best copy.
 //!
-//! - `GET /api/photos/lookalikes?folder=PATH` (or `folder_id`): the groups inside the folder and
-//!   below, only pictures I may view (the same rule as `duplicates`). Groups are stars, not
+//! - `GET /api/photos/lookalikes?offset=N`: the groups across my whole library (card 218; a
+//!   `folder` sent by an older app is ignored), only pictures I may view (the same rule as
+//!   `duplicates`, `routes::library`), 100 groups from `offset`. Groups are stars, not
 //!   chains: every member was confirmed directly against the best copy, except that a set of
 //!   identical copies (card 207, pictures with the very same sketch) always joins whole, with
 //!   the group's best copy on top. Each distinct picture
@@ -20,9 +21,9 @@ use serde_json::{Value, json};
 
 use super::index::{Index, Row};
 use super::lookalike::{self, SAME, TIER_IDENTICAL};
-use super::routes::{folder_of, off, photo_json, stars_of, tag};
+use super::routes::{off, photo_json, stars_of, tag};
 use super::service;
-use crate::{Shared, auth, blocking, error, send_json, sharing, store};
+use crate::{Shared, auth, blocking, error, send_json, sharing};
 
 pub const SCHEMA_V12: &str = "BEGIN;
     -- Look-alike pairs someone marked \"Not duplicates\" (a < b, thumbnail keys).
@@ -305,9 +306,19 @@ async fn mark(app: &Shared, me: Option<auth::User>, body: &[u8], on: bool) -> Re
     }
 }
 
-/// What the access check hands on: folder, path -> file id, ids I may bin, ids in folders given
-/// to me, ids in my albums, whether the folder was named.
-type Seen = (String, HashMap<String, String>, HashSet<String>, HashSet<String>, HashSet<String>, bool);
+/// Thumbnails sketched at the current version, and the pairs still waiting for the close check.
+type Checked = (HashSet<String>, Vec<(String, String)>);
+
+fn checked(ix: &Index) -> rusqlite::Result<Checked> {
+    let c = ix.conn();
+    let hashed = c
+        .prepare("SELECT thumb FROM lookalike_hash WHERE version = ?1")?
+        .query_map([lookalike::HASH_VERSION], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let waiting =
+        c.prepare("SELECT a, b FROM lookalike_pair WHERE verdict = 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    Ok((hashed, waiting))
+}
 
 /// One distinct picture: its rows (same content; the first stands for it) and thumbnail keys.
 struct Unit {
@@ -316,64 +327,41 @@ struct Unit {
 }
 
 async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
-    let (q2, me2) = (q.clone(), me.clone());
-    let checked = blocking(app, move |a| -> Result<Seen, Response<Body>> {
+    let offset = super::routes::page_of(q);
+    let me2 = me.clone();
+    // The whole library (card 218): the open folder no longer limits it.
+    let Some((lib, albums)) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me2.as_ref());
-        let (folder, _, named) = folder_of(a, &acc, &q2)?;
-        let inside = |p: &str| {
-            let parent = store::parent_of(p);
-            parent == folder || folder.is_empty() || parent.starts_with(&format!("{folder}/"))
-        };
-        let (mut ids, mut bin, mut given) = (HashMap::new(), HashSet::new(), HashSet::new());
-        for (id, p) in acc.file_paths.iter().filter(|(_, p)| inside(p)) {
-            ids.insert(p.clone(), id.clone());
-            if acc.folder_role(&store::parent_of(p)) >= sharing::Role::Edit {
-                bin.insert(id.clone());
-            }
-            if acc.in_given_folder(p) {
-                given.insert(id.clone());
-            }
-        }
         let who = me2.as_ref().map(|u| u.username.clone()).unwrap_or_default();
         let albums: HashSet<String> = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
-        Ok((folder, ids, bin, given, albums, named))
+        (super::routes::library(a, &acc), albums)
     })
     .await
-    .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, bin, given, albums, named) = match checked {
-        Ok(c) => c,
-        Err(r) => return r,
+    else {
+        return error(500, "server error");
     };
+    let (ids, bin, given) = (&lib.ids, &lib.bin, &lib.given);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
-    let (a, f2) = (app.clone(), folder.clone());
-    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, [i64; 4], bool);
-    let got: Option<Option<Got>> = off(move || {
+    let a = app.clone();
+    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool);
+    let got: Option<Got> = off(move || {
         let svc = service(&a.store)?;
-        if !svc.covers(&f2) {
-            return Some(None);
-        }
-        svc.look_at(&f2, true);
-        let rows = svc.rows(&f2, true);
-        let (pairs, gone, counts, ai) = svc.with_db(|ix| {
-            (
-                confirmed(ix).unwrap_or_default(),
-                dismissed(ix, &user).unwrap_or_default(),
-                lookalike::counts(ix).unwrap_or([0; 4]),
-                super::tags::on(ix),
-            )
+        let rows = super::routes::library_rows(&svc);
+        let (pairs, gone, checked, ai) = svc.with_db(|ix| {
+            (confirmed(ix).unwrap_or_default(), dismissed(ix, &user).unwrap_or_default(), checked(ix).unwrap_or_default(), super::tags::on(ix))
         });
-        Some(Some((rows, pairs, gone, counts, ai)))
+        Some((rows, pairs, gone, checked, ai))
     })
     .await
     .flatten();
-    let Some(got) = got else { return error(503, super::NOT_SET_UP) };
-    let Some((rows, pairs, gone, counts, ai)) = got else {
-        return send_json(&json!({ "folder": folder, "enabled": false, "groups": [], "hidden": [] }), 200);
-    };
+    let Some((rows, pairs, gone, (hashed, waiting), ai)) = got else { return error(503, super::NOT_SET_UP) };
+    if !lib.has_root && !rows.iter().any(|r| ids.contains_key(&r.path)) {
+        return send_json(&json!({ "enabled": false, "groups": [], "hidden": [], "total": 0, "offset": offset }), 200);
+    }
     let stars_on = stars_of(app, me.as_ref()).await;
 
-    // Distinct pictures (by content hash), only those I may view inside the folder.
+    // Distinct pictures (by content hash), only those I may view.
     let mut rows: Vec<Row> = rows.into_iter().filter(|r| ids.contains_key(&r.path) && r.hash.is_some() && r.media.starts_with("image/")).collect();
     rows.sort_by(|a, b| a.path.cmp(&b.path));
     let (mut units, mut by_hash, mut by_thumb) = (Vec::<Unit>::new(), HashMap::<String, usize>::new(), HashMap::<String, usize>::new());
@@ -515,8 +503,11 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 free += size;
                 bin_n += 1 + copies.len();
             }
-            let mut j = photo_json(r, &id, named && can_bin);
-            j["folder"] = json!(r.folder);
+            let mut j = photo_json(r, &id, can_bin);
+            // The folder only as the Drive shows it to me: never another person's own path.
+            let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
+            j["folder"] = json!(shown);
+            j["where"] = json!(shown);
             j["best"] = json!(u == best);
             j["ticked"] = json!(ticked);
             j["can_bin"] = json!(can_bin);
@@ -559,11 +550,17 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     groups.sort_by(|a, b| b["free"].as_u64().cmp(&a["free"].as_u64()).then(a["key"].as_str().cmp(&b["key"].as_str())));
     let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
     let free: u64 = groups.iter().filter_map(|g| g["free"].as_u64()).sum();
+    let total = groups.len();
+    let groups: Vec<Value> = groups.into_iter().skip(offset).take(super::routes::PAGE).collect();
+    // "Still checking X of Y" counts only pictures I may see: nothing about anyone else's.
+    let mine: HashSet<&str> = units.iter().flat_map(|u| u.thumbs.iter().map(String::as_str)).collect();
+    let done = mine.iter().filter(|t| hashed.contains(**t)).count();
+    let waiting = waiting.iter().filter(|(a, b)| mine.contains(a.as_str()) && mine.contains(b.as_str())).count();
     send_json(
         &json!({
-            "folder": folder, "enabled": true, "ai_tags": if ai { "on" } else { "off" },
-            "checking": { "done": counts[0], "total": counts[1], "waiting": counts[2] },
-            "free": free, "groups": groups, "hidden": hidden,
+            "enabled": true, "ai_tags": if ai { "on" } else { "off" },
+            "checking": { "done": done, "total": mine.len(), "waiting": waiting },
+            "free": free, "total": total, "offset": offset, "groups": groups, "hidden": hidden,
         }),
         200,
     )

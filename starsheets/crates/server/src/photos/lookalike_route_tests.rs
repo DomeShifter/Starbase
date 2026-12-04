@@ -157,8 +157,10 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let best_why = why("a.jpg");
     assert!(best_why.as_str().is_some_and(|w| !w.is_empty() && w != "Best copy"), "the best copy says why: {}", g.json);
     assert_eq!(groups[0]["bin_n"], 2);
-    // Someone with no access is refused.
-    assert_eq!(get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await.status, 403);
+    // Someone with no access gets only their own library (card 218): nothing of Ann's, no counts.
+    let b = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await;
+    assert_eq!(b.status, 200, "{}", b.json);
+    assert!(!b.json.to_string().contains("ann/") && b.json["checking"]["total"].as_u64().unwrap_or(0) == 0, "{}", b.json);
     // Not duplicates: gone from the list, in `hidden`; bob's marks are his own.
     let pairs = groups[0]["pairs"].to_string();
     let body = format!("{{\"pairs\":{pairs}}}");

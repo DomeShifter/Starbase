@@ -420,6 +420,29 @@ impl Access {
         self.role_from(self.shares_above(relpath).cloned(), true) > Role::None
     }
 
+    /// A folder as the Drive shows it to me (card 218): my own (and, for the owner, every folder)
+    /// as it is; a folder shared with me starts at the shared folder's own name, so the path above
+    /// it (whose space, which folders) is never shown.
+    pub fn shown_folder(&self, relpath: &str) -> String {
+        if self.admin() || crate::store::space_of(relpath) == self.me() {
+            return relpath.to_string();
+        }
+        let me = self.me();
+        let (mut top, mut p) = (None, relpath.to_string());
+        while !p.is_empty() {
+            let named = self.folders.get(&p).is_some_and(|s| s.people.iter().any(|(u, r)| u.as_str() == me && *r > Role::None))
+                || self.view_roots.contains(&p)
+                || self.private_roots.contains(&p);
+            if named {
+                top = Some(p.clone());
+            }
+            p = crate::store::parent_of(&p);
+        }
+        let top = top.unwrap_or_else(|| relpath.to_string());
+        let base = top.rsplit('/').next().unwrap_or(&top);
+        format!("{base}{}", &relpath[top.len()..])
+    }
+
     /// Whether this item has its own share (shown as a "shared" mark).
     pub fn file_shared(&self, file: &str) -> bool {
         self.files.get(file).is_some_and(Share::is_shared)

@@ -1,6 +1,9 @@
 //! Photos > Duplicates: pictures with exactly the same content, side by side in groups. "Keep this
 //! one" moves the others to the bin (the Drive's own bin, so Undo works). The server side is
-//! `GET /api/photos/duplicates` (crates/server/src/photos/routes.rs).
+//! `GET /api/photos/duplicates` (crates/server/src/photos/routes.rs). Both tabs look at the whole
+//! library (card 218): every folder Photos is on for, whatever folder is open, 100 groups at a time.
+
+use std::rc::Rc;
 
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::Value as Json;
@@ -8,23 +11,70 @@ use serde_json::Value as Json;
 use super::albums::get;
 use super::{Got, Out, PhotoMode, Pic, SMALL, cover_uv, date_label};
 use crate::house;
-use crate::store::{Backend, enc};
+use crate::store::Backend;
 use crate::theme;
 
-/// One group: pictures with the same content, each with the folder it lives in.
+/// One group: pictures with the same content, each with the folder it lives in (as the Drive
+/// shows it to me) and whether I may bin it.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct Group {
-    pub pics: Vec<(Pic, String)>,
+    pub pics: Vec<(Pic, String, bool)>,
+    pub wasted: u64,
+}
+
+impl Group {
+    /// The folder of a copy other than `index` that I may only view ("Keep this one" would bin it).
+    pub fn view_only_other(&self, index: usize) -> Option<&str> {
+        self.pics.iter().enumerate().find(|(i, (_, _, bin))| *i != index && !bin).map(|(_, (_, f, _))| f.as_str())
+    }
+}
+
+/// Asked for, and a page has come in: the whole library has no folder, so this marks one visit.
+pub(super) const ALL: &str = "*";
+
+/// A copy's folder line (both tabs): long paths shortened in the middle, full text on hover.
+pub(super) fn where_line(folder: &str) -> String {
+    const MAX: usize = 26;
+    let chars: Vec<char> = folder.chars().collect();
+    if chars.len() <= MAX {
+        return folder.to_string();
+    }
+    let half = (MAX - 1) / 2;
+    format!("{}…{}", chars[..half].iter().collect::<String>(), chars[chars.len() - half..].iter().collect::<String>())
+}
+
+/// Paging shared by both tabs: the true total and how many groups the SERVER has sent (the next
+/// page starts there, so a group binned on screen never makes the next page skip one).
+#[derive(Default, Clone, Copy)]
+pub(in crate::home) struct Paging {
+    pub total: usize,
+    pub sent: usize,
+    pub asking: bool,
+}
+
+impl Paging {
+    pub fn take(&mut self, v: &Json, got: usize) {
+        self.total = v["total"].as_u64().unwrap_or(0) as usize;
+        self.sent = v["offset"].as_u64().unwrap_or(0) as usize + got;
+        self.asking = false;
+    }
+    pub fn more(&self) -> bool {
+        self.sent < self.total
+    }
 }
 
 #[derive(Default)]
 pub(in crate::home) struct Dups {
-    /// The folder the groups were asked for (None: not asked yet).
+    /// Whether this visit asked yet ([`ALL`]; None: not asked yet).
     pub asked: Option<String>,
     pub loaded: bool,
     pub enabled: bool,
     pub wasted: u64,
-    pub groups: Vec<Group>,
+    /// Held behind an Rc: drawing takes a cheap handle, not a copy of every group each frame.
+    pub groups: Rc<Vec<Group>>,
+    pub page: Paging,
+    /// The grid's own list while the viewer shows a group from elsewhere: back on close.
+    pub saved_pics: Option<super::PicList>,
     /// The tab: 0 Exact copies, 1 Look-alikes (card #199).
     pub tab: usize,
     pub look: super::lookalikes::Looks,
@@ -48,22 +98,27 @@ impl Dups {
         }
         self.loaded = true;
         self.enabled = v["enabled"].as_bool().unwrap_or(false);
-        self.groups = v["groups"]
+        self.wasted = v["wasted"].as_u64().unwrap_or(0);
+        let page: Vec<Group> = v["groups"]
             .as_array()
             .into_iter()
             .flatten()
             .map(|g| Group {
                 pics: PhotoMode::parse_pics(g)
                     .into_iter()
-                    .zip(g["photos"].as_array().into_iter().flatten().map(|p| p["folder"].as_str().unwrap_or("").to_string()))
+                    .zip(g["photos"].as_array().into_iter().flatten())
+                    .map(|(p, j)| (p, j["where"].as_str().unwrap_or("").to_string(), j["can_bin"].as_bool().unwrap_or(false)))
                     .collect(),
+                wasted: g["wasted"].as_u64().unwrap_or(0),
             })
             .collect();
-        self.recount();
-    }
-
-    fn recount(&mut self) {
-        self.wasted = self.groups.iter().map(|g| g.pics.iter().skip(1).map(|(p, _)| p.size).sum::<u64>()).sum();
+        let n = page.len();
+        let groups = Rc::make_mut(&mut self.groups);
+        if v["offset"].as_u64().unwrap_or(0) == 0 {
+            groups.clear();
+        }
+        groups.extend(page);
+        self.page.take(v, n);
     }
 
     pub fn reset(&mut self) {
@@ -75,9 +130,14 @@ impl Dups {
     pub fn keep(&mut self, group: usize, index: usize) -> Option<Vec<String>> {
         let g = self.groups.get(group)?;
         g.pics.get(index)?;
-        let ids = g.pics.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, (p, _))| p.id.clone()).collect();
-        self.groups.remove(group);
-        self.recount();
+        if g.view_only_other(index).is_some() {
+            return None;
+        }
+        let ids = g.pics.iter().enumerate().filter(|(i, _)| *i != index).map(|(_, (p, _, _))| p.id.clone()).collect();
+        let g = Rc::make_mut(&mut self.groups).remove(group);
+        self.wasted = self.wasted.saturating_sub(g.wasted);
+        self.page.total = self.page.total.saturating_sub(1);
+        self.page.sent = self.page.sent.saturating_sub(1);
         Some(ids)
     }
 
@@ -85,33 +145,70 @@ impl Dups {
     pub fn test_state(&self) -> Json {
         serde_json::json!({
             "loaded": self.loaded, "enabled": self.enabled, "wasted": self.wasted, "tab": self.tab, "look": self.look.test_state(),
+            "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "viewer_saved": self.saved_pics.is_some(),
             "groups": self.groups.iter().map(|g| serde_json::json!({
-                "photos": g.pics.iter().map(|(p, f)| serde_json::json!({"id": p.id, "name": p.name, "folder": f, "size": p.size})).collect::<Vec<_>>(),
+                "keep_note": (0..g.pics.len()).map(|i| g.view_only_other(i)).collect::<Vec<_>>(),
+                "photos": g.pics.iter().map(|(p, f, b)| serde_json::json!({"id": p.id, "name": p.name, "folder": f, "size": p.size, "can_bin": b})).collect::<Vec<_>>(),
             })).collect::<Vec<_>>(),
         })
     }
 }
 
 impl PhotoMode {
-    /// The Duplicates tab for `folder` (and everything inside it).
-    pub(super) fn dups_ui(&mut self, ui: &mut Ui, store: &Backend, folder: &str) {
+    /// Asks for the next page of one tab (0 Exact copies, 1 Look-alikes) from `offset`.
+    pub(super) fn ask_dups(&mut self, ctx: &egui::Context, store: &Backend, tab: usize, offset: usize) {
+        let all = ALL.to_string();
+        if tab == 0 {
+            self.dups.page.asking = true;
+            get(ctx, store, &self.library_inbox, &format!("api/photos/duplicates?offset={offset}"), move |v| Got::Dups(all, v));
+        } else {
+            self.dups.look.page.asking = true;
+            get(ctx, store, &self.library_inbox, &format!("api/photos/lookalikes?offset={offset}"), move |v| Got::Looks(all, v));
+        }
+    }
+
+    /// The grid's own list comes back once the viewer over a group from elsewhere is closed.
+    pub(super) fn restore_dups_pics(&mut self) {
+        if self.viewer.is_none()
+            && let Some(old) = self.dups.saved_pics.take()
+        {
+            self.pics = old;
+        }
+    }
+
+    /// "Show next 100" under a tab's groups (its target: `<what>:more`).
+    pub(super) fn more_button(ui: &mut Ui, what: &str, page: Paging) -> bool {
+        if !page.more() {
+            return false;
+        }
+        ui.add_space(house::S);
+        // Greyed out while the next page is on its way; the label stays put (no hand-made loading text).
+        let label = format!("Show next {}", (page.total - page.sent).min(100));
+        let r = ui.add_enabled(!page.asking, house::secondary(&label));
+        house::target(ui.ctx(), &format!("{what}:more"), r.rect);
+        r.clicked()
+    }
+
+    /// The Duplicates tab: the whole library, whatever folder is open (card 218).
+    pub(super) fn dups_ui(&mut self, ui: &mut Ui, store: &Backend, _folder: &str) {
         let ctx = ui.ctx().clone();
-        if self.dups.asked.as_deref() != Some(folder) {
-            self.dups.reset();
-            self.dups.asked = Some(folder.to_string());
-            let f = folder.to_string();
-            get(&ctx, store, &self.library_inbox, &format!("api/photos/duplicates?folder={}", enc(folder)), move |v| Got::Dups(f, v));
-            self.dups.look.asked = Some(folder.to_string());
-            let f = folder.to_string();
-            get(&ctx, store, &self.library_inbox, &format!("api/photos/lookalikes?folder={}", enc(folder)), move |v| Got::Looks(f, v));
+        self.restore_dups_pics();
+        if self.dups.asked.is_none() {
+            self.dups.asked = Some(ALL.into());
+            self.ask_dups(&ctx, store, 0, 0);
+        }
+        // Look-alikes are asked for only when their tab is opened.
+        if self.dups.tab == 1 && self.dups.look.asked.is_none() {
+            self.dups.look.asked = Some(ALL.into());
+            self.ask_dups(&ctx, store, 1, 0);
         }
         house::page_title_row(ui, "dups", "Duplicates", |_| {});
         ui.add_space(house::S);
-        // Two tabs (card #199): Exact copies (unchanged below) and Look-alikes (lookalikes.rs).
+        // Two tabs (card #199): Exact copies (below) and Look-alikes (lookalikes.rs), each with its true total.
         let count = |loaded: bool, n: usize| if loaded { format!(" · {n}") } else { String::new() };
         let labels = [
-            format!("Exact copies{}", count(self.dups.loaded, self.dups.groups.len())),
-            format!("Look-alikes{}", count(self.dups.look.loaded, self.dups.look.groups.len())),
+            format!("Exact copies{}", count(self.dups.loaded, self.dups.page.total)),
+            format!("Look-alikes{}", count(self.dups.look.loaded, self.dups.look.page.total)),
         ];
         house::tabs(ui, &mut self.dups.tab, &[labels[0].as_str(), labels[1].as_str()]);
         ui.add_space(house::S);
@@ -125,17 +222,17 @@ impl PhotoMode {
             return;
         }
         if !self.dups.enabled {
-            ui.label(dim("Turn Photos on for this folder first (Photos tab).".into()));
+            ui.label(dim("Turn Photos on for a folder first (Photos tab).".into()));
             return;
         }
         if self.dups.groups.is_empty() {
-            ui.label(dim("No duplicates: no two pictures here have exactly the same content.".into()));
+            ui.label(dim("No duplicates found.".into()));
             return;
         }
-        let n = self.dups.groups.len();
+        let n = self.dups.page.total;
         ui.label(
             RichText::new(format!(
-                "{n} {} of identical pictures; keeping one of each frees {}",
+                "{n} {} of identical pictures across your Photos folders; keeping one of each frees {}",
                 if n == 1 { "group" } else { "groups" },
                 human(self.dups.wasted)
             ))
@@ -143,43 +240,86 @@ impl PhotoMode {
             .color(theme::text()),
         );
         ui.add_space(house::S);
-        let mut keep = None;
+        let (mut keep, mut open, mut more) = (None, None, false);
+        let groups = Rc::clone(&self.dups.groups);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            for (gi, g) in self.dups.groups.clone().iter().enumerate() {
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(house::L, house::L);
-                    for (pi, (p, folder)) in g.pics.iter().enumerate() {
-                        ui.vertical(|ui| {
-                            let side = 160.0;
-                            let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-                            let painter = ui.painter_at(rect);
-                            painter.rect_filled(rect, 8, Color32::from_rgb(0xE8, 0xEA, 0xED));
-                            self.want_id(&ctx, store, &p.id, p.v.as_deref(), SMALL);
-                            let frame = self.frame;
-                            if let Some(t) = self.tex.get(&(p.id.clone(), SMALL), frame) {
-                                let [w, h] = t.size();
-                                painter.image(t.id(), rect, cover_uv(w as f32, h as f32), Color32::WHITE);
-                            }
-                            let path = if folder.is_empty() { p.name.clone() } else { format!("{folder}/{}", p.name) };
-                            ui.set_max_width(side);
-                            ui.label(RichText::new(path).size(house::NOTE).color(theme::text())).on_hover_text(&p.name);
-                            ui.label(
-                                RichText::new(format!("{} · {}", human(p.size), date_label(p.taken.as_deref(), p.modified)))
-                                    .size(house::NOTE)
-                                    .color(theme::text_dim()),
-                            );
-                            if ui.add(house::link("Keep this one")).clicked() {
-                                keep = Some((gi, pi));
-                            }
-                        });
-                    }
+            for (gi, g) in groups.iter().enumerate() {
+                let frame = house::card_outlined_frame().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(house::L, house::L);
+                        for (pi, (p, folder, _)) in g.pics.iter().enumerate() {
+                            ui.vertical(|ui| {
+                                let side = 160.0;
+                                let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+                                house::target(&ctx, &format!("dups:pic:{gi}:{pi}"), rect);
+                                if resp.clicked() {
+                                    open = Some((gi, pi));
+                                }
+                                let painter = ui.painter_at(rect);
+                                painter.rect_filled(rect, 8, Color32::from_rgb(0xE8, 0xEA, 0xED));
+                                self.want_id(&ctx, store, &p.id, p.v.as_deref(), SMALL);
+                                let frame = self.frame;
+                                if let Some(t) = self.tex.get(&(p.id.clone(), SMALL), frame) {
+                                    let [w, h] = t.size();
+                                    painter.image(t.id(), rect, cover_uv(w as f32, h as f32), Color32::WHITE);
+                                }
+                                ui.set_max_width(side);
+                                ui.label(RichText::new(&p.name).size(house::NOTE).color(theme::text())).on_hover_text(&p.name);
+                                let r = ui.label(RichText::new(where_line(folder)).size(house::NOTE).color(theme::text_dim())).on_hover_text(folder);
+                                house::target(&ctx, &format!("dups:where:{gi}:{pi}"), r.rect);
+                                ui.label(
+                                    RichText::new(format!("{} · {}", human(p.size), date_label(p.taken.as_deref(), p.modified)))
+                                        .size(house::NOTE)
+                                        .color(theme::text_dim()),
+                                );
+                                let other = g.view_only_other(pi);
+                                let r = ui.add_enabled(other.is_none(), house::link("Keep this one"));
+                                house::target(&ctx, &format!("dups:keep:{gi}:{pi}"), r.rect);
+                                if let Some(f) = other {
+                                    ui.label(
+                                        RichText::new(format!("You can only view the copy in {}", where_line(f)))
+                                            .size(house::NOTE)
+                                            .color(theme::text_dim()),
+                                    )
+                                    .on_hover_text(f);
+                                }
+                                if r.clicked() {
+                                    keep = Some((gi, pi));
+                                }
+                            });
+                        }
+                    });
                 });
-                ui.separator();
+                house::target(&ctx, &format!("dups:group:{gi}"), frame.response.rect);
+                ui.add_space(house::M);
             }
+            more = Self::more_button(ui, "dups", self.dups.page);
         });
+        if more {
+            self.ask_dups(&ctx, store, 0, self.dups.page.sent);
+        }
+        if let Some((g, i)) = open {
+            let pics: Vec<Pic> = groups[g].pics.iter().map(|(p, _, _)| p.clone()).collect();
+            self.open_from_dups(pics, i);
+        }
         if let Some((g, i)) = keep {
             self.keep_dup(g, i);
         }
+    }
+
+    /// Opens picture `i` of a Duplicates group in the viewer: over the grid's own list when it is
+    /// in it, else over the group's pictures, the grid's list put back when the viewer closes.
+    pub(super) fn open_from_dups(&mut self, pics: Vec<Pic>, i: usize) {
+        let id = &pics[i].id;
+        if let Some(k) = self.pics.iter().position(|p| &p.id == id) {
+            self.viewer = Some(super::Viewer::new(k, self.pics.len()));
+        } else {
+            self.viewer = Some(super::Viewer::new(i, pics.len()));
+            let old = std::mem::replace(&mut self.pics, pics.into());
+            self.dups.saved_pics.get_or_insert(old);
+        }
+        self.info_detail = None;
     }
 
     /// Keeps one picture of a group: the others go to the bin (with the Drive's Undo note).
@@ -188,5 +328,52 @@ impl PhotoMode {
             let n = ids.len();
             self.out.push(Out::Delete(ids, n));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn group(bins: &[bool]) -> Json {
+        let photos: Vec<Json> = bins
+            .iter()
+            .enumerate()
+            .map(|(i, b)| serde_json::json!({"id": format!("p{i}"), "name": format!("p{i}.jpg"), "size": 10, "where": format!("F{i}"), "can_bin": b}))
+            .collect();
+        serde_json::json!({"key": "k", "wasted": 10, "photos": photos})
+    }
+
+    #[test]
+    fn pages_append_and_keep_counts_from_what_the_server_sent() {
+        let mut d = Dups { asked: Some(ALL.into()), ..Dups::default() };
+        d.take(
+            ALL,
+            &serde_json::json!({"enabled": true, "wasted": 30, "total": 3, "offset": 0, "groups": [group(&[true, true]), group(&[true, true])]}),
+        );
+        assert_eq!((d.groups.len(), d.page.sent, d.page.total, d.page.more()), (2, 2, 3, true));
+        assert_eq!(d.groups[0].pics[1].1, "F1");
+        // Binning one on screen: the next page must start at the first group not yet sent.
+        assert!(d.keep(0, 0).is_some());
+        assert_eq!((d.page.sent, d.page.total, d.wasted), (1, 2, 20));
+        d.take(ALL, &serde_json::json!({"enabled": true, "wasted": 20, "total": 2, "offset": 1, "groups": [group(&[true, true])]}));
+        assert_eq!((d.groups.len(), d.page.more()), (2, false));
+    }
+
+    #[test]
+    fn keep_is_refused_while_another_copy_is_view_only() {
+        let mut d = Dups { asked: Some(ALL.into()), ..Dups::default() };
+        d.take(ALL, &serde_json::json!({"enabled": true, "total": 1, "offset": 0, "groups": [group(&[true, false])]}));
+        assert_eq!(d.groups[0].view_only_other(0), Some("F1"));
+        assert_eq!(d.groups[0].view_only_other(1), None);
+        assert!(d.keep(0, 0).is_none());
+        assert!(d.keep(0, 1).is_some());
+    }
+
+    #[test]
+    fn long_folders_are_shortened_in_the_middle() {
+        assert_eq!(where_line("ann/Trip"), "ann/Trip");
+        let w = where_line("Media/Photos/2019/Summer holiday in Wales/Day 2");
+        assert!(w.contains('…') && w.starts_with("Media/") && w.ends_with("Day 2") && w.chars().count() <= 26, "{w}");
     }
 }

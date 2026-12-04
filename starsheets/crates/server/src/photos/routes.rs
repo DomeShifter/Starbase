@@ -339,58 +339,117 @@ pub(super) fn stack_raw_pairs(photos: Vec<Value>) -> Vec<Value> {
 }
 
 /// GET /api/photos/duplicates: pictures with the same content hash, in groups.
+/// Groups per page in Duplicates (card 218): the screen asks for the next page with `offset`.
+pub(super) const PAGE: usize = 100;
+
+/// The page `offset..offset+PAGE` asked for (`offset` = groups the server already sent).
+pub(super) fn page_of(q: &HashMap<String, String>) -> usize {
+    q.get("offset").and_then(|o| o.parse().ok()).unwrap_or(0)
+}
+
+/// The whole library as I may see it in Photos (card 218): every picture in a folder I may view,
+/// that Photos allows me and that is mine, shared with me by name, or (the owner) anyone's. A
+/// folder only reachable through a link is never in it. Each folder is checked once, not once per
+/// picture, so a library of ~18,000 pictures costs one pass.
+#[derive(Default)]
+pub(super) struct Library {
+    /// Path -> file id, for every picture I may see.
+    pub ids: HashMap<String, String>,
+    /// Ids I may bin (Edit in their folder); the same ones may show their place (GPS).
+    pub bin: HashSet<String>,
+    /// Ids in server folders given to me (card 116).
+    pub given: HashSet<String>,
+    /// Folder -> as the Drive shows it to me.
+    pub shown: HashMap<String, String>,
+    /// Whether I have any Photos folder at all.
+    pub has_root: bool,
+}
+
+pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
+    let mut lib = Library::default();
+    let mut seen: HashMap<String, Option<bool>> = HashMap::new();
+    for (id, p) in &acc.file_paths {
+        let parent = store::parent_of(p);
+        let ok = *seen.entry(parent.clone()).or_insert_with(|| {
+            let role = acc.folder_role(&parent);
+            (role >= sharing::Role::View && acc.folder_listed(&parent) && acc.photo_allowed(&a.store, &parent)).then_some(role >= sharing::Role::Edit)
+        });
+        let Some(edit) = ok else { continue };
+        lib.ids.insert(p.clone(), id.clone());
+        if edit {
+            lib.bin.insert(id.clone());
+        }
+        if acc.in_given_folder(p) {
+            lib.given.insert(id.clone());
+        }
+    }
+    lib.shown = seen.into_iter().filter(|(_, ok)| ok.is_some()).map(|(f, _)| (acc.shown_folder(&f), f)).map(|(s, f)| (f, s)).collect();
+    lib.has_root = acc.admin() || acc.photo_root(&a.store).is_some_and(|r| r.iter().any(|r| matches!(r, crate::mounts::Root::Available(_))));
+    lib
+}
+
+/// The index rows Photos is on for (each folder checked once), with the services' switch list.
+pub(super) fn library_rows(svc: &super::Photos) -> Vec<super::index::Row> {
+    let mut on: HashMap<String, bool> = HashMap::new();
+    svc.rows("", true).into_iter().filter(|r| *on.entry(r.folder.clone()).or_insert_with(|| svc.covers(&r.folder))).collect()
+}
+
+/// GET /api/photos/duplicates: groups of pictures with exactly the same content across my whole
+/// library (card 218; a `folder` sent by an older app is ignored), biggest waste first, PAGE groups
+/// from `offset`. Each copy says its folder (as the Drive shows it to me) and whether I may bin it.
 async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
-    let q2 = q.clone();
-    let checked = blocking(app, move |a| -> Result<Checked, Response<Body>> {
+    let offset = page_of(q);
+    let Some(lib) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
-        let (folder, role, named) = folder_of(a, &acc, &q2)?;
-        let inside = |p: &str| {
-            let parent = store::parent_of(p);
-            parent == folder || folder.is_empty() || parent.starts_with(&format!("{folder}/"))
-        };
-        let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        Ok((folder, ids, role, named, false, None))
+        library(a, &acc)
     })
     .await
-    .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named, _, _) = match checked {
-        Ok(c) => c,
-        Err(r) => return r,
+    else {
+        return error(500, "server error");
     };
     let a = app.clone();
-    let f2 = folder.clone();
-    let got = off(move || {
-        let svc = service(&a.store)?;
-        if !svc.covers(&f2) {
-            return Some((false, Vec::new()));
+    let Some(rows) = off(move || service(&a.store).map(|svc| library_rows(&svc))).await.flatten() else { return error(503, super::NOT_SET_UP) };
+    let enabled = lib.has_root || rows.iter().any(|r| lib.ids.contains_key(&r.path));
+    let mut by: HashMap<String, Vec<&super::index::Row>> = HashMap::new();
+    for r in &rows {
+        if let (true, Some(h)) = (lib.ids.contains_key(&r.path), r.hash.as_ref()) {
+            by.entry(h.clone()).or_default().push(r);
         }
-        svc.look_at(&f2, true);
-        Some((true, svc.rows(&f2, true)))
-    })
-    .await
-    .flatten();
-    let Some((enabled, rows)) = got else { return error(503, super::NOT_SET_UP) };
-    let places = role >= sharing::Role::Edit && named;
-    let mut by: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut sizes: HashMap<String, u64> = HashMap::new();
-    for r in rows {
-        let (Some(id), Some(h)) = (ids.get(&r.path), r.hash.clone()) else { continue };
-        sizes.insert(h.clone(), r.size);
-        by.entry(h).or_default().push(photo_json(&r, id, places));
     }
-    let mut groups: Vec<(u64, String, Vec<Value>)> = by
+    let mut groups: Vec<(u64, String, Vec<&super::index::Row>)> = by
         .into_iter()
         .filter(|(_, v)| v.len() > 1)
         .map(|(h, mut v)| {
-            v.sort_by(|a, b| a["folder"].as_str().cmp(&b["folder"].as_str()).then(a["name"].as_str().cmp(&b["name"].as_str())));
-            (sizes[&h] * (v.len() as u64 - 1), h, v)
+            v.sort_by(|a, b| a.folder.cmp(&b.folder).then(a.name.cmp(&b.name)));
+            (v[0].size * (v.len() as u64 - 1), h, v)
         })
         .collect();
     groups.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-    let wasted: u64 = groups.iter().map(|g| g.0).sum();
-    let groups: Vec<Value> = groups.into_iter().map(|(w, h, v)| json!({ "key": tag(&h), "wasted": w, "photos": v })).collect();
-    send_json(&json!({ "folder": folder, "enabled": enabled, "wasted": wasted, "groups": groups }), 200)
+    let (wasted, total): (u64, usize) = (groups.iter().map(|g| g.0).sum(), groups.len());
+    let page: Vec<Value> = groups
+        .into_iter()
+        .skip(offset)
+        .take(PAGE)
+        .map(|(w, h, v)| {
+            let photos: Vec<Value> = v
+                .into_iter()
+                .map(|r| {
+                    let id = &lib.ids[&r.path];
+                    let can_bin = lib.bin.contains(id);
+                    let mut j = photo_json(r, id, can_bin);
+                    j["can_bin"] = json!(can_bin);
+                    // The folder only as the Drive shows it to me: never another person's own path.
+                    let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
+                    j["folder"] = json!(shown);
+                    j["where"] = json!(shown);
+                    j
+                })
+                .collect();
+            json!({ "key": tag(&h), "wasted": w, "photos": photos })
+        })
+        .collect();
+    send_json(&json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page }), 200)
 }
 
 /// `me`'s starred files (`f:<file id>`), to mark pictures in a listing with [`mark_stars`].

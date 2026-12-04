@@ -3,6 +3,7 @@
 use super::http::{get, send};
 use super::*;
 use crate::{Shared, auth};
+use serde_json::json;
 
 #[tokio::test]
 async fn identical_pictures_form_one_group() {
@@ -43,6 +44,88 @@ async fn identical_pictures_form_one_group() {
         assert!(t.elapsed() < Duration::from_secs(60), "never grouped");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    // Someone with no access is refused.
-    assert_eq!(get(&app, "/api/photos/duplicates?folder=ann/Trip", Some("bob"), &[]).await.status, 403);
+    // Someone with no access gets the whole-library answer of their own (card 218): nothing of Ann's.
+    let g = get(&app, "/api/photos/duplicates?folder=ann/Trip", Some("bob"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(g.json["total"], 0, "{}", g.json);
+    assert!(!g.json.to_string().contains("ann/"), "{}", g.json);
+}
+
+fn app_of(root: std::path::PathBuf, s: Store) -> Shared {
+    Arc::new(crate::App {
+        store: s,
+        base: root,
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    })
+}
+
+/// Card 218: Duplicates looks at the whole library, whatever folder is open, and never shows
+/// anyone else's copy, path or count, unless that folder was shared with me by name.
+#[tokio::test]
+async fn whole_library_and_only_mine() {
+    use crate::sharing::{self, Item};
+    let root = tmp("dups-whole");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob"), ("cat", "Cat")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let same = jpeg(&halves(60, 40));
+    let files = ["ann/Trip/a.jpg", "ann/Home/a.jpg", "ann/Linked/a.jpg", "bob/Pics/x.jpg", "bob/Pics/More/y.jpg", "cat/Mine/z.jpg"];
+    for p in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &same).unwrap();
+    }
+    let _ = s.synced_index().unwrap();
+    let folder = |p: &str| s.synced_folders().unwrap().iter().find(|(_, f)| *f == p).unwrap().0.clone();
+    let (home, linked) = (folder("ann/Home"), folder("ann/Linked"));
+    sharing::update(&s, Item::Folder(&home), "ann/Home", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
+    sharing::update(&s, Item::Folder(&linked), "ann/Linked", &json!({"link": "view"}), sharing::Role::Owner).unwrap();
+    let app = app_of(root, s);
+    for (u, f) in [("ann", "ann"), ("bob", "bob"), ("cat", "cat")] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some(u), &[], "").await.status, 200);
+    }
+    // Ann, with only Trip open, still finds the copies in Home and Linked (her own folders).
+    let t = Instant::now();
+    let ann = loop {
+        let g = get(&app, "/api/photos/duplicates?folder=ann/Trip", Some("ann"), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        if g.json["groups"][0]["photos"].as_array().is_some_and(|p| p.len() == 3) {
+            break g.json;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never grouped: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(ann["total"], 1, "{ann}");
+    let wheres: Vec<&str> = ann["groups"][0]["photos"].as_array().unwrap().iter().map(|p| p["where"].as_str().unwrap()).collect();
+    assert_eq!(wheres, ["ann/Home", "ann/Linked", "ann/Trip"], "{ann}");
+    assert!(ann["groups"][0]["photos"].as_array().unwrap().iter().all(|p| p["can_bin"] == true), "{ann}");
+    // No folder at all gives the same answer (older apps sent one; it is ignored now).
+    assert_eq!(get(&app, "/api/photos/duplicates", Some("ann"), &[]).await.json["groups"], ann["groups"]);
+    // Bob: his own two copies, plus Ann's Home if Photos lets him see that shared folder, shown
+    // from the shared folder's own name and never binnable; never Trip (not shared) or Linked
+    // (only a link), and nothing of Cat's.
+    let bob = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await.json;
+    let text = bob.to_string();
+    assert!(!text.contains("Trip") && !text.contains("Linked") && !text.contains("cat/") && !text.contains("ann/"), "{bob}");
+    assert_eq!(bob["total"], 1, "{bob}");
+    for p in bob["groups"][0]["photos"].as_array().unwrap() {
+        let mine = p["where"].as_str().unwrap().starts_with("bob/");
+        assert_eq!(p["can_bin"], mine, "{bob}");
+        assert!(mine || p["where"] == "Home", "{bob}");
+        assert!(mine || p.get("gps").is_none_or(|g| g.is_null()), "{bob}");
+    }
+    // Cat: one copy of her own, so no group, and no count of other people's copies.
+    let cat = get(&app, "/api/photos/duplicates", Some("cat"), &[]).await.json;
+    assert_eq!((cat["total"].clone(), cat["wasted"].clone()), (json!(0), json!(0)), "{cat}");
+    let looks = get(&app, "/api/photos/lookalikes?folder=cat/Mine", Some("cat"), &[]).await.json;
+    assert!(looks["checking"]["total"].as_u64().unwrap() <= 1, "{looks}");
+    // Paging: past the end is an empty page with the same total.
+    let past = get(&app, "/api/photos/duplicates?offset=100", Some("ann"), &[]).await.json;
+    assert_eq!((past["total"].clone(), past["groups"].as_array().unwrap().len()), (json!(1), 0), "{past}");
 }

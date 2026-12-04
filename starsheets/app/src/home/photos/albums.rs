@@ -1076,11 +1076,15 @@ impl PhotoMode {
                     "people" => Tab::People,
                     "places" => Tab::Places,
                     "events" => Tab::Events,
-                    "duplicates" => Tab::Duplicates,
+                    "duplicates" | "lookalikes" => Tab::Duplicates,
                     "locked" => Tab::Locked,
-                    _ => return Err("tab is photos, favourites, albums, people, places, events, duplicates or locked".into()),
+                    _ => return Err("tab is photos, favourites, albums, people, places, events, duplicates, lookalikes or locked".into()),
                 };
                 self.go(t);
+                // `lookalikes` opens Duplicates on its Look-alikes tab (card 218); `duplicates` on Exact copies.
+                if t == Tab::Duplicates {
+                    self.dups.tab = usize::from(s("tab") == "lookalikes");
+                }
             }
             "home:photos:select" => {
                 self.clear_selection();
