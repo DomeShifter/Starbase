@@ -412,6 +412,10 @@ impl Home {
         }
         house::target(ui.ctx(), &format!("item:{}", self.label_of(item)), resp.rect);
         if let Item::File(id) = item {
+            // Kanban's old board list named its rows this way; browser tests still find boards by it.
+            if self.view == Some(View::Kind("board")) {
+                house::target(ui.ctx(), &format!("kanban:open:{id}"), resp.rect);
+            }
             self.tile_rects.insert(id.clone(), resp.rect);
         }
         // Only on a click: worked out for every item drawn, this was the whole listing's search
@@ -420,7 +424,10 @@ impl Home {
             let order = self.order();
             self.select_click(ui, item, resp, &order);
         }
-        if resp.double_clicked() {
+        // App homes (the file-type pages) open a file with one click (card 149); Drive keeps
+        // click to select and double click to open. Ctrl/Shift clicks still only select.
+        let one_click = matches!(self.view, Some(View::Kind(_))) && resp.clicked() && !ui.input(|i| i.modifiers.any());
+        if resp.double_clicked() || one_click {
             self.activate(ui.ctx(), item);
         }
         if resp.drag_started() {
@@ -1056,9 +1063,16 @@ impl Home {
             // Other files: Drive's preview over the list (pictures, PDFs, sound, films, text; else
             // "No preview available" with Download).
             Item::File(id) => {
+                // The Kanban home (card 235): a board opens here, as a sheet does from the Sheets home.
+                if self.view == Some(View::Kind("board")) && self.file(id).is_some_and(|f| is_board(&f.name)) {
+                    self.pending_board = Some(id.clone());
+                    #[cfg(target_arch = "wasm32")]
+                    self.open_board_from_home(ctx);
+                    return;
+                }
                 #[cfg(target_arch = "wasm32")]
                 if let Some(f) = self.file(id) {
-                    let param = if super::kanban::is_board(&f.name) {
+                    let param = if is_board(&f.name) {
                         Some("board")
                     } else if super::notes::is_notebook(&f.name) {
                         Some("notes")
@@ -1150,9 +1164,14 @@ pub(super) fn browser_drawn(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("avif"))
 }
 
+/// A Kanban board file (`.kanban`).
+pub(super) fn is_board(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban"))
+}
+
 /// The icon of a file's type.
 pub(super) fn kind_icon(name: &str) -> &'static str {
-    if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban")) {
+    if is_board(name) {
         return "starkanban";
     }
     if super::notes::is_notebook(name) {
@@ -1284,6 +1303,7 @@ impl Home {
         let label = match kind {
             "sheet" => "New spreadsheet",
             "doc" => "New document",
+            "board" => "New board",
             _ => "New presentation",
         };
         let Some(root) = self.mine_root().map(str::to_string) else { return };
@@ -1291,19 +1311,32 @@ impl Home {
             let icon = match kind {
                 "sheet" => "note_add",
                 "doc" => "description",
+                "board" => "starkanban",
                 _ => "slideshow",
             };
             let mut button = egui::Button::new(RichText::new(label).size(house::BODY));
             if let Some(img) = crate::icons::icon(icon) {
                 button = egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), RichText::new(label).size(house::BODY));
             }
-            let enabled = kind != "slides" || self.store.has_slides();
+            // Boards are made in the browser app only (Kanban is web-only).
+            let enabled = match kind {
+                "slides" => self.store.has_slides(),
+                "board" => cfg!(target_arch = "wasm32"),
+                _ => true,
+            };
             let response = ui.add_enabled(enabled, button.min_size(vec2(0.0, 36.0)).corner_radius(18));
             house::target(ui.ctx(), "kind:new", response.rect);
+            if kind == "board" {
+                house::target(ui.ctx(), "kanban:new-board", response.rect);
+            }
             if response.clicked() {
                 match kind {
                     "sheet" => self.new_file(&root, false),
                     "doc" => self.new_file(&root, true),
+                    #[cfg(target_arch = "wasm32")]
+                    "board" => self.new_kanban(&root),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    "board" => {}
                     _ => {
                         if let Err(e) = self.store.new_presentation(&root) {
                             self.error = Some(e);

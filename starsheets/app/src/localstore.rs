@@ -839,13 +839,19 @@ pub(crate) fn answer(root: &Path, data: &Path, method: Method, url: &str, body: 
                     Err(e) => refuse(500, &format!("Couldn't move it to the Trash: {e}")),
                 },
                 (Method::Get, ["thumb"]) => {
-                    if opens_with(&name, false) != OpensWith::Sheets || m.len() > THUMB_MAX {
+                    let board = name.to_lowercase().ends_with(".kanban");
+                    if (opens_with(&name, false) != OpensWith::Sheets && !board) || m.len() > THUMB_MAX {
                         return refuse(404, "no picture");
                     }
-                    let drawn = fs::read(&path)
-                        .map_err(|e| e.to_string())
-                        .and_then(|b| gridcraft_engine::io::open_bytes(&name, &b).map_err(|e| e.to_string()))
-                        .and_then(|(wb, _)| starsheets_sync::thumb::draw(&wb));
+                    let drawn = fs::read(&path).map_err(|e| e.to_string()).and_then(|b| {
+                        if board {
+                            starsheets_sync::thumb::draw_board(&b)
+                        } else {
+                            gridcraft_engine::io::open_bytes(&name, &b)
+                                .map_err(|e| e.to_string())
+                                .and_then(|(wb, _)| starsheets_sync::thumb::draw(&wb))
+                        }
+                    });
                     match drawn {
                         Ok(png) => Ok((200, png)),
                         Err(e) => refuse(404, &e),
@@ -1182,6 +1188,14 @@ mod tests {
         fs::write(root.join("t.csv"), b"Name,Amount\nRent,1200\n").unwrap();
         let (s, b) = answer(&root, &root, Method::Get, &format!("api/files/{}/thumb", enc("t.csv")), None).unwrap();
         assert_eq!((s, &b[1..4]), (200, &b"PNG"[..]));
+        // Card 235: a Kanban board gets a picture too.
+        fs::write(
+            root.join("Plan.kanban"),
+            br#"{"columns":[{"name":"To do","limit":null,"cards":[{"title":"Write","description":"","label":""}]}]}"#,
+        )
+        .unwrap();
+        let (s, b) = answer(&root, &root, Method::Get, &format!("api/files/{}/thumb", enc("Plan.kanban")), None).unwrap();
+        assert_eq!((s, &b[1..4]), (200, &b"PNG"[..]), "a board's picture");
         let _ = fs::remove_dir_all(&root);
     }
 

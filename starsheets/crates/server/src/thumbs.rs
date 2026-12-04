@@ -127,13 +127,16 @@ pub fn forget(store: &Store, file: &str) {
     let _ = std::fs::remove_file(d.join(format!("{file}.ver")));
 }
 
-/// Opens a spreadsheet file's bytes (xlsx, csv, ods…) and draws it.
+/// Opens a spreadsheet file's bytes (xlsx, csv, ods…) or a Kanban board's and draws it.
 pub fn from_bytes(name: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
     // Each waiting request holds its file's bytes (up to MAX_READ): past a few, say "not now"
     // (the app shows a plain icon and asks again another time).
     let waiting = Waiting::enter(&WAITING)?;
     let _one = DRAWING.lock().unwrap_or_else(|e| e.into_inner());
     drop(waiting);
+    if crate::store::is_board(name) {
+        return starsheets_sync::thumb::draw_board(bytes);
+    }
     let mut s = gridcraft_engine::Session::new();
     let b64 = gridcraft_engine::io::base64_encode(bytes);
     s.execute("file.open", serde_json::json!({ "name": name, "base64": b64 })).map_err(|e| e.to_string())?;
