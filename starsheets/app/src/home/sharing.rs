@@ -223,7 +223,12 @@ pub(super) fn sharing_columns(w: f32, panel_open: bool) -> Vec<(&'static str, f3
         vec![("Name", 0.0, name), ("Who has access", name, w - name)]
     } else {
         let (name, who, loc) = ((w * 0.3).round(), (w * 0.4).round(), (w * 0.15).round());
-        vec![("Name", 0.0, name), ("Who has access", name, who), ("Location", name + who, loc), ("Last modified", name + who + loc, w - name - who - loc)]
+        vec![
+            ("Name", 0.0, name),
+            ("Who has access", name, who),
+            ("Location", name + who, loc),
+            ("Last modified", name + who + loc, w - name - who - loc),
+        ]
     }
 }
 

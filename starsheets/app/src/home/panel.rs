@@ -306,7 +306,13 @@ impl Home {
                         link_row(ui, "Anyone signed in with the link", sub, "sharing:linkoff", ShareAct::LinkOff);
                     }
                     if share.public {
-                        link_row(ui, "Public link", "Anyone on the internet with the address · no sign-in".into(), "sharing:publicoff", ShareAct::PublicOff);
+                        link_row(
+                            ui,
+                            "Public link",
+                            "Anyone on the internet with the address · no sign-in".into(),
+                            "sharing:publicoff",
+                            ShareAct::PublicOff,
+                        );
                     }
                     if !share.people.is_empty() {
                         heading(ui, &format!("People ({})", share.people.len()));

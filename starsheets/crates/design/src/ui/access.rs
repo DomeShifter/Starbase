@@ -9,7 +9,11 @@ use egui::{Align2, Color32, FontId, Painter, Rect, Stroke, pos2, vec2};
 /// text passes 4.5:1 on the fill in both.
 pub fn warn_colours(look: &Look) -> (Color32, Color32) {
     let dark = look.card.r() < 128;
-    if dark { (Color32::from_rgb(0x4A, 0x3B, 0x10), Color32::from_rgb(0xF6, 0xD7, 0x7A)) } else { (Color32::from_rgb(0xFB, 0xEF, 0xC5), Color32::from_rgb(0x6B, 0x46, 0x00)) }
+    if dark {
+        (Color32::from_rgb(0x4A, 0x3B, 0x10), Color32::from_rgb(0xF6, 0xD7, 0x7A))
+    } else {
+        (Color32::from_rgb(0xFB, 0xEF, 0xC5), Color32::from_rgb(0x6B, 0x46, 0x00))
+    }
 }
 
 /// Up to `max` avatars for `names` (overlapping a little), then a "+N" circle for the rest,

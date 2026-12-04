@@ -396,7 +396,15 @@ pub const SHEET_MAX: f32 = 0.45;
 /// The side panel on a narrow window (card 236): a sheet across the bottom of `area`, no taller
 /// than [`SHEET_MAX`] of it, on its own layer over the content, with the same header (title and
 /// close ×) as [`side_panel`]. Same arguments and result; it never pushes and has no grip.
-pub fn bottom_sheet<R>(ctx: &egui::Context, look: &Look, id: &str, title: &str, area: Rect, open: &mut bool, body: impl FnOnce(&mut Ui) -> R) -> SideOut<R> {
+pub fn bottom_sheet<R>(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    area: Rect,
+    open: &mut bool,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> SideOut<R> {
     let mut out = SideOut { inner: None, rect: Rect::NOTHING, close: None, grip: None, pushed: false, width: area.width(), changed: false };
     if !*open {
         return out;
@@ -449,3 +457,9 @@ fn panel_header(c: &mut Ui, look: &Look, title: &str) -> Option<Response> {
     c.add_space(space::S);
     close
 }
+starsheets-check[ct105/b236]: cargo fmt -p starsheets -p starbase-design; echo fmt=$?
+cargo clippy -q -p starsheets -p starbase-design --target wasm32-unknown-unknown -- -D warnings 2>&1 | grep -v 'deprecated\|^ *-->\s*upstream' ; echo clippy=${PIPESTATUS[0]}
+cargo test -q -p starsheets home:: 2>&1 | tail -40; echo test=${PIPESTATUS[0]}
+cargo test -q -p starbase-design 2>&1 | tail -15; echo dtest=${PIPESTATUS[0]}
+echo @@FMT
+for f in app/src/home/actions.rs app/src/home/items.rs app/src/home/mod.rs app/src/home/panel.rs app/src/home/sharing.rs app/src/home/test.rs app/src/home/undo.rs crates/design/src/ui.rs crates/design/src/ui/access.rs crates/design/src/ui/side_panel.rs; do echo "@@FILE $f"; cat $f; done took 672s

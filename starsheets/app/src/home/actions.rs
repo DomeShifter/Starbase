@@ -4,6 +4,9 @@
 use super::*;
 use starbase_clipboard::PasteRoute;
 
+/// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
+pub(super) type DetailRows = (String, Vec<('static str, String)>, Vec<String>);
+
 impl Home {
     pub(super) fn item_menu(&mut self, ui: &mut Ui, item: &Item) {
         house::menu(ui, 280.0);
@@ -638,14 +641,12 @@ impl Home {
 
     /// Details: what it is, where, whose, how big, when it changed and by whom, who can open it:
     /// (title, the rows, the who-has-access lines). None when the item is gone.
-    pub(super) fn detail_rows(&self, item: &Item, access: Option<&Json>) -> Option<(String, Vec<(&'static str, String)>, Vec<String>)> {
+    pub(super) fn detail_rows(&self, item: &Item, access: Option<&Json>) -> Option<DetailRows> {
         let mut rows: Vec<(&'static str, String)> = Vec::new();
         let title;
         match item {
             Item::File(id) => {
-                let Some(f) = self.file(id).cloned() else {
-                    return None;
-                };
+                let f = self.file(id).cloned()?;
                 title = f.name.clone();
                 let ext = f.name.rsplit_once('.').map_or("xlsx".to_string(), |(_, e)| e.to_lowercase());
                 rows.push(("Type", format!("Spreadsheet (.{ext})")));
@@ -679,9 +680,7 @@ impl Home {
                 }
             }
             Item::Folder(p) => {
-                let Some(f) = self.folder(p).cloned() else {
-                    return None;
-                };
+                let f = self.folder(p).cloned()?;
                 title = self.folder_label(p);
                 rows.push(("Type", "Folder".into()));
                 if p.contains('/') || !self.accounts {
