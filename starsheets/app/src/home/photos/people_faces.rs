@@ -340,7 +340,7 @@ impl PhotoMode {
                     let mut t = std::mem::take(&mut self.alb.ppl.pages.jump_text);
                     let f = starbase_design::ui::text_field(
                         ui,
-                        &look,
+                        look,
                         "faces-jump-to",
                         &mut t,
                         &format!("Face number (1–{})", vscroll::thousands(total as u64)),
