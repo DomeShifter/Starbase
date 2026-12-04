@@ -944,7 +944,7 @@ pub(in crate::home) mod tests {
         assert_eq!(head["reason"], "Only people who can change this folder can share it");
     }
 
-    /// Card 170: a folder with nothing in it says "Empty" on the chip row and has no count line;
+    /// Card 170: a folder with nothing in it keeps its access chip and says "Empty folder" on the count line;
     /// the owner of a view-only folder whose account was removed is said so, never blank.
     #[test]
     fn kittest_empty_folder_and_removed_owner() {
@@ -952,10 +952,10 @@ pub(in crate::home) mod tests {
         home.folders.push(FolderRow { path: "a/empty".into(), ..Default::default() });
         home.view = Some(View::Mine("a/empty".into()));
         let h = row_ui(home);
-        assert!(h.query_by_label("Empty").is_some());
+        assert!(h.query_by_label("Empty folder").is_some());
         assert!(h.query_by_label("0 items").is_none());
-        assert_eq!(h.state().head_shown["chip"], "Empty");
-        assert!(h.state().head_shown["count"].is_null());
+        assert_eq!(h.state().head_shown["chip"], "Only you");
+        assert_eq!(h.state().head_shown["count"], "Empty folder");
         let mut home = seeded();
         home.accounts = true;
         home.folders.push(FolderRow { path: "gone/x".into(), owner: "gone".into(), role: "view".into(), ..Default::default() });
