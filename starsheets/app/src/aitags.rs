@@ -116,17 +116,9 @@ pub(crate) fn tagging_progress(state: &Json) -> Option<String> {
     Some(format!("Tagged {} of {} pictures ({} {}).", group(done), group(all), group(tags), if tags == 1 { "tag" } else { "tags" }))
 }
 
-/// 12345 → "12,345".
+/// 12345 → "12,345" (the shared one, `starbase_design::vscroll::thousands`).
 fn group(n: u64) -> String {
-    let s = n.to_string();
-    let mut out = String::new();
-    for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
+    starbase_design::vscroll::thousands(n)
 }
 
 /// Draws the part. `blocked` = the dialog is waiting for an answer; `face_busy` = a face model
