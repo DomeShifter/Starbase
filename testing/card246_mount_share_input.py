@@ -26,7 +26,7 @@ from starbase_ui import Session, dig  # noqa: E402
 
 FETCH = """async ([m, p, b]) => { const r = await fetch(p, {method: m, headers: {'Content-Type': 'application/json'},
  body: b === null ? undefined : JSON.stringify(b)}); let j = null; try { j = await r.json(); } catch (e) {} return [r.status, j]; }"""
-RAW = """async (p) => { const r = await fetch(p); const b = new Uint8Array(await r.arrayBuffer());
+RAW = """async (p) => { const r = await fetch(p.startsWith('/') ? p : '/' + p); const b = new Uint8Array(await r.arrayBuffer());
  let s = ''; for (const x of b) s += String.fromCharCode(x); return [r.status, btoa(s)]; }"""
 ROOT = "ada/starbase-mounts/Linked"
 SUB = ROOT + "/Sub"
@@ -61,8 +61,18 @@ def main():
         x = s.snapshot() or {}
         return {**x, **(x.get("shell") or {})}
 
+    def leaks(x, p=""):
+        # Every value holding the mount directory, except the shared folder's own id (its owner
+        # path, as for every shared folder: see the PR body) and paths inside it.
+        if isinstance(x, dict):
+            return [h for k, v in x.items() for h in leaks(v, f"{p}.{k}")] + [f"{p} key {k}" for k in x if MOUNT in str(k) and not str(k).startswith(SUB)]
+        if isinstance(x, list):
+            return [h for i, v in enumerate(x) for h in leaks(v, f"{p}[{i}]")]
+        return [f"{p}={x}"] if MOUNT in str(x) and not str(x).startswith(SUB) else []
+
     def screen_clean(s, where):
-        ok(f"bob: no mount path on screen ({where})", MOUNT not in str(s.snapshot()), str(s.snapshot())[:200])
+        snap = s.snapshot()
+        ok(f"bob: no mount path on screen ({where})", not leaks(snap), leaks(snap)[:5])
 
     ids, token = {}, None
     with Session(br, testn=a.testn) as s:
@@ -93,7 +103,11 @@ def main():
         call = api(s)
         st_, shared = call("GET", "api/files", None)
         text = str(shared)
-        ok("bob: the server never sends the mount path", MOUNT not in text, text[:200])
+        ok("bob: the server sends no mount path beyond the shared folder's id", not leaks(shared), leaks(shared)[:5])
+        rows = {f.get("id"): f.get("name") for f in (shared or {}).get("files", [])}
+        ok("bob: both shared files are in his list", rows.get(ids.get(BOARD)) == BOARD and rows.get(ids.get(DOC)) == DOC, rows)
+        st_, sub = call("GET", "api/files?folder=" + urllib.parse.quote(SUB), None)
+        ok("bob opens the shared folder Sub: only Inside.txt", st_ == 200 and [f.get("name") for f in (sub or {}).get("files", [])] == ["Inside.txt"], (st_, str(sub)[:200]))
         ok("bob: never sees the sibling", SECRET not in text, text[:200])
         screen_clean(s, "drive")
         # Smoke: click into the file list, type in search, wheel-scroll.
@@ -132,7 +146,7 @@ def main():
         s.open("docs", path=f"/docs/?file={ids.get(DOC)}&test"); time.sleep(3)
         ok("bob's text is there after reopening", s.wait_for(lambda: word in (st(s).get("text") or ""), secs=20), (st(s).get("text") or "")[:120])
         # Edit the board in Kanban.
-        s.open("drive", path=f"/?board={ids.get(BOARD)}&test"); time.sleep(4)
+        s.open("drive", path=f"/?test&board={ids.get(BOARD)}"); time.sleep(4)
         tg = lambda: s.snapshot("targets") or {}  # noqa: E731
         ok("the board opens for bob", s.wait_for(lambda: "kanban:add:0" in tg(), secs=30), sorted(k for k in tg() if k.startswith("kanban"))[:10])
         s.click("kanban:add:0", expect=lambda: "kanban:card-title" in tg())

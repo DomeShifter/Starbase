@@ -984,6 +984,21 @@ impl Store {
         self.save_folders(&folders)
     }
 
+    /// One file's row as the full list gives it (card 246: a file shared from someone's linked
+    /// folder, which the walk never reaches, still shows in "Shared with me").
+    pub fn file_row(&self, id: &str, path: &str) -> Option<Value> {
+        let full = self.safe_file(path)?;
+        let m = fs::metadata(&full).ok().filter(fs::Metadata::is_file)?;
+        let (secs, ns) = mtime(&m);
+        let version = format!("{ns:x}-{:x}", m.len());
+        let mut row = json!({
+            "id": id, "name": base_of(path), "folder": parent_of(path), "modified": secs,
+            "size": m.len(), "version": version,
+        });
+        add_notebook_count(&mut row, path, &full, &version, m.len());
+        Some(row)
+    }
+
     /// Spreadsheet files and folders as paths relative to the store, skipping hidden ones.
     /// Same order as Python's os.walk with sorted folders.
     pub fn walk(&self) -> (Vec<String>, Vec<String>) {
