@@ -170,10 +170,8 @@ impl WordCount {
         // Settings opens in Drive for now (as the account menu's Settings row does); its Spelling
         // section holds "Language for new documents".
         #[cfg(target_arch = "wasm32")]
-        if open_settings {
-            if let Some(w) = web_sys::window() {
-                let _ = w.location().set_href(&starbase_design::account::drive_address(starbase_design::account::Action::Settings));
-            }
+        if open_settings && let Some(w) = web_sys::window() {
+            let _ = w.location().set_href(&starbase_design::account::drive_address(starbase_design::account::Action::Settings));
         }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = open_settings;
