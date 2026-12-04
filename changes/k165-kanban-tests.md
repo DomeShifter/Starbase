@@ -1,0 +1,1 @@
+Kanban's board model, merge and notice tests now run in every normal check (they only compiled in the browser build before), and a guard fails when a browser-only file gains tests that never run. Nine Kanban page tests still need the browser build; they are listed in the guard as a ratchet.
