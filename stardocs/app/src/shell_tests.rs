@@ -200,7 +200,8 @@ fn own_commands_run_through_the_test_hook() {
     assert_eq!(shell.test_command(app, None, "stardocs.words", json!({})), Ok(json!(true)));
     assert!(shell.test_command(app, None, "format.bold", json!({})).is_err(), "only StarDocs' own commands");
     steps(&mut h, 2);
-    assert_eq!(h.state_mut().state()["wordCountShown"], true);
+    // The details bar starts on (never stored = on), so the command turns it off.
+    assert_eq!(h.state_mut().state()["wordCountShown"], false);
 }
 
 #[test]
@@ -1595,7 +1596,7 @@ fn details_bar_shows_page_count_and_language_on_a_new_document() {
 fn details_bar_hides_the_page_item_in_web_layout() {
     let mut h = window(1280.0);
     h.get_by_label("Page 1 of 1");
-    h.state_mut().app.run("view.printLayout", json!({})).unwrap();
+    h.state_mut().app.run("view.webLayout", json!({})).unwrap();
     h.run();
     assert!(h.query_by_label("Page 1 of 1").is_none(), "web layout has no page item");
     h.get_by_label_contains("0 words");
