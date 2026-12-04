@@ -252,7 +252,7 @@ impl PhotoMode {
             if to_check > 0 {
                 let r = ui
                     .add(house::quiet_with(Some("warning"), &format!("{} to check", vscroll::thousands(to_check as u64)), false))
-                    .on_hover_text(to_check_tip(to_check, &who_label(&c.name)));
+                    .on_hover_text(to_check_tip(to_check, who_label(&c.name)));
                 house::target(ctx, "people:to-check", r.rect);
                 check = r.clicked();
             }
