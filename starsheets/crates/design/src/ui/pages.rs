@@ -27,6 +27,17 @@ pub fn loading_page(ui: &mut Ui, look: &Look, line: &str) -> Vec<(String, egui::
     vec![("page:loading".to_string(), at)]
 }
 
+/// A small spinner with a dim "Loading…" beside it: one value inside a panel or grid cell is
+/// still coming.
+pub fn loading_line(ui: &mut Ui, look: &Look) -> egui::Response {
+    let line = "Loading…";
+    ui.horizontal(|ui| {
+        ui.add(egui::Spinner::new().size(text::BODY).color(look.dim));
+        ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+    })
+    .response
+}
+
 /// Height of one [`loading_rows`] row.
 const ROW: f32 = 48.0;
 const ROW_BARS: [f32; 4] = [260.0, 180.0, 320.0, 220.0];
