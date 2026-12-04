@@ -329,7 +329,7 @@ impl PhotoMode {
                 house::target(ctx, "people:faces-sort-menu", ui.min_rect());
             });
             if total > PAGE {
-                let r = ui.add(starbase_design::ui::dropdown_button(&look, None, "Jump to…", 0.0));
+                let r = ui.add(starbase_design::ui::dropdown_button(look, None, "Jump to…", 0.0));
                 house::target(ctx, "people:faces-jump", r.rect);
                 egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     house::menu(ui, 220.0);
