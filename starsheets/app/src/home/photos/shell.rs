@@ -325,6 +325,7 @@ pub(in crate::home) fn picture_nodes(folders: &[(String, Kind, Access)], counts:
                 count: total(p),
                 load: foldertree::Load::Ready,
                 has_children: kept.iter().any(|(q, ..)| q != p && under(q, p)),
+                colour: None,
             }
         })
         .collect()
