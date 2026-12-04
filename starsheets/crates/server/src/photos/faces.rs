@@ -135,7 +135,7 @@ pub const IGNORED: i64 = 3;
 /// `faces.hidden`: "not a face" (a doll, a poster): out of People until someone says it is one.
 pub const NOT_FACE: i64 = 4;
 /// SQL: a face People shows and groups (not ignored, not "not a face").
-const SHOWN: &str = "hidden IN (0, 2)";
+pub(super) const SHOWN: &str = "hidden IN (0, 2)";
 
 /// How much two boxes (x, y, w, h) overlap: intersection over union, 0..1.
 pub fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {

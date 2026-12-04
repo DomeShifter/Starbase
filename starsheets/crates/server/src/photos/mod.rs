@@ -59,6 +59,7 @@ pub mod ml;
 pub mod model;
 pub mod people;
 mod people_merge;
+mod people_page;
 pub mod progress;
 pub mod raw;
 pub mod routes;
@@ -342,6 +343,8 @@ pub struct Photos {
     scan_now: Mutex<HashMap<String, scan_now::Run>>,
     /// The last full rescan: (started, seconds it took, files found).
     last_scan: Mutex<Option<(u64, f64, usize)>>,
+    /// People: each face's "how sure" value per person (people_page.rs).
+    sure: Mutex<people_page::SureCache>,
     scanning: AtomicBool,
     /// Scans finished (from 1, so the first list after start-up runs `give_mount_ids`), and the
     /// count `give_mount_ids` last ran at.
@@ -533,6 +536,7 @@ impl Photos {
             looked: Mutex::default(),
             scan_now: Mutex::default(),
             last_scan: Mutex::new(None),
+            sure: Mutex::default(),
             scanning: AtomicBool::new(false),
             scans_finished: AtomicU64::new(1),
             mount_ids_at: AtomicU64::new(0),
