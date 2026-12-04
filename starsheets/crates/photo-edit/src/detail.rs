@@ -66,6 +66,21 @@ pub fn apply(img: &mut RgbaImage, e: &Edits, f: &Frame) {
     }
 }
 
+/// How far (in drawn pixels) the Detail sliders of `e` look at neighbours: a part rendered on
+/// its own needs this many real pixels around it to match the whole photo exactly.
+pub fn reach(e: &Edits, scale: f32) -> u32 {
+    let s = scale.clamp(1e-3, 1.0);
+    let mut m = 0usize;
+    if e.noise > 0 {
+        let n = e.noise.clamp(0, 100) as f32 / 100.0;
+        m += 2 * (((2.0 + 2.0 * n) * s).round() as usize).max(1);
+    }
+    if e.sharpen > 0 {
+        m += ((e.sharpen_radius * s).max(0.3) * 3.0).ceil().max(1.0) as usize;
+    }
+    m as u32 + 1
+}
+
 fn luma(p: &[u8]) -> f32 {
     (0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32) / 255.0
 }
@@ -81,7 +96,7 @@ fn box_blur(s: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
     for y in 0..h {
         let row = &s[y * w..(y + 1) * w];
         let o = &mut t[y * w..(y + 1) * w];
-        let mut acc = row[0] * (r as f32 + 1.0);
+        let mut acc = row[0] * r as f32;
         for i in 0..r {
             acc += row[i.min(w - 1)];
         }
@@ -92,7 +107,7 @@ fn box_blur(s: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
         }
     }
     let mut o = vec![0f32; s.len()];
-    let mut acc: Vec<f32> = t[..w].iter().map(|v| v * (r as f32 + 1.0)).collect();
+    let mut acc: Vec<f32> = t[..w].iter().map(|v| v * r as f32).collect();
     for y in 0..r {
         let ro = y.min(h - 1) * w;
         for x in 0..w {

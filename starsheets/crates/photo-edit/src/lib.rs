@@ -73,6 +73,11 @@ pub fn detail(part: &mut RgbaImage, e: &Edits, f: &Frame) {
     detail::apply(part, &sanitize(e), f);
 }
 
+/// The margin (drawn pixels) a part needs around it for `detail` to match the whole render.
+pub fn detail_margin(e: &Edits, scale: f32) -> u32 {
+    detail::reach(&sanitize(e), scale)
+}
+
 /// The size `render` gives for a `w` × `h` image (both at least 1 when `w` and `h` are).
 pub fn output_size(w: u32, h: u32, e: &Edits) -> (u32, u32) {
     if w == 0 || h == 0 {

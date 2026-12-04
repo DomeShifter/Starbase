@@ -66,7 +66,9 @@ fn a_part_rendered_at_100_matches_the_whole_save() {
     let e = Edits { contrast: 15, saturation: 10, ..all_detail() };
     let whole = render(&img, &e);
     let base = render_base(&img, &e);
-    let (x, y, w, h, m) = (70u32, 40u32, 90u32, 70u32, 12u32);
+    let m = starbase_photo_edit::detail_margin(&e, 1.0);
+    assert!(m <= 40, "margin {m}");
+    let (x, y, w, h) = (70u32, 40u32, 90u32, 70u32);
     let mut part = image::imageops::crop_imm(&base, x - m, y - m, w + 2 * m, h + 2 * m).to_image();
     detail(&mut part, &e, &Frame { full_w: 240, full_h: 160, x0: x - m, y0: y - m, scale: 1.0 });
     let mut worst = 0;

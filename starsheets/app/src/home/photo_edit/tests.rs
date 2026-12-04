@@ -275,7 +275,7 @@ fn a_group_reset_puts_back_only_its_group() {
     let light: Vec<&str> = snap["rail"][2]["changes"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
     assert!(light.ends_with(&["Contrast +30", "Shadows -10"]), "the Light dot lists its changes (after any saved ones): {light:?}");
     assert_eq!(snap["rail"][3]["changes"], json!(["Saturation +25", "Tint +5"]));
-    assert_eq!(snap["rail"][4]["changes"], json!([]), "no dot on Filters");
+    assert_eq!(snap["rail"][5]["changes"], json!([]), "no dot on Filters");
     h.get_by_label("Reset Light").click();
     h.run();
     let e = &h.state().ed.edits;
@@ -543,10 +543,10 @@ fn the_rail_tools_have_icons_and_keys_and_compare_toggles() {
         assert_eq!(h.state().ed.tab, tab, "{key:?}");
     }
     assert!(["auto_awesome", "crop", "light_mode", "palette", "photo_filter"].iter().all(|n| crate::icons::has(n)));
-    // The rail: one item per tool, Detail not yet (card 98 slice 2).
+    // The rail: one item per tool (Detail since card 98 slice 2).
     let labels: Vec<String> =
         h.state().ed.test_state()["rail"].as_array().unwrap().iter().map(|t| t["label"].as_str().unwrap().to_string()).collect();
-    assert_eq!(labels, ["Quick fix", "Crop", "Light", "Colour", "Filters"]);
+    assert_eq!(labels, ["Quick fix", "Crop", "Light", "Colour", "Detail", "Filters"]);
     h.get_by_label("Quick fix").click();
     h.run();
     assert_eq!(h.state().ed.tab, Tool::Quick, "a click on the rail opens the tool");
@@ -753,4 +753,49 @@ fn esc_without_edits_closes_at_once() {
     h.run();
     assert_eq!(h.state().ed.ask, None);
     assert_eq!(h.state().out, vec![Outcome::Closed]);
+}
+
+#[test]
+fn detail_reset_puts_back_only_detail_and_undoes() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    for (k, v) in [("sharpen", 40), ("grain", 10), ("contrast", 20)] {
+        h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": k, "value": v})).unwrap();
+    }
+    h.key_press(Key::D);
+    h.run();
+    assert_eq!(h.state().ed.tab, Tool::Detail);
+    let snap = h.state().ed.test_state();
+    let changes: Vec<&str> = snap["rail"][4]["changes"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+    assert!(changes.len() >= 2, "the Detail dot lists its changes: {changes:?}");
+    h.get_by_label("Reset Detail").click();
+    h.run();
+    let e = &h.state().ed.edits;
+    assert_eq!((e.sharpen, e.grain, e.contrast), (0, 0, 20), "Detail is back, Light untouched");
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!((h.state().ed.edits.sharpen, h.state().ed.edits.grain), (40, 10), "Undo in the strip");
+}
+
+#[test]
+fn the_zoom_switch_and_header_sizes() {
+    let mut h = harness(reply(true, &[]));
+    h.run();
+    assert_eq!(h.state().ed.test_state()["zoom"], "fit");
+    h.get_by_label("100 %").click();
+    h.run();
+    assert_eq!(h.state().ed.test_state()["zoom"], "100", "the switch picks 100 %");
+    h.get_by_label("Fit").click();
+    h.run();
+    assert_eq!(h.state().ed.test_state()["zoom"], "fit");
+    // The real size from a file header: PNG and a baseline JPEG.
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+    png.extend(3000u32.to_be_bytes());
+    png.extend(2000u32.to_be_bytes());
+    png.extend([8, 6, 0, 0, 0]);
+    assert_eq!(super::zoom::header_dims(&png), Some((3000, 2000)));
+    let jpg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 0, 0, 0xFF, 0xC0, 0, 17, 8, 0x0F, 0xA0, 0x17, 0x70, 3, 0, 0, 0];
+    assert_eq!(super::zoom::header_dims(&jpg), Some((6000, 4000)));
+    assert_eq!(super::zoom::header_dims(b"GIF89a"), None);
 }
