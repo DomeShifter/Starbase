@@ -26,6 +26,7 @@ const FACE: f32 = 96.0;
 const GAP: f32 = 12.0;
 const ROW: f32 = FACE + GAP;
 /// The tabs: Photos first, always.
+#[cfg_attr(not(test), allow(dead_code))] // the default tab; tests name it
 pub const PHOTOS: usize = 0;
 pub const FACES: usize = 1;
 
@@ -123,7 +124,7 @@ impl Pages {
     }
 
     /// "N to check": the Faces tab, least sure first, at the top.
-    pub fn to_check_clicked(&mut self) {
+    pub fn open_to_check(&mut self) {
         self.tab = FACES;
         self.set_sort(Sort::Sure);
     }
@@ -158,6 +159,7 @@ impl Pages {
     }
 
     /// Faces held now.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the web test hook
     pub fn held(&self) -> usize {
         self.pages.values().map(Vec::len).sum()
     }
@@ -190,6 +192,7 @@ impl Pages {
         format!("api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}", crate::store::enc(&self.person), page * PAGE, self.sort.key())
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the web test hook
     pub fn test_state(&self) -> Json {
         json!({"tab": if self.tab == FACES { "faces" } else { "photos" }, "sort": self.sort.key(), "faces_total": self.faces_total,
             "photos_total": self.photos_total, "to_check": self.to_check, "total": self.total, "held": self.held(),
@@ -240,7 +243,8 @@ impl PhotoMode {
     /// "Photos 511 | Faces 422" and, when some are, "⚠ 12 to check" beside them.
     pub(super) fn person_tabs(&mut self, ui: &mut Ui, ctx: &egui::Context, c: &Card) {
         let pg = &self.alb.ppl.pages;
-        let labels = [format!("Photos {}", vscroll::thousands(pg.photos_total as u64)), format!("Faces {}", vscroll::thousands(pg.faces_total as u64))];
+        let labels =
+            [format!("Photos {}", vscroll::thousands(pg.photos_total as u64)), format!("Faces {}", vscroll::thousands(pg.faces_total as u64))];
         let (to_check, mut tab) = (pg.to_check, pg.tab);
         let mut check = false;
         let row = ui.horizontal(|ui| {
@@ -258,7 +262,7 @@ impl PhotoMode {
         let pg = &mut self.alb.ppl.pages;
         pg.tab = tab;
         if check {
-            pg.to_check_clicked();
+            pg.open_to_check();
         }
     }
 
@@ -334,7 +338,13 @@ impl PhotoMode {
                         ui.close();
                     }
                     let mut t = std::mem::take(&mut self.alb.ppl.pages.jump_text);
-                    let f = starbase_design::ui::text_field(ui, &look, "faces-jump-to", &mut t, &format!("Face number (1–{})", vscroll::thousands(total as u64)));
+                    let f = starbase_design::ui::text_field(
+                        ui,
+                        &look,
+                        "faces-jump-to",
+                        &mut t,
+                        &format!("Face number (1–{})", vscroll::thousands(total as u64)),
+                    );
                     house::target(ctx, "people:faces-jump-field", f.rect);
                     if f.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         if let Ok(n) = t.trim().replace(',', "").parse::<usize>() {
@@ -583,7 +593,7 @@ mod tests {
         p.open("8");
         assert_eq!((p.tab, p.sort, p.held()), (PHOTOS, Sort::Sure, 0));
         p.open("8");
-        p.to_check_clicked();
+        p.open_to_check();
         assert_eq!((p.tab, p.sort), (FACES, Sort::Sure));
     }
 
