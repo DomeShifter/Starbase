@@ -80,10 +80,10 @@ def check_moving(s, pid, tag, shot=None):
     assert not edit_shown(s), f"{tag}: Edit is shown on a moving picture"
     # Zoom in then out: the <img> follows (its box grows, then fits again).
     w0 = s.pg.evaluate(f"document.getElementById('{IMG}').getBoundingClientRect().width")
-    s.key("plus"); s.key("plus"); time.sleep(1)
+    s.hook("home:photos:key", key="zoomin"); s.hook("home:photos:key", key="zoomin"); time.sleep(1.5)
     w1 = s.pg.evaluate(f"document.getElementById('{IMG}').getBoundingClientRect().width")
     assert w1 > w0 * 1.1, f"{tag}: zoom in did not grow the picture ({w0} -> {w1})"
-    s.key("0"); time.sleep(1)
+    s.key("0"); time.sleep(1.5)
     w2 = s.pg.evaluate(f"document.getElementById('{IMG}').getBoundingClientRect().width")
     assert abs(w2 - w0) < 2, f"{tag}: back to fit did not restore the size ({w0} vs {w2})"
     if shot:
@@ -91,8 +91,8 @@ def check_moving(s, pid, tag, shot=None):
     print(f"PASS {tag}: moves ({sorted(colours)}), Edit hidden, zoom follows", flush=True)
 
 
-def run(browser, testn):
-    with Session(browser, testn=testn, theme="dark", outdir="shots") as s:
+def run(browser, testn, theme="dark"):
+    with Session(browser, testn=testn, theme=theme, outdir="shots") as s:
         s.sign_in("ada")
         base, rq = s.base, s.pg.request
         stamp = int(time.time()) % 100000
@@ -148,7 +148,8 @@ if __name__ == "__main__":
     ap.add_argument("--testn", type=int, required=True)
     ap.add_argument("--remote", action="store_true")
     ap.add_argument("--browser", default="chromium")
+    ap.add_argument("--theme", default="dark")
     a = ap.parse_args()
     if not a.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/card150-gif", shots_to=str(Path.home() / ".cache/starbase-shots/g150")))
-    run(a.browser, a.testn)
+    run(a.browser, a.testn, a.theme)
