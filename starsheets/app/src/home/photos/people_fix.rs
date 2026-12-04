@@ -55,7 +55,7 @@ pub struct Fix {
     /// "Sam isn't in these…": the selected pictures the dialog is about.
     pub photos: Option<Vec<String>>,
     /// The Undo bar: words, the person and faces to give back (None: no Undo), when it goes.
-    pub note: Option<(String, Option<(String, Vec<i64>)>, f64)>,
+    pub note: Option<(String, Option<Undo>, f64)>,
     /// Faces the server says left (the Photos tab's job only knows pictures).
     pub gone: Arc<Mutex<Vec<i64>>>,
     /// Test hook: the last job sent (act, faces or pictures, chunks, the name given).
@@ -84,6 +84,9 @@ pub fn remove_body(key: &str, ids: Json, name: &str) -> Json {
     let n = name.trim();
     if n.is_empty() { json!({ key: ids }) } else { json!({ key: ids, "move_to_name": n }) }
 }
+
+/// What Undo gives back: the person's id and the faces.
+pub type Undo = (String, Vec<i64>);
 
 /// The Undo bar's words.
 pub fn done_words(job: Job, n: usize, who: &str, to: &str) -> String {
@@ -314,10 +317,11 @@ mod tests {
     fn the_selection_stays_while_the_grid_scrolls_away_and_back() {
         let mut pg = pages(150);
         let mut sel: std::collections::BTreeSet<i64> = range_ids(&pg, 0, 29).into_iter().collect();
+        sel.extend(range_ids(&pg, 40, 41));
+        assert_eq!(sel.len(), 32);
         // Scrolled far away: the held pages change, the selection (face ids) does not.
         let _ = pg.plan(10_000..10_200);
         pg.drop_faces(&[2000]);
-        sel.extend(range_ids(&pg, 40, 41));
         assert_eq!(sel.len(), 32);
         assert!(sel.contains(&1000) && sel.contains(&1029));
     }

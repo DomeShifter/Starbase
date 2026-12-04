@@ -1820,8 +1820,8 @@ mod tests {
     #[test]
     fn person_menu_has_rename_not_and_hide() {
         let labels = |name, narrow| person_menu(name, narrow).into_iter().map(|m| m.1).collect::<Vec<_>>();
-        assert_eq!(labels("Sam", false), ["Rename", "Remove wrong faces", "Hide Sam"]);
-        assert_eq!(labels("", false), ["Add a name", "Remove wrong faces", "Hide this person"]);
+        assert_eq!(labels("Sam", false), ["Rename", "Check faces", "Hide Sam"]);
+        assert_eq!(labels("", false), ["Add a name", "Check faces", "Hide this person"]);
         assert_eq!(labels("Sam", true)[0], "Slideshow");
         for (icon, _, target, _) in person_menu("Sam", true) {
             assert!(crate::icons::has(icon), "icon {icon}");
