@@ -38,6 +38,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--testn", type=int, required=True)
     ap.add_argument("--browser", default="chromium")
+    ap.add_argument("--remote", action="store_true")
     a = ap.parse_args()
     br = a.browser
     fails = []
