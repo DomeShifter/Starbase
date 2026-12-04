@@ -10,7 +10,7 @@ tick 2 > "Not Fix240…" > type a name > Remove (count -2, that person now exist
 Use as profile picture (the person's cover changes); Photos tab: select 1 picture > "Fix240 isn't in these…" > Remove
 (pictures -1); ⋮ > Check faces (Faces tab, least sure first). Smoke: wheel-scroll the grid, type into the title.
 Shots <browser>-<w>-{select,dialog,cover,photos-bar,check}.png. Exit 1 on any FAIL."""
-import json, os, sys, time
+import json, os, subprocess, sys, time
 
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 WHO = "Fix240"
@@ -40,10 +40,10 @@ def main():
             if not r:
                 raise AssertionError(f"no target {t}; have {sorted(tg())[:40]}")
             if shift:
-                s.pg.keyboard.down("Shift")
+                subprocess.run(["xdotool", "keydown", "shift"])
             s.click_xy(r[0], r[1], button=button)
             if shift:
-                s.pg.keyboard.up("Shift")
+                subprocess.run(["xdotool", "keyup", "shift"])
             time.sleep(0.8)  # targets are [centre x, centre y]
 
         def api(path):
@@ -127,8 +127,8 @@ def main():
                 # Hide 2, then Undo.
                 tick(0, 1)
                 click("people:hide-selected")
-                total_changes(n0, 2, f"{tag}: Hide takes 2 faces off")
                 rec(f"{tag}: Undo bar", s.wait_for(lambda: "message-bar:action" in tg(), 10), pp().get("fix"))
+                total_changes(n0, 2, f"{tag}: Hide takes 2 faces off")
                 click("message-bar:action")
                 back = s.wait_for(lambda: faces_total() == n0, 30)
                 rec(f"{tag}: Undo gives them back", back, faces_total())
@@ -161,12 +161,16 @@ def main():
                 # Use as profile picture (right-click menu).
                 pid = person_id()
                 c0 = api(f"/api/photos/people/{pid}").get("cover")
-                f = "face:3" if "face:3" in tg() else next(k for k in tg() if k.startswith("face:"))
-                click(f, button=3)
-                rec(f"{tag}: right-click menu", s.wait_for(lambda: "people:ctx-cover" in tg(), 5) and "people:ctx-notface" in tg())
-                s.shot(f"{tag}-menu")
-                click("people:ctx-cover")
-                c1 = s.wait_for(lambda: (lambda c: c if c != c0 else None)(api(f"/api/photos/people/{pid}").get("cover")), 20)
+                cands = sorted((k for k in dict(tg()) if k.startswith("face:")), key=lambda k: int(k[5:]))[2:5] or ["face:0"]
+                c1 = None
+                for f in cands:
+                    click(f, button=3)
+                    rec(f"{tag}: right-click menu", s.wait_for(lambda: "people:ctx-cover" in tg(), 5) and "people:ctx-notface" in tg())
+                    s.shot(f"{tag}-menu")
+                    click("people:ctx-cover")
+                    c1 = s.wait_for(lambda: (lambda c: c if c != c0 else None)(api(f"/api/photos/people/{pid}").get("cover")), 8)
+                    if c1:
+                        break
                 rec(f"{tag}: profile picture changed", c1, (c0, c1))
                 s.shot(f"{tag}-cover")
                 # Photos tab: select 1 picture > "Fix240 isn't in these…".
