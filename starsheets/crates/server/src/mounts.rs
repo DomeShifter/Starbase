@@ -1275,6 +1275,7 @@ pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<
     // different folder put at the same place later is never opened through an old share.
     if from.is_none_or(|name| name == store::space_of(path)) {
         crate::sharing::forget_within(store, path)?;
+        crate::publiclink::forget_within(store, path)?;
     }
     // Taken back: a later "Add" starts as "Can change" again.
     match from {
@@ -2233,6 +2234,23 @@ mod tests {
         assert!(!sharing::get(&f.store, Item::File(&board)).is_shared());
         assert!(!sharing::get(&f.store, Item::Folder(&sub_id)).is_shared());
         assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 404);
+        assert_eq!(crate::publiclink::describe(&f.store, &board)["on"], false, "the link is removed, not paused");
+
+        // Given back (the same folder at the same place): nothing old comes back. No share, no
+        // link, carl reaches nothing, and the old address stays dead.
+        give_folder(&f.store, root, "change", "owner", Some("bob")).unwrap();
+        assert!(live_for_owner(&f.store, &board_path));
+        assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 404);
+        assert!(!crate::publiclink::live_files(&f.store).contains(&board));
+        assert!(!sharing::get(&f.store, Item::File(&board)).is_shared());
+        assert!(!sharing::get(&f.store, Item::Folder(&sub_id)).is_shared());
+        let c = Access::new(&f.store, true, Some(&carl));
+        for id in [&board, &doc, &secret] {
+            assert_eq!(c.file_role(id), Role::None);
+        }
+        assert_eq!(c.shared_roots(), (vec![], vec![]));
+        let bob = Access::new(&f.store, true, Some(&f.bob));
+        assert!(bob.my_file_share(&board, crate::publiclink::live_files(&f.store).contains(&board)).is_none(), "bob's Sharing list is empty");
         let _ = root_id;
     }
 

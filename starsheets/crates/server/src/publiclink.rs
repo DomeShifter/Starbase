@@ -57,6 +57,21 @@ pub fn live_files(store: &Store) -> std::collections::HashSet<String> {
     load(store).values().filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e)).filter_map(|v| v["file"].as_str().map(str::to_string)).collect()
 }
 
+/// Removes every public link to a file under `root` (card 246: a linked folder taken from its
+/// owner). Removed, not just paused: a folder linked at the same place later must never be
+/// opened through an old address.
+pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
+    let ids: std::collections::HashSet<String> =
+        store.index().iter().filter(|(_, p)| crate::mounts::within(p, root)).map(|(id, _)| id.clone()).collect();
+    let mut all = load(store);
+    let before = all.len();
+    all.retain(|_, v| v["file"].as_str().is_none_or(|f| !ids.contains(f)));
+    if all.len() == before {
+        return Ok(());
+    }
+    store.save_json(&path(store), &Value::Object(all))
+}
+
 /// The link settings as the Share dialog shows them.
 pub fn describe(store: &Store, id: &str) -> Value {
     match find(&load(store), id) {
