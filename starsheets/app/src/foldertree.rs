@@ -1212,14 +1212,23 @@ pub fn head_ui(ui: &mut Ui, p: &str, head: Head<'_>) -> HeadOut {
         }
         let rest_from = ui.cursor().min.x;
         let chip = if head.empty { Some(("folder", "Empty".to_string())) } else { head.access.map(|a| (a.icon(), a.chip_word())) };
-        if let Some((icon, word)) = chip {
-            let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
-            house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
-        }
-        if let Some(enabled) = head.share {
-            let r = ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")));
-            house::target(ui.ctx(), &format!("{p}:share"), r.rect);
-            out.share = r.clicked();
+        match (head.share, chip) {
+            // One two-part pill, Share first: [Share | Shared with 1] (card 232); either half
+            // opens the share window.
+            (Some(enabled), Some((icon, word))) => {
+                let (s, a) = house::share_pill(ui, &format!("{p}:share"), &format!("{p}:head:chip"), icon, &word, enabled);
+                out.share = s.clicked() || a.clicked();
+            }
+            (Some(enabled), None) => {
+                let r = ui.add_enabled(enabled, house::secondary("Share").icon(crate::icons::icon("share")));
+                house::target(ui.ctx(), &format!("{p}:share"), r.rect);
+                out.share = r.clicked();
+            }
+            (None, Some((icon, word))) => {
+                let r = starbase_design::ui::status_chip(ui, theme::look(), crate::icons::icon(icon), &word);
+                house::target(ui.ctx(), &format!("{p}:head:chip"), r.rect);
+            }
+            (None, None) => {}
         }
         let used = (ui.min_rect().max.x - rest_from).max(0.0) + ui.spacing().item_spacing.x;
         ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
@@ -2027,6 +2036,51 @@ mod tests {
             assert!(why.top() >= note.bottom() - 1.0, "reason {why:?} not under the note {note:?}");
         }
 
+        /// Card 232: Share and the access words are one two-part pill, Share first; a click on
+        /// either half opens the share window; a view-only folder greys only the Share half.
+        #[test]
+        fn share_and_access_are_one_pill_share_first() {
+            use egui_kittest::kittest::NodeT;
+            for (access, can) in [(Access::Shared(1), true), (Access::CanView, false)] {
+                let mut h = Harness::builder().with_size(vec2(1280.0, 300.0)).build_ui_state(
+                    move |ui, opened: &mut u32| {
+                        let head = Head {
+                            crumbs: &[],
+                            title: "Cornwall",
+                            page: false,
+                            access: Some(access),
+                            count: None,
+                            scope: None,
+                            subfolders: true,
+                            share: Some(can),
+                            slideshow: None,
+                            progress: None,
+                            empty: false,
+                            reason: None,
+                            note: None,
+                        };
+                        if head_ui(ui, "drive", head).share {
+                            *opened += 1;
+                        }
+                    },
+                    0,
+                );
+                h.run();
+                let words = access.chip_word();
+                let share = h.get_by_label("Share");
+                let (s, enabled) = (share.rect(), !share.accesskit_node().is_disabled());
+                let a = h.get_by_label(&words).rect();
+                assert!(a.left() >= s.right() - 1.0 && (a.center().y - s.center().y).abs() < 1.0, "{words}: Share then words");
+                assert_eq!(enabled, can, "{words}: only the Share half greys");
+                assert!(!h.get_by_label(&words).accesskit_node().is_disabled(), "{words}: words stay readable");
+                h.get_by_label("Share").click();
+                h.run();
+                h.get_by_label(&words).click();
+                h.run();
+                assert_eq!(*h.state(), if can { 2 } else { 0 }, "{words}: each half opens the share window");
+            }
+        }
+
         /// Full mockup: crumbs above the 20 px title, then one row in the mockup's order: the switch,
         /// the count, the access chip and Share (at 1280 and at 960).
         #[test]
@@ -2065,7 +2119,7 @@ mod tests {
                 let share = h.get_by_label("Share").rect();
                 assert!(crumb.bottom() <= title.top() + 1.0 && title.bottom() <= chip.top() + 1.0, "{w}");
                 assert!((this.center().y - chip.center().y).abs() < 8.0, "switch row at {w}");
-                assert!(chip.left() > this.right() && share.left() > chip.right(), "order at {w}");
+                assert!(share.left() > this.right() && chip.left() >= share.right() - 1.0, "order at {w}");
                 assert!((share.center().y - this.center().y).abs() < 8.0, "{w}");
             }
         }

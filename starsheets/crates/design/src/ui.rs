@@ -544,6 +544,82 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
     (picked, out)
 }
 
+/// The width of a [`share_pill`] showing `access` (to decide whether a row of buttons still fits).
+pub fn share_pill_width(ui: &Ui, access: &str) -> f32 {
+    let (share, words) = share_pill_parts(ui, access);
+    share + words
+}
+
+/// The least width of each half of a [`share_pill`]: the Share half, then the access half.
+fn share_pill_parts(ui: &Ui, access: &str) -> (f32, f32) {
+    let font = egui::FontId::proportional(text::BODY);
+    let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + ICON_SIZE + space::XS + 2.0 * space::L;
+    (w(SHARE_WORD), w(access))
+}
+
+/// The word on a [`share_pill`]'s first half.
+pub const SHARE_WORD: &str = "Share";
+
+/// The two-part share pill (card 232), built like the [`segmented`] switch but both parts are
+/// buttons: [share icon "Share" | access icon "Shared with 1"]. The Share half has the accent
+/// text of a secondary button; the access half the filled look of a [`status_chip`]. When
+/// `can_share` is false the Share half is greyed and neither half reacts (the caller shows why).
+/// Returns the Share half's response, then the access half's: both open the share window.
+pub fn share_pill(
+    ui: &mut Ui,
+    look: &Look,
+    share_icon: Option<egui::Image<'_>>,
+    access_icon: Option<egui::Image<'_>>,
+    access: &str,
+    can_share: bool,
+) -> (Response, Response) {
+    let (ws, wa) = share_pill_parts(ui, access);
+    let (rect, _) = ui.allocate_exact_size(vec2(ws + wa, size::BUTTON_HEIGHT), Sense::hover());
+    let live = can_share && ui.is_enabled();
+    let r = radius::BUTTON;
+    let font = egui::FontId::proportional(text::BODY);
+    let parts = [
+        (egui::Rect::from_min_size(rect.min, vec2(ws, rect.height())), CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, SHARE_WORD, share_icon),
+        (
+            egui::Rect::from_min_size(rect.min + vec2(ws, 0.0), vec2(wa, rect.height())),
+            CornerRadius { nw: 0, sw: 0, ne: r, se: r },
+            access,
+            access_icon,
+        ),
+    ];
+    let mut out = Vec::new();
+    // egui fades a disabled ui; paint the greyed look at full strength, as [`Pill`] does.
+    let mut painter = ui.painter().clone();
+    painter.set_opacity(1.0);
+    for (i, (part, corner, word, icon)) in parts.into_iter().enumerate() {
+        let id = ui.scope_id().with(("starbase_share_pill", rect.left() as i32, i));
+        let resp = ui.interact(part, id, if live { Sense::click() } else { Sense::hover() });
+        let enabled = live || i == 1;
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, word));
+        let hovered = live && resp.hovered();
+        let (fill, colour) = match i {
+            0 if !live => (look.card, look.dim),
+            0 => (if hovered { look.hover } else { look.card }, look.accent),
+            _ => (if hovered { look.selected } else { look.hover }, look.text),
+        };
+        painter.rect_filled(part, corner, fill);
+        let g = painter.layout_no_wrap(word.to_string(), font.clone(), colour);
+        let pos = part.center() - g.size() / 2.0 + vec2((ICON_SIZE + space::XS) / 2.0, 0.0);
+        if let Some(img) = icon {
+            let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, part.center().y), vec2(ICON_SIZE, ICON_SIZE));
+            img.tint(colour).paint_at(ui, at);
+        }
+        painter.galley(pos, g, colour);
+        out.push(if live { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
+    }
+    painter.vline(rect.left() + ws, rect.y_range(), Stroke::new(1.0, look.edge));
+    painter.rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
+    let mut out = out.into_iter();
+    match (out.next(), out.next()) {
+        (Some(share_half), Some(access_half)) => (share_half, access_half),
+        _ => unreachable!("the share pill always has two parts"),
+    }
+}
 /// The colour laid over the page behind a drawer or sheet (dims it).
 pub fn scrim() -> Color32 {
     Color32::from_black_alpha(SCRIM_ALPHA)
