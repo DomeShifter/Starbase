@@ -542,7 +542,7 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
     let who = who_of(id)?;
     // Remove, Hide and Not a face may be sent again (a lost reply, chunks): the person may have
     // no faces left by then, and that is not an error.
-    let (mine, _) = match faces_of(a, &s, &me, who) {
+    let (mine, vis) = match faces_of(a, &s, &me, who) {
         // Only "no such person" (404) is expected on a resend; a read failure (500) is passed on.
         Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface" | "take") => (Vec::new(), Vis::new()),
         r => r?,
@@ -598,7 +598,12 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                     return Err(error(400, &format!("At most {MAX_REMOVE} pictures at a time.")));
                 }
                 let pics: HashSet<&str> = pics.iter().filter_map(Value::as_str).collect();
-                list.extend(mine.iter().filter(|f| pics.contains(f.thumb.as_str())).map(|f| f.id));
+                // Page picture ids are Drive file ids (people_page::pictures), reached through `vis`.
+                list.extend(
+                    mine.iter()
+                        .filter(|f| vis.get(&f.thumb).into_iter().flatten().any(|(fid, _, _)| pics.contains(fid.as_str())))
+                        .map(|f| f.id),
+                );
             }
             if list.is_empty() {
                 return Err(error(400, "Which face?"));
