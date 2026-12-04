@@ -36,6 +36,8 @@ pub(super) enum Step {
     AlbumRemove { album: String, ids: Vec<String> },
     /// Photos: a picture was turned a quarter to the left (or right); undo: the other way.
     Rotate { id: String, left: bool },
+    /// A sharing change made in Drive's panel (card 236): `body` posted to `url` puts it back.
+    Share { url: String, body: String },
 }
 
 impl Step {
@@ -45,6 +47,7 @@ impl Step {
         match self {
             Step::Star { id, on } => (Method::Post, format!("api/files/{id}/star"), Some(format!("{{\"on\":{}}}", !on).into_bytes())),
             Step::Rotate { id, left } => (Method::Post, format!("api/photos/rotate/{id}"), Some(rotate_body(!left))),
+            Step::Share { url, body } => (Method::Post, url.clone(), Some(body.clone().into_bytes())),
             Step::AlbumAdd { album, ids } => {
                 (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
             }
@@ -76,7 +79,7 @@ impl Step {
             }
             Step::Made { path } => (Method::Delete, format!("api/folders?path={}&if_empty=1", enc(path))),
             Step::Binned { bin, original } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
-            Step::Star { .. } | Step::AlbumAdd { .. } | Step::AlbumRemove { .. } | Step::Rotate { .. } => {
+            Step::Star { .. } | Step::AlbumAdd { .. } | Step::AlbumRemove { .. } | Step::Rotate { .. } | Step::Share { .. } => {
                 unreachable!("they have a body: see undo_request")
             }
         }
@@ -91,6 +94,7 @@ impl Step {
             Step::Star { .. } => "the star".into(),
             Step::AlbumAdd { .. } | Step::AlbumRemove { .. } => "the album".into(),
             Step::Rotate { .. } => "the picture".into(),
+            Step::Share { .. } => "the sharing".into(),
         }
     }
 }
