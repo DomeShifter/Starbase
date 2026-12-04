@@ -184,6 +184,14 @@ pub(crate) struct Targets(pub(crate) std::collections::BTreeMap<String, (u64, eg
 
 /// Remembers where a labelled control was drawn, for the test hook's `targets` (app/TESTING.md):
 /// real-click tests read the spot from there instead of guessing positions.
+/// Card 234: the width to fit a grid of cards to, taken BEFORE its vertical scroll area: the space
+/// less the scroll bar's, whether the bar shows or not. Fitted inside the scroll area, the width
+/// changes with the bar; when cards grow taller as they get wider, that brings the bar back and
+/// forth and the cards jump every frame. Drive, Photos albums and People all fit with this.
+pub fn grid_width(ui: &egui::Ui) -> f32 {
+    (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0)
+}
+
 pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
@@ -315,6 +323,16 @@ pub fn scrim() -> egui::Color32 {
 /// The shared two-part switch ([`ui::segmented`]): the newly chosen part, if any, and each part.
 pub fn segmented(ui: &mut Ui, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<egui::Response>) {
     ui::segmented(ui, &look(), labels, chosen, widths)
+}
+
+/// The two-part share pill ([`ui::share_pill`], card 232): [Share | access words], its parts
+/// registered as test targets `share` and `chip`. Returns the Share half, then the access half;
+/// a click on either opens the share window.
+pub fn share_pill(ui: &mut Ui, share: &str, chip: &str, access_icon: &str, access: &str, can_share: bool) -> (egui::Response, egui::Response) {
+    let (s, a) = ui::share_pill(ui, &look(), crate::icons::icon("share"), crate::icons::icon(access_icon), access, can_share);
+    target(ui.ctx(), share, s.rect);
+    target(ui.ctx(), chip, a.rect);
+    (s, a)
 }
 
 /// [`text_box`] for a password (dots instead of the text).

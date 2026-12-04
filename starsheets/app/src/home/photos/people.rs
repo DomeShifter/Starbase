@@ -408,10 +408,13 @@ impl PhotoMode {
         false
     }
 
-    /// One card on the People page (144 × 184): a 120 px round face, padding [`house::M`], the
+    /// One card on the People page (at least 144 × 184, `cw` wide): a 120 px round face, padding [`house::M`], the
     /// name (typed in place) and the picture count [`house::XS`] apart under it.
-    fn person_card(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, n: usize) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, CARD_H), Sense::click());
+    fn person_card(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, n: usize, cw: f32) -> bool {
+        // Card 231: the card widens to fill the row; the face keeps its size, the name and count
+        // lines take the extra width.
+        let line_w = cw - 2.0 * house::M;
+        let (rect, resp) = ui.allocate_exact_size(vec2(cw, CARD_H), Sense::click());
         house::target(ctx, &format!("person:{n}"), rect);
         let p = ui.painter_at(rect);
         let choosing = self.alb.ppl.many.on;
@@ -422,7 +425,7 @@ impl PhotoMode {
         if ticked {
             p.rect_filled(rect, house::PANEL_RADIUS, theme::look().selected);
         }
-        let centre = rect.min + vec2(CARD_W / 2.0, house::M + CARD_FACE / 2.0);
+        let centre = rect.min + vec2(cw / 2.0, house::M + CARD_FACE / 2.0);
         if let (Some((id, v)), Some(bx)) = (&c.cover, c.bx) {
             self.face_ui(ctx, store, &p, (id, v, bx), c.face, centre, CARD_FACE / 2.0);
         }
@@ -432,9 +435,9 @@ impl PhotoMode {
             self.many_mark(&p, rect, ticked);
             house::target(ctx, &format!("people:tick:{n}"), rect);
             let top = house::M + CARD_FACE + house::XS;
-            one_line(&p, rect.min + vec2(CARD_W / 2.0, top + 2.0), &c.name, CARD_FACE, house::BODY, theme::text());
-            let count = rect.min + vec2(CARD_W / 2.0, COUNT_Y);
-            one_line(&p, count, &pictures(c.count), CARD_FACE, house::NOTE, theme::text_dim());
+            one_line(&p, rect.min + vec2(cw / 2.0, top + 2.0), &c.name, line_w, house::BODY, theme::text());
+            let count = rect.min + vec2(cw / 2.0, COUNT_Y);
+            one_line(&p, count, &pictures(c.count), line_w, house::NOTE, theme::text_dim());
             if resp.clicked() {
                 self.alb.ppl.many.toggle(&c.id);
             }
@@ -444,10 +447,10 @@ impl PhotoMode {
             p.circle_stroke(centre, CARD_FACE / 2.0 + 1.0, egui::Stroke::new(3.0, theme::SHARE));
         }
         let top = house::M + CARD_FACE + house::XS;
-        self.card_name(ui, ctx, store, c, n, Rect::from_min_size(rect.min + vec2(house::M, top), vec2(CARD_FACE, NAME_H)));
-        let count = Rect::from_min_size(rect.min + vec2(house::M, COUNT_Y), vec2(CARD_FACE, 14.0));
+        self.card_name(ui, ctx, store, c, n, Rect::from_min_size(rect.min + vec2(house::M, top), vec2(line_w, NAME_H)));
+        let count = Rect::from_min_size(rect.min + vec2(house::M, COUNT_Y), vec2(line_w, 14.0));
         house::target(ctx, &format!("person:{n}:count"), count);
-        one_line(&p, count.center_top(), &pictures(c.count), CARD_FACE, house::NOTE, theme::text_dim());
+        one_line(&p, count.center_top(), &pictures(c.count), line_w, house::NOTE, theme::text_dim());
         let (mut mark, mut also) = (None, false);
         resp.context_menu(|ui| {
             house::menu(ui, 220.0);
@@ -692,11 +695,12 @@ impl PhotoMode {
                 }
             });
         }
+        // Card 234: fitted before the scroll area, so the scroll bar can't change it frame to frame.
+        let width = house::grid_width(ui);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if !self.alb.ppl.many.on {
                 self.same_ui(ui, &ctx, store);
             }
-            let width = ui.available_width();
             let total = self.alb.ppl.groups_total;
             for (title, list, target) in [("Named", &named[..], "people:named-heading"), ("Not named yet", &groups[..], "people:groups-heading")] {
                 if list.is_empty() {
@@ -724,9 +728,10 @@ impl PhotoMode {
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(house::L, house::S);
+                    let cw = card_width(width);
                     for c in &list[..shown] {
                         n += 1;
-                        if self.person_card(ui, &ctx, store, c, n - 1) {
+                        if self.person_card(ui, &ctx, store, c, n - 1, cw) {
                             open = Some(c.clone());
                         }
                     }
@@ -1454,7 +1459,13 @@ fn meta_line(named: usize, unnamed: usize) -> String {
 
 /// How many cards fit in one row `width` wide (at least one).
 fn per_row(width: f32) -> usize {
-    (((width + house::L) / (CARD_W + house::L)).floor() as usize).max(1)
+    starbase_design::virt::fill_row(width, CARD_W, house::L).0
+}
+
+/// Card 231: a person card's width in a row `width` wide, so the row is filled ([`CARD_W`] is
+/// the smallest).
+fn card_width(width: f32) -> f32 {
+    starbase_design::virt::fill_row(width, CARD_W, house::L).1
 }
 
 /// How many Not named yet cards show: two rows, or all with "See all".
@@ -1758,6 +1769,9 @@ mod tests {
         assert_eq!(unnamed_shown(30, 960.0, true), 30);
         assert_eq!(unnamed_shown(3, 960.0, false), 3);
         assert_eq!(per_row(100.0), 1);
+        // Card 231: the six cards widen to fill the 960 px row (five 16 px gaps).
+        assert_eq!(card_width(960.0), 146.0);
+        assert!(card_width(1100.0) * per_row(1100.0) as f32 + house::L * (per_row(1100.0) - 1) as f32 > 1100.0 - 7.0);
         let c = |id: &str, name: &str, count| Card { id: id.into(), name: name.into(), count, ..Default::default() };
         let (mut named, mut groups) = (vec![c("p1", "sam", 3), c("p2", "Ada", 9)], vec![c("g1", "", 1), c("g2", "", 14)]);
         list_order(&mut named, &mut groups);

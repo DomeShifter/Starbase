@@ -53,3 +53,38 @@ async fn each_person_sees_only_their_own_pictures_counted() {
     let via_route = get(&app, "/api/photos/background", Some("bob"), &[]).await.json;
     assert_eq!(via_route["total"], 1);
 }
+
+/// AI tags on: the count must not take the index lock twice (it hung the whole server on
+/// 2026-12-04, because the request also holds the store lock).
+#[tokio::test]
+async fn the_count_with_ai_tags_on_answers() {
+    let root = tmp("background-tags");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ada", "Ada", "adapassword").unwrap();
+    std::fs::create_dir_all(s.full("ada/Pics")).unwrap();
+    std::fs::write(s.full("ada/Pics/a.jpg"), jpeg(&halves(60, 40))).unwrap();
+    s.synced_index().unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada/Pics", Some("ada"), &[], "").await.status, 200);
+    let ph = service(&app.store).unwrap();
+    ph.with_db(|ix| faces::set_setting(ix, "ai_tags", "on")).unwrap();
+    assert!(ph.tags_on());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (ph2, app2) = (ph.clone(), app.clone());
+    std::thread::spawn(move || {
+        let me = auth::users(&app2.store).into_iter().find(|u| u.username == "ada");
+        let _ = tx.send(ph2.background(&app2, &me));
+    });
+    let v = rx.recv_timeout(Duration::from_secs(20)).expect("the background count hung (index lock taken twice)");
+    assert!(v.is_object(), "{v}");
+}

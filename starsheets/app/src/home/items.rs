@@ -272,6 +272,11 @@ impl Home {
         let (folders, files) = self.contents();
         let ctx = ui.ctx().clone();
         let mut clicked_item = false;
+        self.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
+        // Card 234: the grid is fitted ONCE a frame, before the scroll area, to its width less the
+        // scroll bar's, whether the bar shows or not. Fitted inside, the width changed with the bar;
+        // wider cards are taller, which brought the bar back, so the cards jumped every frame.
+        let fit = self.fit_grid(house::grid_width(ui));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
             if (folders.is_empty() && files.is_empty()) || (a_folder && self.unreachable_shown().is_some()) {
@@ -280,7 +285,6 @@ impl Home {
                 self.empty_kind = None;
             }
             let order = self.shown(&folders, &files);
-            self.card_sub = files.iter().any(|f| !self.card_sub_text(f).is_empty());
             if (self.list || self.view == Some(View::Storage)) && !order.is_empty() {
                 self.list_ui(ui, &order, &mut clicked_item);
             } else if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
@@ -288,7 +292,7 @@ impl Home {
                 let fo: HashMap<&str, &FolderRow> = folders.iter().map(|f| (f.path.as_str(), f)).collect();
                 let fi: HashMap<&str, &FileRow> = files.iter().map(|f| (f.id.as_str(), f)).collect();
                 let typing = self.typing_at(&order);
-                self.tile_grid(ui, order.len(), typing, |h, ui, i| match &order[i] {
+                self.tile_grid(ui, fit, order.len(), typing, |h, ui, i| match &order[i] {
                     Item::Folder(p) => {
                         if let Some(f) = fo.get(p.as_str()) {
                             h.folder_card(ui, f, &mut clicked_item);
@@ -316,7 +320,7 @@ impl Home {
                     house::label(ui, "Files", "");
                     ui.add_space(house::S);
                     let typing = self.typing_at(&files.iter().map(|f| Item::File(f.id.clone())).collect::<Vec<_>>());
-                    self.tile_grid(ui, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
+                    self.tile_grid(ui, fit, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
                 }
             }
             self.search_cut_note(ui);
@@ -439,7 +443,7 @@ impl Home {
 
     pub(super) fn folder_chip(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
         let item = Item::Folder(f.path.clone());
-        let (cw, _, _) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let (cw, _, _) = self.card_dims();
         let (r, resp) = ui.allocate_exact_size(vec2(cw, CHIP_H), Sense::click_and_drag());
         let sel = self.selected.contains(&item);
         let p = ui.painter().clone();
@@ -482,7 +486,7 @@ impl Home {
     /// A folder the size of a file card (when folders are mixed in with files).
     pub(super) fn folder_card(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
         let item = Item::Folder(f.path.clone());
-        let (cw, ch, ph) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let (cw, ch, ph) = self.card_dims();
         let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click_and_drag());
         let sel = self.selected.contains(&item);
         let p = ui.painter().clone();
@@ -518,7 +522,7 @@ impl Home {
     pub(super) fn file_card(&mut self, ui: &mut Ui, ctx: &egui::Context, f: &FileRow, clicked_item: &mut bool) {
         let item = Item::File(f.id.clone());
         let kind = kind_icon(&f.name);
-        let (cw, ch, ph) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let (cw, ch, ph) = self.card_dims();
         let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click_and_drag());
         if ui.is_rect_visible(r) {
             self.want_thumb(ctx, f);
@@ -743,13 +747,34 @@ impl Home {
         self.renaming.as_ref().filter(|r| r.2).and_then(|r| order.iter().position(|x| *x == r.0))
     }
 
+    /// Card 231: fit the chosen size's range of card widths to a grid `avail` wide and remember
+    /// it for the cards drawn next: (columns, card width, card height). Called once a frame, before
+    /// the scroll area (card 234), so the folder chips and the files share one size.
+    fn fit_grid(&mut self, avail: f32) -> (usize, f32, f32) {
+        let (per, w, h, pic) = self.vo.card_fit(self.vo.dates || self.card_sub, avail);
+        self.grid_card = Some((w, h, pic));
+        #[cfg(test)]
+        self.fit_log.push((avail, per, w));
+        (per, w, h)
+    }
+
+    /// The card width, height and picture height in use (as last fitted; the size's smallest
+    /// before any grid is laid out).
+    pub(super) fn card_dims(&self) -> (f32, f32, f32) {
+        let (w, _, pic) = self.grid_card.unwrap_or_else(|| self.vo.card_with(true));
+        // The height follows whether cards carry a second line now.
+        let (_, h0, pic0) = self.vo.card_with(self.vo.dates || self.card_sub);
+        (w, pic + h0 - pic0, pic)
+    }
+
     /// Card 191: `n` cards of one size in rows that wrap, as `horizontal_wrapped` lays them out,
     /// but only the rows on screen are drawn (the rest is empty space of the same height), so a
     /// folder of 5,000 files scrolls smoothly. `typing`: a card that must be drawn (scrolled to).
-    fn tile_grid(&mut self, ui: &mut Ui, n: usize, typing: Option<usize>, mut draw: impl FnMut(&mut Self, &mut Ui, usize)) {
-        let (cw, ch, _) = self.vo.card_with(self.vo.dates || self.card_sub);
+    /// `fit`: the frame's [`Self::fit_grid`] (columns, card width, card height).
+    fn tile_grid(&mut self, ui: &mut Ui, fit: (usize, f32, f32), n: usize, typing: Option<usize>, mut draw: impl FnMut(&mut Self, &mut Ui, usize)) {
         let gap = house::M;
-        let per = starbase_design::virt::per_row(ui.available_width(), cw, gap);
+        let (per, cw, ch) = fit;
+        debug_assert!(per as f32 * cw + gap * (per as f32 - 1.0) <= ui.available_width() + 0.5, "a row fits inside the scroll bar");
         let rows = n.div_ceil(per);
         let step = ch + gap;
         let top = ui.cursor().top();
@@ -1362,5 +1387,115 @@ mod sentence_tests {
         assert_eq!(super::sentence("the file server can't be reached"), "The file server can't be reached.");
         assert_eq!(super::sentence("Timed out."), "Timed out.");
         assert_eq!(super::sentence(""), "");
+    }
+}
+
+/// Card 234: Drive's grid must not change from one frame to the next while nothing changes
+/// (it flickered side to side at about 2,468 px, Compact).
+#[cfg(test)]
+mod card234_steady_grid {
+    use super::super::{FileRow, FolderRow, Home, View};
+
+    fn drive() -> Home {
+        let mut home = Home { view: Some(View::Mine("ada".into())), ..Default::default() };
+        home.vo.size = 0;
+        home.folders = (0..6).map(|d| FolderRow { path: format!("ada/d{d}"), role: "owner".into(), ..Default::default() }).collect();
+        home.folders.push(FolderRow { path: "ada".into(), role: "owner".into(), ..Default::default() });
+        home.files = (0..40)
+            .map(|i| FileRow {
+                id: format!("id{i}"),
+                name: format!("f{i:03}.txt"),
+                folder: "ada".into(),
+                modified: i64::from(i),
+                size: 10,
+                ..Default::default()
+            })
+            .collect();
+        home
+    }
+
+    /// Several frames at each window size, at three screen scales: every frame fits the folder
+    /// chips and the files to the same width, and the fit never changes between frames. Heights
+    /// are swept so the content ends near the bottom (where the scroll bar comes and goes).
+    #[test]
+    fn kittest_grid_is_steady_frame_to_frame() {
+        let mut bad = Vec::new();
+        for ppp in [1.0_f32, 1.25, 1.5] {
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(1800.0 / ppp, 900.0 / ppp))
+                .with_pixels_per_point(ppp)
+                .with_accessibility_check(false)
+                .build_ui_state(|ui, home: &mut Home| home.ui(ui), drive());
+            crate::fonts::install();
+            h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+            crate::theme::install(&h.ctx);
+            for px in (1800..=3200).step_by(50).chain([2468]) {
+                for py in (500..=1300).step_by(4) {
+                    h.set_size(egui::vec2(px as f32 / ppp, py as f32 / ppp));
+                    h.step();
+                    h.step();
+                    let mut seen = Vec::new();
+                    for _ in 0..3 {
+                        h.state_mut().fit_log.clear();
+                        h.step();
+                        seen.push(h.state().fit_log.clone());
+                    }
+                    let first = seen[0].first().copied();
+                    let steady = seen.iter().all(|f| f.len() == 1 && f.iter().all(|x| Some(*x) == first));
+                    if !steady && bad.len() < 6 {
+                        bad.push(format!("{px}x{py} @{ppp}: {seen:?}"));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "the grid changes between frames:\n{}", bad.join("\n"));
+    }
+
+    /// Card 234, Photos albums and People: the same check on a grid shaped like the albums grid
+    /// (cover height grows with the card width, wrapped rows in a vertical scroll area). Fitted
+    /// inside the scroll area (the old way) it flickers at some heights; fitted with
+    /// [`house::grid_width`] before it, never. People cards have a fixed height, so the old way
+    /// could not loop there, but they now fit the same way too.
+    fn album_like_flickers(before: bool) -> Option<String> {
+        use crate::house;
+        let cards = 23;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
+            move |ui, log: &mut Vec<f32>| {
+                let fit_w = house::grid_width(ui);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(house::L, house::L);
+                        let w = if before { ui.available_width() } else { fit_w };
+                        let (_, cw) = starbase_design::virt::fill_row(w, 200.0, house::L);
+                        log.push(cw);
+                        for _ in 0..cards {
+                            ui.allocate_exact_size(egui::vec2(cw, cw / 1.5 + 44.0), egui::Sense::hover());
+                        }
+                    });
+                });
+            },
+            Vec::new(),
+        );
+        crate::theme::install(&h.ctx);
+        for px in (1200..=2600).step_by(100).chain([2468]) {
+            for py in (400..=1400).step_by(3) {
+                h.set_size(egui::vec2(px as f32, py as f32));
+                h.step();
+                h.step();
+                h.state_mut().clear();
+                h.run_steps(3);
+                let seen = h.state().clone();
+                if seen.windows(2).any(|p| p[0] != p[1]) {
+                    return Some(format!("{px}x{py}: {seen:?}"));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn kittest_album_like_grid_is_steady() {
+        assert!(album_like_flickers(true).is_some(), "the old way (fitted inside the scroll area) flickers somewhere");
+        assert_eq!(album_like_flickers(false), None, "fitted before the scroll area");
     }
 }
