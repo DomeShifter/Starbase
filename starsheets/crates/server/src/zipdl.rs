@@ -42,6 +42,12 @@ struct Plan {
 }
 
 /// A name not yet in `taken`: `a.txt`, `a (2).txt`, `a (3).txt`…
+/// A picture whose location is taken out when it is someone else's (as for a single download).
+fn photo(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png"].iter().any(|e| lower.ends_with(e))
+}
+
 fn unique(taken: &mut HashSet<String>, name: &str) -> String {
     let mut n = name.to_string();
     let (stem, ext) = store::split_existing(name);
@@ -60,9 +66,7 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
     let mut taken = HashSet::new();
     let (mut entries, mut dirs) = (Vec::new(), Vec::new());
     let strip_for = |id: &str, path: &str, role: sharing::Role| {
-        let lower = path.to_ascii_lowercase();
-        let photo = [".jpg", ".jpeg", ".png"].iter().any(|e| lower.ends_with(e));
-        photo && role < sharing::Role::Owner && !acc.keeps_location(id)
+        photo(path) && role < sharing::Role::Owner && !acc.keeps_location(id)
     };
     let add = |name: String, path: &str, strip: bool, entries: &mut Vec<Entry>| -> Result<(), Response<Body>> {
         let full = app.store.safe_file(path).ok_or_else(|| error(404, "no such file"))?;
@@ -82,7 +86,7 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
     for f in folders {
         let f = store::rel(Some(f)).map_err(|b| error(b.code, &b.msg))?;
         if crate::mounts::private_path(&f) {
-            extra_folder(app, me, &f, &mut taken, &mut entries, &mut dirs)?;
+            extra_folder(app, me, &acc, &by_path, &f, &mut taken, &mut entries, &mut dirs)?;
             continue;
         }
         if f.is_empty() || !all_folders.contains(&f) {
@@ -126,16 +130,21 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
 }
 
 /// Card 133: an extra folder (or a folder inside one) is never in `walk`, so it is read here,
-/// on its own, for the one account it is granted to. Over [`MAX_ENTRIES`] entries → a clear 413.
+/// on its own, for the one account it is granted to, or (card 246) for a person it is shared
+/// with, exactly as a shared folder in My files zips for them. Over [`MAX_ENTRIES`] entries → a clear 413.
+#[allow(clippy::too_many_arguments)]
 fn extra_folder(
     app: &crate::App,
     me: Option<&auth::User>,
+    acc: &sharing::Access,
+    by_path: &HashMap<&String, &String>,
     f: &str,
     taken: &mut HashSet<String>,
     entries: &mut Vec<Entry>,
     dirs: &mut Vec<String>,
 ) -> Result<(), Response<Body>> {
-    let granted = me.is_some_and(|u| crate::mounts::choices(&app.store, u).values().any(|root| crate::mounts::within(f, root)));
+    let own = me.is_some_and(|u| crate::mounts::choices(&app.store, u).values().any(|root| crate::mounts::within(f, root)));
+    let granted = own || acc.folder_role(f) >= sharing::Role::View;
     let is_dir = std::fs::symlink_metadata(app.store.full(f)).is_ok_and(|m| m.is_dir());
     if !granted || !is_dir {
         return Err(error(404, "no such folder"));
@@ -149,8 +158,12 @@ fn extra_folder(
     let top = unique(taken, &store::base_of(f));
     let prefix = format!("{f}/");
     for path in &files {
+        // Shared with me (not my own): a file the index knows still needs my role (a locked photo stays out).
+        if !own && by_path.get(path).is_some_and(|id| acc.file_role(id) < sharing::Role::View) {
+            continue;
+        }
         let Ok(meta) = std::fs::metadata(app.store.full(path)) else { continue };
-        entries.push(Entry { name: format!("{top}/{}", &path[prefix.len()..]), path: path.clone(), strip: false, size: meta.len() });
+        entries.push(Entry { name: format!("{top}/{}", &path[prefix.len()..]), path: path.clone(), strip: !own && photo(path) && !by_path.get(path).is_some_and(|id| acc.keeps_location(id)), size: meta.len() });
     }
     dirs.extend(folders.iter().map(|d| format!("{top}/{}/", &d[prefix.len()..])));
     if files.is_empty() {
