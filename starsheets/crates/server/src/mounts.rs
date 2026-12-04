@@ -2218,6 +2218,12 @@ mod tests {
         crate::publiclink::update(&f.store, &board, &json!({"public": {"on": true}})).unwrap();
         let token = crate::publiclink::describe(&f.store, &board)["token"].as_str().unwrap().to_string();
         assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 200);
+        // The signed-out page names the file only, never the linked folder's path.
+        let page = crate::publiclink::serve(&f.store, &token, "", "");
+        let html = String::from_utf8_lossy(&page.body).to_string();
+        assert_eq!(page.code, 200);
+        let name = f.store.path_of(&board).unwrap().unwrap().rsplit('/').next().unwrap().to_string();
+        assert!(html.contains(&name) && !html.contains("starbase-mounts"), "{html}");
         crate::publiclink::update(&f.store, &board, &json!({"public": {"on": false}})).unwrap();
         assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 404);
         crate::publiclink::update(&f.store, &board, &json!({"public": {"on": true}})).unwrap();

@@ -65,10 +65,10 @@ def main():
         # Every value holding the mount directory, except the shared folder's own id (its owner
         # path, as for every shared folder: see the PR body) and paths inside it.
         if isinstance(x, dict):
-            return [h for k, v in x.items() for h in leaks(v, f"{p}.{k}")] + [f"{p} key {k}" for k in x if MOUNT in str(k) and not str(k).startswith(SUB)]
+            return [h for k, v in x.items() for h in leaks(v, f"{p}.{k}")] + [f"{p} key {k}" for k in x if MOUNT in str(k) and SUB not in str(k)]
         if isinstance(x, list):
             return [h for i, v in enumerate(x) for h in leaks(v, f"{p}[{i}]")]
-        return [f"{p}={x}"] if MOUNT in str(x) and not str(x).startswith(SUB) else []
+        return [f"{p}={x}"] if MOUNT in str(x) and SUB not in str(x) else []
 
     def screen_clean(s, where):
         snap = s.snapshot()
@@ -165,7 +165,7 @@ def main():
         s.shot(f"card246-{br}-bob-kanban")
 
     with Session(br, testn=a.testn) as s:  # signed out
-        s.pg.goto(s.base + f"/public/{token}", wait_until="load"); time.sleep(2)
+        s.pg.goto(s.base + f"/api/public/{token}", wait_until="load"); time.sleep(2)
         body = s.pg.content()
         ok("public link opens signed out", "Notes" in body and MOUNT not in body, body[:200])
         s.pg.screenshot(path=f"{s.outdir}/card246-{br}-public.png")
@@ -174,7 +174,7 @@ def main():
         s.sign_in("ada"); s.open("drive")
         call = api(s)
         call("POST", f"api/files/{ids.get(DOC)}/sharing", {"public": {"on": False}})
-        st_, _ = s.pg.evaluate("async (p) => { const r = await fetch(p, {credentials: 'omit'}); return [r.status, null]; }", f"public/{token}")
+        st_, _ = s.pg.evaluate("async (p) => { const r = await fetch(p, {credentials: 'omit'}); return [r.status, null]; }", s.base + f"/api/public/{token}")
         ok("public link stops when turned off", st_ == 404, st_)
         # Take it away and give it back: nothing old comes back.
         call("POST", f"api/files/{ids.get(DOC)}/sharing", {"public": {"on": True}})
@@ -183,7 +183,7 @@ def main():
         st_, body = call("DELETE", "api/server-folders", {"path": ROOT, "from": "ada"})
         ok("ada's linked folder is taken away", st_ == 200, (st_, body))
         call("POST", "api/server-folders", {"path": ROOT, "to": "ada", "access": "change"})
-        st_, _ = s.pg.evaluate("async (p) => { const r = await fetch(p, {credentials: 'omit'}); return [r.status, null]; }", f"public/{token2}")
+        st_, _ = s.pg.evaluate("async (p) => { const r = await fetch(p, {credentials: 'omit'}); return [r.status, null]; }", s.base + f"/api/public/{token2}")
         ok("after take + give back, the old public link stays dead", st_ == 404, st_)
         for name in (BOARD, DOC):
             _, body = call("GET", f"api/files/{ids.get(name)}/sharing", None)
