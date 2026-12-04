@@ -2580,7 +2580,7 @@ mod search_speed_tests {
         home.view = Some(View::Kind("doc"));
         home.files = [("b.docx", 3), ("a.docx", 1), ("c.docx", 2), ("x.xlsx", 9)]
             .into_iter()
-            .map(|(n, m)| FileRow { id: n.into(), name: n.into(), folder: "ada".into(), modified: m, size: m, ..Default::default() })
+            .map(|(n, m)| FileRow { id: n.into(), name: n.into(), folder: "ada".into(), modified: m, size: m as u64, ..Default::default() })
             .collect();
         let names = |h: &Home| h.contents().1.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         home.sort_by = 0;
