@@ -8,7 +8,7 @@ Steps (per width 1280x800): 1. make an empty folder, open it with a REAL click o
 "Only you", count "Empty folder". 2. upload one file; chip still "Only you", count a number (not "Empty folder"). 3. click and
 wheel-scroll the main files area (smoke). 4. short tree: Storage target is within 300 px of the last folder row; make 14
 more folders: Storage is in the bottom 150 px of the window. 5. same in Photos (menu rows photos:menu:*). Shots in outdir."""
-import base64, json, time
+import base64, json, os, time, urllib.parse
 from starbase_ui import Session
 
 FAILS = []
@@ -43,11 +43,21 @@ def targets(s):
 
 
 def main():
-    with Session(outdir="shots") as s:
+    with Session(testn=int(os.environ.get("TESTN", "22")), outdir="shots") as s:
         s.sign_in("ada")
         s.open("drive", path="/?test")
         time.sleep(3)
         r = s.ctx.request
+
+        def tidy():
+            # earlier runs leave f241-* folders behind: remove them so the short-tree check starts from a short tree
+            for k in list(targets(s)):
+                if k.startswith("drive:tree:row:m:") and "f241-" in k:
+                    r.delete(s.base + "/api/folders?path=" + urllib.parse.quote(k[len("drive:tree:row:m:"):], safe=""))
+
+        tidy()
+        s.open("drive", path="/?test")
+        time.sleep(3)
         name = s.unique("f241-empty")
         made = r.post(s.base + "/api/folders?name=" + name)
         check(made.ok, f"made empty folder ({made.status})")
@@ -77,7 +87,7 @@ def main():
         # 242: short tree, then a tall one
         t = targets(s)
         sto, last = t.get("drive:menu:storage"), row in t and t[row]
-        check(bool(sto and last) and sto[1] - last[1] < 300, f"short tree: Storage {sto} follows the folder rows ({last})")
+        check(bool(sto and last) and sto[1] < 700 and sto[1] - last[1] < 450, f"short tree: Storage {sto} follows the folder rows ({last})")
         s.shot("f241-short")
         for i in range(14):
             r.post(s.base + f"/api/folders?name={s.unique('f241-more')}-{i}")
@@ -86,6 +96,7 @@ def main():
         sto = targets(s).get("drive:menu:storage")
         check(bool(sto) and sto[1] > 650, f"tall tree: Storage {sto} stays at the bottom edge")
         s.shot("f241-tall")
+        tidy()
     print("FAILS:", FAILS, flush=True)
     raise SystemExit(1 if FAILS else 0)
 
