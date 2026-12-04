@@ -137,6 +137,7 @@ const ICONS: &[(&str, &[u8])] = &[
     ("settings", include_bytes!("../icons/settings.svg")),
     ("slideshow", include_bytes!("../icons/slideshow.svg")),
     ("sort", include_bytes!("../icons/sort.svg")),
+    ("warning", include_bytes!("../icons/warning.svg")),
     ("sort_by_alpha", include_bytes!("../icons/sort_by_alpha.svg")),
     ("spellcheck", include_bytes!("../icons/spellcheck.svg")),
     ("sticky_note_2", include_bytes!("../icons/sticky_note_2.svg")),

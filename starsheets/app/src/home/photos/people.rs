@@ -65,6 +65,8 @@ fn face_card(f: &Json) -> Option<FaceCard> {
     })
 }
 
+#[path = "people_faces.rs"]
+mod faces;
 #[path = "people_merge.rs"]
 mod merge;
 #[path = "people_naming.rs"]
@@ -86,6 +88,8 @@ pub(in crate::home) struct People {
     /// The list's state: on, note, missing models, progress.
     pub state: Json,
     pub faces: Vec<FaceCard>,
+    /// A person's page: its tab and the Faces tab's pages of faces (card 240, people_faces.rs).
+    pub pages: faces::Pages,
     text: String,
     /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
     pub merge: merge::Merge,
@@ -184,6 +188,7 @@ impl People {
         self.faces = v["faces"].as_array().into_iter().flatten().filter_map(face_card).collect();
         let have: HashSet<i64> = self.faces.iter().map(|f| f.face).collect();
         self.selected.retain(|f| have.contains(f));
+        self.pages.take_person(v);
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -193,7 +198,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state)})
+        json!({"named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -1094,6 +1099,7 @@ impl PhotoMode {
             self.alb.ppl.selected.clear();
             self.alb.ppl.picking = false;
             self.alb.ppl.faces.retain(|f| !ids.contains(&f.face));
+            self.alb.ppl.pages.drop_faces(&ids);
             self.people_post(ctx, store, &format!("api/photos/people/{}/remove", c.id), json!({"faces": ids}));
             if self.alb.ppl.faces.is_empty() {
                 self.person_close();
@@ -1104,80 +1110,13 @@ impl PhotoMode {
         }
     }
 
-    /// A person's faces: click opens the picture, the circle at the top left selects, right-click
-    /// offers "Not X". Every removal is asked first ([`Self::remove_dialog`]).
-    fn faces_grid(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
-        let label = who_label(&c.name).to_string();
-        let n = self.alb.ppl.selected.len();
-        let faces = self.alb.ppl.faces.clone();
-        let (mut open, mut toggle, mut ask, mut mark) = (None, None, None, None);
-        let picking = self.alb.ppl.picking;
-        let any = n > 0 || picking;
-        ui.horizontal_wrapped(|ui| {
-            for (i, f) in faces.iter().take(200).enumerate() {
-                let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::click());
-                house::target(ctx, &format!("face:{i}"), rect);
-                // Frame 2.3: the tick sits at the top right of the face.
-                let dot = Rect::from_center_size(rect.right_top() + vec2(-8.0, 8.0), vec2(20.0, 20.0));
-                house::target(ctx, &format!("people:face-select:{i}"), dot);
-                let p = ui.painter_at(rect);
-                self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), 26.0);
-                let on = self.alb.ppl.selected.contains(&f.face);
-                if on {
-                    p.circle_stroke(rect.center(), 26.0, egui::Stroke::new(3.0, super::super::ACCENT));
-                }
-                if on || any || resp.hovered() {
-                    starbase_design::ui::tick_mark(&p, theme::look(), dot.center(), 9.0, on);
-                }
-                let resp = resp.on_hover_text("Click to open; the circle selects; right-click for more");
-                if resp.clicked() {
-                    if picking || resp.interact_pointer_pos().is_some_and(|q| dot.contains(q)) {
-                        toggle = Some(f.face);
-                    } else {
-                        open = Some(f.id.clone());
-                    }
-                }
-                resp.context_menu(|ui| {
-                    house::menu(ui, 220.0);
-                    if house::menu_row(ui, Some("close"), &format!("Not {label}"), "", true) {
-                        ask = Some(vec![f.face]);
-                    }
-                    if let Some(act) = mark_rows(ui, ctx) {
-                        mark = Some((act, f.face));
-                    }
-                    house::target(ctx, "people:face-menu", ui.min_rect());
-                });
-            }
-        });
-        if let Some(f) = toggle
-            && !self.alb.ppl.selected.remove(&f)
-        {
-            self.alb.ppl.selected.insert(f);
-        }
-        if let Some(ids) = ask {
-            self.alb.ppl.confirm = Some(ids);
-        }
-        if let Some((act, face)) = mark {
-            self.alb.ppl.selected.remove(&face);
-            // The page must not keep offering a face that has left People (a later "Not a face"
-            // for the page's faces would be refused as "not in People").
-            self.alb.ppl.faces.retain(|f| f.face != face);
-            self.people_post(ctx, store, &format!("api/photos/people/faces/{act}"), json!({"faces": [face]}));
-        }
-        if let Some(id) = open
-            && let Some(i) = self.pics.iter().position(|p| p.id == id)
-        {
-            self.viewer = Some(super::Viewer::new(i, self.pics.len()));
-        }
-        self.remove_dialog(ctx, store, c);
-    }
-
     /// A person's page (card 182 frames 2.1-2.4): "People ›", then the round face beside the name
     /// (click to rename) and, under it, the count, the filled "This is also…", Slideshow and ⋮
     /// (Rename, Not Sam: remove faces, Hide Sam; Slideshow too at 640); then the faces and the
     /// same grid as Photos.
     fn person_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let url = format!("api/photos/people/{}", c.id);
+        self.alb.ppl.pages.open(&c.id);
         let back = ui.add(house::quiet_with(None, "People ›", false));
         house::target(ctx, "people:back", back.rect);
         if back.clicked() {
@@ -1254,6 +1193,7 @@ impl PhotoMode {
                 self.alb.ppl.merge = Default::default();
                 self.alb.ppl.selected.clear();
                 self.alb.ppl.picking = true;
+                self.alb.ppl.pages.tab = faces::FACES;
             }
             Some(PageAct::Hide) => {
                 // The group leaves People: back to the list, then mark it.
@@ -1271,37 +1211,22 @@ impl PhotoMode {
             None => {}
         }
         ui.add_space(house::M);
-        // "Faces 214" over the face row, "Photos" over the pictures (frames 2.1 / 2.4).
-        let n = self.alb.ppl.faces.len();
-        if self.alb.ppl.picking || !self.alb.ppl.selected.is_empty() {
-            self.faces_bar(ui, ctx, c);
-            ui.add_space(house::S);
-        } else {
-            ui.horizontal(|ui| {
-                let h = house::group_heading(ui, "Faces", &if n == 0 { String::new() } else { n.to_string() });
-                house::target(ctx, "people:faces-heading", h.rect);
-                if n > 0 {
-                    let r = ui.add(house::link("Select faces"));
-                    house::target(ctx, "people:select-faces", r.rect);
-                    if r.clicked() {
-                        self.alb.ppl.picking = true;
-                    }
-                }
-            });
-        }
-        self.faces_grid(ui, ctx, store, c);
-        ui.add_space(house::L);
-        let h = house::group_heading(ui, "Photos", "");
-        house::target(ctx, "people:photos-heading", h.rect);
-        if self.pics.is_empty() {
+        // Card 240: "Photos N | Faces N" (+ "N to check"); Photos first, at the same place for
+        // every person; Faces is the virtual grid (people_faces.rs).
+        self.person_tabs(ui, ctx, c);
+        if self.alb.ppl.pages.tab == faces::FACES {
+            self.faces_tab(ui, ctx, store, c);
+        } else if self.pics.is_empty() {
             if self.loading {
                 house::status_line(ui, house::Status::Loading, "Loading…");
             } else {
-                house::empty_state(ui, Some("image"), "No pictures", "", None);
+                let r = ui.label(RichText::new(format!("No pictures of {} yet", who_label(&c.name))).size(house::BODY).color(theme::text_dim()));
+                house::target(ctx, "people:no-photos", r.rect);
             }
         } else {
             self.grid(ui, store);
         }
+        self.remove_dialog(ctx, store, c);
     }
 }
 

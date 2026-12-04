@@ -1109,17 +1109,41 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[
 /// Drawn with `tab_chrome`: a soft hover tint, never a button frame, and a
 /// focus ring only for keyboard focus (a mouse click leaves none).
 pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
+    tabs_rects(ui, current, labels).0
+}
+
+/// [`tabs`], also giving each tab's rect (for test targets). When the labels at their usual
+/// width are wider than the room, every tab narrows to fit (never below its text and a little air).
+pub fn tabs_rects(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> (bool, Vec<egui::Rect>) {
     let mut changed = false;
+    let mut rects = Vec::new();
+    let galleys: Vec<_> = labels
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let colour = if i == *current { theme::BLUE } else { theme::text_dim() };
+            ui.painter().layout_no_wrap(l.to_string(), egui::FontId::proportional(BODY), colour)
+        })
+        .collect();
+    let usual: Vec<f32> = galleys.iter().map(|g| (g.size().x + 2.0 * L).max(88.0)).collect();
+    let total: f32 = usual.iter().sum();
+    let room = ui.available_width();
+    let widths: Vec<f32> = if total <= room {
+        usual
+    } else {
+        let k = room / total;
+        usual.iter().zip(&galleys).map(|(w, g)| (w * k).max(g.size().x + 2.0 * S)).collect()
+    };
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, label) in labels.iter().enumerate() {
             let on = i == *current;
             let colour = if on { theme::BLUE } else { theme::text_dim() };
-            let galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(BODY), colour);
-            let w = (galley.size().x + 2.0 * L).max(88.0);
-            let (rect, r) = ui.allocate_exact_size(vec2(w, FIELD_HEIGHT + XS), Sense::click());
+            let galley = galleys[i].clone();
+            let (rect, r) = ui.allocate_exact_size(vec2(widths[i], FIELD_HEIGHT + XS), Sense::click());
             let r = tab_chrome(ui, rect, r, on, label);
             ui.painter().galley(rect.center() - galley.size() / 2.0, galley, colour);
+            rects.push(rect);
             if r.clicked() && !on {
                 *current = i;
                 changed = true;
@@ -1129,7 +1153,7 @@ pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
     let r = row.response.rect;
     ui.painter().hline(ui.max_rect().x_range(), r.bottom(), Stroke::new(1.0, theme::divider()));
     ui.add_space(L);
-    changed
+    (changed, rects)
 }
 
 /// What every tab shares (`tabs`): the hover tint on a tab that is not chosen, the blue
