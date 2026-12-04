@@ -184,6 +184,14 @@ pub(crate) struct Targets(pub(crate) std::collections::BTreeMap<String, (u64, eg
 
 /// Remembers where a labelled control was drawn, for the test hook's `targets` (app/TESTING.md):
 /// real-click tests read the spot from there instead of guessing positions.
+/// Card 234: the width to fit a grid of cards to, taken BEFORE its vertical scroll area: the space
+/// less the scroll bar's, whether the bar shows or not. Fitted inside the scroll area, the width
+/// changes with the bar; when cards grow taller as they get wider, that brings the bar back and
+/// forth and the cards jump every frame. Drive, Photos albums and People all fit with this.
+pub fn grid_width(ui: &egui::Ui) -> f32 {
+    (ui.available_width() - ui.spacing().scroll.allocated_width()).max(0.0)
+}
+
 pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));

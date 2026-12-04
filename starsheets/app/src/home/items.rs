@@ -276,7 +276,7 @@ impl Home {
         // Card 234: the grid is fitted ONCE a frame, before the scroll area, to its width less the
         // scroll bar's, whether the bar shows or not. Fitted inside, the width changed with the bar;
         // wider cards are taller, which brought the bar back, so the cards jumped every frame.
-        let fit = self.fit_grid(ui.available_width() - ui.spacing().scroll.allocated_width());
+        let fit = self.fit_grid(house::grid_width(ui));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
             if (folders.is_empty() && files.is_empty()) || (a_folder && self.unreachable_shown().is_some()) {
@@ -1449,5 +1449,53 @@ mod card234_steady_grid {
             }
         }
         assert!(bad.is_empty(), "the grid changes between frames:\n{}", bad.join("\n"));
+    }
+
+    /// Card 234, Photos albums and People: the same check on a grid shaped like the albums grid
+    /// (cover height grows with the card width, wrapped rows in a vertical scroll area). Fitted
+    /// inside the scroll area (the old way) it flickers at some heights; fitted with
+    /// [`house::grid_width`] before it, never. People cards have a fixed height, so the old way
+    /// could not loop there, but they now fit the same way too.
+    fn album_like_flickers(before: bool) -> Option<String> {
+        use crate::house;
+        let cards = 23;
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1800.0, 900.0)).build_ui_state(
+            move |ui, log: &mut Vec<f32>| {
+                let fit_w = house::grid_width(ui);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(house::L, house::L);
+                        let w = if before { ui.available_width() } else { fit_w };
+                        let (_, cw) = starbase_design::virt::fill_row(w, 200.0, house::L);
+                        log.push(cw);
+                        for _ in 0..cards {
+                            ui.allocate_exact_size(egui::vec2(cw, cw / 1.5 + 44.0), egui::Sense::hover());
+                        }
+                    });
+                });
+            },
+            Vec::new(),
+        );
+        crate::theme::install(&h.ctx);
+        for px in (1200..=2600).step_by(100).chain([2468]) {
+            for py in (400..=1400).step_by(3) {
+                h.set_size(egui::vec2(px as f32, py as f32));
+                h.step();
+                h.step();
+                h.state_mut().clear();
+                h.run_steps(3);
+                let seen = h.state().clone();
+                if seen.windows(2).any(|p| p[0] != p[1]) {
+                    return Some(format!("{px}x{py}: {seen:?}"));
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn kittest_album_like_grid_is_steady() {
+        assert!(album_like_flickers(true).is_some(), "the old way (fitted inside the scroll area) flickers somewhere");
+        assert_eq!(album_like_flickers(false), None, "fitted before the scroll area");
     }
 }

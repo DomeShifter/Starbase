@@ -760,6 +760,8 @@ impl PhotoMode {
             return;
         }
         let mut open = None;
+        // Card 234: fitted before the scroll area, so the scroll bar can't change it frame to frame.
+        let (_, cw) = starbase_design::virt::fill_row(house::grid_width(ui), CARD_W, house::L);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // Albums: mine, the hidden ones I made to share a few pictures ("Shared by me"), then
             // the ones other people shared with me (as Google Photos).
@@ -778,7 +780,6 @@ impl PhotoMode {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(house::L, house::L);
-                    let (_, cw) = starbase_design::virt::fill_row(ui.available_width(), CARD_W, house::L);
                     for c in cards.iter() {
                         if self.card_ui(ui, &ctx, store, c, cw) {
                             open = Some(c.clone());

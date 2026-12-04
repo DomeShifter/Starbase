@@ -695,11 +695,12 @@ impl PhotoMode {
                 }
             });
         }
+        // Card 234: fitted before the scroll area, so the scroll bar can't change it frame to frame.
+        let width = house::grid_width(ui);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if !self.alb.ppl.many.on {
                 self.same_ui(ui, &ctx, store);
             }
-            let width = ui.available_width();
             let total = self.alb.ppl.groups_total;
             for (title, list, target) in [("Named", &named[..], "people:named-heading"), ("Not named yet", &groups[..], "people:groups-heading")] {
                 if list.is_empty() {
