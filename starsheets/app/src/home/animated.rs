@@ -201,6 +201,7 @@ mod imp {
     use super::Rect;
     pub fn show(_src: &str, _pic: Rect, _area: Rect, _ppp: f32, _hidden: bool) {}
     pub fn hide() {}
+    #[allow(dead_code)]
     pub fn present() -> bool {
         false
     }
