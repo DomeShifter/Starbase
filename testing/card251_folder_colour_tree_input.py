@@ -19,12 +19,12 @@ PLUM, OCEAN, SAGE = "#8E4A87", "#2E7DA3", "#6E9E75"  # three of the app's FOLDER
 
 
 def main():
-    a = sys.argv[1:]
+    a = [x for x in sys.argv[1:] if x != "--remote"]
     opt = lambda k, d: a[a.index(k) + 1] if k in a else d
     base, br, theme = a[0], opt("--browser", "chromium"), opt("--theme", "dark")
     res = []
     def rec(n, ok, d=""): res.append(bool(ok)); print(("PASS " if ok else "FAIL ") + n, d, flush=True)
-    with Session(br, base=base, theme=theme, outdir=os.environ.get("SBK_SHOTS", "shots")) as s:
+    with Session(br, base=base, theme=theme, outdir="shots") as s:
         s.pg.set_default_navigation_timeout(90000)
         s.sign_in("ada"); s.open("drive", path="/?test"); time.sleep(3)
         api = lambda m, u, body=None: s.pg.evaluate("""async ([m,u,b]) => { const r = await fetch(u, {method: m, headers: {'Content-Type': 'application/json'}, body: b ? JSON.stringify(b) : undefined}); return r.status; }""", [m, u, body])
@@ -55,7 +55,7 @@ def main():
             return sum(1 for p in im.getdata() if all(abs(p[k] - want[k]) <= tol for k in range(3)))
         top_status = setc("ada/" + TOP, PLUM); in_status = setc("ada/" + TOP + "/inner", OCEAN)
         rec("1 colour API accepted", top_status == 200 and in_status == 200, (top_status, in_status))
-        s.pg.reload(); time.sleep(4)
+        s.open("drive", path="/?test"); s.hook("home:photos", on=False); time.sleep(4)
         # open the tree down to inner: click My files, top, so the nested row exists
         for rid in ("drive:tree:row:m:ada", f"drive:tree:row:m:ada/{TOP}"):
             if rid in (s.snapshot("targets") or {}): s.click_text(rid); time.sleep(1.2)
@@ -70,17 +70,17 @@ def main():
         rec("1 painted icons are plum and ocean", n1 > 20 and n2 > 20, (n1, n2))
         s.shot(f"{br}-{theme}-drive-tree")
         # Photos tree
-        s.open("photos", path="/?test"); time.sleep(5)
+        s.open("drive", tab="photos", path="/?test"); time.sleep(5)
         pc = s.wait_for(lambda: (photo_cols() or None) and photo_cols().get(f"ada/{TOP}") and photo_cols(), 40) or photo_cols() or {}
         rec("2 Photos tree: top and nested rows have their colours", pc.get(f"ada/{TOP}") == PLUM and pc.get(f"ada/{TOP}/inner") == OCEAN, pc)
         s.shot(f"{br}-{theme}-photos-tree")
         # change one, remove the other
-        s.open("drive", path="/?test"); time.sleep(3)
+        s.hook("home:photos", on=False); time.sleep(2)  # leave the Photos tab: Drive tree again
         setc("ada/" + TOP + "/inner", SAGE); setc("ada/" + TOP, "")
-        s.pg.reload(); time.sleep(4)
+        s.open("drive", path="/?test"); s.hook("home:photos", on=False); time.sleep(4)
         for rid in ("drive:tree:row:m:ada", f"drive:tree:row:m:ada/{TOP}"):
             if rid in (s.snapshot("targets") or {}): s.click_text(rid); time.sleep(1.2)
-        cols = drive_cols() or {}
+        cols = s.wait_for(lambda: (drive_cols() or {}).get(f"m:ada/{TOP}/inner") == SAGE and drive_cols(), 30) or drive_cols() or {}
         rec("3 inner follows its new colour, top has none", cols.get(f"m:ada/{TOP}/inner") == SAGE and f"m:ada/{TOP}" not in cols, cols)
         s.shot(f"{br}-{theme}-drive-tree-changed")
         # smoke: click content, type, wheel
@@ -95,5 +95,12 @@ def main():
     sys.exit(0 if all(res) else 1)
 
 
+def launcher():
+    import starbase_ui as ui
+    tag = "-".join(x for x in sys.argv[1:] if not x.startswith("http")).replace("--", "")
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/c251" + tag.replace(" ", ""), pyname="p.py",
+                             shots_to=os.path.join(os.getcwd(), "shots", tag)))
+
+
 if __name__ == "__main__":
-    main()
+    main() if "--remote" in sys.argv else launcher()
