@@ -562,10 +562,8 @@ fn a_big_file_is_written_to_disk_as_it_goes() {
 /// Every job in this process and what it is doing, for a hang's failure message (card 233).
 pub(crate) fn jobs_report() -> String {
     let runs = lock(&RUNS);
-    let mut out: Vec<String> = runs
-        .iter()
-        .map(|(id, r)| format!("{id}: {} files {} paused {}", r.phase(), r.files_done.load(Relaxed), lock(&r.knobs).paused))
-        .collect();
+    let mut out: Vec<String> =
+        runs.iter().map(|(id, r)| format!("{id}: {} files {} paused {}", r.phase(), r.files_done.load(Relaxed), lock(&r.knobs).paused)).collect();
     out.sort();
     format!("{} jobs [{}]", out.len(), out.join("; "))
 }

@@ -119,8 +119,7 @@ impl Slot {
         #[cfg(test)]
         {
             // Never a third job counting or copying while two hold a place.
-            let busy =
-                lock(&RUNS).values().filter(|r| r.root == run.root && matches!(r.phase(), "counting" | "copying")).count();
+            let busy = lock(&RUNS).values().filter(|r| r.root == run.root && matches!(r.phase(), "counting" | "copying")).count();
             assert!(busy < MAX_RUNNING, "a slot was free while {busy} jobs were still copying");
         }
         *n.entry(run.root.clone()).or_default() += 1;
