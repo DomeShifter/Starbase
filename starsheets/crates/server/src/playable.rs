@@ -378,10 +378,13 @@ fn trim(store: &Store, max: u64) {
 
 /// The answer for `id` at `version` (`size` = the original's bytes).
 fn status(store: &Store, id: &str, version: &str) -> Value {
+    // The job list is locked BEFORE looking for the copy: a job writes its copy and only then
+    // clears `running` under this lock, so either it is still listed or its copy is complete.
+    // Looking first let a job finish in between, and the answer was "none" (card 233).
+    let j = jobs();
     if let Some((_, len)) = ready(store, id, version) {
         return json!({"state": "ready", "size": len, "progress": 1.0});
     }
-    let j = jobs();
     if let Some(r) = &j.running
         && r.id == id
         && r.version == version
