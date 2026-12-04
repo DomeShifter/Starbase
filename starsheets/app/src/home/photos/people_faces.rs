@@ -480,7 +480,7 @@ impl PhotoMode {
             } else {
                 let y = out.inner_rect.top() + vscroll::thumb_centre(view_h, content, pg.offset);
                 let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("faces-bubble")));
-                let r = vscroll::position_bubble(&painter, &theme::look(), pos2(bar.left() - house::S, y), &words);
+                let r = vscroll::position_bubble(&painter, theme::look(), pos2(bar.left() - house::S, y), &words);
                 house::target(ctx, "people:faces-bubble", r);
                 ctx.request_repaint_after(std::time::Duration::from_millis(250));
             }
