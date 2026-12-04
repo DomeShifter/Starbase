@@ -211,7 +211,14 @@ impl super::Photos {
         let faces_on = self.faces_on() && !model.ends_with(":unavailable") && self.missing_models(Purpose::Faces).is_empty();
         let (done, all, _, rechecked) = self.with_db(|ix| faces::progress_in(ix, &model, &thumbs)).unwrap_or((0, thumbs.len() as u64, 0, 0));
         let tags_on = self.tags_on();
-        let tags_done = if tags_on { self.with_db(|ix| tags::done_in(ix, self.tags_model(), &thumbs)) } else { 0 };
+        // The model name is read first: tags_model() takes the index lock itself, and taking it
+        // again inside with_db hangs this thread with the store lock held (2026-12-04 outage).
+        let tags_done = if tags_on {
+            let model = self.tags_model();
+            self.with_db(|ix| tags::done_in(ix, model, &thumbs))
+        } else {
+            0
+        };
         let c = Counts {
             faces_on,
             faces_done: done.min(all),
