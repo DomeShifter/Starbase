@@ -88,6 +88,7 @@ fn editable(app: &WordApp) -> bool {
 
 impl Synonyms {
     /// Test hook: the open strip (null when closed).
+    #[cfg(target_arch = "wasm32")]
     pub fn probe(&self) -> serde_json::Value {
         let r4 = |r: &Rect| json!([r.min.x, r.min.y, r.width(), r.height()]);
         match &self.open {
@@ -262,8 +263,7 @@ impl Synonyms {
             }
         }
         let armed = self.armed(now);
-        let mut chosen: Option<Option<String>> = None;
-        let mut want_more = false;
+        let mut picked = Picked::default();
         if let Some(o) = &mut self.open {
             let view = app.canvas.canvas_rect.unwrap_or(ctx.content_rect());
             let h = size::ROW_HEIGHT + 10.0;
@@ -271,26 +271,26 @@ impl Synonyms {
             // No room below the word: above it (the last visible line).
             let y = if below + h > view.bottom() { o.anchor.top() - 6.0 - h } else { below };
             let x = o.anchor.left().clamp(view.left() + 16.0, (view.right() - 16.0 - 160.0).max(view.left() + 16.0));
-            let mut items: Vec<(String, Rect)> = Vec::new();
             let area =
                 egui::Area::new(egui::Id::unique("stardocs_synonyms")).order(egui::Order::Foreground).fixed_pos(pos2(x, y)).interactable(armed);
             let inner = area.show(ctx, |ui: &mut Ui| {
                 if o.more {
-                    ui::raised_box(look.card, look.edge).inner_margin(SLIM).show(ui, |ui| more_list(ui, look, o, armed, &mut chosen, &mut items)).inner
+                    ui::raised_box(look.card, look.edge).inner_margin(SLIM).show(ui, |ui| more_list(ui, look, o, armed, &mut picked)).inner
                 } else {
-                    ui::raised_box(look.card, look.edge).inner_margin(SLIM)
-                        .show(ui, |ui| strip(ui, look, o, armed, &mut chosen, &mut want_more, view.width() - 32.0, &mut items))
+                    ui::raised_box(look.card, look.edge)
+                        .inner_margin(SLIM)
+                        .show(ui, |ui| strip(ui, look, o, armed, view.width() - 32.0, &mut picked))
                         .inner
                 }
             });
             o.rect = Some(inner.response.rect);
-            o.items = items;
-            if want_more {
+            o.items = std::mem::take(&mut picked.items);
+            if picked.more {
                 o.more = true;
                 o.focus = None;
             }
         }
-        match chosen {
+        match picked.chosen {
             Some(Some(w)) => self.swap(app, ctx, &w),
             Some(None) => self.turn_off(ctx),
             None => {}
@@ -312,7 +312,15 @@ impl Synonyms {
     }
 }
 
-fn strip(ui: &mut Ui, look: &Look, o: &Open, armed: bool, chosen: &mut Option<Option<String>>, more: &mut bool, room: f32, items: &mut Vec<(String, Rect)>) {
+/// What one frame of the strip or list reports back: a click, a wish for the longer list, the button rects.
+#[derive(Default)]
+struct Picked {
+    chosen: Option<Option<String>>,
+    more: bool,
+    items: Vec<(String, Rect)>,
+}
+
+fn strip(ui: &mut Ui, look: &Look, o: &Open, armed: bool, room: f32, out: &mut Picked) {
     ui.horizontal(|ui| {
         let words = o.strip();
         let widths: Vec<f32> = words.iter().map(|w| w.chars().count() as f32 * 8.0 + 24.0).collect();
@@ -320,22 +328,22 @@ fn strip(ui: &mut Ui, look: &Look, o: &Open, armed: bool, chosen: &mut Option<Op
         for (i, w) in words.iter().take(fit).enumerate() {
             let shown = thesaurus::match_case(thesaurus::split_possessive(&o.word).0, w);
             let r = ui.add_enabled(armed, ui::quiet_button(look, None, &shown, o.focus == Some(i)));
-            items.push((shown.clone(), r.rect));
+            out.items.push((shown.clone(), r.rect));
             if r.clicked() {
-                *chosen = Some(Some(w.clone()));
+                out.chosen = Some(Some(w.clone()));
             }
         }
         if o.has_more() || fit < words.len() {
             let r = ui.add_enabled(armed, ui::quiet_button(look, None, "More ›", o.focus == Some(words.len())));
-            items.push(("More ›".into(), r.rect));
+            out.items.push(("More ›".into(), r.rect));
             if r.clicked() {
-                *more = true;
+                out.more = true;
             }
         }
     });
 }
 
-fn more_list(ui: &mut Ui, look: &Look, o: &Open, armed: bool, chosen: &mut Option<Option<String>>, items: &mut Vec<(String, Rect)>) {
+fn more_list(ui: &mut Ui, look: &Look, o: &Open, armed: bool, out: &mut Picked) {
     let width = 240.0;
     ui::menu_style(ui, look, width);
     ui.label(egui::RichText::new(&o.word).size(text::BODY).strong().color(look.text));
@@ -346,18 +354,18 @@ fn more_list(ui: &mut Ui, look: &Look, o: &Open, armed: bool, chosen: &mut Optio
         for w in s.words.iter().take(MORE_WORDS) {
             let shown = thesaurus::match_case(thesaurus::split_possessive(&o.word).0, w);
             let r = ui::menu_row(ui, look, None, &shown, "", armed);
-            items.push((shown.clone(), r.rect));
+            out.items.push((shown.clone(), r.rect));
             let r = if o.focus == Some(n) { r.highlight() } else { r };
             if r.clicked() {
-                *chosen = Some(Some(w.clone()));
+                out.chosen = Some(Some(w.clone()));
             }
             n += 1;
         }
     }
     ui::menu_divider(ui, look.edge, width);
     let off = ui::menu_row(ui, look, None, "Turn off synonyms on double-click", "", armed);
-    items.push(("Turn off".into(), off.rect));
+    out.items.push(("Turn off".into(), off.rect));
     if off.clicked() {
-        *chosen = Some(None);
+        out.chosen = Some(None);
     }
 }
