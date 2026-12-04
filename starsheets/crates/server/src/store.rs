@@ -1310,6 +1310,16 @@ impl Store {
         id
     }
 
+    /// Tests: an id for a folder inside an extra folder, as a lazy listing would hand out.
+    #[cfg(test)]
+    pub fn give_folder_id(&self, path: &str) -> String {
+        let mut ids = self.load_folders();
+        let id = random_hex(8);
+        ids.insert(id.clone(), path.to_string());
+        self.save_folders(&ids).unwrap();
+        id
+    }
+
     pub fn version_of(&self, path: &Path) -> io::Result<String> {
         Ok(Self::file_version(&fs::metadata(path)?))
     }
