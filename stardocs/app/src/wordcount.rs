@@ -202,23 +202,22 @@ pub fn unit_choice(app: &mut WordApp, ctx: &egui::Context) {
         .interactable(true)
         .show(ctx, |ui| {
             ui.set_width(rect.width());
-            egui::Frame::new()
-                .fill(v.window_fill)
-                .corner_radius(round)
-                .inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 14 })
-                .show(ui, |ui| {
+            egui::Frame::new().fill(v.window_fill).corner_radius(round).inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 14 }).show(
+                ui,
+                |ui| {
                     ui.set_width(rect.width() - 48.0);
                     ui.add_space(up);
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Show in the bar:").size(13.0));
-                        let w = ui.radio_value(&mut app.ui.status_count, StatusCount::Words, egui::RichText::new("Words").size(13.0));
+                        ui.label(egui::RichText::new("Show in the bar:").size(starbase_design::current::text::BODY));
+                        let w = ui.radio_value(&mut app.ui.status_count, StatusCount::Words, egui::RichText::new("Words").size(starbase_design::current::text::BODY));
                         crate::shell::target(ui.ctx(), "word count: Words", w.rect);
-                        let c = ui.radio(app.ui.status_count != StatusCount::Words, egui::RichText::new("Characters").size(13.0));
+                        let c = ui.radio(app.ui.status_count != StatusCount::Words, egui::RichText::new("Characters").size(starbase_design::current::text::BODY));
                         crate::shell::target(ui.ctx(), "word count: Characters", c.rect);
                         if c.clicked() {
                             app.ui.status_count = StatusCount::Characters;
                         }
                     });
-                });
+                },
+            );
         });
 }
