@@ -645,10 +645,10 @@ mod locked_tests;
 mod lookalike_route_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
-#[path = "people_tests.rs"]
-mod people_tests;
 #[path = "people_page_tests.rs"]
 mod people_page_tests;
+#[path = "people_tests.rs"]
+mod people_tests;
 #[path = "progress_route_tests.rs"]
 mod progress_route_tests;
 #[path = "scan_now_tests.rs"]
