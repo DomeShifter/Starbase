@@ -305,7 +305,7 @@ fn spelling_tab(ui: &mut egui::Ui, new_word: &mut String, import: &mut String) {
     let r = ui.add_enabled_ui(p.on, |ui| house::checkbox(ui, &mut p.grammar, "Grammar check (Docs)")).inner;
     house::target(&ctx, "spell:grammar", r.rect);
     house::gap(ui);
-    house::label(ui, "Language", "British English is the default. Words with a capital letter (names) are never marked in cells.");
+    house::label(ui, "Language for new documents", "British English is the default. A document in Docs keeps its own language; this is the one new documents start with. Words with a capital letter (names) are never marked in cells.");
     let mut k = usize::from(p.lang == starbase_spell::Language::EnUs);
     house::select(ui, "spell_lang", ui.available_width(), &mut k, &["British English (UK)", "American English (US)"], &[]);
     p.lang = if k == 1 { starbase_spell::Language::EnUs } else { starbase_spell::Language::EnGb };

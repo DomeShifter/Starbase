@@ -1597,6 +1597,19 @@ fn details_bar_shows_page_count_and_language_on_a_new_document() {
 }
 
 #[test]
+fn details_bar_hides_the_page_item_in_web_layout() {
+    let mut h = window(1280.0);
+    h.get_by_label("Page 1 of 1");
+    h.state_mut().app.run("view.printLayout", json!({})).unwrap();
+    h.run();
+    assert!(h.query_by_label("Page 1 of 1").is_none(), "web layout has no page item");
+    h.get_by_label_contains("0 words");
+    h.state_mut().app.run("view.printLayout", json!({})).unwrap();
+    h.run();
+    h.get_by_label("Page 1 of 1");
+}
+
+#[test]
 fn details_bar_counts_titles_and_headings_and_selection() {
     let mut h = window(1280.0);
     h.state_mut().app.session.run("format.style", &json!({"style": "Title"})).ok();
@@ -1642,6 +1655,8 @@ fn details_bar_recount_time_on_a_hundred_pages() {
     h.state_mut().app.session.run("edit.insertText", &json!({"text": "x"})).unwrap();
     let words = h.state_mut().app.cached_status_counts().words;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
-    println!("details bar recount: {words} words in {ms:.2} ms");
+    // Written past the test's output capture, so the check script's log shows the number.
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr(), "test details_bar_recount_timing: {words} words in {ms:.2} ms (debug build)");
     assert!(words > 1000);
 }

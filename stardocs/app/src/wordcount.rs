@@ -41,9 +41,9 @@ pub fn count_line(unit: StatusCount, total: u64, selected: Option<u64>) -> Strin
 /// The hover note: what is really counted, read from the engine's option.
 pub fn counted_note(notes: bool) -> &'static str {
     if notes {
-        "Counts the main text, titles, headings, lists and tables, plus footnotes and text boxes. Headers and footers are not counted. Same number as Tools › Word count."
+        "What is counted: all document text, including titles, headings, lists and tables, plus footnotes and text boxes (switched on in Tools › Word count). Headers and footers are not counted. Same number as Tools › Word count."
     } else {
-        "Counts the main text, titles, headings, lists and tables. Footnotes, headers and footers are not counted. Same number as Tools › Word count."
+        "What is counted: all document text, including titles, headings, lists and tables. Headers, footers and footnotes are not counted. Same number as Tools › Word count."
     }
 }
 
@@ -89,9 +89,11 @@ impl WordCount {
             let key = format!("{:?}{}", app.session.sel, app.session.rev());
             if self.sel_key.as_deref() != Some(&key) {
                 let unit = app.ui.status_count;
-                self.selected = app.session.run("review.wordCount", &json!({})).ok().and_then(|v| {
-                    v[if unit == StatusCount::Words { "words" } else { "charactersWithSpaces" }].as_u64()
-                });
+                self.selected = app
+                    .session
+                    .run("review.wordCount", &json!({}))
+                    .ok()
+                    .and_then(|v| v[if unit == StatusCount::Words { "words" } else { "charactersWithSpaces" }].as_u64());
                 self.sel_key = Some(key);
             }
         }
@@ -107,6 +109,8 @@ impl WordCount {
         let text = count_line(unit, total, self.selected);
         let pages = app.session.layout().pages.len().max(1);
         let page = app.canvas.viewed_page.map(|p| p + 1).unwrap_or(1).min(pages);
+        // The page item is print layout only (spec): web layout has no pages.
+        let print = app.run("view.state", json!({})).ok().is_some_and(|v| v["mode"] == "print");
         let usual = app.session.prefs.default_language.as_deref().and_then(Language::from_code).unwrap_or(Language::EnGb);
         let lang = caret_language(app);
         let notes = app.session.prefs.count_notes;
@@ -118,8 +122,10 @@ impl WordCount {
                 ui,
                 &look,
                 |ui| {
-                    bar::text_item(ui, &look, &format!("Page {page} of {pages}"));
-                    bar::text_item(ui, &look, "·");
+                    if print {
+                        bar::text_item(ui, &look, &format!("Page {page} of {pages}"));
+                        bar::text_item(ui, &look, "·");
+                    }
                     let slot = bar::slot_width(ui, WIDEST);
                     let r = bar::button_item(ui, &look, &text, self.selected.is_some(), false, slot).on_hover_text(counted_note(notes));
                     open_count = r.clicked();
@@ -155,9 +161,16 @@ impl WordCount {
         if let Some(l) = set_lang {
             let _ = app.session.run("review.language", &json!({"lang": l.code(), "default": true}));
         }
+        // Settings opens in Drive for now (as the account menu's Settings row does); its Spelling
+        // section holds "Language for new documents".
+        #[cfg(target_arch = "wasm32")]
         if open_settings {
-            crate::shell::run(app, "starbase.settings:spelling", json!({}));
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().set_href(&starbase_design::account::drive_address(starbase_design::account::Action::Settings));
+            }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = open_settings;
     }
 }
 
@@ -168,15 +181,18 @@ pub fn unit_choice(app: &mut WordApp, ctx: &egui::Context) {
         return;
     }
     let Some(rect) = ctx.memory(|m| m.area_rect(egui::Id::unique(("dialog", "Word Count")))) else { return };
-    egui::Area::new(egui::Id::new("stardocs_wordcount_unit")).order(egui::Order::Foreground).fixed_pos(rect.left_bottom() + egui::vec2(0.0, 4.0)).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Show in the bar:");
-                ui.radio_value(&mut app.ui.status_count, StatusCount::Words, "Words");
-                if ui.radio(app.ui.status_count != StatusCount::Words, "Characters").clicked() {
-                    app.ui.status_count = StatusCount::Characters;
-                }
+    egui::Area::new(egui::Id::new("stardocs_wordcount_unit"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 4.0))
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Show in the bar:");
+                    ui.radio_value(&mut app.ui.status_count, StatusCount::Words, "Words");
+                    if ui.radio(app.ui.status_count != StatusCount::Words, "Characters").clicked() {
+                        app.ui.status_count = StatusCount::Characters;
+                    }
+                });
             });
         });
-    });
 }
