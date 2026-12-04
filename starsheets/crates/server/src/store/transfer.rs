@@ -1,8 +1,8 @@
 //! Long copies off the store lock (cards 177/179): a Move or Copy that can't be one rename (it
 //! crosses disks, e.g. between two server folders) and a Bin put-back that has to copy all run as
 //! a **transfer job** in three steps ([`Job`]): Prepare (count, check the room) and Copy run on the
-//! job's own thread WITHOUT the store lock; only Finish takes it. At most [`MAX_RUNNING`] jobs copy
-//! at a time; the others wait ("waiting").
+//! job's own thread WITHOUT the store lock; only Finish takes it. At most [`MAX_RUNNING`] jobs per library
+//! copy at a time; the others wait ("waiting").
 //!
 //! A Move/Copy keeps a record in `.starsheets/transfers.json` whose `state` is written BEFORE the
 //! step it names, so a restart finishes or rolls back each job from its state
@@ -70,6 +70,8 @@ pub(crate) struct Run {
     /// check can prove from the server's own clock that no three jobs overlapped.
     pub slot_from: AtomicU64,
     pub slot_to: AtomicU64,
+    /// The library (store root) whose copy places it uses.
+    root: PathBuf,
     /// The disk (st_dev) copied onto: other jobs to it count in the free-space check.
     dev: Mutex<Option<u64>>,
     /// Tests: how often a copy waited for the disk mid-file.
@@ -97,15 +99,18 @@ impl Run {
 
 /// Jobs of this process, by id (gone once the job has ended).
 static RUNS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Run>>>> = std::sync::LazyLock::new(Default::default);
-static RUNNING: Mutex<usize> = Mutex::new(0);
+/// Copy places in use, per library. The server has one library, so this is the same limit; per
+/// library keeps the tests (many libraries in one process, run at once) from waiting on each
+/// other's places while one of them holds the store lock: that cycle hung them (card 233).
+static RUNNING: std::sync::LazyLock<Mutex<HashMap<PathBuf, usize>>> = std::sync::LazyLock::new(Default::default);
 static FREED: Condvar = Condvar::new();
 
-/// One of the [`MAX_RUNNING`] copy places, given back when dropped.
-struct Slot;
+/// One of the library's [`MAX_RUNNING`] copy places, given back when dropped.
+struct Slot(PathBuf);
 impl Slot {
     fn take(run: &Run) -> Result<Slot, String> {
         let mut n = lock(&RUNNING);
-        while *n >= MAX_RUNNING {
+        while n.get(&run.root).copied().unwrap_or(0) >= MAX_RUNNING {
             if run.cancelled() {
                 return Err(CANCELLED.into());
             }
@@ -114,17 +119,25 @@ impl Slot {
         #[cfg(test)]
         {
             // Never a third job counting or copying while two hold a place.
-            let busy = lock(&RUNS).values().filter(|r| matches!(r.phase(), "counting" | "copying")).count();
+            let busy =
+                lock(&RUNS).values().filter(|r| r.root == run.root && matches!(r.phase(), "counting" | "copying")).count();
             assert!(busy < MAX_RUNNING, "a slot was free while {busy} jobs were still copying");
         }
-        *n += 1;
+        *n.entry(run.root.clone()).or_default() += 1;
         run.slot_from.store(now_ms(), Relaxed);
-        Ok(Slot)
+        Ok(Slot(run.root.clone()))
     }
 }
 impl Drop for Slot {
     fn drop(&mut self) {
-        *lock(&RUNNING) -= 1;
+        let mut n = lock(&RUNNING);
+        if let Some(c) = n.get_mut(&self.0) {
+            *c -= 1;
+            if *c == 0 {
+                n.remove(&self.0);
+            }
+        }
+        drop(n);
         FREED.notify_all();
     }
 }
@@ -144,7 +157,7 @@ pub(crate) trait Job: Send + 'static {
 
 /// Starts `job` on its own thread; answers at once.
 pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
-    let run = Arc::new(Run::default());
+    let run = Arc::new(Run { root: store.root.clone(), ..Run::default() });
     #[cfg(test)]
     {
         *lock(&run.knobs) = tests::knobs_for(&store.root);
@@ -847,4 +860,4 @@ impl Store {
 
 #[cfg(test)]
 #[path = "transfer_tests.rs"]
-mod tests;
+pub(super) mod tests;

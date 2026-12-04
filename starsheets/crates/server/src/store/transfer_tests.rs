@@ -498,25 +498,33 @@ fn t33_disk_full_mid_copy_cleans_up() {
 
 #[test]
 fn at_most_two_jobs_copy_at_once_and_jobs_are_private() {
-    let stores: Vec<(PathBuf, Store)> = (0..3).map(|_| fixture(30)).collect();
-    let ids: Vec<String> = stores
+    // Three jobs in one library (the places are per library: card 233).
+    let (dir, s) = fixture(30);
+    let s = &s;
+    for n in 2..=3 {
+        fs::create_dir_all(dir.join(format!("A/Big{n}/sub"))).unwrap();
+        for i in 0..30 {
+            fs::write(dir.join(format!("A/Big{n}/sub/f{i}.txt")), vec![b'x'; 1000]).unwrap();
+        }
+    }
+    s.synced_index().unwrap();
+    let ids: Vec<String> = ["Big", "Big2", "Big3"]
         .iter()
-        .map(|(_, s)| {
+        .map(|from| {
             set(s, Knobs { slow_ms: 5, ..Default::default() });
-            begin(s, "folders/copy?path=A/Big&to=B").1
+            begin(s, &format!("folders/copy?path=A/{from}&to=B")).1
         })
         .collect();
-    // Three GETs one after another can straddle a hand-over (verify run 2 "saw" three), and
-    // other tests share the two places: the proof is the server's own clock below, plus the
-    // check in Slot::take that fails any test the moment a third job would start.
-    for ((_, s), id) in stores.iter().zip(&ids) {
+    // Three GETs one after another can straddle a hand-over (verify run 2 "saw" three): the
+    // proof is the server's own clock below, plus the check in Slot::take that fails the test
+    // the moment a third job would start.
+    for id in &ids {
         assert_eq!(wait(s, id)["state"].as_str(), Some("done"));
     }
     // Proof from the server's own clock, not polling: all three ran, never three at once.
-    let spans: Vec<(u64, u64)> = stores
+    let spans: Vec<(u64, u64)> = ids
         .iter()
-        .zip(&ids)
-        .map(|((_, s), id)| {
+        .map(|id| {
             let v = status(s, id);
             (v["slot_from"].as_u64().unwrap_or(0), v["slot_to"].as_u64().unwrap_or(0))
         })
@@ -527,14 +535,11 @@ fn at_most_two_jobs_copy_at_once_and_jobs_are_private() {
         assert!(at_once <= MAX_RUNNING, "{spans:?}");
     }
     // Someone else's job: not listed, not found, can't be cancelled.
-    let (_, s) = &stores[0];
     assert_eq!(call(s, "GET", "transfers?who=bob").1.as_array().map(Vec::len), Some(0));
     assert_eq!(call(s, "GET", &format!("transfers/{}?who=bob", ids[0])).0, 404);
     assert_eq!(call(s, "POST", &format!("transfers/{}/cancel?who=bob", ids[0])).0, 404);
-    assert_eq!(call(s, "GET", "transfers").1.as_array().map(Vec::len), Some(1));
-    for (d, _) in &stores {
-        let _ = fs::remove_dir_all(d);
-    }
+    assert_eq!(call(s, "GET", "transfers").1.as_array().map(Vec::len), Some(3));
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -552,4 +557,15 @@ fn a_big_file_is_written_to_disk_as_it_goes() {
     assert!(fs::read(dir.join("copy.bin")).unwrap() == data, "copy is identical");
     assert_eq!(run.done.load(Relaxed), 100 << 20);
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// Every job in this process and what it is doing, for a hang's failure message (card 233).
+pub(crate) fn jobs_report() -> String {
+    let runs = lock(&RUNS);
+    let mut out: Vec<String> = runs
+        .iter()
+        .map(|(id, r)| format!("{id}: {} files {} paused {}", r.phase(), r.files_done.load(Relaxed), lock(&r.knobs).paused))
+        .collect();
+    out.sort();
+    format!("{} jobs [{}]", out.len(), out.join("; "))
 }

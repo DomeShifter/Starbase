@@ -2812,13 +2812,13 @@ mod tests {
         };
         let t0 = std::time::Instant::now();
         while staged().is_none_or(|s| fs::read_dir(s.join("sub")).map_or(0, Iterator::count) < 300) {
-            assert!(t0.elapsed().as_secs() < 10, "the copy waited for the lock");
+            assert!(t0.elapsed().as_secs() < 10, "the copy waited for the lock: {}", super::transfer::tests::jobs_report());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(!library.join("Big").exists(), "finished only under the lock");
         drop(guard);
         while !library.join("Big").exists() || dir.join("ann/.bin/Big").exists() {
-            assert!(t0.elapsed().as_secs() < 10, "never finished");
+            assert!(t0.elapsed().as_secs() < 10, "never finished: {}", super::transfer::tests::jobs_report());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
@@ -2885,7 +2885,7 @@ mod tests {
         drop(guard);
         let t0 = std::time::Instant::now();
         while store.load_json(&store.bin_index_path()).contains_key("ann/Note.txt") {
-            assert!(t0.elapsed().as_secs() < 10, "never finished");
+            assert!(t0.elapsed().as_secs() < 10, "never finished: {}", super::transfer::tests::jobs_report());
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(fs::read(library.join("Note.txt")).unwrap(), b"new words");
