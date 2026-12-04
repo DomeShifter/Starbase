@@ -298,6 +298,9 @@ pub struct Home {
     found_for: String,
     /// Whether grid cards carry a second line (date on, or an owner/snippet line somewhere): sets the card height.
     card_sub: bool,
+    /// Card 231: the grid's card width, height and picture height as last laid out (the size's
+    /// range fitted to the width), so every card, the on-screen rows and the test hook agree.
+    grid_card: Option<(f32, f32, f32)>,
     /// Rows or tiles of the folder drawn in the last frame (card 191 test hook: only those on screen).
     drive_rows_drawn: usize,
     /// The search last sent to the server for text matches.

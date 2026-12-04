@@ -25,9 +25,38 @@ pub fn per_row(avail: f32, w: f32, gap: f32) -> usize {
     (((avail + gap) / (w + gap)).floor().max(1.0)) as usize
 }
 
+/// Card 231: a grid that fills its width. Cards are at least `min` wide with `gap` between: as
+/// many columns as fit at that width (at least one), then every card is widened so the row
+/// fills `avail` (to within a point per column; widths are whole points so a wrapping layout
+/// never pushes the last card onto the next line). Returns (columns, card width). A card is
+/// narrower than `min` only when `avail` itself is.
+pub fn fill_row(avail: f32, min: f32, gap: f32) -> (usize, f32) {
+    let avail = avail.max(0.0);
+    let cols = per_row(avail, min, gap);
+    let w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(0.0);
+    (cols, w)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grids_fill_the_width() {
+        for avail in [400.0, 640.0, 999.0, 1000.0, 1333.0, 1920.0, 2560.0] {
+            let (cols, w) = fill_row(avail, 216.0, 12.0);
+            let used = cols as f32 * w + 12.0 * (cols as f32 - 1.0);
+            assert!(used <= avail && used > avail - cols as f32, "{avail}: {cols} × {w} uses {used}");
+            assert!(w >= 216.0, "{avail}: never under the minimum when it fits");
+            assert_eq!(cols, per_row(avail, 216.0, 12.0));
+        }
+        assert_eq!(fill_row(1000.0, 216.0, 12.0), (4, 241.0));
+        assert_eq!(fill_row(216.0 * 5.0 + 48.0, 216.0, 12.0), (5, 216.0), "exactly five at the minimum");
+        assert_eq!(fill_row(216.0 * 5.0 + 47.0, 216.0, 12.0).0, 4, "a point short: four, wider");
+        assert_eq!(fill_row(300.0, 216.0, 12.0), (1, 300.0), "one column fills");
+        assert_eq!(fill_row(150.0, 216.0, 12.0), (1, 150.0), "narrower than the minimum: one card, shrunk");
+        assert_eq!(fill_row(-5.0, 216.0, 12.0), (1, 0.0));
+    }
 
     #[test]
     fn rows_in_the_band_with_a_margin() {

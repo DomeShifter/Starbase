@@ -194,8 +194,10 @@ pub(in crate::home) struct Albums {
 }
 
 /// An album card's size (card 127 step 7): a 4:3 cover with the name and a count line under it.
+/// The smallest card width; card 231: cards widen from this to fill the row.
 const CARD_W: f32 = 200.0;
-const COVER_H: f32 = CARD_W * 3.0 / 4.0;
+/// The cover's width to height (4:3), at every card width.
+const COVER_RATIO: f32 = 4.0 / 3.0;
 
 /// The line under an album card: "4 pictures", "4 pictures · shared with 2 people" (mine, with
 /// members), or "4 pictures · shared by Ann" (someone else's).
@@ -767,8 +769,9 @@ impl PhotoMode {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(house::L, house::L);
+                    let (_, cw) = starbase_design::virt::fill_row(ui.available_width(), CARD_W, house::L);
                     for c in cards.iter() {
-                        if self.card_ui(ui, &ctx, store, c) {
+                        if self.card_ui(ui, &ctx, store, c, cw) {
                             open = Some(c.clone());
                         }
                     }
@@ -799,9 +802,10 @@ impl PhotoMode {
         r.clicked()
     }
 
-    fn card_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) -> bool {
-        let (rect, resp) = ui.allocate_exact_size(vec2(CARD_W, COVER_H + 44.0), Sense::click());
-        let img = egui::Rect::from_min_size(rect.min, vec2(CARD_W, COVER_H));
+    fn card_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, cw: f32) -> bool {
+        let cover_h = cw / COVER_RATIO;
+        let (rect, resp) = ui.allocate_exact_size(vec2(cw, cover_h + 44.0), Sense::click());
+        let img = egui::Rect::from_min_size(rect.min, vec2(cw, cover_h));
         let p = ui.painter_at(rect);
         // Photos is dark only: an empty cover is a dark grey rounded box.
         p.rect_filled(img, RADIUS, Color32::from_gray(0x30));
@@ -811,7 +815,7 @@ impl PhotoMode {
             if let Some(t) = self.tex.get(&(id.clone(), SMALL), frame) {
                 let [w, h] = t.size();
                 egui::Image::from_texture(egui::load::SizedTexture::new(t.id(), img.size()))
-                    .uv(fill_uv(w as f32, h as f32, CARD_W / COVER_H))
+                    .uv(fill_uv(w as f32, h as f32, COVER_RATIO))
                     .corner_radius(RADIUS)
                     .paint_at(ui, img);
             }
@@ -837,13 +841,13 @@ impl PhotoMode {
             ui.interact(badge, ui.scope_id().with(("album-shared", &c.name)), Sense::hover()).on_hover_text(note);
         }
         let name: String = if c.name.chars().count() > 26 { c.name.chars().take(24).chain("…".chars()).collect() } else { c.name.clone() };
-        p.text(rect.min + vec2(2.0, COVER_H + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
+        p.text(rect.min + vec2(2.0, cover_h + 8.0), egui::Align2::LEFT_TOP, name, egui::FontId::proportional(house::BODY), theme::text());
         house::target(ctx, &format!("album-card:{}", c.name), rect);
         if self.alb.tab == Tab::Places {
             house::target(ctx, &format!("places:card:{}", c.name), rect);
         }
         p.text(
-            rect.min + vec2(2.0, COVER_H + 26.0),
+            rect.min + vec2(2.0, cover_h + 26.0),
             egui::Align2::LEFT_TOP,
             card_line(c),
             egui::FontId::proportional(house::NOTE),
@@ -1320,7 +1324,7 @@ mod tests {
     /// Album covers are 4:3 and crop the middle of wide, tall and square pictures.
     #[test]
     fn album_covers_crop_to_four_by_three() {
-        assert!((CARD_W / COVER_H - 4.0 / 3.0).abs() < 1e-6);
+        assert!((COVER_RATIO - 4.0 / 3.0).abs() < 1e-6);
         let a = 4.0 / 3.0;
         for (w, h) in [(400.0, 300.0), (1600.0, 900.0), (300.0, 300.0), (600.0, 1200.0), (0.0, 10.0)] {
             let uv = fill_uv(w, h, a);
