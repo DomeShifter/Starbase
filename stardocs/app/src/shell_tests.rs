@@ -1614,7 +1614,7 @@ fn details_bar_counts_titles_and_headings_and_selection() {
     h.state_mut().shell.reset_word_count();
     steps(&mut h, 3);
     h.get_by_label_contains("3 words");
-    h.state_mut().app.session.run("edit.selectAll", &json!({})).ok();
+    keys(&mut h, Modifiers::COMMAND, Key::A);
     steps(&mut h, 3);
     h.get_by_label_contains("3 of 3 words");
     assert!(h.query_by_label("Language for new documents…").is_none(), "menu closed at rest");
@@ -1648,7 +1648,7 @@ fn details_bar_recount_time_on_a_hundred_pages() {
         type_text(&mut h, &format!("{para}\n"));
     }
     let t0 = std::time::Instant::now();
-    h.state_mut().app.session.run("edit.insertText", &json!({"text": "x"})).unwrap();
+    h.state_mut().app.session.run("text.insert", &json!({"text": "x"})).unwrap();
     let words = h.state_mut().app.cached_status_counts().words;
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     // Written past the test's output capture, so the check script's log shows the number.
