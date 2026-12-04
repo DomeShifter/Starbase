@@ -299,7 +299,7 @@ pub fn toggle_switch_width(ui: &Ui, label: &str) -> f32 {
 pub fn toggle_switch(ui: &mut Ui, look: &Look, on: bool, label: &str, enabled: bool) -> Response {
     let w = toggle_switch_width(ui, label);
     let (rect, r) = ui.allocate_exact_size(vec2(w, size::BUTTON_HEIGHT), if enabled { Sense::click() } else { Sense::hover() });
-    r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on, label));
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, on, label));
     let p = ui.painter();
     let track = Rect::from_min_size(pos2(rect.left(), rect.center().y - SWITCH_H / 2.0), vec2(SWITCH_W, SWITCH_H));
     let t = ui.ctx().animate_bool(r.id, on);

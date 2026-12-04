@@ -548,6 +548,12 @@ impl Home {
                 note = owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref()));
                 reason = why;
             }
+        } else if self.view == Some(View::Bin) && !searching {
+            // Bin's own page items (card 250): its count line and Empty bin.
+            let meta = house::bin_meta(self.bin.len());
+            snap = serde_json::json!({ "count": meta });
+            left.push(HeadItem::Count { full: meta.clone(), short: meta.clone(), longest: meta });
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() });
         } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
             let (fo, fi) = self.contents();
@@ -599,6 +605,8 @@ impl Home {
         for (name, r) in &out.targets {
             house::target(&ctx, &format!("drive:head:{name}"), *r);
             let old = match name.as_str() {
+                "action" if self.view == Some(View::Bin) => "bin:empty".to_string(),
+                "count" if self.view == Some(View::Bin) => "bin:meta".to_string(),
                 "back" => "drive:nav:arrow_back".to_string(),
                 "forward" => "drive:nav:arrow_forward".to_string(),
                 "up" => "drive:nav:arrow_upward".to_string(),
@@ -646,6 +654,9 @@ impl Home {
         }
         if let Some(v) = out.crumb.and_then(|i| crumbs.get(i)).and_then(|c| c.1.clone()) {
             self.navigate(v);
+        }
+        if out.action && self.view == Some(View::Bin) {
+            self.confirm_purge = Some(None);
         }
         if out.switch {
             self.scope_all = !self.scope_all;
