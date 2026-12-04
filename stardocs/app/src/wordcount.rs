@@ -209,9 +209,16 @@ pub fn unit_choice(app: &mut WordApp, ctx: &egui::Context) {
                     ui.add_space(up);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Show in the bar:").size(starbase_design::current::text::BODY));
-                        let w = ui.radio_value(&mut app.ui.status_count, StatusCount::Words, egui::RichText::new("Words").size(starbase_design::current::text::BODY));
+                        let w = ui.radio_value(
+                            &mut app.ui.status_count,
+                            StatusCount::Words,
+                            egui::RichText::new("Words").size(starbase_design::current::text::BODY),
+                        );
                         crate::shell::target(ui.ctx(), "word count: Words", w.rect);
-                        let c = ui.radio(app.ui.status_count != StatusCount::Words, egui::RichText::new("Characters").size(starbase_design::current::text::BODY));
+                        let c = ui.radio(
+                            app.ui.status_count != StatusCount::Words,
+                            egui::RichText::new("Characters").size(starbase_design::current::text::BODY),
+                        );
                         crate::shell::target(ui.ctx(), "word count: Characters", c.rect);
                         if c.clicked() {
                             app.ui.status_count = StatusCount::Characters;
