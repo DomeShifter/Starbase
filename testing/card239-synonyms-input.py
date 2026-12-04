@@ -131,11 +131,14 @@ def run(base, testn, browsers, themes):
                     pass
                 # last visible line: fill the page down to the bottom
                 s.hook("stardocs.editing"); s.key("ctrl+End", 0.5)
-                for _ in range(40):
-                    typ("\n"); 
+                vh0 = s.pg.evaluate("window.innerHeight")
+                for _ in range(90):
+                    typ("\n"); time.sleep(0.15)
                     c = s.snapshot("caret")
-                    if c and c["y"] > 600: break
-                typ("alpha held"); time.sleep(1); c = s.snapshot("caret")
+                    if c and c["y"] > vh0 - 30: break
+                check(tag, "reached the bottom of the view", bool(c and c["y"] > vh0 - 30), c)
+                typ("alpha held"); time.sleep(1)
+                s.pg.mouse.wheel(0, -45); time.sleep(1.2); c = s.snapshot("caret")
                 pos["lasth"] = (c["x"] - 8, c["y"] + c["h"] / 2); pos["held2"] = pos["lasth"]
                 dc("held2"); poll(syn, 3); time.sleep(0.5); st = syn()
                 vh = s.pg.evaluate("window.innerHeight")
