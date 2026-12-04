@@ -14,12 +14,12 @@ async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
 /// `n` faces in one of Ada's pictures, all one (unnamed) person `p1`; every tenth one is
 /// someone else really (far from the rest), so it is less sure.
 async fn person_with(name: &str, n: usize) -> (Shared, std::path::PathBuf) {
-    let embs: Vec<[f32; 4]> = (0..n)
-        .map(|i| if i % 10 == 3 { [0.3, 1.0, 0.0, 0.0] } else { [1.0, (i % 50) as f32 * 0.01, (i % 7) as f32 * 0.03, 0.0] })
-        .collect();
+    let embs: Vec<[f32; 4]> =
+        (0..n).map(|i| if i % 10 == 3 { [0.0, 1.0, 0.0, 0.0] } else { [1.0, (i % 50) as f32 * 0.01, (i % 7) as f32 * 0.03, 0.0] }).collect();
     let (app, root, _) = one_picture(name, &embs, false).await;
     let ph = service(&app.store).unwrap();
-    ph.with_db(|ix| ix.conn().execute_batch("INSERT INTO people(id, name, created) VALUES(1, '', 0); UPDATE faces SET person = 1, grp = NULL;")).unwrap();
+    ph.with_db(|ix| ix.conn().execute_batch("INSERT INTO people(id, name, created) VALUES(1, '', 0); UPDATE faces SET person = 1, grp = NULL;"))
+        .unwrap();
     (app, root)
 }
 
@@ -74,7 +74,11 @@ async fn faces_page_least_sure_first_with_right_totals_at_3_400_and_2500() {
         // The person's own answer: header numbers, and the old lists only when asked for.
         let to_check = sure.iter().filter(|f| f.1 < u64::from(SURE_LINE)).count();
         let h = get(&app, "/api/photos/people/p1?lists=0", Some("ada"), &[]).await.json;
-        assert_eq!((h["faces_total"].as_u64(), h["photos_total"].as_u64(), h["to_check"].as_u64()), (Some(n as u64), Some(1), Some(to_check as u64)), "{h}");
+        assert_eq!(
+            (h["faces_total"].as_u64(), h["photos_total"].as_u64(), h["to_check"].as_u64()),
+            (Some(n as u64), Some(1), Some(to_check as u64)),
+            "{h}"
+        );
         assert_eq!(h["sure_line"], u64::from(SURE_LINE));
         assert!(h.get("faces").is_none() && h.get("photos").is_none());
         let old_whole = get(&app, "/api/photos/people/p1", Some("ada"), &[]).await.json;
