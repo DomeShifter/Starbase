@@ -228,6 +228,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
         // The caret on screen (egui points): after typing a word it sits just past the word's end,
         // so a click a few points to its left lands on that word (spelling click tests).
         "caret": wordcraft_ui_egui::canvas::caret_screen(app).map(|(p, h)| json!({ "x": p.x, "y": p.y, "h": h })),
+        "synonyms": shell.synonyms.probe(),
+        "bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action })),
         "balloons": balloons,
         "paneCards": pane_cards,
         "selectedText": app.session.selected_text(),

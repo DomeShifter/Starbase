@@ -1225,7 +1225,7 @@ struct ListRow {
 
 /// A file's name as Drive shows it: without `.xlsx`, `.docx` or `.pptx` (the icon says which it is; the
 /// full name shows on hover). Other extensions (.csv, .odt) stay.
-fn shown_name(name: &str) -> &str {
+pub(super) fn shown_name(name: &str) -> &str {
     let lower = name.to_ascii_lowercase();
     if (lower.ends_with(".xlsx") || lower.ends_with(".docx") || lower.ends_with(".pptx")) && name.len() > 5 { &name[..name.len() - 5] } else { name }
 }

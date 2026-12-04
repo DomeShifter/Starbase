@@ -25,6 +25,8 @@
        Slides fetch the absolute path). Loaded lazily by starbase-spell (crates/spell/src/web.rs). -->
   <link data-trunk rel="copy-dir" href="../crates/spell/data/en-gb" data-target-path="spell/en-gb" />
   <link data-trunk rel="copy-dir" href="../crates/spell/data/en-us" data-target-path="spell/en-us" />
+  <!-- Docs' synonyms on double-click (card 239), fetched after a document opens: /spell/<hash>/thesaurus/en.tsv. -->
+  <link data-trunk rel="copy-dir" href="../crates/spell/data/thesaurus" data-target-path="spell/thesaurus" />
   <!-- The grammar checker (Harper), one separate wasm file for all apps: served at /spell/grammar/ and
        started in a background worker by starbase-grammar the first time an app checks grammar. Never
        loaded by this page itself. The hook in Trunk.toml gives the two built files fixed names. -->
