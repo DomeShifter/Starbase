@@ -21,10 +21,7 @@ pub fn new_button_layout(origin: egui::Pos2, text: egui::Vec2) -> (Rect, Rect, R
     let width = NEW_BUTTON_PAD_LEFT + NEW_BUTTON_LOGO + NEW_BUTTON_GAP + text.x + NEW_BUTTON_PAD_RIGHT;
     let pill = Rect::from_min_size(origin, vec2(width, NEW_BUTTON_HEIGHT));
     let mid = pill.center().y;
-    let logo = Rect::from_min_size(
-        pos2(pill.left() + NEW_BUTTON_PAD_LEFT, mid - NEW_BUTTON_LOGO / 2.0),
-        vec2(NEW_BUTTON_LOGO, NEW_BUTTON_LOGO),
-    );
+    let logo = Rect::from_min_size(pos2(pill.left() + NEW_BUTTON_PAD_LEFT, mid - NEW_BUTTON_LOGO / 2.0), vec2(NEW_BUTTON_LOGO, NEW_BUTTON_LOGO));
     let label = Rect::from_min_size(pos2(logo.right() + NEW_BUTTON_GAP, mid - text.y / 2.0), text);
     (pill, logo, label)
 }
