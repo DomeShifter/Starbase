@@ -270,23 +270,23 @@ impl Home {
             |ui, act| {
                 // All of it scrolls above the pinned button (a short sheet never lets rows run under it).
                 egui::ScrollArea::vertical().id_salt("drive_panel_sharing").auto_shrink([false, false]).show(ui, |ui| {
-                // Stacked, not side by side: the note wraps inside the panel instead of widening it.
-                let (hit, r) = super::actions::share_button(ui, may);
-                house::target(ui.ctx(), &format!("sharing:manage:{key}"), r);
-                if hit {
-                    *act = Some(ShareAct::Share);
-                }
-                if may {
-                    house::note(ui, "Add people or change the link in the Share window");
-                }
-                if kind == "folder" {
-                    house::note(ui, "Changes here apply to everything in this folder.");
-                }
-                ui.add_space(house::M);
-                if !shared {
-                    house::note(ui, "Only you can open this. Share… adds people or makes a link.");
-                    return;
-                }
+                    // Stacked, not side by side: the note wraps inside the panel instead of widening it.
+                    let (hit, r) = super::actions::share_button(ui, may);
+                    house::target(ui.ctx(), &format!("sharing:manage:{key}"), r);
+                    if hit {
+                        *act = Some(ShareAct::Share);
+                    }
+                    if may {
+                        house::note(ui, "Add people or change the link in the Share window");
+                    }
+                    if kind == "folder" {
+                        house::note(ui, "Changes here apply to everything in this folder.");
+                    }
+                    ui.add_space(house::M);
+                    if !shared {
+                        house::note(ui, "Only you can open this. Share… adds people or makes a link.");
+                        return;
+                    }
                     if share.link != "none" || share.public {
                         heading(ui, "Links");
                     }
