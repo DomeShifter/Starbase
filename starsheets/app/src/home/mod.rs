@@ -49,6 +49,7 @@ pub(crate) use photos::said;
 pub(crate) use photos::scan::ScanNow as PhotosScan;
 mod animated;
 mod commands;
+mod panel;
 mod sharing;
 mod sidebar;
 mod templates;
@@ -287,6 +288,8 @@ pub struct Home {
     details: Option<(Item, Option<Json>)>,
     /// Details: 0 = Details, 1 = Activity; and the Activity list once it arrives (file id, list).
     details_tab: usize,
+    /// The panel's "Turn off the public link?" question is open for this item (card 236).
+    confirm_public: Option<Item>,
     activity: Option<(String, Json)>,
     /// Details › Versions: the file's history (file id, answer).
     versions: Option<(String, Json)>,
@@ -1814,9 +1817,13 @@ impl Home {
                     self.undo.answered(group, step, now);
                     if !self.undo.waiting.contains_key(&group) {
                         self.refresh(ctx);
+                        self.reload_access(ctx);
                     }
                 }
-                Reply::Undone(r) => self.undone(ctx, r),
+                Reply::Undone(r) => {
+                    self.undone(ctx, r);
+                    self.reload_access(ctx);
+                }
                 Reply::Download(name, bytes) => {
                     if let Err(e) = self.store.download(&name, &bytes) {
                         self.error = Some(e);
@@ -1980,6 +1987,10 @@ impl Home {
                     if photo_mode { self.photo_left_ui(ui, h) } else { self.left_ui(ui, h) }
                 });
         }
+        // Drive's panel (card 236): beside the list on a wide page, a bottom sheet on a narrow one.
+        let panel_area = ui.available_rect_before_wrap();
+        let sheet = ui.max_rect().width() <= panel::SHEET_BELOW;
+        starbase_design::ui::reserve_side_room(ui, panel::PANEL_ID, self.details.is_some() && !sheet);
         if let Some(m) = self.music.as_mut()
             && m.ui(ui)
         {
@@ -1997,7 +2008,7 @@ impl Home {
             .show(ui, |ui| self.main_ui(ui));
         self.drag_ui(&ctx);
         self.move_to_ui(&ctx);
-        self.details_ui(&ctx);
+        self.panel_ui(&ctx, panel_area, sheet);
         self.pending_move_ui(&ctx);
         self.note_ui(&ctx);
         // The photo viewer covers everything and takes the keys while it's open.
