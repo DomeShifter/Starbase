@@ -15,7 +15,7 @@ async fn post(app: &Shared, uri: &str, who: &str, body: Value) -> Got {
 /// someone else really (far from the rest), so it is less sure.
 async fn person_with(name: &str, n: usize) -> (Shared, std::path::PathBuf) {
     let embs: Vec<[f32; 4]> = (0..n)
-        .map(|i| if i % 10 == 3 { [0.3, 1.0, 0.0, 0.0] } else { [1.0, (i % 50) as f32 * 0.01, (i % 7) as f32 * 0.03, 0.0] })
+        .map(|i| if i % 10 == 3 { [0.0, 1.0, 0.0, 0.0] } else { [1.0, (i % 50) as f32 * 0.01, (i % 7) as f32 * 0.03, 0.0] })
         .collect();
     let (app, root, _) = one_picture(name, &embs, false).await;
     let ph = service(&app.store).unwrap();
