@@ -168,14 +168,14 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     std::fs::write(app.store.full("ada/Pics/z.jpg"), jpeg(&halves(10, 20))).unwrap();
     app.store.synced_index().unwrap();
     let t = Instant::now();
-    let base = loop {
+    loop {
         let g = get(&app, "/api/photos?all=1", Some("ada"), &[]).await;
         if g.json["photos"].as_array().unwrap().iter().any(|p| p["name"] == "z.jpg") {
-            break g;
+            break;
         }
         assert!(t.elapsed() < Duration::from_secs(20), "z.jpg not listed: {}", g.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
-    };
+    }
     // The background reader fills z.jpg's size/date after the row is listed: let it finish
     // (and the queue go quiet) so the base list is the settled one, not a half-read row.
     assert!(svc.wait_for("ada/Pics/z.jpg", Duration::from_secs(20)), "z.jpg read");
