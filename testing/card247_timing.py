@@ -27,7 +27,7 @@ def main():
         sys.exit(ship_and_run(os.path.abspath(__file__), a, "/tmp/card247t", pyname="card247_timing.py", shots_to=out))
     with Session(br, base=base, theme="light") as s:
         browser = s.ctx.browser
-        for path in ("/", "/?app=photos", "/docs/", "/slides/"):
+        for path in ("/", "/docs/"):
             rows = {"served": [], "old": []}
             for _ in range(5):
                 for kind in ("served", "old"):
@@ -40,7 +40,7 @@ def main():
                             r = route.fetch(); route.fulfill(response=r, body=strip(r.text()))
                         ctx.route("**/*", h)
                     pg = ctx.new_page(); pg.goto(base + path, wait_until="commit")
-                    try: pg.wait_for_function("window.__gone !== undefined", timeout=90000)
+                    try: pg.wait_for_function("window.__gone !== undefined", timeout=25000)
                     except Exception: pass
                     r = pg.evaluate(JS); rows[kind].append(r); ctx.close()
             for k in ("fp", "fcp", "dcl", "frame"):
