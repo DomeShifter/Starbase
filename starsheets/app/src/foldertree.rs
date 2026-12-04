@@ -854,7 +854,11 @@ fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Even
             }
         }
     }
-    if ui.memory(|m| m.has_focus(find)) {
+    // A text box has the keys (Find a folder, or a box drawn after the tree such as Drive's
+    // rename box for a new folder): the tree's focus row must not take its Enter and arrows,
+    // or Enter never reaches the box and the name is not saved (card 228).
+    let typing = ui.memory(|m| m.focused()).is_some_and(|f| f == find || egui::TextEdit::load_state(ui.ctx(), f).is_some());
+    if typing {
         return event;
     }
     let keys = [
@@ -1815,6 +1819,50 @@ mod tests {
         let before = row;
         h.run();
         assert_eq!(rect_of(&h, "t:tree:row:m:/F30"), before);
+    }
+
+    /// Card 228: once a side-menu folder was clicked (the tree keeps a keyboard focus row), Enter
+    /// and the arrows typed in a box drawn after the tree (Drive's rename box for a new folder)
+    /// belong to that box: Enter saves the name and does not open the tree's folder.
+    #[test]
+    fn kittest_keys_typed_in_a_text_box_are_not_taken_by_the_tree() {
+        struct St {
+            t: Tree,
+            name: String,
+            first: bool,
+            saved: Option<String>,
+            opened: bool,
+        }
+        let mut t = tall_tree();
+        t.focus = Some("m:/F02".into());
+        let st = St { t, name: String::new(), first: true, saved: None, opened: false };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(260.0, 400.0)).with_accessibility_check(false).build_ui_state(
+            |ui, s: &mut St| {
+                s.opened |= tree_list_ui(ui, "t", &mut s.t, 300.0).is_some();
+                let r = ui.add(house::field(&mut s.name, house::BODY));
+                if s.first {
+                    r.request_focus();
+                    s.first = false;
+                }
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    s.saved = Some(s.name.clone());
+                }
+            },
+            st,
+        );
+        h.run();
+        h.event(egui::Event::Text("Tax".into()));
+        h.run();
+        h.key_press(egui::Key::ArrowLeft);
+        h.run();
+        h.event(egui::Event::Text("e".into()));
+        h.run();
+        assert_eq!(h.state().name, "Taex", "the arrow moved the box's cursor");
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().saved.as_deref(), Some("Taex"), "Enter saved the name");
+        assert!(!h.state().opened, "the tree did not open its folder on that Enter");
+        assert_eq!(h.state().t.focus.as_deref(), Some("m:/F02"), "the tree's focus row did not move");
     }
 
     #[test]
