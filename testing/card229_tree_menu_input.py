@@ -90,7 +90,10 @@ def photos(s, br):
         s.click_text(tgl); time.sleep(1.5)
     rows = [r for r in pt()["rows"] if f"photos:tree:row:{r}" in tg(s)]
     assert rows, "no visible photo tree rows"
-    r = rows[-1]; print("photos row:", r)
+    print("photos rows:", rows)
+    folder_rows = [x for x in rows if x not in ("e:", "e") and ("/" in x or x.startswith("e:"))]
+    assert folder_rows, ("no folder row in the Photos tree", rows)
+    r = folder_rows[-1]; print("photos row:", r)
     right(s, f"photos:tree:row:{r}")
     m = menu(s); print("photos menu:", m)
     assert "Star" in m and "Rename" in m, m
