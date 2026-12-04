@@ -184,7 +184,10 @@ impl Home {
                 let at = ui.cursor().min;
                 let mut i = tabs.iter().position(|t| *t == self.details_tab).unwrap_or(0);
                 let labels: Vec<&str> = tabs.iter().map(|t| TABS[*t]).collect();
-                house::tabs(ui, &mut i, &labels);
+                // Four tabs are wider than a narrow panel: the strip scrolls sideways instead of widening the whole body.
+                egui::ScrollArea::horizontal().id_salt("drive_panel_tabs").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                    house::tabs(ui, &mut i, &labels);
+                });
                 self.details_tab = tabs[i];
                 for (i, l) in labels.iter().enumerate() {
                     let c = egui::pos2(at.x + 44.0 + 88.0 * i as f32, at.y + 16.0);
