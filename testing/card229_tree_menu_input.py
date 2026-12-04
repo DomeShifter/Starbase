@@ -83,9 +83,11 @@ def drive(s, br):
 
 def photos(s, br):
     s.pg.request.put(f"{s.base}/api/library-roots", data=json.dumps({"my_files": None, "photos": {"folder": "seed-dates"}}), headers={"Content-Type": "application/json"})
-    s.open("photos", path="/?test")
-    pt = lambda: (s.snapshot("home.photos") or {}).get("tree") or {}
+    s.open("drive", tab="photos"); time.sleep(4)
+    pt = lambda: ((s.snapshot("home.photos") or {}).get("tree") or {}).get("tree") or {}
     assert s.wait_for(lambda: len(pt().get("rows", [])) > 1, secs=30), ("no photo tree rows (seed first)", pt())
+    for tgl in [k for k in tg(s) if k.startswith("photos:tree:toggle:")][:1]:  # open My files so its folders show
+        s.click_text(tgl); time.sleep(1.5)
     rows = [r for r in pt()["rows"] if f"photos:tree:row:{r}" in tg(s)]
     assert rows, "no visible photo tree rows"
     r = rows[-1]; print("photos row:", r)
