@@ -189,21 +189,36 @@ pub fn unit_choice(app: &mut WordApp, ctx: &egui::Context) {
         return;
     }
     let Some(rect) = ctx.memory(|m| m.area_rect(egui::Id::unique(("dialog", "Word Count")))) else { return };
+    // One window with the engine's: the same width, flush under it, the window's own fill and corner
+    // radius (rounded at the bottom only). It starts one corner radius up inside the window's bottom
+    // padding so the window's rounded corners and bottom edge are covered and the pair reads as one.
+    let v = ctx.global_style().visuals.clone();
+    let r = v.window_corner_radius;
+    let up = f32::from(r.sw.max(r.se));
+    let round = egui::CornerRadius { nw: 0, ne: 0, sw: r.sw, se: r.se };
     egui::Area::new(egui::Id::unique("stardocs_wordcount_unit"))
         .order(egui::Order::Foreground)
-        .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 4.0))
+        .fixed_pos(egui::pos2(rect.left(), rect.bottom() - up))
+        .interactable(true)
         .show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Show in the bar:");
-                    let w = ui.radio_value(&mut app.ui.status_count, StatusCount::Words, "Words");
-                    crate::shell::target(ui.ctx(), "word count: Words", w.rect);
-                    let c = ui.radio(app.ui.status_count != StatusCount::Words, "Characters");
-                    crate::shell::target(ui.ctx(), "word count: Characters", c.rect);
-                    if c.clicked() {
-                        app.ui.status_count = StatusCount::Characters;
-                    }
+            ui.set_width(rect.width());
+            egui::Frame::new()
+                .fill(v.window_fill)
+                .corner_radius(round)
+                .inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 14 })
+                .show(ui, |ui| {
+                    ui.set_width(rect.width() - 48.0);
+                    ui.add_space(up);
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Show in the bar:").size(13.0));
+                        let w = ui.radio_value(&mut app.ui.status_count, StatusCount::Words, egui::RichText::new("Words").size(13.0));
+                        crate::shell::target(ui.ctx(), "word count: Words", w.rect);
+                        let c = ui.radio(app.ui.status_count != StatusCount::Words, egui::RichText::new("Characters").size(13.0));
+                        crate::shell::target(ui.ctx(), "word count: Characters", c.rect);
+                        if c.clicked() {
+                            app.ui.status_count = StatusCount::Characters;
+                        }
+                    });
                 });
-            });
         });
 }
