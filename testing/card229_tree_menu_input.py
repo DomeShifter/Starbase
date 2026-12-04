@@ -42,7 +42,8 @@ def drive(s, br):
     # Right-click: menu has Star + Rename.
     right(s, row)
     m = menu(s); print("drive menu:", m)
-    assert "Star" in m and "Rename" in m, m
+    assert ("Star" in m or "Remove star" in m) and "Rename" in m, m
+    was_starred = "Remove star" in m
     s.shot(f"drive-menu-{br}")
     pick(s, "Star")
     time.sleep(1)
@@ -96,16 +97,21 @@ def photos(s, br):
     r = folder_rows[-1]; print("photos row:", r)
     right(s, f"photos:tree:row:{r}")
     m = menu(s); print("photos menu:", m)
-    assert "Star" in m and "Rename" in m, m
+    assert ("Star" in m or "Remove star" in m) and "Rename" in m, m
+    was_starred = "Remove star" in m
     s.shot(f"photos-menu-{br}")
     pick(s, "Rename")
     assert s.wait_for(lambda: "photos:tree:rename" in tg(s), secs=10), "no rename box in Photos"
     s.shot(f"photos-rename-{br}")
     s.pg.keyboard.press("Escape"); time.sleep(0.5)
     assert "photos:tree:rename" not in tg(s), "Escape did not leave the rename"
-    right(s, f"photos:tree:row:{r}"); pick(s, "Star"); time.sleep(1)
-    right(s, f"photos:tree:row:{r}"); m = menu(s); assert any(x in m for x in ("Remove star", "Unstar")), ("photos after Star", m)
-    s.key("Escape")
+    first, flipped = ("Remove star", "Star") if was_starred else ("Star", "Remove star")
+    right(s, f"photos:tree:row:{r}"); pick(s, first); time.sleep(1)
+    right(s, f"photos:tree:row:{r}"); m = menu(s); assert flipped in m, ("photos after " + first, m)
+    if not was_starred:  # leave the seeded folder as found
+        pick(s, flipped); time.sleep(1)
+    else:
+        s.key("Escape")
     print("PHOTOS PASS", br, flush=True)
 
 
