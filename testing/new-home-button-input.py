@@ -10,10 +10,14 @@ import starbase_ui as ui
 HOMES = [("sheets", "sheet", "New spreadsheet"), ("docs", "doc", "New document"), ("slides", "slides", "New presentation"), ("kanban", "board", "New board")]
 
 
+def launcher():
+    sys.exit(ui.ship_and_run(os.path.abspath(__file__), sys.argv[1:], "/tmp/nhb", pyname="p.py", shots_to=os.path.join(os.getcwd(), "shots")))
+
+
 def main():
     a = argparse.ArgumentParser(); a.add_argument("--testn", type=int, required=True); a.add_argument("--browser", default="chromium")
     a.add_argument("--theme", default="dark"); a.add_argument("--width", type=int, default=1280); a.add_argument("--only")
-    o = a.parse_args(); fails = []
+    o, _ = a.parse_known_args(); fails = []
     with ui.Session(o.browser, testn=o.testn, theme=o.theme) as s:
         s.sign_in("ada"); s.open("drive")
         s.pg.set_viewport_size({"width": o.width, "height": 800}); time.sleep(1)
@@ -36,4 +40,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main() if "--remote" in sys.argv else launcher()
