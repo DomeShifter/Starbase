@@ -45,7 +45,7 @@ def main():
                     want_dark = always_dark or choice == "dark" or (choice == "system" and computer == "dark")
                     for how in ("fresh", "duplicate"):
                         pg = ctx.new_page(); pg.goto(base + path, wait_until="commit"); pg.wait_for_selector("[id$=_loading]", timeout=30000)
-                        time.sleep(0.5); p = pg.evaluate(PROBE)
+                        p = pg.evaluate(PROBE)
                         tag = f"{path} choice={choice} computer={computer} {how}"
                         rec(f"{tag}: background dark={want_dark}", (p["html"] < 128) == want_dark and (p["body"] < 128) == want_dark, p)
                         rec(f"{tag}: logo, name, 14px+ text", p["name"] == name and p["logo"] == logo and p["size"] >= 14 and (p["text"] < 128) != want_dark, p)
