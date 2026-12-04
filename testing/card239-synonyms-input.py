@@ -75,7 +75,7 @@ def run(base, testn, browsers, themes):
                 t0 = dc("held"); poll(syn, 3); st = syn(); s.shot("strip-held")
                 w1 = st["items"][0]["text"]; it = st["items"][0]
                 cx, cy = it["rect"][0] + it["rect"][2] / 2, it["rect"][1] + it["rect"][3] / 2
-                s._at(cx - 3, cy); time.sleep(0.15); s._at(cx, cy); time.sleep(0.5)
+                s._at(cx - 3, cy); time.sleep(0.15); s._at(cx, cy); time.sleep(0.5); s.shot("strip-armed")
                 subprocess.run(["xdotool", "click", "1"], check=True); time.sleep(1)
                 check(tag, "held swapped", w1 in text(), text()[-40:])
                 s.key("ctrl+z", 1); check(tag, "Ctrl+Z restores held", " held " in text() or text().rstrip().endswith("held") or "held" in text(), text()[-40:])
@@ -134,7 +134,7 @@ def run(base, testn, browsers, themes):
                 typ("alpha held"); time.sleep(1)
                 # make the word sit on the last visible line: shrink the window to just below it
                 c = s.snapshot("caret"); vw = s.pg.evaluate("window.innerWidth")
-                s.pg.set_viewport_size({"width": vw, "height": max(300, int(c["y"] + c["h"] + 14))}); time.sleep(1.5)
+                s.pg.set_viewport_size({"width": vw, "height": int(c["y"] + c["h"] + 14)}); time.sleep(1.5)
                 c = s.snapshot("caret")
                 pos["lasth"] = (c["x"] - 8, c["y"] + c["h"] / 2); pos["held2"] = pos["lasth"]
                 dc("held2"); poll(syn, 3); time.sleep(0.5); st = syn()
