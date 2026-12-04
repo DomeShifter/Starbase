@@ -5,7 +5,7 @@ use super::*;
 use starbase_clipboard::PasteRoute;
 
 /// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
-pub(super) type DetailRows = (String, Vec<('static str, String)>, Vec<String>);
+pub(super) type DetailRows = (String, Vec<(&'static str, String)>, Vec<String>);
 
 impl Home {
     pub(super) fn item_menu(&mut self, ui: &mut Ui, item: &Item) {
