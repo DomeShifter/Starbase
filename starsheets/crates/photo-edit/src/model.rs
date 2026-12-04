@@ -131,7 +131,23 @@ pub struct Edits {
     pub filter: Option<Filter>,
     /// Red-eye spots, applied first (on the source frame).
     pub red_eye: Vec<RedEye>,
+    /// Detail: sharpening amount, 0..=150 (as Lightroom).
+    pub sharpen: i32,
+    /// Sharpening radius in photo pixels, 0.5..=3 (default 1).
+    pub sharpen_radius: f32,
+    /// Noise reduction, 0..=100.
+    pub noise: i32,
+    /// Vignette, -100 (dark corners)..=100 (light corners).
+    pub vignette: i32,
+    /// Grain, 0..=100.
+    pub grain: i32,
 }
+
+/// The largest sharpening amount, and the sharpening radius's range and default (photo pixels).
+pub const MAX_SHARPEN: i32 = 150;
+pub const MIN_RADIUS: f32 = 0.5;
+pub const MAX_RADIUS: f32 = 3.0;
+pub const DEFAULT_RADIUS: f32 = 1.0;
 
 impl Default for Edits {
     fn default() -> Self {
@@ -155,6 +171,11 @@ impl Default for Edits {
             tint: 0,
             filter: None,
             red_eye: Vec::new(),
+            sharpen: 0,
+            sharpen_radius: DEFAULT_RADIUS,
+            noise: 0,
+            vignette: 0,
+            grain: 0,
         }
     }
 }
@@ -184,8 +205,18 @@ impl Edits {
         self.rot90.is_multiple_of(4) && !self.flip_h && self.angle == 0.0 && self.crop.is_full()
     }
 
-    /// No tone, colour or filter change.
+    /// No tone, colour, filter or Detail change.
     pub fn pixels_are_identity(&self) -> bool {
+        self.tone_is_identity() && self.detail_is_identity()
+    }
+
+    /// No Detail slider in use (the radius alone changes nothing).
+    pub fn detail_is_identity(&self) -> bool {
+        self.sharpen == 0 && self.noise == 0 && self.vignette == 0 && self.grain == 0
+    }
+
+    /// No tone, colour or filter change.
+    pub fn tone_is_identity(&self) -> bool {
         self.exposure == 0.0
             && self.contrast == 0
             && self.highlights == 0
@@ -244,6 +275,14 @@ impl Edits {
         }
         if let Some(f) = self.filter {
             check_f("filter.amount", f.amount as f64, 0.0, 1.0)?;
+        }
+        check_f("sharpen_radius", self.sharpen_radius as f64, MIN_RADIUS as f64, MAX_RADIUS as f64)?;
+        for (name, v, lo, hi) in
+            [("sharpen", self.sharpen, 0, MAX_SHARPEN), ("noise", self.noise, 0, 100), ("vignette", self.vignette, -100, 100), ("grain", self.grain, 0, 100)]
+        {
+            if !(lo..=hi).contains(&v) {
+                return Err(EditError(format!("{name} must be {lo}..={hi}")));
+            }
         }
         Ok(())
     }
@@ -325,6 +364,26 @@ struct RawEdits {
     tint: Option<i64>,
     filter: Option<RawFilter>,
     red_eye: Option<Vec<RawRedEye>>,
+    // Detail (card 98): written only when in use, so sidecars without Detail stay as they were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sharpen: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sharpen_radius: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    noise: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vignette: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grain: Option<i64>,
+}
+
+/// A whole-number field in `lo..=hi`, absent = 0.
+fn ranged(name: &str, v: Option<i64>, lo: i32, hi: i32) -> Result<i32, EditError> {
+    match v {
+        None => Ok(0),
+        Some(v) if (lo as i64..=hi as i64).contains(&v) => Ok(v as i32),
+        Some(_) => Err(EditError(format!("{name} must be {lo}..={hi}"))),
+    }
 }
 
 /// f32 → f64 by its shortest decimal form, so 0.1 is written as 0.1, not 0.10000000149011612.
@@ -408,6 +467,11 @@ impl TryFrom<RawEdits> for Edits {
             tint: slider("tint", r.tint)?,
             filter,
             red_eye,
+            sharpen: ranged("sharpen", r.sharpen, 0, MAX_SHARPEN)?,
+            sharpen_radius: f("sharpen_radius", r.sharpen_radius, DEFAULT_RADIUS, MIN_RADIUS, MAX_RADIUS)?,
+            noise: ranged("noise", r.noise, 0, 100)?,
+            vignette: ranged("vignette", r.vignette, -100, 100)?,
+            grain: ranged("grain", r.grain, 0, 100)?,
         };
         e.validate()?;
         Ok(e)
@@ -441,6 +505,11 @@ impl From<Edits> for RawEdits {
             } else {
                 Some(e.red_eye.iter().map(|s| RawRedEye { x: wide(s.x), y: wide(s.y), r: wide(s.r) }).collect())
             },
+            sharpen: (e.sharpen != 0).then_some(e.sharpen as i64),
+            sharpen_radius: (e.sharpen_radius != DEFAULT_RADIUS).then(|| wide(e.sharpen_radius)),
+            noise: (e.noise != 0).then_some(e.noise as i64),
+            vignette: (e.vignette != 0).then_some(e.vignette as i64),
+            grain: (e.grain != 0).then_some(e.grain as i64),
         }
     }
 }

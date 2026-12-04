@@ -37,7 +37,9 @@ mod light;
 mod quick;
 #[cfg(test)]
 mod tests;
+mod detail;
 mod tools;
+use detail::*;
 use crop::*;
 use light::*;
 pub(super) use tools::Tool;
@@ -159,6 +161,8 @@ pub(super) struct Editor {
     pub id: String,
     pub name: String,
     pub tab: Tool,
+    /// The picture at 100 % (real pixels, drag to pan) rather than fitted (card 98).
+    pub zoom100: bool,
     pub edits: Edits,
     /// The edits as last loaded or saved (dirty = they differ).
     saved: Edits,
@@ -258,6 +262,7 @@ impl Editor {
             id: id.to_string(),
             name: name.to_string(),
             tab: Tool::Light,
+            zoom100: false,
             edits: Edits::default(),
             saved: Edits::default(),
             undo: Vec::new(),
@@ -1373,6 +1378,7 @@ impl Editor {
             "canRedo": self.can_redo(),
             "renderMs": (self.render_ms * 100.0).round() / 100.0,
             "renders": self.renders,
+            "zoom": if self.zoom100 { "100" } else { "fit" },
             "uploads": self.uploads,
             "preview": match &self.shown { None => "none", Some((_, true)) => "coarse", Some(_) => "full" },
             "colours": paint::snapshot(),
