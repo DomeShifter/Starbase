@@ -108,4 +108,10 @@ if __name__ == "__main__":
     a = ap.parse_args()
     for br in a.browsers.split(","):
         with Session(br, testn=a.testn, outdir="shots", theme="dark") as s:
-            drive(s, br); photos(s, br)
+            try:
+                drive(s, br); photos(s, br)
+            finally:  # leave no test folders behind: a long tree scrolls the rows off screen for the next run
+                for f in ("Src", "Renamed", "Dst"):
+                    for fo in (s.pg.request.get(f"{s.base}/api/files").json().get("folders") or []):
+                        if isinstance(fo, str) and fo.startswith(f"ada/{f}{br[:2]}"):
+                            s.pg.request.delete(f"{s.base}/api/folders?path={quote(fo)}")
