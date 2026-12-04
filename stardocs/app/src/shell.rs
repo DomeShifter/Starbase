@@ -632,7 +632,7 @@ pub struct Shell {
     shortcuts: crate::shortcuts::Shortcuts,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
-    word_count: crate::wordcount::WordCount,
+    pub(crate) word_count: crate::wordcount::WordCount,
     /// The colour being mixed in the Custom colour dialog, while it is open.
     custom: Option<Color32>,
     /// File › Version history's panel and naming dialog (`versions.rs`).
