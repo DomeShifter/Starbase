@@ -187,9 +187,17 @@ impl Home {
         let drawer = ui.ctx().content_rect().width() < foldertree::DRAWER_BELOW;
         let menu = foldertree::Menu { views: &rows, view: open, storage: Some(storage.as_deref()), height, drawer, folders: true };
         // The tree is lent to the menu while New (which needs all of `self`) draws in its slot.
+        // Files being dragged may land on a tree row, never the folder they are in (card 230).
+        self.ftree.drag_refuse = self.dragging.as_ref().map(|items| self.drag_refused(items));
         let mut tree = std::mem::take(&mut self.ftree);
         let event = foldertree::side_menu(ui, "drive", &mut tree, menu, |ui| self.new_ui(ui));
         self.ftree = tree;
+        if let Some(to) = self.ftree.drop_on.take().as_deref().and_then(tree_path) {
+            ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), to));
+        }
+        // Right-click on a folder row: the folder card's own menu (card 229).
+        let seen = std::mem::take(&mut self.ftree.row_seen);
+        foldertree::row_menus(seen, |ui, id| self.tree_row_menu(ui, id));
         // The old target names, so older scripts still find the rows.
         let ctx = ui.ctx().clone();
         for (key, label, _, _) in &views {
@@ -209,6 +217,11 @@ impl Home {
                 }
                 if let Some(v) = id_view(&id) {
                     self.navigate(v);
+                }
+            }
+            Some(foldertree::MenuEvent::Folder(foldertree::Event::Rename(id, name))) => {
+                if let Some(p) = tree_path(&id) {
+                    self.commit_rename(&ctx, &Item::Folder(p), &name, false);
                 }
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(id))) => {
@@ -232,6 +245,40 @@ impl Home {
         // Extra folders read their first level straight away, so their arrow shows.
         for top in extra {
             self.ask_lazy(&ctx, &top, "");
+        }
+    }
+
+    /// The tree rows dragged `items` must not land on: the folders they are in, and a dragged
+    /// folder itself (card 230).
+    pub(super) fn drag_refused(&self, items: &[Item]) -> std::collections::BTreeSet<String> {
+        let mut no = std::collections::BTreeSet::new();
+        for it in items {
+            let mut paths = vec![];
+            match it {
+                Item::File(id) => paths.extend(self.file(id).map(|f| f.folder.clone())),
+                Item::Folder(p) => paths.extend([p.clone(), parent_of(p).to_string()]),
+            }
+            for p in paths {
+                no.extend(["m", "x", "s", "e"].map(|pre| format!("{pre}:{p}")));
+            }
+        }
+        no
+    }
+
+    /// A folder row's right-click menu (card 229): the folder card's menu; its Rename edits
+    /// the name in the row itself.
+    pub(super) fn tree_row_menu(&mut self, ui: &mut Ui, id: &str) {
+        let Some(path) = tree_path(id).filter(|p| !p.is_empty()) else {
+            ui.close();
+            return;
+        };
+        let item = Item::Folder(path.clone());
+        self.item_menu(ui, &item);
+        if let Some((Item::Folder(r), text, _)) = &self.renaming
+            && *r == path
+        {
+            self.ftree.renaming = Some((id.to_string(), text.clone(), true));
+            self.renaming = None;
         }
     }
 
@@ -471,6 +518,16 @@ pub(super) fn view_id(v: &View) -> Option<String> {
     }
 }
 
+/// The folder a tree row stands for, if it is one that can be renamed, starred or dropped on
+/// (not Everyone's files itself).
+pub(super) fn tree_path(id: &str) -> Option<String> {
+    match id_view(id)? {
+        View::Mine(p) => Some(p),
+        View::Shared(Some(p)) | View::Everyone(p) if !p.is_empty() => Some(p),
+        _ => None,
+    }
+}
+
 /// The view a tree row opens.
 pub(super) fn id_view(id: &str) -> Option<View> {
     let (pre, p) = id.split_once(':')?;
@@ -508,7 +565,7 @@ fn locked_view(view: Option<&View>, space: &str) -> Option<View> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::home) mod tests {
     #[test]
     fn card170_new_is_greyed_in_any_view_only_folder() {
         assert!(super::new_greyed(true, false), "shared with me as viewer");
@@ -539,6 +596,122 @@ mod tests {
         h.extra_folders = vec!["nas".into()];
         h.shared_folders = vec!["sam/Holiday 2024".into()];
         h
+    }
+
+    /// Remembers every API call (cards 229/230 tests); answers nothing.
+    #[derive(Default)]
+    pub(in crate::home) struct Rec(pub std::cell::RefCell<Vec<String>>);
+
+    impl crate::store::Store for Rec {
+        fn call(&self, _: &egui::Context, _: Method, url: &str, _: Option<Vec<u8>>, _: crate::store::Done) {
+            self.0.borrow_mut().push(url.to_string());
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+    }
+
+    /// Gives `h` a recording store; the returned handle reads what it was asked.
+    pub(in crate::home) fn recording(h: &mut Home) -> std::rc::Rc<Rec> {
+        let rec = std::rc::Rc::new(Rec::default());
+        h.store = crate::store::Backend(rec.clone());
+        rec
+    }
+
+    fn press(h: &mut egui_kittest::Harness<'_, Home>, at: egui::Pos2, button: egui::PointerButton) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(3);
+        }
+    }
+
+    /// Right-clicks a tree row and clicks `label` in its menu (row rects from the test hook).
+    pub(in crate::home) fn row_menu_pick(h: &mut egui_kittest::Harness<'_, Home>, row: &str, label: &str) {
+        let c = house::targets(&h.ctx)[row].clone();
+        let at = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
+        press(h, at, egui::PointerButton::Secondary);
+        let r = h.state().menu_rects.iter().find(|(l, _)| l == label).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {label} in the row menu"));
+        press(h, r.center(), egui::PointerButton::Primary);
+    }
+
+    /// Types after the in-place name and presses Enter.
+    pub(in crate::home) fn type_enter(h: &mut egui_kittest::Harness<'_, Home>, more: &str) {
+        h.event(egui::Event::Key { key: egui::Key::End, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        h.event(egui::Event::Text(more.into()));
+        h.run_steps(2);
+        h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+        h.run_steps(3);
+    }
+
+    /// kittest, card 229: right-click a Drive tree row → Star stars that folder; Rename edits
+    /// the name in the row and Enter renames it.
+    #[test]
+    fn kittest_tree_row_menu_star_and_rename() {
+        let mut home = family(true);
+        let rec = recording(&mut home);
+        home.ftree.expanded.insert("m:me".into());
+        let mut h = menu_ui(home, vec2(1280.0, 800.0));
+        row_menu_pick(&mut h, "drive:tree:row:m:me/Docs", "Star");
+        assert!(rec.0.borrow().iter().any(|u| u == "api/folders/star?path=me%2FDocs"), "{:?}", rec.0.borrow());
+        row_menu_pick(&mut h, "drive:tree:row:m:me/Docs", "Rename");
+        assert_eq!(h.state().ftree.renaming.as_ref().map(|r| r.0.as_str()), Some("m:me/Docs"), "renames in the row");
+        assert!(house::targets(&h.ctx).get("drive:tree:rename").is_some(), "the name box shows");
+        type_enter(&mut h, " old");
+        assert!(h.state().ftree.renaming.is_none());
+        assert!(rec.0.borrow().iter().any(|u| u == "api/folders/rename?path=me%2FDocs&name=Docs%20old"), "{:?}", rec.0.borrow());
+    }
+
+    /// kittest, card 230: dragged files let go over a tree row move there (the row is the drop
+    /// target); over the folder they are already in, nothing moves.
+    #[test]
+    fn kittest_drop_files_on_tree_row_moves_them() {
+        let mut home = family(true);
+        home.files.push(FileRow { id: "9".into(), name: "a.txt".into(), folder: "me/Docs".into(), owner: "me".into(), ..Default::default() });
+        let rec = recording(&mut home);
+        home.ftree.expanded.insert("m:me".into());
+        home.ftree.expanded.insert("m:me/Docs".into());
+        let size = vec2(1280.0, 800.0);
+        let mut h = egui_kittest::Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
+            move |ui, h: &mut Home| {
+                h.left_ui(ui, size.y - 80.0);
+                h.drag_ui(&ui.ctx().clone());
+            },
+            home,
+        );
+        h.run_steps(3);
+        let at = |h: &egui_kittest::Harness<'_, Home>, k: &str| {
+            let c = house::targets(&h.ctx)[k].clone();
+            egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32)
+        };
+        let drop = |h: &mut egui_kittest::Harness<'_, Home>, p: egui::Pos2| {
+            h.state_mut().dragging = Some(vec![Item::File("9".into())]);
+            h.event(egui::Event::PointerMoved(p));
+            h.run_steps(2);
+            let over = h.state().dragging.is_some();
+            h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+            h.run_steps(2);
+            assert!(over && h.state().dragging.is_none(), "letting go ends the drag");
+        };
+        // Its own folder refuses it.
+        let own = at(&h, "drive:tree:row:m:me/Docs");
+        drop(&mut h, own);
+        assert!(!rec.0.borrow().iter().any(|u| u.contains("/move")), "{:?}", rec.0.borrow());
+        let tax = at(&h, "drive:tree:row:m:me/Docs/Tax 2026");
+        drop(&mut h, tax);
+        assert!(rec.0.borrow().iter().any(|u| u == "api/files/9/move?folder=me%2FDocs%2FTax%202026"), "{:?}", rec.0.borrow());
     }
 
     fn menu_ui(home: Home, size: egui::Vec2) -> egui_kittest::Harness<'static, Home> {

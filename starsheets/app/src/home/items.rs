@@ -1004,38 +1004,44 @@ impl Home {
             let naming = matches!(&ritem, Item::Folder(p) if self.just_made.as_ref() == Some(p));
             self.just_made = None;
             if commit && !text.is_empty() {
-                // Undoable (undo.rs); naming a folder just made joins its New folder's undo.
-                let group = if naming { self.undo.start_naming() } else { self.undo.start("Renamed".into(), 1, false) };
-                let (url, then): (String, super::undo::Then) = match &ritem {
-                    Item::File(id) => {
-                        let (id, was) = (id.clone(), self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default());
-                        (
-                            format!("api/files/{id}/rename?name={}", enc(&text)),
-                            Box::new(move |v: &Json| {
-                                let now = join(parent_of(&was), v["name"].as_str()?);
-                                let id = v["id"].as_str().map_or(id, str::to_string);
-                                (!was.is_empty() && now != was).then_some(super::undo::Step::File { id, was, now })
-                            }),
-                        )
-                    }
-                    Item::Folder(p) => {
-                        let was = p.clone();
-                        (
-                            format!("api/folders/rename?path={}&name={}", enc(p), enc(&text)),
-                            Box::new(move |v: &Json| {
-                                let now = v["path"].as_str()?.to_string();
-                                let id = v["id"].as_str().unwrap_or_default().to_string();
-                                (now != was).then_some(super::undo::Step::Folder { id, was, now })
-                            }),
-                        )
-                    }
-                };
-                call_any(&self.store, &self.inbox, ui.ctx(), Method::Post, url, None, move |r| {
-                    Reply::Did(group, r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
-                });
+                self.commit_rename(ui.ctx(), &ritem, &text, naming);
             }
         }
         true
+    }
+
+    /// Renames a file or folder (undoable, undo.rs): the card's name box and the folder tree's
+    /// in-place rename (card 229) both end here. `naming` joins a just-made folder's undo.
+    pub(super) fn commit_rename(&mut self, ctx: &egui::Context, ritem: &Item, text: &str, naming: bool) {
+        // Undoable (undo.rs); naming a folder just made joins its New folder's undo.
+        let group = if naming { self.undo.start_naming() } else { self.undo.start("Renamed".into(), 1, false) };
+        let (url, then): (String, super::undo::Then) = match ritem {
+            Item::File(id) => {
+                let (id, was) = (id.clone(), self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default());
+                (
+                    format!("api/files/{id}/rename?name={}", enc(text)),
+                    Box::new(move |v: &Json| {
+                        let now = join(parent_of(&was), v["name"].as_str()?);
+                        let id = v["id"].as_str().map_or(id, str::to_string);
+                        (!was.is_empty() && now != was).then_some(super::undo::Step::File { id, was, now })
+                    }),
+                )
+            }
+            Item::Folder(p) => {
+                let was = p.clone();
+                (
+                    format!("api/folders/rename?path={}&name={}", enc(p), enc(text)),
+                    Box::new(move |v: &Json| {
+                        let now = v["path"].as_str()?.to_string();
+                        let id = v["id"].as_str().unwrap_or_default().to_string();
+                        (now != was).then_some(super::undo::Step::Folder { id, was, now })
+                    }),
+                )
+            }
+        };
+        call_any(&self.store, &self.inbox, ctx, Method::Post, url, None, move |r| {
+            Reply::Did(group, r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
+        });
     }
 
     pub(super) fn label_of(&self, item: &Item) -> String {
