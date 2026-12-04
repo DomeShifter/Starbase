@@ -995,8 +995,8 @@ fn rename_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, r: egui::Rect, dep
     }
     let left = r.left() + 6.0 + depth.min(MAX_INDENT) as f32 * INDENT + 40.0;
     let at = egui::Rect::from_min_max(egui::pos2(left.min(r.right() - 60.0), r.top() + 4.0), egui::pos2(r.right() - 8.0, r.bottom() - 4.0));
-    ui.painter().rect_filled(at, 6, theme::card());
-    let te = ui.put(at, egui::TextEdit::singleline(text).font(egui::FontId::proportional(14.0)).desired_width(at.width()));
+    let tid = ui.make_persistent_id(("tree_rename", id));
+    let te = starbase_design::ui::text_field_at(ui, theme::look(), at, egui::TextEdit::singleline(text), tid, house::BODY, "Name");
     house::target(ui.ctx(), &format!("{p}:tree:rename"), at);
     if *focus {
         te.request_focus();
