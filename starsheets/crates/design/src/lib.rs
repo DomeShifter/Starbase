@@ -701,6 +701,7 @@ pub mod topbar;
 pub mod typing;
 #[cfg(feature = "egui")]
 pub mod ui;
+#[cfg(feature = "egui")]
 pub mod vscroll;
 
 #[cfg(test)]
