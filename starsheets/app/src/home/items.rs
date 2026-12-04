@@ -306,6 +306,7 @@ impl Home {
                     ui.add_space(house::S);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(house::M, house::M);
+                        self.fit_grid(ui.available_width());
                         for f in &folders {
                             self.folder_chip(ui, f, &mut clicked_item);
                         }
@@ -439,7 +440,7 @@ impl Home {
 
     pub(super) fn folder_chip(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
         let item = Item::Folder(f.path.clone());
-        let (cw, _, _) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let (cw, _, _) = self.card_dims();
         let (r, resp) = ui.allocate_exact_size(vec2(cw, CHIP_H), Sense::click_and_drag());
         let sel = self.selected.contains(&item);
         let p = ui.painter().clone();
@@ -482,7 +483,7 @@ impl Home {
     /// A folder the size of a file card (when folders are mixed in with files).
     pub(super) fn folder_card(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
         let item = Item::Folder(f.path.clone());
-        let (cw, ch, ph) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let (cw, ch, ph) = self.card_dims();
         let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click_and_drag());
         let sel = self.selected.contains(&item);
         let p = ui.painter().clone();
@@ -518,7 +519,7 @@ impl Home {
     pub(super) fn file_card(&mut self, ui: &mut Ui, ctx: &egui::Context, f: &FileRow, clicked_item: &mut bool) {
         let item = Item::File(f.id.clone());
         let kind = kind_icon(&f.name);
-        let (cw, ch, ph) = self.vo.card_with(self.vo.dates || self.card_sub);
+        let (cw, ch, ph) = self.card_dims();
         let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click_and_drag());
         if ui.is_rect_visible(r) {
             self.want_thumb(ctx, f);
@@ -743,13 +744,29 @@ impl Home {
         self.renaming.as_ref().filter(|r| r.2).and_then(|r| order.iter().position(|x| *x == r.0))
     }
 
+    /// Card 231: fit the chosen size's range of card widths to a grid `avail` wide and remember
+    /// it for the cards drawn next: (columns, card width, card height).
+    fn fit_grid(&mut self, avail: f32) -> (usize, f32, f32) {
+        let (per, w, h, pic) = self.vo.card_fit(self.vo.dates || self.card_sub, avail);
+        self.grid_card = Some((w, h, pic));
+        (per, w, h)
+    }
+
+    /// The card width, height and picture height in use (as last fitted; the size's smallest
+    /// before any grid is laid out).
+    pub(super) fn card_dims(&self) -> (f32, f32, f32) {
+        let (w, _, pic) = self.grid_card.unwrap_or_else(|| self.vo.card_with(true));
+        // The height follows whether cards carry a second line now.
+        let (_, h0, pic0) = self.vo.card_with(self.vo.dates || self.card_sub);
+        (w, pic + h0 - pic0, pic)
+    }
+
     /// Card 191: `n` cards of one size in rows that wrap, as `horizontal_wrapped` lays them out,
     /// but only the rows on screen are drawn (the rest is empty space of the same height), so a
     /// folder of 5,000 files scrolls smoothly. `typing`: a card that must be drawn (scrolled to).
     fn tile_grid(&mut self, ui: &mut Ui, n: usize, typing: Option<usize>, mut draw: impl FnMut(&mut Self, &mut Ui, usize)) {
-        let (cw, ch, _) = self.vo.card_with(self.vo.dates || self.card_sub);
         let gap = house::M;
-        let per = starbase_design::virt::per_row(ui.available_width(), cw, gap);
+        let (per, cw, ch) = self.fit_grid(ui.available_width());
         let rows = n.div_ceil(per);
         let step = ch + gap;
         let top = ui.cursor().top();

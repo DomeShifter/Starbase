@@ -120,13 +120,34 @@ impl ViewOpts {
         out
     }
 
-    /// Card width, height and picture height for the chosen size; `sub`: whether cards carry a second line.
+    /// Card width, height and picture height for the chosen size at its smallest (the size's
+    /// minimum width); `sub`: whether cards carry a second line.
     pub fn card_with(&self, sub: bool) -> (f32, f32, f32) {
-        let f = [0.78, 1.0, 1.32][usize::from(self.size.min(2))];
-        let pic = (PIC_H * f).round();
+        let min = self.card_min();
+        let (_, w, h, pic) = self.card_fit(sub, min);
+        (w, h, pic)
+    }
+
+    /// The chosen size's smallest card width (Compact, Medium, Large).
+    fn card_min(&self) -> f32 {
+        (CARD_W * Self::size_factor(self.size)).round()
+    }
+
+    fn size_factor(size: u8) -> f32 {
+        [0.78, 1.0, 1.32][usize::from(size.min(2))]
+    }
+
+    /// Card 231: each size is a range of widths. In a grid `avail` wide (gap [`house::M`]): the
+    /// columns, and the card width, height and picture height, so the row fills the width; the
+    /// picture grows with the card. Drawing, the on-screen rows and the tests all use this.
+    pub fn card_fit(&self, sub: bool, avail: f32) -> (usize, f32, f32, f32) {
+        let f = Self::size_factor(self.size);
+        let min = self.card_min();
+        let (cols, w) = starbase_design::virt::fill_row(avail, min, house::M);
+        let pic = (PIC_H * f * w / min).round();
         // Without a second line (date, owner or snippet) the card loses that line's height too, instead of leaving a gap.
         let tail = if sub { CARD_H - PIC_H } else { CARD_H - PIC_H - SUB_H };
-        ((CARD_W * f).round(), pic + tail, pic)
+        (cols, w, pic + tail, pic)
     }
 }
 
@@ -266,6 +287,28 @@ mod tests {
             // Owner or snippet lines keep the line (and the height) even with dates off.
             assert_eq!(o.card_with(true), (w, h, pic));
         }
+    }
+
+    #[test]
+    fn cards_fill_the_grid_and_sizes_stay_apart() {
+        let mut o = ViewOpts::default();
+        for size in 0..3 {
+            o.size = size;
+            let (w0, h0, pic0) = o.card_with(true);
+            for avail in [180.0, 700.0, 1000.0, 1500.0, 2400.0] {
+                let (cols, w, h, pic) = o.card_fit(true, avail);
+                let used = cols as f32 * w + house::M * (cols as f32 - 1.0);
+                assert!(used <= avail && used > avail - cols as f32, "{size} {avail}");
+                assert!(w >= w0.min(avail), "{size} {avail}: never under the size's minimum");
+                // The picture keeps the card's shape; the text part keeps its height.
+                assert!((pic / w - pic0 / w0).abs() < 0.01, "{size} {avail}");
+                assert_eq!(h - pic, h0 - pic0);
+            }
+        }
+        // At the same width, a bigger size has fewer, larger cards.
+        let cols = |size| ViewOpts { size, ..Default::default() }.card_fit(true, 1500.0).0;
+        assert!(cols(0) > cols(1) && cols(1) > cols(2));
+        assert_eq!(ViewOpts::default().card_fit(true, 1000.0).0, 4);
     }
 
     #[test]
