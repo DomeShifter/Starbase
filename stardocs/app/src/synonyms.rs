@@ -19,6 +19,8 @@ pub const GUARD_S: f64 = 0.3;
 /// The strip waits this long after a double-click, so a triple-click can still select the paragraph.
 pub const TRIPLE_WINDOW_S: f64 = 0.35;
 /// Synonyms in the strip, then "More ›".
+/// Slim padding: the strip is about one line tall (32 pt row + 4 + 4 + 2 edge = 42), as the approved mockup.
+const SLIM: egui::Margin = egui::Margin::symmetric(16, 4);
 const STRIP_WORDS: usize = 5;
 const MORE_SENSES: usize = 3;
 const MORE_WORDS: usize = 6;
@@ -264,7 +266,7 @@ impl Synonyms {
         let mut want_more = false;
         if let Some(o) = &mut self.open {
             let view = app.canvas.canvas_rect.unwrap_or(ctx.content_rect());
-            let h = size::ROW_HEIGHT + 8.0;
+            let h = size::ROW_HEIGHT + 10.0;
             let below = o.anchor.bottom() + 6.0;
             // No room below the word: above it (the last visible line).
             let y = if below + h > view.bottom() { o.anchor.top() - 6.0 - h } else { below };
@@ -274,9 +276,9 @@ impl Synonyms {
                 egui::Area::new(egui::Id::unique("stardocs_synonyms")).order(egui::Order::Foreground).fixed_pos(pos2(x, y)).interactable(armed);
             let inner = area.show(ctx, |ui: &mut Ui| {
                 if o.more {
-                    ui::raised_box(look.card, look.edge).show(ui, |ui| more_list(ui, look, o, armed, &mut chosen, &mut items)).inner
+                    ui::raised_box(look.card, look.edge).inner_margin(SLIM).show(ui, |ui| more_list(ui, look, o, armed, &mut chosen, &mut items)).inner
                 } else {
-                    ui::raised_box(look.card, look.edge)
+                    ui::raised_box(look.card, look.edge).inner_margin(SLIM)
                         .show(ui, |ui| strip(ui, look, o, armed, &mut chosen, &mut want_more, view.width() - 32.0, &mut items))
                         .inner
                 }
