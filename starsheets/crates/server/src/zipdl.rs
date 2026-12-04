@@ -65,9 +65,7 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
     let by_path: HashMap<&String, &String> = acc.file_paths.iter().map(|(k, v)| (v, k)).collect();
     let mut taken = HashSet::new();
     let (mut entries, mut dirs) = (Vec::new(), Vec::new());
-    let strip_for = |id: &str, path: &str, role: sharing::Role| {
-        photo(path) && role < sharing::Role::Owner && !acc.keeps_location(id)
-    };
+    let strip_for = |id: &str, path: &str, role: sharing::Role| photo(path) && role < sharing::Role::Owner && !acc.keeps_location(id);
     let add = |name: String, path: &str, strip: bool, entries: &mut Vec<Entry>| -> Result<(), Response<Body>> {
         let full = app.store.safe_file(path).ok_or_else(|| error(404, "no such file"))?;
         let meta = std::fs::metadata(full).map_err(|_| error(404, "no such file"))?;
@@ -163,7 +161,12 @@ fn extra_folder(
             continue;
         }
         let Ok(meta) = std::fs::metadata(app.store.full(path)) else { continue };
-        entries.push(Entry { name: format!("{top}/{}", &path[prefix.len()..]), path: path.clone(), strip: !own && photo(path) && !by_path.get(path).is_some_and(|id| acc.keeps_location(id)), size: meta.len() });
+        entries.push(Entry {
+            name: format!("{top}/{}", &path[prefix.len()..]),
+            path: path.clone(),
+            strip: !own && photo(path) && !by_path.get(path).is_some_and(|id| acc.keeps_location(id)),
+            size: meta.len(),
+        });
     }
     dirs.extend(folders.iter().map(|d| format!("{top}/{}/", &d[prefix.len()..])));
     if files.is_empty() {

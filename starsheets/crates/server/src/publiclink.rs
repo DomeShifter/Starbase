@@ -181,8 +181,10 @@ pub fn unlock(store: &Store, token: &str, password: &str) -> Reply {
     let mut all = load(store);
     let Some(entry) = all.get_mut(token) else { return page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>") };
     let id = entry["file"].as_str().unwrap_or_default();
-    let Some(_) = store.path_of(id).ok().flatten().filter(|rel| (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel))) && !crate::photos::locked::is_locked(store, id))
-    else {
+    let Some(_) = store.path_of(id).ok().flatten().filter(|rel| {
+        (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
+            && !crate::photos::locked::is_locked(store, id)
+    }) else {
         return page(404, "File not found", "<p>That file is gone.</p>");
     };
     if entry["expires"].as_f64().is_some_and(|e| now() >= e) {
@@ -233,8 +235,10 @@ pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
     let all = load(store);
     let Some(entry) = all.get(token) else { return page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>") };
     let id = entry["file"].as_str().unwrap_or_default();
-    let Some(rel) = store.path_of(id).ok().flatten().filter(|rel| (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel))) && !crate::photos::locked::is_locked(store, id))
-    else {
+    let Some(rel) = store.path_of(id).ok().flatten().filter(|rel| {
+        (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
+            && !crate::photos::locked::is_locked(store, id)
+    }) else {
         return page(404, "File not found", "<p>That file is gone.</p>");
     };
     if entry["expires"].as_f64().is_some_and(|e| now() >= e) {
