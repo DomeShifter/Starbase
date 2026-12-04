@@ -14,8 +14,33 @@ JS = """(() => ({fp: (performance.getEntriesByName('first-paint')[0]||{}).startT
   dcl: performance.getEntriesByType('navigation')[0].domContentLoadedEventEnd, frame: window.__gone ?? -1}))()"""
 
 
-def strip(html):  # old behaviour: no scheme script, no logo script
-    return re.sub(r"<script>(?:(?!</script>).)*?(?:starbase\.scheme|ss_splash_logo).*?</script>", "", html, flags=re.S)
+def strip(html):  # old behaviour: ONLY the scheme script, the logo/name script and the html.sb-dark CSS removed
+    def drop(m):
+        t = m.group(0)
+        return "" if ("starbase.scheme" in t or "ss_splash_logo" in t) else t
+    html = re.sub(r"<script>.*?</script>", drop, html, flags=re.S)
+    return re.sub(r"^[^\n]*html\.sb-dark[^\n]*\n", "", html, flags=re.M)
+
+
+def proxy(upstream, old):
+    """Tiny reverse proxy on localhost: same for both variants; the 'old' one strips the new splash bits from the HTML only."""
+    import http.server, threading, urllib.request, urllib.error
+
+    class H(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        def log_message(self, *a): pass
+        def do_GET(self):
+            try: r = urllib.request.urlopen(urllib.request.Request(upstream + self.path, headers={"Accept-Encoding": "identity"}), timeout=30); code = r.status
+            except urllib.error.HTTPError as e: r = e; code = e.code
+            body = r.read(); ct = r.headers.get("content-type", "")
+            if old and ct.startswith("text/html"): body = strip(body.decode()).encode()
+            self.send_response(code)
+            for k, v in r.headers.items():
+                if k.lower() in ("content-type", "cache-control", "content-security-policy"): self.send_header(k, v)
+            self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_port}"
 
 
 def main():
@@ -29,23 +54,24 @@ def main():
         browser = s.ctx.browser
         for path in ("/", "/docs/"):
             rows = {"served": [], "old": []}
-            for _ in range(5):
+            urls = {"served": proxy(base, False), "old": proxy(base, True)}
+            def run(kind):
+                ctx = browser.new_context(color_scheme="dark")
+                ctx.add_init_script(WATCH + "try{localStorage.setItem('starbase.scheme','dark')}catch(e){}")
+                pg = ctx.new_page(); pg.goto(urls[kind] + path, wait_until="commit")
+                try: pg.wait_for_function("window.__gone !== undefined", timeout=25000)
+                except Exception: pass
+                r = pg.evaluate(JS); ctx.close(); return r
+            for kind in ("served", "old"): run(kind)  # warm-up, discarded (same for both)
+            for _ in range(10):
                 for kind in ("served", "old"):
-                    ctx = browser.new_context(color_scheme="dark")
-                    ctx.add_init_script(WATCH + "try{localStorage.setItem('starbase.scheme','dark')}catch(e){}")
-                    if kind == "old":
-                        def h(route):
-                            if route.request.resource_type != "document":
-                                return route.continue_()
-                            r = route.fetch(); route.fulfill(response=r, body=strip(r.text()))
-                        ctx.route("**/*", h)
-                    pg = ctx.new_page(); pg.goto(base + path, wait_until="commit")
-                    try: pg.wait_for_function("window.__gone !== undefined", timeout=25000)
-                    except Exception: pass
-                    r = pg.evaluate(JS); rows[kind].append(r); ctx.close()
+                    rows[kind].append(run(kind))
+            print(f"{br} {path} missing first frame: new {sum(x['frame'] <= 0 for x in rows['served'])}/10, old {sum(x['frame'] <= 0 for x in rows['old'])}/10", flush=True)
+            assert any(x["frame"] > 0 for x in rows["old"]), "old variant never starts"
             for k in ("fp", "fcp", "dcl", "frame"):
-                m = {kind: round(statistics.median(x[k] for x in rows[kind])) for kind in rows}
-                print(f"{path} {k}: served {m['served']} ms, old {m['old']} ms, diff {m['served'] - m['old']}", flush=True)
+                f = lambda kind: (round(statistics.median(x[k] for x in rows[kind])), round(min(x[k] for x in rows[kind])), round(max(x[k] for x in rows[kind])))
+                n, o = f("served"), f("old")
+                print(f"{br} {path} {k}: new {n[0]} ms ({n[1]}-{n[2]}), old {o[0]} ms ({o[1]}-{o[2]}), diff {n[0]-o[0]}", flush=True)
 
 
 if __name__ == "__main__":
