@@ -5,6 +5,7 @@ use egui::{Image, ImageSource, vec2};
 const ICONS: &[(&str, &[u8])] = &[
     ("accessibility_new", include_bytes!("../icons/accessibility_new.svg")),
     ("add", include_bytes!("../icons/add.svg")),
+    ("auto_awesome", include_bytes!("../icons/auto_awesome.svg")),
     ("add_box", include_bytes!("../icons/add_box.svg")),
     ("add_circle", include_bytes!("../icons/add_circle.svg")),
     ("add_comment", include_bytes!("../icons/add_comment.svg")),
