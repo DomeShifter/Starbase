@@ -679,7 +679,7 @@ pub(in crate::home) mod tests {
     #[test]
     fn kittest_drop_files_on_tree_row_moves_them() {
         let mut home = family(true);
-        home.files.push(FileRow { id: "9".into(), name: "a.txt".into(), folder: "me/Docs".into(), ..Default::default() });
+        home.files.push(FileRow { id: "9".into(), name: "a.txt".into(), folder: "me/Docs".into(), owner: "me".into(), ..Default::default() });
         let rec = recording(&mut home);
         home.ftree.expanded.insert("m:me".into());
         home.ftree.expanded.insert("m:me/Docs".into());
