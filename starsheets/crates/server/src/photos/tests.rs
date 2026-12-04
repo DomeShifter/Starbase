@@ -577,6 +577,7 @@ fn clone_for_test(p: &Photos) -> Photos {
         looked: Mutex::default(),
         scan_now: Mutex::default(),
         last_scan: Mutex::new(None),
+        sure: Mutex::default(),
         scanning: AtomicBool::new(false),
         scans_finished: AtomicU64::new(1),
         mount_ids_at: AtomicU64::new(0),
@@ -644,6 +645,8 @@ mod locked_tests;
 mod lookalike_route_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
+#[path = "people_page_tests.rs"]
+mod people_page_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
 #[path = "progress_route_tests.rs"]

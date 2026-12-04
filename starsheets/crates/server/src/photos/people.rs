@@ -44,7 +44,7 @@
 //! name (or unnamed). Deferred hardening: grouping and merges are still one set for the whole
 //! server (anyone who can see one of a group's pictures may merge it or take a face out).
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use axum::body::Body;
 use axum::http::Response;
@@ -68,6 +68,9 @@ const QUESTIONS_PAGE: usize = 20;
 const GROUP_FACES: usize = 3;
 /// The most faces taken out in one go.
 const MAX_REMOVE: usize = 500;
+/// Most faces `people/faces/ignore|notface` takes at once: today's app hides a whole person
+/// there in one call (card 240 review), so it is not held to [`MAX_REMOVE`].
+const MAX_MARK: usize = 100_000;
 /// The most faces listed in each of "Ignored" and "Not faces".
 const MAX_MARKED: usize = 500;
 
@@ -117,12 +120,21 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
         }
         ("people", "GET", 3) => {
             let id = p[2].clone();
-            blocking(app, move |a| open(a, me, &id)).await
+            let lists = q.get("lists").is_none_or(|v| v != "0");
+            blocking(app, move |a| open(a, me, &id, lists)).await
         }
         ("people", "POST", 3) if p[2] == "merge" => blocking(app, move |a| super::people_merge::merge(a, me, &b)).await,
         ("people", "POST", 5) if p[2] == "merges" && p[4] == "undo" => {
             let id = p[3].clone();
             blocking(app, move |a| super::people_merge::undo(a, me, &id)).await
+        }
+        ("people", "GET", 4) if p[3] == "faces" || p[3] == "photos" => {
+            let (id, q) = (p[2].clone(), q.clone());
+            if p[3] == "faces" {
+                blocking(app, move |a| super::people_page::faces_page(a, me, &id, &q)).await
+            } else {
+                blocking(app, move |a| super::people_page::photos_page(a, me, &id, &q)).await
+            }
         }
         ("people", "GET", 4) if p[3] == "alike" => {
             let id = p[2].clone();
@@ -218,7 +230,7 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
     out
 }
 
-fn face_json(f: &Face, vis: &Vis) -> Option<Value> {
+pub(super) fn face_json(f: &Face, vis: &Vis) -> Option<Value> {
     let (id, _, _) = vis.get(&f.thumb)?.first()?;
     Some(json!({"face": f.id, "id": id, "v": tag(&f.thumb), "box": f.bx, "suggest": f.suggest.map(|p| Who::Person(p).key()), "grp": f.grp}))
 }
@@ -271,7 +283,8 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
     let (all, names) = s
         .with_db(|ix| Ok::<_, rusqlite::Error>((faces::faces(ix, &model)?, faces::people(ix, user(&me))?)))
         .map_err(|_| error(500, "couldn't read the faces"))?;
-    let groups = entries(&all, &vis);
+    let mut groups = entries(&all, &vis);
+    super::people_page::apply_covers(&s, &me, &all, &vis, &mut groups);
     // "Same person?": one per group (or loose face) and person, while the person shows. Biggest
     // group first, the closest match first among equals (see [`order_questions`]).
     let means = s.with_db(|ix| faces::means(ix, &model, &|t: &str| vis.contains_key(t))).map_err(|_| error(500, "couldn't read the faces"))?;
@@ -392,7 +405,8 @@ pub(super) fn faces_of(a: &App, s: &super::Photos, me: &Option<auth::User>, who:
     let vis = visible(a, s, me);
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
     let all = s.with_db(|ix| faces::faces(ix, &model)).map_err(|_| error(500, "couldn't read the faces"))?;
-    let mine: Vec<Face> = all.into_iter().filter(|f| Who::of(f) == Some(who) && vis.contains_key(&f.thumb)).collect();
+    // Only faces shown in a picture I may see, so a page is never short of what totals count.
+    let mine: Vec<Face> = all.into_iter().filter(|f| Who::of(f) == Some(who) && vis.get(&f.thumb).is_some_and(|v| !v.is_empty())).collect();
     if mine.is_empty() {
         return Err(error(404, "No such person or group."));
     }
@@ -403,7 +417,7 @@ pub(super) fn who_of(id: &str) -> Result<Who, Response<Body>> {
     Who::parse(id).ok_or_else(|| error(404, "No such person or group."))
 }
 
-fn open(a: &App, me: Option<auth::User>, id: &str) -> Answer {
+fn open(a: &App, me: Option<auth::User>, id: &str, lists: bool) -> Answer {
     let s = svc(a)?;
     let who = who_of(id)?;
     let (mine, vis) = faces_of(a, &s, &me, who)?;
@@ -411,29 +425,31 @@ fn open(a: &App, me: Option<auth::User>, id: &str) -> Answer {
         Who::Person(p) => s.with_db(|ix| faces::people(ix, user(&me))).ok().and_then(|n| n.get(&p).cloned()).unwrap_or_default(),
         Who::Group(_) | Who::Loose(_) => String::new(),
     };
-    let fj: Vec<Value> = mine.iter().filter_map(|f| face_json(f, &vis)).collect();
-    let mut seen_ids = BTreeSet::new();
-    let mut rows = Vec::new();
-    for f in &mine {
-        for (fid, path, gps) in vis.get(&f.thumb).into_iter().flatten() {
-            if seen_ids.insert(fid.clone())
-                && let Some(r) = s.row(path)
-            {
-                rows.push((fid.clone(), r, *gps));
-            }
-        }
+    let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
+    let (version, sure) = super::people_page::sure_of(&s, &model, who, &mine).map_err(|_| error(500, "couldn't read the faces"))?;
+    let to_check = mine.iter().filter(|f| sure.get(&f.id).is_some_and(|v| *v < super::people_page::SURE_LINE)).count();
+    let rows = super::people_page::pictures(&s, &mine, &vis);
+    let mut out = json!({
+        "id": who.key(), "name": name, "waiting": 0,
+        "faces_total": mine.len(), "photos_total": rows.len(), "to_check": to_check,
+        "sure_line": super::people_page::SURE_LINE, "version": version,
+        "cover": super::people_page::cover(&s, &me, who, &mine, &vis),
+    });
+    if lists {
+        // The old whole answer, until the app pages with `people/ID/faces` and `/photos`.
+        out["faces"] = mine.iter().filter_map(|f| face_json(f, &vis)).collect();
+        out["photos"] = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     }
-    let key = |r: &super::index::Row| r.meta.taken.clone().unwrap_or_default();
-    rows.sort_by_key(|x| std::cmp::Reverse(key(&x.1)));
-    let photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
-    Ok(json!({"id": who.key(), "name": name, "faces": fj, "photos": photos, "waiting": 0}))
+    Ok(out)
 }
 
-/// Face ids in `b` (`"faces"` or `"face"`), at most [`MAX_REMOVE`].
-fn face_ids(b: &Value) -> Vec<i64> {
+/// Face ids in `b` (`"faces"` or `"face"`). More than `max` at once is refused: the app sends
+/// them in chunks.
+fn face_ids(b: &Value, max: usize) -> Result<Vec<i64>, Response<Body>> {
     match b["faces"].as_array() {
-        Some(a) => a.iter().filter_map(Value::as_i64).take(MAX_REMOVE).collect(),
-        None => b["face"].as_i64().into_iter().collect(),
+        Some(a) if a.len() > max => Err(error(400, &format!("At most {max} faces at a time."))),
+        Some(a) => Ok(a.iter().filter_map(Value::as_i64).collect()),
+        None => Ok(b["face"].as_i64().into_iter().collect()),
     }
 }
 
@@ -447,17 +463,28 @@ fn mark_faces(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
         "notface" => faces::NOT_FACE,
         _ => return Err(error(404, "not found")),
     };
-    let ids = face_ids(b);
+    let ids = face_ids(b, MAX_MARK)?;
     if ids.is_empty() {
         return Err(error(400, "Which face?"));
     }
     let vis = visible(a, &s, &me);
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
-    let shown = s.with_db(|ix| faces::faces(ix, &model)).map_err(|_| error(500, "couldn't read the faces"))?;
-    if !ids.iter().all(|id| shown.iter().any(|f| f.id == *id && vis.contains_key(&f.thumb))) {
-        return Err(error(404, "That face isn't in People."));
-    }
-    let n = s.with_db(|ix| faces::mark(ix, &ids, st)).map_err(|_| error(500, "couldn't save"))?;
+    let n = s
+        .with_db(|ix| {
+            let tx = ix.conn().unchecked_transaction()?;
+            // Shown in a picture I may see: marked. Already marked so (a call sent again): skipped.
+            let shown: HashSet<i64> = faces::faces(ix, &model)?.into_iter().filter(|f| vis.contains_key(&f.thumb)).map(|f| f.id).collect();
+            let done: HashSet<i64> =
+                faces::marked(ix, &model)?.into_iter().filter(|f| f.state == st && vis.contains_key(&f.thumb)).map(|f| f.id).collect();
+            if !ids.iter().all(|id| shown.contains(id) || done.contains(id)) {
+                return Ok(None);
+            }
+            let n = faces::mark(ix, &ids, st)?;
+            tx.commit()?;
+            Ok::<_, rusqlite::Error>(Some(n))
+        })
+        .map_err(|_| error(500, "couldn't save"))?
+        .ok_or_else(|| error(404, "That face isn't in People."))?;
     s.ml.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     s.ml.poke();
     Ok(json!({"changed": n}))
@@ -473,7 +500,7 @@ fn marked(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
         "assign" => 0,
         _ => return Err(error(404, "not found")),
     };
-    let ids = face_ids(b);
+    let ids = face_ids(b, MAX_REMOVE)?;
     if ids.is_empty() {
         return Err(error(400, "Which face?"));
     }
@@ -513,7 +540,13 @@ fn marked(a: &App, me: Option<auth::User>, act: &str, b: &Value) -> Answer {
 fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> Answer {
     let s = svc(a)?;
     let who = who_of(id)?;
-    let (mine, _) = faces_of(a, &s, &me, who)?;
+    // Remove, Hide and Not a face may be sent again (a lost reply, chunks): the person may have
+    // no faces left by then, and that is not an error.
+    let (mine, _) = match faces_of(a, &s, &me, who) {
+        // Only "no such person" (404) is expected on a resend; a read failure (500) is passed on.
+        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface") => (Vec::new(), Vis::new()),
+        r => r?,
+    };
     let db_err = |_| error(500, "couldn't save");
     let out = match act {
         "name" => {
@@ -534,28 +567,63 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
             json!({"id": Who::Person(p).key(), "merge": m})
         }
         "ignore" | "notface" => {
-            // No faces named: the whole group (only the faces I may see).
-            let mut list = face_ids(b);
-            if list.is_empty() {
-                list = mine.iter().map(|f| f.id).take(MAX_REMOVE).collect();
-            }
-            if !list.iter().all(|id| mine.iter().any(|f| f.id == *id)) {
-                return Err(error(404, "That face isn't in this group."));
-            }
+            // No faces named: the whole person or group (the faces I may see) in one go, so it
+            // stays one hidden group. Named faces: only those still here (checked under the same
+            // lock as the change), so a chunk sent again changes nothing and is not refused.
+            let named = face_ids(b, MAX_REMOVE)?;
+            let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
             let st = if act == "ignore" { faces::IGNORED } else { faces::NOT_FACE };
-            let n = s.with_db(|ix| faces::mark(ix, &list, st)).map_err(db_err)?;
+            let n = s
+                .with_db(|ix| {
+                    let tx = ix.conn().unchecked_transaction()?;
+                    let here: HashSet<i64> = faces::ids_of(ix.conn(), who)?.into_iter().collect();
+                    let list: Vec<i64> = if named.is_empty() {
+                        here.iter().filter(|id| mine.contains(id)).copied().collect()
+                    } else {
+                        named.iter().filter(|id| mine.contains(id) && here.contains(id)).copied().collect()
+                    };
+                    let n = faces::mark(ix, &list, st)?;
+                    tx.commit()?;
+                    Ok::<_, rusqlite::Error>(n)
+                })
+                .map_err(db_err)?;
             json!({"id": who.key(), "changed": n})
         }
         "remove" => {
-            let list = face_ids(b);
+            use super::people_page::MoveTo;
+            let list = face_ids(b, MAX_REMOVE)?;
             if list.is_empty() {
                 return Err(error(400, "Which face?"));
             }
-            if !list.iter().all(|id| mine.iter().any(|f| f.id == *id)) {
-                return Err(error(404, "That face isn't in this group."));
-            }
-            s.with_db(|ix| list.iter().try_for_each(|id| faces::remove(ix, who, *id).map(drop))).map_err(db_err)?;
-            json!({"id": who.key()})
+            // Optional "Who are they?": an existing person, or one by name (this account's
+            // person with exactly that name, else a new one, so chunks and resends land together).
+            let to = match (b["move_to_person"].as_str(), b["move_to_name"].as_str()) {
+                (Some(k), _) => {
+                    let t = who_of(k)?;
+                    let Who::Person(p) = t else { return Err(error(400, "Choose a named person.")) };
+                    if t == who {
+                        return Err(error(400, "That's the same person."));
+                    }
+                    faces_of(a, &s, &me, t)?;
+                    Some(MoveTo::Person(p))
+                }
+                (None, Some(n)) => {
+                    let n = n.trim().to_string();
+                    if n.is_empty() || n.chars().count() > MAX_NAME || n.chars().any(char::is_control) {
+                        return Err(error(400, "A name is 1 to 80 characters."));
+                    }
+                    Some(MoveTo::Name(n))
+                }
+                (None, None) => None,
+            };
+            let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
+            let list: Vec<i64> = list.into_iter().filter(|id| mine.contains(id)).collect();
+            let (n, moved) = s.with_db(|ix| super::people_page::remove_and_move(ix, who, &list, to.as_ref(), user(&me))).map_err(db_err)?;
+            json!({"id": who.key(), "changed": n, "moved_to": moved.map(|p| Who::Person(p).key())})
+        }
+        "cover" => {
+            let vis = visible(a, &s, &me);
+            return super::people_page::set_cover(&s, &me, who, &mine, &vis, b);
         }
         "same" => {
             let Who::Person(p) = who else { return Err(error(404, "No such person.")) };
