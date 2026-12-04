@@ -7,9 +7,12 @@
 
 use std::ops::Range;
 
+#[cfg(feature = "egui")]
 use egui::{CornerRadius, FontId, Pos2, Rect, Stroke, pos2, vec2};
 
+#[cfg(feature = "egui")]
 use crate::current::{radius, space, text};
+#[cfg(feature = "egui")]
 use crate::ui::Look;
 
 /// The scrollbar thumb is never shorter than this, however long the list.
@@ -72,6 +75,7 @@ pub fn thumb_centre(view: f32, content: f32, offset: f32) -> f32 {
 
 /// The "where am I" bubble: a small tooltip-coloured box whose right edge is at `right_mid.x`,
 /// centred on `right_mid.y`, saying `words` in [`text::NOTE`]. Returns the box (for a test target).
+#[cfg(feature = "egui")]
 pub fn position_bubble(painter: &egui::Painter, look: &Look, right_mid: Pos2, words: &str) -> Rect {
     let galley = painter.layout_no_wrap(words.to_string(), FontId::proportional(text::NOTE), look.card);
     let pad = vec2(space::M, space::S);

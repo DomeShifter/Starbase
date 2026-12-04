@@ -377,7 +377,9 @@ impl PhotoMode {
         let mut want = 0..0;
         let mut seen = 0..0;
         let mut drawn = (0, 0);
+        let mut top = 0.0_f32;
         let out = area.show_viewport(ui, |ui, view| {
+            top = view.min.y;
             let (_, all) = ui.allocate_space(vec2(width, content));
             house::target(ctx, "people:faces-grid", view.translate(all.min.to_vec2()).intersect(ui.clip_rect()));
             let draw = vscroll::rows_to_draw(view.min.y, view.height(), ROW, rows);
@@ -439,8 +441,8 @@ impl PhotoMode {
         let dragging = ctx.input(|i| i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|p| bar.contains(p)));
         let paged = ctx.input(|i| i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::PageUp));
         let pg = &mut self.alb.ppl.pages;
-        let moved = (out.state.offset.y - pg.offset).abs() > 0.5;
-        pg.offset = out.state.offset.y;
+        let moved = (top - pg.offset).abs() > 0.5;
+        pg.offset = top;
         if content > 5.0 * view_h && (dragging && moved || paged) {
             pg.bubble = Some((vscroll::position_text("Faces", seen.clone(), total), now + 1.0));
         }
