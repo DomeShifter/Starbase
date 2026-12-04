@@ -173,6 +173,26 @@ pub struct Tree {
     sel_at: Option<(String, f32, f32)>,
     /// How far the folder list was scrolled last frame.
     list_offset: f32,
+    /// A row being renamed in place (card 229): its id, the text typed so far, and whether the
+    /// box still has to take the keyboard (its first frame). Enter gives [`Event::Rename`],
+    /// Escape or a click elsewhere leaves it unchanged.
+    pub renaming: Option<(String, String, bool)>,
+    /// While the app drags files (card 230): `Some(rows that refuse them)`, e.g. the folder they
+    /// are in already. The row under the pointer is then outlined and becomes [`Tree::drop_on`].
+    pub drag_refuse: Option<BTreeSet<String>>,
+    /// The row the dragged files would land on this frame (see [`Tree::drag_refuse`]).
+    pub drop_on: Option<String>,
+    /// Every row drawn this frame with its response, so the app can hang its right-click menu
+    /// on them with [`row_menus`] (card 229).
+    pub row_seen: Vec<(String, egui::Response)>,
+}
+
+/// The app's right-click menu on the tree's rows (card 229, Drive and Photos): `menu` draws the
+/// menu for the row id it is given. Call after [`side_menu`], every frame.
+pub fn row_menus(rows: Vec<(String, egui::Response)>, mut menu: impl FnMut(&mut Ui, &str)) {
+    for (id, resp) in rows {
+        resp.context_menu(|ui| menu(ui, &id));
+    }
 }
 
 /// What [`side_menu`] drew last frame.
@@ -201,6 +221,8 @@ pub enum Event {
     Open(String),
     /// A row was opened up: the app should list its folders if it has not yet.
     Expand(String),
+    /// A row was renamed in place (card 229): its id and the new name (trimmed, not empty).
+    Rename(String, String),
 }
 
 /// A tree key (the standard ARIA tree pattern).
@@ -834,6 +856,8 @@ fn find_ui(ui: &mut Ui, p: &str, tree: &mut Tree) -> egui::Id {
 
 fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Event> {
     let mut event = None;
+    tree.row_seen.clear();
+    tree.drop_on = None;
     if tree.selected.is_none() {
         tree.scrolled_for = None;
     }
@@ -916,6 +940,15 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
     );
     let r = out.response.rect;
     house::target(ui.ctx(), &format!("{p}:tree:row:{id}"), r);
+    tree.row_seen.push((id.to_string(), out.response.clone()));
+    // Files dragged over a row that takes them: outlined, and it is where they land (card 230).
+    if tree.drag_refuse.as_ref().is_some_and(|no| !no.contains(id)) && !bad && ui.rect_contains_pointer(r) {
+        ui.painter().rect_stroke(r, 17, egui::Stroke::new(2.0, house::BLUE), egui::StrokeKind::Inside);
+        tree.drop_on = Some(id.to_string());
+    }
+    if let Some(done) = rename_ui(ui, p, tree, id, r, depth) {
+        return done;
+    }
     // The open folder's row: where it sits in the list, for [`folder_part`]'s scroll to it.
     // Once it is wholly in sight it is left alone, so the wheel is never fought ("More
     // folders below" may take room the frame after the scroll: then it scrolls again).
@@ -951,6 +984,38 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
         return Some(Event::Open(id.to_string()));
     }
     None
+}
+
+/// The in-place name box over a row being renamed (card 229), target `<p>:tree:rename`.
+/// `Some(event)` ends the row's drawing: `Some(None)` while typing or when left unchanged.
+fn rename_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, r: egui::Rect, depth: usize) -> Option<Option<Event>> {
+    let (rid, text, focus) = tree.renaming.as_mut()?;
+    if rid != id {
+        return None;
+    }
+    let left = r.left() + 6.0 + depth.min(MAX_INDENT) as f32 * INDENT + 40.0;
+    let at = egui::Rect::from_min_max(egui::pos2(left.min(r.right() - 60.0), r.top() + 4.0), egui::pos2(r.right() - 8.0, r.bottom() - 4.0));
+    ui.painter().rect_filled(at, 6, theme::card());
+    let te = ui.put(at, egui::TextEdit::singleline(text).font(egui::FontId::proportional(14.0)).desired_width(at.width()));
+    house::target(ui.ctx(), &format!("{p}:tree:rename"), at);
+    if *focus {
+        te.request_focus();
+        *focus = false;
+        ui.ctx().request_repaint();
+        return Some(None);
+    }
+    if !te.lost_focus() {
+        return Some(None);
+    }
+    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+    let name = text.trim().to_string();
+    let id = id.to_string();
+    tree.renaming = None;
+    if enter {
+        ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
+    let old = tree.node(&id).map(|n| n.name.clone());
+    Some((enter && !name.is_empty() && old.as_deref() != Some(name.as_str())).then_some(Event::Rename(id, name)))
 }
 
 /// A tree row's name: always one line, cut with "…" to `width`.
