@@ -44,7 +44,7 @@ def targets(s):
 
 def main():
     with Session(outdir="shots") as s:
-        s.sign_in("claude")
+        s.sign_in("ada")
         s.open("drive", path="/?test")
         time.sleep(3)
         r = s.ctx.request
