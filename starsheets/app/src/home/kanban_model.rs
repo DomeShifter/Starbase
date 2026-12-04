@@ -91,7 +91,7 @@ pub(super) fn new_uid() -> u64 {
 }
 
 impl Default for Board {
-    pub(super) fn default() -> Self {
+    fn default() -> Self {
         Self {
             numbering: false,
             last_number: 0,
@@ -193,7 +193,6 @@ mod notice_tests {
     use super::*;
     use egui::vec2;
 
-
     /// Card #112: at 640 and 400 px the merge note wraps and Dismiss stays inside the window.
     #[test]
     fn merge_notice_wraps_and_dismiss_reachable() {
@@ -209,7 +208,4 @@ mod notice_tests {
             assert!(r.right() <= width && r.left() >= 0.0, "Dismiss off screen at {width}: {r:?}");
         }
     }
-
-    /// Card #112: a newer board arriving while the card panel is open must not move "Apply card".
-    /// Real input clicked Apply in the same moment the poll landed and missed about 1 run in 5.
 }

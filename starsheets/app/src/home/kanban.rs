@@ -3,27 +3,19 @@
 use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
-use serde::{Deserialize, Serialize};
 use starbase_design::ui as blocks;
 
 use super::{
     Home,
-    kanban_model::{self, Board, Card, CardPosition, Column, merge_notice, new_uid, remote_note, same_card, target},
     header::{self, Workspace},
     items::is_board,
+    kanban_model::{self, Board, Card, CardPosition, Column, merge_notice, new_uid, remote_note, same_card, target},
 };
 
 use crate::{
     files::{Method, TIMED_OUT, enc, fetch_with_timeout},
     house, theme,
 };
-
-
-
-
-
-
-
 
 struct ColumnEditor {
     index: Option<usize>,
@@ -52,7 +44,6 @@ fn drag_grip(ui: &mut Ui, enabled: bool) -> egui::Response {
     }
     if enabled { response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag card") } else { response }
 }
-
 
 enum Response {
     Opened(Board, String),
@@ -193,7 +184,6 @@ pub(super) fn listen_for_history(ctx: &egui::Context) {
 const CARD_WINDOW: &str = "kanban-card";
 /// Width kept free beside a checklist item for its Remove button.
 const CHECKLIST_REMOVE_WIDTH: f32 = 40.0;
-
 
 /// What the card panel's two parts (the fields above, the pinned bottom row) share (card 171).
 struct CardFlow<'a> {
@@ -1362,7 +1352,6 @@ fn card_chips(card: &Card, today: i64) -> serde_json::Value {
         "checklist": if card.checklist.is_empty() { String::new() } else { format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len()) },
     })
 }
-
 
 #[cfg(test)]
 mod panel_layout_tests {
