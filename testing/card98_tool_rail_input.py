@@ -67,6 +67,7 @@ def main():
         time.sleep(1.5)
 
     def close_editor():
+        if "photo_edit:close" not in tg(): return  # Save already closed it
         S.click_text("photo_edit:close"); time.sleep(1.5)
         if ed().get("ask"):  # "Save changes?": throw them away, this check is about the rail
             for k in ("photo_edit:discard", "photo_edit:ask:discard"):
@@ -130,10 +131,25 @@ def main():
     rec("drive: open tool remembered on reopen", current() == "light", current())
     rail_checks("drive")
     rec("drive: unsaved after changes", S.wait_for(lambda: ed().get("dirty"), secs=5), ed().get("dirty"))
-    S.click_text("photo_edit:copy"); S.wait_for(lambda: ed().get("ask") == "copy", secs=5); S.key("Enter")
-    rec("drive: Save copy makes a copy", S.wait_for(lambda: "Saved a copy" in str(ed().get("message") or ""), secs=30), (ed().get("message"), ed().get("error")))
+    names = lambda: sorted(f["name"] for f in api.call("GET", "api/files").get("files", []) if f.get("folder") == folder)
+    raw = lambda i: api.call("GET", f"api/files/{i}/raw", raw=True)
+    def stored():
+        try: return api.call("GET", f"api/photos/edits/{pid}")
+        except urllib.error.HTTPError as e: return e.code  # 404 = nothing stored yet
+    n0, bytes0, edits0 = names(), raw(pid), stored()
+    S.click_text("photo_edit:copy"); rec("drive: Save copy dialog opens", S.wait_for(lambda: ed().get("ask") == "copy", secs=5), ed().get("ask"))
+    S.key("Enter")  # info only: does Enter confirm?
+    enter_ok = S.wait_for(lambda: len(names()) > len(n0), secs=8)
+    print("INFO Enter confirms the Save copy dialog:", enter_ok, flush=True)
+    if not enter_ok:
+        S.click_text("Save copy")  # the dialog button's target is its label
+    rec("drive: Save copy makes a new file in the folder", S.wait_for(lambda: len(names()) == len(n0) + 1, secs=30), (n0, names(), ed().get("error")))
+    S.wait_for(lambda: not ed().get("ask") and not ed().get("saving"), secs=15)
+    rec("drive: the original is untouched by Save copy", raw(pid) == bytes0, "")
     S.click_text("photo_edit:save")
+    if S.wait_for(lambda: ed().get("ask") == "foreign", secs=2): S.click_text("Save anyway")
     rec("drive: Save clears unsaved", S.wait_for(lambda: not ed().get("dirty") and not ed().get("saving"), secs=30), (ed().get("dirty"), ed().get("error")))
+    rec("drive: Save stored the edits on the server", S.wait_for(lambda: stored() != edits0, secs=10), (edits0, stored()))
     close_editor(); S.key("Escape")
     # Photos path
     api.call("POST", "api/photos/enable?" + urllib.parse.urlencode({"folder": folder}))
@@ -150,8 +166,10 @@ def main():
     open_editor("photos")
     rec("photos: same editor remembers the last tool", current() in TOOLS, current())
     rail_checks("photos")
+    rec("photos: editor still open and dirty before Save", ed().get("open") and ed().get("dirty"), (ed().get("open"), ed().get("dirty")))
     S.click_text("photo_edit:save")
-    rec("photos: Save clears unsaved", S.wait_for(lambda: not ed().get("dirty") and not ed().get("saving"), secs=30), (ed().get("dirty"), ed().get("error")))
+    if S.wait_for(lambda: ed().get("ask") == "foreign", secs=2): S.click_text("Save anyway")
+    rec("photos: Save clears unsaved", S.wait_for(lambda: not ed().get("dirty") and not ed().get("saving"), secs=30), (ed().get("dirty"), ed().get("error"), ed().get("ask"), ed().get("saving"), ed().get("message")))
     S.key("Escape"); time.sleep(1)
     print(f"LOOK: {tag}-c98-*-light / -crop / -hover against mockups v2-1, v2-6, v2-9", flush=True)
     print("ALL PASS" if all(res) else "SOME FAILED", flush=True); return 0 if all(res) else 1
