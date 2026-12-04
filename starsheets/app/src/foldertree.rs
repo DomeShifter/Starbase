@@ -2365,7 +2365,7 @@ mod tests {
         }
 
         /// Card 181 row 5: with `folders: false` (Photos while a search is on) the folders part
-        /// is not drawn and the views keep their place at the bottom; back on, it returns with
+        /// is not drawn and the views do not move up (card 242: with a short tree they follow the folders); back on, it returns with
         /// the same selection.
         #[test]
         fn folders_part_hides_and_comes_back() {
@@ -2388,9 +2388,11 @@ mod tests {
             h.run_steps(2);
             assert!(house::targets(&h.ctx).get("photos:menu:folders").is_none(), "switch hidden while searching");
             assert!(!h.state().menu.folders);
-            assert_eq!(house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64(), view_at, "views stay at the bottom");
+            let hidden_at = house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64();
+            assert!(hidden_at >= view_at, "views do not jump up while the folders part is hidden");
             SHOW.store(true, Ordering::SeqCst);
             h.run_steps(2);
+            assert_eq!(house::targets(&h.ctx)["photos:menu:view:all"][1].as_f64(), view_at, "short tree: views follow the folders again");
             assert!(house::targets(&h.ctx).get("photos:menu:folders").is_some());
             assert_eq!(h.state().selected, chosen, "same choice as before the search");
         }
