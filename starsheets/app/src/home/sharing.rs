@@ -17,7 +17,7 @@ pub(super) struct MyShare {
 
 fn can(role: &str) -> &'static str {
     match role {
-        "edit" => "can edit",
+        "edit" => "can change",
         "comment" => "can comment",
         _ => "can view",
     }
@@ -39,7 +39,23 @@ impl MyShare {
         (!s.people.is_empty() || s.link != "none" || s.public).then_some(s)
     }
 
-    /// One line saying who has it: "Bob (can edit), Ann (can view) · Anyone signed in with the
+    /// From the item's sharing reply (`api/…/sharing`): the people other than the owner, the
+    /// link and the public link (`{ "on": … }` there).
+    pub fn from_access(v: &Json) -> MyShare {
+        MyShare {
+            people: v["people"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["role"].as_str().and_then(starbase_design::Role::parse) != Some(starbase_design::Role::Owner))
+                .filter_map(|p| Some((p["username"].as_str()?.to_string(), p["role"].as_str()?.to_string())))
+                .collect(),
+            link: v["link"].as_str().filter(|l| matches!(*l, "view" | "comment" | "edit")).unwrap_or("none").to_string(),
+            public: v["public"].as_bool().or_else(|| v["public"]["on"].as_bool()).unwrap_or(false),
+        }
+    }
+
+    /// One line saying who has it: "Bob (can change), Ann (can view) · Anyone signed in with the
     /// link can view · Public link (no sign-in needed)".
     pub fn summary(&self, name: impl Fn(&str) -> String) -> String {
         let mut parts = Vec::new();
@@ -78,7 +94,7 @@ impl Home {
         folders.chain(files).collect()
     }
 
-    fn sharing_names(&self, s: &MyShare) -> String {
+    pub(super) fn sharing_names(&self, s: &MyShare) -> String {
         s.summary(|u| self.person(u))
     }
 
@@ -105,10 +121,34 @@ impl Home {
         serde_json::json!({ "rows": rows, "confirm_stop": self.confirm_stop.as_ref().map(key_of) })
     }
 
+    /// The Sharing page (card 236): Drive's own list with Name, Who has access, Location and Last
+    /// modified; no buttons on the rows. A click selects the item and opens Drive's panel on its
+    /// Sharing tab, where it is changed; while the panel is open only Name and Who show.
     pub(super) fn sharing_ui(&mut self, ui: &mut Ui) {
-        house::note(ui, "Your files and folders that other people can open right now.");
-        ui.add_space(house::S);
         let rows = self.sharing_rows();
+        let note = match rows.len() {
+            0 => "Your files and folders that other people can open right now.".to_string(),
+            n => format!("{n} of your files and folders that other people can open."),
+        };
+        house::note(ui, &note);
+        ui.add_space(house::S);
+        let w = ui.available_width() - 8.0;
+        let cols = sharing_columns(w, self.details.is_some());
+        let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
+        for (label, x, _) in &cols {
+            let x = if *label == "Name" { x + 44.0 } else { *x };
+            ui.painter().text(
+                h.left_center() + vec2(x, 0.0),
+                Align2::LEFT_CENTER,
+                *label,
+                FontId::proportional(starbase_design::current::text::LIST_META),
+                theme::text_dim(),
+            );
+        }
+        ui.painter().hline(h.x_range(), h.bottom(), Stroke::new(1.0, theme::divider()));
+        let look = crate::theme::look();
+        let ctx = ui.ctx().clone();
+        let mut clicked_item = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if rows.is_empty() {
                 let text = if self.loading {
@@ -119,79 +159,98 @@ impl Home {
                 ui.add_space(house::XL);
                 ui.label(RichText::new(text).size(house::BODY).color(theme::text_dim()));
             }
-            let w = ui.available_width() - 8.0;
             for (item, name, share) in rows.clone() {
                 let key = key_of(&item).to_string();
-                let (r, resp) = ui.allocate_exact_size(vec2(w, ROW + 6.0), Sense::click());
+                let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click());
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 house::target(ui.ctx(), &format!("sharing:row:{key}"), r);
                 let p = ui.painter().clone();
-                if resp.hovered() {
-                    p.rect_filled(r, 6, theme::menu_hover());
+                if let Some(fill) = row_fill(self.selected.contains(&item), resp.hovered()) {
+                    p.rect_filled(r, 6, fill);
                 }
                 let icon_rect = Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(20.0, 20.0));
-                match &item {
+                let (location, modified) = match &item {
                     Item::Folder(path) => {
                         if let Some(f) = self.folder(path).cloned() {
                             folder_icon(ui, &f, icon_rect);
                         }
+                        (self.place(parent_of(path)), self.folder_stats(path).0)
                     }
-                    Item::File(_) => {
+                    Item::File(id) => {
                         if let Some(img) = crate::icons::icon(super::items::kind_icon(&name)) {
                             img.paint_at(ui, icon_rect);
                         }
+                        self.file(id).map_or((String::new(), 0), |f| (self.place(&f.folder), f.modified))
+                    }
+                };
+                let (_, nx, nw) = cols[0];
+                let shown = if matches!(item, Item::File(_)) { super::items::shown_name(&name) } else { &name };
+                let g = super::items::one_line(&p, shown.to_string(), 14.0, theme::text(), nw - 44.0 - house::M);
+                p.galley(r.left_center() + vec2(nx + 44.0, -g.size().y / 2.0), g, theme::text());
+                // Who has access: avatars, the link tags, then the names (never cut with "…").
+                let (_, wx, ww) = cols[1];
+                let names: Vec<String> = share.people.iter().map(|(u, _)| self.person(u)).collect();
+                let mut x = r.left() + wx;
+                let used = starbase_design::ui::avatar_stack(&p, look, egui::pos2(x, r.center().y), &names, 3, 24.0);
+                if used > 0.0 {
+                    x += used + house::S;
+                }
+                for public in [false, true] {
+                    if (public && share.public) || (!public && share.link != "none") {
+                        x = starbase_design::ui::access_tag(&p, look, egui::pos2(x, r.center().y), public).right() + house::S;
                     }
                 }
-                // Name over who has it, both cut short with "…" before the buttons.
-                let room = (w - 44.0 - 290.0).max(80.0);
-                let top = super::items::one_line(&p, name.clone(), 14.0, theme::text(), room);
-                p.galley(r.left_center() + vec2(44.0, -8.0 - top.size().y / 2.0), top, theme::text());
-                let with = self.sharing_names(&share);
-                let sub = super::items::one_line(&p, with.clone(), 12.0, theme::text_dim(), room);
-                p.galley(r.left_center() + vec2(44.0, 10.0 - sub.size().y / 2.0), sub, theme::text_dim());
-                let resp = resp.on_hover_text(format!("{name}\n{with}"));
-                if resp.double_clicked() {
-                    self.activate(ui.ctx(), &item);
+                let one_role = (share.people.len() == 1).then(|| can(&share.people[0].1));
+                let line = starbase_design::ui::names_line(&p, &names, one_role, r.left() + wx + ww - x - house::M);
+                p.text(
+                    egui::pos2(x, r.center().y),
+                    Align2::LEFT_CENTER,
+                    line,
+                    FontId::proportional(starbase_design::current::text::LIST_META),
+                    theme::text_dim(),
+                );
+                for (i, text) in [(2, location), (3, if modified > 0 { ago(modified) } else { String::new() })] {
+                    if let Some((_, cx, cw)) = cols.get(i) {
+                        let g = super::items::one_line(&p, text, 13.0, theme::text_dim(), cw - house::M);
+                        p.galley(r.left_center() + vec2(*cx, -g.size().y / 2.0), g, theme::text_dim());
+                    }
                 }
-
-                let manage = Rect::from_min_size(r.right_top() + vec2(-270.0, 6.0), vec2(96.0, ROW - 6.0));
-                let stop = Rect::from_min_size(r.right_top() + vec2(-166.0, 6.0), vec2(160.0, ROW - 6.0));
-                house::target(ui.ctx(), &format!("sharing:manage:{key}"), manage);
-                house::target(ui.ctx(), &format!("sharing:stop:{key}"), stop);
-                #[cfg(target_arch = "wasm32")]
-                let folder = matches!(item, Item::Folder(_));
-                if ui.put(manage, house::secondary_in("Manage", ACCENT)).on_hover_text("Change who has it").clicked() {
-                    self.confirm_stop = None;
-                    #[cfg(target_arch = "wasm32")]
-                    crate::share::share_item(ui.ctx(), folder, &key, &name);
-                }
-                if ui.put(stop, egui::Button::new(RichText::new("Stop sharing").color(house::ERROR)).frame(false)).clicked() {
-                    self.confirm_stop = Some(item.clone());
+                let resp = resp.on_hover_text(format!("{name}\n{}", self.sharing_names(&share)));
+                self.interact(ui, &item, &resp, &mut clicked_item);
+                if resp.clicked() && self.selected == [item.clone()] {
+                    self.open_panel(&ctx, item.clone(), super::panel::TAB_SHARING);
                 }
             }
         });
-        self.stop_sharing_dialog(ui.ctx(), &rows);
     }
+}
 
-    /// The "Stop sharing?" dialog: names who loses access; Cancel keeps the share, the red button ends it.
-    fn stop_sharing_dialog(&mut self, ctx: &egui::Context, rows: &[(Item, String, MyShare)]) {
-        let Some(item) = self.confirm_stop.clone() else { return };
-        let Some((_, name, share)) = rows.iter().find(|r| r.0 == item) else {
-            self.confirm_stop = None;
-            return;
-        };
-        let line = format!("{} will lose access to \"{}\". You can share it again later.", self.sharing_names(share), name);
-        match house::confirm(ctx, "sharing:confirm", "Stop sharing?", &line, "Stop sharing") {
-            starbase_design::ui::Confirm::Open => {}
-            starbase_design::ui::Confirm::Cancel => self.confirm_stop = None,
-            starbase_design::ui::Confirm::Yes => {
-                let folder = matches!(item, Item::Folder(_));
-                let key = key_of(&item);
-                let url = if folder { format!("api/folders/sharing?path={}", enc(key)) } else { format!("api/files/{key}/sharing") };
-                let body = serde_json::to_vec(&share.stop_body()).unwrap_or_default();
-                call(&self.store, &self.inbox, ctx, Method::Post, url, Some(body), refresh_after);
-                self.confirm_stop = None;
-            }
-        }
+/// The Sharing list's columns: (header, x, width). With the panel open, or on a narrow page, only
+/// Name and Who has access, so neither is cut short.
+pub(super) fn sharing_columns(w: f32, panel_open: bool) -> Vec<(&'static str, f32, f32)> {
+    if panel_open || w < 640.0 {
+        let name = (w * 0.42).round();
+        vec![("Name", 0.0, name), ("Who has access", name, w - name)]
+    } else {
+        let (name, who, loc) = ((w * 0.3).round(), (w * 0.4).round(), (w * 0.15).round());
+        vec![
+            ("Name", 0.0, name),
+            ("Who has access", name, who),
+            ("Location", name + who, loc),
+            ("Last modified", name + who + loc, w - name - who - loc),
+        ]
+    }
+}
+
+/// A Sharing row's background: Drive's selected colour (dark in the dark look, like the grid's
+/// tiles), the hover colour, or none.
+fn row_fill(selected: bool, hovered: bool) -> Option<egui::Color32> {
+    if selected {
+        Some(theme::drive_selection())
+    } else if hovered {
+        Some(theme::menu_hover())
+    } else {
+        None
     }
 }
 
@@ -204,12 +263,11 @@ mod tests {
     /// Opens the Stop sharing dialog for one shared file and presses `button`; returns what is left.
     fn answer(button: &str) -> Home {
         let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "none".into(), public: false };
-        let rows = vec![(Item::File("f1".into()), "plan.txt".to_string(), share)];
         let mut home = Home::default();
         home.confirm_stop = Some(Item::File("f1".into()));
         let mut h = Harness::builder()
             .with_size(egui::vec2(700.0, 500.0))
-            .build_ui_state(move |ui, home: &mut Home| home.stop_sharing_dialog(ui.ctx(), &rows), home);
+            .build_ui_state(move |ui, home: &mut Home| home.stop_sharing_dialog(ui.ctx(), "plan.txt", &share), home);
         h.run();
         let _ = h.get_by_label("Stop sharing?");
         h.get_by_label(button).click();
@@ -222,6 +280,44 @@ mod tests {
     fn stop_sharing_asks_in_a_dialog_cancel_keeps_it_the_red_button_goes_ahead() {
         assert!(answer("Cancel").confirm_stop.is_none(), "Cancel closes the dialog");
         assert!(answer("Stop sharing").confirm_stop.is_none(), "the red button answers it");
+    }
+
+    /// The Sharing list (card 236): no buttons on any row, a click opens the panel on Sharing, and
+    /// the Location and Last modified columns drop out while it is open.
+    #[test]
+    fn kittest_sharing_rows_have_no_buttons_and_a_click_opens_the_panel() {
+        let mut home = Home { view: Some(View::Sharing), ..Default::default() };
+        let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "view".into(), public: false };
+        home.files = vec![FileRow { id: "f1".into(), name: "plan.txt".into(), folder: "ada".into(), sharing: Some(share), ..Default::default() }];
+        let mut h = Harness::builder().with_size(egui::vec2(1100.0, 500.0)).build_ui_state(|ui, home: &mut Home| home.sharing_ui(ui), home);
+        h.run();
+        for gone in ["Manage", "Stop sharing"] {
+            assert!(h.query_by_label(gone).is_none(), "no {gone} button on the row");
+        }
+        assert!(h.state().details.is_none());
+        h.get_by_label("plan.txt").click();
+        h.run();
+        let home = h.state();
+        assert_eq!(home.details.as_ref().map(|d| d.0.clone()), Some(Item::File("f1".into())), "the click opened the panel");
+        assert_eq!(home.details_tab, super::super::panel::TAB_SHARING);
+        let heads = |open| sharing_columns(1000.0, open).into_iter().map(|c| c.0).collect::<Vec<_>>();
+        assert_eq!(heads(false), ["Name", "Who has access", "Location", "Last modified"]);
+        assert_eq!(heads(true), ["Name", "Who has access"], "the panel open: two columns");
+    }
+
+    /// Dark look: the selected row uses Drive's dark selection, not the fixed light one.
+    #[test]
+    fn selected_row_follows_the_dark_look() {
+        let was = theme::photo_dark();
+        for dark in [false, true] {
+            theme::set_photo_dark(dark);
+            assert_eq!(row_fill(true, false), Some(theme::drive_selection()));
+            assert_eq!(row_fill(false, true), Some(theme::menu_hover()));
+            assert_eq!(row_fill(false, false), None);
+        }
+        theme::set_photo_dark(true);
+        assert_ne!(row_fill(true, true), Some(house::SELECTED), "the light colour made dark text unreadable");
+        theme::set_photo_dark(was);
     }
 
     #[test]
@@ -239,7 +335,7 @@ mod tests {
     #[test]
     fn the_summary_says_who_has_it_for_every_choice() {
         let name = |u: &str| if u == "bob" { "Bob".to_string() } else { u.to_string() };
-        for (role, words) in [("view", "can view"), ("comment", "can comment"), ("edit", "can edit")] {
+        for (role, words) in [("view", "can view"), ("comment", "can comment"), ("edit", "can change")] {
             let one = MyShare { people: vec![("bob".into(), role.into())], link: "none".into(), public: false };
             assert_eq!(one.summary(name), format!("Bob ({words})"));
             let link = MyShare { people: vec![], link: role.into(), public: false };

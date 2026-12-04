@@ -14,6 +14,8 @@ use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense
 
 mod side_panel;
 pub use side_panel::*;
+mod access;
+pub use access::*;
 mod big_dialog;
 pub use big_dialog::*;
 mod dialog_scroll;
@@ -1526,6 +1528,18 @@ pub fn dialog_footer_note(ui: &mut Ui, look: &Look, note: &str, labels: &[&str],
 /// left of Cancel in a picker's footer).
 pub fn text_button(look: &Look, label: &str) -> Pill {
     Pill { fill: Color32::TRANSPARENT, stroke: Stroke::NONE, ..secondary_button(look, label) }
+}
+
+/// [`text_button`] in the danger colour ("Turn off" beside a share link): a quiet destructive
+/// action in a list row.
+pub fn danger_text_button(look: &Look, label: &str) -> Pill {
+    Pill { text: look.danger, ..text_button(look, label) }
+}
+
+/// An outlined pill in the danger colour, no fill ("Stop sharing with everyone…" under a
+/// sharing panel): destructive, but not the main action of the view.
+pub fn danger_outline_button(look: &Look, label: &str) -> Pill {
+    Pill { fill: Color32::TRANSPARENT, text: look.danger, stroke: Stroke::new(1.0, look.danger), ..secondary_button(look, label) }
 }
 
 /// [`dialog_footer_note`] with the note's middle part in bold text colour (`[before, bold,
