@@ -27,6 +27,7 @@ def run(base, testn, long_doc):
                     def find(pred, secs=8):
                         return s.wait_for(lambda: next(((k, v) for k, v in T().items() if pred(k)), None), secs)
                     s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
+                    print(f"  [{tag}] save state: {(s.snapshot('shell') or {}).get('saved')}", flush=True)
                     for _ in range(3):
                         s.hook("text.insert", text=TEXT); s.hook("text.newParagraph")
                     time.sleep(1.5)
@@ -82,18 +83,28 @@ def run(base, testn, long_doc):
                         s.click_text("word count: Words"); time.sleep(1)
                     s.key("Escape"); time.sleep(0.5)
                     # smoke: click the page, type, wheel
+                    def _py():  # the first page's top edge on screen: moves when the view scrolls
+                        pg0 = (s.snapshot("pages") or [None])[0] or {}
+                        r0 = pg0.get("rect", pg0) if isinstance(pg0, dict) else pg0
+                        return (r0.get("y", r0.get("top")) if isinstance(r0, dict) else r0[1]) if r0 else None
                     pgs = (s.snapshot("pages") or [None])[0]
                     assert pgs, "no pages in the Docs snapshot"
                     r = pgs.get("rect", pgs) if isinstance(pgs, dict) else pgs
                     if isinstance(r, dict): r = [r.get("x", r.get("left")), r.get("y", r.get("top")), r.get("w", r.get("width")), r.get("h", r.get("height"))]
                     s.click_xy(r[0] + min(r[2] / 2, 200), r[1] + 120); time.sleep(0.6)
-                    subprocess.run(["xdotool", "type", "--delay", "60", "zzz "]); time.sleep(2)
+                    subprocess.run(["xdotool", "type", "--delay", "60", " zzz "]); time.sleep(2)
                     up = find(lambda k: k.startswith("details bar: 55 word"))
-                    res["smoke-click-type"] = bool(up)
-                    y0 = (s.snapshot("view") or {}).get("scrollY")
-                    s.pg.mouse.move(640, 400); s.pg.mouse.wheel(0, 600); time.sleep(1)
-                    y1 = (s.snapshot("view") or {}).get("scrollY")
-                    res["smoke-wheel"] = y0 is not None and y1 is not None and y1 > y0
+                    txt = s.snapshot("text") or ""
+                    print(f"  [{tag}] smoke typed: bar={up} zzz-in-text={'zzz' in txt} bars={[k for k in T() if k.startswith('details bar: ')]}", flush=True)
+                    res["smoke-click-type"] = bool(up) and "zzz" in txt
+                    print(f"  [{tag}] text tail {txt[-60:]!r}", flush=True)
+                    for _ in range(45): s.hook("text.newParagraph")  # make the page taller than the view so the wheel has room
+                    time.sleep(1.5)
+                    y0 = _py()
+                    s._at(640, 450); subprocess.run(["xdotool", "click", "--repeat", "5", "5"]); time.sleep(1.2)
+                    y1 = _py()
+                    print(f"  [{tag}] wheel scrollY {y0} -> {y1}", flush=True)
+                    res["smoke-wheel"] = y0 is not None and y1 is not None and y1 < y0
                     # long document: recount time (Chromium, once)
                     if long_doc and br == "chromium" and theme == "light":
                         chunk = " ".join(["word"] * 256)
