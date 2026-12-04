@@ -77,7 +77,7 @@ pub(super) fn sure_of(s: &super::Photos, model: &str, who: Who) -> rusqlite::Res
     }
     let embs: Vec<(i64, Vec<f32>)> = s.with_db(|ix| {
         let mut st = ix.conn().prepare(&format!("SELECT id, emb FROM faces WHERE {col} = ?1 AND model = ?2 AND {shown}"))?;
-        st.query_map(params![key, model], |r| Ok((r.get::<_, i64>(0)?, faces::blob_to_emb(&r.get::<_, Vec<u8>>(1)?))))?.collect()
+        st.query_map(params![key, model], |r| Ok((r.get::<_, i64>(0)?, faces::blob_to_emb(&r.get::<_, Vec<u8>>(1)?))))?.collect::<rusqlite::Result<Vec<_>>>()
     })?;
     let v = Arc::new(sure_values(&embs, faces::thresholds(model).auto));
     s.sure.lock().unwrap_or_else(|e| e.into_inner()).insert(slot, (fp, v.clone()));
