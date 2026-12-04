@@ -47,7 +47,7 @@ impl MyShare {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|p| p["role"].as_str() != Some("owner"))
+                .filter(|p| p["role"].as_str().and_then(starbase_design::Role::parse) != Some(starbase_design::Role::Owner))
                 .filter_map(|p| Some((p["username"].as_str()?.to_string(), p["role"].as_str()?.to_string())))
                 .collect(),
             link: v["link"].as_str().filter(|l| matches!(*l, "view" | "comment" | "edit")).unwrap_or("none").to_string(),
