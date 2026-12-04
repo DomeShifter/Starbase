@@ -457,9 +457,3 @@ fn panel_header(c: &mut Ui, look: &Look, title: &str) -> Option<Response> {
     c.add_space(space::S);
     close
 }
-starsheets-check[ct105/b236]: cargo fmt -p starsheets -p starbase-design; echo fmt=$?
-cargo clippy -q -p starsheets -p starbase-design --target wasm32-unknown-unknown -- -D warnings 2>&1 | grep -v 'deprecated\|^ *-->\s*upstream' ; echo clippy=${PIPESTATUS[0]}
-cargo test -q -p starsheets home:: 2>&1 | tail -40; echo test=${PIPESTATUS[0]}
-cargo test -q -p starbase-design 2>&1 | tail -15; echo dtest=${PIPESTATUS[0]}
-echo @@FMT
-for f in app/src/home/actions.rs app/src/home/items.rs app/src/home/mod.rs app/src/home/panel.rs app/src/home/sharing.rs app/src/home/test.rs app/src/home/undo.rs crates/design/src/ui.rs crates/design/src/ui/access.rs crates/design/src/ui/side_panel.rs; do echo "@@FILE $f"; cat $f; done took 672s
