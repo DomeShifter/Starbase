@@ -53,7 +53,7 @@ def main():
     api = Api(base, user, pw); folder = f"c98-{br}-{width}-{int(time.time())}"
     folder = api.call("POST", "api/folders?" + urllib.parse.urlencode({"name": folder})).get("path") or folder
     pid = api.call("POST", "api/files?" + urllib.parse.urlencode({"folder": folder, "name": "pic.jpg", "as_is": 1}), BASE_JPEG + folder.encode())["id"]
-    S = ui.Session(br, base=base); S.sign_in(user); S.pg.set_viewport_size({"width": width, "height": height})
+    S = ui.Session(br, base=base, testn=29); S.sign_in(user); S.pg.set_viewport_size({"width": width, "height": height})
     S.open("drive"); S.pg.evaluate("localStorage.setItem('starbase_drive_dark', '1')"); S.open("drive"); time.sleep(2)
     ed = lambda: (S.snapshot("home.photos") or {}).get("photo_edit") or {}
     tg = lambda: S.snapshot("targets") or {}
@@ -130,8 +130,8 @@ def main():
     rec("drive: open tool remembered on reopen", current() == "light", current())
     rail_checks("drive")
     rec("drive: unsaved after changes", S.wait_for(lambda: ed().get("dirty"), secs=5), ed().get("dirty"))
-    S.click_text("photo_edit:copy")
-    rec("drive: Save copy makes a copy", S.wait_for(lambda: ed().get("copyId"), secs=30), (ed().get("copyId"), ed().get("error")))
+    S.click_text("photo_edit:copy"); S.wait_for(lambda: ed().get("ask") == "copy", secs=5); S.key("Enter")
+    rec("drive: Save copy makes a copy", S.wait_for(lambda: "Saved a copy" in str(ed().get("message") or ""), secs=30), (ed().get("message"), ed().get("error")))
     S.click_text("photo_edit:save")
     rec("drive: Save clears unsaved", S.wait_for(lambda: not ed().get("dirty") and not ed().get("saving"), secs=30), (ed().get("dirty"), ed().get("error")))
     close_editor(); S.key("Escape")
