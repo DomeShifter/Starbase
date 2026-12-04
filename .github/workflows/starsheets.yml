@@ -163,6 +163,15 @@ jobs:
         run: python3 ../testing/design_words.py
       - name: Test
         run: cargo test -p starsheets -p starsheets-server -p starsheets-sync -p starbase-connect -p starbase-savestate -p starbase-open -p starbase-photo-edit -p starbase-spell -p starbase-grammar -p starbase-grammar-worker -p starbase-design
+      - name: Kanban tests ran (card 165)
+        # The Kanban model, merge and notice tests must be in the native run, and no browser-only file may hold
+        # tests that never run (the ratchet in scripts/wasm-only-tests.txt only goes down).
+        run: |
+          n=$(cargo test -p starsheets kanban -- --list 2>/dev/null | grep -c ': test$')
+          echo "Kanban tests listed: $n"
+          cargo test -p starsheets kanban -- --list 2>/dev/null | grep ': test$'
+          [ "$n" -ge 12 ] || { echo "Fewer than 12 Kanban tests run natively"; exit 1; }
+          python3 scripts/check-wasm-only-tests.py
       # Web-only helpers (accounts, sharing, web fonts, the spelling list download) are behind
       # cfg(target_arch = "wasm32"), so the desktop build has no unused code either.
       - name: Clippy (desktop app)
