@@ -536,7 +536,10 @@ impl Home {
                 } else {
                     let (f, s) = starbase_design::ui::section_head::count_words(if on { all.max(here) } else { here }, on.then_some(extra), noun);
                     let (l, _) = starbase_design::ui::section_head::count_words(all.max(here), Some(extra), noun);
-                    (f, s, l)
+                    // A folder I can only view names its owner on the count (a removed account is said so).
+                    let who = owner.as_ref().map(|o| format!(" · owner {}", o.as_deref().filter(|o| !o.is_empty()).unwrap_or("(removed account)")));
+                    let who = who.unwrap_or_default();
+                    (format!("{f}{who}"), format!("{s}{who}"), format!("{l}{who}"))
                 };
                 snap = serde_json::json!({
                     "chip": access.chip_word(),
@@ -619,6 +622,7 @@ impl Home {
                 "sort" => "Sort".to_string(),
                 "view:list" => "List".to_string(),
                 "view:grid" => "Grid".to_string(),
+                n if n.starts_with("menu:") => n["menu:".len()..].to_string(),
                 "view:more" => format!("{} options", if self.list { "List" } else { "Grid" }),
                 _ => continue,
             };

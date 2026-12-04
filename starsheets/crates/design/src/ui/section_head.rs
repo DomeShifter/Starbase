@@ -215,13 +215,38 @@ fn body() -> egui::FontId {
 
 /// The width of a [`sort_pill`] with `label`.
 pub fn sort_pill_width(ui: &Ui, label: &str) -> f32 {
-    PILL_PAD * 2.0 + super::ICON_SIZE + space::S + text_w(ui, label, &body()) + space::S + text_w(ui, super::DROPDOWN_ARROW, &body())
+    PILL_PAD * 2.0 + super::ICON_SIZE + space::S + text_w(ui, label, &body()) + space::S + CHEVRON
 }
 
-/// The Sort pill: sort icon, "Sort: Name" and ▾, 36 px. Open the menu from the response.
+const CHEVRON: f32 = 10.0;
+
+/// A small down chevron (the "opens a menu" mark), painted so it needs no font glyph.
+pub fn paint_chevron(painter: &egui::Painter, centre: egui::Pos2, colour: Color32) {
+    let h = CHEVRON / 2.0;
+    let pts = vec![centre + vec2(-h, -h / 2.0), centre + vec2(0.0, h / 2.0), centre + vec2(h, -h / 2.0)];
+    painter.add(egui::Shape::line(pts, Stroke::new(1.6, colour)));
+}
+
+/// The Sort pill: sort icon, "Sort: Name" and a chevron, 36 px, outlined like a dropdown button.
+/// Open the menu from the response.
 pub fn sort_pill(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'static>>, label: &str) -> Response {
     let w = sort_pill_width(ui, label);
-    ui.add(super::dropdown_button(look, icon, label, w).min_size(vec2(w, size::BUTTON_HEIGHT)).corner_radius(CornerRadius::same(18)))
+    let (rect, r) = ui.allocate_exact_size(vec2(w, size::BUTTON_HEIGHT), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(18), if r.hovered() { look.hover } else { look.card });
+    p.rect_stroke(rect, CornerRadius::same(18), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
+    let mut x = rect.left() + PILL_PAD;
+    if let Some(img) = icon {
+        let at = Rect::from_min_size(pos2(x, rect.center().y - super::ICON_SIZE / 2.0), vec2(super::ICON_SIZE, super::ICON_SIZE));
+        img.tint(look.text).paint_at(ui, at);
+    }
+    x += super::ICON_SIZE + space::S;
+    let g = p.layout_no_wrap(label.to_string(), body(), look.text);
+    let gw = g.size().x;
+    p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, look.text);
+    paint_chevron(p, pos2(x + gw + space::S + CHEVRON / 2.0, rect.center().y), look.text);
+    r.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// The width of a [`view_pill`] (`words`: the chosen half keeps its word).
@@ -266,9 +291,19 @@ pub fn view_pill(ui: &mut Ui, look: &Look, icons: [Option<egui::Image<'static>>;
         let at = Rect::from_min_size(pos2(start, part.center().y - super::ICON_SIZE / 2.0), vec2(super::ICON_SIZE, super::ICON_SIZE));
         match imgs[i].take() {
             Some(img) => img.tint(colour).paint_at(ui, at),
+            // No icon set: painted shapes (no font glyphs needed).
+            None if i == 2 => paint_chevron(&painter, at.center(), colour),
+            None if i == 0 => {
+                for k in 0..3 {
+                    let y = at.top() + 5.0 + 5.0 * k as f32;
+                    painter.hline(at.left() + 3.0..=at.right() - 3.0, y, Stroke::new(1.5, colour));
+                }
+            }
             None => {
-                let g = painter.layout_no_wrap([("☰"), ("▦"), (super::DROPDOWN_ARROW)][i].to_string(), font.clone(), colour);
-                painter.galley(at.center() - g.size() / 2.0, g, colour);
+                for (dx, dy) in [(0.0, 0.0), (9.0, 0.0), (0.0, 9.0), (9.0, 9.0)] {
+                    let sq = Rect::from_min_size(at.min + vec2(2.0 + dx, 2.0 + dy), vec2(7.0, 7.0));
+                    painter.rect_stroke(sq, CornerRadius::same(1), Stroke::new(1.2, colour), egui::StrokeKind::Inside);
+                }
             }
         }
         if let Some(g) = label {
@@ -396,7 +431,9 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                         egui::Popup::menu(&r).show(|ui| {
                             super::menu_style(ui, look, 260.0);
                             for h in hidden {
-                                if super::menu_row(ui, look, folder.clone(), &head.path[h], "", true).clicked() {
+                                let r = super::menu_row(ui, look, folder.clone(), &head.path[h], "", true);
+                                targets.push((format!("menu:{}", head.path[h]), r.rect));
+                                if r.clicked() {
                                     out.crumb = Some(h);
                                 }
                             }
@@ -456,7 +493,8 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                 HeadItem::Count { full, short, longest } => {
                     let shown = if level >= 6 { short } else { full };
                     let w = text_w(ui, if level >= 6 { short } else { longest }, &body());
-                    let (rect, _) = ui.allocate_exact_size(vec2(w, size::BUTTON_HEIGHT), Sense::hover());
+                    let (rect, r) = ui.allocate_exact_size(vec2(w, size::BUTTON_HEIGHT), Sense::hover());
+                    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, shown.as_str()));
                     let g = ui.painter().layout_no_wrap(shown.clone(), body(), look.dim);
                     let at = pos2(rect.left(), rect.center().y - g.size().y / 2.0);
                     targets.push(("count".into(), Rect::from_min_size(at, g.size())));
