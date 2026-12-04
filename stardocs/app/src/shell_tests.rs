@@ -1643,10 +1643,19 @@ fn details_bar_count_lines() {
 #[test]
 fn details_bar_recount_time_on_a_hundred_pages() {
     let mut h = window(1280.0);
+    // About 100 pages: 200 paragraphs of 256 words (~500 words a page). Built through the engine
+    // commands: typing text events ending in "\n" left the document with no words (card 238).
+    const PARAS: usize = 200;
     let para = "The quick brown fox jumps over the lazy dog near the river bank today and again. ".repeat(16);
-    for _ in 0..100 {
-        type_text(&mut h, &format!("{para}\n"));
+    for i in 0..PARAS {
+        let s = &mut h.state_mut().app.session;
+        s.run("text.insert", &json!({"text": para})).unwrap();
+        if i + 1 < PARAS {
+            s.run("text.newParagraph", &json!({})).unwrap();
+        }
     }
+    let set_up = h.state_mut().app.cached_status_counts().words;
+    assert_eq!(set_up, PARAS * 256, "the set-up text is all in the document");
     let t0 = std::time::Instant::now();
     h.state_mut().app.session.run("text.insert", &json!({"text": "x"})).unwrap();
     let words = h.state_mut().app.cached_status_counts().words;
@@ -1654,5 +1663,7 @@ fn details_bar_recount_time_on_a_hundred_pages() {
     // Written past the test's output capture, so the check script's log shows the number.
     use std::io::Write as _;
     let _ = writeln!(std::io::stderr(), "test details_bar_recount_timing: {words} words in {ms:.2} ms (debug build)");
-    assert!(words > 1000);
+    assert_eq!(words, set_up + 1);
+    // Measured 5.2 ms here (debug, CT105, 51,201 words); the limit leaves room for a busy box.
+    assert!(ms < 100.0, "recount took {ms:.2} ms");
 }
