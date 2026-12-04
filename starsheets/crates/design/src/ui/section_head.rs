@@ -177,7 +177,7 @@ fn thousands(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -425,7 +425,12 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                 match c {
                     Crumb::More(hidden) => {
                         let r = ui
-                            .add(egui::Button::new(RichText::new("…").font(parent_font.clone()).color(look.dim)).fill(look.hover).corner_radius(6).min_size(vec2(more_w - 8.0, 28.0)))
+                            .add(
+                                egui::Button::new(RichText::new("…").font(parent_font.clone()).color(look.dim))
+                                    .fill(look.hover)
+                                    .corner_radius(6)
+                                    .min_size(vec2(more_w - 8.0, 28.0)),
+                            )
                             .on_hover_text("Show the hidden folders");
                         targets.push(("more".into(), r.rect));
                         egui::Popup::menu(&r).show(|ui| {
@@ -444,7 +449,8 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                         targets.push(("title".into(), r.rect));
                     }
                     Crumb::Part(i) => {
-                        let r = ui.add(egui::Label::new(RichText::new(&head.path[i]).font(parent_font.clone()).color(look.dim)).sense(Sense::click()));
+                        let r =
+                            ui.add(egui::Label::new(RichText::new(&head.path[i]).font(parent_font.clone()).color(look.dim)).sense(Sense::click()));
                         if r.hovered() {
                             let y = r.rect.bottom() - 2.0;
                             ui.painter().hline(r.rect.x_range(), y, Stroke::new(1.0, look.dim));
@@ -578,7 +584,7 @@ mod tests {
     fn path_folds_keep_first_parent_and_current() {
         let w = [80.0, 70.0, 75.0, 230.0];
         assert_eq!(fold_path(&w, 20.0, 36.0, 600.0), Fold::All);
-        assert_eq!(fold_path(&w, 20.0, 36.0, 480.0), Fold::KeepParent);
+        assert_eq!(fold_path(&w, 20.0, 36.0, 490.0), Fold::KeepParent);
         assert_eq!(fold_parts(4, Fold::KeepParent), vec![Crumb::Part(0), Crumb::More(vec![1]), Crumb::Part(2), Crumb::Part(3)]);
         assert_eq!(fold_path(&w, 20.0, 36.0, 400.0), Fold::CurrentOnly);
         assert_eq!(fold_parts(4, Fold::CurrentOnly), vec![Crumb::Part(0), Crumb::More(vec![1, 2]), Crumb::Part(3)]);

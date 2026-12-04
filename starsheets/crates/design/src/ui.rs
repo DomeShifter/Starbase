@@ -608,7 +608,12 @@ pub fn share_pill_opt(
     let r = radius::BUTTON;
     let font = egui::FontId::proportional(text::BODY);
     let parts = [
-        (egui::Rect::from_min_size(rect.min, vec2(ws, rect.height())), CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, if word { SHARE_WORD } else { "" }, share_icon),
+        (
+            egui::Rect::from_min_size(rect.min, vec2(ws, rect.height())),
+            CornerRadius { nw: r, sw: r, ne: 0, se: 0 },
+            if word { SHARE_WORD } else { "" },
+            share_icon,
+        ),
         (
             egui::Rect::from_min_size(rect.min + vec2(ws, 0.0), vec2(wa, rect.height())),
             CornerRadius { nw: 0, sw: 0, ne: r, se: r },
