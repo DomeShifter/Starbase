@@ -1579,3 +1579,69 @@ fn a_right_click_on_a_misspelt_word_offers_the_spelling_rows() {
         h.query_all(By::new().role(Role::Button)).map(|n| n.accesskit_node().label().unwrap_or_default().trim().to_string()).collect();
     assert!(labels.iter().any(|l| l == "Add to dictionary"), "a right-click at {pos:?} on 'teh' offers Add to dictionary: {labels:?}");
 }
+
+// Card #238: the details bar at the bottom of the page.
+
+fn type_text(h: &mut Harness<'static, Win>, text: &str) {
+    h.state_mut().app.session.run("edit.insertText", &json!({"text": text})).unwrap();
+    steps(h, 3);
+}
+
+#[test]
+fn details_bar_shows_page_count_and_language_on_a_new_document() {
+    let mut h = window(1280.0);
+    assert_eq!(h.state_mut().state()["wordCountShown"], json!(true), "never stored = on");
+    h.get_by_label("Page 1 of 1");
+    h.get_by_label_contains("0 words");
+    h.get_by_label_contains("Spelling: English");
+}
+
+#[test]
+fn details_bar_counts_titles_and_headings_and_selection() {
+    let mut h = window(1280.0);
+    h.state_mut().app.session.run("format.style", &json!({"style": "Title"})).ok();
+    type_text(&mut h, "Trip to Wales");
+    // Past the debounce: the total follows the engine's count (titles and headings count).
+    h.state_mut().shell.word_count = Default::default();
+    steps(&mut h, 3);
+    h.get_by_label_contains("3 words");
+    h.state_mut().app.session.run("edit.selectAll", &json!({})).ok();
+    steps(&mut h, 3);
+    h.get_by_label_contains("3 of 3 words");
+    assert!(h.query_by_label("Language for new documents…").is_none(), "menu closed at rest");
+}
+
+#[test]
+fn details_bar_total_is_the_word_count_windows_total() {
+    let mut h = window(1280.0);
+    type_text(&mut h, "one two three four");
+    let dialog = h.state_mut().app.session.run("review.wordCount", &json!({})).unwrap()["words"].as_u64().unwrap();
+    let bar = h.state_mut().app.cached_status_counts().words as u64;
+    assert_eq!(dialog, bar);
+    assert!(!h.state_mut().app.session.prefs.count_notes, "footnotes are left out, as Google Docs counts");
+}
+
+#[test]
+fn details_bar_count_lines() {
+    use wordcraft_ui_egui::StatusCount;
+    assert_eq!(crate::wordcount::count_line(StatusCount::Words, 1204, Some(11)), "11 of 1,204 words");
+    assert_eq!(crate::wordcount::count_line(StatusCount::Characters, 6830, None), "6,830 characters");
+    assert!(crate::wordcount::counted_note(false).contains("headings"));
+}
+
+/// The 100-page measurement (spec: < 5 ms per recount in the wasm build; this is the native
+/// number, printed for the PR). ~25,000 words with a table.
+#[test]
+fn details_bar_recount_time_on_a_hundred_pages() {
+    let mut h = window(1280.0);
+    let para = "The quick brown fox jumps over the lazy dog near the river bank today and again. ".repeat(16);
+    for _ in 0..100 {
+        type_text(&mut h, &format!("{para}\n"));
+    }
+    let t0 = std::time::Instant::now();
+    h.state_mut().app.session.run("edit.insertText", &json!({"text": "x"})).unwrap();
+    let words = h.state_mut().app.cached_status_counts().words;
+    let ms = t0.elapsed().as_secs_f64() * 1000.0;
+    println!("details bar recount: {words} words in {ms:.2} ms");
+    assert!(words > 1000);
+}

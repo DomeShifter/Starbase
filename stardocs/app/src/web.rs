@@ -136,8 +136,9 @@ pub fn start() {
                     }
                     // `?test`: window.stardocs for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
-                    // UK English unless the account chose US (the shared choice always wins, so Docs and Sheets agree).
-                    // One spelling choice for all of Starbase: the key Sheets' Spelling tab writes.
+                    // Language rule (card #238): each document keeps its own spelling language (its tag wins).
+                    // The Starbase-wide choice (the key Sheets' Spelling tab writes) is only the language
+                    // for NEW documents: WordCraft reads `default_language` when it makes a blank document.
                     let (spell_on, spell_lang) = spell_prefs();
                     // Grammar follows the same choice: on with spelling (unless switched off), same English.
                     let grammar = crate::grammar::Grammar::new(spell_on && grammar_pref(), &spell_lang);

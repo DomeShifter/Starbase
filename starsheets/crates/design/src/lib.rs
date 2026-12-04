@@ -696,6 +696,9 @@ pub mod share_rule;
 pub mod shot;
 #[cfg(feature = "egui")]
 pub mod topbar;
+/// The details bar at the bottom of a document app (card #238).
+#[cfg(feature = "egui")]
+pub mod status_bar;
 /// "Is the person typing?": every app asks it before Escape closes anything (card 167).
 #[cfg(feature = "egui")]
 pub mod typing;
