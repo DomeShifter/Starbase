@@ -612,7 +612,7 @@ impl Who {
 }
 
 /// The faces in `who`.
-fn ids_of(c: &Connection, who: Who) -> rusqlite::Result<Vec<i64>> {
+pub(super) fn ids_of(c: &Connection, who: Who) -> rusqlite::Result<Vec<i64>> {
     let (sql, n) = match who {
         Who::Person(n) => ("SELECT id FROM faces WHERE person = ?1 AND hidden IN (0, 2)", n),
         Who::Group(n) => ("SELECT id FROM faces WHERE grp = ?1 AND person IS NULL AND hidden IN (0, 2)", n),

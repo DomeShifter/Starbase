@@ -7,6 +7,15 @@
 //!   person). `sure` (the default) is least sure first, ties by face id.
 //! - `GET people/ID/photos?from=&limit=&sort=new|old` → `{"total", "from", "sort", "photos"}`.
 //! - `POST people/ID/cover {"face"}`: the face that shows as this person (per account).
+//! - Every page (and `GET people/ID`) carries `"version"`: it changes when the person's faces
+//!   change. Paging in "sure" order is only stable while it stays the same: when a page comes
+//!   back with another version, start again from 0.
+//! - `POST people/ID/remove {"faces", "move_to_person"|"move_to_name"}` (at most 500 a call):
+//!   `{"changed", "moved_to"}`. Chunk 1 may give the name, later chunks the returned
+//!   `moved_to` id (the same name also works: it means this account's person with exactly
+//!   that name). Sent again, it moves nothing and still says where the faces are.
+//! - `POST people/ID/ignore|notface`: with no `faces`, the whole person in one call (one hidden
+//!   group); with `faces`, at most 500, faces no longer there skipped (safe to send again).
 //!
 //! The person's own answer (`GET people/ID`) also carries `faces_total`, `photos_total`,
 //! `to_check` (faces under [`SURE_LINE`]), `sure_line` and `cover`; `?lists=0` leaves out its
@@ -30,9 +39,23 @@ pub const PAGE_MAX: usize = 200;
 pub const SURE_LINE: u8 = 60;
 
 /// What the cached "how sure" values were worked out from: (faces, sum of ids, sum of squares).
-pub(super) type SureKey = (i64, f64, f64);
-/// Per (model, person or group): the faces it was worked out from, and each face's value.
-pub(super) type SureCache = HashMap<(String, Who), (SureKey, Arc<HashMap<i64, u8>>)>;
+pub(super) type SureKey = (i64, i64, i64);
+/// Per (model, person or group, the faces it was worked out from): each face's value.
+pub(super) type SureCache = HashMap<(String, Who, SureKey), Arc<HashMap<i64, u8>>>;
+/// Most entries kept in the cache (one per person and set of faces an account sees).
+const SURE_CACHE_MAX: usize = 512;
+
+/// The faces `mine` stand for: changes when one joins or leaves.
+fn fingerprint(mine: &[Face]) -> SureKey {
+    mine.iter().fold((0, 0, 0), |(n, a, b), f| (n + 1, a.wrapping_add(f.id), b.wrapping_add(f.id.wrapping_mul(f.id))))
+}
+
+/// The page `version`: changes whenever the person's faces I may see change, so the app starts
+/// its pages again (paging in "how sure" order is only stable while it stays the same).
+pub(super) fn version(mine: &[Face]) -> String {
+    let (n, a, b) = fingerprint(mine);
+    format!("{n}.{a:x}.{b:x}")
+}
 
 /// How sure each face is: its cosine similarity to the person's centre (the mean of their
 /// faces' unit embeddings), placed so that the model's "sure" join line (`auto`, the line under
@@ -53,36 +76,36 @@ pub fn sure_values(embs: &[(i64, Vec<f32>)], auto: f32) -> HashMap<i64, u8> {
         .collect()
 }
 
-/// The "how sure" value of each face of `who` (a loose face is sure of itself), cached until
-/// the faces it holds change.
-pub(super) fn sure_of(s: &super::Photos, model: &str, who: Who) -> rusqlite::Result<Arc<HashMap<i64, u8>>> {
+/// The page version and "how sure" value of each face of `who` I may see (`mine`; a loose face
+/// is sure of itself). The centre is worked out from `mine` only, so no one else's private
+/// pictures move it. Cached until those faces change.
+pub(super) fn sure_of(s: &super::Photos, model: &str, who: Who, mine: &[Face]) -> rusqlite::Result<(String, Arc<HashMap<i64, u8>>)> {
+    let ver = version(mine);
     let (col, key) = match who {
         Who::Person(p) => ("person", p),
         Who::Group(g) => ("grp", g),
-        Who::Loose(f) => return Ok(Arc::new(HashMap::from([(f, 100)]))),
+        Who::Loose(f) => return Ok((ver, Arc::new(HashMap::from([(f, 100)])))),
     };
-    let shown = faces::SHOWN;
-    let fp: SureKey = s.with_db(|ix| {
-        ix.conn().query_row(
-            &format!("SELECT count(*), total(id), total(id * id) FROM faces WHERE {col} = ?1 AND model = ?2 AND {shown}"),
-            params![key, model],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-    })?;
-    let slot = (model.to_string(), who);
-    if let Some((k, v)) = s.sure.lock().unwrap_or_else(|e| e.into_inner()).get(&slot)
-        && *k == fp
-    {
-        return Ok(v.clone());
+    let slot = (model.to_string(), who, fingerprint(mine));
+    if let Some(v) = s.sure.lock().unwrap_or_else(|e| e.into_inner()).get(&slot) {
+        return Ok((ver, v.clone()));
     }
+    let ids: std::collections::HashSet<i64> = mine.iter().map(|f| f.id).collect();
+    let shown = faces::SHOWN;
     let embs: Vec<(i64, Vec<f32>)> = s.with_db(|ix| {
         let mut st = ix.conn().prepare(&format!("SELECT id, emb FROM faces WHERE {col} = ?1 AND model = ?2 AND {shown}"))?;
-        st.query_map(params![key, model], |r| Ok((r.get::<_, i64>(0)?, faces::blob_to_emb(&r.get::<_, Vec<u8>>(1)?))))?
+        st.query_map(params![key, model], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?
+            .filter(|r| r.as_ref().map_or(true, |(id, _)| ids.contains(id)))
+            .map(|r| r.map(|(id, b)| (id, faces::blob_to_emb(&b))))
             .collect::<rusqlite::Result<Vec<_>>>()
     })?;
     let v = Arc::new(sure_values(&embs, faces::thresholds(model).auto));
-    s.sure.lock().unwrap_or_else(|e| e.into_inner()).insert(slot, (fp, v.clone()));
-    Ok(v)
+    let mut cache = s.sure.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.len() >= SURE_CACHE_MAX {
+        cache.clear();
+    }
+    cache.insert(slot, v.clone());
+    Ok((ver, v))
 }
 
 /// `from` and `limit` of a page call (`limit` 1..=[`PAGE_MAX`], default the most).
@@ -117,7 +140,7 @@ pub(super) fn faces_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap<
     let sort = q.get("sort").map_or("sure", String::as_str);
     let (mine, vis) = super::people::faces_of(a, &s, &me, who)?;
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
-    let sure = sure_of(&s, &model, who).map_err(|_| error(500, "couldn't read the faces"))?;
+    let (version, sure) = sure_of(&s, &model, who, &mine).map_err(|_| error(500, "couldn't read the faces"))?;
     let sure_of_face = |f: &Face| sure.get(&f.id).copied().unwrap_or(100);
     let mut list: Vec<&Face> = mine.iter().collect();
     match sort {
@@ -148,7 +171,7 @@ pub(super) fn faces_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap<
             Some(v)
         })
         .collect();
-    Ok(json!({"total": list.len(), "from": from, "sort": sort, "faces": page}))
+    Ok(json!({"total": list.len(), "from": from, "sort": sort, "version": version, "faces": page}))
 }
 
 /// `GET people/ID/photos`: one page of the pictures.
@@ -166,7 +189,7 @@ pub(super) fn photos_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap
         rows.reverse();
     }
     let page: Vec<Value> = rows.iter().skip(from).take(limit).map(|(id, r, g)| photo_json(r, id, *g)).collect();
-    Ok(json!({"total": rows.len(), "from": from, "sort": sort, "photos": page}))
+    Ok(json!({"total": rows.len(), "from": from, "sort": sort, "version": super::people_page::version(&mine), "photos": page}))
 }
 
 fn cover_key(p: i64, user: &str) -> String {
@@ -227,34 +250,49 @@ pub(super) enum MoveTo {
 }
 
 /// Takes faces `list` out of `who` and, with `to`, gives them straight to that person, all in
-/// one transaction. The person they went to (when `to`).
-pub(super) fn remove_and_move(ix: &super::index::Index, who: Who, list: &[i64], to: Option<&MoveTo>, user: &str) -> rusqlite::Result<Option<i64>> {
-    if list.is_empty() {
-        // Nothing left to move (a chunk sent again): no new, empty person either.
-        return Ok(None);
-    }
+/// one transaction (so under one lock: a face already gone from `who` is skipped, not moved).
+/// A name means this account's person with exactly that name (not `who`), else a new one, so
+/// chunks and resends land on one person. Returns how many faces left `who`, and the person
+/// they are with now (when `to`; on a resend that moved nothing, the named person if any).
+pub(super) fn remove_and_move(ix: &super::index::Index, who: Who, list: &[i64], to: Option<&MoveTo>, user: &str) -> rusqlite::Result<(usize, Option<i64>)> {
     let c = ix.conn();
     let tx = c.unchecked_transaction()?;
+    let mut gone = Vec::new();
     for id in list {
-        faces::remove(ix, who, *id)?;
+        if faces::remove(ix, who, *id)? {
+            gone.push(*id);
+        }
     }
     let p = match to {
         None => None,
         Some(MoveTo::Person(p)) => Some(*p),
         Some(MoveTo::Name(n)) => {
-            let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-            c.execute("INSERT INTO people(name, created) VALUES('', ?1)", [at])?;
-            let p = c.last_insert_rowid();
-            c.execute("INSERT OR REPLACE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![p, user, n])?;
-            Some(p)
+            let not = if let Who::Person(p) = who { p } else { -1 };
+            let have: Option<i64> = c.query_row(
+                "SELECT min(n.person) FROM person_names n JOIN people p ON p.id = n.person WHERE n.user = ?1 AND n.name = ?2 AND n.person != ?3",
+                params![user, n, not],
+                |r| r.get(0),
+            )?;
+            match have {
+                Some(p) => Some(p),
+                // Nothing moved and no such person: no new, empty person either.
+                None if gone.is_empty() => None,
+                None => {
+                    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+                    c.execute("INSERT INTO people(name, created) VALUES('', ?1)", [at])?;
+                    let p = c.last_insert_rowid();
+                    c.execute("INSERT OR REPLACE INTO person_names(person, user, name) VALUES(?1, ?2, ?3)", params![p, user, n])?;
+                    Some(p)
+                }
+            }
         }
     };
     if let Some(p) = p {
-        for id in list {
+        for id in &gone {
             c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![id, p])?;
             c.execute("UPDATE faces SET person = ?2, auto = 0, grp = NULL, suggest = NULL, hidden = 0 WHERE id = ?1", params![id, p])?;
         }
     }
     tx.commit()?;
-    Ok(p)
+    Ok((gone.len(), p))
 }
