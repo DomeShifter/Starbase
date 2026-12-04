@@ -40,7 +40,6 @@ mod tests;
 mod tools;
 use crop::*;
 use light::*;
-use quick::*;
 pub(super) use tools::Tool;
 use tools::{TOOL_SETTING, heading};
 
