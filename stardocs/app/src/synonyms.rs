@@ -219,8 +219,13 @@ impl Synonyms {
     pub(crate) fn swap(&mut self, app: &mut WordApp, ctx: &Context, synonym: &str) {
         let Some(o) = self.open.take() else { return };
         let (stem, tail) = thesaurus::split_possessive(&o.word);
+        // A double-click can select the space after the word as well: it stays (only the word is replaced).
+        let picked = app.session.selected_text();
+        let lead: String = picked.chars().take_while(|c| c.is_whitespace()).collect();
+        let trail: String = picked.chars().rev().take_while(|c| c.is_whitespace()).collect::<Vec<_>>().into_iter().rev().collect();
         let new = format!("{}{tail}", thesaurus::match_case(stem, synonym));
-        crate::shell::run(app, "text.insert", json!({ "text": new, "raw": true }));
+        let whole = format!("{lead}{new}{trail}");
+        crate::shell::run(app, "text.insert", json!({ "text": whole, "raw": true }));
         self.undo = Some(Undo::Swap { depth: app.session.undo_labels().len() });
         let says = if app.session.doc.settings.track_changes {
             format!("Suggested “{new}” for “{}”", o.word)
@@ -296,7 +301,12 @@ impl Synonyms {
         {
             self.open = None;
         }
-        message_bar::show(ctx, look);
+        let bar = message_bar::show(ctx, look);
+        for (name, r) in [("message-bar", bar.bar), ("message-bar:action", bar.action), ("message-bar:close", bar.close)] {
+            if let Some(r) = r {
+                crate::shell::target(ctx, name, r);
+            }
+        }
     }
 }
 
