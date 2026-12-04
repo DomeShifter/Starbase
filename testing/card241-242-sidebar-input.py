@@ -96,6 +96,17 @@ def main():
         sto = targets(s).get("drive:menu:storage")
         check(bool(sto) and sto[1] > 650, f"tall tree: Storage {sto} stays at the bottom edge")
         s.shot("f241-tall")
+        # 242 in Photos: with a short folder list the views follow the folders (menu rows photos:menu:*)
+        s.open("drive", tab="photos"); s.pg.set_viewport_size({"width": 1280, "height": 800}); time.sleep(4)
+        pt = targets(s)
+        rows = {k: v for k, v in pt.items() if k.startswith("photos:menu:")}
+        print("photos menu rows:", sorted(rows), flush=True)
+        folders = [v[1] for k, v in rows.items() if k.startswith("photos:menu:folder")]
+        views = [v[1] for k, v in rows.items() if k.startswith("photos:menu:view:")]
+        check(bool(views), "photos views present")
+        if folders and views:
+            check(max(views) < 700, f"photos: views end at {max(views)} (short list, not pinned to the bottom)")
+        s.shot("f241-photos")
         tidy()
     print("FAILS:", FAILS, flush=True)
     raise SystemExit(1 if FAILS else 0)
