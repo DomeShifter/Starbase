@@ -79,6 +79,9 @@ pub struct Pages {
     /// The "where am I" bubble's words and until when it shows (egui time).
     bubble: Option<(String, f64)>,
     offset: f32,
+    /// The server's version (fingerprint) of this person's faces in this sort (slice 1, ADD-only field):
+    /// when a later page carries another one, everything held is dropped and asked again from the top.
+    version: Option<String>,
     /// Test hook: rows drawn, faces drawn and faces on screen last frame.
     drawn: (usize, usize),
     seen: (usize, usize),
@@ -105,6 +108,7 @@ impl Pages {
 
     fn forget(&mut self) {
         self.pages.clear();
+        self.version = None;
         self.asked.clear();
         self.failed = false;
         self.generation += 1;
@@ -132,6 +136,16 @@ impl Pages {
         self.asked.remove(&page);
         match v {
             Some(v) => {
+                let ver = v.get("version").or_else(|| v.get("fingerprint")).map(|x| x.to_string());
+                if ver.is_some() && self.version.is_some() && ver != self.version {
+                    self.version = ver;
+                    self.forget();
+                    self.jump = Some(0.0);
+                    return;
+                }
+                if ver.is_some() {
+                    self.version = ver;
+                }
                 self.total = v["total"].as_u64().map_or(self.total, |n| n as usize);
                 self.pages.insert(page, v["faces"].as_array().into_iter().flatten().filter_map(face_card).collect());
             }
