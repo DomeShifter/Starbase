@@ -546,6 +546,8 @@ thread_local! {
     static CRASH_AFTER_RECORD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: every account has its server folders granted (no real mounts in a test).
     static GRANT_MOUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: how many saves moved the permission count on this thread.
+    static SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -676,6 +678,15 @@ pub fn space_of(relpath: &str) -> &str {
 }
 
 type Index = BTreeMap<String, String>;
+
+/// Items per lock hold when many go to the Bin at once (card 189): bin.json, index.json and
+/// folders.json are each saved once per chunk.
+const BIN_CHUNK: usize = 200;
+
+/// The folders above a relative path, nearest first ("a/b/c" -> "a/b", "a").
+fn ancestors(path: &str) -> impl Iterator<Item = &str> {
+    path.char_indices().rev().filter(|&(_, c)| c == '/').map(move |(i, _)| &path[..i])
+}
 
 /// Most entries one extra-folder listing or search reads.
 pub const LAZY_VISIT: usize = 10_000;
@@ -809,6 +820,8 @@ impl Store {
 
     pub fn save_json(&self, path: &Path, data: &Value) -> io::Result<()> {
         self.write_json(path, data)?;
+        #[cfg(test)]
+        SAVES.with(|c| c.set(c.get() + 1));
         // After the rename: a view built between a bump and the rename would hold the old file.
         crate::sharing::bump_access_gen(&self.root);
         Ok(())
@@ -1430,55 +1443,149 @@ impl Store {
     /// everything in it. Always a rename on one disk, never a copy (a big folder would hold the
     /// store lock for minutes and could fill the server's disk). The record is written BEFORE
     /// the move: a crash can leave a record without an item (dropped later), never an item
-    /// without a record.
+    /// without a record. The one-item call of [`Self::to_bin_many`].
     fn to_bin(&self, relpath: &str, index: &mut Index) -> io::Result<String> {
-        let space = if self.spaces { space_of(relpath) } else { "" };
-        let rel_bin = self.bin_rel_for(relpath);
-        let bin = self.plain_bin(&rel_bin)?;
-        let src = self.full(relpath);
-        if !same_disk(&src, &bin) {
-            return Err(io::Error::other("this is on another disk than its Bin, so it can't go to the Bin"));
+        self.to_bin_many(&[relpath.to_string()], index).pop().unwrap_or_else(|| Err(io::Error::other("nothing to bin")))
+    }
+
+    /// Moves many files and folders into their bins (card 189), one result per item in order:
+    /// the bin name, or why that item could not go (the others still do). Works in chunks of
+    /// [`BIN_CHUNK`]: per chunk bin.json is read once and the records of the whole chunk are
+    /// saved BEFORE any of its renames (the crash rule of [`Self::to_bin`]), then index.json and
+    /// folders.json are saved once each. So the permission count moves 3 times per chunk, not
+    /// 3 times per item. Each item keeps its own Bin record: one can be restored on its own.
+    /// An item inside another item of the same call is refused (it goes with its folder).
+    fn to_bin_many(&self, relpaths: &[String], index: &mut Index) -> Vec<io::Result<String>> {
+        let listed: BTreeSet<&str> = relpaths.iter().map(String::as_str).collect();
+        let mut seen = BTreeSet::new();
+        let mut out: Vec<io::Result<String>> = Vec::with_capacity(relpaths.len());
+        let mut todo = Vec::new();
+        for (i, relpath) in relpaths.iter().enumerate() {
+            let dup = !seen.insert(relpath.as_str());
+            if dup || ancestors(relpath).any(|a| listed.contains(a)) {
+                out.push(Err(io::Error::other("this is inside something else being moved to the Bin")));
+            } else {
+                out.push(Err(io::Error::other("not done")));
+                todo.push(i);
+            }
+        }
+        for chunk in todo.chunks(BIN_CHUNK) {
+            self.bin_chunk(relpaths, chunk, index, &mut out);
+        }
+        out
+    }
+
+    /// One chunk of [`Self::to_bin_many`]: `chunk` holds indexes into `relpaths` and `out`.
+    fn bin_chunk(&self, relpaths: &[String], chunk: &[usize], index: &mut Index, out: &mut [io::Result<String>]) {
+        struct Item {
+            i: usize,
+            key: String,
+            src: PathBuf,
+            bin: PathBuf,
+            target: String,
+            was_file: bool,
         }
         let mut bins = self.load_json(&self.bin_index_path());
-        let name = base_of(relpath);
-        let was_file = src.is_file();
-        let (stem, ext) = if was_file { splitext(&name) } else { (name.clone(), String::new()) };
-        // Its own name; only a clash in the space's bins adds " (2)", " (3)"…
-        let mut target = name;
-        let mut n = 1;
-        while self.name_taken(space, &bin, &target, &bins) {
-            n += 1;
-            target = numbered(&stem, n, &ext);
-        }
-        let under = |path: &str| -> Option<String> {
-            if path == relpath { Some(String::new()) } else { path.strip_prefix(&format!("{relpath}/")).map(str::to_string) }
-        };
-        let file_ids: Map<String, Value> = index.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
         let mut folders = self.load_folders();
-        let folder_ids: Map<String, Value> = folders.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
-        let key = self.bin_key(space, &target);
-        bins.insert(key.clone(), json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}));
-        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        // Path -> id once per chunk: a file finds its id without a scan of the whole library.
+        let file_of: HashMap<&str, &str> = index.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
+        let mut items = Vec::new();
+        for &i in chunk {
+            let relpath = relpaths[i].as_str();
+            let space = if self.spaces { space_of(relpath) } else { "" };
+            let rel_bin = self.bin_rel_for(relpath);
+            let bin = match self.plain_bin(&rel_bin) {
+                Ok(b) => b,
+                Err(e) => {
+                    out[i] = Err(e);
+                    continue;
+                }
+            };
+            let src = self.full(relpath);
+            if !same_disk(&src, &bin) {
+                out[i] = Err(io::Error::other("this is on another disk than its Bin, so it can't go to the Bin"));
+                continue;
+            }
+            let name = base_of(relpath);
+            let was_file = src.is_file();
+            let (stem, ext) = if was_file { splitext(&name) } else { (name.clone(), String::new()) };
+            // Its own name; only a clash in the space's bins (this chunk's records too) adds " (2)", " (3)"…
+            let mut target = name;
+            let mut n = 1;
+            while self.name_taken(space, &bin, &target, &bins) {
+                n += 1;
+                target = numbered(&stem, n, &ext);
+            }
+            let under = |path: &str| -> Option<String> {
+                if path == relpath { Some(String::new()) } else { path.strip_prefix(&format!("{relpath}/")).map(str::to_string) }
+            };
+            let file_ids: Map<String, Value> = if was_file {
+                file_of.get(relpath).map(|id| (String::new(), json!(id))).into_iter().collect()
+            } else {
+                index.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect()
+            };
+            let folder_ids: Map<String, Value> = folders.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
+            let key = self.bin_key(space, &target);
+            bins.insert(key.clone(), json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}));
+            items.push(Item { i, key, src, bin, target, was_file });
+        }
+        drop(file_of);
+        if items.is_empty() {
+            return;
+        }
+        let record = Value::Object(std::mem::take(&mut bins));
+        let saved = self.save_json(&self.bin_index_path(), &record);
+        if let Value::Object(m) = record {
+            bins = m;
+        }
+        if let Err(e) = saved {
+            for it in &items {
+                out[it.i] = Err(io::Error::new(e.kind(), e.to_string()));
+            }
+            return;
+        }
         #[cfg(test)]
         if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
-            return Err(io::Error::other("crashed"));
+            for it in &items {
+                out[it.i] = Err(io::Error::other("crashed"));
+            }
+            return;
         }
-        if let Err(e) = fs::rename(&src, bin.join(&target)) {
-            let mut bins = self.load_json(&self.bin_index_path());
-            bins.remove(&key);
+        let mut gone = BTreeSet::new();
+        let mut unrecorded = false;
+        for it in items {
+            if let Err(e) = fs::rename(&it.src, it.bin.join(&it.target)) {
+                bins.remove(&it.key);
+                unrecorded = true;
+                out[it.i] = Err(e);
+                continue;
+            }
+            gone.insert(relpaths[it.i].as_str());
+            let side = sidecar_of(&it.src);
+            out[it.i] = if it.was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
+                fs::create_dir_all(it.bin.join(".sidecars")).and_then(|()| fs::rename(&side, binned_sidecar(&it.bin, &it.target))).map(|()| it.target)
+            } else {
+                Ok(it.target)
+            };
+        }
+        if unrecorded {
             let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
-            return Err(e);
         }
-        let side = sidecar_of(&src);
-        if was_file && fs::symlink_metadata(&side).is_ok_and(|m| m.is_file()) {
-            fs::create_dir_all(bin.join(".sidecars"))?;
-            fs::rename(&side, binned_sidecar(&bin, &target))?;
+        if gone.is_empty() {
+            return;
         }
-        index.retain(|_, p| under(p).is_none());
-        self.save_index(index)?;
-        folders.retain(|_, p| under(p).is_none());
-        self.save_folders(&folders)?;
-        Ok(target)
+        let binned = |p: &str| gone.contains(p) || ancestors(p).any(|a| gone.contains(a));
+        index.retain(|_, p| !binned(p));
+        folders.retain(|_, p| !binned(p));
+        for (name, r) in [("index", self.save_index(index)), ("folders", self.save_folders(&folders))] {
+            if let Err(e) = r {
+                for &i in chunk {
+                    if out[i].is_ok() {
+                        out[i] = Err(io::Error::new(e.kind(), format!("{name}: {e}")));
+                    }
+                }
+            }
+        }
     }
 
     /// The bin's name for what was just binned, and whose bin it is: an Undo puts it back with
@@ -2719,6 +2826,101 @@ mod tests {
         assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
         assert!(!store.load_json(&store.bin_index_path()).contains_key(&format!("ann/{name}")));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// ann's files a0..a{n-1} in Pics, a folder Pics/Sub with a file, and Other/a0.txt (same
+    /// name: its Bin name gets " (2)"), ids given; then the same store copied (same ids).
+    fn twin_stores(n: usize) -> (PathBuf, Store, Store, Vec<String>) {
+        let dir = std::env::temp_dir().join(format!("starsheets-bin-many-{}", random_hex(6)));
+        let a = dir.join("a");
+        fs::create_dir_all(a.join("ann/Pics/Sub")).unwrap();
+        fs::create_dir_all(a.join("ann/Other")).unwrap();
+        let mut paths: Vec<String> = (0..n).map(|i| format!("ann/Pics/a{i}.txt")).collect();
+        paths.push("ann/Pics/Sub".into());
+        paths.push("ann/Other/a0.txt".into());
+        for p in &paths[..n] {
+            fs::write(a.join(p), b"x").unwrap();
+        }
+        fs::write(a.join("ann/Pics/Sub/s.txt"), b"s").unwrap();
+        fs::write(a.join("ann/Other/a0.txt"), b"o").unwrap();
+        fs::write(a.join("ann/keep.txt"), b"k").unwrap();
+        let one = Store { root: a.clone(), keep: 3, spaces: true };
+        one.synced_index().unwrap();
+        assert!(one.index().len() > n);
+        let ok = std::process::Command::new("cp").arg("-a").arg(&a).arg(dir.join("b")).status().unwrap();
+        assert!(ok.success());
+        (dir.clone(), one, Store { root: dir.join("b"), keep: 3, spaces: true }, paths)
+    }
+
+    /// bin.json without the times, which differ by when each was binned.
+    fn bin_records(store: &Store) -> Value {
+        let mut bins = store.load_json(&store.bin_index_path());
+        for v in bins.values_mut() {
+            v.as_object_mut().unwrap().remove("deleted");
+        }
+        Value::Object(bins)
+    }
+
+    #[test]
+    fn binning_many_at_once_matches_one_by_one_with_three_saves_per_chunk() {
+        // 198 files + a folder + a same-named file = 200 items = one chunk.
+        let (dir, one, many, paths) = twin_stores(198);
+        assert_eq!(paths.len(), BIN_CHUNK);
+        SAVES.with(|c| c.set(0));
+        let names_one: Vec<String> = paths.iter().map(|p| one.to_bin(p, &mut one.load_index()).unwrap()).collect();
+        let saves_one = SAVES.with(std::cell::Cell::get);
+        SAVES.with(|c| c.set(0));
+        let names_many: Vec<String> = many.to_bin_many(&paths, &mut many.load_index()).into_iter().map(Result::unwrap).collect();
+        let saves_many = SAVES.with(std::cell::Cell::get);
+        // Before: 3 saves (bin, ids, folder ids) per item; now 3 for the whole chunk.
+        assert_eq!((saves_one, saves_many), (3 * BIN_CHUNK, 3));
+        assert_eq!(names_one, names_many);
+        assert_eq!(names_many[BIN_CHUNK - 1], "a0 (2).txt");
+        assert_eq!(bin_records(&one), bin_records(&many));
+        assert_eq!(bin_records(&many).as_object().unwrap().len(), BIN_CHUNK);
+        assert_eq!(*one.index(), *many.index());
+        assert_eq!(*one.folder_index(), *many.folder_index());
+        assert_eq!(many.index().values().collect::<Vec<_>>(), ["ann/keep.txt"]);
+        assert_eq!(fs::read(one.index_path()).unwrap(), fs::read(many.index_path()).unwrap());
+        assert_eq!(fs::read(one.folders_path()).unwrap(), fs::read(many.folders_path()).unwrap());
+        // Each item has its own record: one picture comes back on its own, with its id.
+        let id = bin_records(&many)["ann/a5.txt"]["files"][""].as_str().unwrap().to_string();
+        let (code, v) = call(&many, "POST", "bin/restore?space=ann&name=a5.txt&expect=ann/Pics/a5.txt&exact=1");
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(many.index().get(&id).map(String::as_str), Some("ann/Pics/a5.txt"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn binning_more_than_a_chunk_saves_once_per_chunk_and_skips_items_inside_others() {
+        let (dir, _, many, mut paths) = twin_stores(BIN_CHUNK + 48);
+        paths.push("ann/Pics/Sub/s.txt".into());
+        paths.push("ann/Pics/a1.txt".into());
+        SAVES.with(|c| c.set(0));
+        let r = many.to_bin_many(&paths, &mut many.load_index());
+        assert_eq!(SAVES.with(std::cell::Cell::get), 6);
+        assert_eq!(r.iter().filter(|r| r.is_ok()).count(), BIN_CHUNK + 50);
+        assert!(r[r.len() - 2].is_err() && r[r.len() - 1].is_err(), "inside a binned folder / listed twice");
+        assert_eq!(many.index().values().collect::<Vec<_>>(), ["ann/keep.txt"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn many_bin_records_are_written_before_any_move() {
+        let (dir, _, many, paths) = twin_stores(3);
+        CRASH_AFTER_RECORD.with(|c| c.set(true));
+        let r = many.to_bin_many(&paths, &mut many.load_index());
+        CRASH_AFTER_RECORD.with(|c| c.set(false));
+        assert!(r.iter().all(Result::is_err));
+        assert_eq!(many.load_json(&many.bin_index_path()).len(), paths.len());
+        assert!(paths.iter().all(|p| many.full(p).exists()), "nothing moved");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ancestors_are_nearest_first() {
+        assert_eq!(ancestors("a/b/c").collect::<Vec<_>>(), ["a/b", "a"]);
+        assert_eq!(ancestors("a").count(), 0);
     }
 
     #[test]
