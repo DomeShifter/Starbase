@@ -105,6 +105,10 @@ def run(browser, base):
                 s.wait_for(lambda: f"sharing:row:{il}" in tg(s), secs=15)
                 s.click_text(f"sharing:row:{il}", settle=1.5)
                 s.wait_for(lambda: f"sharing:stop:{il}" in tg(s), secs=20)
+                if home(s, "details_tab") != "Sharing" and "details tab Sharing" in tg(s):
+                    s.click_text("details tab Sharing", settle=1.5)
+                # The list scrolls above the pinned button: wheel it (twice) so the rows come into view.
+                s.pg.mouse.move(w / 2, 620); s.pg.mouse.wheel(0, 150); time.sleep(0.4); s.pg.mouse.wheel(0, 150); time.sleep(0.8)
                 t = tg(s)
                 s.shot(f"6-narrow-{w}")
                 for k in ("sharing:linkoff", "sharing:role:bob", f"sharing:stop:{il}"):
