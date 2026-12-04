@@ -173,12 +173,8 @@ impl PhotoMode {
     /// The Undo bar after a fix: Undo gives every face back to the person.
     pub(super) fn fix_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((text, undo, until)) = self.alb.ppl.fix.note.clone() else { return };
-        let mut msg = Some(starbase_design::ui::Message {
-            text,
-            action: undo.as_ref().map(|_| "Undo".to_string()),
-            owner: "photos-people-fix".into(),
-            until,
-        });
+        let mut msg =
+            Some(starbase_design::ui::Message { text, action: undo.as_ref().map(|_| "Undo".to_string()), owner: "photos-people-fix".into(), until });
         let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked
@@ -242,7 +238,9 @@ impl PhotoMode {
         house::dialog(ctx, "people_remove_confirm", 420.0, &title, Some(&mut close), |ui| {
             let body = match (&pics, person) {
                 (Some(_), _) => format!("Only {who}'s face is removed. The pictures and anyone else in them stay."),
-                (None, true) => "They will be moved to People > Not named yet, where you can name them later. The pictures stay in your library.".into(),
+                (None, true) => {
+                    "They will be moved to People > Not named yet, where you can name them later. The pictures stay in your library.".into()
+                }
                 (None, false) => "They will be taken out of this group.".into(),
             };
             house::note(ui, &body);
@@ -292,9 +290,8 @@ mod tests {
     fn pages(n: usize) -> Pages {
         let mut pg = Pages::default();
         pg.open("p1");
-        let faces: Vec<Json> = (0..n.min(200))
-            .map(|i| json!({"face": 1000 + i, "id": format!("pic{i}"), "v": "1", "box": [0.1, 0.1, 0.2, 0.2], "sure": i}))
-            .collect();
+        let faces: Vec<Json> =
+            (0..n.min(200)).map(|i| json!({"face": 1000 + i, "id": format!("pic{i}"), "v": "1", "box": [0.1, 0.1, 0.2, 0.2], "sure": i})).collect();
         let _ = pg.plan(0..200);
         pg.take_page(pg.generation, 0, Some(&json!({"total": n, "from": 0, "faces": faces, "version": "a"})));
         pg

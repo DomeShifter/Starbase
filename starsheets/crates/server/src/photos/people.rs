@@ -600,9 +600,7 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 let pics: HashSet<&str> = pics.iter().filter_map(Value::as_str).collect();
                 // Page picture ids are Drive file ids (people_page::pictures), reached through `vis`.
                 list.extend(
-                    mine.iter()
-                        .filter(|f| vis.get(&f.thumb).into_iter().flatten().any(|(fid, _, _)| pics.contains(fid.as_str())))
-                        .map(|f| f.id),
+                    mine.iter().filter(|f| vis.get(&f.thumb).into_iter().flatten().any(|(fid, _, _)| pics.contains(fid.as_str()))).map(|f| f.id),
                 );
             }
             if list.is_empty() {
