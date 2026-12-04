@@ -88,7 +88,7 @@ def main():
 
     # 1. Header
     code, h = api.call("GET", f"api/photos/people/{pid}?lists=0")
-    keys = ["faces_total", "photos_total", "to_check", "sure_line", "cover"]
+    keys = ["faces_total", "photos_total", "to_check", "sure_line", "cover", "version"]
     check(code == 200 and all(k in h for k in keys) and "faces" not in h and "photos" not in h, "1 header numbers, no lists with lists=0")
     _, old = api.call("GET", f"api/photos/people/{pid}", quiet=True)
     check(len(old.get("faces", [])) == h.get("faces_total") and len(old.get("photos", [])) == h.get("photos_total"), "1 old whole answer still works and matches the totals")
@@ -121,16 +121,17 @@ def main():
 
     # 6. Not this person, it's someone new
     first = sure[0][0]
-    body = {"faces": [first], "move_to_name": "Card240 Someone Else"}
+    name = f"Card240 Someone {int(time.time())}"  # new each run: the same name means the same person
+    body = {"faces": [first], "move_to_name": name}
     code, r = api.call("POST", f"api/photos/people/{pid}/remove", body)
     to = r.get("moved_to")
     ok = code == 200 and r.get("changed") == 1 and to
     if ok:
         _, t = api.call("GET", f"api/photos/people/{to}?lists=0")
-        ok = t.get("name") == "Card240 Someone Else" and t.get("faces_total") == 1
+        ok = t.get("name") == name and t.get("faces_total") == 1
     check(bool(ok), "6 face moved to a new named person in one call")
     code, r = api.call("POST", f"api/photos/people/{pid}/remove", body)
-    check(code == 200 and r.get("changed") == 0 and r.get("moved_to") is None, "6 sent again: nothing more")
+    check(code == 200 and r.get("changed") == 0 and r.get("moved_to") == to, "6 sent again: nothing more, says where the face is")
 
     # 7. Hide twice
     if len(sure) > 2:
