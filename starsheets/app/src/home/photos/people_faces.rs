@@ -1,0 +1,607 @@
+//! A person's page, card 240 slice 2: the "Photos N | Faces N" tabs (with "N to check") and the
+//! Faces tab: a sort, "Jump to…", the count, then a virtual grid of 96 px faces. Only the rows on
+//! screen and one screen each way are drawn; faces come 200 at a time from
+//! `GET people/ID/faces?from=&limit=200&sort=` (at most 3 asks at once), and pages far from the
+//! view are dropped, so a person with 300,000 faces never holds more than a few hundred.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use egui::{Rect, Sense, Ui, pos2, vec2};
+use serde_json::{Value as Json, json};
+use starbase_design::vscroll;
+
+use super::super::albums::Card;
+use super::super::{Got, PhotoMode};
+use super::{FaceCard, face_card, mark_rows, who_label};
+use crate::house;
+use crate::store::{Backend, Method};
+use crate::theme;
+
+/// Faces per ask (the server's most).
+pub const PAGE: usize = 200;
+/// Asks in flight at once.
+const IN_FLIGHT: usize = 3;
+/// Spec 3: a face is 96 px, 12 px apart.
+const FACE: f32 = 96.0;
+const GAP: f32 = 12.0;
+const ROW: f32 = FACE + GAP;
+/// The tabs: Photos first, always.
+#[cfg_attr(not(test), allow(dead_code))] // the default tab; tests name it
+pub const PHOTOS: usize = 0;
+pub const FACES: usize = 1;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Sort {
+    #[default]
+    Sure,
+    New,
+    Old,
+}
+
+impl Sort {
+    pub const ALL: [Sort; 3] = [Sort::Sure, Sort::New, Sort::Old];
+    fn key(self) -> &'static str {
+        match self {
+            Sort::Sure => "sure",
+            Sort::New => "new",
+            Sort::Old => "old",
+        }
+    }
+    pub fn word(self) -> &'static str {
+        match self {
+            Sort::Sure => "Least sure first",
+            Sort::New => "Newest",
+            Sort::Old => "Oldest",
+        }
+    }
+}
+
+/// The person page's tab, the Faces tab's sort and the pages of faces it holds.
+#[derive(Default)]
+pub struct Pages {
+    pub tab: usize,
+    pub sort: Sort,
+    /// The person these are for (a new person starts again on Photos).
+    person: String,
+    /// From the person's answer: faces, pictures and faces under the sure line.
+    pub faces_total: usize,
+    pub photos_total: usize,
+    pub to_check: usize,
+    /// Faces in this sort (the last page's answer; the person's count until then).
+    pub total: usize,
+    pages: BTreeMap<usize, Vec<FaceCard>>,
+    asked: BTreeSet<usize>,
+    /// Bumped whenever what is held is thrown away, so a late answer is not taken.
+    generation: u64,
+    pub failed: bool,
+    /// A scroll position to go to next frame ("Jump to…", a sort change, "N to check").
+    jump: Option<f32>,
+    pub jump_text: String,
+    /// The "where am I" bubble's words and until when it shows (egui time).
+    bubble: Option<(String, f64)>,
+    offset: f32,
+    /// The server's `version` of this person's faces (slice 1 PR #525, ADD-only field):
+    /// when a later page carries another one, everything held is dropped and asked again from the top.
+    version: Option<String>,
+    /// Test hook: rows drawn, faces drawn and faces on screen last frame.
+    drawn: (usize, usize),
+    seen: (usize, usize),
+}
+
+impl Pages {
+    /// The page of `person` opens: a different person starts on Photos, least sure first.
+    pub fn open(&mut self, person: &str) {
+        if self.person != person {
+            *self = Pages { person: person.to_string(), generation: self.generation + 1, ..Default::default() };
+        }
+    }
+
+    /// The person's own answer (`GET people/ID`): the counts; held faces are asked for again.
+    pub fn take_person(&mut self, v: &Json) {
+        let len = |k: &str| v[k].as_array().map_or(0, Vec::len);
+        let n = |k: &str, d: usize| v[k].as_u64().map_or(d, |n| n as usize);
+        self.faces_total = n("faces_total", len("faces"));
+        self.photos_total = n("photos_total", len("photos"));
+        self.to_check = n("to_check", 0);
+        self.total = self.faces_total;
+        self.forget();
+    }
+
+    fn forget(&mut self) {
+        self.pages.clear();
+        self.version = None;
+        self.asked.clear();
+        self.failed = false;
+        self.generation += 1;
+    }
+
+    pub fn set_sort(&mut self, s: Sort) {
+        if self.sort != s {
+            self.sort = s;
+            self.forget();
+        }
+        self.jump = Some(0.0);
+    }
+
+    /// "N to check": the Faces tab, least sure first, at the top.
+    pub fn open_to_check(&mut self) {
+        self.tab = FACES;
+        self.set_sort(Sort::Sure);
+    }
+
+    /// One page's answer (None: the ask failed).
+    pub fn take_page(&mut self, generation: u64, page: usize, v: Option<&Json>) {
+        if generation != self.generation {
+            return;
+        }
+        self.asked.remove(&page);
+        match v {
+            Some(v) => {
+                let ver = v["version"].as_str().map(str::to_owned);
+                if ver.is_some() && self.version.is_some() && ver != self.version {
+                    self.forget();
+                    self.version = ver;
+                    self.jump = Some(0.0);
+                    return;
+                }
+                if ver.is_some() {
+                    self.version = ver;
+                }
+                self.total = v["total"].as_u64().map_or(self.total, |n| n as usize);
+                self.pages.insert(page, v["faces"].as_array().into_iter().flatten().filter_map(face_card).collect());
+            }
+            None => self.failed = true,
+        }
+    }
+
+    pub fn face(&self, i: usize) -> Option<&FaceCard> {
+        self.pages.get(&(i / PAGE))?.get(i % PAGE)
+    }
+
+    /// Faces held now.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the web test hook
+    pub fn held(&self) -> usize {
+        self.pages.values().map(Vec::len).sum()
+    }
+
+    /// For faces `want` (end not included): drops pages outside them and gives the pages still to
+    /// ask for, at most [`IN_FLIGHT`] asks at once. Nothing is asked after a failure until "Try again".
+    pub fn plan(&mut self, want: std::ops::Range<usize>) -> Vec<usize> {
+        if want.is_empty() {
+            return Vec::new();
+        }
+        let need = want.start / PAGE..=(want.end - 1) / PAGE;
+        self.pages.retain(|p, _| need.contains(p));
+        if self.failed {
+            return Vec::new();
+        }
+        let room = IN_FLIGHT.saturating_sub(self.asked.len());
+        let ask: Vec<usize> = need.filter(|p| !self.pages.contains_key(p) && !self.asked.contains(p)).take(room).collect();
+        self.asked.extend(&ask);
+        ask
+    }
+
+    /// Faces taken out here (Not X, Not a face, Hide): gone from the grid at once.
+    pub fn drop_faces(&mut self, ids: &[i64]) {
+        for p in self.pages.values_mut() {
+            p.retain(|f| !ids.contains(&f.face));
+        }
+    }
+
+    fn url(&self, page: usize) -> String {
+        format!("api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}", crate::store::enc(&self.person), page * PAGE, self.sort.key())
+    }
+
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the web test hook
+    pub fn test_state(&self) -> Json {
+        json!({"tab": if self.tab == FACES { "faces" } else { "photos" }, "sort": self.sort.key(), "faces_total": self.faces_total,
+            "photos_total": self.photos_total, "to_check": self.to_check, "total": self.total, "held": self.held(),
+            "pages": self.pages.keys().collect::<Vec<_>>(), "asking": self.asked.len(), "failed": self.failed,
+            "rows_drawn": self.drawn.0, "faces_drawn": self.drawn.1, "seen_from": self.seen.0, "seen_to": self.seen.1,
+            "offset": self.offset, "bubble": self.bubble.as_ref().map(|b| &b.0)})
+    }
+}
+
+/// "422 faces in 511 pictures".
+pub fn count_line(faces: usize, photos: usize) -> String {
+    let s = |n: usize, one: &str, many: &str| format!("{} {}", vscroll::thousands(n as u64), if n == 1 { one } else { many });
+    format!("{} in {}", s(faces, "face", "faces"), s(photos, "picture", "pictures"))
+}
+
+/// The "N to check" hover words (V12).
+pub fn to_check_tip(n: usize, label: &str) -> String {
+    let who = if n == 1 { "face the computer is less sure is" } else { "faces the computer is less sure are" };
+    format!("{} {who} {label}. Open Faces to check them.", vscroll::thousands(n as u64))
+}
+
+impl PhotoMode {
+    fn ask_face_page(&mut self, ctx: &egui::Context, store: &Backend, page: usize) {
+        let pages = &self.alb.ppl.pages;
+        let (person, generation, url) = (pages.person.clone(), pages.generation, pages.url(page));
+        let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            &url,
+            None,
+            Box::new(move |a| {
+                let v = match a {
+                    Ok((200, b)) => serde_json::from_slice::<Json>(&b).ok(),
+                    _ => None,
+                };
+                PhotoMode::push(&inbox, &ctx2, Got::FacePage(person, generation, page, v));
+            }),
+        );
+    }
+
+    pub(in crate::home) fn take_face_page(&mut self, person: &str, generation: u64, page: usize, v: Option<&Json>) {
+        if self.alb.ppl.pages.person == person {
+            self.alb.ppl.pages.take_page(generation, page, v);
+        }
+    }
+
+    /// "Photos 511 | Faces 422" and, when some are, "⚠ 12 to check" beside them.
+    pub(super) fn person_tabs(&mut self, ui: &mut Ui, ctx: &egui::Context, c: &Card) {
+        let pg = &self.alb.ppl.pages;
+        let labels =
+            [format!("Photos {}", vscroll::thousands(pg.photos_total as u64)), format!("Faces {}", vscroll::thousands(pg.faces_total as u64))];
+        let (to_check, mut tab) = (pg.to_check, pg.tab);
+        let mut check = false;
+        let row = ui.horizontal(|ui| {
+            house::tabs(ui, &mut tab, &[labels[0].as_str(), labels[1].as_str()]);
+            if to_check > 0 {
+                let r = ui
+                    .add(house::quiet_with(Some("warning"), &format!("{} to check", vscroll::thousands(to_check as u64)), false))
+                    .on_hover_text(to_check_tip(to_check, who_label(&c.name)));
+                house::target(ctx, "people:to-check", r.rect);
+                check = r.clicked();
+            }
+        });
+        house::target(ctx, "people:tabs", row.response.rect);
+        ui.add_space(house::L);
+        let pg = &mut self.alb.ppl.pages;
+        pg.tab = tab;
+        if check {
+            pg.open_to_check();
+        }
+    }
+
+    /// The Faces tab: the toolbar (or the selection bar), one hint line, then the grid.
+    pub(super) fn faces_tab(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
+        let label = who_label(&c.name).to_string();
+        if self.alb.ppl.picking || !self.alb.ppl.selected.is_empty() {
+            self.faces_bar(ui, ctx, c);
+            ui.add_space(house::S);
+        } else {
+            self.faces_toolbar(ui, ctx);
+        }
+        let pg = &self.alb.ppl.pages;
+        let total = pg.total;
+        if pg.faces_total == 0 && total == 0 {
+            house::empty_state(ui, None, "No faces yet", "They appear as pictures are scanned.", None);
+            return;
+        }
+        let note = if total <= 3 {
+            Some(format!("Only {total} {} so far. More appear as new pictures are added.", if total == 1 { "face" } else { "faces" }))
+        } else if pg.sort == Sort::Sure && pg.to_check > 0 {
+            Some(format!("Least sure first. Select faces that are not {label}."))
+        } else {
+            None
+        };
+        if let Some(n) = note {
+            let r = ui.label(egui::RichText::new(n).size(house::NOTE).color(theme::text_dim()));
+            house::target(ctx, "people:faces-note", r.rect);
+            ui.add_space(house::S);
+        }
+        if pg.failed {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Couldn't load faces.").size(house::BODY).color(theme::text()));
+                let r = ui.add(house::secondary_in("Try again", theme::BLUE));
+                house::target(ctx, "people:faces-retry", r.rect);
+                if r.clicked() {
+                    self.alb.ppl.pages.failed = false;
+                }
+            });
+            ui.add_space(house::S);
+        }
+        self.faces_grid(ui, ctx, store, &label);
+    }
+
+    /// Sort, "Jump to…" (when there is more than one page), the count, and Select at the right.
+    fn faces_toolbar(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let look = theme::look();
+        let pg = &self.alb.ppl.pages;
+        let (sort, total, faces, photos) = (pg.sort, pg.total, pg.faces_total, pg.photos_total);
+        let mut pick = None;
+        let mut jump = None;
+        let mut select = false;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = house::S;
+            let r = ui.add(starbase_design::ui::dropdown_button(look, crate::icons::icon("sort"), sort.word(), 0.0));
+            house::target(ctx, "people:faces-sort", r.rect);
+            egui::Popup::menu(&r).show(|ui| {
+                house::menu(ui, 200.0);
+                for s in Sort::ALL {
+                    if house::menu_row(ui, (s == sort).then_some("check"), s.word(), "", true) {
+                        pick = Some(s);
+                    }
+                }
+                house::target(ctx, "people:faces-sort-menu", ui.min_rect());
+            });
+            if total > PAGE {
+                let r = ui.add(starbase_design::ui::dropdown_button(look, None, "Jump to…", 0.0));
+                house::target(ctx, "people:faces-jump", r.rect);
+                egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                    house::menu(ui, 220.0);
+                    if house::menu_row(ui, Some("vertical_align_top"), "Top", "", true) {
+                        jump = Some(0);
+                        ui.close();
+                    }
+                    let mut t = std::mem::take(&mut self.alb.ppl.pages.jump_text);
+                    let f = starbase_design::ui::text_field(
+                        ui,
+                        look,
+                        "faces-jump-to",
+                        &mut t,
+                        &format!("Face number (1–{})", vscroll::thousands(total as u64)),
+                    );
+                    house::target(ctx, "people:faces-jump-field", f.rect);
+                    if f.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Ok(n) = t.trim().replace(',', "").parse::<usize>() {
+                            jump = Some(n.clamp(1, total.max(1)) - 1);
+                            ui.close();
+                        }
+                        t.clear();
+                    }
+                    self.alb.ppl.pages.jump_text = t;
+                    house::target(ctx, "people:faces-jump-menu", ui.min_rect());
+                });
+            }
+            let n = ui.label(egui::RichText::new(count_line(faces, photos)).size(house::NOTE).color(theme::text_dim()));
+            house::target(ctx, "people:faces-count", n.rect);
+            if faces > 0 {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let r = ui.add(house::link("Select"));
+                    house::target(ctx, "people:select-faces", r.rect);
+                    select = r.clicked();
+                });
+            }
+        });
+        ui.add_space(house::S);
+        let pg = &mut self.alb.ppl.pages;
+        if let Some(s) = pick {
+            pg.set_sort(s);
+        }
+        if let Some(i) = jump {
+            // The row of face i, worked out with the grid's width next frame: keep the index.
+            pg.jump = Some(-(i as f32) - 1.0);
+        }
+        if select {
+            self.alb.ppl.picking = true;
+        }
+    }
+
+    /// The virtual grid: placeholders for faces not here yet; click opens the picture, the tick
+    /// selects, right-click offers "Not X" and the marks. Every removal is asked first.
+    fn faces_grid(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, label: &str) {
+        let total = self.alb.ppl.pages.total;
+        let width = (ui.available_width() - house::SCROLL_ROOM).max(FACE);
+        let per = vscroll::per_row(width, FACE, GAP);
+        let rows = vscroll::row_count(total, per);
+        let content = rows as f32 * ROW;
+        let mut area = egui::ScrollArea::vertical().id_salt(("person-faces", self.alb.ppl.pages.sort.key())).auto_shrink([false, false]);
+        if let Some(j) = self.alb.ppl.pages.jump.take() {
+            // Negative: a face index (-(i + 1)); else a scroll position.
+            let y = if j < 0.0 { ((-j - 1.0) as usize / per) as f32 * ROW } else { j };
+            area = area.vertical_scroll_offset(y);
+        }
+        let (n, picking) = (self.alb.ppl.selected.len(), self.alb.ppl.picking);
+        let any = n > 0 || picking;
+        let (mut open, mut toggle, mut ask, mut mark) = (None, None, None, None);
+        let mut want = 0..0;
+        let mut seen = 0..0;
+        let mut drawn = (0, 0);
+        let mut top = 0.0_f32;
+        let out = area.show_viewport(ui, |ui, view| {
+            top = view.min.y;
+            let (_, all) = ui.allocate_space(vec2(width, content));
+            house::target(ctx, "people:faces-grid", view.translate(all.min.to_vec2()).intersect(ui.clip_rect()));
+            let draw = vscroll::rows_to_draw(view.min.y, view.height(), ROW, rows);
+            let on = vscroll::rows_on_screen(view.min.y, view.height(), ROW, rows);
+            seen = (on.start * per).min(total)..(on.end * per).min(total);
+            want = (draw.start * per).min(total)..(draw.end * per).min(total);
+            drawn.0 = draw.len();
+            for row in draw {
+                for col in 0..per {
+                    let i = row * per + col;
+                    if i >= total {
+                        break;
+                    }
+                    let rect = Rect::from_min_size(all.min + vec2(col as f32 * ROW, row as f32 * ROW), vec2(FACE, FACE));
+                    let p = ui.painter_at(rect);
+                    let Some(f) = self.alb.ppl.pages.face(i).cloned() else {
+                        p.circle_filled(rect.center(), FACE / 2.0, theme::hover());
+                        continue;
+                    };
+                    drawn.1 += 1;
+                    let resp = ui.interact(rect, ui.scope_id().with(("face", f.face)), Sense::click());
+                    // Only the part on screen is a target (a row half under the pinned toolbar is not clickable there).
+                    let shown = rect.intersect(ui.clip_rect());
+                    if shown.height() >= FACE / 2.0 {
+                        house::target(ctx, &format!("face:{i}"), shown);
+                    }
+                    let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
+                    house::target(ctx, &format!("people:face-select:{i}"), dot);
+                    self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), FACE / 2.0);
+                    let on = self.alb.ppl.selected.contains(&f.face);
+                    if on {
+                        p.circle_stroke(rect.center(), FACE / 2.0 - 1.5, egui::Stroke::new(3.0, super::super::super::ACCENT));
+                    }
+                    if on || any || resp.hovered() {
+                        starbase_design::ui::tick_mark(&p, theme::look(), dot.center(), 10.0, on);
+                    }
+                    let resp = resp.on_hover_text("Click to open; the circle selects; right-click for more");
+                    if resp.clicked() {
+                        if picking || resp.interact_pointer_pos().is_some_and(|q| dot.contains(q)) {
+                            toggle = Some(f.face);
+                        } else {
+                            open = Some(f.id.clone());
+                        }
+                    }
+                    resp.context_menu(|ui| {
+                        house::menu(ui, 220.0);
+                        if house::menu_row(ui, Some("close"), &format!("Not {label}"), "", true) {
+                            ask = Some(vec![f.face]);
+                        }
+                        if let Some(act) = mark_rows(ui, ctx) {
+                            mark = Some((act, f.face));
+                        }
+                        house::target(ctx, "people:face-menu", ui.min_rect());
+                    });
+                }
+            }
+        });
+        // Where am I: while the scrollbar is dragged, or for a second after Page Up / Down, on
+        // grids taller than five screens.
+        let view_h = out.inner_rect.height();
+        let now = ctx.input(|i| i.time);
+        let bar = Rect::from_min_max(pos2(out.inner_rect.right() - house::SCROLL_ROOM, out.inner_rect.top()), out.inner_rect.right_bottom());
+        let dragging = ctx.input(|i| i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|p| bar.contains(p)));
+        let paged = ctx.input(|i| i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::PageUp));
+        let pg = &mut self.alb.ppl.pages;
+        let moved = (top - pg.offset).abs() > 0.5;
+        pg.offset = top;
+        if content > 5.0 * view_h && (dragging && moved || paged) {
+            pg.bubble = Some((vscroll::position_text("Faces", seen.clone(), total), now + 1.0));
+        }
+        if let Some((words, until)) = pg.bubble.clone() {
+            if now > until && !dragging {
+                pg.bubble = None;
+            } else {
+                let y = out.inner_rect.top() + vscroll::thumb_centre(view_h, content, pg.offset);
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id().with("faces-bubble")));
+                let r = vscroll::position_bubble(&painter, theme::look(), pos2(bar.left() - house::S, y), &words);
+                house::target(ctx, "people:faces-bubble", r);
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+        pg.drawn = drawn;
+        pg.seen = (seen.start, seen.end);
+        for page in pg.plan(want) {
+            self.ask_face_page(ctx, store, page);
+        }
+        if let Some(f) = toggle
+            && !self.alb.ppl.selected.remove(&f)
+        {
+            self.alb.ppl.selected.insert(f);
+        }
+        if let Some(ids) = ask {
+            self.alb.ppl.confirm = Some(ids);
+        }
+        if let Some((act, face)) = mark {
+            self.alb.ppl.selected.remove(&face);
+            // The page must not keep offering a face that has left People.
+            self.alb.ppl.faces.retain(|f| f.face != face);
+            self.alb.ppl.pages.drop_faces(&[face]);
+            self.people_post(ctx, store, &format!("api/photos/people/faces/{act}"), json!({"faces": [face]}));
+        }
+        if let Some(id) = open
+            && let Some(i) = self.pics.iter().position(|p| p.id == id)
+        {
+            self.viewer = Some(super::super::Viewer::new(i, self.pics.len()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(from: usize, n: usize, total: usize) -> Json {
+        let faces: Vec<Json> = (from..from + n).map(|i| json!({"face": i, "id": format!("p{i}"), "v": "t", "box": [0.1, 0.1, 0.2, 0.2]})).collect();
+        json!({"total": total, "from": from, "faces": faces})
+    }
+
+    #[test]
+    fn asks_two_hundred_at_a_time_three_at_once_and_drops_far_pages() {
+        let mut p = Pages::default();
+        p.open("42");
+        p.take_person(&json!({"faces_total": 300_000, "photos_total": 301_850, "to_check": 12}));
+        assert_eq!((p.tab, p.sort, p.total, p.to_check), (PHOTOS, Sort::Sure, 300_000, 12));
+        assert!(p.url(3).ends_with("people/42/faces?from=600&limit=200&sort=sure"), "{}", p.url(3));
+        // A view needing pages 0..=4: three asked, the rest wait.
+        assert_eq!(p.plan(0..1000), vec![0, 1, 2]);
+        assert_eq!(p.plan(0..1000), Vec::<usize>::new());
+        let g = p.generation;
+        for n in [0, 1, 2] {
+            p.take_page(g, n, Some(&page(n * PAGE, PAGE, 300_000)));
+        }
+        assert_eq!(p.plan(0..1000), vec![3, 4]);
+        assert_eq!(p.face(201).map(|f| f.face), Some(201));
+        assert!(p.face(800).is_none());
+        // Far down: the early pages go, memory stays small.
+        p.take_page(g, 3, Some(&page(600, PAGE, 300_000)));
+        assert_eq!(p.plan(150_000..150_300), vec![750, 751]);
+        assert_eq!(p.held(), 0);
+        assert!(p.held() <= 3 * PAGE);
+    }
+
+    #[test]
+    fn a_new_faces_version_starts_again_from_the_top() {
+        let mut p = Pages::default();
+        p.open("9");
+        p.take_person(&json!({"faces_total": 500, "photos_total": 500}));
+        assert_eq!(p.plan(0..400), vec![0, 1]);
+        let g = p.generation;
+        let mut a = page(0, PAGE, 500);
+        a["version"] = json!("v1");
+        p.take_page(g, 0, Some(&a));
+        assert_eq!(p.held(), PAGE);
+        let mut b = page(PAGE, PAGE, 500);
+        b["version"] = json!("v2");
+        p.take_page(g, 1, Some(&b));
+        // The faces changed under us: nothing old is kept, back to the top, ask again.
+        assert_eq!((p.held(), p.jump), (0, Some(0.0)));
+        assert_ne!(p.generation, g);
+        assert_eq!(p.version.as_deref(), Some("v2"));
+        assert_eq!(p.plan(0..400), vec![0, 1]);
+    }
+
+    #[test]
+    fn late_and_failed_answers() {
+        let mut p = Pages::default();
+        p.open("7");
+        p.take_person(&json!({"faces": [{}, {}, {}], "photos": [{}, {}]}));
+        assert_eq!((p.faces_total, p.photos_total, p.total), (3, 2, 3));
+        let g = p.generation;
+        assert_eq!(p.plan(0..3), vec![0]);
+        p.set_sort(Sort::New);
+        // The answer for the old sort is not taken.
+        p.take_page(g, 0, Some(&page(0, 3, 3)));
+        assert_eq!(p.held(), 0);
+        assert_eq!(p.plan(0..3), vec![0]);
+        p.take_page(p.generation, 0, None);
+        assert!(p.failed);
+        assert!(p.plan(0..3).is_empty(), "nothing asked again until Try again");
+        p.failed = false;
+        assert_eq!(p.plan(0..3), vec![0]);
+        p.take_page(p.generation, 0, Some(&page(0, 3, 3)));
+        p.drop_faces(&[1]);
+        assert_eq!(p.held(), 2);
+        // Another person starts again on Photos.
+        p.tab = FACES;
+        p.open("8");
+        assert_eq!((p.tab, p.sort, p.held()), (PHOTOS, Sort::Sure, 0));
+        p.open("8");
+        p.open_to_check();
+        assert_eq!((p.tab, p.sort), (FACES, Sort::Sure));
+    }
+
+    #[test]
+    fn words() {
+        assert_eq!(count_line(422, 511), "422 faces in 511 pictures");
+        assert_eq!(count_line(1, 1), "1 face in 1 picture");
+        assert_eq!(count_line(300_000, 301_850), "300,000 faces in 301,850 pictures");
+        assert_eq!(to_check_tip(12, "Mira"), "12 faces the computer is less sure are Mira. Open Faces to check them.");
+    }
+}

@@ -308,6 +308,8 @@ pub(super) enum Got {
     Map(Json),
     /// A person's pictures, for their search chip (search.rs).
     PersonPics(String, Json),
+    /// A page of a person's faces (person, generation, page, answer; None = failed).
+    FacePage(String, u64, usize, Option<Json>),
     /// The AI tags settings, for whether descriptive search is offered (card 144).
     DescribeState(Json),
     /// A descriptive search's matches: the phrase and `{"found": [{"v", "score"}]}`.
@@ -987,6 +989,7 @@ impl PhotoMode {
                     }
                 }
                 Got::Map(v) => self.map.take(&v),
+                Got::FacePage(p, g, n, v) => self.take_face_page(&p, g, n, v.as_ref()),
                 Got::PersonPics(id, v) => {
                     let ids = Self::parse_pics(&v).into_iter().map(|p| p.id).collect();
                     self.shell.people_files.insert(id, ids);

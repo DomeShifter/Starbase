@@ -703,6 +703,7 @@ pub mod topbar;
 pub mod typing;
 #[cfg(feature = "egui")]
 pub mod ui;
+pub mod vscroll;
 
 #[cfg(test)]
 mod blocks_check;
