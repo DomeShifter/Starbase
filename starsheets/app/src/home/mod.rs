@@ -2647,6 +2647,26 @@ mod search_speed_tests {
         }
     }
 
+    /// A changed listing (a folder loaded) or a new server text match is searched again, not served
+    /// from the kept results.
+    #[test]
+    fn kept_results_follow_the_listing() {
+        let mut home = big();
+        home.search = "f07".into();
+        assert_eq!(home.contents().1.len(), SEARCH_SHOWN);
+        let runs = home.memo.borrow().search_runs;
+        assert_eq!(home.contents().1[0].name, "f07000.txt");
+        assert_eq!(home.memo.borrow().search_runs, runs, "nothing changed: the kept results");
+        home.take_lazy(serde_json::json!({ "lazy": "ada/new", "files": [{ "id": "n1", "name": "f07-new.txt", "folder": "ada/new" }] }));
+        assert_eq!(home.contents().1[0].name, "f07-new.txt", "the newly loaded file is found (sorts first by name)");
+        assert_eq!(home.search_matches.get().1, 1_001);
+    }
+}
+
+#[cfg(test)]
+mod kanban_home_tests {
+    use super::*;
+
     /// Card 235: Kanban's home is Drive's file-type page for boards, as for Sheets and Docs: boards
     /// only, newest first, drawn as cards with the board icon; one click opens the board.
     #[test]
@@ -2678,21 +2698,6 @@ mod search_speed_tests {
         }
         assert_eq!(h.state().pending_board.as_deref(), Some("b2"), "one click opens the board");
         assert_eq!(h.state().view, Some(View::Kind("board")), "the page stays under the board, for Back");
-    }
-
-    /// A changed listing (a folder loaded) or a new server text match is searched again, not served
-    /// from the kept results.
-    #[test]
-    fn kept_results_follow_the_listing() {
-        let mut home = big();
-        home.search = "f07".into();
-        assert_eq!(home.contents().1.len(), SEARCH_SHOWN);
-        let runs = home.memo.borrow().search_runs;
-        assert_eq!(home.contents().1[0].name, "f07000.txt");
-        assert_eq!(home.memo.borrow().search_runs, runs, "nothing changed: the kept results");
-        home.take_lazy(serde_json::json!({ "lazy": "ada/new", "files": [{ "id": "n1", "name": "f07-new.txt", "folder": "ada/new" }] }));
-        assert_eq!(home.contents().1[0].name, "f07-new.txt", "the newly loaded file is found (sorts first by name)");
-        assert_eq!(home.search_matches.get().1, 1_001);
     }
 }
 

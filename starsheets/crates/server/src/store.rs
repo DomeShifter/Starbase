@@ -44,6 +44,11 @@ pub fn is_doc(name: &str) -> bool {
 /// ones would eat the disk, so their old content goes to the bin instead.
 pub const MAX_VERSIONED_OTHER: u64 = 64 * 1024 * 1024;
 
+/// Whether a file is a Kanban board (its picture is drawn by the server, as a sheet's is).
+pub fn is_board(name: &str) -> bool {
+    name.to_lowercase().ends_with(".kanban")
+}
+
 /// Whether a file is one the apps edit (a spreadsheet, document or presentation).
 pub fn is_editable(name: &str) -> bool {
     let lower = name.to_lowercase();
