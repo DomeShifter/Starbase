@@ -42,7 +42,13 @@ def main():
         lst = s.ctx.request.get(s.base + "/api/photos/people").json()
         have = {p.get("name") for p in lst.get("people") or []}
         groups = sorted(lst.get("groups") or [], key=lambda g: -(g.get("count") or 0))
-        for name, pick in (("Many240", lambda g: True), ("Three240", lambda g: g.get("count") == 3)):
+        def faces_of(g):  # the list count is pictures (2 per face in the seed), so ask the person for its faces
+            if (g.get("count") or 0) > 12:
+                return None
+            r = s.ctx.request.get(s.base + f"/api/photos/people/{g['id']}")
+            return r.json().get("faces_total") if r.ok else None
+
+        for name, pick in (("Many240", lambda g: True), ("Three240", lambda g: faces_of(g) == 3)):
             if name in have:
                 continue
             g = next((g for g in groups if pick(g)), None)
@@ -55,6 +61,9 @@ def main():
         for w in (1280, 960):
             s.pg.set_viewport_size({"width": w, "height": 800})
             time.sleep(1.5)
+            if "people:back" in tg():  # the last person page of the wider run is still open: start every width from the People list
+                click("people:back")
+                time.sleep(1.5)
             for who in ("Three240", "Many240"):
                 tag = f"{br}-{w}-{who}"
                 try:
