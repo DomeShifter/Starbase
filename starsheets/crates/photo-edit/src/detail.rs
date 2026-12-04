@@ -164,8 +164,8 @@ fn sharpen(img: &mut RgbaImage, sigma: f32, amount: f32) {
     let b = gauss(&l, w, h, sigma);
     for ((p, l), b) in img.pixels_mut().zip(&l).zip(&b) {
         let d = (l - b) * amount * 255.0;
-        for c in 0..3 {
-            p.0[c] = to_u8(p.0[c] as f32 + d);
+        for v in p.0.iter_mut().take(3) {
+            *v = to_u8(*v as f32 + d);
         }
     }
 }
@@ -199,7 +199,8 @@ fn vignette(img: &mut RgbaImage, amount: f32, f: &Frame) {
     let s = f.scale.clamp(1e-3, 1.0);
     let (cx, cy) = (f.full_w as f32 / 2.0, f.full_h as f32 / 2.0);
     let w = img.width() as usize;
-    for (i, p) in img.as_mut().chunks_exact_mut(4).enumerate() {
+    for (i, px) in img.pixels_mut().enumerate() {
+        let p = &mut px.0;
         let (x, y) = ((i % w) as u32 + f.x0, (i / w) as u32 + f.y0);
         let (fx, fy) = ((x as f32 + 0.5) / s, (y as f32 + 0.5) / s);
         let d = (((fx - cx) / cx).powi(2) + ((fy - cy) / cy).powi(2)) / 2.0; // 0 centre .. 1 corner
@@ -216,7 +217,8 @@ fn grain(img: &mut RgbaImage, amount: f32, f: &Frame) {
     let s = f.scale.clamp(1e-3, 1.0);
     let seed = f.full_w.wrapping_mul(0x2545_f491) ^ f.full_h.wrapping_mul(0x9e37_79b9);
     let w = img.width() as usize;
-    for (i, p) in img.as_mut().chunks_exact_mut(4).enumerate() {
+    for (i, px) in img.pixels_mut().enumerate() {
+        let p = &mut px.0;
         let x = (((i % w) as u32 + f.x0) as f32 / s) as u32;
         let y = (((i / w) as u32 + f.y0) as f32 / s) as u32;
         let mut h = x.wrapping_mul(0x9e37_79b1) ^ y.wrapping_mul(0x85eb_ca6b) ^ seed;

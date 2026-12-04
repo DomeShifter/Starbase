@@ -29,7 +29,7 @@ use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
 
-use starbase_photo_edit::{Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render_preview};
+use starbase_photo_edit::{Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render, render_preview};
 
 mod crop;
 mod filters;
