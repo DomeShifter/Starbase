@@ -632,7 +632,7 @@ pub struct Shell {
     shortcuts: crate::shortcuts::Shortcuts,
     /// Alt+/: the shared command search (crates/cmdsearch).
     palette: starbase_cmdsearch::Palette,
-    pub(crate) word_count: crate::wordcount::WordCount,
+    word_count: crate::wordcount::WordCount,
     /// The colour being mixed in the Custom colour dialog, while it is open.
     custom: Option<Color32>,
     /// File › Version history's panel and naming dialog (`versions.rs`).
@@ -1224,6 +1224,12 @@ fn current(app: &mut WordApp) -> Current {
 }
 
 impl Shell {
+    /// Forget the details bar count, so the next frame recounts at once (tests skip the debounce).
+    #[cfg(test)]
+    pub(crate) fn reset_word_count(&mut self) {
+        self.word_count = Default::default();
+    }
+
     /// What the window shows, as JSON, for tests and AI agents (the test hook, `testhook.rs`):
     /// filled in by the lead; keys are stable names, values plain JSON.
     /// Runs one of StarDocs' own commands (`stardocs.*`, as the menus do) for the test hook.

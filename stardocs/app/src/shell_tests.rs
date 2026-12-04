@@ -1582,11 +1582,6 @@ fn a_right_click_on_a_misspelt_word_offers_the_spelling_rows() {
 
 // Card #238: the details bar at the bottom of the page.
 
-fn insert_text(h: &mut Harness<'static, Win>, text: &str) {
-    h.state_mut().app.session.run("edit.insertText", &json!({"text": text})).unwrap();
-    steps(h, 3);
-}
-
 #[test]
 fn details_bar_shows_page_count_and_language_on_a_new_document() {
     let mut h = window(1280.0);
@@ -1613,9 +1608,9 @@ fn details_bar_hides_the_page_item_in_web_layout() {
 fn details_bar_counts_titles_and_headings_and_selection() {
     let mut h = window(1280.0);
     h.state_mut().app.session.run("format.style", &json!({"style": "Title"})).ok();
-    insert_text(&mut h, "Trip to Wales");
+    type_text(&mut h, "Trip to Wales");
     // Past the debounce: the total follows the engine's count (titles and headings count).
-    h.state_mut().shell.word_count = Default::default();
+    h.state_mut().shell.reset_word_count();
     steps(&mut h, 3);
     h.get_by_label_contains("3 words");
     h.state_mut().app.session.run("edit.selectAll", &json!({})).ok();
@@ -1627,7 +1622,7 @@ fn details_bar_counts_titles_and_headings_and_selection() {
 #[test]
 fn details_bar_total_is_the_word_count_windows_total() {
     let mut h = window(1280.0);
-    insert_text(&mut h, "one two three four");
+    type_text(&mut h, "one two three four");
     let dialog = h.state_mut().app.session.run("review.wordCount", &json!({})).unwrap()["words"].as_u64().unwrap();
     let bar = h.state_mut().app.cached_status_counts().words as u64;
     assert_eq!(dialog, bar);
@@ -1649,7 +1644,7 @@ fn details_bar_recount_time_on_a_hundred_pages() {
     let mut h = window(1280.0);
     let para = "The quick brown fox jumps over the lazy dog near the river bank today and again. ".repeat(16);
     for _ in 0..100 {
-        insert_text(&mut h, &format!("{para}\n"));
+        type_text(&mut h, &format!("{para}\n"));
     }
     let t0 = std::time::Instant::now();
     h.state_mut().app.session.run("edit.insertText", &json!({"text": "x"})).unwrap();
