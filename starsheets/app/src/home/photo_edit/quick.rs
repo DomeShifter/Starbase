@@ -6,7 +6,8 @@ impl Editor {
         house::note(ui, "One click, then fine-tune in Light and Colour. Undo takes it back.");
         ui.add_space(house::S);
         let w = ui.available_width();
-        let auto = ui.add_sized([w, 36.0], quick_fix("Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
+        let auto =
+            ui.add_sized([w, 36.0], quick_fix("Auto fix", false)).on_hover_text("Set brightness, contrast and colour balance from the picture");
         self.hits[0] = Some(auto.rect);
         house::target(ui.ctx(), "photo_edit:auto", auto.rect);
         if auto.clicked() {

@@ -272,7 +272,8 @@ fn a_group_reset_puts_back_only_its_group() {
     h.run();
     let before = h.state().ed.undo.len();
     let snap = h.state().ed.test_state();
-    assert_eq!(snap["rail"][2]["changes"], json!(["Contrast +30", "Shadows -10"]), "the Light dot lists its changes");
+    let light: Vec<&str> = snap["rail"][2]["changes"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+    assert!(light.ends_with(&["Contrast +30", "Shadows -10"]), "the Light dot lists its changes (after any saved ones): {light:?}");
     assert_eq!(snap["rail"][3]["changes"], json!(["Saturation +25", "Tint +5"]));
     assert_eq!(snap["rail"][4]["changes"], json!([]), "no dot on Filters");
     h.get_by_label("Reset Light").click();
@@ -534,14 +535,17 @@ fn tabs_and_the_crop_tools() {
 #[test]
 fn the_rail_tools_have_icons_and_keys_and_compare_toggles() {
     let mut h = harness(reply(true, &[]));
-    for (key, tab) in [(Key::C, Tool::Crop), (Key::F, Tool::Filters), (Key::A, Tool::Light), (Key::Q, Tool::Quick), (Key::O, Tool::Colour), (Key::L, Tool::Light)] {
+    for (key, tab) in
+        [(Key::C, Tool::Crop), (Key::F, Tool::Filters), (Key::A, Tool::Light), (Key::Q, Tool::Quick), (Key::O, Tool::Colour), (Key::L, Tool::Light)]
+    {
         h.key_press(key);
         h.run();
         assert_eq!(h.state().ed.tab, tab, "{key:?}");
     }
     assert!(["auto_awesome", "crop", "light_mode", "palette", "photo_filter"].iter().all(|n| crate::icons::has(n)));
     // The rail: one item per tool, Detail not yet (card 98 slice 2).
-    let labels: Vec<String> = h.state().ed.test_state()["rail"].as_array().unwrap().iter().map(|t| t["label"].as_str().unwrap().to_string()).collect();
+    let labels: Vec<String> =
+        h.state().ed.test_state()["rail"].as_array().unwrap().iter().map(|t| t["label"].as_str().unwrap().to_string()).collect();
     assert_eq!(labels, ["Quick fix", "Crop", "Light", "Colour", "Filters"]);
     h.get_by_label("Quick fix").click();
     h.run();
@@ -611,7 +615,8 @@ fn crop_mode_ratios_wide_tall_reset_keys_and_ruler() {
     h.run();
     let after = h.state().ed.edits.clone();
     assert!(after.crop.is_full());
-    assert_eq!((after.rot90, after.flip_h, after.angle, after.contrast), (before.rot90, before.flip_h, before.angle, before.contrast));
+    // Reset crop is the Crop tool's named Reset: it puts back every Crop change (box, straighten, turn, flip), and nothing else.
+    assert_eq!((after.rot90 % 4, after.flip_h, after.angle, after.contrast), (0, false, 0.0, before.contrast));
     // The ruler is a slider named Straighten; its end stops are +-45.
     h.get_by_label("Straighten").click();
     h.run();

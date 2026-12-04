@@ -20,7 +20,7 @@ impl Editor {
                         p.rect_filled(r, 8, theme::menu_hover());
                         if let Some(t) = t {
                             let [w, h] = t.size();
-                            p.image(t.id(), r, super::photos::cover_uv(w as f32, h as f32), Color32::WHITE);
+                            p.image(t.id(), r, super::super::photos::cover_uv(w as f32, h as f32), Color32::WHITE);
                         }
                         if on {
                             p.rect_stroke(r, 8, Stroke::new(3.0, paint::accent()), egui::StrokeKind::Inside);

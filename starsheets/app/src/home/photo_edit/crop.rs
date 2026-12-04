@@ -103,15 +103,15 @@ impl Editor {
         heading(ui, "Turn the box");
         let can = self.can_turn();
         ui.add_enabled_ui(can, |ui| {
-            ui.horizontal(|ui| {
-                for (label, tall) in [("Wide", false), ("Tall", true)] {
-                    let (clicked, rect) = chip_rect(ui, label, can && self.tall == tall);
-                    house::target(ui.ctx(), &format!("photo_edit:{}", label.to_lowercase()), rect);
-                    if clicked {
-                        self.set_tall(tall);
-                    }
-                }
-            });
+            // One shared two-part switch across the panel (mockup v2-6), not two chips.
+            let half = (ui.available_width() / 2.0).floor();
+            let (picked, parts) = house::segmented(ui, &["Wide", "Tall"], usize::from(self.tall), &[half, half]);
+            for (name, part) in ["wide", "tall"].iter().zip(&parts) {
+                house::target(ui.ctx(), &format!("photo_edit:{name}"), part.rect);
+            }
+            if let Some(i) = picked {
+                self.set_tall(i == 1);
+            }
         });
         if !can {
             house::note(ui, "Pick 4:3, 3:2, 16:9 or 4:5 to turn it wide or tall.");

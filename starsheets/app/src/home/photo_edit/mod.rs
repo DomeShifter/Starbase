@@ -31,7 +31,6 @@ use crate::theme;
 
 use starbase_photo_edit::{Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render};
 
-mod colour;
 mod crop;
 mod filters;
 mod light;
@@ -1231,11 +1230,6 @@ fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (defaul
     (r.changed(), r.rect)
 }
 
-fn chip_rect(ui: &mut Ui, label: &str, on: bool) -> (bool, Rect) {
-    let r = ui.add(house::quiet_with(None, label, on));
-    (r.clicked(), r.rect)
-}
-
 /// An icon button of the top bar (the shared one), greyed when not `enabled`, named by its tip.
 fn bar_icon(ui: &mut Ui, icon: &str, tip: &str, enabled: bool) -> egui::Response {
     let r = ui.add_enabled_ui(enabled, |ui| house::icon_button(ui, icon, tip, false)).inner;
@@ -1504,4 +1498,3 @@ impl Editor {
         Ok(())
     }
 }
-
