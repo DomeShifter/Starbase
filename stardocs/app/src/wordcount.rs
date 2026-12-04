@@ -148,7 +148,7 @@ impl WordCount {
                             ui.label(egui::RichText::new(format!("Your usual is {}.", usual.label())).weak());
                         }
                         ui.separator();
-                        if ui.add_enabled(may_edit, egui::Button::new("Language for new documents…")).clicked() {
+                        if ui.add_enabled(may_edit, starbase_design::ui::menu_row_button(None, "Language for new documents…", "", ui.visuals().text_color())).clicked() {
                             open_settings = true;
                         }
                     });
@@ -181,7 +181,7 @@ pub fn unit_choice(app: &mut WordApp, ctx: &egui::Context) {
         return;
     }
     let Some(rect) = ctx.memory(|m| m.area_rect(egui::Id::unique(("dialog", "Word Count")))) else { return };
-    egui::Area::new(egui::Id::new("stardocs_wordcount_unit"))
+    egui::Area::new(egui::Id::unique("stardocs_wordcount_unit"))
         .order(egui::Order::Foreground)
         .fixed_pos(rect.left_bottom() + egui::vec2(0.0, 4.0))
         .show(ctx, |ui| {

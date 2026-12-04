@@ -1662,7 +1662,7 @@ fn details_bar_recount_time_on_a_hundred_pages() {
     let ms = t0.elapsed().as_secs_f64() * 1000.0;
     // Written past the test's output capture, so the check script's log shows the number.
     use std::io::Write as _;
-    let _ = writeln!(std::io::stderr(), "test details_bar_recount_timing: {words} words in {ms:.2} ms (debug build)");
+    let _ = writeln!(std::io::stderr(), "test details_bar_recount_timing: {words} words in {ms:.2} ms (test profile: optimised)");
     assert_eq!(words, set_up + 1);
     // Measured 5.2 ms here (debug, CT105, 51,201 words); the limit leaves room for a busy box.
     assert!(ms < 100.0, "recount took {ms:.2} ms");

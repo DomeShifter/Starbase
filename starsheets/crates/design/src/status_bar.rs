@@ -78,7 +78,7 @@ pub fn button_item(ui: &mut Ui, look: &BarLook, text: &str, selected: bool, dot:
     let (rect, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 2.0 * PAD.y), Sense::click());
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     // Screen readers and tests find the item by its text.
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), text));
     if ui.is_rect_visible(rect) {
         let pill = Rect::from_min_size(rect.min, vec2(g.size().x + dot_w + 2.0 * PAD.x, rect.height()));
         // A reserved slot keeps its width, but the pill hugs the text, on the slot's left.
