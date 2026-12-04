@@ -109,7 +109,14 @@ def run(browser, base):
                 s.shot(f"6-narrow-{w}")
                 for k in ("sharing:linkoff", "sharing:role:bob", f"sharing:stop:{il}"):
                     print("   ", w, k, t.get(k))
-                res[f"{theme} 6 narrow {w}"] = step(f"6 narrow {w}", all(k in t and t[k][0] < w - 8 for k in ("sharing:linkoff", "sharing:role:bob")), f"rects={ {k: t.get(k) for k in ('sharing:linkoff','sharing:role:bob')} }")
+                inside = all(k in t and t[k][0] < w - 8 for k in ("sharing:linkoff", "sharing:role:bob"))
+                # rect = [x, y, w, h]: the pinned Stop button must not cover any row, the tabs must sit in the panel.
+                sx, sy, sw, sh = t[f"sharing:stop:{il}"]
+                under = [k for k in ("sharing:linkoff", "sharing:role:bob") if k in t and t[k][1] + t[k][3] > sy + 1 and t[k][1] < sy + sh]
+                px, py, pw, ph = t["panel:panel"]
+                tabs_in = all(v[0] + v[2] <= px + pw + 1 for k, v in t.items() if k.startswith("details tab"))
+                print("   ", w, "stop", t[f"sharing:stop:{il}"], "panel", t["panel:panel"], "under", under, "tabs_in", tabs_in)
+                res[f"{theme} 6 narrow {w}"] = step(f"6 narrow {w}", inside and not under and tabs_in, f"rects={ {k: t.get(k) for k in ('sharing:linkoff','sharing:role:bob')} } under={under} tabs_in={tabs_in}")
             api(s, "DELETE", f"api/files/{il}")
             s.pg.set_viewport_size({"width": 1280, "height": 800})
             for fid in (ia, ib): api(s, "DELETE", f"api/files/{fid}")
