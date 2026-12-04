@@ -58,20 +58,20 @@ def drive(s, br):
     # Drop: drag the file onto the renamed folder row.
     s.click_text(f"drive:tree:row:m:{a}")
     assert s.wait_for(lambda: f"item:drag{st}.txt" in tg(s), secs=15), "file not listed"
-    nb = next(r for r in tree(s)["rows"] if r.startswith("m:ada/Renamed"))
+    nb = f"m:ada/Renamed{st}"; assert nb in tree(s)["rows"], tree(s)["rows"]
     src, dst = tg(s)[f"item:drag{st}.txt"], tg(s)[f"drive:tree:row:{nb}"]
     s.pg.mouse.move(*src); s.pg.mouse.down(); s.pg.mouse.move(*dst, steps=20); time.sleep(0.4)
     s.shot(f"drive-drag-{br}"); s.pg.mouse.up()
     nbp = nb[2:]
-    ok = s.wait_for(lambda: any(f["name"] == f"drag{st}.txt" for f in req.get(f"{base}/api/files?folder={quote(nbp)}").json().get("files", [])), secs=15)
+    ok = s.wait_for(lambda: any(f["name"] == f"drag{st}.txt" and f["folder"] == nbp for f in req.get(f"{base}/api/files").json().get("files", [])), secs=15)
     assert ok, "file did not move into the folder"
     # Smoke: click an item, type in search, wheel scroll.
     s.click_text(f"drive:tree:row:{nb}")
     assert s.wait_for(lambda: f"item:drag{st}.txt" in tg(s), secs=15)
     s.click_text(f"item:drag{st}.txt"); assert s.wait_for(lambda: hs(s).get("selected") == 1, secs=10), "click did not select"
-    s.click_text("drive:search") if "drive:search" in tg(s) else None
+    s.click_text("drive:search")
     s.pg.keyboard.type("zz", delay=30)
-    assert s.wait_for(lambda: "zz" in json.dumps(s.snapshot("home.view") or hs(s).get("search") or ""), secs=8), "typing had no effect"
+    assert s.wait_for(lambda: "zz" in str(s.snapshot("home.search") or ""), secs=8), "typing had no effect"
     s.pg.mouse.move(600, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
     print("DRIVE PASS", br, flush=True)
 
