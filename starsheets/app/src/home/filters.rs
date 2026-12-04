@@ -82,7 +82,13 @@ mod tests {
     /// Sort menu on "newest first" (card 249: the order now follows the Sort menu).
     #[test]
     fn kind_page_lists_one_type_newest_first() {
-        let f = |name: &str, folder: &str, modified| FileRow { id: name.into(), name: name.into(), folder: folder.into(), modified, ..Default::default() };
+        let f = |name: &str, folder: &str, modified| FileRow {
+            id: name.into(),
+            name: name.into(),
+            folder: folder.into(),
+            modified,
+            ..Default::default()
+        };
         let mut home = Home::default();
         home.files = vec![f("a.xlsx", "ada/x", 1), f("b.docx", "ada", 2), f("c.xlsx", "ada", 3), f("d.pptx", "ada", 4), f("e.png", "ada", 5)];
         home.view = Some(View::Kind("sheet"));
