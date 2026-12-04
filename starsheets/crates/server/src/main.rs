@@ -2213,7 +2213,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
             let bytes = std::fs::read(&full).map_err(|_| error(404, "no such file"))?;
             return Ok(Got::Pdf(bytes, version));
         }
-        if !store::is_editable(&path) {
+        if !store::is_editable(&path) && !store::is_board(&path) {
             return Err(error(404, "no picture for this kind of file"));
         }
         // A document's picture comes from StarDocs (put_thumb); none for this version yet.
@@ -4549,6 +4549,32 @@ mod tests {
         // Saved again (StarDocs hasn't sent the new picture yet): the old one isn't shown.
         std::fs::write(&full, b"a longer document").unwrap();
         assert_eq!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status, 404);
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+
+    /// Card 235: the server draws a Kanban board's picture (columns and card titles), new for
+    /// each saved version, as it does a spreadsheet's.
+    #[tokio::test]
+    async fn boards_get_a_drawn_picture() {
+        let app = app(false);
+        let full = app.store.full("Plan.kanban");
+        std::fs::write(
+            &full,
+            br#"{"columns":[{"name":"To do","limit":null,"colour":[26,115,232],"cards":[{"title":"Write","description":"","label":""}]}]}"#,
+        )
+        .unwrap();
+        let id = app.store.synced_index().unwrap().keys().next().unwrap().clone();
+        let ip = address();
+        let url = format!("/api/files/{id}/thumb");
+        let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+        assert_eq!((g.status, &g.bytes[1..4]), (200, &b"PNG"[..]), "a board's picture");
+        assert_eq!(thumbs::png_size(&g.bytes), Ok((thumbs::WIDTH, thumbs::HEIGHT)));
+        std::fs::write(&full, br#"{"columns":[{"name":"Done","limit":null,"cards":[]},{"name":"Later","limit":null,"cards":[]}]}"#).unwrap();
+        let g2 = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+        assert_eq!(g2.status, 200);
+        assert_ne!(g2.bytes, g.bytes, "a new picture for the new version");
+        std::fs::write(&full, b"not json").unwrap();
+        assert_eq!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status, 404, "a broken board shows the icon");
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 

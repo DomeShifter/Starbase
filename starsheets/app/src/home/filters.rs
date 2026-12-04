@@ -6,7 +6,7 @@ use super::*;
 /// The chips' choices; `None` / 0 means "any".
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Filters {
-    /// folder, sheet, doc, slides, image, pdf
+    /// folder, sheet, doc, slides, board, image, pdf
     pub kind: Option<&'static str>,
     /// 0 anyone, 1 me, 2 others
     pub who: u8,
@@ -14,11 +14,12 @@ pub(super) struct Filters {
     pub when: u8,
 }
 
-pub(super) const KINDS: [(&str, &str); 6] = [
+pub(super) const KINDS: [(&str, &str); 7] = [
     ("folder", "Folders"),
     ("sheet", "Spreadsheets"),
     ("doc", "Documents"),
     ("slides", "Presentations"),
+    ("board", "Kanban boards"),
     ("image", "Photos & images"),
     ("pdf", "PDFs"),
 ];
@@ -34,6 +35,8 @@ pub(super) fn kind_label(kind: &str) -> &'static str {
 pub(super) fn kind_of(name: &str) -> &'static str {
     if crate::store::is_slides(name) {
         "slides"
+    } else if items::is_board(name) {
+        "board"
     } else {
         match items::file_kind(name) {
             "doc" => "doc",
