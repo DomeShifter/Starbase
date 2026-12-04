@@ -213,7 +213,7 @@ impl Home {
                                 ui.label(RichText::new("Who has access").size(house::BODY).color(theme::text_dim()));
                                 ui.vertical(|ui| {
                                     if access.is_none() {
-                                        ui.label(RichText::new("Loading…").size(house::BODY).color(theme::text_dim()));
+                                        starbase_design::ui::loading_line(ui, crate::theme::look());
                                     }
                                     for l in &access_lines {
                                         ui.label(RichText::new(l).size(house::BODY).color(theme::text()));
@@ -291,7 +291,7 @@ impl Home {
                             });
                             if may {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let b = ui.add(egui::Button::new(RichText::new("Turn off").size(house::BODY).color(house::ERROR)).frame(false));
+                                    let b = ui.add(starbase_design::ui::danger_text_button(crate::theme::look(), "Turn off"));
                                     house::target(ui.ctx(), target, b.rect);
                                     if b.clicked() {
                                         *act = Some(what);
@@ -354,13 +354,7 @@ impl Home {
                     return;
                 }
                 ui.add_space(house::S);
-                let b = ui.add(
-                    egui::Button::new(RichText::new("Stop sharing with everyone…").size(house::BODY).color(house::ERROR))
-                        .fill(egui::Color32::TRANSPARENT)
-                        .stroke(egui::Stroke::new(1.0, house::ERROR))
-                        .corner_radius(house::BUTTON_RADIUS)
-                        .min_size(vec2(0.0, house::BUTTON_HEIGHT)),
-                );
+                let b = ui.add(starbase_design::ui::danger_outline_button(crate::theme::look(), "Stop sharing with everyone…"));
                 house::target(ui.ctx(), &format!("sharing:stop:{key}"), b.rect);
                 if b.clicked() {
                     *act = Some(ShareAct::StopAll);

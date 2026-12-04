@@ -1518,6 +1518,18 @@ pub fn text_button(look: &Look, label: &str) -> Pill {
     Pill { fill: Color32::TRANSPARENT, stroke: Stroke::NONE, ..secondary_button(look, label) }
 }
 
+/// [`text_button`] in the danger colour ("Turn off" beside a share link): a quiet destructive
+/// action in a list row.
+pub fn danger_text_button(look: &Look, label: &str) -> Pill {
+    Pill { text: look.danger, ..text_button(look, label) }
+}
+
+/// An outlined pill in the danger colour, no fill ("Stop sharing with everyone…" under a
+/// sharing panel): destructive, but not the main action of the view.
+pub fn danger_outline_button(look: &Look, label: &str) -> Pill {
+    Pill { fill: Color32::TRANSPARENT, text: look.danger, stroke: Stroke::new(1.0, look.danger), ..secondary_button(look, label) }
+}
+
 /// [`dialog_footer_note`] with the note's middle part in bold text colour (`[before, bold,
 /// after]`, e.g. "Picked: " **"Janice Hyde + 4 unnamed"** " · 48 pictures") and an optional
 /// [`text_button`] between the note and the buttons ("Clear"). The note is cut with … when it

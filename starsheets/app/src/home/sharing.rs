@@ -137,7 +137,13 @@ impl Home {
         let (h, _) = ui.allocate_exact_size(vec2(w, 28.0), Sense::hover());
         for (label, x, _) in &cols {
             let x = if *label == "Name" { x + 44.0 } else { *x };
-            ui.painter().text(h.left_center() + vec2(x, 0.0), Align2::LEFT_CENTER, *label, FontId::proportional(13.0), theme::text_dim());
+            ui.painter().text(
+                h.left_center() + vec2(x, 0.0),
+                Align2::LEFT_CENTER,
+                *label,
+                FontId::proportional(starbase_design::current::text::LIST_META),
+                theme::text_dim(),
+            );
         }
         ui.painter().hline(h.x_range(), h.bottom(), Stroke::new(1.0, theme::divider()));
         let look = crate::theme::look();
@@ -198,7 +204,13 @@ impl Home {
                 }
                 let one_role = (share.people.len() == 1).then(|| can(&share.people[0].1));
                 let line = starbase_design::ui::names_line(&p, &names, one_role, r.left() + wx + ww - x - house::M);
-                p.text(egui::pos2(x, r.center().y), Align2::LEFT_CENTER, line, FontId::proportional(13.0), theme::text_dim());
+                p.text(
+                    egui::pos2(x, r.center().y),
+                    Align2::LEFT_CENTER,
+                    line,
+                    FontId::proportional(starbase_design::current::text::LIST_META),
+                    theme::text_dim(),
+                );
                 for (i, text) in [(2, location), (3, if modified > 0 { ago(modified) } else { String::new() })] {
                     if let Some((_, cx, cw)) = cols.get(i) {
                         let g = super::items::one_line(&p, text, 13.0, theme::text_dim(), cw - house::M);
