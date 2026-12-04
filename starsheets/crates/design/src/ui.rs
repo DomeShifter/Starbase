@@ -14,6 +14,8 @@ use egui::{Color32, CornerRadius, Frame, Margin, Rect, Response, RichText, Sense
 
 mod side_panel;
 pub use side_panel::*;
+mod access;
+pub use access::*;
 mod big_dialog;
 pub use big_dialog::*;
 mod dialog_scroll;

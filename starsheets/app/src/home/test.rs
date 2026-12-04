@@ -106,7 +106,9 @@ impl Home {
             // "history:menu:restore", "versions download", "versions upload".
             "versions": self.versions.as_ref().map(|(_, v)| super::history::rows(v)),
             "version_panel": self.version_st.as_ref().map(|s| serde_json::from_str::<serde_json::Value>(&s.snapshot()).unwrap_or_default()),
-            "details_tab": self.details_tab,
+            "details_tab": super::panel::TABS.get(self.details_tab),
+            "panel_open": self.details.is_some(),
+            "confirm_public": self.confirm_public.is_some(),
             "activity": self.activity.as_ref().map(|(_, v)| super::activity::rows(v)),
             "search": self.search,
             // Files whose text matched the search, with the snippet shown for each.
