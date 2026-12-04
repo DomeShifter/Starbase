@@ -39,7 +39,6 @@ mod quick;
 mod tests;
 mod tools;
 use crop::*;
-use filters::*;
 use light::*;
 use quick::*;
 pub(super) use tools::Tool;
