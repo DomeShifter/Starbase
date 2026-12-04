@@ -1562,16 +1562,10 @@ impl Home {
         self.store.set_setting("starsheets_home_sort", &format!("{}{}{}", self.sort_by, u8::from(self.descending), u8::from(self.mixed)));
     }
 
-    /// The Sort menu: Sort by, Sort direction, Folders at top.
-    fn sort_menu(&mut self, ui: &mut Ui) {
-        let label = RichText::new("Sort").size(house::BODY).color(theme::text());
-        let b = match crate::icons::icon("sort") {
-            Some(img) => egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), label),
-            None => egui::Button::new(label),
-        };
-        let r = ui.add(b.fill(theme::card()).stroke(Stroke::new(1.0, theme::BOX)).corner_radius(16).min_size(vec2(88.0, 32.0)));
-        house::target(ui.ctx(), "Sort", r.rect);
-        egui::Popup::menu(&r).show(|ui| {
+    /// The Sort pill's menu (the pill is the design crate's `sort_pill`, card 250): Sort by,
+    /// Sort direction, Folders at top.
+    fn sort_menu_body(&mut self, ui: &mut Ui) {
+        {
             house::menu(ui, 240.0);
             let tick = |on: bool| Some(if on { "check" } else { "" });
             house::menu_inset(ui, |ui| house::caps(ui, "Sort by"));
@@ -1597,7 +1591,7 @@ impl Home {
                 self.mixed = !self.mixed;
                 self.save_sort();
             }
-        });
+        }
     }
 
     /// The Sort by rows (Sort menu and the Grid ▾ menu).
