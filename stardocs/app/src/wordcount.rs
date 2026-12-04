@@ -202,7 +202,7 @@ pub fn unit_choice(app: &mut WordApp, ctx: &egui::Context) {
         .interactable(true)
         .show(ctx, |ui| {
             ui.set_width(rect.width());
-            egui::Frame::new().fill(v.window_fill).corner_radius(round).inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 14 }).show(
+            egui::Frame::new().fill(v.window_fill).shadow(v.window_shadow).corner_radius(round).inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 14 }).show(
                 ui,
                 |ui| {
                     ui.set_width(rect.width() - 48.0);
