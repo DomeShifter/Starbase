@@ -43,12 +43,13 @@ impl Workspace {
         }
     }
 
-    /// The Drive file type a file-type page lists (Sheets, Docs, Slides), as in the Type chip.
+    /// The Drive file type a file-type page lists (Sheets, Docs, Slides, Kanban), as in the Type chip.
     pub(super) fn kind(self) -> Option<&'static str> {
         match self {
             Self::Sheets => Some("sheet"),
             Self::Docs => Some("doc"),
             Self::Slides => Some("slides"),
+            Self::Kanban => Some("board"),
             _ => None,
         }
     }
@@ -59,7 +60,7 @@ impl Workspace {
     }
 
     pub(super) fn of_kind(kind: &str) -> Option<Self> {
-        [Self::Sheets, Self::Docs, Self::Slides].into_iter().find(|w| w.kind() == Some(kind))
+        [Self::Sheets, Self::Docs, Self::Slides, Self::Kanban].into_iter().find(|w| w.kind() == Some(kind))
     }
 }
 

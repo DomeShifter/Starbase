@@ -40,6 +40,7 @@ mod pasting;
 mod prefs;
 mod shell;
 mod shortcuts;
+mod synonyms;
 mod theme;
 mod versions;
 #[cfg(any(target_arch = "wasm32", test))]

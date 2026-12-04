@@ -5,6 +5,49 @@ use super::*;
 use starbase_clipboard::PasteRoute;
 
 impl Home {
+    /// Stars (`on`) or unstars files and folders: the card menu and the folder tree's menu (card 229).
+    pub(super) fn star(&self, ctx: &egui::Context, targets: &[Item], on: bool) {
+        for t in targets {
+            let url = match t {
+                Item::File(id) => format!("api/files/{id}/star"),
+                Item::Folder(p) => format!("api/folders/star?path={}", enc(p)),
+            };
+            call(&self.store, &self.inbox, ctx, Method::Post, url, Some(format!("{{\"on\":{on}}}").into_bytes()), refresh_after);
+        }
+    }
+
+    /// Photos' folder-tree row menu (card 229): Star / Remove star and Rename, the same rows
+    /// and calls as Drive's folder menu; Rename edits the name in the row itself.
+    pub(super) fn photo_tree_menu(&mut self, ui: &mut Ui, id: &str) {
+        let root = self.photos.ftree.node(id).is_none_or(|n| n.parent.is_none() && n.kind == crate::foldertree::Kind::MyFiles);
+        let path = id.strip_prefix("e:").unwrap_or(id).to_string();
+        if root || path.is_empty() {
+            ui.close();
+            return;
+        }
+        house::menu(ui, 240.0);
+        // Each row's rect, for the test hook (as in the card menu).
+        let mut rects = Vec::new();
+        let mut row = |ui: &mut Ui, icon: &str, label: &str, keys: &str, enabled: bool| {
+            let top = ui.cursor().top();
+            let clicked = house::menu_row(ui, Some(icon), label, keys, enabled);
+            rects.push((label.to_string(), egui::Rect::from_x_y_ranges(ui.min_rect().x_range(), top..=top + 32.0)));
+            clicked
+        };
+        let starred = self.folder(&path).is_some_and(|f| f.starred);
+        if self.accounts && row(ui, if starred { "star_fill" } else { "star" }, if starred { "Remove star" } else { "Star" }, "", true) {
+            self.star(ui.ctx(), &[Item::Folder(path.clone())], !starred);
+            ui.close();
+        }
+        let can_edit = all_editable([self.role_of(&Item::Folder(path.clone()))].into_iter());
+        let space = self.accounts && !path.contains('/');
+        if row(ui, "edit", "Rename", "F2", can_edit && !space) {
+            self.photos.ftree.renaming = Some((id.to_string(), name_of(&path).to_string(), true));
+            ui.close();
+        }
+        self.menu_rects = rects;
+    }
+
     pub(super) fn item_menu(&mut self, ui: &mut Ui, item: &Item) {
         house::menu(ui, 280.0);
         let targets = if self.selected.contains(item) { self.selected.clone() } else { vec![item.clone()] };
@@ -88,13 +131,7 @@ impl Home {
             Item::File(id) => self.file(id).is_some_and(|f| f.starred),
         };
         if self.accounts && row(ui, if starred { "star_fill" } else { "star" }, if starred { "Remove star" } else { "Star" }, "", true) {
-            for t in &targets {
-                let url = match t {
-                    Item::File(id) => format!("api/files/{id}/star"),
-                    Item::Folder(p) => format!("api/folders/star?path={}", enc(p)),
-                };
-                call(&self.store, &self.inbox, ui.ctx(), Method::Post, url, Some(format!("{{\"on\":{}}}", !starred).into_bytes()), refresh_after);
-            }
+            self.star(ui.ctx(), &targets, !starred);
             ui.close();
         }
         if let Item::Folder(path) = item

@@ -1,0 +1,3 @@
+app/src/account.rs 16
+app/src/home/kanban.rs 9
+app/src/prefs.rs 3

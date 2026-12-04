@@ -1579,3 +1579,179 @@ fn a_right_click_on_a_misspelt_word_offers_the_spelling_rows() {
         h.query_all(By::new().role(Role::Button)).map(|n| n.accesskit_node().label().unwrap_or_default().trim().to_string()).collect();
     assert!(labels.iter().any(|l| l == "Add to dictionary"), "a right-click at {pos:?} on 'teh' offers Add to dictionary: {labels:?}");
 }
+
+// ---------------------------------------------------------------- card 239: synonyms on double-click
+
+/// Types `text`, selects `word` and lets the strip's double-click wait run out (as if `word` had
+/// just been double-clicked).
+fn synonyms_for(h: &mut Harness<'static, Win>, text: &str, word: &str) {
+    run(h, "text.insert", json!({"text": text, "raw": true}));
+    run(h, "select.text", json!({"text": word}));
+    steps(h, 2);
+    h.state_mut().shell.synonyms.pending = Some(-10.0);
+    steps(h, 2);
+}
+
+fn first_para(h: &Harness<'static, Win>) -> String {
+    h.state().app.session.doc.story(wordcraft_doc::StoryRef::Body).unwrap().iter().find_map(|b| b.as_para()).unwrap().text.clone()
+}
+
+/// Lets the 300 ms guard pass and the pointer "move onto" the strip.
+fn arm(h: &mut Harness<'static, Win>) {
+    let o = h.state_mut().shell.synonyms.open.as_mut().expect("the strip is open");
+    o.at -= 1.0;
+    o.moved_onto = true;
+}
+
+#[test]
+fn card239_strip_only_while_editing_and_only_for_words_with_an_entry() {
+    crate::synonyms::set_on(true);
+    let mut h = window(1400.0);
+    synonyms_for(&mut h, "the project held up", "held");
+    let o = h.state().shell.synonyms.open.as_ref().expect("Editing: the strip opens for held");
+    assert_eq!(o.senses[0].words[0], "kept");
+    h.state_mut().shell.synonyms.open = None;
+    run(&mut h, "select.text", json!({"text": "the"}));
+    h.state_mut().shell.synonyms.pending = Some(-10.0);
+    steps(&mut h, 2);
+    assert!(h.state().shell.synonyms.open.is_none(), "no entry: no strip at all");
+    crate::shell::set_mode(&mut h.state_mut().app, crate::shell::Mode::Viewing);
+    steps(&mut h, 2);
+    run(&mut h, "select.text", json!({"text": "held"}));
+    h.state_mut().shell.synonyms.pending = Some(-10.0);
+    steps(&mut h, 2);
+    assert!(h.state().shell.synonyms.open.is_none(), "Viewing: no strip");
+    crate::shell::set_mode(&mut h.state_mut().app, crate::shell::Mode::Editing);
+    crate::synonyms::set_on(false);
+    run(&mut h, "select.text", json!({"text": "held"}));
+    h.state_mut().shell.synonyms.pending = Some(-10.0);
+    steps(&mut h, 2);
+    assert!(h.state().shell.synonyms.open.is_none(), "turned off: no strip");
+    crate::synonyms::set_on(true);
+}
+
+#[test]
+fn card239_clicks_count_only_after_300ms_and_a_move_onto_the_strip() {
+    crate::synonyms::set_on(true);
+    let mut h = window(1400.0);
+    synonyms_for(&mut h, "a larger room", "larger");
+    let now = h.state().shell.synonyms.open.as_ref().unwrap().at;
+    assert!(!h.state().shell.synonyms.armed(now + 0.1), "within 300 ms: ignored");
+    h.state_mut().shell.synonyms.open.as_mut().unwrap().moved_onto = true;
+    assert!(!h.state().shell.synonyms.armed(now + 0.29), "still within 300 ms");
+    assert!(h.state().shell.synonyms.armed(now + 0.31), "after 300 ms, pointer moved onto it: counts");
+    h.state_mut().shell.synonyms.open.as_mut().unwrap().moved_onto = false;
+    assert!(!h.state().shell.synonyms.armed(now + 5.0), "a click aimed at the text before the strip slid under it");
+    // An early click on the strip goes to the text: nothing is swapped.
+    let r = h.state().shell.synonyms.open.as_ref().unwrap().rect.expect("drawn");
+    h.event(egui::Event::PointerMoved(r.center()));
+    h.event(egui::Event::PointerButton { pos: r.center(), button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.event(egui::Event::PointerButton { pos: r.center(), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+    steps(&mut h, 2);
+    assert!(first_para(&h).contains("larger"), "an early click swaps nothing: {}", first_para(&h));
+}
+
+#[test]
+fn card239_swap_keeps_capitals_and_undo_restores() {
+    crate::synonyms::set_on(true);
+    let mut h = window(1400.0);
+    synonyms_for(&mut h, "Responsible people", "Responsible");
+    arm(&mut h);
+    let ctx = h.ctx.clone();
+    let w = &mut *h.state_mut();
+    w.shell.synonyms.swap(&mut w.app, &ctx, "reliable");
+    steps(&mut h, 2);
+    assert_eq!(first_para(&h), "Reliable people", "first capital copied");
+    let m = starbase_design::ui::message_bar::current(&h.ctx).expect("message bar");
+    assert_eq!(m.text, "Replaced “Responsible” with “Reliable”");
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(first_para(&h), "Responsible people", "one Undo step");
+    assert_eq!(starbase_spell::thesaurus::match_case("LARGER", "bigger"), "BIGGER");
+}
+
+#[test]
+fn card239_down_moves_into_the_strip_and_enter_swaps() {
+    crate::synonyms::set_on(true);
+    let mut h = window(1400.0);
+    synonyms_for(&mut h, "a larger room", "larger");
+    keys(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(h.state().shell.synonyms.open.as_ref().map(|o| o.focus), Some(Some(0)), "Down highlights the first word");
+    keys(&mut h, Modifiers::NONE, Key::ArrowRight);
+    keys(&mut h, Modifiers::NONE, Key::Enter);
+    steps(&mut h, 2);
+    assert_eq!(first_para(&h), "a greater room");
+    // Esc first gives the old behaviour: the strip closes, the word stays selected.
+    synonyms_for(&mut h, " held", "held");
+    assert!(h.state().shell.synonyms.open.is_some(), "held: strip open");
+    keys(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().shell.synonyms.open.is_none());
+    assert_eq!(h.state().app.session.selected_text(), "held");
+}
+
+#[test]
+fn card239_a_swap_in_suggesting_is_a_suggestion() {
+    crate::synonyms::set_on(true);
+    let mut h = window(1400.0);
+    run(&mut h, "text.insert", json!({"text": "she held it", "raw": true}));
+    crate::shell::set_mode(&mut h.state_mut().app, crate::shell::Mode::Suggesting);
+    steps(&mut h, 2);
+    run(&mut h, "select.text", json!({"text": "held"}));
+    h.state_mut().shell.synonyms.pending = Some(-10.0);
+    steps(&mut h, 2);
+    let ctx = h.ctx.clone();
+    let w = &mut *h.state_mut();
+    w.shell.synonyms.swap(&mut w.app, &ctx, "gripped");
+    steps(&mut h, 2);
+    let doc = &h.state().app.session.doc;
+    let p = doc.story(wordcraft_doc::StoryRef::Body).unwrap().iter().find_map(|b| b.as_para()).unwrap();
+    let mut off = 0;
+    let (mut del, mut ins) = (String::new(), String::new());
+    for r in &p.runs {
+        let t = &p.text[off..off + r.len];
+        if r.props.del.is_some() {
+            del.push_str(t);
+        }
+        if r.props.ins.is_some() {
+            ins.push_str(t);
+        }
+        off += r.len;
+    }
+    assert_eq!((del.as_str(), ins.as_str()), ("held", "gripped"), "a tracked swap: old struck, new inserted");
+    let m = starbase_design::ui::message_bar::current(&h.ctx).expect("message bar");
+    assert_eq!(m.text, "Suggested “gripped” for “held”");
+}
+
+#[test]
+fn card239_raw_insert_over_a_word_is_a_suggestion_in_suggesting_mode() {
+    let mut h = window(1400.0);
+    run(&mut h, "text.insert", json!({"text": "waterfalls walk at", "raw": true}));
+    crate::shell::set_mode(&mut h.state_mut().app, crate::shell::Mode::Suggesting);
+    steps(&mut h, 2);
+    assert!(h.state().app.session.doc.settings.track_changes, "Suggesting = track changes");
+    run(&mut h, "select.text", json!({"text": "walk"}));
+    let depth = h.state().app.session.undo_labels().len();
+    run(&mut h, "text.insert", json!({"text": "hike", "raw": true}));
+    let doc = &h.state().app.session.doc;
+    let p = doc.story(wordcraft_doc::StoryRef::Body).unwrap().iter().find_map(|b| b.as_para()).unwrap();
+    let mut off = 0;
+    let (mut del, mut ins) = (String::new(), String::new());
+    for r in &p.runs {
+        let t = &p.text[off..off + r.len];
+        if r.props.del.is_some() {
+            del.push_str(t);
+        }
+        if r.props.ins.is_some() {
+            ins.push_str(t);
+        }
+        off += r.len;
+    }
+    eprintln!("CARD239 text={:?} deleted={del:?} inserted={ins:?} undo_steps={}", p.text, h.state().app.session.undo_labels().len() - depth);
+    assert_eq!(p.text, "waterfalls hikewalk at", "new word inserted before the struck old word");
+    assert_eq!(del, "walk", "the old word is a tracked deletion");
+    assert_eq!(ins, "hike", "the new word is a tracked insertion");
+    assert_eq!(h.state().app.session.undo_labels().len() - depth, 1, "one Undo step");
+    run(&mut h, "edit.undo", json!({}));
+    let p = h.state().app.session.doc.story(wordcraft_doc::StoryRef::Body).unwrap().iter().find_map(|b| b.as_para()).unwrap().clone();
+    assert_eq!(p.text, "waterfalls walk at");
+    assert!(p.runs.iter().all(|r| r.props.del.is_none() && r.props.ins.is_none()), "undo removes the suggestion");
+}

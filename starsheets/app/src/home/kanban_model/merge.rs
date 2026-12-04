@@ -12,10 +12,10 @@ use starsheets_sync::textmerge::{merge_lines, merge_seq};
 /// Where a card sits: `Some(column)` or `None` for the archive, then its index.
 type Place = (Option<usize>, usize);
 
-pub(super) struct Merged {
-    pub(super) board: Board,
+pub(in crate::home) struct Merged {
+    pub(in crate::home) board: Board,
     /// Titles of cards where both people changed the same line or field: each holds a clash note.
-    pub(super) conflicts: Vec<String>,
+    pub(in crate::home) conflicts: Vec<String>,
 }
 
 /// The same card in two boards: by its id when both have one, else (older boards) by content.
@@ -57,7 +57,7 @@ fn column_props_equal(a: &Column, b: &Column) -> bool {
     a.name == b.name && a.limit == b.limit && a.colour == b.colour
 }
 
-pub(super) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merged {
+pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merged {
     let mut out = theirs.clone();
     let mut conflicts = Vec::new();
 
@@ -172,7 +172,7 @@ fn merge_field(name: &str, base: &str, mine: &str, theirs: &str, notes: &mut Vec
 /// Combines two people's edits to one card (card 172): title, label and due date field by field,
 /// checklist items lined up by their text (a tick and a rename of another item both stay), the
 /// description line by line. Returns the card and whether a real clash wrote a note.
-pub(super) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (Card, bool) {
+pub(in crate::home) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (Card, bool) {
     let mut notes = Vec::new();
     let title = merge_field("Title", &base.title, &mine.title, &theirs.title, &mut notes);
     let label = merge_field("Label", &base.label, &mine.label, &theirs.label, &mut notes);
@@ -205,7 +205,7 @@ pub(super) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (Card, bool
 /// Where an open card panel `(from, index, to)` belongs once `new` replaces `old`: the same card
 /// found again, or (when it vanished) a new card, so the typed text is never dropped.
 /// `None` only when the new board has no columns at all.
-pub(super) fn relocate(old: &Board, new: &Board, (from, index, to): (usize, Option<usize>, usize)) -> Option<(usize, Option<usize>, usize)> {
+pub(in crate::home) fn relocate(old: &Board, new: &Board, (from, index, to): (usize, Option<usize>, usize)) -> Option<(usize, Option<usize>, usize)> {
     let last = new.columns.len().checked_sub(1)?;
     let clamp = |c: usize| c.min(last);
     let found = index.and_then(|i| old.columns.get(from)?.cards.get(i)).and_then(|card| find(new, card));

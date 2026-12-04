@@ -494,6 +494,9 @@ impl Home {
         let mut ftree = std::mem::take(&mut self.photos.ftree);
         let event = foldertree::side_menu(ui, "photos", &mut ftree, menu, |ui| self.photo_new_ui(ui, folder.as_deref(), grid, view_only));
         self.photos.ftree = ftree;
+        // Right-click on a folder row: Star and Rename (card 229).
+        let seen = std::mem::take(&mut self.photos.ftree.row_seen);
+        foldertree::row_menus(seen, |ui, id| self.photo_tree_menu(ui, id));
         // The old target names, so older scripts still find the rows.
         for (_, key, label, _) in &views {
             if let Some(r) = house::target_rect(&ctx, &format!("photos:menu:view:{key}")) {
@@ -518,6 +521,10 @@ impl Home {
                     self.photo_open_tree_folder(&ctx, &path);
                 }
                 ctx.request_repaint();
+            }
+            Some(foldertree::MenuEvent::Folder(foldertree::Event::Rename(id, name))) => {
+                let path = id.strip_prefix("e:").unwrap_or(&id).to_string();
+                self.commit_rename(&ctx, &crate::home::Item::Folder(path), &name, false);
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(_))) | None => {}
             Some(foldertree::MenuEvent::View(key)) => {
@@ -1079,6 +1086,23 @@ mod tests {
             h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
             h.run_steps(3);
         }
+    }
+
+    /// kittest, card 229 in Photos (the same tree code as Drive): right-click a folder row →
+    /// Star stars it; Rename edits the name in the row and Enter renames it.
+    #[test]
+    fn kittest_photos_tree_row_menu_star_and_rename() {
+        use crate::home::sidebar::tests::{recording, row_menu_pick, type_enter};
+        let mut home = photos_family(true);
+        let rec = recording(&mut home);
+        home.photos.ftree.expanded.insert("me".into());
+        let mut h = photos_menu(home);
+        row_menu_pick(&mut h, "photos:tree:row:me/Holidays", "Star");
+        assert!(rec.0.borrow().iter().any(|u| u == "api/folders/star?path=me%2FHolidays"), "{:?}", rec.0.borrow());
+        row_menu_pick(&mut h, "photos:tree:row:me/Holidays", "Rename");
+        assert!(house::targets(&h.ctx).get("photos:tree:rename").is_some(), "the name box shows");
+        type_enter(&mut h, " 2");
+        assert!(rec.0.borrow().iter().any(|u| u == "api/folders/rename?path=me%2FHolidays&name=Holidays%202"), "{:?}", rec.0.borrow());
     }
 
     /// kittest, card 170 step 7: Upload is the first thing in Photos' side menu, above My

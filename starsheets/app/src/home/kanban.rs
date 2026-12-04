@@ -3,111 +3,19 @@
 use std::{cell::RefCell, rc::Rc};
 
 use egui::{Color32, RichText, Ui, vec2};
-use serde::{Deserialize, Serialize};
 use starbase_design::ui as blocks;
 
 use super::{
-    FileRow, Home,
+    Home,
     header::{self, Workspace},
+    items::is_board,
+    kanban_model::{self, Board, Card, CardPosition, Column, merge_notice, new_uid, remote_note, same_card, target},
 };
-mod merge;
 
 use crate::{
     files::{Method, TIMED_OUT, enc, fetch_with_timeout},
     house, theme,
 };
-
-pub(super) fn is_board(name: &str) -> bool {
-    name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("kanban"))
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Board {
-    columns: Vec<Column>,
-    #[serde(default)]
-    numbering: bool,
-    #[serde(default)]
-    last_number: u64,
-    #[serde(default)]
-    archive: Vec<Card>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-struct Column {
-    name: String,
-    limit: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    colour: Option<[u8; 3]>,
-    cards: Vec<Card>,
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-struct Card {
-    /// Stable id, so a merge can tell cards apart (card #112); 0 on boards saved before it.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    uid: u64,
-    title: String,
-    #[serde(default)]
-    number: Option<u64>,
-    description: String,
-    label: String,
-    due: String,
-    checklist: Vec<(bool, String)>,
-}
-
-/// The note after a same-card clash: wraps to the window width, Dismiss on its own line so it is
-/// always reachable (400-640 px windows). Returns true when Dismiss was clicked.
-fn merge_notice(ui: &mut Ui, notice: &str) -> bool {
-    let mut dismiss = false;
-    ui.vertical(|ui| {
-        let label = ui.add(egui::Label::new(notice).wrap());
-        house::target(ui.ctx(), "kanban:merge-notice", label.rect);
-        let ok = ui.add(blocks::secondary_button(theme::look(), "Dismiss note"));
-        dismiss = target(ui, "kanban:merge-notice-ok", ok);
-    });
-    dismiss
-}
-
-/// The "changed by someone else" note inside the card panel; true when Reload was clicked.
-/// Drawn after the footer so it adds space below the buttons instead of pushing them down.
-fn remote_note(ui: &mut Ui, has_remote: bool) -> bool {
-    if !has_remote {
-        return false;
-    }
-    ui.separator();
-    ui.label("Board changed by someone else. Your edits are kept until you reload.");
-    let button = ui.add(blocks::secondary_button(theme::look(), "Reload"));
-    target(ui, "kanban:reload-dialog", button)
-}
-
-fn is_zero(n: &u64) -> bool {
-    *n == 0
-}
-
-fn new_uid() -> u64 {
-    ((js_sys::Math::random() * 2f64.powi(52)) as u64).max(1)
-}
-
-impl Default for Board {
-    fn default() -> Self {
-        Self {
-            numbering: false,
-            last_number: 0,
-            archive: Vec::new(),
-            columns: ["To do", "In progress", "Done"]
-                .into_iter()
-                .map(|name| Column { name: name.into(), limit: None, colour: None, cards: Vec::new() })
-                .collect(),
-        }
-    }
-}
-
-fn target(ui: &Ui, label: &str, response: egui::Response) -> bool {
-    house::target(ui.ctx(), label, response.rect);
-    response.clicked()
-}
-
-type CardPosition = (usize, usize);
 
 struct ColumnEditor {
     index: Option<usize>,
@@ -135,37 +43,6 @@ fn drag_grip(ui: &mut Ui, enabled: bool) -> egui::Response {
         }
     }
     if enabled { response.on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag card") } else { response }
-}
-
-impl Board {
-    fn number_cards(&mut self) {
-        let cards = self.columns.iter_mut().flat_map(|column| &mut column.cards).chain(&mut self.archive);
-        for card in cards {
-            if card.number.is_none()
-                && let Some(number) = self.last_number.checked_add(1)
-            {
-                self.last_number = number;
-                card.number = Some(number);
-            }
-        }
-    }
-
-    fn normalize_numbering(&mut self) {
-        let cards = self.columns.iter().flat_map(|column| &column.cards).chain(&self.archive);
-        self.last_number = self.last_number.max(cards.filter_map(|card| card.number).max().unwrap_or_default());
-        if self.numbering {
-            self.number_cards();
-        }
-    }
-
-    fn move_card(&mut self, (from, index): CardPosition, (to, target): CardPosition) {
-        if from == to && (index == target || index + 1 == target) {
-            return;
-        }
-        let card = self.columns[from].cards.remove(index);
-        let target = if from == to && index < target { target - 1 } else { target };
-        self.columns[to].cards.insert(target, card);
-    }
 }
 
 enum Response {
@@ -217,7 +94,6 @@ pub(super) struct Kanban {
     create_in: Option<String>,
     confirm_close: Option<Workspace>,
     leave_after_save: Option<Workspace>,
-    landing: bool,
     archive_open: bool,
     delete_from_archive: Option<usize>,
     renaming: Option<(CardPosition, String)>,
@@ -308,10 +184,6 @@ pub(super) fn listen_for_history(ctx: &egui::Context) {
 const CARD_WINDOW: &str = "kanban-card";
 /// Width kept free beside a checklist item for its Remove button.
 const CHECKLIST_REMOVE_WIDTH: f32 = 40.0;
-
-fn same_card(a: &Card, b: &Card) -> bool {
-    a.title == b.title && a.description == b.description && a.label == b.label && a.due == b.due && a.checklist == b.checklist
-}
 
 /// What the card panel's two parts (the fields above, the pinned bottom row) share (card 171).
 struct CardFlow<'a> {
@@ -447,7 +319,8 @@ impl Kanban {
                 }
                 Response::Created(id, name, board, version) => {
                     self.writable = true;
-                    set_board_url(Some(&id), false);
+                    // A new history entry, so Back returns to the Kanban home.
+                    set_board_url(Some(&id), true);
                     self.id = id;
                     self.name = name;
                     self.base = Some(board.clone());
@@ -510,11 +383,11 @@ impl Kanban {
         // person's tick, label or due date survives the next Apply.
         if let Some((from, index, to, mut card)) = self.editor.take() {
             let old = self.board.as_ref();
-            let place = old.and_then(|old| merge::relocate(old, &board, (from, index, to)));
+            let place = old.and_then(|old| kanban_model::merge::relocate(old, &board, (from, index, to)));
             match place {
                 Some((column, Some(i), _)) => {
                     if let (Some(base), Some(theirs)) = (&self.editor_base, board.columns.get(column).and_then(|c| c.cards.get(i))) {
-                        let (merged, clash) = merge::merge_card(base, &card, theirs);
+                        let (merged, clash) = kanban_model::merge::merge_card(base, &card, theirs);
                         if clash {
                             self.notice = Some(format!(
                                 "Someone else changed the same lines of the card \"{}\" while you had it open. Both versions are kept: see the [Clash] note in its description.",
@@ -562,7 +435,7 @@ impl Kanban {
     fn merge_in(&mut self, theirs: Board, version: String) {
         let Some(mine) = self.board.clone() else { return self.take_board(theirs, version) };
         let base = self.base.take().unwrap_or_else(|| mine.clone());
-        let merged = merge::merge(&base, &mine, &theirs);
+        let merged = kanban_model::merge::merge(&base, &mine, &theirs);
         if !merged.conflicts.is_empty() {
             let n = merged.conflicts.len();
             self.notice = Some(format!(
@@ -582,7 +455,7 @@ impl Kanban {
     /// Once every few seconds while the tab is showing: read the board and compare its version.
     /// (Co-editing's live channel only carries spreadsheets, and a board is one small file.)
     fn poll(&mut self, ctx: &egui::Context, now: f64) {
-        let idle = self.board.is_some() && !self.landing && !self.id.is_empty() && !self.pending && !self.poll_inflight;
+        let idle = self.board.is_some() && !self.id.is_empty() && !self.pending && !self.poll_inflight;
         if !idle || self.remote.is_some() || now - self.last_poll < POLL_SECONDS || tab_hidden() {
             return;
         }
@@ -658,7 +531,7 @@ impl Kanban {
                 .collect::<Vec<_>>()
         });
         serde_json::json!({
-            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(), "landing": self.landing,
+            "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
             "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "askSave": self.ask_save,
             "cardEdit": self.editor.as_ref().map(|(_, index, _, c)| serde_json::json!({
@@ -1224,18 +1097,17 @@ impl Kanban {
     }
 
     /// Returns a workspace destination after pending board edits finish.
-    fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, boards: &[&FileRow]) -> Option<Workspace> {
+    fn ui(&mut self, ui: &mut Ui, photos: bool) -> Option<Workspace> {
         let reply_ctx = ui.ctx().clone();
         self.accept_reply(&reply_ctx);
         self.accept_poll();
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         self.poll(&ctx, now);
-        if self.board.is_some() && !self.landing {
+        if self.board.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let mut exit = None;
-        let mut open = None;
         let mut save = false;
         egui::Panel::top("kanban_header")
             .show_separator_line(false)
@@ -1250,9 +1122,8 @@ impl Kanban {
                     "kanban",
                     |k, ui| exit = header::workspace(ui, Workspace::Kanban, photos, !k.pending),
                     |k, ui| {
-                        if k.board.is_some() || k.landing {
-                            let hint = if k.landing { "Find boards" } else { "Filter cards" };
-                            header::search(ui, &mut k.filter, "kanban_search", hint, "kanban:search");
+                        if k.board.is_some() {
+                            header::search(ui, &mut k.filter, "kanban_search", "Filter cards", "kanban:search");
                         }
                     },
                     |k, ui| {
@@ -1286,31 +1157,6 @@ impl Kanban {
                 }
                 if self.pending {
                     ui.spinner();
-                }
-                if self.landing {
-                    // The top bar already says "Kanban": no second page title repeating it (card #70).
-                    let look = theme::look();
-                    let new = ui.add_enabled(root.is_some(), blocks::primary_button(look, "New board"));
-                    if target(ui, "kanban:new-board", new) {
-                        self.landing = false;
-                        self.create_in = root.map(str::to_string);
-                    }
-                    let query = self.filter.trim().to_lowercase();
-                    ui.add_space(house::M);
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        for file in boards.iter().filter(|file| file.name.to_lowercase().contains(&query)) {
-                            let title = file.name.strip_suffix(".kanban").unwrap_or(&file.name);
-                            let row = blocks::list_row(ui, look, title, Some(&file.folder), false);
-                            if target(ui, &format!("kanban:open:{}", file.id), row) {
-                                open = Some(*file);
-                            }
-                        }
-                    });
-                    if boards.is_empty() {
-                        blocks::empty_state(ui, look, "No Kanban boards yet", "Make one with New board.", None);
-                    }
-                    return;
                 }
                 if let Some(folder) = self.create_in.clone() {
                     ui.label("Board name");
@@ -1365,10 +1211,6 @@ impl Kanban {
                     self.draw_board(ui);
                 }
             });
-        if let Some(file) = open {
-            set_board_url(Some(&file.id), true);
-            *self = Kanban::open(&ctx, &file.id, &file.name, super::may_edit(&file.role));
-        }
         self.edit_ui(ui);
         self.column_ui(&ctx);
         self.confirm_delete(&ctx);
@@ -1414,9 +1256,19 @@ impl Kanban {
 }
 
 impl Home {
-    pub(super) fn show_kanban_picker(&mut self) {
-        set_board_url(None, false);
-        self.kanban = Some(Kanban { landing: true, ..Kanban::default() });
+    /// The Kanban home is Drive's file-type page for boards (card 235), as for Sheets and Docs.
+    fn show_kanban_home(&mut self) {
+        self.kanban = None;
+        self.navigate(super::View::Kind("board"));
+    }
+
+    /// A board clicked on the Kanban home: opens here, with a new history entry so Back returns to the page.
+    pub(super) fn open_board_from_home(&mut self, ctx: &egui::Context) {
+        if let Some(id) = self.pending_board.take()
+            && self.open_kanban(ctx, &id)
+        {
+            set_board_url(Some(&id), true);
+        }
     }
 
     /// At start-up: remember the board the address names; it opens once the file list has arrived.
@@ -1434,7 +1286,7 @@ impl Home {
         }
     }
 
-    /// Back or Forward: show the board the address now names, or the board list when it names none.
+    /// Back or Forward: show the board the address now names, or the Kanban home when it names none.
     pub(super) fn follow_history(&mut self, ctx: &egui::Context) {
         if !POPPED.with(|p| p.replace(false)) {
             return;
@@ -1447,7 +1299,7 @@ impl Home {
                 }
             }
             (None, Some(open)) if open.board.is_some() || open.pending => {
-                self.show_kanban_picker();
+                self.show_kanban_home();
                 self.refresh(ctx);
             }
             (None, _) => {}
@@ -1456,15 +1308,9 @@ impl Home {
 
     pub(super) fn kanban_ui(&mut self, ui: &mut Ui) {
         let photos = self.can_open_photos();
-        let root = self.mine_root().map(str::to_string);
-        let mut boards = Vec::new();
-        if self.kanban.as_ref().is_some_and(|board| board.landing) {
-            boards.extend(self.files.iter().filter(|f| is_board(&f.name) && self.drive_path(&f.folder)));
-            boards.sort_unstable_by(|a, b| a.name.cmp(&b.name).then(a.folder.cmp(&b.folder)));
-        }
         theme::sync_dark(ui.ctx(), theme::drive_dark());
         let Some(board) = self.kanban.as_mut() else { return };
-        let next = board.ui(ui, photos, root.as_deref(), &boards);
+        let next = board.ui(ui, photos);
         self.top_shown = board.top;
         if let Some(next) = next {
             self.kanban = None;
@@ -1487,21 +1333,6 @@ impl Home {
     }
 }
 
-impl Card {
-    /// Search filter (lower-cased query): text in the title, description or label, or the card's
-    /// number typed as `120` or `#120` (card #120).
-    fn matches(&self, query: &str) -> bool {
-        if query.is_empty() {
-            return true;
-        }
-        let number = query.strip_prefix('#').unwrap_or(query).trim();
-        if !number.is_empty() && self.number.is_some_and(|n| number.parse::<u64>() == Ok(n)) {
-            return true;
-        }
-        [&self.title, &self.description, &self.label].iter().any(|text| text.to_lowercase().contains(query))
-    }
-}
-
 /// For the test hook: the chips a card face shows (label colour, due words and tone, checklist).
 fn card_chips(card: &Card, today: i64) -> serde_json::Value {
     let label = card.label.trim();
@@ -1520,33 +1351,6 @@ fn card_chips(card: &Card, today: i64) -> serde_json::Value {
         "dueTone": tone,
         "checklist": if card.checklist.is_empty() { String::new() } else { format!("{}/{}", card.checklist.iter().filter(|(done, _)| *done).count(), card.checklist.len()) },
     })
-}
-
-#[cfg(test)]
-mod search_tests {
-    use super::*;
-
-    /// Card #120: a card is found by its number, with or without '#', and by text as before.
-    #[test]
-    fn search_finds_card_by_number() {
-        let card = Card { title: "Kanban search".into(), number: Some(120), description: "Find it".into(), ..Default::default() };
-        for (query, found) in [
-            ("120", true),
-            ("#120", true),
-            ("# 120", true),
-            ("12", false),
-            ("121", false),
-            ("#", false),
-            ("kanban", true),
-            ("find", true),
-            ("", true),
-            ("zzz", false),
-        ] {
-            assert_eq!(card.matches(query), found, "query {query:?}");
-        }
-        let unnumbered = Card { title: "Old".into(), ..Default::default() };
-        assert!(!unnumbered.matches("120"));
-    }
 }
 
 #[cfg(test)]
@@ -1665,25 +1469,6 @@ mod panel_layout_tests {
 #[cfg(test)]
 mod notice_tests {
     use super::*;
-
-    /// Card #112: at 640 and 400 px the merge note wraps and Dismiss stays inside the window.
-    #[test]
-    fn merge_notice_wraps_and_dismiss_reachable() {
-        use egui_kittest::Harness;
-        use egui_kittest::kittest::Queryable;
-        let text = "Someone else changed the card \"A fairly long card title here\" at the same time as you. Both versions are kept: yours is the card marked \"(your copy)\".";
-        for width in [640.0, 400.0] {
-            let mut h = Harness::builder().with_size(vec2(width, 300.0)).build_ui(|ui| {
-                merge_notice(ui, text);
-            });
-            h.run();
-            let r = h.get_by_label("Dismiss note").rect();
-            assert!(r.right() <= width && r.left() >= 0.0, "Dismiss off screen at {width}: {r:?}");
-        }
-    }
-
-    /// Card #112: a newer board arriving while the card panel is open must not move "Apply card".
-    /// Real input clicked Apply in the same moment the poll landed and missed about 1 run in 5.
     #[test]
     fn newer_board_does_not_move_apply_card() {
         use egui_kittest::Harness;
