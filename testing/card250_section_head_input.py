@@ -16,7 +16,7 @@ from urllib.parse import quote
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 from starbase_ui import Session
 
-LONG = "Grandma's eightieth birthday party at the village hall, June 2026"  # 64 characters
+LONG = "Grandma's eightieth birthday party at the village hall June 2026"  # 64 characters
 
 
 def main():
