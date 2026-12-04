@@ -317,7 +317,7 @@ impl PhotoMode {
         let mut select = false;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = house::S;
-            let r = ui.add(starbase_design::ui::dropdown_button(&look, crate::icons::icon("sort"), sort.word(), 0.0));
+            let r = ui.add(starbase_design::ui::dropdown_button(look, crate::icons::icon("sort"), sort.word(), 0.0));
             house::target(ctx, "people:faces-sort", r.rect);
             egui::Popup::menu(&r).show(|ui| {
                 house::menu(ui, 200.0);
