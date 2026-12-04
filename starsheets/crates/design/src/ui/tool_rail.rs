@@ -53,7 +53,7 @@ pub fn tool_rail(ui: &mut Ui, look: &Look, rect: Rect, items: &[RailItem], curre
     for (i, item) in items.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left() + pad, y), vec2(rect.width() - 2.0 * pad, TOOL_RAIL_ITEM));
         y += TOOL_RAIL_ITEM + space::XS + 2.0;
-        let id = ui.id().with(("tool_rail", i));
+        let id = ui.scope_id().with(("tool_rail", i));
         let resp = ui.interact(r, id, Sense::click());
         let on = i == current;
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, &item.label));

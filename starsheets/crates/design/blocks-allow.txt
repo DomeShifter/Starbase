@@ -121,8 +121,11 @@ starsheets/app/src/home/notes/wall.rs raw-button 1
 starsheets/app/src/home/notes/wall.rs raw-colour 1
 starsheets/app/src/home/notes/wall.rs raw-radius 1
 starsheets/app/src/home/notes/wall.rs raw-textbox 2
-starsheets/app/src/home/photo_edit.rs raw-colour 11
-starsheets/app/src/home/photo_edit.rs raw-loading 2
+starsheets/app/src/home/photo_edit/mod.rs raw-colour 1
+starsheets/app/src/home/photo_edit/mod.rs raw-loading 2
+starsheets/app/src/home/photo_edit/tests.rs raw-colour 1
+starsheets/app/src/home/photo_edit/light.rs raw-colour 3
+starsheets/app/src/home/photo_edit/crop.rs raw-colour 4
 starsheets/app/src/home/photos.rs raw-colour 5
 starsheets/app/src/home/photos.rs raw-loading 2
 starsheets/app/src/home/photos.rs text-size 1
