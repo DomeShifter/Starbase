@@ -553,3 +553,56 @@ fn cross_disk_items_become_transfer_jobs_two_at_a_time() {
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 189: the server ran out of memory on a 6000-file job because every chunk and every status
+/// poll parsed the whole job file (all jobs' ids and results) again. Now it is read once and kept.
+#[test]
+fn a_big_job_reads_its_job_file_once_not_per_chunk_or_poll() {
+    let (dir, store, ids) = library(2_000);
+    let id = store.create_batch("ann", &ids, &Map::new()).unwrap();
+    snap::DOC_READS.with(|c| c.set(0));
+    let q: HashMap<String, String> = [("who".to_string(), "ann".to_string())].into();
+    let path = ["files".to_string(), "batch".to_string(), id.clone()];
+    let mut steps = 0;
+    loop {
+        // A status poll between chunks, as the app's job bar makes.
+        assert!(store.route_batch("GET", &path, &q, b"").is_ok());
+        if !store.batch_step(&id).unwrap() {
+            break;
+        }
+        steps += 1;
+    }
+    assert_eq!(steps, 10);
+    assert_eq!(snap::DOC_READS.with(std::cell::Cell::get), 0, "the job file was parsed again during the job");
+    // A file written by anything else is still read again (no stale copy).
+    let before = job(&store, &id);
+    assert_eq!(s(&before, "state"), "done");
+    let mut all = store.load_json(&store.batches_path());
+    all[&id]["message"] = json!("from outside");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(store.batches_path(), serde_json::to_vec(&Value::Object(all)).unwrap()).unwrap();
+    assert_eq!(job(&store, &id)["message"], json!("from outside"));
+    assert_eq!(snap::DOC_READS.with(std::cell::Cell::get), 1);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Card 189: the job file was pruned only at server start, so it grew with every job (3.8 MB on a
+/// test server). A new job now drops closed jobs older than KEEP_CLOSED; running and recent stay.
+#[test]
+fn a_new_job_drops_old_closed_jobs_from_the_job_file() {
+    let (dir, store, ids) = library(3);
+    let old = now() as i64 - KEEP_CLOSED - 60;
+    let mut all = Map::new();
+    all.insert("old-done".into(), json!({"state": "done", "ended": old, "ids": ["x"]}));
+    all.insert("old-cancelled".into(), json!({"state": "cancelled", "ended": old}));
+    all.insert("recent-done".into(), json!({"state": "done", "ended": now() as i64 - 30}));
+    all.insert("old-running".into(), json!({"state": "running", "started": old}));
+    fs::write(store.batches_path(), serde_json::to_vec(&Value::Object(all)).unwrap()).unwrap();
+    let id = store.create_batch("ann", &ids, &Map::new()).unwrap();
+    let mut kept: Vec<String> = store.load_json(&store.batches_path()).keys().cloned().collect();
+    kept.sort();
+    let mut want = vec![id, "old-running".to_string(), "recent-done".to_string()];
+    want.sort();
+    assert_eq!(kept, want);
+    let _ = fs::remove_dir_all(dir);
+}
