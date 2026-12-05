@@ -75,7 +75,7 @@ pub fn rich_note_toolbar(ui: &mut Ui, salt: &str, look: &Look, icons: &ToolbarIc
             }
             Place::Menu => menu_row(ui, look, btn.icon.clone(), btn.tip.split(" (").next().unwrap_or(btn.tip), btn.keys, true),
         };
-        r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, btn.name));
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, btn.name));
         if r.clicked() {
             super::request(&ctx, salt, btn.cmd);
             if place == Place::Menu {

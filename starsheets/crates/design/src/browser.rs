@@ -277,6 +277,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn format_chords_are_caught_and_others_left_alone() {
+        assert_eq!(format_chord("b", "KeyB", true, false, false), Some(None));
+        assert_eq!(format_chord("I", "KeyI", true, false, false), Some(None));
+        assert_eq!(format_chord("k", "KeyK", true, false, false), Some(None));
+        // Shift+7 types '/' or '&' depending on the layout: the physical key decides.
+        assert_eq!(format_chord("&", "Digit7", true, true, false), Some(Some(7)));
+        assert_eq!(format_chord("*", "Digit8", true, true, false), Some(Some(8)));
+        assert_eq!(format_chord("(", "Digit9", true, true, false), Some(Some(9)));
+        assert_eq!(format_chord("b", "KeyB", false, false, false), None);
+        assert_eq!(format_chord("b", "KeyB", true, false, true), None);
+        assert_eq!(format_chord("c", "KeyC", true, false, false), None);
+        assert_eq!(format_chord("7", "Digit7", true, false, false), None);
+    }
+
+    #[test]
     fn only_a_bare_f11_is_the_full_screen_key() {
         assert!(is_plain_f11("F11", false, false, false, false));
         assert!(!is_plain_f11("F11", false, false, true, false));

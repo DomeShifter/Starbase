@@ -63,11 +63,8 @@ fn heading_levels_and_back_to_normal() {
 #[test]
 fn list_toggles_only_the_chosen_line() {
     let out = md("one\ntwo\nthree\n", |n| _ = toggle_list(n, p(0, 5), p(0, 5), Para::Bullet));
-    let back = Note::parse(&out);
-    let kinds: Vec<Para> = back.blocks().iter().map(|b| Para::of(&b.kind)).collect();
-    assert!(kinds.contains(&Para::Bullet), "{out:?}");
-    assert!(out.contains("- two"), "{out:?}");
-    assert!(!out.contains("- one") && !out.contains("- three"), "{out:?}");
+    // One line = one line: only "two" becomes an item, no blank lines are added around it.
+    assert_eq!(out, "one\n- two\nthree\n");
 }
 
 #[test]
@@ -102,7 +99,8 @@ fn indent_and_outdent() {
 
 #[test]
 fn autoformat_starts_each_list() {
-    for (typed, want) in [("- ", "- x\n"), ("* ", "* x\n"), ("1. ", "1. x\n"), ("[] ", "- [ ] x\n")] {
+    for (typed, want) in [("- ", "- x"), ("* ", "* x"), ("1. ", "1. x"), ("[] ", "- [ ] x")] {
+        // An empty note has no line end, and a new note keeps it that way (as the writer does for any note).
         let mut n = Note::parse("");
         super::super::ensure_block(&mut n);
         let c = super::super::insert(&mut n, p(0, 0), typed);
@@ -122,9 +120,7 @@ fn autoformat_on_a_second_line_of_a_paragraph() {
     let c = autoformat(&mut n, c).expect("second line");
     assert_eq!(c, p(1, 0));
     super::super::insert(&mut n, c, "item");
-    let out = n.to_markdown();
-    assert!(out.contains("- item"), "{out:?}");
-    assert!(out.starts_with("Intro"), "{out:?}");
+    assert_eq!(n.to_markdown(), "Intro\n- item\n");
 }
 
 #[test]
@@ -134,6 +130,7 @@ fn enter_on_empty_item_ends_the_list() {
     assert_eq!(c, p(1, 0));
     assert!(end_list_item(&mut n, c).is_some());
     assert_eq!(para_at(&n, c), Para::Normal);
+    assert_eq!(n.to_markdown(), "- a\n\n");
     let mut n = Note::parse("- a\n");
     assert!(end_list_item(&mut n, p(0, 1)).is_none());
 }
@@ -144,6 +141,5 @@ fn untouched_blocks_keep_their_bytes() {
     let out = md(src, |n| {
         toggle_mark(n, p(4, 0), p(4, 4), Mark::Bold);
     });
-    assert!(out.starts_with("Intro  with  spaces\n\n*  odd   bullet\n"), "{out:?}");
-    assert!(out.contains("**last**"), "{out:?}");
+    assert_eq!(out, "Intro  with  spaces\n\n*  odd   bullet\n\n**last**  line\n");
 }

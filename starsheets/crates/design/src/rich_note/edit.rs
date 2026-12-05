@@ -491,7 +491,8 @@ fn run(st: &mut State, cmd: Cmd) -> bool {
             if !format::toggle_mark(&mut st.note, a, c, m) {
                 // Only a caret: the next typed text gets (or loses) the look.
                 let mut p = st.pending.unwrap_or_else(|| format::marks_in(&st.note, a, c));
-                m.set(&mut p, !m.get(&p));
+                let on = !m.get(&p);
+                m.set(&mut p, on);
                 st.pending = Some(p);
             }
         }
