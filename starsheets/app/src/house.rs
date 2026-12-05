@@ -207,7 +207,7 @@ struct MenuNav {
 }
 
 fn nav_id() -> egui::Id {
-    egui::Id::new("house_menu_nav")
+    egui::Id::unique("house_menu_nav")
 }
 
 /// What a row learns before it draws: its place and whether it is the highlighted one.
