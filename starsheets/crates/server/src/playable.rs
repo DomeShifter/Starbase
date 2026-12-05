@@ -46,7 +46,10 @@ pub const MAX_CONVERT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const MAX_CONVERT_SECS: f64 = 3.0 * 3600.0;
 /// Repackaging only copies, so it may take bigger files (still at most half the store).
 pub const MAX_REPACK_BYTES: u64 = 16 * 1024 * 1024 * 1024;
-const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// FFprobe is given up on when it makes no progress (no CPU time, no bytes read) for this long...
+const PROBE_STALL: Duration = Duration::from_secs(30);
+/// ...or when it runs this long in all, however busy it looks.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const REPACK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 const CONVERT_TIMEOUT: Duration = Duration::from_secs(8 * 3600);
 const PROBE_MEMORY: libc::rlim_t = 512 * 1024 * 1024;
@@ -242,6 +245,44 @@ fn ffprobe(file: File) -> Result<Probe, String> {
     Ok(parse_probe(&ffprobe_json(file)?))
 }
 
+/// What a running process has used so far: CPU ticks and bytes read (None once it is gone).
+fn progress_of(pid: u32) -> Option<(u64, u64)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // Fields after the ")" that ends the name: state is first, utime and stime are the 12th and 13th.
+    let mut f = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
+    let cpu = f.next()?.parse::<u64>().ok()? + f.next()?.parse::<u64>().ok()?;
+    let read = std::fs::read_to_string(format!("/proc/{pid}/io"))
+        .ok()
+        .and_then(|io| io.lines().find_map(|l| l.strip_prefix("rchar: ")?.trim().parse::<u64>().ok()))
+        .unwrap_or(0);
+    Some((cpu, read))
+}
+
+/// Like `wait`, but a slow machine gets more time: the child is only given up on after `stall`
+/// without progress (it nice-19, idle-I/O, so a busy build machine can starve it for a while), or
+/// after `limit` in all. Killed when late. Ok(success).
+pub(crate) fn wait_progress(child: &mut std::process::Child, stall: Duration, limit: Duration) -> Result<bool, String> {
+    let (start, mut seen, mut last) = (Instant::now(), None, Instant::now());
+    loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(status) => return Ok(status.success()),
+            None => {
+                let now = Instant::now();
+                let p = progress_of(child.id());
+                if p != seen {
+                    (seen, last) = (p, now);
+                }
+                if now.duration_since(last) >= stall || now.duration_since(start) >= limit {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("FFprobe took too long.".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
 /// ffprobe's whole answer (streams and format with their tags), under the probe limits. Also used
 /// for sound-file tags (audiotags.rs).
 pub fn ffprobe_json(mut file: File) -> Result<Value, String> {
@@ -261,7 +302,7 @@ pub fn ffprobe_json(mut file: File) -> Result<Value, String> {
         let _ = stdout.take(4 * 1024 * 1024).read_to_end(&mut bytes);
         bytes
     });
-    let ok = wait(&mut child, Instant::now() + PROBE_TIMEOUT)?;
+    let ok = wait_progress(&mut child, PROBE_STALL, PROBE_TIMEOUT)?;
     let bytes = reader.join().map_err(|_| "Couldn't read FFprobe's answer.")?;
     if !ok {
         return Err("This file can't be read.".into());
