@@ -131,6 +131,8 @@ pub struct Edits {
     pub filter: Option<Filter>,
     /// Red-eye spots, applied first (on the source frame).
     pub red_eye: Vec<RedEye>,
+    /// Hue, Saturation and Brightness per colour range (after the colour sliders, before the filter).
+    pub mix: crate::mix::ColourMix,
 }
 
 impl Default for Edits {
@@ -155,6 +157,7 @@ impl Default for Edits {
             tint: 0,
             filter: None,
             red_eye: Vec::new(),
+            mix: crate::mix::ColourMix::default(),
         }
     }
 }
@@ -199,6 +202,7 @@ impl Edits {
             && self.temperature == 0
             && self.tint == 0
             && self.filter.is_none_or(|f| f.amount == 0.0)
+            && self.mix.is_identity()
     }
 
     /// Checks every range (the same checks JSON input gets).
@@ -241,6 +245,11 @@ impl Edits {
             check_f("red_eye.x", s.x as f64, 0.0, 1.0)?;
             check_f("red_eye.y", s.y as f64, 0.0, 1.0)?;
             check_f("red_eye.r", s.r as f64, 0.001, 0.5)?;
+        }
+        for b in self.mix.0 {
+            if [b.hue, b.saturation, b.brightness].iter().any(|v| !(-MAX_SLIDER..=MAX_SLIDER).contains(v)) {
+                return Err(EditError::new("mix values must be -100..=100"));
+            }
         }
         if let Some(f) = self.filter {
             check_f("filter.amount", f.amount as f64, 0.0, 1.0)?;
@@ -325,6 +334,8 @@ struct RawEdits {
     tint: Option<i64>,
     filter: Option<RawFilter>,
     red_eye: Option<Vec<RawRedEye>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mix: Option<crate::mix::RawMix>,
 }
 
 /// f32 → f64 by its shortest decimal form, so 0.1 is written as 0.1, not 0.10000000149011612.
@@ -408,6 +419,7 @@ impl TryFrom<RawEdits> for Edits {
             tint: slider("tint", r.tint)?,
             filter,
             red_eye,
+            mix: crate::mix::from_raw(r.mix)?,
         };
         e.validate()?;
         Ok(e)
@@ -441,6 +453,7 @@ impl From<Edits> for RawEdits {
             } else {
                 Some(e.red_eye.iter().map(|s| RawRedEye { x: wide(s.x), y: wide(s.y), r: wide(s.r) }).collect())
             },
+            mix: crate::mix::to_raw(&e.mix),
         }
     }
 }

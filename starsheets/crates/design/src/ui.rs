@@ -51,6 +51,8 @@ pub mod date_rail;
 pub mod share_dialog;
 pub mod slider;
 pub mod tool_rail;
+pub mod swatch_row;
+pub use swatch_row::{SWATCH_ROW_HEIGHT, Swatch, SwatchRowOut, swatch_row};
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub use tool_rail::{RailItem, RailOut, TOOL_RAIL_WIDTH, TOOL_RAIL_WIDTH_NARROW, tool_rail, tool_rail_width};
 pub mod version_history;
