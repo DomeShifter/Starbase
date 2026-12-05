@@ -415,6 +415,7 @@ impl Home {
                     count: count(&path),
                     load,
                     has_children: !kids.is_empty(),
+                    colour: self.folder(&path).and_then(|f| f.colour),
                 });
                 for k in kids {
                     stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
@@ -445,6 +446,7 @@ impl Home {
                     count: None,
                     load: foldertree::Load::Ready,
                     has_children: self.folders.iter().any(|f| !f.path.is_empty() && !f.path.contains('/')),
+                    colour: None,
                 });
                 let mut tops: Vec<&str> = self.folders.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty() && !p.contains('/')).collect();
                 tops.sort();
@@ -868,6 +870,23 @@ pub(in crate::home) mod tests {
         let c = nodes.iter().find(|n| n.id == "m:a/b/c").expect("row c");
         assert!(!c.has_children);
         assert_eq!(c.parent.as_deref(), Some("m:a/b"));
+    }
+
+    /// Card 251: a folder's colour reaches its tree row, nested ones too; plain folders stay plain.
+    #[test]
+    fn tree_rows_wear_the_folder_colour() {
+        let mut h = seeded();
+        let red = crate::house::FOLDER_COLOURS[0].1;
+        for f in &mut h.folders {
+            if f.path == "a" || f.path == "a/b" {
+                f.colour = Some(red);
+            }
+        }
+        let nodes = h.tree_nodes();
+        let colour = |id: &str| nodes.iter().find(|n| n.id == id).expect("row").colour;
+        assert_eq!(colour("m:a"), Some(red));
+        assert_eq!(colour("m:a/b"), Some(red));
+        assert_eq!(colour("m:a/b/c"), None);
     }
 
     /// Card 170: the tree's number for a folder and the header's "with subfolders" number come

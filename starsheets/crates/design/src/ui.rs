@@ -712,6 +712,8 @@ pub struct SideRow<'a> {
     /// `Some(open)` draws the open/closed arrow; `None` leaves its 12 px slot empty.
     pub arrow: Option<bool>,
     pub icon: Option<egui::Image<'a>>,
+    /// Draws the icon in this colour instead of the text colour (a coloured folder, card 251).
+    pub icon_colour: Option<Color32>,
     /// A spinner in place of the icon (a retry in flight).
     pub busy: bool,
     pub name: &'a str,
@@ -766,7 +768,12 @@ pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
     if row.busy {
         egui::Spinner::new().size(16.0).color(look.dim).paint_at(ui, icon_r);
     } else if let Some(img) = row.icon {
-        img.tint(if row.bad { look.dim } else { look.text }).paint_at(ui, icon_r);
+        img.tint(match (row.bad, row.icon_colour) {
+            (true, _) => look.dim,
+            (false, Some(c)) => c,
+            _ => look.text,
+        })
+        .paint_at(ui, icon_r);
     }
     let text_x = x + 46.0;
     let right = rect.right() - 10.0;
