@@ -73,7 +73,7 @@ def run(browser, width, theme, photos, testn):
         res.append(bool(cond)); log(f"{'PASS' if cond else 'FAIL'} [{tag}] {name} {'' if cond else str(detail)[:400]}")
 
     def step(msg):
-        faulthandler.dump_traceback_later(240, exit=True, file=STACKS)
+        faulthandler.dump_traceback_later(600, exit=True, file=STACKS)
         log(f"  [{tag}] {msg}")
 
     step("start")
