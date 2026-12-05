@@ -101,6 +101,7 @@ impl History {
         }
     }
 
+    #[cfg(test)]
     fn select(&mut self, id: &str) {
         if self.client.select(id) {
             self.preview = None;
