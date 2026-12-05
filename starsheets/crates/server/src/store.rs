@@ -472,6 +472,7 @@ pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 mod batch;
 mod snap;
 mod transfer;
+pub(crate) use batch::moves::move_items as batch_move_items;
 
 /// The hidden Bin at the top of a server folder (a NAS share mounted at
 /// `<account>/starbase-mounts/<name>`): binning inside a share is a rename on the share's own

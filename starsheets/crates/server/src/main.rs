@@ -1561,11 +1561,33 @@ async fn gate(
             // reports it); the rest go on. `refused` is always set here, never from the request.
             (["files", "batch"], "POST") => {
                 let mut refused = serde_json::Map::new();
-                for id in json["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                // A move (slice 4): every item's folder too, as one Move checks it.
+                let (move_ids, moves) = if json["op"] == "move" { store::batch_move_items(&json) } else { Default::default() };
+                let ids: Vec<&str> = if json["op"] == "move" {
+                    move_ids.iter().map(String::as_str).collect()
+                } else {
+                    json["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+                };
+                for id in ids {
                     let role = a.file_role(id);
                     if role < Role::Edit {
                         let why =
                             if role == Role::None { "There is no such file, or you don't have access to it." } else { "You can only view that." };
+                        refused.insert(id.to_string(), json!(why));
+                        continue;
+                    }
+                    let Some(folder) = moves.get(id).and_then(|m| m["folder"].as_str()) else { continue };
+                    let path = a.file_paths.get(id).cloned().unwrap_or_default();
+                    let why = match store::rel(Some(folder)) {
+                        Err(_) => Some("There is no such folder."),
+                        Ok(f) if a.folder_role(&f) < Role::Edit => Some("You can't add files to that folder."),
+                        // Into someone else's folder: it becomes theirs, so only its owner may.
+                        Ok(f) if store::space_of(&f) != store::space_of(&path) && role < Role::Owner => {
+                            Some("Only its owner can move it into someone else's folder.")
+                        }
+                        Ok(_) => None,
+                    };
+                    if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));
                     }
                 }
@@ -2664,7 +2686,11 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
     let out = handle_inner(State(app), req).await;
     if touches {
-        listcache::changed();
+        if listcache::keeps_visibility(&parts[1..]) {
+            listcache::changed_not_visibility();
+        } else {
+            listcache::changed();
+        }
     }
     out
 }

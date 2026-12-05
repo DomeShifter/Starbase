@@ -74,7 +74,7 @@ fn best_copy_says_why() {
 #[test]
 fn ticks_and_labels() {
     assert_eq!(why_not(true, false, false, false, false, false), None);
-    assert_eq!(why_not(false, false, false, false, false, false), Some("You can only view this one"));
+    assert_eq!(why_not(false, false, false, false, false, false), Some("Stays: shared with you"));
     assert!(why_not(true, true, false, false, false, false).unwrap().contains("album"));
     assert!(why_not(true, false, true, false, false, false).unwrap().contains("starred"));
     assert!(why_not(true, false, false, true, false, false).unwrap().contains("labels"));
