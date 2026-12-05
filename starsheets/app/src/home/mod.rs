@@ -36,6 +36,7 @@ mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
 mod kanban_model;
+mod kanban_save;
 mod kanban_spell;
 mod musicbar;
 mod notes;

@@ -10,6 +10,7 @@ use super::{
     header::{self, Workspace},
     items::is_board,
     kanban_model::{self, Board, Card, CardPosition, Column, merge_notice, new_uid, remote_note, same_card, target},
+    kanban_save,
 };
 
 use crate::{
@@ -512,32 +513,20 @@ impl Kanban {
         // or becomes a new card if that card is gone (card #112).
         // Card 172: the panel's copy is merged field by field with the newer card, so the other
         // person's tick, label or due date survives the next Apply.
-        if let Some((from, index, to, mut card)) = self.editor.take() {
-            let old = self.board.as_ref();
-            let place = old.and_then(|old| kanban_model::merge::relocate(old, &board, (from, index, to)));
-            match place {
-                Some((column, Some(i), _)) => {
-                    if let (Some(base), Some(theirs)) = (&self.editor_base, board.columns.get(column).and_then(|c| c.cards.get(i))) {
-                        let (merged, clash) = kanban_model::merge::merge_card(base, &card, theirs);
-                        if clash {
-                            self.notice = Some(format!(
-                                "Someone else changed the same lines of the card \"{}\" while you had it open. Both versions are kept: see the [Clash] note in its description.",
-                                merged.title
-                            ));
-                        }
-                        card = merged;
-                        self.editor_base = Some(theirs.clone());
-                    }
-                }
-                Some((_, None, _)) if index.is_some() => {
-                    // Card 94: nothing is saved until the user picks Keep as new card or Discard.
-                    let archived = card.uid != 0 && board.archive.iter().any(|c| c.uid == card.uid);
-                    self.gone = Some(if archived { "archived" } else { "removed" });
-                    self.editor_base = None;
-                }
-                _ => {}
+        if let Some(editor) = self.editor.take() {
+            let placed = kanban_save::place_open_card(self.board.as_ref(), &board, editor, self.editor_base.as_ref());
+            if let Some(title) = placed.clash {
+                self.notice = Some(format!(
+                    "Someone else changed the same lines of the card \"{title}\" while you had it open. Both versions are kept: see the [Clash] note in its description."
+                ));
             }
-            self.editor = place.map(|(from, index, to)| (from, index, to, card));
+            if let Some(base) = placed.base {
+                self.editor_base = base;
+            }
+            if placed.gone.is_some() {
+                self.gone = placed.gone;
+            }
+            self.editor = placed.editor;
         }
         if self.delete_from_archive.is_some_and(|i| i >= board.archive.len()) {
             self.delete_from_archive = None;
@@ -568,18 +557,7 @@ impl Kanban {
         // Card 94: the open card's text was copied into `mine` by commit_editor. If someone else
         // archived or removed that card, put its old text back for the merge, so the merge cannot
         // bring the card back; the text stays in the card window until the user chooses.
-        if let Some((_, Some(_), _, open)) = &self.editor
-            && open.uid != 0
-            && !theirs.columns.iter().any(|c| c.cards.iter().any(|k| k.uid == open.uid))
-        {
-            for column in &mut mine.columns {
-                for card in column.cards.iter_mut().filter(|k| k.uid == open.uid) {
-                    if let Some(old) = base.columns.iter().flat_map(|c| c.cards.iter()).find(|k| k.uid == open.uid) {
-                        *card = old.clone();
-                    }
-                }
-            }
-        }
+        kanban_save::keep_gone_card_out(&mut mine, &base, &theirs, self.editor.as_ref());
         let merged = kanban_model::merge::merge(&base, &mine, &theirs);
         if !merged.conflicts.is_empty() {
             let n = merged.conflicts.len();
@@ -983,28 +961,25 @@ impl Kanban {
     /// The card details, in the shared large card window (card 171; was a side panel, card #54).
     /// What the bottom row of the card window says (card 94); `None` for viewers.
     fn save_note(&self) -> Option<blocks::SaveNote> {
-        use blocks::SaveNote;
-        Some(if !self.writable {
-            return None;
-        } else if self.gone.is_some() {
-            SaveNote::ChooseAbove
-        } else if self.ask_unsaved {
-            SaveNote::NotSavedYet
-        } else if self.error.is_some() {
-            SaveNote::Problem
-        } else if self.retries > 0 {
-            SaveNote::Offline
-        } else if self.pending || self.dirty || self.save_timer.waiting() {
-            SaveNote::Saving
-        } else {
-            SaveNote::Saved
-        })
+        self.save_state().note()
+    }
+
+    /// The card window's save state, for the rules in `kanban_save` (card 94).
+    fn save_state(&self) -> kanban_save::SaveState {
+        kanban_save::SaveState {
+            writable: self.writable,
+            gone: self.gone.is_some(),
+            ask_unsaved: self.ask_unsaved,
+            error: self.error.is_some(),
+            retries: self.retries,
+            busy: self.pending || self.dirty || self.save_timer.waiting(),
+        }
     }
 
     /// Typing, a save on its way, a failed save or an unanswered question: leaving the page now
     /// would lose something (the browser's "Leave page?" guard, card 94).
     pub(super) fn unsaved_work(&self) -> bool {
-        self.dirty || self.pending || self.error.is_some() || self.save_timer.waiting() || self.gone.is_some()
+        self.save_state().unsaved_work()
     }
 
     /// Copies the open card's working copy into the board (card 94), so the normal board save sends
@@ -1014,44 +989,16 @@ impl Kanban {
         if self.gone.is_some() || !self.writable {
             return false;
         }
-        let (Some(board), Some((from, index, to, card))) = (&mut self.board, &mut self.editor) else { return false };
-        let at = match *index {
-            Some(i) => {
-                let Some(current) = board.columns.get(*from).and_then(|c| c.cards.get(i)) else { return false };
-                if *from == *to && same_card(current, card) {
-                    self.save_timer.clear();
-                    return false;
-                }
-                if *from == *to {
-                    board.columns[*from].cards[i] = card.clone();
-                    (*from, i)
-                } else {
-                    board.columns[*from].cards.remove(i);
-                    board.columns[*to].cards.push(card.clone());
-                    (*to, board.columns[*to].cards.len() - 1)
-                }
+        let (Some(board), Some(editor)) = (&mut self.board, &mut self.editor) else { return false };
+        match kanban_save::commit_card(board, editor) {
+            kanban_save::Commit::Saved => {}
+            kanban_save::Commit::Unchanged => {
+                self.save_timer.clear();
+                return false;
             }
-            None => {
-                if card.title.trim().is_empty()
-                    && card.description.trim().is_empty()
-                    && card.label.is_empty()
-                    && card.due.is_empty()
-                    && card.checklist.is_empty()
-                {
-                    return false;
-                }
-                if card.uid == 0 {
-                    card.uid = new_uid();
-                }
-                board.columns[*to].cards.push(card.clone());
-                (*to, board.columns[*to].cards.len() - 1)
-            }
-        };
-        if board.numbering {
-            board.number_cards();
-            card.number = board.columns[at.0].cards[at.1].number;
+            kanban_save::Commit::Nothing => return false,
         }
-        (*from, *index) = (at.0, Some(at.1));
+        let card = &editor.3;
         // Base reset: a later merge compares with what this tab last saved, so its own earlier
         // typing never comes back as "theirs" (no clash with yourself).
         self.editor_base = Some(card.clone());
@@ -1089,15 +1036,8 @@ impl Kanban {
     /// that was new is taken off again). Other cards are not touched.
     fn undo_card(&mut self) {
         let (Some((uid, before)), Some(board)) = (self.undo.take(), &mut self.board) else { return };
-        for column in &mut board.columns {
-            if let Some(i) = column.cards.iter().position(|c| c.uid == uid) {
-                match before {
-                    Some(card) => column.cards[i] = card,
-                    None => drop(column.cards.remove(i)),
-                }
-                self.dirty = true;
-                return;
-            }
+        if kanban_save::undo_card(board, uid, before) {
+            self.dirty = true;
         }
     }
 
@@ -1263,8 +1203,7 @@ impl Kanban {
         let left_field = focus != self.last_focus && !first_frame;
         self.last_focus = focus;
         let hidden = ctx.input(|i| i.viewport().focused) == Some(false);
-        let mut commit =
-            self.save_timer.due(now) || hidden || (self.save_timer.waiting() && left_field) || (changed && !ctx.memory(|m| m.focused()).is_some());
+        let mut commit = kanban_save::autosave_due(&self.save_timer, now, hidden, left_field, changed, focus.is_some());
         if retry || keep_trying {
             self.error = None;
             self.retry_at = 0.0;
@@ -1294,7 +1233,7 @@ impl Kanban {
             self.reset_card_state();
             return;
         }
-        if done && (self.error.is_some() || self.retries > 0) {
+        if done && self.save_state().done_keeps_open() {
             // It cannot be saved right now: the card stays open, nothing is dropped.
             self.ask_unsaved = true;
         } else if done || out.dismiss || close {
@@ -1780,200 +1719,6 @@ mod panel_layout_tests {
                 assert!((notes.width() - 650.0).abs() < 30.0 && (notes.height() - 470.0).abs() < 40.0, "notes box about 650x470: {notes:?}");
             }
         }
-    }
-
-    /// Card 94: a harness drawing the card window (and the Undo bar) for `k`.
-    fn card_harness(k: &std::cell::RefCell<Kanban>) -> Harness<'_> {
-        Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(move |ui| {
-            k.borrow_mut().edit_ui(ui);
-            let mut kb = k.borrow_mut();
-            let look = theme::look();
-            let bar = blocks::message_bar(ui.ctx(), look, &mut kb.message);
-            if let Some(r) = bar.action {
-                house::target(ui.ctx(), "kanban:undo", r);
-            }
-            if bar.action_clicked {
-                kb.undo_card();
-            }
-        })
-    }
-
-    fn click(harness: &mut Harness<'_>, name: &str) {
-        let at = house::target_rect(&harness.ctx, name).unwrap_or_else(|| panic!("{name} drawn")).center();
-        harness.event(egui::Event::PointerMoved(at));
-        harness.run();
-        for pressed in [true, false] {
-            harness.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            harness.run();
-        }
-    }
-
-    fn saved_title(k: &std::cell::RefCell<Kanban>) -> String {
-        k.borrow().board.as_ref().unwrap().columns[0].cards[0].title.clone()
-    }
-
-    /// Card 94: every way of closing keeps what was typed (X, Escape, click outside, Done).
-    #[test]
-    fn every_close_keeps_the_typing() {
-        for how in ["x", "escape", "outside", "done"] {
-            let k = kanban();
-            let mut harness = card_harness(&k);
-            harness.run();
-            k.borrow_mut().editor.as_mut().unwrap().3.title = format!("Changed by {how}");
-            harness.run();
-            match how {
-                "x" => click(&mut harness, "kanban:card-close"),
-                "escape" => {
-                    harness.key_press(egui::Key::Escape);
-                    harness.run();
-                }
-                "outside" => {
-                    let at = egui::pos2(5.0, 5.0);
-                    harness.event(egui::Event::PointerMoved(at));
-                    harness.run();
-                    for pressed in [true, false] {
-                        harness.event(egui::Event::PointerButton {
-                            pos: at,
-                            button: egui::PointerButton::Primary,
-                            pressed,
-                            modifiers: egui::Modifiers::NONE,
-                        });
-                        harness.run();
-                    }
-                }
-                _ => click(&mut harness, "kanban:card-done"),
-            }
-            let kb = k.borrow();
-            assert!(kb.editor.is_none(), "{how} closes the card");
-            assert_eq!(kb.board.as_ref().unwrap().columns[0].cards[0].title, format!("Changed by {how}"), "{how} kept the typing");
-            assert!(kb.dirty, "{how}: the board save goes");
-            assert_eq!(kb.message.as_ref().map(|m| m.text.as_str()), Some("Changes saved"), "{how}: Undo bar");
-        }
-    }
-
-    /// Card 94: closing an unchanged card saves nothing and shows no Undo bar; Done is never disabled.
-    #[test]
-    fn closing_unchanged_sends_nothing() {
-        let k = kanban();
-        k.borrow_mut().editor.as_mut().unwrap().3.title.clear();
-        k.borrow_mut().board.as_mut().unwrap().columns[0].cards[0].title.clear();
-        let mut harness = card_harness(&k);
-        harness.run();
-        assert_eq!(k.borrow().save_note(), Some(blocks::SaveNote::Saved));
-        click(&mut harness, "kanban:card-done");
-        assert!(k.borrow().editor.is_none() && !k.borrow().dirty && k.borrow().message.is_none());
-    }
-
-    /// Card 94: typing is saved after a pause without any close, and the base is reset (no clash with yourself).
-    #[test]
-    fn typing_saves_after_a_pause() {
-        let k = kanban();
-        let draft = {
-            let mut kb = k.borrow_mut();
-            let card = &mut kb.editor.as_mut().unwrap().3;
-            card.description.push_str("typed");
-            card.clone()
-        };
-        k.borrow_mut().last_draft = Some(draft);
-        k.borrow_mut().save_timer.touch(0.0);
-        let ctx = egui::Context::default();
-        for t in [0.0, 0.5, 2.5] {
-            let input = egui::RawInput { time: Some(t), ..Default::default() };
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| k.borrow_mut().edit_ui(ui));
-            });
-            let saved = k.borrow().board.as_ref().unwrap().columns[0].cards[0].description.ends_with("typed");
-            assert_eq!(saved, t >= 2.0, "saved at {t}");
-        }
-        let kb = k.borrow();
-        assert!(kb.editor_base.as_ref().unwrap().description.ends_with("typed"), "base reset to the saved card");
-        assert!(kb.editor.is_some(), "still open");
-    }
-
-    /// Card 94: Done while saves fail keeps the card open with Keep trying / Copy my text, never Discard.
-    #[test]
-    fn done_while_offline_keeps_the_card_open() {
-        let k = kanban();
-        k.borrow_mut().retries = 2;
-        let mut harness = card_harness(&k);
-        harness.run();
-        assert_eq!(k.borrow().save_note(), Some(blocks::SaveNote::Offline));
-        k.borrow_mut().editor.as_mut().unwrap().3.title = "Offline edit".into();
-        harness.run();
-        click(&mut harness, "kanban:card-done");
-        assert!(k.borrow().editor.is_some() && k.borrow().ask_unsaved, "stays open and asks");
-        assert_eq!(saved_title(&k), "Offline edit", "kept in the board, keeps trying");
-        assert!(house::target_rect(&harness.ctx, "kanban:card-copy-text").is_some());
-        click(&mut harness, "kanban:card-keep-trying");
-        assert!(!k.borrow().ask_unsaved && k.borrow().editor.is_some());
-    }
-
-    /// Card 94: a failed save shows Retry; Retry clears the error so autosave sends again.
-    #[test]
-    fn error_shows_retry() {
-        let k = kanban();
-        k.borrow_mut().error = Some("Forbidden".into());
-        let mut harness = card_harness(&k);
-        harness.run();
-        assert_eq!(k.borrow().save_note(), Some(blocks::SaveNote::Problem));
-        click(&mut harness, "kanban:card-retry");
-        assert!(k.borrow().error.is_none() && k.borrow().retry_at == 0.0);
-    }
-
-    /// Card 94: Undo on "Changes saved" puts the card back as it was when the window opened.
-    #[test]
-    fn undo_puts_the_card_back() {
-        let k = kanban();
-        let mut harness = card_harness(&k);
-        harness.run();
-        k.borrow_mut().editor.as_mut().unwrap().3.title = "Wrong card".into();
-        harness.run();
-        click(&mut harness, "kanban:card-done");
-        assert_eq!(saved_title(&k), "Wrong card");
-        click(&mut harness, "kanban:undo");
-        assert_eq!(saved_title(&k), "Shared");
-        assert!(k.borrow().dirty);
-    }
-
-    /// Card 94: someone else archived the open card: nothing is saved until the user chooses.
-    #[test]
-    fn gone_card_asks_before_saving() {
-        for keep in [false, true] {
-            let k = kanban();
-            let mut theirs = k.borrow().board.clone().unwrap();
-            let card = theirs.columns[0].cards.remove(0);
-            theirs.archive.push(card);
-            k.borrow_mut().editor.as_mut().unwrap().3.title = "Mine".into();
-            k.borrow_mut().take_board(theirs, "v2".into());
-            assert_eq!(k.borrow().gone, Some("archived"));
-            let mut harness = card_harness(&k);
-            harness.run();
-            harness.key_press(egui::Key::Escape);
-            harness.run();
-            assert!(k.borrow().board.as_ref().unwrap().columns[0].cards.is_empty(), "nothing saved before the answer");
-            click(&mut harness, if keep { "kanban:gone-keep" } else { "kanban:gone-discard" });
-            let kb = k.borrow();
-            let cards = &kb.board.as_ref().unwrap().columns[0].cards;
-            if keep {
-                assert_eq!(cards.len(), 1, "kept as a new card");
-                assert_eq!(cards[0].title, "Mine");
-                assert_ne!(cards[0].uid, 1, "a new card, not the archived one back");
-            } else {
-                assert!(cards.is_empty() && kb.editor.is_none(), "discarded");
-            }
-        }
-    }
-
-    /// Card 94: the leave-page guard is on while typing waits or a save is out.
-    #[test]
-    fn leave_guard_follows_unsaved_work() {
-        let k = kanban();
-        assert!(!k.borrow().unsaved_work());
-        k.borrow_mut().save_timer.touch(1.0);
-        assert!(k.borrow().unsaved_work());
-        k.borrow_mut().save_timer.clear();
-        k.borrow_mut().pending = true;
-        assert!(k.borrow().unsaved_work());
     }
 
     /// Escape in a text box leaves the box only; with nothing focused it still closes the panel.
