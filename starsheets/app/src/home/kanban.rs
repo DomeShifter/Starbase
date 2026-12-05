@@ -310,18 +310,23 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
                 // Leave room for the Remove X: an unbounded field pushed it past the edge (kw104).
                 let item = super::kanban_spell::edit_in_row(ui, &format!("checklist:{i}"), text, CHECKLIST_REMOVE_WIDTH);
                 house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
-                let x = blocks::remove_button(ui, look, "Remove checklist item");
-                if target(ui, &format!("kanban:checklist-remove:{i}"), x) {
-                    remove = Some(i);
+                // A viewer gets no Remove X: nothing offers a change the server would refuse (card 268).
+                if writable {
+                    let x = blocks::remove_button(ui, look, "Remove checklist item");
+                    if target(ui, &format!("kanban:checklist-remove:{i}"), x) {
+                        remove = Some(i);
+                    }
                 }
             });
         }
         if let Some(i) = remove {
             f.card.checklist.remove(i);
         }
-        let add_item = ui.add(house::quiet("+ Add checklist item"));
-        if target(ui, "kanban:add-checklist", add_item) {
-            f.card.checklist.push((false, String::new()));
+        if writable {
+            let add_item = ui.add(house::quiet("+ Add checklist item"));
+            if target(ui, "kanban:add-checklist", add_item) {
+                f.card.checklist.push((false, String::new()));
+            }
         }
     });
     house::target(ui.ctx(), "kanban:card-side", side.response.rect);
@@ -1461,6 +1466,31 @@ mod panel_layout_tests {
     /// Card 171: the card opens as a large centred window (80% wide, at most 1000, 85% high) with
     /// the notes box filling the left part down to the pinned bottom row and the fields in a right
     /// column; below 700 px it fills the window with the fields under the notes.
+    /// Card 268: a viewer's card window offers no checklist add or remove; the owner's does.
+    #[test]
+    fn viewer_card_offers_no_checklist_editing() {
+        for writable in [true, false] {
+            let k = kanban();
+            {
+                let mut b = k.borrow_mut();
+                b.writable = writable;
+                if let Some((_, _, _, card)) = b.editor.as_mut() {
+                    card.checklist = vec![(false, "one".into()), (true, "two".into())];
+                }
+            }
+            let seen = std::cell::RefCell::new((false, false));
+            let mut harness = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| {
+                k.borrow_mut().edit_ui(ui);
+                let c = ui.ctx();
+                *seen.borrow_mut() =
+                    (house::target_rect(c, "kanban:add-checklist").is_some(), house::target_rect(c, "kanban:checklist-remove:0").is_some());
+            });
+            harness.run();
+            harness.run();
+            assert_eq!(*seen.borrow(), (writable, writable), "add/remove shown only to editors (writable={writable})");
+        }
+    }
+
     #[test]
     fn card_window_layout() {
         for (w, h) in [(1280.0, 800.0), (1920.0, 1080.0), (1280.0, 720.0), (640.0, 480.0)] {
