@@ -209,3 +209,155 @@ fn a_job_cut_off_inside_a_chunk_neither_loses_nor_doubles() {
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_dir_all(dir2);
 }
+
+// ---------------------------------------------------------------- slice 3: restore many
+
+/// Bins `ids` with a batch job (stepped here); returns the job's items for a restore-many,
+/// (name in the Bin, original), in id order.
+fn bin_by_batch(store: &Store, ids: &[String]) -> Vec<(String, String)> {
+    let id = store.create_batch("ann", ids, &Map::new()).unwrap();
+    while store.batch_step(&id).unwrap() {}
+    let status = store.batch_status(&id, &job(store, &id));
+    assert_eq!(status["binned"].as_u64(), Some(ids.len() as u64));
+    status["results"].as_array().unwrap().iter().map(|r| (s(r, "bin").to_string(), s(r, "original").to_string())).collect()
+}
+
+fn restore_job(store: &Store, items: &[(String, String)]) -> String {
+    store.create_restore("ann", "ann", items).unwrap()
+}
+
+/// Steps a job to its end here; returns how many chunks it took.
+fn run(store: &Store, id: &str) -> usize {
+    let mut steps = 0;
+    while store.batch_step(id).unwrap() {
+        steps += 1;
+    }
+    steps
+}
+
+#[test]
+fn five_thousand_binned_come_back_with_the_same_ids_at_the_same_paths() {
+    let (dir, store, ids) = library(10_000);
+    let pick: Vec<String> = ids.iter().step_by(2).cloned().collect();
+    let before = store.load_index();
+    let items = bin_by_batch(&store, &pick);
+    assert_eq!(one_place_each(&store, &pick), (5_000, 0));
+    let id = restore_job(&store, &items);
+    SAVES.with(|c| c.set(0));
+    // One chunk per 200 items; per chunk bin.json, index.json and folders.json once each.
+    assert_eq!(run(&store, &id), 25);
+    assert_eq!(SAVES.with(std::cell::Cell::get), 3 * 25);
+    let rec = job(&store, &id);
+    let status = store.batch_status(&id, &rec);
+    assert_eq!((s(&rec, "state"), status["restored"].as_u64(), status["failed"].clone()), ("done", Some(5_000), json!([])));
+    assert_eq!(one_place_each(&store, &pick), (0, 5_000));
+    let after = store.load_index();
+    for fid in &pick {
+        assert_eq!(after.get(fid), before.get(fid), "{fid} back at the same path");
+    }
+    assert_eq!(status["results"][0]["path"], json!(before[&pick[0]]));
+    assert!(store.load_json(&store.bin_index_path()).is_empty(), "no Bin record left");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_taken_name_gets_the_numbered_name_and_refusals_fail_alone() {
+    let (dir, store, ids) = library(10);
+    let solo = store.root.join("ann/Solo");
+    fs::create_dir_all(&solo).unwrap();
+    fs::write(solo.join("s.jpg"), b"y").unwrap();
+    let index = store.synced_index().unwrap();
+    let solo_id = index.iter().find(|(_, p)| *p == "ann/Solo/s.jpg").map(|(i, _)| i.clone()).unwrap();
+    let mut pick = ids[..4].to_vec();
+    pick.push(solo_id.clone());
+    let mut items = bin_by_batch(&store, &pick);
+    // Someone made a new p0.jpg meanwhile; the Solo folder went; one item is claimed elsewhere.
+    let p0 = store.load_index().get(&ids[0]).cloned();
+    assert!(p0.is_none());
+    let first = items[0].1.clone();
+    fs::write(store.full(&first), b"new").unwrap();
+    fs::remove_dir_all(&solo).unwrap();
+    items[2].1 = "ann/Elsewhere/x.jpg".into();
+    items.push(("not-in-the-bin.jpg".into(), String::new()));
+    let id = restore_job(&store, &items);
+    run(&store, &id);
+    let status = store.batch_status(&id, &job(&store, &id));
+    assert_eq!(status["restored"].as_u64(), Some(3));
+    let failed: HashMap<String, String> =
+        status["failed"].as_array().unwrap().iter().map(|f| (s(f, "bin").to_string(), s(f, "why").to_string())).collect();
+    assert_eq!(failed.len(), 3, "{failed:?}");
+    assert!(failed[&items[2].0].contains("isn't in the bin"), "{failed:?}");
+    assert!(failed["not-in-the-bin.jpg"].contains("no longer in the Bin"), "{failed:?}");
+    assert!(failed[&items[4].0].contains("isn't there any more"), "{failed:?}");
+    // The new p0.jpg is untouched; the restored one is p0 (2).jpg with its old id.
+    assert_eq!(fs::read(store.full(&first)).unwrap(), b"new");
+    let numbered = first.replace("p0.jpg", "p0 (2).jpg");
+    assert_eq!(store.load_index().get(&ids[0]), Some(&numbered));
+    assert_eq!(fs::read(store.full(&numbered)).unwrap(), b"x");
+    // The refused ones are still in the Bin, each still restorable on its own.
+    let q: HashMap<String, String> = [("space".to_string(), "ann".to_string()), ("name".to_string(), items[2].0.clone())].into();
+    let mut index = store.load_index();
+    let r = store.route_bin("POST", &["bin".into(), "restore".into()], &q, &mut index);
+    assert!(r.is_ok(), "restore one alone: {:?}", r.err().map(|b| b.msg));
+    assert_eq!(store.load_index().get(&ids[2]).map(String::as_str), Some("ann/Pics/000/p2.jpg"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn restore_many_cancel_and_restarts_leave_each_item_in_one_place() {
+    // Cancel after one chunk: those are back, the rest still in the Bin.
+    let (dir, store, ids) = library(600);
+    let items = bin_by_batch(&store, &ids);
+    let id = restore_job(&store, &items);
+    assert!(store.batch_step(&id).unwrap());
+    let q: HashMap<String, String> = [("who".to_string(), "ann".to_string())].into();
+    let path: Vec<String> = ["files", "batch", &id, "cancel"].iter().map(|s| s.to_string()).collect();
+    assert!(store.route_batch("POST", &path, &q, b"").is_ok());
+    assert!(!store.batch_step(&id).unwrap());
+    assert_eq!(s(&job(&store, &id), "state"), "cancelled");
+    assert_eq!(one_place_each(&store, &ids), (600 - BIN_CHUNK, BIN_CHUNK));
+
+    // Stopped between chunks, then a restart: it finishes.
+    let rest: Vec<(String, String)> = items[BIN_CHUNK..].to_vec();
+    let id = restore_job(&store, &rest);
+    STOP_AFTER.with(|c| c.set(Some(1)));
+    store.spawn_batch(&id);
+    STOP_AFTER.with(|c| c.set(None));
+    let t = std::time::Instant::now();
+    while job(&store, &id)["next"] != json!(BIN_CHUNK) {
+        assert!(t.elapsed().as_secs() < 30);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_batches();
+    }
+    assert_eq!(s(&wait_closed(&store, &id), "state"), "done");
+    assert_eq!(one_place_each(&store, &ids), (0, 600));
+    let before = store.load_index();
+
+    // Cut off inside a chunk, after the moves and before the records: finished at the restart,
+    // and the names reserved for moves that never happened are freed.
+    let items = bin_by_batch(&store, &ids[..300]);
+    let id = restore_job(&store, &items);
+    CRASH_AFTER_RECORD.with(|c| c.set(true));
+    assert!(!store.batch_step(&id).unwrap());
+    CRASH_AFTER_RECORD.with(|c| c.set(false));
+    assert_eq!(job(&store, &id)["chunk"], json!(true));
+    // A move the stop cut off: its item is put back in the Bin by hand, its empty name stays.
+    let (name, original) = items[1].clone();
+    fs::rename(store.full(&original), store.bin("ann").join(&name)).unwrap();
+    fs::write(store.full(&original), b"").unwrap();
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_batches();
+    }
+    let rec = wait_closed(&store, &id);
+    let status = store.batch_status(&id, &rec);
+    assert_eq!((status["restored"].as_u64(), status["failed"].clone()), (Some(300), json!([])));
+    assert_eq!(one_place_each(&store, &ids), (0, 600));
+    assert_eq!(store.load_index().get(&ids[1]), before.get(&ids[1]), "same name, the empty one was freed");
+    assert!(store.load_json(&store.bin_index_path()).is_empty());
+    let _ = fs::remove_dir_all(dir);
+}
