@@ -153,7 +153,7 @@ def main():
             # smoke: wheel, click into a card
             r = tg().get("person:0")
             if r: s.pg.mouse.move(r[0], r[1]); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
-            click("person:0"); rec(f"{tag} smoke: a card opens", s.wait_for(lambda: "people:back" in tg(), 10), "")
+            time.sleep(1); click("person:0"); rec(f"{tag} smoke: a card opens", s.wait_for(lambda: "people:back" in tg(), 10), "")
             click("people:back"); time.sleep(1)
     print(f"{sum(res)}/{len(res)} PASS", flush=True)
     sys.exit(0 if res and all(res) else 1)
