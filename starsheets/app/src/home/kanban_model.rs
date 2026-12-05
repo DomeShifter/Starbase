@@ -161,6 +161,23 @@ impl Card {
     }
 }
 
+/// Card 268: the checklist's Remove and Add buttons are shown only to someone who can save the board.
+/// Here, not in the browser-only card window, so a native test covers it.
+pub fn offers_checklist_changes(writable: bool) -> bool {
+    writable
+}
+
+#[cfg(test)]
+mod viewer_tests {
+    use super::*;
+
+    #[test]
+    fn viewer_card_offers_no_checklist_editing() {
+        assert!(offers_checklist_changes(true));
+        assert!(!offers_checklist_changes(false));
+    }
+}
+
 #[cfg(test)]
 mod search_tests {
     use super::*;
