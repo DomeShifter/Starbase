@@ -158,6 +158,7 @@ async fn shared_folder_opens_when_my_photos_folders_are_picked() {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), &same).unwrap();
     }
+    std::fs::create_dir_all(s.full("bob/Other")).unwrap();
     let _ = s.synced_index().unwrap();
     let dup = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Dup").unwrap().0.clone();
     sharing::update(&s, Item::Folder(&dup), "ann/Dup", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
@@ -181,6 +182,8 @@ async fn shared_folder_opens_when_my_photos_folders_are_picked() {
         assert!(t.elapsed() < Duration::from_secs(60), "shared picture never listed: {}", g.json);
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    // His own space outside his picked folders opens too (the claude account got 403 on its own folder).
+    assert_ne!(get(&app, "/api/photos?folder=bob/Other", Some("bob"), &[]).await.status, 403);
     // Not shared with him: still refused.
     assert_eq!(get(&app, "/api/photos?folder=ann/Private", Some("bob"), &[]).await.status, 403);
     // Duplicates: his own copy and the shared one, the shared one never binnable.

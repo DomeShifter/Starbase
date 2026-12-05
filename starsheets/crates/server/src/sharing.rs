@@ -360,7 +360,13 @@ impl Access {
     /// else's folder shared with me by name (card 261: choosing my own Photos folders must not
     /// hide what other people shared with me, as the Drive shows it).
     pub fn photo_allowed(&self, store: &Store, path: &str) -> bool {
-        crate::mounts::photo_allows(self.photo_root(store), path) || self.shared_with_me_by_name(path)
+        crate::mounts::photo_allows(self.photo_root(store), path) || self.in_my_space(path) || self.shared_with_me_by_name(path)
+    }
+
+    /// My own space is always open to my Photos, whichever folders I picked (card 261).
+    fn in_my_space(&self, path: &str) -> bool {
+        let me = self.me();
+        !me.is_empty() && crate::store::space_of(path) == me && !crate::mounts::private_path(path)
     }
 
     /// A folder (or file) outside my own space that a share naming me covers.
