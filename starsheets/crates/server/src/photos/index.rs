@@ -392,6 +392,23 @@ impl Index {
         Ok(hashes)
     }
 
+    /// Switched-on folders at or inside `from` now live under `to` (card 275). Returns their
+    /// new paths. A switch already at the new path wins.
+    pub fn moved_enabled(&self, from: &str, to: &str) -> rusqlite::Result<Vec<String>> {
+        let fp = format!("{from}/");
+        let n = fp.chars().count() as i64;
+        let mut s = self.conn.prepare("SELECT path FROM folders WHERE path = ?1 OR substr(path, 1, ?3) = ?2")?;
+        let old: Vec<String> = s.query_map(params![from, fp, n], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut moved = Vec::new();
+        for path in old {
+            let new = if path == from { to.to_string() } else { format!("{to}/{}", &path[fp.len()..]) };
+            self.conn.execute("UPDATE OR IGNORE folders SET path = ?2 WHERE path = ?1", params![path, new])?;
+            self.conn.execute("DELETE FROM folders WHERE path = ?1", params![path])?;
+            moved.push(new);
+        }
+        Ok(moved)
+    }
+
     /// The folders Photos is on for.
     pub fn enabled(&self) -> rusqlite::Result<Vec<String>> {
         let mut s = self.conn.prepare_cached("SELECT path FROM folders ORDER BY path")?;

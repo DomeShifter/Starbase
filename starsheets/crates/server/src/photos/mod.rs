@@ -473,11 +473,14 @@ pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
     if from == to {
         return;
     }
-    if let Some(p) = running(store)
-        && let Err(e) = p.db().moved_folder(from, to)
-    {
-        eprintln!("Photos: couldn't follow a folder move: {e}");
+    if let Some(p) = running(store) {
+        if let Err(e) = p.db().moved_folder(from, to) {
+            eprintln!("Photos: couldn't follow a folder move: {e}");
+        }
+        p.folder_renamed(from, to);
     }
+    // Everyone's Photos picks (Settings > Folders) pointing into it follow too.
+    crate::mounts::folder_moved(store, from, to);
 }
 
 /// The folder Photos keeps its index and thumbnails in for `store` ([`pick_cache`]: a local disk,
@@ -674,6 +677,27 @@ impl Photos {
     /// Whether Photos is on for `path` (a folder or a file): it, or a folder above it, is on.
     pub fn covers(&self, path: &str) -> bool {
         self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| inside(path, f))
+    }
+
+    /// A folder Photos is switched on for (or one above it) was renamed or moved (card 275):
+    /// the switch follows it, so Photos stays on for it under the new name.
+    fn folder_renamed(&self, from: &str, to: &str) {
+        let followed = match self.db().moved_enabled(from, to) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Photos: couldn't follow a switched-on folder: {e}");
+                return;
+            }
+        };
+        if followed.is_empty() {
+            return;
+        }
+        if let Ok(list) = self.db().enabled() {
+            *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
+        }
+        for folder in &followed {
+            self.watch_folder(folder);
+        }
     }
 
     /// Turns Photos on for `folder` (by `who`) and starts indexing it.

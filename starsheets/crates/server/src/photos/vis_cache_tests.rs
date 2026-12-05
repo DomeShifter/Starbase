@@ -232,3 +232,81 @@ async fn a_named_picture_moved_between_two_library_folders_keeps_its_name() {
     assert_eq!(rows_of_x(&app), ["ada/Other/x.jpg"]);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Card 275: ada keeps only `pick` in Photos (Settings > Folders), and bob has ada/Pics listed
+/// as a Photos folder of his (as when it is shared with him).
+async fn pick_only(app: &Shared, pick: &str) {
+    assert_eq!(post(app, "/api/library-paths/photos-mode", "ada", json!({"mode": "only"})).await.status, 200);
+    let g = post(app, "/api/library-paths/photos-only", "ada", json!({"path": pick})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let mut prefs = crate::spaces::prefs(&app.store, "bob");
+    prefs.insert("library_paths".into(), json!({"version": 2, "drive": [], "photos": [{"id": "b1", "path": "ada/Pics", "label": ""}], "face_scope": "x"}));
+    crate::spaces::save_prefs(&app.store, "bob", &prefs).unwrap();
+}
+
+/// The Photos folders `who` has listed, and the folders Photos is switched on for.
+async fn picks(app: &Shared, who: &str) -> (Vec<String>, Vec<String>) {
+    let l = get(app, "/api/library-paths", Some(who), &[]).await.json;
+    let mut listed: Vec<String> = ["photos", "photos_only"]
+        .iter()
+        .flat_map(|k| l[*k].as_array().cloned().unwrap_or_default())
+        .filter_map(|e| e["path"].as_str().map(str::to_string))
+        .collect();
+    listed.sort();
+    (listed, service(&app.store).unwrap().with_db(|ix| ix.enabled()).unwrap())
+}
+
+#[tokio::test]
+async fn renaming_the_photos_folder_keeps_it_in_photos_with_its_names() {
+    let (app, root, _) = named_in_trip("vis-root-rename").await;
+    pick_only(&app, "ada/Pics").await;
+    scan(&app);
+    assert_eq!((names(&app, "ada").await, shown(&app, "ada").await), (vec!["Sally".to_string()], 1), "picked");
+    let g = send(&app, "POST", "/api/folders/rename?path=ada%2FPics&name=Photos", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    service(&app.store).unwrap().scan(&[("ada/Photos".to_string(), true)]);
+    assert_eq!(picks(&app, "ada").await, (vec!["ada/Photos".to_string()], vec!["ada/Photos".to_string()]), "the pick and the switch follow");
+    assert_eq!(picks(&app, "bob").await.0, ["ada/Photos"], "bob's listing of it follows too");
+    assert_eq!(names(&app, "ada").await, ["Sally"], "renamed library folder: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows_of_x(&app), ["ada/Photos/Trip/x.jpg"]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn renaming_a_folder_above_the_photos_folder_keeps_it_in_photos_with_its_names() {
+    let (app, root, _) = named_in_trip("vis-parent-rename").await;
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada%2FPics%2FTrip", Some("ada"), &[], "").await.status, 200);
+    pick_only(&app, "ada/Pics/Trip").await;
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    let g = send(&app, "POST", "/api/folders/rename?path=ada%2FPics&name=Albums", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    service(&app.store).unwrap().scan(&[("ada/Albums".to_string(), true)]);
+    let (listed, on) = picks(&app, "ada").await;
+    assert_eq!(listed, ["ada/Albums/Trip"], "the pick inside it follows");
+    assert!(on.contains(&"ada/Albums/Trip".to_string()) && !on.iter().any(|f| f.starts_with("ada/Pics")), "{on:?}");
+    assert_eq!(names(&app, "ada").await, ["Sally"], "parent renamed: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn binning_the_photos_folder_drops_it_and_restoring_brings_it_back() {
+    let (app, root, _) = named_in_trip("vis-root-bin").await;
+    pick_only(&app, "ada/Pics").await;
+    scan(&app);
+    assert_eq!(send(&app, "DELETE", "/api/folders?path=ada%2FPics", Some("ada"), &[], "").await.status, 200);
+    scan(&app);
+    assert_eq!(shown(&app, "ada").await, 0, "binned: gone from Photos");
+    assert_eq!(picks(&app, "ada").await.0, ["ada/Pics"], "the pick isn't moved into the Bin");
+    assert_eq!(send(&app, "POST", "/api/bin/restore?space=ada&name=Pics", Some("ada"), &[], "").await.status, 200);
+    scan(&app);
+    let t = Instant::now();
+    while shown(&app, "ada").await == 0 && t.elapsed() < Duration::from_secs(60) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(shown(&app, "ada").await, 1, "restored: back in Photos");
+    println!("restore names: {:?}", names(&app, "ada").await);
+    let _ = std::fs::remove_dir_all(root);
+}

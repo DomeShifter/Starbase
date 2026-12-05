@@ -737,6 +737,36 @@ fn change<T>(store: &Store, user: &User, table: &MountTable, edit: impl FnOnce(&
     Ok(done)
 }
 
+/// A folder the Drive renamed or moved (card 275): every account's Photos picks at or inside
+/// `from` (its own, or one shared with it) now point at `to`, so Photos keeps showing it.
+/// Only stored lists change; one that can't be written is reported and left as it was.
+pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
+    if !store.spaces || from == to {
+        return;
+    }
+    for user in crate::auth::users(store) {
+        let mut prefs = spaces::prefs(store, &user.username);
+        let Some(Value::Object(lists)) = prefs.get_mut(PATHS) else { continue };
+        let mut changed = false;
+        for key in ["photos", "photos_only"] {
+            let Some(Value::Array(entries)) = lists.get_mut(key) else { continue };
+            for entry in entries.iter_mut() {
+                let Some(Value::String(path)) = entry.get_mut("path") else { continue };
+                if path == from {
+                    *path = to.to_string();
+                    changed = true;
+                } else if let Some(tail) = path.strip_prefix(&format!("{from}/")) {
+                    *path = format!("{to}/{tail}");
+                    changed = true;
+                }
+            }
+        }
+        if changed && let Err(e) = spaces::save_prefs(store, &user.username, &prefs) {
+            eprintln!("Photos: couldn't move {}'s Photos folders: {e}", user.username);
+        }
+    }
+}
+
 /// Card 170 dry run: the same checks as an add (or a change of entry `skip`), without writing.
 /// Ok = it can be saved as it is; errors are the same 400/409 refusals the real save gives.
 pub fn check_only(store: &Store, user: &User, kind: Kind, skip: Option<&str>, path: &str) -> io::Result<()> {
