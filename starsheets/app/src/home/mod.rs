@@ -600,16 +600,57 @@ fn refresh_after(_: Vec<u8>) -> Reply {
     Reply::Refresh
 }
 
-/// A white page picture recoloured for the dark look: white becomes the dark card colour and dark ink
-/// becomes the dark text colour (lightness flipped), both from the shared design crate.
+/// How Drive shows a file's preview picture in the current theme (card 258: a picture inside a file
+/// is never recoloured, only the page and its text follow dark mode).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PreviewLook {
+    /// As the server sends it: light mode; photos, videos and PDFs; and slides, whose look
+    /// (background and pictures) is the slide's own design.
+    AsIs,
+    /// A document in dark: StarDocs draws a dark copy of its page (dark paper, light text, its
+    /// pictures untouched) and the server sends that one (`?dark=1`). An older document without
+    /// one shows its light page until it is next saved, never a recoloured one.
+    DarkCopy,
+    /// A spreadsheet or board in dark: the server draws only cells, text and column colours on
+    /// white (never a picture), so the picture is recoloured here.
+    Recolour,
+}
+
+fn preview_look(name: &str, dark: bool) -> PreviewLook {
+    match items::file_kind(name) {
+        _ if !dark => PreviewLook::AsIs,
+        "doc" if crate::store::is_slides(name) => PreviewLook::AsIs,
+        "doc" => PreviewLook::DarkCopy,
+        "sheet" => PreviewLook::Recolour,
+        _ if items::is_board(name) => PreviewLook::Recolour,
+        _ => PreviewLook::AsIs,
+    }
+}
+
+fn shown_picture(look: PreviewLook, img: egui::ColorImage) -> egui::ColorImage {
+    if look == PreviewLook::Recolour { dark_page_picture(img) } else { img }
+}
+
+/// A white sheet or board picture recoloured for the dark look: white becomes the dark card colour
+/// and dark ink the dark text colour (lightness flipped), both from the shared design crate;
+/// coloured pixels (cell fills, column colours) keep their colours.
 fn dark_page_picture(mut img: egui::ColorImage) -> egui::ColorImage {
     let (bg, ink) = (theme::card(), theme::text());
     for px in img.pixels.iter_mut() {
-        let [r, g, b, a] = px.to_srgba_unmultiplied();
-        let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
-        *px = bg.lerp_to_gamma(ink, 1.0 - light).gamma_multiply(a as f32 / 255.0);
+        *px = dark_pixel(*px, bg, ink);
     }
     img
+}
+
+/// One page pixel for the dark look: the flipped neutral colour, blended back to the original as the
+/// pixel gets more colourful (full original from a spread of about a quarter of the range).
+fn dark_pixel(own: egui::Color32, bg: egui::Color32, ink: egui::Color32) -> egui::Color32 {
+    let [r, g, b, a] = own.to_srgba_unmultiplied();
+    let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+    let flipped = bg.lerp_to_gamma(ink, 1.0 - light);
+    let spread = (r.max(g).max(b) - r.min(g).min(b)) as f32 / 255.0;
+    let keep = (spread * 4.0).clamp(0.0, 1.0);
+    flipped.lerp_to_gamma(own, keep).gamma_multiply(a as f32 / 255.0)
 }
 
 fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -1938,10 +1979,9 @@ impl Home {
         if items::opens_as(&f.name) != items::Opens::Editor && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf") {
             return;
         }
-        // A page picture (sheet, doc, slides, notes, board) is drawn on white: in dark it is recoloured,
-        // so the light and dark pictures are kept apart and a theme switch fetches again.
-        let dark_page = theme::photo_dark() && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf");
-        let key = if dark_page { format!("{}#dark", f.version) } else { f.version.clone() };
+        // In dark the light and dark pictures are kept apart, so a theme switch fetches again.
+        let look = preview_look(&f.name, theme::photo_dark());
+        let key = if look == PreviewLook::AsIs { f.version.clone() } else { format!("{}#dark", f.version) };
         if self.thumbs.get(&f.id).is_some_and(|(v, _)| *v == key) || self.fetching >= THUMBS_AT_ONCE {
             return;
         }
@@ -1954,7 +1994,7 @@ impl Home {
         self.fetching += 1;
         let (id, version) = (f.id.clone(), key);
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
-        let url = format!("api/files/{id}/thumb");
+        let url = if look == PreviewLook::DarkCopy { format!("api/files/{id}/thumb?dark=1") } else { format!("api/files/{id}/thumb") };
         self.store.call(
             ctx,
             Method::Get,
@@ -1962,7 +2002,7 @@ impl Home {
             None,
             Box::new(move |answer| {
                 let img = match answer {
-                    Ok((200, bytes)) => decode_png(&bytes).map(|img| if dark_page { dark_page_picture(img) } else { img }),
+                    Ok((200, bytes)) => decode_png(&bytes).map(|img| shown_picture(look, img)),
                     _ => None,
                 };
                 inbox.borrow_mut().push(Reply::Thumb(id, version, img));
@@ -2854,5 +2894,44 @@ mod card200_top_bar_tests {
         {
             assert!(!src.contains(gone), "{file} still draws the Photos mode button");
         }
+    }
+}
+
+#[cfg(test)]
+mod dark_picture_tests {
+    use super::{PreviewLook, dark_page_picture, preview_look, shown_picture};
+
+    /// Card 258: a document's or slide's picture is never recoloured in dark: a grey photo inside it
+    /// (black and white, a screenshot) keeps its real look. Documents ask for StarDocs' dark copy.
+    #[test]
+    fn pictures_inside_files_are_never_flipped() {
+        let grey_photo = egui::ColorImage::from_rgb([4, 1], &[30, 30, 30, 90, 90, 90, 160, 160, 160, 240, 240, 240]);
+        for (name, look) in [
+            ("Letter.docx", PreviewLook::DarkCopy),
+            ("Notes.odt", PreviewLook::DarkCopy),
+            ("Deck.pptx", PreviewLook::AsIs),
+            ("Cat.jpg", PreviewLook::AsIs),
+            ("Scan.pdf", PreviewLook::AsIs),
+        ] {
+            assert_eq!(preview_look(name, true), look, "{name}");
+            assert_eq!(shown_picture(look, grey_photo.clone()).pixels, grey_photo.pixels, "{name}: the grey photo kept");
+        }
+        for name in ["Letter.docx", "Deck.pptx", "a.xlsx", "Plan.kanban"] {
+            assert_eq!(preview_look(name, false), PreviewLook::AsIs, "{name}: light mode unchanged");
+        }
+    }
+
+    /// Spreadsheets and boards (cells and text only) are recoloured: white paper becomes the card
+    /// colour, coloured fills keep their colours.
+    #[test]
+    fn sheet_pictures_follow_dark_mode() {
+        assert_eq!(preview_look("a.xlsx", true), PreviewLook::Recolour);
+        assert_eq!(preview_look("Plan.kanban", true), PreviewLook::Recolour);
+        let rgb = [255, 255, 255, 230, 190, 40, 60, 140, 50];
+        let before = egui::ColorImage::from_rgb([3, 1], &rgb);
+        let img = dark_page_picture(before.clone());
+        assert_eq!(img.pixels[0], crate::theme::card(), "white paper becomes the card colour");
+        assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
+        assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
     }
 }

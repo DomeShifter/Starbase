@@ -2220,7 +2220,9 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
 
 /// GET /api/files/ID/thumb: the file's preview picture (thumbs.rs), drawn if there isn't one for
 /// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
-async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap) -> Response<Body> {
+/// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
+/// pictures untouched: card 258), else the light one.
+async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, dark: bool) -> Response<Body> {
     /// Draws one picture (run on a blocking thread).
     type DrawJob = Box<dyn FnOnce(&App) -> Result<Vec<u8>, String> + Send>;
     enum Got {
@@ -2241,6 +2243,9 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         let media = photos::media_of(&path);
         if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
             return Ok(Got::Video(path, version));
+        }
+        if let Some(png) = dark.then(|| thumbs::cached_look(&app.store, &f2, &version, true)).flatten() {
+            return Ok(Got::Have(png, format!("{version}/dark")));
         }
         if let Some(png) = thumbs::cached(&app.store, &f2, &version) {
             return Ok(Got::Have(png, version));
@@ -2352,16 +2357,18 @@ async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) 
 }
 
 /// PUT /api/files/ID/thumb?version=V: StarDocs' picture of the top of page 1 of document ID,
-/// taken right after saving version V (thumbs::take says what's refused).
+/// taken right after saving version V (thumbs::take says what's refused). `&dark=1`: the same
+/// picture drawn for dark mode, kept beside the light one.
 async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
     let version = q.get("version").cloned().unwrap_or_default();
+    let dark = q.get("dark").is_some_and(|v| v == "1");
     let r = blocking(app, move |a| {
         let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
         let path = a.store.path_of(&file).ok().flatten();
         match path {
             None if role == sharing::Role::None => Err(Bad::new(403, "You don't have access to that.")),
             None => Err(Bad::new(404, "no such file")),
-            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body),
+            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body, dark),
         }
     })
     .await;
@@ -2853,7 +2860,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return add_sheets(&app, me, p[1].clone(), &q, body).await;
     }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "thumb" {
-        return thumb(&app, me, p[1].clone(), &headers).await;
+        return thumb(&app, me, p[1].clone(), &headers, q.get("dark").is_some_and(|v| v == "1")).await;
     }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "picture" {
         let size = if q.get("size").is_some_and(|v| v == "256") { 256 } else { 1024 };
