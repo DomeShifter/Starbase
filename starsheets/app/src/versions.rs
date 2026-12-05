@@ -1,154 +1,54 @@
-//! File › Version history (card 151): the shared panel from `starbase_design` (the same one
-//! Docs, Slides and Drive use). The open spreadsheet stays on the page; picking an older version
-//! shows it read only in its place, with a bar on top (date, name, Make a copy, Restore) and the
-//! "Read only" strip. People who can only view see the list and the preview but cannot restore
-//! or name (the server says so in `can_restore`; never guessed here). After a restore the page
-//! shows "Restored … Undo"; Undo restores the "Before restore" version the server kept.
+//! File › Version history (card 151, shared client card 163): the shared panel from
+//! `starbase_design` (the same one Docs, Slides and Drive use) and the shared client behind it
+//! (`version_client`: reading the server's reply, rows, dates, the requests, the restore/undo
+//! rules). The open spreadsheet stays on the page; picking an older version shows it read only
+//! in its place, with a bar on top (date, name, Make a copy, Restore) and the "Read only" strip.
+//! People who can only view see the list and the preview but cannot restore or name (the server
+//! says so in `can_restore`; never guessed here). After a restore the page shows "Restored …
+//! Undo"; Undo restores the "Before restore" version the server kept.
 //!
-//! This module is the view only: what it asks for ([`Ask`]) is carried out by files.rs through
-//! the server (`GET api/files/<id>/history[?before=<v>]`, `GET …/versions/<v>`,
-//! `POST …/versions/<v>/name?name=`, `POST …/versions/<v>/restore`).
+//! What stays here is Sheets' own: the preview of a version as a read-only spreadsheet and the
+//! "Restored" message kept across the reload. What the view asks for ([`Req`]) is carried out by
+//! files.rs through the server (URLs from `version_client::request`).
+
+use std::ops::{Deref, DerefMut};
 
 use egui::Ui;
 use gridcraft_ui_egui::SheetApp;
-use serde_json::Value;
-use starbase_design::ui::version_history::{self as vh, Action, HistoryState, Mark, VersionRow, Ymd};
+pub use starbase_design::ui::version_client::{CURRENT, Req};
+use starbase_design::ui::version_client::{Client, Listing};
+use starbase_design::ui::version_history::{self as vh};
 
 use crate::{house, theme};
 
-/// The id the server gives the file as it is now.
-pub const CURRENT: &str = "current";
-/// The `auto` mark the server puts on the version it keeps just before a restore.
-pub const BEFORE_RESTORE: &str = "before-restore";
-
-/// One version: [`CURRENT`] or the server's id for an earlier one.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Version {
-    pub id: String,
-    /// When this content was saved (Unix seconds).
-    pub saved: i64,
-    /// Who saved it (username; empty when unknown).
-    pub author: String,
-    /// The name given to it, if any.
-    pub name: String,
-    /// It was made by restoring the version saved then (Unix seconds).
-    pub restored_from: Option<i64>,
-    /// "before-restore" for the version kept just before a restore.
-    pub auto: String,
-    /// "Edited 14 cells"; empty for versions saved before summaries existed.
-    pub summary: String,
-}
-
-impl Version {
-    fn from_json(id: &str, v: &Value) -> Self {
-        // The server sends the author's saved account colour: the dot then matches their avatar.
-        starbase_design::ui::know_person(v["author"].as_str().unwrap_or(""), v["colour"].as_str().unwrap_or(""));
-        let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
-        Version {
-            id: id.to_string(),
-            saved: v["saved"].as_i64().unwrap_or(0),
-            author: s("author"),
-            name: s("name"),
-            restored_from: v["restored_from"].as_i64(),
-            auto: s("auto"),
-            summary: s("summary"),
-        }
-    }
-
-    /// The version as the shared panel shows it; `v` is its place in the list (0 = current).
-    fn row(&self, v: u64) -> VersionRow {
-        let (y, m, d, h, mi) = parts(self.saved);
-        let mark = if self.id == CURRENT {
-            Mark::Current
-        } else if self.auto == BEFORE_RESTORE {
-            Mark::BeforeRestore
-        } else if !self.name.is_empty() {
-            Mark::Named
-        } else {
-            Mark::Saved
-        };
-        VersionRow {
-            v,
-            date: Ymd::new(i32::try_from(y).unwrap_or(1970), u8::try_from(m).unwrap_or(1), u8::try_from(d).unwrap_or(1)),
-            time: format!("{h:02}:{mi:02}"),
-            who: if self.author.is_empty() { "Someone".into() } else { self.author.clone() },
-            name: (!self.name.is_empty()).then(|| self.name.clone()),
-            summary: (!self.summary.is_empty()).then(|| self.summary.clone()),
-            mark,
-        }
-    }
-}
-
-/// One page of the server's history reply.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Page {
-    /// The current version first (first page only), then earlier ones, newest first.
-    pub list: Vec<Version>,
-    /// Older versions are left (`history?before=`).
-    pub more: bool,
-    pub can_restore: bool,
-}
-
-/// The server's history reply.
-pub fn parse(v: &Value) -> Page {
-    let mut list = vec![Version::from_json(CURRENT, &v["current"])];
-    for e in v["versions"].as_array().into_iter().flatten() {
-        if let Some(id) = e["v"].as_str() {
-            list.push(Version::from_json(id, e));
-        }
-    }
-    // Older servers had no flag and refused viewers outright: there, a reply means an editor.
-    Page { list, more: v["more"].as_bool().unwrap_or(false), can_restore: v["can_restore"].as_bool().unwrap_or(true) }
-}
-
-/// What the view asks files.rs to do.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Ask {
-    /// Fetch the list (first page).
-    Load,
-    /// Fetch the versions older than this one.
-    More(String),
-    /// Show this version (read-only), [`CURRENT`] for the file as it is now.
-    Show(String),
-    Restore(String),
-    Copy(String),
-    /// Name a version ([`CURRENT`] for the file as it is now); an empty name removes it.
-    Name(String, String),
-    /// Undo the last restore: restore the newest "Before restore" version.
-    Undo,
-    /// Back to editing.
-    Close,
-}
-
 pub struct History {
-    /// History mode is on (the panel, or on a narrow window the preview with "‹ Versions").
-    pub open: bool,
-    /// `None` while loading.
-    pub list: Option<Vec<Version>>,
+    /// What the apps share: the list, the selection, the panel state, the requests.
+    client: Client,
     pub error: Option<String>,
-    /// The version shown ([`CURRENT`] = the file as it is now).
-    pub selected: String,
     /// The shown version as a read-only spreadsheet; `None` while it loads.
     pub preview: Option<SheetApp>,
-    /// The shared panel's state (selection by place in [`Self::list`]).
-    pub panel: HistoryState,
     /// The preview's sheet tabs.
     bottom: crate::bottom::Bottom,
-    asks: Vec<Ask>,
+}
+
+impl Deref for History {
+    type Target = Client;
+    fn deref(&self) -> &Client {
+        &self.client
+    }
+}
+
+impl DerefMut for History {
+    fn deref_mut(&mut self) -> &mut Client {
+        &mut self.client
+    }
 }
 
 impl Default for History {
     fn default() -> Self {
-        History {
-            open: false,
-            list: None,
-            error: None,
-            selected: String::new(),
-            preview: None,
-            panel: HistoryState { toast: take_toast(), ..HistoryState::new(today()) },
-            bottom: Default::default(),
-            asks: Vec::new(),
-        }
+        let mut client = Client::default();
+        client.panel.toast = take_toast();
+        History { client, error: None, preview: None, bottom: Default::default() }
     }
 }
 
@@ -181,143 +81,49 @@ fn take_toast() -> Option<String> {
     None
 }
 
-fn today() -> Ymd {
-    let (y, m, d, ..) = parts(now());
-    Ymd::new(i32::try_from(y).unwrap_or(1970), u8::try_from(m).unwrap_or(1), u8::try_from(d).unwrap_or(1))
-}
-
 impl History {
     /// File › Version history (and the clock beside Share).
     pub fn show(&mut self) {
-        let toast = self.panel.toast.take();
-        *self = History { open: true, selected: CURRENT.to_string(), asks: vec![Ask::Load, Ask::Show(CURRENT.into())], ..History::default() };
-        self.panel.open = true;
-        self.panel.selected = Some(0);
-        self.panel.toast = toast;
+        self.client.show();
+        self.error = None;
+        self.preview = None;
     }
 
-    /// The server's answer to [`Ask::Load`] (`more` = false) or [`Ask::More`] (`more` = true).
-    pub fn loaded(&mut self, page: Result<Page, String>, more: bool) {
-        self.panel.error = false;
-        match page {
-            Ok(p) => {
-                self.panel.has_more = p.more;
-                self.panel.can_restore = p.can_restore;
-                let list = match (more, self.list.take()) {
-                    (true, Some(mut l)) => {
-                        l.extend(p.list.into_iter().filter(|v| v.id != CURRENT));
-                        l
-                    }
-                    _ => p.list,
-                };
-                self.list = Some(list);
-                self.error = None;
-                if !self.list.iter().flatten().any(|v| v.id == self.selected) {
-                    self.select(CURRENT);
-                }
-                self.sync_selected();
-            }
-            Err(e) => {
-                if !more {
-                    self.list = Some(Vec::new());
-                }
-                self.panel.error = true;
-                self.error = Some(e);
-            }
+    /// The server's answer to [`Req::Load`] (`more` = false) or [`Req::More`] (`more` = true).
+    pub fn loaded(&mut self, page: Result<Listing, String>, more: bool) {
+        let before = self.client.selected.clone();
+        match self.client.loaded(page, more) {
+            None => self.error = None,
+            Some(e) => self.error = Some(e),
         }
-    }
-
-    /// What the view asked for since last time.
-    pub fn take_asks(&mut self) -> Vec<Ask> {
-        std::mem::take(&mut self.asks)
-    }
-
-    fn id_of(&self, v: u64) -> Option<String> {
-        self.list.as_ref()?.get(usize::try_from(v).ok()?).map(|x| x.id.clone())
-    }
-
-    fn sync_selected(&mut self) {
-        let at = self.list.iter().flatten().position(|v| v.id == self.selected);
-        self.panel.selected = at.map(|i| i as u64);
-    }
-
-    fn select(&mut self, id: &str) {
-        if self.selected != id {
-            self.selected = id.to_string();
+        if self.client.selected != before {
             self.preview = None;
-            self.asks.push(Ask::Show(id.to_string()));
         }
-        self.sync_selected();
+    }
+
+    #[cfg(test)]
+    fn select(&mut self, id: &str) {
+        if self.client.select(id) {
+            self.preview = None;
+        }
     }
 
     pub fn close(&mut self) {
-        self.open = false;
-        self.panel.open = false;
-        self.panel.preview = false;
-        self.panel.menu = None;
-        self.panel.naming = None;
+        self.client.close();
         self.preview = None;
-        self.asks.push(Ask::Close);
     }
 
     /// A restore went through: back to editing, with "Restored … Undo" on the page.
     pub fn restored(&mut self, id: &str) {
-        let row = self.list.iter().flatten().position(|v| v.id == id).and_then(|i| self.list.as_ref().map(|l| l[i].row(i as u64)));
-        self.close();
-        self.asks.clear();
-        match row {
-            Some(r) => self.panel.restored(&r),
-            None => self.panel.toast = Some(String::new()),
-        }
-        keep_toast(self.panel.toast.as_deref().unwrap_or(""));
+        let toast = self.client.restored(id);
+        self.preview = None;
+        keep_toast(&toast);
     }
 
-    /// The panel's rows, newest first.
-    pub fn rows(&self) -> Vec<VersionRow> {
-        self.list.iter().flatten().enumerate().map(|(i, v)| v.row(i as u64)).collect()
-    }
-
-    /// Turn what the panel reported into asks.
-    pub fn act(&mut self, actions: Vec<Action>) {
-        for a in actions {
-            match a {
-                Action::Select(v) | Action::Compare(v) => {
-                    if let Some(id) = self.id_of(v) {
-                        self.select(&id);
-                    }
-                    if matches!(a, Action::Compare(_)) {
-                        self.panel.show_changes = true;
-                    }
-                }
-                Action::Restore(v) if self.panel.can_restore => {
-                    if let Some(id) = self.id_of(v).filter(|id| id != CURRENT) {
-                        self.panel.restoring = true;
-                        self.asks.push(Ask::Restore(id));
-                    }
-                }
-                Action::Name(v, name) if self.panel.can_restore => {
-                    if let Some(id) = self.id_of(v) {
-                        self.asks.push(Ask::Name(id, name.trim().to_string()));
-                    }
-                }
-                Action::Copy(v) => {
-                    if let Some(id) = self.id_of(v) {
-                        self.asks.push(Ask::Copy(id));
-                    }
-                }
-                Action::Close => self.close(),
-                Action::LoadMore => {
-                    if let Some(last) = self.list.iter().flatten().last().filter(|v| v.id != CURRENT) {
-                        self.asks.push(Ask::More(last.id.clone()));
-                    }
-                }
-                Action::Retry => self.asks.push(Ask::Load),
-                Action::Undo => self.asks.push(Ask::Undo),
-                Action::ShowChanges(on) => self.panel.show_changes = on,
-                Action::Restore(_) | Action::Name(..) => {}
-                // Upload/Download of a picked version are Drive-only (the editors never offer them).
-                Action::Upload | Action::Download(_) => {}
-            }
+    /// Turn what the panel reported into requests.
+    pub fn act(&mut self, actions: Vec<vh::Action>) {
+        if self.client.act(actions) || !self.client.open {
+            self.preview = None;
         }
     }
 
@@ -383,161 +189,29 @@ impl History {
     }
 }
 
-const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-
-/// (year, month 1-12, day, hour, minute) in the browser's time zone (UTC elsewhere).
-fn parts(secs: i64) -> (i64, i64, i64, i64, i64) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let t = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(secs as f64 * 1000.0));
-        (i64::from(t.get_full_year()), i64::from(t.get_month()) + 1, i64::from(t.get_date()), i64::from(t.get_hours()), i64::from(t.get_minutes()))
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-        let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        (yoe + era * 400 + i64::from(m <= 2), m, d, rem / 3600, rem % 3600 / 60)
-    }
-}
-
-fn now() -> i64 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        (js_sys::Date::now() / 1000.0) as i64
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
-    }
-}
-
-/// "25 November, 14:05" (the year too when it isn't this one), as Sheets labels a version.
-pub fn when(secs: i64) -> String {
-    let (y, m, d, h, mi) = parts(secs);
-    let month = MONTHS.get(usize::try_from(m - 1).unwrap_or(0)).copied().unwrap_or("");
-    if y == parts(now()).0 { format!("{d} {month}, {h:02}:{mi:02}") } else { format!("{d} {month} {y}, {h:02}:{mi:02}") }
-}
-
-/// The heading a version is grouped under: "Today", "Yesterday", else its month ("November 2026").
-#[cfg(test)]
-fn day_heading(secs: i64, now: i64) -> String {
-    let day = |s: i64| {
-        let (y, m, d, ..) = parts(s);
-        (y, m, d)
-    };
-    if day(secs) == day(now) {
-        "Today".into()
-    } else if day(secs) == day(now - 86_400) {
-        "Yesterday".into()
-    } else {
-        let (y, m, _) = day(secs);
-        format!("{} {y}", MONTHS.get(usize::try_from(m - 1).unwrap_or(0)).copied().unwrap_or(""))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+    use starbase_design::ui::version_history::Action;
 
     use super::*;
 
-    fn reply() -> Value {
-        json!({
-            "current": {"saved": 1_764_072_300, "author": "ann", "name": "", "restored_from": null},
-            "versions": [
-                {"v": "c.xlsx", "saved": 1_764_070_000, "author": "ann", "name": "", "auto": "before-restore"},
-                {"v": "b.xlsx", "saved": 1_764_068_700, "author": "boss", "name": "Final", "summary": "Edited 14 cells"},
-                {"v": "a.xlsx", "saved": 1_763_985_600, "author": "", "name": ""},
-            ],
-            "more": true,
-            "can_restore": false,
-        })
-    }
-
+    // The reply parsing, rows, dates, requests and the restore/undo rules are tested once in the
+    // design crate (`version_client_tests.rs`); here only what Sheets adds on top.
     #[test]
-    fn the_history_reply_becomes_panel_rows() {
-        let p = parse(&reply());
-        assert_eq!(p.list.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), [CURRENT, "c.xlsx", "b.xlsx", "a.xlsx"]);
-        assert!(p.more && !p.can_restore);
-        let rows: Vec<VersionRow> = p.list.iter().enumerate().map(|(i, v)| v.row(i as u64)).collect();
-        assert_eq!(rows.iter().map(|r| r.mark).collect::<Vec<_>>(), [Mark::Current, Mark::BeforeRestore, Mark::Named, Mark::Saved]);
-        assert_eq!(rows[2].second_line(), "Final");
-        assert_eq!(rows[3].who, "Someone");
-        assert_eq!(rows[0].time, "12:05");
-        assert_eq!(rows[0].date, Ymd::new(2025, 11, 25));
-        assert_eq!(parse(&json!({"current": {}})).can_restore, true, "an older server only answered editors");
-    }
-
-    #[test]
-    fn versions_group_by_day_then_month() {
-        let now = 1_764_072_300; // 25 Nov 2025, 12:05 UTC
-        assert_eq!(day_heading(now - 3600, now), "Today");
-        assert_eq!(day_heading(now - 20 * 86_400, now), "November 2025");
-        assert_eq!(when(0), "1 January 1970, 00:00");
-    }
-
-    #[test]
-    fn panel_clicks_become_asks() {
+    fn picking_a_version_drops_the_old_preview_and_a_restore_closes_history() {
         let mut h = History::default();
         h.show();
-        assert_eq!(h.take_asks(), vec![Ask::Load, Ask::Show(CURRENT.into())]);
-        let mut p = parse(&reply());
-        p.can_restore = true;
-        h.loaded(Ok(p), false);
-        h.act(vec![Action::Select(2), Action::Select(2), Action::Restore(2), Action::Name(1, " Mine ".into()), Action::Copy(3), Action::LoadMore]);
-        assert_eq!(
-            h.take_asks(),
-            vec![
-                Ask::Show("b.xlsx".into()),
-                Ask::Restore("b.xlsx".into()),
-                Ask::Name("c.xlsx".into(), "Mine".into()),
-                Ask::Copy("a.xlsx".into()),
-                Ask::More("a.xlsx".into())
-            ]
-        );
-        assert_eq!(h.panel.selected, Some(2));
-        assert!(h.panel.restoring);
-        h.loaded(Ok(Page { list: vec![Version { id: "z.xlsx".into(), ..Version::default() }], more: false, can_restore: true }), true);
-        assert_eq!(h.list.as_ref().map(Vec::len), Some(5), "the next page is added below");
-        h.restored("b.xlsx");
+        h.loaded(Ok(Listing::parse(&json!({"current": {"saved": 5}, "versions": [{"v": "a.xlsx", "saved": 3}], "can_restore": true}))), false);
+        h.take_reqs();
+        h.preview = Some(SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default()));
+        h.act(vec![Action::Select(1)]);
+        assert!(h.preview.is_none(), "the shown version changed");
+        assert_eq!(h.take_reqs(), vec![Req::Show("a.xlsx".into())]);
+        h.loaded(Err("down".into()), false);
+        assert_eq!(h.error.as_deref(), Some("down"));
+        h.restored("a.xlsx");
         assert!(!h.open && h.panel.toast.is_some());
-        h.act(vec![Action::Undo]);
-        assert_eq!(h.take_asks(), vec![Ask::Undo]);
-        h.show();
-        assert!(h.panel.toast.is_some(), "opening history again keeps the Undo message");
-    }
-
-    #[test]
-    fn viewers_cannot_restore_or_name() {
-        let mut h = History::default();
-        h.show();
-        h.take_asks();
-        h.loaded(Ok(parse(&reply())), false);
-        h.act(vec![Action::Restore(2), Action::Name(2, "x".into()), Action::Select(2)]);
-        assert_eq!(h.take_asks(), vec![Ask::Show("b.xlsx".into())]);
-        assert!(!h.panel.can_restore);
-        assert!(h.panel.snapshot().contains("\"can_restore\":false"));
-    }
-
-    #[test]
-    fn a_gone_version_falls_back_to_current_and_close_asks_to_go_back() {
-        let mut h = History::default();
-        h.show();
-        h.select("b.xlsx");
-        h.take_asks();
-        h.loaded(Ok(Page { list: vec![Version { id: CURRENT.into(), ..Version::default() }], more: false, can_restore: true }), false);
-        assert_eq!(h.selected, CURRENT);
-        h.act(vec![Action::Close]);
-        assert!(!h.open);
-        assert_eq!(h.take_asks(), vec![Ask::Show(CURRENT.into()), Ask::Close]);
     }
 }
 
@@ -558,9 +232,9 @@ mod input_tests {
             "versions": [{"v": "b.xlsx", "saved": 1_764_068_700, "author": "ann", "name": ""}],
             "more": false, "can_restore": true,
         });
-        h.loaded(Ok(parse(&reply)), false);
+        h.loaded(Ok(Listing::parse(&reply)), false);
         h.select("b.xlsx");
-        h.take_asks();
+        h.take_reqs();
         let mut open = SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default());
         open.session.execute("file.new", json!({})).unwrap();
         let rows: Vec<Vec<String>> = (1..=200).map(|r| vec![format!("r{r}"); 6]).collect();

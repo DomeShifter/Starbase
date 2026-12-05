@@ -9228,6 +9228,7 @@ dependencies = [
  "js-sys",
  "log",
  "pulldown-cmark",
+ "serde_json",
  "starbase-savestate",
  "wasm-bindgen",
  "wasm-bindgen-futures",
