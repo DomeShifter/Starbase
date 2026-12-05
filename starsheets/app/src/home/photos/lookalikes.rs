@@ -493,7 +493,7 @@ impl PhotoMode {
         painter.text(at.min, egui::Align2::LEFT_TOP, super::dups::where_line(&p.folder), font.clone(), theme::text_dim());
         house::target(&ctx, &format!("look:where:{gi}:{pi}"), at);
         ui.interact(at, egui::Id::unique(("look-where", gi, pi)), Sense::hover()).on_hover_text(&p.folder);
-        self.detail_lines(ui, &painter, &ctx, gi, pi, p, tile.left(), y0 + 2.0 * LINE);
+        self.detail_lines(ui, &painter, (gi, pi), p, (tile.left(), y0 + 2.0 * LINE));
         let y0 = y0 + DETAIL_ROWS * LINE;
         let mut why = p.reason.clone();
         if !p.copies.is_empty() {

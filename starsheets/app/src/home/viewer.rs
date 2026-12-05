@@ -1608,9 +1608,9 @@ fn info_panel(
                 Sec::KeptBox => {
                     c.add_space(house::M);
                     let r = egui::Frame::new()
-                        .fill(Color32::from_white_alpha(10))
+                        .fill(house::VIEW_BAR_ON)
                         .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM.gamma_multiply(0.5)))
-                        .corner_radius(8)
+                        .corner_radius(house::PANEL_RADIUS)
                         .inner_margin(house::M)
                         .show(c, |c| {
                             c.set_width(c.available_width());

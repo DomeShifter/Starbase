@@ -47,7 +47,7 @@ impl PhotoMode {
         let ctx = ui.ctx().clone();
         let mut open = false;
         let lines = kd::summary(p);
-        let frame = egui::Frame::new().fill(theme::menu_hover()).corner_radius(8).inner_margin(house::M).show(ui, |ui| {
+        let frame = egui::Frame::new().fill(theme::menu_hover()).corner_radius(house::PANEL_RADIUS).inner_margin(house::M).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let last = lines.len().saturating_sub(1);
             for (i, line) in lines.iter().enumerate() {
@@ -83,7 +83,9 @@ impl PhotoMode {
 
     /// A tile's date, place and camera lines: dim "No date" when the copy has none, an amber dot
     /// when the copies differ, a green "+ value" on the best copy for a value Keep adds.
-    pub(super) fn detail_lines(&self, ui: &egui::Ui, painter: &egui::Painter, ctx: &egui::Context, gi: usize, pi: usize, p: &LPic, x: f32, y: f32) {
+    pub(super) fn detail_lines(&self, ui: &egui::Ui, painter: &egui::Painter, (gi, pi): (usize, usize), p: &LPic, (x, y): (f32, f32)) {
+        let ctx = ui.ctx().clone();
+        let ctx = &ctx;
         let groups = std::rc::Rc::clone(&self.dups.look.groups);
         let Some(pv) = groups.get(gi).and_then(|g| g.preview.as_ref()) else { return };
         let font = egui::FontId::proportional(house::NOTE);
