@@ -75,16 +75,16 @@ def load_more(s, rec, br, theme, fid, name):
     s.wait_for(lambda: len(s.snapshot("home.versions") or []) > 50, secs=20)
     n0 = len(s.snapshot("home.versions") or [])
     rec(br, f"{theme}: first page is full", n0 >= 100, n0)
-    y = None
+    y = None; reached = False
     for _ in range(60):
         s._at(WIDTH - 150, 400)
         y = (s.snapshot().get("targets") or {}).get("history:load-more")
         up = (s.snapshot().get("targets") or {}).get("history:upload")
-        # The list scrolls inside a 340 px area under the action row: the button must sit inside it, not just inside the window.
-        if y and up and 0 < y[1] and y[1] + y[3] < up[1] + up[3] + 340 and y[1] < 780:
-            break
+        # Targets are CENTRES [x, y] (house::targets). The list is a 340 px area under the action row: the button centre must sit inside it.
+        if y and up and up[1] + 15 < y[1] < up[1] + 340 - 15:
+            reached = True; break
         subprocess.run(["xdotool", "click", "--repeat", "5", "--delay", "80", "5"], check=True); time.sleep(0.5)
-    rec(br, f"{theme}: Load more reached by the wheel", bool(y), y)
+    rec(br, f"{theme}: Load more reached by the wheel", reached, y)
     s.click_text("history:load-more"); time.sleep(3)
     n1 = len(s.snapshot("home.versions") or [])
     rec(br, f"{theme}: Load more adds older versions", n1 > n0, (n0, n1))
