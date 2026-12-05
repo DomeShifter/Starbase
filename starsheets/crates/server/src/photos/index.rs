@@ -587,6 +587,21 @@ impl Index {
         Ok(())
     }
 
+    /// A folder the Drive moved or renamed (card 275): every row inside it follows, faces and
+    /// names with them. Rows already at the new place (a stale copy) give way.
+    pub fn moved_folder(&self, from: &str, to: &str) -> rusqlite::Result<()> {
+        let (fp, tp) = (format!("{from}/"), format!("{to}/"));
+        let (fnn, tn) = (fp.chars().count() as i64, tp.chars().count() as i64);
+        self.conn.execute("DELETE FROM photos WHERE substr(path, 1, ?2) = ?1", params![tp, tn])?;
+        self.conn.execute(
+            "UPDATE photos SET path = ?3 || substr(path, ?2 + 1),
+                folder = CASE WHEN folder = ?4 THEN ?5 ELSE ?3 || substr(folder, ?2 + 1) END
+             WHERE substr(path, 1, ?2) = ?1",
+            params![fp, fnn, tp, from, to],
+        )?;
+        Ok(())
+    }
+
     /// Up to `limit` videos whose length and date haven't been read yet (the background fill).
     pub fn unread_videos(&self, limit: usize) -> rusqlite::Result<Vec<Row>> {
         let mut s = self

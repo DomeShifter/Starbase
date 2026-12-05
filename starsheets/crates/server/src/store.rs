@@ -990,6 +990,7 @@ impl Store {
         };
         index.values_mut().for_each(follow);
         self.save_index(index)?;
+        crate::photos::folder_moved(self, old, new);
         let mut folders = self.load_folders();
         folders.values_mut().for_each(follow);
         self.save_folders(&folders)

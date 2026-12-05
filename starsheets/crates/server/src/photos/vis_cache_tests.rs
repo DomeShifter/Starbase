@@ -152,3 +152,83 @@ async fn removing_many_reads_the_entry_once_and_matches_one_by_one() {
     assert!(!ph.with_db(|ix| faces::remove(ix, w, all[1].id)).unwrap(), "already out");
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Card 275 name safety: the People names `who` is shown, sorted.
+async fn names(app: &Shared, who: &str) -> Vec<String> {
+    let l = get(app, "/api/photos/people", Some(who), &[]).await;
+    assert_eq!(l.status, 200, "{}", l.json);
+    let mut v: Vec<String> = l.json["people"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str().map(str::to_string)).collect();
+    v.sort();
+    v
+}
+
+/// The one picture's face named Sally, and the picture moved into ada/Pics/Trip.
+async fn named_in_trip(name: &str) -> (Shared, std::path::PathBuf, String) {
+    let (app, root, _) = one_picture(name, &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let id = picture_id(&app);
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    let entry = l["groups"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(post(&app, &format!("/api/photos/people/{entry}/name"), "ada", json!({"name": "Sally"})).await.status, 200);
+    assert!(send(&app, "POST", "/api/folders?path=ada%2FPics&name=Trip", Some("ada"), &[], "").await.status < 300);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada%2FPics%2FTrip"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    (app, root, id)
+}
+
+fn scan(app: &Shared) {
+    service(&app.store).unwrap().scan(&[("ada/Pics".to_string(), true)]);
+}
+
+/// Every index row for x.jpg wherever it is (never two: a returning file is one picture).
+fn rows_of_x(app: &Shared) -> Vec<String> {
+    service(&app.store).unwrap().all_rows().into_iter().map(|r| r.path).filter(|p| p.ends_with("/x.jpg")).collect()
+}
+
+#[tokio::test]
+async fn renaming_a_folder_of_named_pictures_keeps_their_names() {
+    let (app, root, _) = named_in_trip("vis-name-rename").await;
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    let g = send(&app, "POST", "/api/folders/rename?path=ada%2FPics%2FTrip&name=Holiday", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "renamed folder: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows_of_x(&app), ["ada/Pics/Holiday/x.jpg"]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_folder_of_named_pictures_moved_out_of_the_library_and_back_keeps_their_names() {
+    let (app, root, _) = named_in_trip("vis-name-outback").await;
+    let g = send(&app, "POST", "/api/folders/move?path=ada%2FPics%2FTrip&to=ada", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    scan(&app);
+    assert_eq!(shown(&app, "ada").await, 0, "outside the library: hidden");
+    assert_eq!(rows_of_x(&app), ["ada/Trip/x.jpg"], "kept while outside");
+    scan(&app);
+    let g = send(&app, "POST", "/api/folders/move?path=ada%2FTrip&to=ada%2FPics", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "back in: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    scan(&app);
+    assert_eq!(rows_of_x(&app), ["ada/Pics/Trip/x.jpg"], "one picture, no duplicate");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_named_picture_moved_between_two_library_folders_keeps_its_name() {
+    let (app, root, id) = named_in_trip("vis-name-between").await;
+    assert!(send(&app, "POST", "/api/folders?path=ada&name=Other", Some("ada"), &[], "").await.status < 300);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada%2FOther", Some("ada"), &[], "").await.status, 200);
+    scan(&app);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada%2FOther"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    scan(&app);
+    service(&app.store).unwrap().scan(&[("ada/Other".to_string(), true)]);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "other library folder: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows_of_x(&app), ["ada/Other/x.jpg"]);
+    let _ = std::fs::remove_dir_all(root);
+}

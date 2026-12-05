@@ -468,6 +468,18 @@ pub(crate) fn file_moved(store: &Store, from: &str, to: &str) {
     }
 }
 
+/// A folder the Drive moved or renamed (card 275): the rows inside it follow, as [`file_moved`].
+pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
+    if let Some(p) = running(store)
+        && let Err(e) = p.db().moved_folder(from, to)
+    {
+        eprintln!("Photos: couldn't follow a folder move: {e}");
+    }
+}
+
 /// The folder Photos keeps its index and thumbnails in for `store` ([`pick_cache`]: a local disk,
 /// normally the volume at /cache), worked out without starting Photos. Other copies the server can
 /// make again (prepared videos) are kept beside it, never in anyone's Drive.
@@ -1075,6 +1087,16 @@ impl Photos {
             .into_iter()
             .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
             .collect()
+    }
+
+    /// Whether Photos shows a picture at a path (card 275): Photos is on for it and it sits in
+    /// some account's library. A row whose file the Drive moved outside is kept (faces and names
+    /// with it) but hidden, and shown again when the file comes back. Built once per listing:
+    /// the folders and libraries are read here, not per picture.
+    pub(crate) fn shows(&self) -> impl Fn(&str) -> bool + use<> {
+        let enabled = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let libraries = self.libraries();
+        move |p: &str| enabled.iter().any(|f| inside(p, f)) && Self::library_ok(&libraries, p)
     }
 
     fn in_current_library(&self, path: &str) -> bool {
