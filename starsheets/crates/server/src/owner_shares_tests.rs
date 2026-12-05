@@ -38,7 +38,7 @@ async fn the_server_owner_gets_the_shares_role_for_what_is_shared_with_them() {
     // View-only: open yes; Bin, edit, rename, move, folder rename/Bin, re-share no.
     assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{plan}"), &boss, &[], vec![]).await.status, 200, "open");
     view_only(send(&app, &ip, "DELETE", &format!("/api/files/{plan}"), &boss, &[], vec![]).await, "Bin");
-    view_only(send(&app, &ip, "PUT", &format!("/api/files/{plan}"), &boss, &[], b"b\n".to_vec()).await, "edit");
+    view_only(send(&app, &ip, "PUT", &format!("/api/files/{plan}"), &boss, &[("if-match", "*")], b"b\n".to_vec()).await, "edit");
     view_only(send(&app, &ip, "POST", &format!("/api/files/{plan}/rename?name=X.csv"), &boss, &[], vec![]).await, "rename");
     view_only(send(&app, &ip, "POST", &format!("/api/folders/rename?path={}&name=X", enc("ann/Team")), &boss, &[], vec![]).await, "folder rename");
     view_only(send(&app, &ip, "DELETE", &format!("/api/folders?path={}", enc("ann/Team")), &boss, &[], vec![]).await, "folder Bin");
@@ -86,7 +86,7 @@ async fn the_server_owner_gets_the_shares_role_for_what_is_shared_with_them() {
     // Their own files are unchanged; running the server (accounts) still works.
     let r = send(&app, &ip, "POST", "/api/files?name=Own.txt&as_is=1", &boss, &[], b"o".to_vec()).await;
     let own = r.json["id"].as_str().unwrap().to_string();
-    assert!(send(&app, &ip, "PUT", &format!("/api/files/{own}"), &boss, &[], b"p".to_vec()).await.status < 300);
+    assert!(send(&app, &ip, "PUT", &format!("/api/files/{own}"), &boss, &[("if-match", "*")], b"p".to_vec()).await.status < 300);
     assert!(send(&app, &ip, "DELETE", &format!("/api/files/{own}"), &boss, &[], vec![]).await.status < 300);
     assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "dan", "name": "dan", "password": "danpassword"})).await.status, 200);
     assert_eq!(send(&app, &ip, "GET", "/api/users", &boss, &[], vec![]).await.status, 200);
