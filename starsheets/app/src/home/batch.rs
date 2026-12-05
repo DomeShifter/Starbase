@@ -31,8 +31,12 @@ pub(super) enum BatchAsk {
 pub(super) struct Job {
     /// The server's job id ("" until the start request is answered).
     pub id: String,
-    /// "bin" or "restore".
+    /// "bin", "move" or "restore".
     pub op: String,
+    /// A move's target folder, as the bar names it.
+    pub place: String,
+    /// What an Undo of a move sends back: the server's `undo` item per moved file.
+    pub back_move: Vec<Json>,
     pub total: usize,
     pub done: usize,
     pub moved: usize,
@@ -57,7 +61,11 @@ pub(super) struct Job {
 
 impl Job {
     fn kind(&self) -> JobKind {
-        if self.op == "restore" { JobKind::Restore } else { JobKind::Bin }
+        match self.op.as_str() {
+            "restore" => JobKind::Restore,
+            "move" => JobKind::Move(self.place.clone()),
+            _ => JobKind::Bin,
+        }
     }
     fn job_state(&self) -> JobState {
         match self.state.as_str() {
@@ -83,7 +91,7 @@ impl Job {
         if self.cancelling && bar.state == JobState::Running {
             bar.action = None;
         }
-        if self.back.is_empty() && bar.action.as_deref() == Some("Undo") {
+        if self.back.is_empty() && self.back_move.is_empty() && bar.action.as_deref() == Some("Undo") {
             bar.action = None;
         }
         bar
@@ -104,6 +112,7 @@ impl Job {
             .filter(|r| self.op == "bin" && r["space"].as_str().unwrap_or("") == mine)
             .filter_map(|r| Some((r["bin"].as_str()?.to_string(), r["original"].as_str()?.to_string())))
             .collect();
+        self.back_move = if self.op == "move" { results.iter().filter_map(|r| r["undo"].is_object().then(|| r["undo"].clone())).collect() } else { Vec::new() };
         let key = if self.op == "restore" { "bin" } else { "id" };
         self.refused = v["failed"]
             .as_array()
@@ -119,7 +128,7 @@ impl Job {
 
     pub(super) fn snapshot(&self) -> Json {
         serde_json::json!({"id": self.id, "op": self.op, "state": self.state, "total": self.total, "done": self.done,
-            "moved": self.moved, "refused": self.refused.len(), "undo": self.back.len(), "reloaded": self.reloaded,
+            "moved": self.moved, "place": self.place, "undoMoves": self.back_move.len(), "refused": self.refused.len(), "undo": self.back.len(), "reloaded": self.reloaded,
             "bar": self.bar().title})
     }
 }
@@ -127,6 +136,16 @@ impl Job {
 /// The body that starts a Bin job.
 pub(super) fn bin_body(ids: &[String]) -> Vec<u8> {
     serde_json::json!({"op": "bin", "ids": ids}).to_string().into_bytes()
+}
+
+/// The body that moves `ids` into `folder` as one job.
+pub(super) fn move_body(ids: &[String], folder: &str) -> Vec<u8> {
+    serde_json::json!({"op": "move", "folder": folder, "ids": ids}).to_string().into_bytes()
+}
+
+/// The body that sends moved files back: the server's `undo` items.
+pub(super) fn unmove_body(items: &[Json]) -> Vec<u8> {
+    serde_json::json!({"op": "move", "items": items}).to_string().into_bytes()
 }
 
 /// The body that puts `items` (name in the Bin, where it was) back as one job.
@@ -152,6 +171,23 @@ impl Home {
         self.batch = Some(Job { op: "bin".into(), total: ids.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(bin_body(&ids)), BatchAsk::Started);
         self.selected.clear();
+    }
+
+    /// Move on many files: one job.
+    pub(super) fn move_as_job(&mut self, ctx: &egui::Context, ids: Vec<String>, folder: &str) {
+        let names = ids.iter().filter_map(|id| Some((id.clone(), self.file(id)?.name.clone()))).collect();
+        let place = self.folder_label(folder);
+        self.batch =
+            Some(Job { op: "move".into(), place, total: ids.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
+        self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(move_body(&ids, folder)), BatchAsk::Started);
+        self.selected.clear();
+    }
+
+    /// Undo of a big Move: one move job back, followed on the same bar.
+    pub(super) fn unmove_as_job(&mut self, ctx: &egui::Context, items: Vec<Json>) {
+        let place = items.first().and_then(|i| i["folder"].as_str()).map(|f| self.folder_label(f)).unwrap_or_default();
+        self.batch = Some(Job { op: "move".into(), place, total: items.len(), state: "running".into(), photos: self.photos.on, ..Default::default() });
+        self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(unmove_body(&items)), BatchAsk::Started);
     }
 
     /// Undo of a big Bin: one restore job, followed on the same bar.
@@ -223,9 +259,12 @@ impl Home {
         if !running && !job.settled {
             job.settled = true;
             job.until = now + DONE_FOR;
-            let (back, label) = (job.back.clone(), job.bar().title);
+            let (back, back_move, label) = (job.back.clone(), job.back_move.clone(), job.bar().title);
             if !back.is_empty() {
-                self.undo.record(label, vec![undo::Step::Batch { items: back }]);
+                self.undo.record(label.clone(), vec![undo::Step::Batch { items: back }]);
+            }
+            if !back_move.is_empty() {
+                self.undo.record(label, vec![undo::Step::BatchMove { items: back_move }]);
             }
             self.refresh(ctx);
             self.reload_access(ctx);
@@ -313,5 +352,17 @@ mod tests {
             restore_body(&[("a.jpg".into(), "me/a.jpg".into())]),
             br#"{"items":[{"bin":"a.jpg","original":"me/a.jpg"}],"op":"restore"}"#.to_vec()
         );
+    }
+
+    #[test]
+    fn a_move_job_names_the_folder_and_keeps_the_servers_undo_items() {
+        let mut j = Job { op: "move".into(), place: "Recipes".into(), ..Default::default() };
+        j.update(&serde_json::json!({"job": "m1", "op": "move", "state": "done", "total": 2, "done": 2,
+            "results": [{"id": "a", "path": "me/Recipes/a.txt", "undo": {"id": "a", "folder": "me", "from": "me/Recipes/a.txt", "as": "a.txt"}},
+                        {"id": "b", "path": "me/Recipes/b.txt", "undo": {"id": "b", "folder": "me", "from": "me/Recipes/b.txt", "as": "b.txt"}}]}), "me");
+        assert_eq!(j.bar().title, "2 items moved to Recipes");
+        assert_eq!((j.back_move.len(), j.bar().action.as_deref()), (2, Some("Undo")));
+        assert_eq!(unmove_body(&j.back_move)[..16], br#"{"items":[{"as":"#[..16]);
+        assert_eq!(move_body(&["a".into()], "me/R"), br#"{"folder":"me/R","ids":["a"],"op":"move"}"#.to_vec());
     }
 }
