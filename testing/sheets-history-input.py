@@ -154,7 +154,7 @@ def run(testn, theme, widths):
                     s.click_text("save-icon", settle=2)
                     poll(lambda: dig(hist(), "open") is True, 30)
                     n0 = len(dig(hist(), "versions", default=[]))
-                    check("history:load-more" in targets() or s.reach("history:load-more") is not None, f"{tag} Load more button shown ({n0} rows)")
+                    check("history:load-more" in targets(), f"{tag} Load more button shown ({n0} rows)")
                     # the button sits at the foot of the (scrolling) list: wheel the panel until it is on screen
                     for _ in range(80):
                         s.pg.mouse.move(w - 150, 400)
