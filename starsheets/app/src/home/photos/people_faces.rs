@@ -453,8 +453,8 @@ impl PhotoMode {
                         }
                     }
                     resp.context_menu(|ui| {
-                        house::menu(ui, 220.0);
-                        // Card 240 (frame V7): each row with a one-line help under it.
+                        house::menu(ui, 420.0);
+                        // Card 240 (frame V7): each row with its one-line help at the right (menu wide enough for both).
                         let rows: [(&str, String, &str, &str); 6] = [
                             ("open_in_new", "Open picture".into(), "", "people:ctx-open"),
                             ("account_circle", "Use as profile picture".into(), "", "people:ctx-cover"),
