@@ -36,6 +36,7 @@ FETCH = """async ([method, path, body]) => {
 }"""
 VIEW = "bob/C265View"
 OPEN = "bob/C265Open"
+VIEW_ONLY = "You can view only: ask the owner to change this."
 MSG = "You can only view that."
 
 
@@ -104,13 +105,39 @@ def check(browser, testn):
         step("Bin by the menu")
         right_click_file("view265.txt", VIEW)
         got = labels()
-        if "Move to bin" in got:
-            menu("Move to bin")
-            ok("Bin refused with the usual message", s.wait_for(lambda: MSG in str((str(s.snapshot("snackbar")) + str(s.snapshot("message_bar"))) or ""), secs=10), (str(s.snapshot("snackbar")) + str(s.snapshot("message_bar"))))
-            s.shot(f"{browser}-bin-refused")
-        else:
-            ok("menu offers no Move to bin (view-only)", "Move to bin" not in got and got, got)
-            s.key("Escape")
+        ok("menu lists Move to bin", "Move to bin" in got, got)
+        # The menu is canvas text, so read it as pixels: darkest pixel of a clip (ink: dark = enabled text, pale = greyed).
+        def ink(clip):
+            vp = s.pg.viewport_size or {"width": 1280, "height": 800}
+            clip = (max(clip[0], 0), max(clip[1], 0), min(clip[2], vp["width"]), min(clip[3], vp["height"]))
+            if clip[2] - clip[0] < 1 or clip[3] - clip[1] < 1:
+                log(f"ink clip empty {clip} viewport {vp}"); return 255
+            import io
+            from PIL import Image
+            im = Image.open(io.BytesIO(s.pg.screenshot(clip={"x": clip[0], "y": clip[1], "width": clip[2] - clip[0], "height": clip[3] - clip[1]}))).convert("L")
+            return im.getextrema()[0]
+        s.key("Escape")
+        # The right-click menu is taller than the window, so its rows are off screen: use the selection bar's
+        # Move to bin button (same can_edit rule) and read it as pixels (canvas): grey = disabled.
+        def bin_button():
+            tg = s.snapshot().get("targets") or {}
+            return tg.get("drive:head:sel:bin")
+        def select(name, folder):
+            show(folder)
+            assert s.wait_for(lambda: any(f["name"] == name and f.get("rect") for f in files()), secs=10), (name, files())
+            r = next(f["rect"] for f in files() if f["name"] == name)
+            s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+            s.wait_for(bin_button, secs=6); time.sleep(0.8)
+        select("view265.txt", VIEW)
+        pos = bin_button()
+        log(f"targets {[x for x in (s.snapshot().get('targets') or {}) if 'in' in x.lower()][:12]} bin button {pos}")
+        ok("selection bar has Move to bin", pos, pos)
+        view_ink = ink((pos[0] - 40, pos[1] - 10, pos[0] + 40, pos[1] + 10)) if pos else 255
+        log(f"view-only: Move to bin button ink {view_ink}")
+        if pos:
+            s.click_xy(pos[0], pos[1]); time.sleep(1.0)
+        s.shot(f"{browser}-bin-refused")
+        ok("file still listed after the Bin click", s.wait_for(lambda: any(f["name"] == "view265.txt" for f in files()), secs=5), files())
         ok("bob's file untouched after Bin", bob_has())
 
         step("Move by the menu")
@@ -149,6 +176,11 @@ def check(browser, testn):
         ok("ada opens bob's unshared file", r.status == 200 and r.text() == "bob's open file", r.status)
         right_click_file("open265.txt", OPEN)
         ok("owner menu still offers Move to bin there", "Move to bin" in labels(), labels())
+        select("open265.txt", OPEN)
+        opos = bin_button()
+        open_ink = ink((opos[0] - 40, opos[1] - 10, opos[0] + 40, opos[1] + 10)) if opos else 255
+        log(f"owner: Move to bin button ink {open_ink}")
+        ok("Move to bin is disabled (greyed) for the view-only file, enabled for the owner's", view_ink >= open_ink + 40, (view_ink, open_ink))
         s.key("Escape")
 
         step("smoke: click a row, wheel-scroll")
