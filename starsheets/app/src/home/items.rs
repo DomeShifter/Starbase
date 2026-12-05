@@ -1738,5 +1738,5 @@ fn item_slot(ui: &mut Ui, size: egui::Vec2, item: &Item) -> (Rect, egui::Respons
         Item::Folder(p) => (true, p.clone()),
         Item::File(id) => (false, id.clone()),
     };
-    (r, ui.interact(r, ui.id().with(("home_item", key)), Sense::click_and_drag()))
+    (r, ui.interact(r, ui.scope_id().with(("home_item", key)), Sense::click_and_drag()))
 }
