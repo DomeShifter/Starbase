@@ -337,7 +337,14 @@ mod imp {
     }
 }
 
-pub(super) use imp::{failed, hide, show};
+pub(super) use imp::hide as hide_video;
+pub(super) use imp::{failed, show};
+
+/// Takes the film and the moving picture (card 150) off the page.
+pub(super) fn hide() {
+    hide_video();
+    super::animated::hide();
+}
 #[cfg(target_arch = "wasm32")]
 pub(super) use imp::{poll, release};
 
