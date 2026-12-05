@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 13;
+pub const SCHEMA: i32 = 14;
 /// The error a picture gets when its file couldn't be read (tried again at the next start).
 pub const UNREADABLE: &str = "couldn't read the file";
 
@@ -140,12 +140,14 @@ pub(super) fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
 
 /// A picture's sidecar as read: a hash of its edits (None: no change) and its stat (None: no
 /// sidecar).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Side {
     pub edits: Option<String>,
     pub stat: Option<String>,
     /// The sidecar's labels, one per line (None: none).
     pub labels: Option<String>,
+    /// The sidecar's date taken, place and camera: they win over the file's (card 260).
+    pub over: super::sidecar_meta::Over,
 }
 
 /// The folder part and the name part of a path inside the store.
@@ -276,6 +278,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             }
         }
         conn.execute_batch(&(sql + "PRAGMA user_version = 13; COMMIT;"))?;
+    }
+    if v < 14 {
+        // Card 260: the file's own date, place and camera (JSON), while the columns hold the
+        // sidecar's first. Forgetting the sidecars' stamps makes the next scan read them again.
+        conn.execute_batch(
+            "BEGIN;
+            ALTER TABLE photos ADD COLUMN own TEXT;
+            UPDATE photos SET side = NULL WHERE side IS NOT NULL;
+            PRAGMA user_version = 14;
+            COMMIT;",
+        )?;
     }
     Ok(())
 }
@@ -462,10 +475,14 @@ impl Index {
     /// The picture at `path` was read: kept only if the file is still the one read.
     // One row's worth of columns.
     #[allow(clippy::too_many_arguments)]
-    pub fn done(&self, path: &str, size: u64, mtime_ns: i64, hash: &str, meta: &Meta, render: &str, side: &Side) -> rusqlite::Result<bool> {
+    /// `meta` is the file's own (what it says in itself); the index keeps that in `own` and,
+    /// in the columns everything else reads, the sidecar's date, place and camera first.
+    pub fn done(&self, path: &str, size: u64, mtime_ns: i64, hash: &str, own: &Meta, render: &str, side: &Side) -> rusqlite::Result<bool> {
+        let meta = &side.over.apply(own);
+        let own_json = serde_json::to_string(own).ok();
         let n = self.conn.execute(
             "UPDATE photos SET state = 1, hash = ?4, error = NULL, render = ?5, width = ?6, height = ?7, orientation = ?8, taken = ?9,
-             make = ?10, model = ?11, lat = ?12, lon = ?13, alt = ?14, edits = ?15, side = ?16, thumb = ?17, labels = ?18, indexed_at = strftime('%s','now')
+             make = ?10, model = ?11, lat = ?12, lon = ?13, alt = ?14, edits = ?15, side = ?16, thumb = ?17, labels = ?18, own = ?19, indexed_at = strftime('%s','now')
              WHERE path = ?1 AND size = ?2 AND mtime_ns = ?3",
             params![
                 path,
@@ -485,7 +502,8 @@ impl Index {
                 side.edits,
                 side.stat,
                 super::sidecar::thumb_key(hash, side.edits.as_deref()),
-                side.labels
+                side.labels,
+                own_json
             ],
         )?;
         Ok(n > 0)
@@ -503,9 +521,14 @@ impl Index {
     /// in a way that looked like a new one).
     pub fn meta_of_hash(&self, hash: &str) -> rusqlite::Result<Option<Meta>> {
         self.conn
-            .query_row(&format!("SELECT {COLUMNS} FROM photos WHERE hash = ?1 AND state = 1 LIMIT 1"), params![hash], row)
+            .query_row(&format!("SELECT {COLUMNS}, own FROM photos WHERE hash = ?1 AND state = 1 LIMIT 1"), params![hash], |r| {
+                let own: Option<String> = r.get(26)?;
+                let effective = row(r)?.meta;
+                // The file's own values, not another copy's sidecar (rows read before card 260
+                // have none kept: no sidecar was applied to them then).
+                Ok(own.and_then(|j| serde_json::from_str::<Meta>(&j).ok()).unwrap_or(effective))
+            })
             .optional()
-            .map(|r| r.map(|r| r.meta))
     }
 
     /// New edits were saved for the picture at `path`: its thumbnails' key changes with them.
@@ -518,7 +541,33 @@ impl Index {
             "UPDATE photos SET edits = ?2, side = ?3, thumb = ?4, labels = ?5 WHERE path = ?1",
             params![path, side.edits, side.stat, key, side.labels],
         )?;
+        self.sidecar_meta(path, &side.over)?;
         Ok(Some(key))
+    }
+
+    /// The sidecar of the picture at `path` now says `over`: its date, place and camera are the
+    /// sidecar's first, then the file's own (kept when it was read).
+    pub fn sidecar_meta(&self, path: &str, over: &super::sidecar_meta::Over) -> rusqlite::Result<()> {
+        let own: Option<String> = self.conn.query_row("SELECT own FROM photos WHERE path = ?1", params![path], |r| r.get(0)).optional()?.flatten();
+        let own = match own.and_then(|j| serde_json::from_str::<Meta>(&j).ok()) {
+            Some(m) => m,
+            // Read before card 260: what the columns hold is the file's own.
+            None => match self.get(path)? {
+                Some(_) if over.is_empty() => return Ok(()),
+                Some(r) => {
+                    let m = r.meta;
+                    self.conn.execute("UPDATE photos SET own = ?2 WHERE path = ?1", params![path, serde_json::to_string(&m).ok()])?;
+                    m
+                }
+                None => return Ok(()),
+            },
+        };
+        let m = over.apply(&own);
+        self.conn.execute(
+            "UPDATE photos SET taken = ?2, make = ?3, model = ?4, lat = ?5, lon = ?6, alt = ?7 WHERE path = ?1",
+            params![path, m.taken, m.make, m.model, m.lat, m.lon, m.alt],
+        )?;
+        Ok(())
     }
 
     pub fn remove(&self, path: &str) -> rusqlite::Result<()> {
