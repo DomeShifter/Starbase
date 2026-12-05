@@ -866,7 +866,7 @@ impl Store {
         self.load_json(path).into_iter().filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_string()))).collect()
     }
 
-    fn load_index(&self) -> Index {
+    pub(crate) fn load_index(&self) -> Index {
         (*self.index()).clone()
     }
 
@@ -1752,6 +1752,52 @@ impl Store {
         ok(json!({"used": used, "files": files.len(), "bin": bin_bytes, "free": free_bytes(&self.root), "total": total_bytes(&self.root)}))
     }
 
+    /// The full file list, step 1 (under the store lock): walk the tree and bring the ids in line
+    /// (one walk for the list, not three). Step 2, [`Store::list_rows`], reads each file's size and
+    /// date and needs no lock, so a big library's list never holds up a save or a new folder.
+    pub fn list_snapshot(&self, index: &mut Index) -> R<ListSnap> {
+        let (mut files, mut folders) = self.walk();
+        self.reconcile_files(index, &files, "list")?;
+        let folder_ids = if self.spaces {
+            let mut ids = self.load_folders();
+            self.reconcile_folders(&mut ids, &folders, "list")?;
+            Some(ids)
+        } else {
+            None
+        };
+        if !self.spaces {
+            files.retain(|path| !crate::mounts::private_path(path));
+            folders.retain(|path| !crate::mounts::private_path(path));
+        }
+        let by_path: HashMap<String, String> = index.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+        Ok(ListSnap { files, folders, ids: by_path, folder_ids })
+    }
+
+    /// The full file list, step 2 (no lock needed): one row per file. A file removed since the
+    /// walk is left out (the next list, after that change, is worked out again).
+    pub fn list_rows(&self, snap: ListSnap) -> Value {
+        let ListSnap { files, folders, ids, folder_ids } = snap;
+        let mut out = Vec::with_capacity(files.len());
+        for path in &files {
+            let Ok(m) = fs::metadata(self.full(path)) else { continue };
+            let (secs, ns) = mtime(&m);
+            let version = format!("{ns:x}-{:x}", m.len());
+            let mut row = json!({
+                "id": ids.get(path).map(|s| s.as_str()).unwrap_or(""),
+                "name": base_of(path), "folder": parent_of(path), "modified": secs,
+                "size": m.len(), "version": version,
+            });
+            // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
+            add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
+            out.push(row);
+        }
+        if let Some(ids) = folder_ids {
+            let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
+            return json!({"files": out, "folders": folders, "folder_ids": by_path});
+        }
+        json!({"files": out, "folders": folders})
+    }
+
     fn route_files(
         &self,
         method: &str,
@@ -1772,40 +1818,8 @@ impl Store {
             return self.lazy_listing(&rel(Some(folder))?, qs(q, "q").unwrap_or(""), index);
         }
         if p.len() == 1 && method == "GET" {
-            let (mut files, mut folders) = self.walk();
-            // This walk also brings the ids in line (one walk for the list, not three).
-            self.reconcile_files(index, &files, "list")?;
-            let folder_ids = if self.spaces {
-                let mut ids = self.load_folders();
-                self.reconcile_folders(&mut ids, &folders, "list")?;
-                Some(ids)
-            } else {
-                None
-            };
-            if !self.spaces {
-                files.retain(|path| !crate::mounts::private_path(path));
-                folders.retain(|path| !crate::mounts::private_path(path));
-            }
-            let by_path: HashMap<&String, &String> = index.iter().map(|(k, v)| (v, k)).collect();
-            let mut out = Vec::new();
-            for path in &files {
-                let m = fs::metadata(self.full(path))?;
-                let (secs, ns) = mtime(&m);
-                let version = format!("{ns:x}-{:x}", m.len());
-                let mut row = json!({
-                    "id": by_path.get(path).map(|s| s.as_str()).unwrap_or(""),
-                    "name": base_of(path), "folder": parent_of(path), "modified": secs,
-                    "size": m.len(), "version": version,
-                });
-                // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
-                add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
-                out.push(row);
-            }
-            if let Some(ids) = folder_ids {
-                let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
-                return ok(json!({"files": out, "folders": folders, "folder_ids": by_path}));
-            }
-            return ok(json!({"files": out, "folders": folders}));
+            let snap = self.list_snapshot(index)?;
+            return ok(self.list_rows(snap));
         }
         if p.len() == 1 && method == "POST" {
             let folder = rel(qs(q, "folder"))?;
@@ -3455,4 +3469,12 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&dir);
     }
+}
+
+/// The walked tree for the full file list ([`Store::list_snapshot`] -> [`Store::list_rows`]).
+pub struct ListSnap {
+    files: Vec<String>,
+    folders: Vec<String>,
+    ids: HashMap<String, String>,
+    folder_ids: Option<Index>,
 }

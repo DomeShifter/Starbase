@@ -2419,10 +2419,11 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             list.extend(extra);
         }
     }
-    let files: Vec<Value> = v["files"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
+    // Taken, not copied: a 46k-file list is never held twice (card 273).
+    let files: Vec<Value> = match v["files"].take() {
+        Value::Array(a) => a,
+        _ => Vec::new(),
+    }
         .into_iter()
         .filter_map(|mut f| {
             let id = f["id"].as_str()?.to_string();
@@ -2991,6 +2992,15 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 return Err(store::Bad::new(404, "no such folder"));
             }
         }
+        // The full list (card 273): only the walk holds the store lock; reading 46k files' sizes
+        // and dates does not, so a new folder or a save never waits for a big library's list.
+        if m == "GET" && p.len() == 1 && p[0] == "files" && !q.contains_key("folder") {
+            let snap = {
+                let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
+                app2.store.list_snapshot(&mut app2.store.load_index())
+            };
+            return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
+        }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
     })
@@ -3067,7 +3077,14 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             if app.auth
                 && let Some(me) = me
             {
-                r = blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")));
+                // The list's sharing marks only read (files written whole, by rename): no store lock,
+                // so writers don't wait for 46k rows to be marked (card 273).
+                let a2 = app.clone();
+                r = if m2 == "GET" {
+                    tokio::task::spawn_blocking(move || after_files(&a2, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
+                } else {
+                    blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
+                };
             }
             if let (Some(k), Ok(Reply::Json(v, 200))) = (cache_key, &r) {
                 let b = axum::body::Bytes::from(serde_json::to_vec(v).unwrap_or_default());
