@@ -185,7 +185,7 @@ def check(br, testn):
                 s.shot(f"c171c-{br}-{theme}-{w}-lists")
                 ticks = r.get("ticks") or []
                 if ticks:
-                    s.click_text(f"kanban:note-tick:{ticks[-1][0]}")
+                    s.click_text(f"kanban:note-tick:{len(ticks) - 1}")
                     s.pg.wait_for_timeout(400)
                 r = rich(s)
                 rec(f"{tag}: a click on the tick ticks it", any(x[1] for x in r.get("ticks", [])), r.get("ticks"))
