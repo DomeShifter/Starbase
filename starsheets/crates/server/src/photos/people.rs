@@ -542,9 +542,9 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
     let who = who_of(id)?;
     // Remove, Hide and Not a face may be sent again (a lost reply, chunks): the person may have
     // no faces left by then, and that is not an error.
-    let (mine, _) = match faces_of(a, &s, &me, who) {
+    let (mine, vis) = match faces_of(a, &s, &me, who) {
         // Only "no such person" (404) is expected on a resend; a read failure (500) is passed on.
-        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface") => (Vec::new(), Vis::new()),
+        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface" | "take") => (Vec::new(), Vis::new()),
         r => r?,
     };
     let db_err = |_| error(500, "couldn't save");
@@ -591,7 +591,18 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
         }
         "remove" => {
             use super::people_page::MoveTo;
-            let list = face_ids(b, MAX_REMOVE)?;
+            let mut list = face_ids(b, MAX_REMOVE)?;
+            // Card 240: "Sam isn't in these…" on selected pictures: this person's faces in them.
+            if let Some(pics) = b["photos"].as_array() {
+                if pics.len() > MAX_REMOVE {
+                    return Err(error(400, &format!("At most {MAX_REMOVE} pictures at a time.")));
+                }
+                let pics: HashSet<&str> = pics.iter().filter_map(Value::as_str).collect();
+                // Page picture ids are Drive file ids (people_page::pictures), reached through `vis`.
+                list.extend(
+                    mine.iter().filter(|f| vis.get(&f.thumb).into_iter().flatten().any(|(fid, _, _)| pics.contains(fid.as_str()))).map(|f| f.id),
+                );
+            }
             if list.is_empty() {
                 return Err(error(400, "Which face?"));
             }
@@ -619,7 +630,26 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
             let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
             let list: Vec<i64> = list.into_iter().filter(|id| mine.contains(id)).collect();
             let (n, moved) = s.with_db(|ix| super::people_page::remove_and_move(ix, who, &list, to.as_ref(), user(&me))).map_err(db_err)?;
-            json!({"id": who.key(), "changed": n, "moved_to": moved.map(|p| Who::Person(p).key())})
+            json!({"id": who.key(), "changed": n, "faces": list, "moved_to": moved.map(|p| Who::Person(p).key())})
+        }
+        "take" => {
+            // Card 240 Undo: faces taken out, hidden or marked "not a face" come back to this person.
+            let Who::Person(p) = who else { return Err(error(400, "Choose a named person.")) };
+            let list = face_ids(b, MAX_REMOVE)?;
+            let vis = visible(a, &s, &me);
+            let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
+            let n = s
+                .with_db(|ix| {
+                    let mut n = 0;
+                    for &id in &list {
+                        if faces::face_in_model(ix, id, &model)?.is_some_and(|f| vis.contains_key(&f.thumb)) {
+                            n += faces::give_back(ix, id, p)?;
+                        }
+                    }
+                    Ok(n)
+                })
+                .map_err(db_err)?;
+            json!({"id": who.key(), "changed": n})
         }
         "cover" => {
             let vis = visible(a, &s, &me);

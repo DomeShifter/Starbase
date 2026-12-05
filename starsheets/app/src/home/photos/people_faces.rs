@@ -12,7 +12,7 @@ use starbase_design::vscroll;
 
 use super::super::albums::Card;
 use super::super::{Got, PhotoMode};
-use super::{FaceCard, face_card, mark_rows, who_label};
+use super::{FaceCard, face_card, who_label};
 use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
@@ -72,10 +72,10 @@ pub struct Pages {
     pages: BTreeMap<usize, Vec<FaceCard>>,
     asked: BTreeSet<usize>,
     /// Bumped whenever what is held is thrown away, so a late answer is not taken.
-    generation: u64,
+    pub generation: u64,
     pub failed: bool,
     /// A scroll position to go to next frame ("Jump to…", a sort change, "N to check").
-    jump: Option<f32>,
+    pub jump: Option<f32>,
     pub jump_text: String,
     /// The "where am I" bubble's words and until when it shows (egui time).
     bubble: Option<(String, f64)>,
@@ -86,6 +86,8 @@ pub struct Pages {
     /// Test hook: rows drawn, faces drawn and faces on screen last frame.
     drawn: (usize, usize),
     seen: (usize, usize),
+    /// The places the grid holds on screen and one screen each way ("Select all shown").
+    pub shown: (usize, usize),
 }
 
 impl Pages {
@@ -270,7 +272,7 @@ impl PhotoMode {
     pub(super) fn faces_tab(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
         let label = who_label(&c.name).to_string();
         if self.alb.ppl.picking || !self.alb.ppl.selected.is_empty() {
-            self.faces_bar(ui, ctx, c);
+            self.faces_bar(ui, ctx, store, c);
             ui.add_space(house::S);
         } else {
             self.faces_toolbar(ui, ctx);
@@ -304,7 +306,7 @@ impl PhotoMode {
             });
             ui.add_space(house::S);
         }
-        self.faces_grid(ui, ctx, store, &label);
+        self.faces_grid(ui, ctx, store, c);
     }
 
     /// Sort, "Jump to…" (when there is more than one page), the count, and Select at the right.
@@ -383,7 +385,8 @@ impl PhotoMode {
 
     /// The virtual grid: placeholders for faces not here yet; click opens the picture, the tick
     /// selects, right-click offers "Not X" and the marks. Every removal is asked first.
-    fn faces_grid(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, label: &str) {
+    fn faces_grid(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card) {
+        let label = who_label(&c.name);
         let total = self.alb.ppl.pages.total;
         let width = (ui.available_width() - house::SCROLL_ROOM).max(FACE);
         let per = vscroll::per_row(width, FACE, GAP);
@@ -397,7 +400,7 @@ impl PhotoMode {
         }
         let (n, picking) = (self.alb.ppl.selected.len(), self.alb.ppl.picking);
         let any = n > 0 || picking;
-        let (mut open, mut toggle, mut ask, mut mark) = (None, None, None, None);
+        let (mut open, mut toggle, mut menu) = (None, None, None);
         let mut want = 0..0;
         let mut seen = 0..0;
         let mut drawn = (0, 0);
@@ -442,19 +445,34 @@ impl PhotoMode {
                     }
                     let resp = resp.on_hover_text("Click to open; the circle selects; right-click for more");
                     if resp.clicked() {
-                        if picking || resp.interact_pointer_pos().is_some_and(|q| dot.contains(q)) {
-                            toggle = Some(f.face);
+                        let shift = ui.input(|k| k.modifiers.shift);
+                        if picking || shift || resp.interact_pointer_pos().is_some_and(|q| dot.contains(q)) {
+                            toggle = Some((i, f.face, shift));
                         } else {
                             open = Some(f.id.clone());
                         }
                     }
                     resp.context_menu(|ui| {
-                        house::menu(ui, 220.0);
-                        if house::menu_row(ui, Some("close"), &format!("Not {label}"), "", true) {
-                            ask = Some(vec![f.face]);
-                        }
-                        if let Some(act) = mark_rows(ui, ctx) {
-                            mark = Some((act, f.face));
+                        house::menu(ui, 420.0);
+                        // Card 240 (frame V7): each row with its one-line help at the right (menu wide enough for both).
+                        let rows: [(&str, String, &str, &str); 6] = [
+                            ("open_in_new", "Open picture".into(), "", "people:ctx-open"),
+                            ("account_circle", "Use as profile picture".into(), "", "people:ctx-cover"),
+                            ("close", format!("Not {label}…"), "It is someone else. Choose who.", "people:ctx-not"),
+                            ("person", "This is someone else…".into(), "Say who it is.", "people:ctx-else"),
+                            ("visibility_off", "Hide".into(), "Keep it, but don't show this face here.", "people:ctx-ignore"),
+                            ("block", "Not a face".into(), "A pattern, an object or a bad crop.", "people:ctx-notface"),
+                        ];
+                        for (k, (icon, words, help, target)) in rows.iter().enumerate() {
+                            if k == 2 {
+                                ui.separator();
+                            }
+                            let y = ui.cursor().min.y;
+                            if house::menu_row(ui, Some(icon), words, help, true) {
+                                menu = Some((k, i, f.face, f.id.clone()));
+                            }
+                            let row = Rect::from_min_max(pos2(ui.max_rect().min.x, y), pos2(ui.max_rect().max.x, ui.cursor().min.y.max(y + 32.0)));
+                            house::target(ctx, target, row);
                         }
                         house::target(ctx, "people:face-menu", ui.min_rect());
                     });
@@ -487,23 +505,37 @@ impl PhotoMode {
         }
         pg.drawn = drawn;
         pg.seen = (seen.start, seen.end);
+        pg.shown = (want.start, want.end);
         for page in pg.plan(want) {
             self.ask_face_page(ctx, store, page);
         }
-        if let Some(f) = toggle
-            && !self.alb.ppl.selected.remove(&f)
-        {
-            self.alb.ppl.selected.insert(f);
+        let ppl = &mut self.alb.ppl;
+        if let Some((i, f, shift)) = toggle {
+            // Shift+click: everything between the last clicked face and this one (card 240).
+            match ppl.fix.anchor.filter(|_| shift) {
+                Some(a) => ppl.selected.extend(super::fix::range_ids(&ppl.pages, a, i)),
+                None if !ppl.selected.remove(&f) => {
+                    ppl.selected.insert(f);
+                }
+                None => {}
+            }
+            ppl.fix.anchor = Some(i);
+            ppl.picking = true;
         }
-        if let Some(ids) = ask {
-            self.alb.ppl.confirm = Some(ids);
-        }
-        if let Some((act, face)) = mark {
-            self.alb.ppl.selected.remove(&face);
-            // The page must not keep offering a face that has left People.
-            self.alb.ppl.faces.retain(|f| f.face != face);
-            self.alb.ppl.pages.drop_faces(&[face]);
-            self.people_post(ctx, store, &format!("api/photos/people/faces/{act}"), json!({"faces": [face]}));
+        match menu {
+            Some((0, _, _, id)) => open = Some(id),
+            Some((1, _, face, _)) => {
+                self.people_post(ctx, store, &format!("api/photos/people/{}/cover", c.id), json!({"face": face}));
+            }
+            Some((2 | 3, _, face, _)) => {
+                self.alb.ppl.fix.name.clear();
+                self.alb.ppl.confirm = Some(vec![face]);
+            }
+            Some((k, _, face, _)) => {
+                let job = if k == 4 { super::fix::Job::Hide } else { super::fix::Job::NotFace };
+                self.fix_faces(ctx, store, c, job, vec![face], "");
+            }
+            None => {}
         }
         if let Some(id) = open
             && let Some(i) = self.pics.iter().position(|p| p.id == id)

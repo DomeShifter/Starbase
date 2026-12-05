@@ -325,6 +325,7 @@ pub(in crate::home) fn picture_nodes(folders: &[(String, Kind, Access)], counts:
                 count: total(p),
                 load: foldertree::Load::Ready,
                 has_children: kept.iter().any(|(q, ..)| q != p && under(q, p)),
+                colour: None,
             }
         })
         .collect()
@@ -621,6 +622,9 @@ impl Home {
         // Counts on every row, My files too (mockup A); the note "Counts include subfolders" follows.
         let counts = self.photos.counts.as_ref();
         self.photos.ftree.nodes = picture_nodes(&folders, counts);
+        for n in &mut self.photos.ftree.nodes {
+            n.colour = self.folders.iter().find(|f| f.path == n.id).and_then(|f| f.colour);
+        }
         let others = self.photo_other_nodes();
         self.photos.ftree.nodes.extend(others);
         if let Some(top) = self.photos.ftree.nodes.iter_mut().find(|n| n.id == root_owned) {
@@ -664,6 +668,7 @@ impl Home {
                     count: total(&path),
                     load: foldertree::Load::Ready,
                     has_children: !kids.is_empty(),
+                    colour: self.folder(&path).and_then(|f| f.colour),
                 });
                 for k in kids {
                     stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
@@ -686,6 +691,7 @@ impl Home {
                 count: None,
                 load: foldertree::Load::Ready,
                 has_children: !spaces.is_empty(),
+                colour: None,
             });
             for sp in spaces {
                 let name = if sp == self.space { "My files".to_string() } else { self.person(&sp) };

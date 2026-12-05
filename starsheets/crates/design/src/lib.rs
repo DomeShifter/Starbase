@@ -696,6 +696,9 @@ pub mod note;
 pub mod share_rule;
 #[cfg(all(feature = "egui", not(target_arch = "wasm32")))]
 pub mod shot;
+/// The details bar at the bottom of a document app (card #238).
+#[cfg(feature = "egui")]
+pub mod status_bar;
 #[cfg(feature = "egui")]
 pub mod topbar;
 /// "Is the person typing?": every app asks it before Escape closes anything (card 167).

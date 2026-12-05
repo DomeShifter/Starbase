@@ -415,6 +415,7 @@ impl Home {
                     count: count(&path),
                     load,
                     has_children: !kids.is_empty(),
+                    colour: self.folder(&path).and_then(|f| f.colour),
                 });
                 for k in kids {
                     stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
@@ -445,6 +446,7 @@ impl Home {
                     count: None,
                     load: foldertree::Load::Ready,
                     has_children: self.folders.iter().any(|f| !f.path.is_empty() && !f.path.contains('/')),
+                    colour: None,
                 });
                 let mut tops: Vec<&str> = self.folders.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty() && !p.contains('/')).collect();
                 tops.sort();
@@ -870,6 +872,23 @@ pub(in crate::home) mod tests {
         assert_eq!(c.parent.as_deref(), Some("m:a/b"));
     }
 
+    /// Card 251: a folder's colour reaches its tree row, nested ones too; plain folders stay plain.
+    #[test]
+    fn tree_rows_wear_the_folder_colour() {
+        let mut h = seeded();
+        let red = crate::house::FOLDER_COLOURS[0].1;
+        for f in &mut h.folders {
+            if f.path == "a" || f.path == "a/b" {
+                f.colour = Some(red);
+            }
+        }
+        let nodes = h.tree_nodes();
+        let colour = |id: &str| nodes.iter().find(|n| n.id == id).expect("row").colour;
+        assert_eq!(colour("m:a"), Some(red));
+        assert_eq!(colour("m:a/b"), Some(red));
+        assert_eq!(colour("m:a/b/c"), None);
+    }
+
     /// Card 170: the tree's number for a folder and the header's "with subfolders" number come
     /// from one counter, and both count the subfolders as items (the mockup's 214 = 214).
     #[test]
@@ -916,12 +935,13 @@ pub(in crate::home) mod tests {
         let mut home = seeded();
         home.view = Some(View::Mine("a".into()));
         let mut h = row_ui(home);
-        assert!(h.query_by_label("2 items in this folder · 5 with subfolders").is_some());
+        // Card 250 wording: "N items", and with subfolders on "N items, M from subfolders".
+        assert!(h.query_by_label("2 items").is_some());
         assert_eq!(h.state().head_shown["chip"], "Only you");
         h.get_by_label("Include subfolders").click();
         h.run();
         assert!(h.state().scope_all);
-        assert!(h.query_by_label("5 items with subfolders · 2 in this folder").is_some());
+        assert!(h.query_by_label("5 items, 3 from subfolders").is_some());
     }
 
     /// kittest: a view-only folder greys Share and says why.
@@ -1048,7 +1068,15 @@ pub(in crate::home) mod tests {
         for n in ["x", "y"] {
             home.bin.push(BinRow { name: n.into(), original: format!("a/{n}.txt"), deleted: 0, folder: false });
         }
-        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.bin_ui(ui), home);
+        // Card 250: the count and Empty bin sit in the page's top section (main_ui).
+        home.view = Some(View::Bin);
+        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(
+            |ui, h: &mut Home| {
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                h.main_ui(ui)
+            },
+            home,
+        );
         h.run();
         assert!(h.query_by_label(&house::bin_meta(2)).is_some());
         assert!(h.query_by_label("Things in the bin are deleted for good after 30 days.").is_none());
@@ -1057,7 +1085,7 @@ pub(in crate::home) mod tests {
         assert_eq!(h.state().confirm_purge, Some(None));
     }
 
-    /// kittest: at 640 px a deep path's crumbs (and the "… ▾" fold) stop before Sort / Grid / List.
+    /// kittest: at 640 px a deep path's crumbs (and the "…" fold) stay inside the window, Sort under them.
     #[test]
     fn kittest_crumbs_clear_of_view_buttons_640() {
         let mut home = seeded();
@@ -1080,11 +1108,13 @@ pub(in crate::home) mod tests {
             let (x, w) = (c[k][0].as_f64().unwrap(), s[k][0].as_f64().unwrap());
             (x - w / 2.0, x + w / 2.0)
         };
+        // Card 250: the path has row 1 to itself; Sort is on the toolbar under it.
         let more = span("drive:crumb:more");
         let crumbs = span("drive:crumbs");
-        let sort = span("Sort");
-        assert!(more.1 <= sort.0, "fold {more:?} under Sort {sort:?}");
-        assert!(crumbs.1 <= sort.0 + 0.5, "crumb area {crumbs:?} reaches Sort {sort:?}");
+        let title = span("drive:head:title");
+        assert!(more.1 <= 640.5 && title.1 <= 640.5, "fold {more:?} / title {title:?} past the window");
+        assert!(crumbs.1 <= 640.5, "crumb area {crumbs:?} past the window");
+        assert!(c["Sort"][1].as_f64().unwrap() > c["drive:crumbs"][1].as_f64().unwrap() + 20.0, "Sort is not under the path");
     }
 
     /// kittest: in the "… ▾" crumb menu a 150-character folder name is ONE line high (cut with "...").

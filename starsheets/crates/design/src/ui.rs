@@ -30,6 +30,8 @@ mod selection_bar;
 pub use selection_bar::*;
 mod view_bar;
 pub use view_bar::*;
+pub mod section_head;
+pub use section_head::{HeadIcons, HeadItem, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
 pub mod folder_picker;
 pub use folder_picker::*;
 pub mod pages;
@@ -46,14 +48,18 @@ mod shared_parts_f_tests;
 pub mod shortcuts;
 pub use shortcuts::*;
 pub mod date_rail;
+pub mod mini_map;
 pub mod share_dialog;
 pub mod slider;
+pub use mini_map::{MINI_MAP_WIDTH, MiniMapOut, mini_map, mini_map_size};
+pub mod tool_rail;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 #[cfg(feature = "history-client")]
 pub mod version_client;
+pub use tool_rail::{RailItem, RailOut, TOOL_RAIL_WIDTH, TOOL_RAIL_WIDTH_NARROW, tool_rail, tool_rail_width};
 pub mod version_history;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
-pub use info_card::info_card;
+pub use info_card::{NoteCardOut, info_card, note_card};
 pub mod calendar;
 pub use calendar::{Calendar, CalendarOut, calendar};
 pub mod suggest_list;
@@ -558,15 +564,20 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
 
 /// The width of a [`share_pill`] showing `access` (to decide whether a row of buttons still fits).
 pub fn share_pill_width(ui: &Ui, access: &str) -> f32 {
-    let (share, words) = share_pill_parts(ui, access);
+    share_pill_width_opt(ui, access, true)
+}
+
+/// [`share_pill_width`], with the Share half's word or (`word` false) its icon alone.
+pub fn share_pill_width_opt(ui: &Ui, access: &str, word: bool) -> f32 {
+    let (share, words) = share_pill_parts_opt(ui, access, word);
     share + words
 }
 
 /// The least width of each half of a [`share_pill`]: the Share half, then the access half.
-fn share_pill_parts(ui: &Ui, access: &str) -> (f32, f32) {
+fn share_pill_parts_opt(ui: &Ui, access: &str, word: bool) -> (f32, f32) {
     let font = egui::FontId::proportional(text::BODY);
     let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + ICON_SIZE + space::XS + 2.0 * space::L;
-    (w(SHARE_WORD), w(access))
+    (if word { w(SHARE_WORD) } else { ICON_SIZE + 2.0 * space::M }, w(access))
 }
 
 /// The word on a [`share_pill`]'s first half.
@@ -585,13 +596,32 @@ pub fn share_pill(
     access: &str,
     can_share: bool,
 ) -> (Response, Response) {
-    let (ws, wa) = share_pill_parts(ui, access);
+    share_pill_opt(ui, look, share_icon, access_icon, access, can_share, true)
+}
+
+/// [`share_pill`]; with `word` false the Share half shows its icon alone (narrow rows, card 250:
+/// the access words are a state and always stay).
+pub fn share_pill_opt(
+    ui: &mut Ui,
+    look: &Look,
+    share_icon: Option<egui::Image<'_>>,
+    access_icon: Option<egui::Image<'_>>,
+    access: &str,
+    can_share: bool,
+    word: bool,
+) -> (Response, Response) {
+    let (ws, wa) = share_pill_parts_opt(ui, access, word);
     let (rect, _) = ui.allocate_exact_size(vec2(ws + wa, size::BUTTON_HEIGHT), Sense::hover());
     let live = can_share && ui.is_enabled();
     let r = radius::BUTTON;
     let font = egui::FontId::proportional(text::BODY);
     let parts = [
-        (egui::Rect::from_min_size(rect.min, vec2(ws, rect.height())), CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, SHARE_WORD, share_icon),
+        (
+            egui::Rect::from_min_size(rect.min, vec2(ws, rect.height())),
+            CornerRadius { nw: r, sw: r, ne: 0, se: 0 },
+            if word { SHARE_WORD } else { "" },
+            share_icon,
+        ),
         (
             egui::Rect::from_min_size(rect.min + vec2(ws, 0.0), vec2(wa, rect.height())),
             CornerRadius { nw: 0, sw: 0, ne: r, se: r },
@@ -607,7 +637,7 @@ pub fn share_pill(
         let id = ui.scope_id().with(("starbase_share_pill", rect.left() as i32, i));
         let resp = ui.interact(part, id, if live { Sense::click() } else { Sense::hover() });
         let enabled = live || i == 1;
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, word));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, if i == 0 { SHARE_WORD } else { word }));
         let hovered = live && resp.hovered();
         let (fill, colour) = match i {
             0 if !live => (look.card, look.dim),
@@ -616,7 +646,8 @@ pub fn share_pill(
         };
         painter.rect_filled(part, corner, fill);
         let g = painter.layout_no_wrap(word.to_string(), font.clone(), colour);
-        let pos = part.center() - g.size() / 2.0 + vec2((ICON_SIZE + space::XS) / 2.0, 0.0);
+        let shift = if word.is_empty() { ICON_SIZE / 2.0 } else { (ICON_SIZE + space::XS) / 2.0 };
+        let pos = part.center() - g.size() / 2.0 + vec2(shift, 0.0);
         if let Some(img) = icon {
             let at = egui::Rect::from_center_size(egui::pos2(pos.x - space::XS - ICON_SIZE / 2.0, part.center().y), vec2(ICON_SIZE, ICON_SIZE));
             img.tint(colour).paint_at(ui, at);
@@ -685,6 +716,8 @@ pub struct SideRow<'a> {
     /// `Some(open)` draws the open/closed arrow; `None` leaves its 12 px slot empty.
     pub arrow: Option<bool>,
     pub icon: Option<egui::Image<'a>>,
+    /// Draws the icon in this colour instead of the text colour (a coloured folder, card 251).
+    pub icon_colour: Option<Color32>,
     /// A spinner in place of the icon (a retry in flight).
     pub busy: bool,
     pub name: &'a str,
@@ -739,7 +772,12 @@ pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
     if row.busy {
         egui::Spinner::new().size(16.0).color(look.dim).paint_at(ui, icon_r);
     } else if let Some(img) = row.icon {
-        img.tint(if row.bad { look.dim } else { look.text }).paint_at(ui, icon_r);
+        img.tint(match (row.bad, row.icon_colour) {
+            (true, _) => look.dim,
+            (false, Some(c)) => c,
+            _ => look.text,
+        })
+        .paint_at(ui, icon_r);
     }
     let text_x = x + 46.0;
     let right = rect.right() - 10.0;

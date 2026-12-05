@@ -224,7 +224,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
                     Toggle("Show comment side-bar", "stardocs.commentsSideBar", "stardocs.commentsSideBar", ""),
                 ],
             ),
-            Toggle("Show word count", "stardocs.words", "stardocs.words", ""),
+            Toggle("Show details bar", "stardocs.words", "stardocs.words", ""),
             Toggle("Show non-printing characters", "view.marks", "marks", "Ctrl+8"),
             Toggle("Show the menus", "stardocs.compact", "stardocs.menus", "Ctrl+Shift+F"),
             Sep,
@@ -846,6 +846,8 @@ impl Flags {
                 // Move the old stored word to the shared key (it is no longer written to FLAGS_KEY).
                 starbase_design::browser::save_compact(COMPACT_APP, self.compact);
             }
+            // Details bar (card #238): on unless the old word count was stored off. Never stored = on.
+            self.words = true;
             if let Some(v) = old {
                 self.words = v.contains("words");
                 self.pages = if v.contains("pages1") {
@@ -1227,6 +1229,12 @@ fn current(app: &mut WordApp) -> Current {
 }
 
 impl Shell {
+    /// Forget the details bar count, so the next frame recounts at once (tests skip the debounce).
+    #[cfg(test)]
+    pub(crate) fn reset_word_count(&mut self) {
+        self.word_count = Default::default();
+    }
+
     /// What the window shows, as JSON, for tests and AI agents (the test hook, `testhook.rs`):
     /// filled in by the lead; keys are stable names, values plain JSON.
     /// Runs one of StarDocs' own commands (`stardocs.*`, as the menus do) for the test hook.
@@ -1305,6 +1313,7 @@ impl Shell {
             "cmdsearch": self.ctx.as_ref().map_or(Value::Null, cmdsearch_state),
             "fullscreen": starbase_design::browser::is_fullscreen(),
             "wordCountShown": self.flags.words,
+            "detailsBar": { "recountMs": self.word_count.last_recount_ms, "countNotes": app.session.prefs.count_notes, "unit": format!("{:?}", app.ui.status_count), "language": crate::wordcount::caret_language(app).map(|l| l.code()) },
             "pagesSideBySide": self.flags.pages.word(),
             "commentsMode": self.flags.comments.word(),
             "commentsPaneOpen": app.session.view.comments_pane,
@@ -1370,6 +1379,9 @@ impl Shell {
             app.set_menu_look(Some(MENU_LOOK));
             // Menu Paste by the Paste standard (pasting.rs, crate starbase-clipboard).
             app.set_menu_paste(Some(crate::pasting::menu_paste));
+            // Word count as Google Docs counts it: no footnotes or text boxes (card #238, James 2026-12-04).
+            // The Word count window's tick box can still turn them on for this visit.
+            app.session.prefs.count_notes = false;
         }
         self.flags.sync(before);
         self.settle_comments(app);
@@ -1393,6 +1405,12 @@ impl Shell {
             let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
             self.toolbar(app, ui, may_edit);
         });
+        // The details bar (card #238) takes its room at the bottom before the page is drawn.
+        if self.flags.words {
+            let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
+            self.word_count.ui(app, ui, may_edit);
+        }
+        crate::wordcount::unit_choice(app, ui.ctx());
         self.version_history(app, ui, link);
         self.comments_panel(app, ui);
         self.zoom_on_open(app, ui.available_width());
@@ -1413,9 +1431,6 @@ impl Shell {
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
         self.command_search(app, ui.ctx(), link);
-        if self.flags.words {
-            self.word_count.ui(app, ui.ctx());
-        }
         let look = *starbase_design::ui::Look::pick(crate::theme::is_dark());
         self.synonyms.show(app, ui.ctx(), &look);
         self.flags.sync(before);

@@ -1,0 +1,310 @@
+//! Many files at once as one job (card 189, slice 2): `POST api/files/batch {"op": "bin", "ids": […]}`
+//! answers at once with a job id; the job's own thread works through the ids in chunks of
+//! [`BIN_CHUNK`], taking the store lock once per chunk and letting other requests in between.
+//! Each chunk is one [`Store::to_bin_many`] call (bin.json, index.json and folders.json saved once
+//! each), and each file still gets its own Bin record, so one can be restored on its own.
+//!
+//! The job is recorded in `.starsheets/batches.json` (ids, how far it got, the result or the
+//! reason per id, state). `chunk: true` is written BEFORE a chunk's work and cleared with its
+//! results, so a restart knows which chunk was cut off ([`Store::recover_batches`]): Bin records
+//! of items still in their place are dropped, items already in the Bin count as done, and the
+//! job carries on from that chunk. So every item ends in exactly one place, never two.
+//!
+//! An id the person may not change, or one that is gone, fails alone with its reason (checked up
+//! front in main.rs with one `Access`); the rest go on. Cancel stops before the next chunk: what is
+//! done stays in the Bin, and the job's `results` are what an Undo sends back.
+
+use super::*;
+
+/// Most ids in one batch (a bigger selection is split by the client).
+pub(crate) const BATCH_MAX: usize = 20_000;
+/// How long a finished job's record is kept (a page reloaded later still reads its result).
+const KEEP_CLOSED: i64 = 86_400;
+/// Pause between chunks, without the lock: other people's saves get in.
+const BETWEEN_CHUNKS: std::time::Duration = std::time::Duration::from_millis(10);
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: chunks a job's thread does before it stops dead (as a killed server would).
+    pub(crate) static STOP_AFTER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+fn s<'a>(rec: &'a Value, k: &str) -> &'a str {
+    rec[k].as_str().unwrap_or("")
+}
+
+fn ids_of(rec: &Value, key: &str) -> Vec<String> {
+    rec[key].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()
+}
+
+impl Store {
+    fn batches_path(&self) -> PathBuf {
+        self.meta().join("batches.json")
+    }
+    pub(crate) fn load_batches(&self) -> Map<String, Value> {
+        self.load_json(&self.batches_path())
+    }
+    /// The job record decides nobody's view: the permission count stays put.
+    fn save_batch(&self, id: &str, rec: &Value) -> io::Result<()> {
+        let mut all = self.load_batches();
+        all.insert(id.to_string(), rec.clone());
+        self.save_json_unrelated(&self.batches_path(), &Value::Object(all))
+    }
+
+    /// Records a new Bin job for `ids` (under the store lock); `refused` = {id: why} for the ids
+    /// main.rs found the person may not change. Returns the job id; [`Self::spawn_batch`] runs it.
+    pub(crate) fn create_batch(&self, who: &str, ids: &[String], refused: &Map<String, Value>) -> io::Result<String> {
+        let mut seen = BTreeSet::new();
+        let ids: Vec<&String> = ids.iter().filter(|i| seen.insert(i.as_str())).collect();
+        let failed: Map<String, Value> = ids.iter().filter_map(|i| Some(((*i).clone(), refused.get(i.as_str())?.clone()))).collect();
+        let id = random_hex(8);
+        let rec = json!({
+            "who": who, "op": "bin", "state": "running", "ids": ids, "next": 0, "chunk": false, "cancel": false,
+            "failed": failed, "results": {}, "started": now() as i64,
+        });
+        self.save_batch(&id, &rec)?;
+        Ok(id)
+    }
+
+    /// One chunk of job `id`, under the store lock. Ok(true) = more to do.
+    pub(crate) fn batch_step(&self, id: &str) -> io::Result<bool> {
+        let Some(mut rec) = self.load_batches().remove(id) else { return Ok(false) };
+        if s(&rec, "state") != "running" {
+            return Ok(false);
+        }
+        let ids = ids_of(&rec, "ids");
+        let next = rec["next"].as_u64().unwrap_or(0) as usize;
+        if rec["cancel"] == json!(true) || next >= ids.len() {
+            let state = if next >= ids.len() { "done" } else { "cancelled" };
+            self.close_batch(id, rec, state, "")?;
+            return Ok(false);
+        }
+        let end = (next + BIN_CHUNK).min(ids.len());
+        // A chunk cut off by a stop: its items already in the Bin are this job's work, and their
+        // Activity entry was not written yet (it is written after the chunk's record).
+        let resumed = rec["resumed"] == json!(true);
+        rec["chunk"] = json!(true);
+        self.save_batch(id, &rec)?;
+        let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
+        let mut results = rec["results"].as_object().cloned().unwrap_or_default();
+        let mut index = self.load_index();
+        let mut in_bin: Option<HashMap<String, (String, String)>> = None;
+        let (mut paths, mut which, mut dropped) = (Vec::new(), Vec::new(), false);
+        let mut trashed: Vec<String> = Vec::new();
+        for fid in &ids[next..end] {
+            if failed.contains_key(fid) || results.contains_key(fid) {
+                continue;
+            }
+            let at = index.get(fid).cloned();
+            if let Some(p) = at.as_ref().filter(|p| self.full(p).symlink_metadata().is_ok()) {
+                match self.not_busy(p) {
+                    Ok(()) => {
+                        paths.push(p.clone());
+                        which.push(fid.clone());
+                    }
+                    Err(b) => {
+                        failed.insert(fid.clone(), json!(b.msg));
+                    }
+                }
+                continue;
+            }
+            // Not in its place: already in a Bin (a restart cut this chunk off after its renames,
+            // or another tab binned it) counts as done; otherwise it is gone.
+            let bins = in_bin.get_or_insert_with(|| self.bin_records_by_file());
+            if let Some((key, original)) = bins.get(fid.as_str()) {
+                let space = if self.spaces { space_of(original) } else { "" };
+                let name = key.strip_prefix(&format!("{space}/")).filter(|_| !space.is_empty()).unwrap_or(key).to_string();
+                results.insert(fid.clone(), self.binned(original, name));
+                if resumed {
+                    trashed.push(fid.clone());
+                }
+                dropped |= index.remove(fid).is_some();
+            } else {
+                failed.insert(fid.clone(), json!("It is no longer there."));
+            }
+        }
+        if dropped {
+            self.save_index(&index)?;
+        }
+        let out = self.to_bin_many(&paths, &mut index);
+        #[cfg(test)]
+        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
+            return Ok(false);
+        }
+        for ((fid, path), r) in which.into_iter().zip(&paths).zip(out) {
+            match r {
+                Ok(name) => {
+                    trashed.push(fid.clone());
+                    results.insert(fid, self.binned(path, name))
+                }
+                Err(e) => failed.insert(fid, json!(e.to_string())),
+            };
+        }
+        rec["failed"] = Value::Object(failed);
+        rec["results"] = Value::Object(results);
+        rec["next"] = json!(end);
+        rec["chunk"] = json!(false);
+        rec["resumed"] = json!(false);
+        self.save_batch(id, &rec)?;
+        // Activity (Details): "moved it to the bin" per file, as a single DELETE writes it.
+        crate::activity::note_many(self, &trashed, s(&rec, "who"), "trashed", "");
+        Ok(true)
+    }
+
+    /// File id -> (bin.json key, original path), for every file's own Bin record.
+    fn bin_records_by_file(&self) -> HashMap<String, (String, String)> {
+        let bins = self.load_json(&self.bin_index_path());
+        bins.into_iter().filter_map(|(k, v)| Some((v["files"][""].as_str()?.to_string(), (k, s(&v, "original").to_string())))).collect()
+    }
+
+    fn close_batch(&self, id: &str, mut rec: Value, state: &str, message: &str) -> io::Result<()> {
+        rec["state"] = json!(state);
+        rec["chunk"] = json!(false);
+        rec["message"] = json!(message);
+        rec["ended"] = json!(now() as i64);
+        self.save_batch(id, &rec)
+    }
+
+    /// Runs job `id` on its own thread: one chunk per lock hold, a pause without it in between.
+    pub(crate) fn spawn_batch(&self, id: &str) {
+        let store = Store { root: self.root.clone(), keep: self.keep, spaces: self.spaces };
+        let id = id.to_string();
+        #[cfg(test)]
+        let stop_after = STOP_AFTER.with(std::cell::Cell::get);
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            let mut left = stop_after;
+            loop {
+                #[cfg(test)]
+                {
+                    if left == Some(0) {
+                        return; // a test's "kill -9"
+                    }
+                    left = left.map(|n| n - 1);
+                }
+                let step = {
+                    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                    store.batch_step(&id).inspect_err(|e| {
+                        eprintln!("batch {id}: stopped: {e}");
+                        if let Some(rec) = store.load_batches().remove(&id) {
+                            let _ = store.close_batch(&id, rec, "failed", &format!("Something went wrong: {e}."));
+                        }
+                    })
+                };
+                if !matches!(step, Ok(true)) {
+                    return;
+                }
+                std::thread::sleep(BETWEEN_CHUNKS);
+            }
+        });
+    }
+
+    /// At start (under the store lock): a job a restart cut off carries on from the chunk it was
+    /// in. Bin records that chunk wrote for items still in their place are dropped (they would
+    /// otherwise be binned twice); items already in the Bin count as done at its next step.
+    /// Old closed records are dropped.
+    pub fn recover_batches(&self) {
+        let mut all = self.load_batches();
+        let cutoff = now() as i64 - KEEP_CLOSED;
+        let before = all.len();
+        all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > cutoff);
+        if all.len() != before {
+            let _ = self.save_json_unrelated(&self.batches_path(), &Value::Object(all.clone()));
+        }
+        for (id, mut rec) in all {
+            if s(&rec, "state") != "running" {
+                continue;
+            }
+            if rec["chunk"] == json!(true) {
+                let ids = ids_of(&rec, "ids");
+                let next = rec["next"].as_u64().unwrap_or(0) as usize;
+                let chunk: BTreeSet<&str> = ids.iter().skip(next).take(BIN_CHUNK).map(String::as_str).collect();
+                let index = self.load_index();
+                let mut bins = self.load_json(&self.bin_index_path());
+                let n = bins.len();
+                bins.retain(|_, v| {
+                    let fid = v["files"][""].as_str().unwrap_or("");
+                    let still_there =
+                        chunk.contains(fid) && index.get(fid).is_some_and(|p| p == s(v, "original") && self.full(p).symlink_metadata().is_ok());
+                    !still_there
+                });
+                if bins.len() != n {
+                    let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
+                }
+                rec["chunk"] = json!(false);
+                rec["resumed"] = json!(true);
+                let _ = self.save_batch(&id, &rec);
+            }
+            self.spawn_batch(&id);
+        }
+    }
+
+    fn batch_status(&self, id: &str, rec: &Value) -> Value {
+        let ids = ids_of(rec, "ids");
+        let failed = rec["failed"].as_object().cloned().unwrap_or_default();
+        let results = rec["results"].as_object().cloned().unwrap_or_default();
+        let mut done_results = Vec::new();
+        for fid in &ids {
+            if let Some(r) = results.get(fid) {
+                let mut r = r.clone();
+                r["id"] = json!(fid);
+                done_results.push(r);
+            }
+        }
+        json!({
+            "job": id, "op": rec["op"], "state": rec["state"], "total": ids.len(),
+            "done": results.len() + failed.len(), "binned": results.len(),
+            "failed": ids.iter().filter_map(|f| Some(json!({"id": f, "why": failed.get(f)?}))).collect::<Vec<_>>(),
+            "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
+        })
+    }
+
+    /// POST files/batch (start), GET files/batch (the caller's jobs), GET files/batch/<id>,
+    /// POST files/batch/<id>/cancel. `who` and `refused` are set by main.rs from the sign-in and
+    /// its one permission check (never from the caller's own query).
+    pub(crate) fn route_batch(&self, method: &str, p: &[String], q: &HashMap<String, String>, body: &[u8]) -> R<Reply> {
+        let who = qs(q, "who").unwrap_or("");
+        match (&p[2..], method) {
+            ([], "POST") => {
+                let v: Value = serde_json::from_slice(body).map_err(|_| Bad::new(400, "send {\"op\": \"bin\", \"ids\": [...]}"))?;
+                if s(&v, "op") != "bin" {
+                    return Err(Bad::new(400, "only \"bin\" for now"));
+                }
+                let ids = ids_of(&v, "ids");
+                if ids.is_empty() {
+                    return Err(Bad::new(400, "no ids"));
+                }
+                if ids.len() > BATCH_MAX {
+                    return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
+                }
+                let refused: Map<String, Value> = qs(q, "refused").and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default();
+                let id = self.create_batch(who, &ids, &refused)?;
+                self.spawn_batch(&id);
+                Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))
+            }
+            ([], "GET") => {
+                let all = self.load_batches();
+                ok(Value::Array(all.iter().filter(|(_, r)| s(r, "who") == who).map(|(id, r)| self.batch_status(id, r)).collect()))
+            }
+            ([id], "GET") => {
+                let all = self.load_batches();
+                let r = all.get(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
+                ok(self.batch_status(id, r))
+            }
+            ([id, c], "POST") if c == "cancel" => {
+                let mut r = self.load_batches().remove(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
+                if s(&r, "state") != "running" {
+                    return Err(Bad::new(409, "It has already finished."));
+                }
+                r["cancel"] = json!(true);
+                self.save_batch(id, &r)?;
+                ok(json!({"ok": true}))
+            }
+            _ => Err(Bad::new(404, "not found")),
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "batch_tests.rs"]
+mod tests;

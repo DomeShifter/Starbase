@@ -469,6 +469,7 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
 /// finish ([`Store::finish_restore_copy`]).
 pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod batch;
 mod snap;
 mod transfer;
 
@@ -984,6 +985,21 @@ impl Store {
         self.save_folders(&folders)
     }
 
+    /// One file's row as the full list gives it (card 246: a file shared from someone's linked
+    /// folder, which the walk never reaches, still shows in "Shared with me").
+    pub fn file_row(&self, id: &str, path: &str) -> Option<Value> {
+        let full = self.safe_file(path)?;
+        let m = fs::metadata(&full).ok().filter(fs::Metadata::is_file)?;
+        let (secs, ns) = mtime(&m);
+        let version = format!("{ns:x}-{:x}", m.len());
+        let mut row = json!({
+            "id": id, "name": base_of(path), "folder": parent_of(path), "modified": secs,
+            "size": m.len(), "version": version,
+        });
+        add_notebook_count(&mut row, path, &full, &version, m.len());
+        Some(row)
+    }
+
     /// Spreadsheet files and folders as paths relative to the store, skipping hidden ones.
     /// Same order as Python's os.walk with sorted folders.
     pub fn walk(&self) -> (Vec<String>, Vec<String>) {
@@ -1307,6 +1323,16 @@ impl Store {
         let id = random_hex(8);
         index.insert(id.clone(), path.to_string());
         self.save_index(&index).unwrap();
+        id
+    }
+
+    /// Tests: an id for a folder inside an extra folder, as a lazy listing would hand out.
+    #[cfg(test)]
+    pub fn give_folder_id(&self, path: &str) -> String {
+        let mut ids = self.load_folders();
+        let id = random_hex(8);
+        ids.insert(id.clone(), path.to_string());
+        self.save_folders(&ids).unwrap();
         id
     }
 
@@ -1725,6 +1751,10 @@ impl Store {
         body: &[u8],
         index: &mut Index,
     ) -> R<Reply> {
+        // Many files as one job (card 189): store/batch.rs.
+        if p.get(1).map(String::as_str) == Some("batch") {
+            return self.route_batch(method, p, q, body);
+        }
         if p.len() == 1
             && method == "GET"
             && let Some(folder) = qs(q, "folder")
