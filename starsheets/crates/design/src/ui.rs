@@ -741,7 +741,8 @@ pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
             (true, _) => look.dim,
             (false, Some(c)) => c,
             _ => look.text,
-        }).paint_at(ui, icon_r);
+        })
+        .paint_at(ui, icon_r);
     }
     let text_x = x + 46.0;
     let right = rect.right() - 10.0;
