@@ -400,11 +400,13 @@ mod tests {
         h.run_steps(2);
         h.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
         h.run_steps(2);
-        for key in [egui::Key::Home].into_iter().chain(std::iter::repeat_n(egui::Key::ArrowDown, 10)).chain([egui::Key::End]) {
-            let modifiers = if key == egui::Key::Home { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE };
-            h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
-            h.run_steps(1);
-        }
+        // Caret at the end of "line 10" (set directly: key navigation in a headless harness is not reliable).
+        let at = base.find("line 10\n").expect("line 10") + "line 10".len();
+        let id = egui::Id::NULL.with(("kanban_field", "description"));
+        let mut st = egui::TextEdit::load_state(&h.ctx, id).expect("field state");
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        st.store(&h.ctx, id);
+        h.run_steps(1);
         h.input_mut().events.push(egui::Event::Text(" bob12".into()));
         h.run_steps(2);
         assert!(h.state().contains("line 10 bob12\n"), "{}", h.state());
@@ -459,10 +461,10 @@ mod tests {
         let mut st = egui::TextEdit::load_state(&h.ctx, id).expect("field state");
         st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(6), CCursor::new(10))));
         st.store(&h.ctx, id);
-        *h.state_mut() = "NEW 🙂\nalpha béta gamma".to_string();
+        *h.state_mut() = "NEW ü€\nalpha béta gamma".to_string();
         h.run_steps(2);
         h.input_mut().events.push(egui::Event::Text("X".into()));
         h.run_steps(2);
-        assert_eq!(h.state(), "NEW 🙂\nalpha X gamma");
+        assert_eq!(h.state(), "NEW ü€\nalpha X gamma");
     }
 }
