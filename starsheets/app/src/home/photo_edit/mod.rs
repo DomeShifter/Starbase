@@ -1516,7 +1516,7 @@ impl Editor {
             "slider" => {
                 let key = s("key").ok_or("slider needs {key, value}")?;
                 let v = params.get("value").and_then(Json::as_f64).ok_or("slider needs {key, value}")? as f32;
-                let k = knobs().into_iter().find(|k| k.key == key).ok_or_else(|| format!("no slider `{key}`"))?;
+                let k = knobs().into_iter().chain(detail::detail_knobs()).find(|k| k.key == key).ok_or_else(|| format!("no slider `{key}`"))?;
                 (k.set)(&mut self.edits, v);
                 self.settle(false);
             }

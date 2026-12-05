@@ -36,7 +36,7 @@ pub fn mini_map(ui: &mut Ui, look: &Look, id: Id, bottom_right: egui::Pos2, pict
     let size = mini_map_size(pixels);
     let rect = Rect::from_min_size(bottom_right - size, size);
     let p = ui.painter();
-    p.rect(rect.expand(space::XS), radius::FIELD, look.card, Stroke::new(1.0, look.edge), egui::StrokeKind::Outside);
+    p.rect(rect.expand(space::XS), radius::PANEL, look.card, Stroke::new(1.0, look.edge), egui::StrokeKind::Outside);
     p.image(picture, rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
     let k = vec2(size.x / pixels.0.max(1) as f32, size.y / pixels.1.max(1) as f32);
     let view_rect = Rect::from_min_size(rect.min + view.min.to_vec2() * k, view.size() * k).intersect(rect);
