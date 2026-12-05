@@ -231,6 +231,9 @@ pub struct Access {
     /// Server folders given to me as "Can view" (card 116): I may look, never change.
     view_roots: Vec<String>,
     photo_root: std::sync::OnceLock<Option<Vec<crate::mounts::Root>>>,
+    /// The other accounts (card 265): inside their spaces the server's owner is treated like
+    /// anyone else, by what they shared with them, so a mis-click can't bin someone's files.
+    others: std::collections::HashSet<String>,
 }
 
 impl Access {
@@ -349,6 +352,11 @@ impl Access {
             private_roots,
             view_roots,
             photo_root: std::sync::OnceLock::new(),
+            others: if auth && store.spaces && user.is_some_and(|u| u.owner) {
+                auth::users(store).into_iter().map(|u| u.username).filter(|u| u.as_str() != me).collect()
+            } else {
+                Default::default()
+            },
         }
     }
 
@@ -374,8 +382,16 @@ impl Access {
     }
 
     /// Whether this is someone who can do everything (sign-in off, or the server's owner).
+    /// For files and folders use [`Access::admin_at`]: in another account's space the server's
+    /// owner only has what that person shared with them (card 265).
     pub fn admin(&self) -> bool {
         !self.auth || self.user.as_ref().is_some_and(|u| u.owner)
+    }
+
+    /// The server owner's full rights at `path`: everywhere except inside another account's
+    /// space, where only that person's shares count, as for anyone (card 265).
+    pub fn admin_at(&self, path: &str) -> bool {
+        self.admin() && !self.others.contains(crate::store::space_of(path))
     }
 
     /// The shares that apply at `relpath` (a folder or a file's folder) and above.
@@ -414,7 +430,7 @@ impl Access {
                 self.role_from(self.shares_above(relpath).cloned(), false)
             };
         }
-        if self.admin() {
+        if self.admin_at(relpath) {
             return Role::Owner;
         }
         if self.user.is_none() || relpath.is_empty() {
@@ -450,7 +466,7 @@ impl Access {
             let own = self.files.get(file).cloned().into_iter();
             return self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false);
         }
-        if self.admin() {
+        if self.admin() && self.file_paths.get(file).is_none_or(|p| self.admin_at(p)) {
             return Role::Owner;
         }
         let Some(path) = self.file_paths.get(file) else { return Role::None };
@@ -479,7 +495,7 @@ impl Access {
     pub fn file_listed(&self, file: &str) -> bool {
         let Some(path) = self.file_paths.get(file) else { return false };
         let elsewhere = crate::mounts::private_path(path) && !self.in_given_folder(path);
-        if !elsewhere && (self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path)) {
+        if !elsewhere && (self.admin_at(path) || crate::store::space_of(path) == self.me() || self.in_given_folder(path)) {
             return true;
         }
         let own = self.files.get(file).cloned().into_iter();
@@ -492,7 +508,7 @@ impl Access {
             // else only what is shared with them by name (card 246).
             return self.in_given_folder(relpath) || self.role_from(self.shares_above(relpath).cloned(), true) > Role::None;
         }
-        if self.admin() || crate::store::space_of(relpath) == self.me() {
+        if self.admin_at(relpath) || crate::store::space_of(relpath) == self.me() {
             return true;
         }
         self.role_from(self.shares_above(relpath).cloned(), true) > Role::None
@@ -503,7 +519,7 @@ impl Access {
     /// it (whose space, which folders) is never shown.
     pub fn shown_folder(&self, relpath: &str) -> String {
         let elsewhere = crate::mounts::private_path(relpath) && !self.in_given_folder(relpath);
-        if !elsewhere && (self.admin() || crate::store::space_of(relpath) == self.me()) {
+        if !elsewhere && (self.admin_at(relpath) || crate::store::space_of(relpath) == self.me()) {
             return relpath.to_string();
         }
         let me = self.me();
@@ -727,3 +743,7 @@ pub fn saved(store: &Store, item: Item, relpath: &str, you: Role, skipped: Vec<S
 #[cfg(test)]
 #[path = "sharing_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "owner_shares_tests.rs"]
+mod owner_shares_tests;

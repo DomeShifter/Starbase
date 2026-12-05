@@ -552,7 +552,9 @@ mod tests {
         assert_eq!(a.file_role(&private), Role::None);
         assert!(a.file_listed(&q1) && !a.file_listed(&private) && !a.folder_listed("ann"));
         assert_eq!(a.shared_roots(), (vec!["ann/Team".to_string()], vec![]));
-        assert_eq!(sharing::Access::new(&s, true, Some(&boss)).file_role(&private), Role::Owner, "the server's owner");
+        // Card 265: in ann's space the server's owner has only what ann shared with them.
+        assert_eq!(sharing::Access::new(&s, true, Some(&boss)).file_role(&private), Role::None, "the server's owner");
+        assert_eq!(sharing::Access::new(&s, true, Some(&boss)).folder_role("boss"), Role::Owner);
         assert_eq!(sharing::Access::new(&s, true, Some(&ann)).folder_role("ann"), Role::Owner);
         // Starred and recent are per person.
         set_star(&s, &bob, "d:x", true).unwrap();
