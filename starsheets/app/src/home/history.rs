@@ -120,7 +120,11 @@ mod tests {
     #[test]
     fn rows_from_the_server_list() {
         let rows = version_rows(&client(true));
-        assert_eq!(rows.iter().map(|r| r.mark).collect::<Vec<_>>(), vec![Mark::Current, Mark::Named, Mark::BeforeRestore], "a named version shows as named");
+        assert_eq!(
+            rows.iter().map(|r| r.mark).collect::<Vec<_>>(),
+            vec![Mark::Current, Mark::Named, Mark::BeforeRestore],
+            "a named version shows as named"
+        );
         assert_eq!(rows[1].second_line(), "Final draft");
         assert_eq!(rows[1].summary.as_deref(), Some("3 B"));
         assert_eq!(rows[2].who, "Someone");

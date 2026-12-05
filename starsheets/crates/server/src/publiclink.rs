@@ -57,6 +57,21 @@ pub fn live_files(store: &Store) -> std::collections::HashSet<String> {
     load(store).values().filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e)).filter_map(|v| v["file"].as_str().map(str::to_string)).collect()
 }
 
+/// Removes every public link to a file under `root` (card 246: a linked folder taken from its
+/// owner). Removed, not just paused: a folder linked at the same place later must never be
+/// opened through an old address.
+pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
+    let ids: std::collections::HashSet<String> =
+        store.index().iter().filter(|(_, p)| crate::mounts::within(p, root)).map(|(id, _)| id.clone()).collect();
+    let mut all = load(store);
+    let before = all.len();
+    all.retain(|_, v| v["file"].as_str().is_none_or(|f| !ids.contains(f)));
+    if all.len() == before {
+        return Ok(());
+    }
+    store.save_json(&path(store), &Value::Object(all))
+}
+
 /// The link settings as the Share dialog shows them.
 pub fn describe(store: &Store, id: &str) -> Value {
     match find(&load(store), id) {
@@ -181,8 +196,10 @@ pub fn unlock(store: &Store, token: &str, password: &str) -> Reply {
     let mut all = load(store);
     let Some(entry) = all.get_mut(token) else { return page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>") };
     let id = entry["file"].as_str().unwrap_or_default();
-    let Some(_) = store.path_of(id).ok().flatten().filter(|rel| !crate::mounts::private_path(rel) && !crate::photos::locked::is_locked(store, id))
-    else {
+    let Some(_) = store.path_of(id).ok().flatten().filter(|rel| {
+        (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
+            && !crate::photos::locked::is_locked(store, id)
+    }) else {
         return page(404, "File not found", "<p>That file is gone.</p>");
     };
     if entry["expires"].as_f64().is_some_and(|e| now() >= e) {
@@ -233,8 +250,10 @@ pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
     let all = load(store);
     let Some(entry) = all.get(token) else { return page(404, "Link not found", "<p>This link doesn't exist or was turned off.</p>") };
     let id = entry["file"].as_str().unwrap_or_default();
-    let Some(rel) = store.path_of(id).ok().flatten().filter(|rel| !crate::mounts::private_path(rel) && !crate::photos::locked::is_locked(store, id))
-    else {
+    let Some(rel) = store.path_of(id).ok().flatten().filter(|rel| {
+        (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
+            && !crate::photos::locked::is_locked(store, id)
+    }) else {
         return page(404, "File not found", "<p>That file is gone.</p>");
     };
     if entry["expires"].as_f64().is_some_and(|e| now() >= e) {

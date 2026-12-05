@@ -15,17 +15,41 @@
 #![forbid(unsafe_code)]
 
 mod auto;
+mod detail;
 mod geometry;
 mod model;
 mod tone;
 
 pub use auto::auto_enhance;
+pub use detail::Frame;
 pub use image::RgbaImage;
-pub use model::{Aspect, Crop, EditError, Edits, Filter, FilterName, MAX_ANGLE, MAX_EXPOSURE, MAX_RED_EYE, MAX_SLIDER, MIN_CROP, RedEye, VERSION};
+pub use model::{
+    Aspect, Crop, DEFAULT_RADIUS, EditError, Edits, Filter, FilterName, MAX_ANGLE, MAX_EXPOSURE, MAX_RADIUS, MAX_RED_EYE, MAX_SHARPEN, MAX_SLIDER,
+    MIN_CROP, MIN_RADIUS, RedEye, VERSION,
+};
 
 /// Renders `e` on `img` (already upright). Edits made in code are clamped to their ranges first,
 /// so this never panics; untouched steps are skipped, so identity edits give the same bytes back.
 pub fn render(img: &RgbaImage, e: &Edits) -> RgbaImage {
+    let mut out = render_base(img, e);
+    let f = Frame::whole(out.width(), out.height());
+    detail::apply(&mut out, &sanitize(e), &f);
+    out
+}
+
+/// `render` for a picture shown smaller than the photo really is (the editor's preview): the
+/// photo is `full_w` × `full_h` before the edits, so the Detail radii shrink to match.
+pub fn render_preview(img: &RgbaImage, e: &Edits, full_w: u32, full_h: u32) -> RgbaImage {
+    let mut out = render_base(img, e);
+    let (fw, fh) = output_size(full_w.max(1), full_h.max(1), e);
+    let f = Frame::scaled(out.width(), out.height(), fw, fh);
+    detail::apply(&mut out, &sanitize(e), &f);
+    out
+}
+
+/// Everything but Detail (turns, crop, tone, colour, filter): the 100 % view keeps this for the
+/// whole photo and adds Detail only to the part on screen (`detail`).
+pub fn render_base(img: &RgbaImage, e: &Edits) -> RgbaImage {
     let e = sanitize(e);
     if img.width() == 0 || img.height() == 0 {
         return img.clone();
@@ -37,10 +61,21 @@ pub fn render(img: &RgbaImage, e: &Edits) -> RgbaImage {
         auto::apply_red_eye(&mut fixed, &e.red_eye);
         geometry::apply(&fixed, &e)
     };
-    if !e.pixels_are_identity() {
+    if !e.tone_is_identity() {
         tone::apply(&mut out, &e);
     }
     out
+}
+
+/// Adds the Detail sliders of `e` to `part`, which sits in the finished photo as `f` says.
+/// Give the part a margin of a few pixels: sharpening and noise reduction look at neighbours.
+pub fn detail(part: &mut RgbaImage, e: &Edits, f: &Frame) {
+    detail::apply(part, &sanitize(e), f);
+}
+
+/// The margin (drawn pixels) a part needs around it for `detail` to match the whole render.
+pub fn detail_margin(e: &Edits, scale: f32) -> u32 {
+    detail::reach(&sanitize(e), scale)
 }
 
 /// The size `render` gives for a `w` × `h` image (both at least 1 when `w` and `h` are).
@@ -87,5 +122,10 @@ fn sanitize(e: &Edits) -> Edits {
             .take(MAX_RED_EYE)
             .map(|s| RedEye { x: fin(s.x, 0.0, 1.0, 0.0), y: fin(s.y, 0.0, 1.0, 0.0), r: fin(s.r, 0.001, 0.5, 0.01) })
             .collect(),
+        sharpen: e.sharpen.clamp(0, MAX_SHARPEN),
+        sharpen_radius: fin(e.sharpen_radius, MIN_RADIUS, MAX_RADIUS, DEFAULT_RADIUS),
+        noise: e.noise.clamp(0, 100),
+        vignette: e.vignette.clamp(-100, 100),
+        grain: e.grain.clamp(0, 100),
     }
 }

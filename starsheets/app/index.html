@@ -33,11 +33,32 @@
   <link data-trunk rel="rust" href="../crates/grammar-worker/Cargo.toml" data-bin="grammar" data-type="worker" data-target-path="spell/grammar" />
   <link data-trunk rel="copy-file" href="../crates/grammar-worker/worker.js" data-target-path="spell/grammar" />
   <link data-trunk rel="rust" data-bin="starsheets" data-wasm-opt="z" data-weak-refs />
+    <!-- Card 247: the loading screen follows the saved Light/Dark/Match system choice (same key and words as
+       starbase_design::scheme) and the computer's setting, before the first paint: one tiny inline script, no
+       extra file. A class on <html> (sb-dark) picks the colours; the sign-in page and the app take over after. -->
+  <script>
+    (function () {
+      try {
+        var s = localStorage.getItem('starbase.scheme'), o = localStorage.getItem('starbase_drive_dark');
+        if (s !== 'light' && s !== 'dark' && s !== 'system') s = o === '1' ? 'dark' : 'system';
+        var dark = s === 'dark' || (s === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        // Photos (and its editor) is always dark; it is the saved Drive view or ?app=photos.
+        var q = new URLSearchParams(location.search), app = q.get('app');
+        if (app === 'photos' || (!app && !q.get('file') && !q.get('board') && localStorage.getItem('starsheets_home_photos') === '1')) dark = true;
+        if (dark) document.documentElement.className = 'sb-dark';
+      } catch (e) {}
+    })();
+  </script>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f9fbfd; }
     #starsheets_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-    #starsheets_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      color: #444746; font: 14px system-ui, sans-serif; pointer-events: none; }
+    html, body { background: #F0F4F9; color-scheme: light; }
+    html.sb-dark, html.sb-dark body { background: #0F1117; color-scheme: dark; }
+    #starsheets_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      color: #444746; font: 16px system-ui, sans-serif; pointer-events: none; }
+    #starsheets_loading img { width: 64px; height: 64px; }
+    #starsheets_loading small { font-size: 14px; }
+    html.sb-dark #starsheets_loading { color: #C4C7C5; }
     /* Sign-in box (account.rs): a real HTML form, not drawn on the canvas, so password managers
        (Keeper, Bitwarden, the browser's own) can see and fill it. House style (docs/house-style.md). */
     @font-face { font-family: "SS Roboto"; src: url("Roboto-Regular.ttf"); }
@@ -86,7 +107,21 @@
 </head>
 <body>
   <canvas id="starsheets_canvas"></canvas>
-  <div id="starsheets_loading">Loading Starbase&hellip;</div>
+  <div id="starsheets_loading"><img id="ss_splash_logo" alt=""><div id="ss_splash_name">Starbase Drive</div><small>Loading&hellip;</small></div>
+  <script>
+    // The loading screen's logo and name follow the app this address opens (Drive, Photos, Kanban, Notes, or a
+    // sheet); the app sets the real tab title and icon once it runs.
+    (function () {
+      var q = new URLSearchParams(location.search), app = q.get('app');
+      var a = q.get('file') ? ['favicon.svg', 'Starbase Sheets']
+        : app === 'kanban' || q.get('board') ? ['starkanban.svg', 'Starbase Kanban']
+        : app === 'notes' ? ['starnotes.svg', 'Starbase Notes']
+        : app === 'photos' || (!app && localStorage.getItem('starsheets_home_photos') === '1') ? ['starphotos.svg', 'Starbase Photos']
+        : ['stardrive.svg', 'Starbase Drive'];
+      document.getElementById('ss_splash_logo').src = a[0];
+      document.getElementById('ss_splash_name').textContent = a[1];
+    })();
+  </script>
   <div id="ss_signin_back">
     <form id="ss_signin" method="post" action="api/login" autocomplete="on">
       <img class="ss_logo" src="stardrive.svg" alt="">

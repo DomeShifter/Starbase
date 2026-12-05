@@ -999,6 +999,12 @@ mod http {
 
         // Everything (all=1): the pictures I may see wherever they are, read ones only; never
         // another person's (Bob sees what is shared with him (Trip and the folder inside), not Private).
+        // "Read ones only": the background reader must have finished all three first (c.png, in the folder
+        // inside, may still be waiting), else Bob's list is missing a picture he may see.
+        let svc = service(&app.store).expect("Photos is on");
+        for p in ["ann/Trip/a.jpg", "ann/Trip/b.jpg", "ann/Trip/Day 2/c.png"] {
+            assert!(svc.wait_for(p, Duration::from_secs(20)), "{p} read");
+        }
         let names_of =
             |g: &Got| -> Vec<String> { g.json["photos"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect() };
         let g = get(&app, "/api/photos?all=1&sort=name", Some("bob"), &[]).await;
