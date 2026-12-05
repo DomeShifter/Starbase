@@ -69,6 +69,28 @@ pub(in crate::home) struct Navigation {
     pub tree_open: bool,
     /// The narrow-window "Menu" drawer (pages, then folders) is open.
     pub drawer_open: bool,
+    /// Back / forward history of the Photos tab's places, as (folder, whole library) (card 250).
+    pub back: Vec<(String, bool)>,
+    pub forward: Vec<(String, bool)>,
+    pub last: Option<(String, bool)>,
+    /// The next place change came from ← or → (so it is not a new step).
+    pub jumping: bool,
+}
+
+/// Photos' ← → ↑ enabled state (card 250): back/forward when there is history, up inside a
+/// folder below the top of its path (`depth` = path parts); the whole library has nothing above.
+pub(in crate::home) fn photo_nav_state(back: usize, forward: usize, library: bool, depth: usize) -> [bool; 3] {
+    [back > 0, forward > 0, !library && depth >= 2]
+}
+
+/// The Type pill's word: "All types", the one type ticked, or "N types".
+pub(in crate::home) fn type_word(types: &[bool; 7]) -> String {
+    let on: Vec<&str> = KINDS.iter().zip(types).filter(|(_, t)| **t).map(|(k, _)| *k).collect();
+    match on.len() {
+        0 => "All types".into(),
+        1 => on[0].into(),
+        n => format!("{n} types"),
+    }
 }
 
 pub(in crate::home) struct Shell {
@@ -368,7 +390,8 @@ impl Home {
     pub(in crate::home) fn photo_more_ui(&mut self, ui: &mut Ui) {
         let folder = self.photo_folder();
         let pm = &self.photos;
-        if !(folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid()) {
+        // The Photos tab's Sort, Type and Slideshow are on its section head (card 250).
+        if !(folder.is_some() && pm.enabled == Some(true) && pm.alb.tab.folder_grid()) || pm.alb.tab == Tab::Photos {
             return;
         }
         let ctx = ui.ctx().clone();
@@ -702,7 +725,7 @@ impl Home {
     }
 
     /// Opens a folder from the tree or the crumbs, with the remembered switch side.
-    fn photo_open_tree_folder(&mut self, ctx: &egui::Context, path: &str) {
+    pub(in crate::home) fn photo_open_tree_folder(&mut self, ctx: &egui::Context, path: &str) {
         // From Albums, People, …: the tree's folders open in the Library.
         if self.photos.alb.tab != Tab::Photos {
             self.photos.go(Tab::Photos);
@@ -785,41 +808,129 @@ impl Home {
         };
         let empty = !library && counted && foldertree::is_empty(here, all);
         let access = (!library).then(|| self.access_of(&current));
-        let title = parts.pop().unwrap_or_default();
         let why = access.and_then(|a| foldertree::share_blocked(a, foldertree::Load::Ready));
         self.photos.background_poll(ui.ctx(), &self.store);
-        let head = foldertree::Head {
-            crumbs: &parts,
-            title: &title,
-            page: library,
-            access,
-            count: count.clone(),
-            // All photos is a view, not a folder: no switch (mockup frame 15).
-            scope: (!library).then_some((side, true)),
-            subfolders,
-            share: access.map(|_| why.is_none()),
-            // "▶ Slideshow" after Share, also on All photos (mockup frames 00 and 10); it left the
-            // ⋮ menu here (one place for it, as in an album's header).
-            slideshow: Some(!self.photos.pics.is_empty()),
-            progress: self.photos.progress_line(),
-            empty,
-            reason: why,
-            note: owner.as_ref().map(|o| foldertree::view_note(o.as_deref())),
+        // Back / forward history: a new place is a new step unless ← or → made it.
+        let key = (current.clone(), library);
+        if self.photo_nav.last.as_ref() != Some(&key) {
+            if let Some(prev) = self.photo_nav.last.take()
+                && !self.photo_nav.jumping
+            {
+                self.photo_nav.back.push(prev);
+                self.photo_nav.forward.clear();
+            }
+            self.photo_nav.jumping = false;
+            self.photo_nav.last = Some(key.clone());
+        }
+        let nav = photo_nav_state(self.photo_nav.back.len(), self.photo_nav.forward.len(), library, parts.len());
+        use starbase_design::ui::{HeadIcons, HeadItem, SectionHead};
+        let icon = crate::icons::icon;
+        let mut left = Vec::new();
+        if let Some(a) = access {
+            left.push(HeadItem::Share { access: a.chip_word(), access_icon: icon(a.icon()), can: why.is_none() });
+        }
+        // All photos is a view, not a folder: no switch (mockup frame 15).
+        let on = side == foldertree::Scope::WithSubfolders && subfolders;
+        if !library {
+            left.push(HeadItem::Switch { on, enabled: subfolders, tip: (!subfolders).then(|| "This folder has no subfolders".to_string()) });
+        }
+        // "▶ Slideshow" before the count, so it never moves when the count changes (v2).
+        left.push(HeadItem::Slideshow { enabled: !self.photos.pics.is_empty() });
+        let count = if empty { Some("Empty folder".to_string()) } else { count };
+        if let Some(c) = count.clone() {
+            // Room for the longer of the two switch sides, so flipping it moves nothing.
+            let longest = if library || self.photos.shell.filtering() {
+                c.clone()
+            } else {
+                [foldertree::Scope::ThisFolder, foldertree::Scope::WithSubfolders]
+                    .map(|s| foldertree::count_line(s, here, all, subfolders, ("picture", "pictures"), who))
+                    .into_iter()
+                    .chain([c.clone()])
+                    .max_by_key(|t| t.chars().count())
+                    .unwrap_or_default()
+            };
+            left.push(HeadItem::Count { full: c.clone(), short: c, longest });
+        }
+        let sort = if self.photos.newest_first { "Newest first" } else { "Oldest first" };
+        let types = type_word(&self.photos.shell.types);
+        let head = SectionHead {
+            id: "photos".into(),
+            path: parts.clone(),
+            nav,
+            clear: false,
+            left,
+            sort: None,
+            view: None,
+            menus: vec![("sort".into(), sort.into()), ("type".into(), types.clone())],
         };
-        self.head_shown = head.snapshot();
-        let out = foldertree::head_ui(ui, "photos", head);
-        // No room on the row: Slideshow is the ⋮ menu's last row (mockup frame 06, 640).
-        self.photos.slideshow_in_menu = !out.slideshow_shown;
-        self.head_shown["slideshow_in_menu"] = serde_json::json!(!out.slideshow_shown);
+        let icons = HeadIcons {
+            back: icon("arrow_back"),
+            forward: icon("arrow_forward"),
+            up: icon("arrow_upward"),
+            share: icon("share"),
+            folder: icon("folder"),
+            play: icon("slideshow"),
+            menus: vec![icon("sort"), icon("filter_list")],
+            ..Default::default()
+        };
+        let out = starbase_design::ui::section_head(ui, crate::theme::look(), icons, head, |_| {});
+        for (name, r) in &out.targets {
+            house::target(&ctx, &format!("photos:head:{name}"), *r);
+        }
+        let progress = self.photos.progress_line();
+        let note = owner.as_ref().map(|o| foldertree::view_note(o.as_deref()));
+        for line in [progress.clone(), note.clone()].into_iter().flatten() {
+            ui.label(RichText::new(line).size(house::NOTE).color(crate::theme::look().dim));
+        }
+        self.head_shown = serde_json::json!({
+            "title": parts.last(),
+            "path": parts,
+            "page": library,
+            "chip": access.map(Access::chip_word),
+            "count": count,
+            "reason": why,
+            "note": note,
+            "slideshow": !self.photos.pics.is_empty(),
+            "slideshow_in_menu": false,
+            "progress": progress,
+            "switch": (!library).then(|| serde_json::json!({"side": side.word(), "on": on, "enabled": subfolders, "subfolders": subfolders})),
+            "nav": nav,
+            "sort": sort,
+            "type": types,
+            "level": out.level,
+            "wrapped": out.wrapped,
+            "fold": out.fold.word(),
+        });
+        self.photos.slideshow_in_menu = false;
         self.photos.header_count = count;
-        if let Some(i) = out.crumb {
+        let mut go = out.crumb;
+        if out.up {
+            go = parts.len().checked_sub(2);
+        }
+        if let Some(i) = go {
             if i == 0 {
                 self.photo_filter_folder(&ctx, &root, true);
             } else if let Some(p) = paths.get(i) {
                 self.photo_open_tree_folder(&ctx, &p.clone());
             }
         }
-        if let Some(side) = out.scope {
+        let step = if out.back {
+            self.photo_nav.back.pop().inspect(|_| self.photo_nav.forward.push(key.clone()))
+        } else if out.forward {
+            self.photo_nav.forward.pop().inspect(|_| self.photo_nav.back.push(key.clone()))
+        } else {
+            None
+        };
+        if let Some((path, lib)) = step {
+            self.photo_nav.jumping = true;
+            if lib {
+                self.photo_filter_folder(&ctx, &root, true);
+            } else {
+                self.photo_open_tree_folder(&ctx, &path);
+            }
+        }
+        if out.switch {
+            let side = if on { foldertree::Scope::ThisFolder } else { foldertree::Scope::WithSubfolders };
             self.photos.set_tree_scope(&self.store, side);
             self.photos.set_scope(&ctx, &self.store, grid_scope(library, side));
         }
@@ -829,6 +940,19 @@ impl Home {
         }
         if out.slideshow {
             self.photos.slideshow(&ctx);
+        }
+        // Sort and Type, out of the ⋮ menu (card 250).
+        if let Some(r) = out.menus.first() {
+            egui::Popup::menu(r).show(|ui| {
+                house::menu(ui, 220.0);
+                self.view_menu_ui(ui, &ctx, &[ViewItem::Sort], Some(&current));
+            });
+        }
+        if let Some(r) = out.menus.get(1) {
+            egui::Popup::menu(r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                house::menu(ui, 220.0);
+                self.type_rows(ui);
+            });
         }
     }
 
@@ -1202,5 +1326,27 @@ mod tests {
         assert!(h.state().photos.ftree.node("me/Holidays").is_none(), "only the picture folders show");
         click(&mut h, "photos:tree:row:me");
         assert_eq!(h.state().photo_nav.photos_folder.as_deref(), Some("me/Pictures"));
+    }
+}
+
+#[cfg(test)]
+mod head_nav_tests {
+    use super::*;
+
+    #[test]
+    fn photos_arrows_enabled_per_place() {
+        // A fresh folder two deep: no history, up works.
+        assert_eq!(photo_nav_state(0, 0, false, 2), [false, false, true]);
+        // My files itself (one part): nothing above.
+        assert_eq!(photo_nav_state(1, 0, false, 1), [true, false, false]);
+        // The whole library: up greyed, history as usual.
+        assert_eq!(photo_nav_state(2, 1, true, 1), [true, true, false]);
+    }
+
+    #[test]
+    fn type_pill_words() {
+        assert_eq!(type_word(&[false; 7]), "All types");
+        assert_eq!(type_word(&[false, true, false, false, false, false, false]), "PNG");
+        assert_eq!(type_word(&[true, true, false, false, false, false, true]), "3 types");
     }
 }

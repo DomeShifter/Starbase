@@ -239,6 +239,11 @@ impl Home {
                 self.navigate(View::Bin);
                 self.load_bin(ctx);
             }
+            // Card 250: open a folder in the Photos tab, as a click in its side tree does.
+            "home:photos:folder" => {
+                let path = text("path").ok_or("home:photos:folder needs {path}")?;
+                self.photo_open_tree_folder(ctx, &path);
+            }
             id if id.starts_with("home:photos") => return self.photos_test(ctx, id, params),
             _ => return Err(format!("unknown home screen command `{id}`")),
         }

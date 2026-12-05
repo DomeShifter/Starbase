@@ -1556,6 +1556,27 @@ async fn gate(
                 }
                 q.insert("folder".into(), folder);
             }
+            // Many files as one job (card 189): every id checked here with this one Access. One the
+            // person may not change, or one that is gone, fails alone with its reason (the job
+            // reports it); the rest go on. `refused` is always set here, never from the request.
+            (["files", "batch"], "POST") => {
+                let mut refused = serde_json::Map::new();
+                for id in json["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    let role = a.file_role(id);
+                    if role < Role::Edit {
+                        let why =
+                            if role == Role::None { "There is no such file, or you don't have access to it." } else { "You can only view that." };
+                        refused.insert(id.to_string(), json!(why));
+                    }
+                }
+                q.insert("refused".into(), Value::Object(refused).to_string());
+                // Restore-many (card 189 slice 3): names in the person's own Bin, as `bin/restore`.
+                if json["op"] == "restore" {
+                    q.insert("space".into(), home.clone());
+                }
+            }
+            // Status and cancel: only the person who started the job (`who`, set above).
+            (["files", "batch", ..], _) => {}
             (["files", id, sub @ ..], _) => {
                 let role = a.file_role(id);
                 let path = a.file_paths.get(*id).cloned().unwrap_or_default();
@@ -3087,6 +3108,8 @@ async fn serve() {
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         store.recover_transfers();
+        // Many-file jobs (card 189) carry on from the chunk a restart cut off.
+        store.recover_batches();
     }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
     let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
@@ -5056,6 +5079,60 @@ mod tests {
             assert!(g.status == 404 && !String::from_utf8_lossy(&g.bytes).contains("secret"), "{url}: {}", g.status);
         }
         let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+
+    /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
+    /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
+    #[tokio::test]
+    async fn a_batch_bins_what_it_may_and_refuses_the_rest_alone() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let mut mine = Vec::new();
+        for i in 0..3 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=a{i}.txt&as_is=1"), &ann, &[], format!("a{i}").into_bytes()).await;
+            mine.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let r = send(&app, &ip, "POST", "/api/files?name=secret.txt&as_is=1", &boss, &[], b"s".to_vec()).await;
+        let secret = r.json["id"].as_str().unwrap().to_string();
+        let mut ids = mine.clone();
+        ids.push(secret.clone());
+        // `refused` from the caller is never trusted: the gate sets it.
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &ann, json!({"op": "bin", "ids": ids})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let mut status = Value::Null;
+        for _ in 0..300 {
+            status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &ann, &[], vec![]).await.json;
+            if status["state"] != json!("running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!((status["state"].clone(), status["binned"].clone()), (json!("done"), json!(3)), "{status}");
+        assert_eq!(status["failed"][0]["id"], json!(secret));
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.status, 404, "only ann's");
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{secret}"), &boss, &[], vec![]).await.status, 200, "still there");
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{}", mine[0]), &ann, &[], vec![]).await.status / 100, 4, "in the Bin: gone for ann");
+        let bin = send(&app, &ip, "GET", "/api/bin", &ann, &[], vec![]).await;
+        assert_eq!(bin.json.as_array().map_or(bin.json["items"].as_array().map_or(0, Vec::len), Vec::len), 3, "{}", bin.json);
+        // Activity: binning by batch writes what binning one by one (DELETE) writes, per file.
+        let mut single = Vec::new();
+        for i in 0..3 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i}.txt&as_is=1"), &ann, &[], format!("b{i}").into_bytes()).await;
+            let id = r.json["id"].as_str().unwrap().to_string();
+            assert_eq!(send(&app, &ip, "DELETE", &format!("/api/files/{id}"), &ann, &[], vec![]).await.status, 200);
+            single.push(id);
+        }
+        let what = |id: &str| -> Vec<(Value, Value, Value)> {
+            let all = activity::list(&app.store, id);
+            all["activity"].as_array().unwrap().iter().map(|e| (e["kind"].clone(), e["by"].clone(), e["detail"].clone())).collect()
+        };
+        for (b, o) in mine.iter().zip(&single) {
+            assert_eq!(what(b), what(o), "batch {b} vs one by one {o}");
+            assert!(what(b).iter().any(|(k, _, _)| k == "trashed"), "{:?}", what(b));
+        }
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 }

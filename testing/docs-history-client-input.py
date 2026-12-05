@@ -40,7 +40,11 @@ def poll(cond, secs=15):
 
 
 def typ(txt):
-    subprocess.run(["xdotool", "type", "--delay", "60", txt])
+    for i, part in enumerate(txt.split("\n")):
+        if i:
+            subprocess.run(["xdotool", "key", "Return"])
+        if part:
+            subprocess.run(["xdotool", "type", "--delay", "30", part])
 
 
 for br in BROWSERS:
@@ -119,10 +123,12 @@ for br in BROWSERS:
             clip = {"x": 100, "y": 150, "width": 500, "height": 500}
             a = s.pg.screenshot(clip=clip)
             s._at(w // 2, 420)
+            s.shot(f"smoke-before-{br}-{w}")
             for _ in range(8):
                 subprocess.run(["xdotool", "click", "4"])
                 time.sleep(0.2)
             time.sleep(1.5)
+            s.shot(f"smoke-after-{br}-{w}")
             check(f"{t} smoke wheel scroll", s.pg.screenshot(clip=clip) != a)
 print("ALL PASS" if fails == 0 else f"{fails} FAIL")
 sys.exit(1 if fails else 0)

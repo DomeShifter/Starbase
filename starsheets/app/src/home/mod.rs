@@ -1278,6 +1278,16 @@ impl Home {
 
     /// Files in the shown folder, and in it with its subfolders (the count line).
     /// The folder has at least one subfolder I can see (the header switch is greyed without one).
+    /// Include subfolders is on for the open folder (and it has subfolders to include).
+    pub(super) fn subfolders_on(&self) -> bool {
+        match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => {
+                self.scope() == crate::foldertree::Scope::WithSubfolders && self.has_subfolders(p)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn has_subfolders(&self, p: &str) -> bool {
         self.folders.iter().any(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path))
     }
@@ -1442,11 +1452,9 @@ impl Home {
                 files.truncate(60);
                 return (Vec::new(), files);
             }
-            Some(View::Kind(kind)) => {
-                let mut files: Vec<FileRow> = drive_files().filter(|f| filters::kind_of(&f.name) == kind).cloned().collect();
-                files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
-                return (Vec::new(), files);
-            }
+            // An app's home (Sheets, Docs, Slides, Kanban) follows the Sort menu like any folder
+            // (card 249: it was always newest first, whatever Sort said).
+            Some(View::Kind(kind)) => (Vec::new(), drive_files().filter(|f| filters::kind_of(&f.name) == kind).cloned().collect()),
             Some(View::Storage) => {
                 let mut files: Vec<FileRow> = drive_files().filter(|f| !self.accounts || f.owner == self.space).cloned().collect();
                 files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
@@ -2579,6 +2587,28 @@ mod search_speed_tests {
         let (_, newest) = home.contents();
         assert_eq!(newest[0].name, "f07999.txt", "newest first still sorts the whole match set");
         assert_eq!(files.len(), SEARCH_SHOWN);
+    }
+
+    /// Card 249: an app's home (here Docs) follows the Sort menu like a folder does; it was always
+    /// newest first whatever Sort said.
+    #[test]
+    fn an_app_home_follows_the_sort_menu() {
+        let mut home = Home::default();
+        home.view = Some(View::Kind("doc"));
+        home.files = [("b.docx", 3), ("a.docx", 1), ("c.docx", 2), ("x.xlsx", 9)]
+            .into_iter()
+            .map(|(n, m)| FileRow { id: n.into(), name: n.into(), folder: "ada".into(), modified: m, size: m as u64, ..Default::default() })
+            .collect();
+        let names = |h: &Home| h.contents().1.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        home.sort_by = 0;
+        home.descending = false;
+        assert_eq!(names(&home), ["a.docx", "b.docx", "c.docx"], "by name, A to Z; other kinds left out");
+        home.descending = true;
+        assert_eq!(names(&home), ["c.docx", "b.docx", "a.docx"], "by name, Z to A");
+        home.sort_by = 1;
+        assert_eq!(names(&home), ["b.docx", "c.docx", "a.docx"], "newest first");
+        home.descending = false;
+        assert_eq!(names(&home), ["a.docx", "c.docx", "b.docx"], "oldest first");
     }
 
     /// Folder dates/sizes for sorting come from one pass and match the per-folder sum.
