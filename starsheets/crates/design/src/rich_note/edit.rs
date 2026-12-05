@@ -94,10 +94,11 @@ fn insert_runs(runs: &mut Vec<Run>, at: usize, s: &str) {
         return;
     }
     let mut start = 0;
+    let last = runs.len() - 1;
     for (i, r) in runs.iter_mut().enumerate() {
         let n = chars(&r.text);
         // Typing at a run's end continues that run (the one on the left), as in every editor.
-        if at <= start + n || i + 1 == runs.len() {
+        if at <= start + n || i == last {
             let b = byte_at(&r.text, at.saturating_sub(start));
             r.text.insert_str(b, s);
             return;
@@ -495,7 +496,7 @@ fn hit(layout: &Layout, note: &Note, rect: Rect, pos: Pos2) -> Pos {
         let top = rect.top() + l.top;
         if pos.y < top + l.height || i + 1 == n {
             let ch = match &l.galley {
-                Some(g) => g.cursor_from_pos(pos - Pos2::new(rect.left() + l.left, top)).index,
+                Some(g) => g.cursor_from_pos(pos - Pos2::new(rect.left() + l.left, top)).index.0,
                 None => 0,
             };
             return clamp(note, Pos::new(i, ch));
@@ -549,7 +550,7 @@ fn selection_rects(layout: &Layout, note: &Note, rect: Rect, a: Pos, b: Pos) -> 
 /// `min_height` makes the whole box clickable; `hint` shows while the note is empty.
 pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hint: &str, min_height: f32) -> EditInfo {
     let id = state_id(salt);
-    let mut st = ui.ctx().data_mut(|d| d.remove_temp::<State>(id)).filter(|s| s.src == *src).unwrap_or_else(|| State::new(src));
+    let mut st = ui.ctx().data_mut(|d| d.get_temp::<State>(id)).filter(|s| s.src == *src).unwrap_or_else(|| State::new(src));
     let width = ui.available_width().max(60.0);
     let bold_ready = crate::header::bold(ui.ctx(), BODY).family != egui::FontFamily::Proportional;
     let key = Id::unique((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value();

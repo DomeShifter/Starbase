@@ -23,7 +23,8 @@ fn typing_goes_where_the_caret_is_multibyte_included() {
     let p = insert(&mut n, Pos::new(0, 3), "é🎉");
     assert_eq!(plain(&n), "Café🎉é");
     assert_eq!(p, Pos::new(0, 5));
-    let p = insert(&mut n, end(&n), " ok");
+    let e = end(&n);
+    let p = insert(&mut n, e, " ok");
     assert_eq!(plain(&n), "Café🎉é ok");
     assert_eq!(p, Pos::new(0, 9));
     let p = backspace(&mut n, Pos::new(0, 5));
