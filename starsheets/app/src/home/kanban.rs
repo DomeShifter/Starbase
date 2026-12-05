@@ -312,8 +312,9 @@ impl Kanban {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 Ok((409, _, _)) => Ok(Response::Conflict),
                 Ok((status, _, bytes)) => Err(super::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
-                Err(error) if error == TIMED_OUT => Ok(Response::TimedOut),
-                Err(error) => Err(error),
+                // No answer at all (timed out, or offline: the fetch itself failed) keeps the
+                // change and tries again by itself; only a server's error answer needs Retry (card 94).
+                Err(_) => Ok(Response::TimedOut),
             };
             *inbox.borrow_mut() = Some(response.unwrap_or_else(Response::Failed));
             ctx.request_repaint();

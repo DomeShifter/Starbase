@@ -8,9 +8,17 @@ says "All changes saved" when idle, Done is never disabled, "Changes saved · Un
 closing a changed card and Undo puts the old notes back, and the SMOKE part (click into the notes,
 type, wheel-scroll the notes box, each asserted). Shots: <browser>-<theme>-<w>-idle.png (vs mock
 frame f1) and <browser>-<theme>-<w>-undo.png (vs f3).
+Safety part (James's goal: nothing typed is ever lost; one person's change never overwrites another's):
+offline (card saves aborted, f4 "Keeps trying", saves by itself when back), save error (500, f5 Retry;
+Done -> f5b Keep trying / Copy my text; the copied text is the card's text; Keep trying saves),
+leave-page guard (closing the tab with unsaved typing asks "leave page?"), two users (ada + bob, bob
+not the owner) typing on different lines and on the same line of one card's notes at the same time,
+and bob archiving the card while ada types (f6; nothing saved before she chooses; Keep as new card
+keeps her text). Shots: <browser>-<theme>-<w>-offline/-error/-ask/-gone.png (vs f4/f5/f5b/f6).
 Run:  kanban-autosave-input.py --testn N [--browser chromium|firefox] [--theme light|dark] [--width 1280|640]
 """
 import argparse
+import copy
 from pathlib import Path
 import sys
 import time
@@ -95,14 +103,124 @@ def check(br, testn, theme, width):
     return all(res)
 
 
+def safety(br, testn, theme, width):
+    res = []
+    rec = lambda n, ok, d="": (res.append(ok), print(("PASS " if ok else "FAIL ") + f"{br} {theme} {width}: {n}", d, flush=True))
+    with Session(br, testn=testn, theme=theme) as s:
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
+        s.sign_in("ada"); bid = board(s)
+        api = s.base + "/api/files/" + bid
+        assert s.pg.request.post(api + "/sharing", data={"people": {"bob": "edit"}}).ok
+        s.pg.set_viewport_size({"width": width, "height": 800})
+        get = lambda: s.pg.request.get(api).json()
+        notes = lambda: get()["columns"][0]["cards"][0]["description"]
+        everything = lambda: str(get())
+        tg = lambda: (s.snapshot() or {}).get("targets") or {}
+        note = lambda: s.snapshot("home.kanban.cardSave")
+        win = "kanban:card-window"
+        pat = f"**/api/files/{bid}*"
+        def block(how):
+            s.pg.route(pat, lambda r: (r.abort() if how == "abort" else r.fulfill(status=500, content_type="application/json", body='{"error":"test: server error"}'))
+                       if r.request.method == "PUT" else r.continue_())
+        def open_card(sess=s):
+            sess.open("drive", path=f"/?test=&board={bid}"); assert sess.wait_text("kanban:card:0:0")
+            sess.click_text("kanban:expand:0:0")
+            return poll(lambda: win in ((sess.snapshot() or {}).get("targets") or {}), 10)
+        def type_at(sess, line, word):
+            # line < 0: counted from the end. Lines are "line N", one per row.
+            sess.click_text("kanban:card-description")
+            if line >= 0:
+                sess.pg.keyboard.press("Control+Home")
+                for _ in range(line): sess.pg.keyboard.press("ArrowDown")
+            else:
+                sess.pg.keyboard.press("Control+End")
+                for _ in range(-line - 1): sess.pg.keyboard.press("ArrowUp")
+            sess.pg.keyboard.press("End"); sess.pg.keyboard.type(" " + word)
+        # 1. Offline: every card save fails at the network.
+        rec("offline: window opens", open_card())
+        w1 = f"off{uuid4().hex[:6]}"; block("abort"); type_at(s, -1, w1)
+        off = "Not saved yet: you're offline. Keeps trying."
+        rec("offline: f4 note shows", poll(lambda: note() == off, 15), str(note()))
+        s.shot(f"{br}-{theme}-{width}-offline")
+        rec("offline: nothing reached the server", w1 not in notes())
+        # 5. Leave-page guard while the typing is not saved.
+        seen = []
+        stay = lambda d: (seen.append(d.type), d.dismiss())
+        s.pg.on("dialog", stay)
+        # wait_for_timeout, not sleep: Playwright only hands over events while it is called.
+        s.pg.close(run_before_unload=True); s.pg.wait_for_timeout(2000)
+        rec("leave-page: browser asks before closing", "beforeunload" in seen and not s.pg.is_closed(), str(seen))
+        s.pg.remove_listener("dialog", stay)
+        s.pg.unroute(pat)
+        rec("offline: saves by itself when back", poll(lambda: w1 in notes(), 40), notes()[-30:])
+        rec("offline: note back to All changes saved", poll(lambda: note() == "All changes saved", 10), str(note()))
+        s.click_text("kanban:card-close"); poll(lambda: win not in tg(), 5)
+        rec("offline: reopened card has the text", open_card() and poll(lambda: w1 in str(s.snapshot("home.kanban")), 5) or w1 in notes())
+        # 2. Save error: the server answers 500.
+        w2 = f"err{uuid4().hex[:6]}"; block("500"); type_at(s, -1, w2)
+        rec("error: f5 note + Retry", poll(lambda: note() == "Couldn't save yet. Your text is kept here." and "kanban:card-retry" in tg(), 15), str(note()))
+        s.shot(f"{br}-{theme}-{width}-error")
+        s.click_text("kanban:card-done")
+        rec("error: Done keeps the card open with Keep trying / Copy my text",
+            poll(lambda: win in tg() and "kanban:card-keep-trying" in tg() and "kanban:card-copy-text" in tg() and note() == "Not saved yet.", 5), str(note()))
+        s.shot(f"{br}-{theme}-{width}-ask")
+        s.pg.evaluate("""() => { const c = {writeText: t => { window.__copied = t; return Promise.resolve(); }, readText: () => Promise.resolve(window.__copied || '')};
+            try { Object.defineProperty(navigator, 'clipboard', {value: c, configurable: true}); } catch (e) { navigator.clipboard.writeText = c.writeText; } }""")
+        s.click_text("kanban:card-copy-text")
+        rec("error: Copy my text puts the card's text on the clipboard", poll(lambda: w2 in (s.pg.evaluate("() => window.__copied || ''") or ""), 5),
+            (s.pg.evaluate("() => window.__copied || ''") or "")[-30:])
+        rec("error: nothing reached the server", w2 not in notes())
+        s.pg.unroute(pat)
+        if "kanban:card-keep-trying" not in tg(): s.click_text("kanban:card-done")
+        s.click_text("kanban:card-keep-trying")
+        rec("error: Keep trying saves once the server is back", poll(lambda: w2 in notes(), 30), notes()[-30:])
+        s.click_text("kanban:card-close"); poll(lambda: win not in tg(), 5)
+        # 3. Two users on one card's notes at the same time (bob is not the server owner).
+        ctxb = s.b.new_context(viewport={"width": width, "height": 800}, **({"color_scheme": theme} if theme else {}))
+        assert ctxb.request.post(s.base + "/api/login", data={"username": "bob", "password": "bobspassword"}).ok
+        b = copy.copy(s); b.ctx, b.pg, b.user = ctxb, ctxb.new_page(), "bob"
+        for case, (la, lb) in (("different lines", (3, 70)), ("same line", (10, 10))):
+            wa, wb = f"ada{uuid4().hex[:6]}", f"bob{uuid4().hex[:6]}"
+            s.pg.bring_to_front(); ok_a = open_card(s)
+            b.pg.bring_to_front(); ok_b = open_card(b)
+            rec(f"two users ({case}): both windows open", ok_a and ok_b)
+            s.pg.bring_to_front(); type_at(s, la, wa)
+            b.pg.bring_to_front(); type_at(b, lb, wb)
+            b.click_text("kanban:card-close")
+            s.pg.bring_to_front(); s.click_text("kanban:card-close")
+            rec(f"two users ({case}): both changes kept", poll(lambda: wa in notes() and wb in notes(), 30), notes()[:200])
+            lines = notes().split("\n")
+            if case == "different lines":
+                rec("two users: each word on its own line", any(wa in l and f"line {la}" in l for l in lines) and any(wb in l and f"line {lb}" in l for l in lines))
+        # 4. Bob archives the card while ada types (her saves held back until he has).
+        s.pg.bring_to_front(); rec("gone: window opens", open_card())
+        w4 = f"gone{uuid4().hex[:6]}"; block("abort"); type_at(s, -1, w4)
+        rows = ctxb.request.get(s.base + "/api/files").json()["files"]
+        ver = next(r for r in rows if r["id"] == bid)["version"]
+        bd = ctxb.request.get(api).json(); bd.setdefault("archive", []).append(bd["columns"][0]["cards"].pop(0))
+        rec("gone: bob archives the card", ctxb.request.put(api, data=bd, headers={"If-Match": str(ver)}).ok)
+        s.pg.unroute(pat)
+        rec("gone: f6 question shows", poll(lambda: s.snapshot("home.kanban.gone") == "archived" and "kanban:gone-keep" in tg(), 30), str(s.snapshot("home.kanban.gone")))
+        s.shot(f"{br}-{theme}-{width}-gone")
+        time.sleep(3)
+        rec("gone: nothing saved before she chooses", w4 not in everything())
+        s.click_text("kanban:gone-keep")
+        rec("gone: Keep as new card keeps her text in a new card",
+            poll(lambda: any(w4 in c["description"] for col in get()["columns"] for c in col["cards"]), 30))
+        rec("gone: the archived card stays archived", poll(lambda: len(get().get("archive") or []) == 1, 5))
+        ctxb.close()
+    return all(res)
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("--testn", type=int, default=36)
     ap.add_argument("--browser", choices=("chromium", "firefox")); ap.add_argument("--remote", action="store_true")
     ap.add_argument("--theme", choices=("light", "dark"), default="light")
     ap.add_argument("--width", type=int, default=1280)
+    ap.add_argument("--part", choices=("all", "close", "safety"), default="all")
     a = ap.parse_args()
     if not a.remote:
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/kas", env="set -o pipefail &&", shots_to=str(Path.home() / ".cache/starbase-shots/k94a")))
     print("SBK browser:", a.browser or "chromium+firefox", flush=True)
-    ok = all([check(b, a.testn, a.theme, a.width) for b in ((a.browser,) if a.browser else ("chromium", "firefox"))])
+    ok = all([r for b in ((a.browser,) if a.browser else ("chromium", "firefox")) for f in (check, safety) if a.part in ("all", f.__name__.replace("check", "close")) for r in [f(b, a.testn, a.theme, a.width)]])
     sys.exit(0 if ok else 1)
