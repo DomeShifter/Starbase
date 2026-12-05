@@ -585,3 +585,24 @@ fn a_big_job_reads_its_job_file_once_not_per_chunk_or_poll() {
     assert_eq!(snap::DOC_READS.with(std::cell::Cell::get), 1);
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 189: the job file was pruned only at server start, so it grew with every job (3.8 MB on a
+/// test server). A new job now drops closed jobs older than KEEP_CLOSED; running and recent stay.
+#[test]
+fn a_new_job_drops_old_closed_jobs_from_the_job_file() {
+    let (dir, store, ids) = library(3);
+    let old = now() as i64 - KEEP_CLOSED - 60;
+    let mut all = Map::new();
+    all.insert("old-done".into(), json!({"state": "done", "ended": old, "ids": ["x"]}));
+    all.insert("old-cancelled".into(), json!({"state": "cancelled", "ended": old}));
+    all.insert("recent-done".into(), json!({"state": "done", "ended": now() as i64 - 30}));
+    all.insert("old-running".into(), json!({"state": "running", "started": old}));
+    fs::write(store.batches_path(), serde_json::to_vec(&Value::Object(all)).unwrap()).unwrap();
+    let id = store.create_batch("ann", &ids, &Map::new()).unwrap();
+    let mut kept: Vec<String> = store.load_json(&store.batches_path()).keys().cloned().collect();
+    kept.sort();
+    let mut want = vec![id, "old-running".to_string(), "recent-done".to_string()];
+    want.sort();
+    assert_eq!(kept, want);
+    let _ = fs::remove_dir_all(dir);
+}

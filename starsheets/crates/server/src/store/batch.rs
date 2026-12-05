@@ -34,6 +34,15 @@ pub(crate) mod moves;
 pub(crate) const BATCH_MAX: usize = 20_000;
 /// How long a finished job's record is kept (a page reloaded later still reads its result).
 const KEEP_CLOSED: i64 = 86_400;
+/// Drops closed job records that ended more than [`KEEP_CLOSED`] ago (running ones always stay:
+/// a restart carries them on; Undo only needs a record while its bar shows, seconds after the
+/// end). Returns whether any went.
+pub(crate) fn prune_closed(all: &mut Map<String, Value>) -> bool {
+    let cutoff = now() as i64 - KEEP_CLOSED;
+    let before = all.len();
+    all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > cutoff);
+    all.len() != before
+}
 /// Pause between chunks, without the lock: other people's saves get in.
 const BETWEEN_CHUNKS: std::time::Duration = std::time::Duration::from_millis(10);
 
@@ -76,6 +85,11 @@ impl Store {
     fn save_batch(&self, id: &str, rec: &Value) -> io::Result<()> {
         let path = self.batches_path();
         let mut all = snap::DOCS.take(&path, || self.read_batches());
+        if !all.contains_key(id) {
+            // A new job: drop old closed ones, so the file (and every parse of it) stays small on a
+            // server that runs for weeks (it was only pruned at start: 3.8 MB on a test server).
+            prune_closed(&mut all);
+        }
         all.insert(id.to_string(), rec.clone());
         let all = Value::Object(all);
         self.save_json_unrelated(&path, &all)?;
@@ -385,10 +399,7 @@ impl Store {
     /// Old closed records are dropped.
     pub fn recover_batches(&self) {
         let mut all = self.load_batches();
-        let cutoff = now() as i64 - KEEP_CLOSED;
-        let before = all.len();
-        all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > cutoff);
-        if all.len() != before {
+        if prune_closed(&mut all) {
             let _ = self.save_json_unrelated(&self.batches_path(), &Value::Object(all.clone()));
         }
         for (id, mut rec) in all {

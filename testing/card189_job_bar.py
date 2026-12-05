@@ -207,6 +207,7 @@ def run(browser, width, theme, photos, testn):
               ok("cancel: settles cancelled", s.wait_for(settled, secs=90) and job().get("state") == "cancelled", job())
               done_n, left = job().get("done") or 0, len(in_folder(d))
               ok(f"cancel: done part stays binned (done {done_n}, left {left} of {N})", 0 < done_n < N and done_n + left == N, job())
+              ok("cancel: the bar says Cancelled", job().get("bar") == "Cancelled", job().get("bar"))
               ok("cancel: Undo offered", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
               s.shot(f"{tag}-cancelled")
               if "job-bar:undo" in tg():
