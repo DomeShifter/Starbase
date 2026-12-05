@@ -38,7 +38,7 @@ def check(br, testn):
                 r = s.pg.request.post(api + "/sharing", data={"people": {"bob": "view"}})
                 rec("ada shares view-only with bob", r.ok, r.status)
         with Session(br, testn=testn, theme=theme) as s:
-            s.sign_in("bob"); s.open("drive")
+            s.sign_in("bob"); s.open("drive", tab="shared")
             assert s.wait_text(f"item:{name}.kanban"), "bob does not see the shared board"
             s.click_text(f"item:{name}.kanban"); s.key("Return")
             for w, h in ((1280, 800), (640, 480)):
