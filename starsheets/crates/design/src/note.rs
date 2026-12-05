@@ -494,6 +494,13 @@ fn inline(line: &str) -> Option<Vec<Run>> {
         }
         push(&mut linked, Run { text: rest.to_string(), style: r.style, link: None });
     }
+    // pulldown-cmark drops a line's trailing spaces; they are typed text (card 171: a note ending in a
+    // space must reopen exactly as typed), so they come back as plain text.
+    let trail = line.len() - line.trim_end_matches([' ', '\t']).len();
+    let have = linked.last().map_or(0, |r| r.text.len() - r.text.trim_end_matches([' ', '\t']).len());
+    if trail > have && !line.trim().is_empty() {
+        push(&mut linked, Run::plain(&line[line.len() - (trail - have)..]));
+    }
     Some(linked)
 }
 

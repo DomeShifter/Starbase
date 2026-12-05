@@ -270,6 +270,15 @@ pub fn rich_note(ui: &mut Ui, salt: impl Hash + std::fmt::Debug, src: &str, look
     };
     let (rect, _) = ui.allocate_exact_size(vec2(width, layout.height.max(BODY + 4.0)), Sense::hover());
     let mut out = RichNoteOut { rect, blocks: layout.lines.len(), opened: None, links: Vec::new(), ticks: Vec::new(), painted: 0 };
+    paint(ui, id, look, &layout, rect, greyed, true, &mut out);
+    out
+}
+
+/// Paints laid-out lines (only the visible ones) and fills `out` with links and ticks. `links_live`:
+/// links open on a click (read view); the editor leaves clicks to the caret.
+// One call per mode; a struct for eight plain values would add nothing.
+#[allow(clippy::too_many_arguments)]
+fn paint(ui: &mut Ui, id: egui::Id, look: &Look, layout: &Layout, rect: Rect, greyed: bool, links_live: bool, out: &mut RichNoteOut) {
     let clip = ui.clip_rect();
     let painter = ui.painter_at(clip);
     let (_, dim, _, code_bg) = colours(look);
@@ -333,6 +342,9 @@ pub fn rich_note(ui: &mut Ui, salt: impl Hash + std::fmt::Debug, src: &str, look
                 if !hit.is_positive() {
                     continue;
                 }
+                if !links_live {
+                    continue;
+                }
                 let r = ui
                     .interact(hit, id.with(("link", li, k, p)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
@@ -341,14 +353,13 @@ pub fn rich_note(ui: &mut Ui, salt: impl Hash + std::fmt::Debug, src: &str, look
                 if p == 0 {
                     out.links.push((hit, link.url.clone()));
                 }
-                if r.clicked() {
+                if links_live && r.clicked() {
                     ui.ctx().open_url(egui::OpenUrl::new_tab(&link.url));
                     out.opened = Some(link.url.clone());
                 }
             }
         }
     }
-    out
 }
 
 fn link_text(l: &Laid, link: &LinkAt) -> String {
@@ -369,6 +380,8 @@ pub fn face_lines(ctx: &egui::Context, src: &str, max: usize) -> (String, bool) 
     ctx.data_mut(|d| d.insert_temp(id, v.clone()));
     v
 }
+
+pub mod edit;
 
 #[cfg(test)]
 mod tests;
