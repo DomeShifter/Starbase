@@ -90,6 +90,35 @@ mod web {
         on_key.forget();
     }
 
+    /// Listens (once) for the notes editor's formatting chords on the whole page, in the capture phase
+    /// (eframe stops keydown at its own text input): while [`crate::rich_note::edit::wants_format_keys`]
+    /// says the editor has the keyboard, Ctrl/Cmd+B, I and K and Ctrl/Cmd+Shift+7/8/9 do not reach the
+    /// browser (Firefox opens the bookmarks on Ctrl+B). The list chords are handed over by their key
+    /// position (`code`), since the typed character (`&`, `*`, `(`) depends on the keyboard layout.
+    pub fn install_format_keys() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(win) = web_sys::window() else { return };
+        let on_key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|e: web_sys::KeyboardEvent| {
+            if !crate::rich_note::edit::wants_format_keys() {
+                return;
+            }
+            if let Some(list) = super::format_chord(&e.key(), &e.code(), e.ctrl_key() || e.meta_key(), e.shift_key(), e.alt_key()) {
+                e.prevent_default();
+                if let Some(n) = list
+                    && !e.repeat()
+                {
+                    crate::rich_note::edit::web_list_chord(n);
+                }
+            }
+        });
+        let _ = win.add_event_listener_with_callback_and_bool("keydown", on_key.as_ref().unchecked_ref(), true);
+        on_key.forget();
+    }
+
     fn storage() -> Option<web_sys::Storage> {
         web_sys::window()?.local_storage().ok().flatten()
     }
@@ -156,6 +185,29 @@ pub fn toggle_fullscreen() {
 /// Whether a key press is a bare F11 (no Ctrl, Alt, Shift or Meta: Sheets keeps Shift+F11).
 pub fn is_plain_f11(key: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -> bool {
     key == "F11" && !(ctrl || alt || shift || meta)
+}
+
+/// A notes-editor formatting chord: `Some(None)` for Ctrl/Cmd+B, I or K (the editor reads those
+/// itself), `Some(Some(n))` for Ctrl/Cmd+Shift+7 / 8 / 9 (numbers, bullets, ticks), `None` for any
+/// other key.
+pub fn format_chord(key: &str, code: &str, cmd: bool, shift: bool, alt: bool) -> Option<Option<u8>> {
+    if !cmd || alt {
+        return None;
+    }
+    match (shift, code) {
+        (true, "Digit7") => Some(Some(7)),
+        (true, "Digit8") => Some(Some(8)),
+        (true, "Digit9") => Some(Some(9)),
+        (false, _) if matches!(key, "b" | "B" | "i" | "I" | "k" | "K") => Some(None),
+        _ => None,
+    }
+}
+
+/// Stops the browser's own Ctrl+B / I / K and hands Ctrl+Shift+7 / 8 / 9 to the notes editor while it
+/// has the keyboard (see `web::install_format_keys`). Nothing off the browser.
+pub fn install_format_keys() {
+    #[cfg(target_arch = "wasm32")]
+    web::install_format_keys();
 }
 
 /// Makes F11 toggle full screen like View > Full screen, and keeps the browser's own F11 from
