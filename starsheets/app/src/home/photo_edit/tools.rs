@@ -134,6 +134,9 @@ impl Editor {
                     .filter(|k| GROUPS[g].2.contains(&k.key) && (k.get)(e) != 0.0)
                     .map(|k| format!("{} {}", k.label, shown(k.key == "exposure", (k.get)(e))))
                     .collect();
+                if tool == Tool::Light && !e.curve.is_identity() {
+                    v.push("Curve".into());
+                }
                 if tool == Tool::Colour {
                     let bands = starbase_photo_edit::BANDS.iter().zip(e.mix.0).filter(|(_, m)| !m.is_zero());
                     v.extend(bands.map(|(b, _)| format!("Colour mix {}", b.label)));
@@ -173,6 +176,10 @@ impl Editor {
                 }
                 if tool == Tool::Colour {
                     self.edits.mix = Default::default();
+                }
+                if tool == Tool::Light {
+                    self.edits.curve = Default::default();
+                    self.curve_point = None;
                 }
             }
             Tool::Filters => self.edits.filter = None,
@@ -243,7 +250,7 @@ impl Editor {
                 self.reset_tool(tool);
             }
             ui.add_space(house::S);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let so = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(ui.available_width() - house::SCROLL_ROOM);
                 match tool {
                     Tool::Quick => self.quick_panel(ui),
@@ -255,6 +262,8 @@ impl Editor {
                 // Room under the last control so it never sits against the panel's edge.
                 ui.add_space(house::XL);
             });
+            // How far the panel's content runs past its height (> 0 = it scrolls), for the test hook.
+            self.panel_overflow = so.content_size.y - so.inner_rect.height();
         });
         house::target(ui.ctx(), "photo_edit:panel", sp.rect);
         let _ = open;

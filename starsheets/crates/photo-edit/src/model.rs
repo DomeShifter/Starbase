@@ -133,6 +133,8 @@ pub struct Edits {
     pub red_eye: Vec<RedEye>,
     /// Hue, Saturation and Brightness per colour range (after the colour sliders, before the filter).
     pub mix: crate::mix::ColourMix,
+    /// Tone curve (All, Red, Green, Blue), after Highlights/Shadows, before the colour sliders.
+    pub curve: crate::curve::ToneCurve,
 }
 
 impl Default for Edits {
@@ -158,6 +160,7 @@ impl Default for Edits {
             filter: None,
             red_eye: Vec::new(),
             mix: crate::mix::ColourMix::default(),
+            curve: crate::curve::ToneCurve::default(),
         }
     }
 }
@@ -203,6 +206,7 @@ impl Edits {
             && self.tint == 0
             && self.filter.is_none_or(|f| f.amount == 0.0)
             && self.mix.is_identity()
+            && self.curve.is_identity()
     }
 
     /// Checks every range (the same checks JSON input gets).
@@ -251,6 +255,7 @@ impl Edits {
                 return Err(EditError::new("mix values must be -100..=100"));
             }
         }
+        self.curve.check()?;
         if let Some(f) = self.filter {
             check_f("filter.amount", f.amount as f64, 0.0, 1.0)?;
         }
@@ -336,6 +341,8 @@ struct RawEdits {
     red_eye: Option<Vec<RawRedEye>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mix: Option<crate::mix::RawMix>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curve: Option<crate::curve::RawCurve>,
 }
 
 /// f32 → f64 by its shortest decimal form, so 0.1 is written as 0.1, not 0.10000000149011612.
@@ -420,6 +427,7 @@ impl TryFrom<RawEdits> for Edits {
             filter,
             red_eye,
             mix: crate::mix::from_raw(r.mix)?,
+            curve: crate::curve::from_raw(r.curve)?,
         };
         e.validate()?;
         Ok(e)
@@ -454,6 +462,7 @@ impl From<Edits> for RawEdits {
                 Some(e.red_eye.iter().map(|s| RawRedEye { x: wide(s.x), y: wide(s.y), r: wide(s.r) }).collect())
             },
             mix: crate::mix::to_raw(&e.mix),
+            curve: crate::curve::to_raw(&e.curve),
         }
     }
 }

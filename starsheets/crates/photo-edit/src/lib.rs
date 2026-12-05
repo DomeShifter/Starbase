@@ -16,12 +16,14 @@
 
 mod auto;
 mod geometry;
+mod curve;
 mod mix;
 mod model;
 mod tone;
 
 pub use auto::auto_enhance;
 pub use image::RgbaImage;
+pub use curve::{Channel, eval as curve_eval, MAX_POINTS as MAX_CURVE_POINTS, STRAIGHT, ToneCurve};
 pub use mix::{BANDS, Band, ColourMix, MixBand, nearest_band};
 pub use model::{Aspect, Crop, EditError, Edits, Filter, FilterName, MAX_ANGLE, MAX_EXPOSURE, MAX_RED_EYE, MAX_SLIDER, MIN_CROP, RedEye, VERSION};
 
@@ -89,6 +91,7 @@ fn sanitize(e: &Edits) -> Edits {
             .take(MAX_RED_EYE)
             .map(|s| RedEye { x: fin(s.x, 0.0, 1.0, 0.0), y: fin(s.y, 0.0, 1.0, 0.0), r: fin(s.r, 0.001, 0.5, 0.01) })
             .collect(),
+        curve: e.curve.sanitized(),
         mix: crate::mix::ColourMix(e.mix.0.map(|b| crate::mix::MixBand { hue: s(b.hue), saturation: s(b.saturation), brightness: s(b.brightness) })),
     }
 }

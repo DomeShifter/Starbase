@@ -380,3 +380,10 @@ fn colour_mix_round_trips_and_reads_lightroom_hsl() {
     let got = read(lr.as_bytes()).unwrap().edits;
     assert_eq!(got.mix.0[1].saturation, -15);
 }
+
+#[test]
+fn tone_curve_round_trips_through_the_sidecar() {
+    let e = edits(r#"{"curve": {"all": [[0, 0], [64, 82], [255, 255]], "red": [[0, 0], [128, 150], [255, 255]]}}"#);
+    let Merged::Write(b) = merge(None, Some(&e), &G).unwrap() else { panic!("expected a write") };
+    assert_eq!(read(&b).unwrap().edits, e);
+}

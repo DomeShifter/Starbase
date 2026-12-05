@@ -50,9 +50,11 @@ pub use shortcuts::*;
 pub mod date_rail;
 pub mod share_dialog;
 pub mod slider;
+pub mod curve_box;
 pub mod swatch_row;
 pub mod tool_rail;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
+pub use curve_box::{CurveBoxOut, curve_box};
 pub use swatch_row::{SWATCH_ROW_HEIGHT, Swatch, SwatchRowOut, swatch_row};
 pub use tool_rail::{RailItem, RailOut, TOOL_RAIL_WIDTH, TOOL_RAIL_WIDTH_NARROW, tool_rail, tool_rail_width};
 pub mod version_history;
@@ -500,9 +502,28 @@ pub fn search_field_painted(
 /// Left / Right while a part has the keyboard focus moves to the part beside it. Returns the newly
 /// chosen part (click or arrow key), if any, and each part's response.
 pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<Response>) {
+    segmented_dots(ui, look, labels, &[], chosen, widths)
+}
+
+/// Diameter of the dot [`segmented_dots`] draws before a part's word.
+const SEGMENT_DOT: f32 = 8.0;
+
+/// [`segmented`] with a small coloured dot before some parts' words (`dots[i]`, `None` = no dot):
+/// the photo editor's curve channels ("● Red") and the change dot on "● Curve".
+pub fn segmented_dots(
+    ui: &mut Ui,
+    look: &Look,
+    labels: &[&str],
+    dots: &[Option<Color32>],
+    chosen: usize,
+    widths: &[f32],
+) -> (Option<usize>, Vec<Response>) {
     let font = egui::FontId::proportional(text::BODY);
+    let dot = |i: usize| dots.get(i).copied().flatten();
+    let extra = |i: usize| if dot(i).is_some() { SEGMENT_DOT + space::XS + 2.0 } else { 0.0 };
     let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), look.text)).collect();
-    let ws: Vec<f32> = galleys.iter().enumerate().map(|(i, g)| (g.size().x + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
+    let ws: Vec<f32> =
+        galleys.iter().enumerate().map(|(i, g)| (g.size().x + extra(i) + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
     let (rect, _) = ui.allocate_exact_size(vec2(ws.iter().sum(), size::BUTTON_HEIGHT), Sense::hover());
     let enabled = ui.is_enabled();
     let r = radius::BUTTON;
@@ -534,7 +555,11 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
             painter.vline(part.right(), part.y_range(), Stroke::new(1.0, look.edge));
         }
         let g = painter.layout_no_wrap(labels[i].to_string(), font.clone(), colour);
-        painter.galley(part.center() - g.size() / 2.0, g, colour);
+        let left = part.center().x - (g.size().x + extra(i)) / 2.0;
+        if let Some(c) = dot(i) {
+            painter.circle_filled(egui::pos2(left + SEGMENT_DOT / 2.0, part.center().y), SEGMENT_DOT / 2.0, c);
+        }
+        painter.galley(egui::pos2(left + extra(i), part.center().y - g.size().y / 2.0), g, colour);
         out.push(if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
     }
     ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
