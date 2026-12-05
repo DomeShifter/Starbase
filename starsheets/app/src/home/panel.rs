@@ -199,7 +199,12 @@ impl Home {
             match self.details_tab {
                 TAB_SHARING => self.sharing_tab(ui, &item, &key, &share, may, &mut act),
                 TAB_VERSIONS => {
-                    version_act = history::ui(ui, self.versions.as_mut().map(|(_, c)| c));
+                    // A narrow bottom sheet is shorter than the list: the whole tab scrolls (the rows were out of reach at 640).
+                    version_act = egui::ScrollArea::vertical()
+                        .id_salt("drive_panel_versions")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| history::ui(ui, self.versions.as_mut().map(|(_, c)| c)))
+                        .inner;
                 }
                 TAB_ACTIVITY if is_file => {
                     let list = self.activity.as_ref().map(|(_, j)| j);

@@ -49,6 +49,16 @@ def open_versions(s, name, theme="light"):
     s.wait_for(lambda: s.snapshot("home.versions"), secs=20)
 
 
+def reach_menu(s, name):
+    """At 640 the Drive panel is a bottom sheet taller than the window: wheel it until the target shows."""
+    for _ in range(12):
+        y = (s.snapshot().get("targets") or {}).get(name)
+        if y and 0 < y[1] < 770:
+            return
+        s._at(WIDTH // 2, 600)
+        subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "80", "5"], check=True); time.sleep(0.5)
+
+
 def load_more(s, rec, br, theme, fid, name):
     """Card 163: 100+ versions made by real restore calls; Load more reached by the wheel, then clicked."""
     h = s.pg.request.get(f"{s.base}/api/files/{fid}/history").json()
@@ -56,6 +66,10 @@ def load_more(s, rec, br, theme, fid, name):
     for _ in range(105):
         r = s.pg.request.post(f"{s.base}/api/files/{fid}/versions/{oldest}/restore")
         assert r.status == 200, r.status
+        # The server thins unnamed versions to a cap: name each new one so 100+ stay (named are kept).
+        top = s.pg.request.get(f"{s.base}/api/files/{fid}/history?limit=1").json()["versions"][0]["v"]
+        nm = s.pg.request.post(f"{s.base}/api/files/{fid}/versions/{top}/name?name=Keep%20{_}")
+        assert nm.status == 200, nm.status
     s.key("Escape"); time.sleep(1)
     open_versions(s, name, theme)
     s.wait_for(lambda: len(s.snapshot("home.versions") or []) > 50, secs=20)
@@ -65,10 +79,12 @@ def load_more(s, rec, br, theme, fid, name):
     for _ in range(60):
         s._at(WIDTH - 150, 400)
         y = (s.snapshot().get("targets") or {}).get("history:load-more")
-        if y and 0 < y[1] < 780:
+        up = (s.snapshot().get("targets") or {}).get("history:upload")
+        # The list scrolls inside a 340 px area under the action row: the button must sit inside it, not just inside the window.
+        if y and up and 0 < y[1] and y[1] + y[3] < up[1] + up[3] + 340 and y[1] < 780:
             break
         subprocess.run(["xdotool", "click", "--repeat", "5", "--delay", "80", "5"], check=True); time.sleep(0.5)
-    rec(br, f"{theme}: Load more reached by the wheel", bool(y) and 0 < y[1] < 780, y)
+    rec(br, f"{theme}: Load more reached by the wheel", bool(y), y)
     s.click_text("history:load-more"); time.sleep(3)
     n1 = len(s.snapshot("home.versions") or [])
     rec(br, f"{theme}: Load more adds older versions", n1 > n0, (n0, n1))
@@ -124,7 +140,7 @@ def run(base, testn):
                     rec(br, f"{theme}: Upload on the action row, no Download before a pick, no inline name link",
                         "history:upload" in tg and "history:download" not in tg and "history:name-current" not in tg, [x for x in tg if x.startswith("history:")])
                     # ⋮ on the oldest row: Name this version + Restore only.
-                    s.click_text("history:menu-2"); time.sleep(1)
+                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(1)
                     st = s.snapshot("home.version_panel") or {}
                     rec(br, f"{theme}: menu open, no compare/copy", st.get("menu") == 2 and not st.get("can_compare") and not st.get("can_copy"), st)
                     s.shot(f"{br}-{theme}-editor-menu")
@@ -133,7 +149,7 @@ def run(base, testn):
                     s.shot(f"{br}-{theme}-named")
                     rows = s.snapshot("home.versions") or []
                     rec(br, f"{theme}: named", any(r.endswith("First try") for r in rows), rows)
-                    s.click_text("history:menu-2"); time.sleep(1)
+                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(1)
                     s.click_text("history:menu:restore"); time.sleep(3)
                     body = s.pg.request.get(f"{s.base}/api/files/{fid}").body()
                     rows = s.snapshot("home.versions") or []
@@ -156,7 +172,7 @@ def run(base, testn):
                     tg = list((s.snapshot().get("targets") or {}))
                     rec(br, f"{theme}: viewer has no Upload/Download buttons", "history:upload" not in tg and "history:download" not in tg, tg)
                     rec(br, f"{theme}: viewer current row has no dots", "history:menu-0" not in tg, [x for x in tg if x.startswith("history:")])
-                    s.click_text("history:menu-2"); time.sleep(1)
+                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(1)
                     tg = list((s.snapshot().get("targets") or {}))
                     mi = [x for x in tg if x.startswith("history:menu:")]
                     rec(br, f"{theme}: viewer older-row menu = Download only", len(mi) == 1 and "download" in mi[0].lower(), mi)
