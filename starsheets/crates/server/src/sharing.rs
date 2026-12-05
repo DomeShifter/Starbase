@@ -356,8 +356,19 @@ impl Access {
         self.photo_root.get_or_init(|| self.user.as_ref().and_then(|u| crate::mounts::photo_scope(store, u))).as_deref()
     }
 
+    /// Whether Photos may show `path` to me: inside the folders my Photos covers, or in someone
+    /// else's folder shared with me by name (card 261: choosing my own Photos folders must not
+    /// hide what other people shared with me, as the Drive shows it).
     pub fn photo_allowed(&self, store: &Store, path: &str) -> bool {
-        crate::mounts::photo_allows(self.photo_root(store), path)
+        crate::mounts::photo_allows(self.photo_root(store), path) || self.shared_with_me_by_name(path)
+    }
+
+    /// A folder (or file) outside my own space that a share naming me covers.
+    fn shared_with_me_by_name(&self, path: &str) -> bool {
+        let me = self.me();
+        !me.is_empty()
+            && crate::store::space_of(path) != me
+            && self.role_from(self.shares_above(path).cloned(), true) > Role::None
     }
 
     fn me(&self) -> &str {
