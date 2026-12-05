@@ -324,12 +324,16 @@ fn save_note_icon(ui: &mut Ui, note: SaveNote, colour: egui::Color32) {
         _ => {
             p.circle_stroke(c, r, stroke);
             match note {
-                SaveNote::Saved => p.line(vec![c + vec2(-3.0, 0.0), c + vec2(-0.8, 2.4), c + vec2(3.2, -2.4)], stroke),
+                SaveNote::Saved => {
+                    p.line(vec![c + vec2(-3.0, 0.0), c + vec2(-0.8, 2.4), c + vec2(3.2, -2.4)], stroke);
+                }
                 SaveNote::Problem => {
                     p.line_segment([c + vec2(0.0, -3.5), c + vec2(0.0, 1.0)], stroke);
                     p.circle_filled(c + vec2(0.0, 3.2), 0.9, colour);
                 }
-                _ => p.line_segment([c + vec2(-3.2, 0.0), c + vec2(3.2, 0.0)], stroke),
+                _ => {
+                    p.line_segment([c + vec2(-3.2, 0.0), c + vec2(3.2, 0.0)], stroke);
+                }
             }
         }
     }

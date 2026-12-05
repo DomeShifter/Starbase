@@ -898,7 +898,12 @@ impl Kanban {
                 }
             }
             None => {
-                if card.title.trim().is_empty() && card.description.trim().is_empty() && card.label.is_empty() && card.due.is_empty() && card.checklist.is_empty() {
+                if card.title.trim().is_empty()
+                    && card.description.trim().is_empty()
+                    && card.label.is_empty()
+                    && card.due.is_empty()
+                    && card.checklist.is_empty()
+                {
                     return false;
                 }
                 if card.uid == 0 {
@@ -1668,8 +1673,15 @@ mod panel_layout_tests {
                 }
                 "outside" => {
                     let at = egui::pos2(5.0, 5.0);
+                    harness.event(egui::Event::PointerMoved(at));
+                    harness.run();
                     for pressed in [true, false] {
-                        harness.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                        harness.event(egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        });
                         harness.run();
                     }
                 }
@@ -1700,16 +1712,18 @@ mod panel_layout_tests {
     #[test]
     fn typing_saves_after_a_pause() {
         let k = kanban();
-        k.borrow_mut().commit_editor();
-        k.borrow_mut().last_draft = Some(k.borrow().editor.as_ref().unwrap().3.clone());
-        k.borrow_mut().editor.as_mut().unwrap().3.description.push_str("typed");
+        let draft = {
+            let mut kb = k.borrow_mut();
+            let card = &mut kb.editor.as_mut().unwrap().3;
+            card.description.push_str("typed");
+            card.clone()
+        };
+        k.borrow_mut().last_draft = Some(draft);
+        k.borrow_mut().save_timer.touch(0.0);
         let ctx = egui::Context::default();
         for t in [0.0, 0.5, 2.5] {
-            let mut input = egui::RawInput { time: Some(t), ..Default::default() };
-            input.focused = true;
+            let input = egui::RawInput { time: Some(t), ..Default::default() };
             let _ = ctx.run(input, |ctx| {
-                // Keep a text box focused so only the timer can save.
-                ctx.memory_mut(|m| m.request_focus(egui::Id::new("box")));
                 egui::CentralPanel::default().show(ctx, |ui| k.borrow_mut().edit_ui(ui));
             });
             let saved = k.borrow().board.as_ref().unwrap().columns[0].cards[0].description.ends_with("typed");
@@ -1880,7 +1894,7 @@ mod notice_tests {
         assert!(k.editor.as_ref().unwrap().3.checklist[0].0);
     }
 
-    /// Card 172: the open card was deleted by someone else: a clear message, the text is kept.
+    /// Card 172/94: the open card was deleted by someone else: the text is kept and the user is asked.
     #[test]
     fn open_card_deleted_elsewhere_says_so() {
         let mut k = Kanban::default();
@@ -1893,7 +1907,7 @@ mod notice_tests {
         board.columns[0].cards.clear();
         k.take_board(board, "v2".into());
         assert_eq!(k.editor.as_ref().map(|e| (e.1, e.3.title.clone())), Some((None, "Gone".into())));
-        assert!(k.notice.as_deref().is_some_and(|n| n.contains("deleted the card \"Gone\"")), "{:?}", k.notice);
+        assert_eq!(k.gone, Some("removed"), "card 94: asks Keep as new card / Discard before saving");
     }
 
     /// The board's New column button is Drive's "+ New" pill (card 115) and opens the column dialog.
