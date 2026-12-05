@@ -38,6 +38,9 @@ pub(super) enum Step {
     Rotate { id: String, left: bool },
     /// A sharing change made in Drive's panel (card 236): `body` posted to `url` puts it back.
     Share { url: String, body: String },
+    /// Many files binned as one job (card 189): (name in the Bin, where it was) each; undone as
+    /// one restore job on the job bar (batch.rs), not request by request.
+    Batch { items: Vec<(String, String)> },
 }
 
 impl Step {
@@ -48,6 +51,7 @@ impl Step {
             Step::Star { id, on } => (Method::Post, format!("api/files/{id}/star"), Some(format!("{{\"on\":{}}}", !on).into_bytes())),
             Step::Rotate { id, left } => (Method::Post, format!("api/photos/rotate/{id}"), Some(rotate_body(!left))),
             Step::Share { url, body } => (Method::Post, url.clone(), Some(body.clone().into_bytes())),
+            Step::Batch { items } => (Method::Post, "api/files/batch".into(), Some(super::batch::restore_body(items))),
             Step::AlbumAdd { album, ids } => {
                 (Method::Post, format!("api/photos/albums/{}/remove", crate::home::photos::albums::album_path(album)), files(ids))
             }
@@ -79,7 +83,7 @@ impl Step {
             }
             Step::Made { path } => (Method::Delete, format!("api/folders?path={}&if_empty=1", enc(path))),
             Step::Binned { bin, original } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
-            Step::Star { .. } | Step::AlbumAdd { .. } | Step::AlbumRemove { .. } | Step::Rotate { .. } | Step::Share { .. } => {
+            Step::Star { .. } | Step::AlbumAdd { .. } | Step::AlbumRemove { .. } | Step::Rotate { .. } | Step::Share { .. } | Step::Batch { .. } => {
                 unreachable!("they have a body: see undo_request")
             }
         }
@@ -95,6 +99,7 @@ impl Step {
             Step::AlbumAdd { .. } | Step::AlbumRemove { .. } => "the album".into(),
             Step::Rotate { .. } => "the picture".into(),
             Step::Share { .. } => "the sharing".into(),
+            Step::Batch { items } => format!("{} items", items.len()),
         }
     }
 }
@@ -236,6 +241,10 @@ impl Home {
             return;
         };
         self.undo.note = None;
+        // A big Bin (card 189): one restore job, followed on the job bar.
+        if let [Step::Batch { items }] = action.steps.as_slice() {
+            return self.restore_as_job(ctx, items.clone());
+        }
         self.undo.undoing = Some((action.steps.len(), Vec::new(), action.label));
         for step in action.steps.into_iter().rev() {
             let (method, url, body) = step.undo_request();

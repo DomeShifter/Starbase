@@ -276,6 +276,11 @@ impl Home {
 
     /// [`Self::delete`] with the caller's words for the note (Photos: "12 pictures moved to the Bin").
     pub(super) fn delete_saying(&mut self, ctx: &egui::Context, items: Vec<Item>, label: String) {
+        // Many files: one job on the server, followed on the job bar (card 189, batch.rs).
+        let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+            return self.bin_as_job(ctx, files);
+        }
         let group = self.undo.start(label, items.len(), true);
         let mine = if self.accounts { self.space.clone() } else { String::new() };
         for item in items {

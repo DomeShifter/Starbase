@@ -22,6 +22,7 @@ use crate::store::{Backend, Method, enc};
 use crate::theme;
 
 mod actions;
+mod batch;
 mod activity;
 mod audioface;
 mod bin;
@@ -176,6 +177,8 @@ enum Reply {
     Versions(String, Json),
     /// One request of an undoable action answered: what it did (None: nothing), or why not.
     Did(u64, Result<Option<undo::Step>, String>),
+    /// A many-file job answer (batch.rs).
+    Batch(batch::BatchAsk, Result<Json, String>),
     /// One request of an undo answered.
     Undone(Result<Option<(String, Option<String>)>, String>),
     /// The files whose text matches a search: (the search, [(file id, snippet)]).
@@ -368,6 +371,10 @@ pub struct Home {
     menu_rects: Vec<(String, egui::Rect)>,
     /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
     undo: undo::Undo,
+    /// The many-file job on the job bar (card 189, batch.rs).
+    batch: Option<batch::Job>,
+    /// Asked the server for a job left running (page reload) once.
+    batch_checked: bool,
     error: Option<String>,
     /// Why the file list could not be read (the error page, until it loads or Try again).
     load_failed: Option<String>,
@@ -1824,6 +1831,7 @@ impl Home {
                         self.reload_access(ctx);
                     }
                 }
+                Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Undone(r) => {
                     self.undone(ctx, r);
                     self.reload_access(ctx);
@@ -2000,7 +2008,7 @@ impl Home {
         {
             self.music = None;
         }
-        egui::CentralPanel::default()
+        let page = egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE.fill(theme::card()).corner_radius(egui::CornerRadius { nw: 16, ..Default::default() }).inner_margin(egui::Margin {
                     left: 24,
@@ -2010,11 +2018,13 @@ impl Home {
                 }),
             )
             .show(ui, |ui| self.main_ui(ui));
+        let page = page.response.rect;
         self.drag_ui(&ctx);
         self.move_to_ui(&ctx);
         self.panel_ui(&ctx, panel_area, sheet);
         self.pending_move_ui(&ctx);
         self.note_ui(&ctx);
+        self.job_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
         let dialog = self.photos.pick_busy();
         let editing = self.photos.editor.is_some();
