@@ -1314,23 +1314,19 @@ impl Home {
         };
         let Some(root) = self.mine_root().map(str::to_string) else { return };
         ui.horizontal(|ui| {
-            let icon = match kind {
-                "sheet" => "note_add",
-                "doc" => "description",
-                "board" => "starkanban",
-                _ => "slideshow",
+            let slug = match kind {
+                "sheet" => "sheets",
+                "doc" => "docs",
+                "board" => "kanban",
+                _ => "slides",
             };
-            let mut button = egui::Button::new(RichText::new(label).size(house::BODY));
-            if let Some(img) = crate::icons::icon(icon) {
-                button = egui::Button::image_and_text(img.fit_to_exact_size(vec2(20.0, 20.0)), RichText::new(label).size(house::BODY));
-            }
             // Boards are made in the browser app only (Kanban is web-only).
             let enabled = match kind {
                 "slides" => self.store.has_slides(),
                 "board" => cfg!(target_arch = "wasm32"),
                 _ => true,
             };
-            let response = ui.add_enabled(enabled, button.min_size(vec2(0.0, 36.0)).corner_radius(18));
+            let response = ui.add_enabled_ui(enabled, |ui| starbase_design::ui::new_button(ui, slug, label, house::BODY)).inner;
             house::target(ui.ctx(), "kind:new", response.rect);
             if kind == "board" {
                 house::target(ui.ctx(), "kanban:new-board", response.rect);
