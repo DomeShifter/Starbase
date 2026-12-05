@@ -251,6 +251,20 @@ async fn keep_and_undo_through_the_route() {
     assert!(g.json["error"].as_str().unwrap().contains("Nothing was changed"), "{}", g.json);
     assert!(!root.join("bob/Mine/a.jpg.xmp").exists(), "a refused bin writes nothing");
     assert!(root.join("ann/Old/a.jpg").exists(), "and bins nothing");
+    // Preview (slice 3): what Keep would add and each copy's details, written nowhere.
+    let pv = send(&app, "POST", "/api/photos/duplicates/preview", Some("ann"), &[], &json!({"keep": k, "others": [old, phone]}).to_string()).await;
+    assert_eq!(pv.status, 200, "{}", pv.json);
+    assert_eq!(pv.json["say"], "Added date taken, place, camera, caption and 1 label", "{}", pv.json);
+    assert_eq!((pv.json["writable"].as_bool(), pv.json["copies"].as_array().map(Vec::len)), (Some(true), Some(3)), "{}", pv.json);
+    assert_eq!(pv.json["new"]["caption"], "At the pier");
+    assert_eq!(pv.json["copies"][1]["d"]["taken"], "2019-07-14T18:30:05+01:00", "{}", pv.json);
+    // Choosing a copy that has no caption falls back to the automatic pick (as Keep does).
+    let pv2 = send(&app, "POST", "/api/photos/duplicates/preview", Some("ann"), &[], &json!({"keep": k, "others": [old, phone], "choose": {"caption": phone}}).to_string()).await;
+    assert_eq!(pv2.json["new"]["caption"], "At the pier", "{}", pv2.json);
+    assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "a preview writes nothing");
+    // bob, keeping his own copy with ann's view-only copy: the copy is left out, nothing to add.
+    let pb = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
+    assert_eq!((pb.status, pb.json["copies"].as_array().map(Vec::len), pb.json["say"].as_str()), (200, Some(1), Some("")), "{}", pb.json);
     // A stale etag: nothing written, nothing binned.
     let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale"})).await;
     assert_eq!(g.status, 409, "{}", g.json);

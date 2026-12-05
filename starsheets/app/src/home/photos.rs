@@ -21,6 +21,7 @@ pub(super) mod albums;
 mod dups;
 mod empty;
 mod justify;
+mod keepdetails;
 mod locked;
 mod lookalikes;
 mod map;
