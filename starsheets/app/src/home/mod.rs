@@ -669,6 +669,22 @@ impl Home {
     /// one folder, the library starts on all of them.
     fn take_photo_paths(&mut self, v: &Json) {
         let root = self.photos_root().unwrap_or("").to_string();
+        // Card 261: "Only these folders" in Settings > Photos: the library asks only for them.
+        let available = |key: &str| -> Vec<String> {
+            v[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["available"].as_bool() != Some(false))
+                .filter_map(|e| e["path"].as_str().map(str::to_string))
+                .filter(|p| !p.is_empty())
+                .collect()
+        };
+        self.photos.picks = (v["photos_mode"].as_str() == Some("only") && !self.space.is_empty()).then(|| {
+            let mut picks = available("photos_only");
+            picks.extend(available("photos"));
+            (self.space.clone(), picks)
+        });
         let extras: Vec<String> = v["photos"]
             .as_array()
             .into_iter()
@@ -2308,6 +2324,19 @@ mod photo_folder_tests {
         assert_eq!(home.photo_extras, [extra]);
         assert!(home.photo_folder_listed("ada/Photos", extra));
         assert_eq!(home.photos.shell.scope, photos::shell::Scope::All);
+    }
+
+    /// Card 261: "Only these folders" is kept as the picks Photos asks for; "all" keeps none.
+    #[test]
+    fn only_these_folders_become_the_photos_picks() {
+        let mut home = Home { accounts: true, space: "ada".into(), photo_library: Some(Some("ada/Pics".into())), ..Default::default() };
+        home.take_photo_paths(&serde_json::json!({"photos_mode": "only", "photos": [], "photos_only": [
+            {"id": "1", "path": "ada/Pics"}, {"id": "2", "path": "ada/Gone", "available": false},
+        ]}));
+        assert_eq!(home.photos.picks, Some(("ada".to_string(), vec!["ada/Pics".to_string()])));
+        assert_eq!(photos::picked_below("ada", home.photos.picks.as_ref()), Some(vec!["ada/Pics".to_string()]));
+        home.take_photo_paths(&serde_json::json!({"photos_mode": "all", "photos": [], "photos_only": []}));
+        assert_eq!(home.photos.picks, None);
     }
 
     /// Card 170 verify: a folder shared with me, shown in Photos' side menu, opens (it fell back
