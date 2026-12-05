@@ -117,6 +117,34 @@ pub struct Thresholds {
     pub auto: f32,
 }
 
+/// Faces someone confirmed as the person they are in (card 255, "Yes, this is Sam"): never "to check"
+/// again. Kept by face id in its own table, made when first used (no schema step).
+const CONFIRMED: &str = "CREATE TABLE IF NOT EXISTS face_confirmed(face INTEGER PRIMARY KEY)";
+
+/// Confirms (`on`) or un-confirms (Undo) faces `ids`; the number changed.
+pub fn confirm(ix: &Index, ids: &[i64], on: bool) -> rusqlite::Result<usize> {
+    let c = conn(ix);
+    c.execute_batch(CONFIRMED)?;
+    let mut n = 0;
+    for id in ids {
+        n += if on {
+            c.execute("INSERT OR IGNORE INTO face_confirmed(face) VALUES (?1)", [id])?
+        } else {
+            c.execute("DELETE FROM face_confirmed WHERE face = ?1", [id])?
+        };
+    }
+    Ok(n)
+}
+
+/// Which of `ids` are confirmed.
+pub fn confirmed(ix: &Index, ids: &std::collections::HashSet<i64>) -> rusqlite::Result<std::collections::HashSet<i64>> {
+    let c = conn(ix);
+    c.execute_batch(CONFIRMED)?;
+    let mut st = c.prepare("SELECT face FROM face_confirmed")?;
+    let all = st.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(all.into_iter().filter(|f| ids.contains(f)).collect())
+}
+
 /// The thresholds of a model. The group cuts are the face trial's (2026-11, RESULTS.md). Its
 /// join line (AuraFace 0.45, SFace 0.54) still joined look-alike friends on real pictures
 /// (2026-11-27), so it became the "maybe" line (ask first), and "sure" is 0.10 above it: in the

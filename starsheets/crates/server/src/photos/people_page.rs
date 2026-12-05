@@ -4,7 +4,8 @@
 //!
 //! - `GET people/ID/faces?from=&limit=&sort=sure|new|old` → `{"total", "from", "sort", "faces"}`;
 //!   each face as the old answer shows it plus `"sure"` (0..100, higher = surer it is this
-//!   person). `sure` (the default) is least sure first, ties by face id.
+//!   person). `sure` (the default) is least sure first, ties by face id. `check=1` keeps only the
+//!   faces under [`SURE_LINE`] (the "N to check" ones; `total` is then that count).
 //! - `GET people/ID/photos?from=&limit=&sort=new|old` → `{"total", "from", "sort", "photos"}`.
 //! - `POST people/ID/cover {"face"}`: the face that shows as this person (per account).
 //! - Every page (and `GET people/ID`) carries `"version"`: it changes when the person's faces
@@ -93,8 +94,9 @@ pub(super) fn sure_of(s: &super::Photos, model: &str, who: Who, mine: &[Face]) -
         Who::Loose(f) => return Ok((ver, Arc::new(HashMap::from([(f, 100)])))),
     };
     let slot = (model.to_string(), who, fingerprint(mine));
-    if let Some(v) = s.sure.lock().unwrap_or_else(|e| e.into_inner()).get(&slot) {
-        return Ok((ver, v.clone()));
+    let cached = s.sure.lock().unwrap_or_else(|e| e.into_inner()).get(&slot).cloned();
+    if let Some(v) = cached {
+        return with_confirmed(s, ver, v, mine);
     }
     let ids: std::collections::HashSet<i64> = mine.iter().map(|f| f.id).collect();
     let shown = faces::SHOWN;
@@ -111,7 +113,24 @@ pub(super) fn sure_of(s: &super::Photos, model: &str, who: Who, mine: &[Face]) -
         cache.clear();
     }
     cache.insert(slot, v.clone());
-    Ok((ver, v))
+    drop(cache);
+    with_confirmed(s, ver, v, mine)
+}
+
+/// Card 255: faces someone confirmed are sure (100), whatever the numbers say; the version changes
+/// with them so the app asks its pages again.
+fn with_confirmed(s: &super::Photos, ver: String, v: Arc<HashMap<i64, u8>>, mine: &[Face]) -> rusqlite::Result<(String, Arc<HashMap<i64, u8>>)> {
+    let ids: std::collections::HashSet<i64> = mine.iter().map(|f| f.id).collect();
+    let done = s.with_db(|ix| faces::confirmed(ix, &ids))?;
+    if done.is_empty() {
+        return Ok((ver, v));
+    }
+    let mut m = (*v).clone();
+    for id in &done {
+        m.insert(*id, 100);
+    }
+    let sum: i64 = done.iter().sum();
+    Ok((format!("{ver}c{}-{sum}", done.len()), Arc::new(m)))
 }
 
 /// `from` and `limit` of a page call (`limit` 1..=[`PAGE_MAX`], default the most).
@@ -149,6 +168,10 @@ pub(super) fn faces_page(a: &App, me: Option<auth::User>, id: &str, q: &HashMap<
     let (version, sure) = sure_of(&s, &model, who, &mine).map_err(|_| error(500, "couldn't read the faces"))?;
     let sure_of_face = |f: &Face| sure.get(&f.id).copied().unwrap_or(100);
     let mut list: Vec<&Face> = mine.iter().collect();
+    // `check=1` (card 255): only the faces under the sure line, the ones "N to check" counts.
+    if q.get("check").is_some_and(|v| v == "1") {
+        list.retain(|f| sure.get(&f.id).is_some_and(|v| *v < SURE_LINE));
+    }
     match sort {
         "sure" => list.sort_by_key(|f| (sure_of_face(f), f.id)),
         "new" | "old" => {

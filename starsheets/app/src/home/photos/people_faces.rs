@@ -25,6 +25,8 @@ const IN_FLIGHT: usize = 3;
 const FACE: f32 = 96.0;
 const GAP: f32 = 12.0;
 const ROW: f32 = FACE + GAP;
+/// The warning mark on a face to check (amber, like the warning on the "N to check" button).
+const WARN_MARK: egui::Color32 = egui::Color32::from_rgb(255, 193, 7);
 /// The tabs: Photos first, always.
 #[cfg_attr(not(test), allow(dead_code))] // the default tab; tests name it
 pub const PHOTOS: usize = 0;
@@ -56,11 +58,6 @@ impl Sort {
     }
 }
 
-/// How long the ring round the faces to check shows after "N to check".
-const FLASH_SECS: f64 = 1.5;
-/// The ring's colour (amber, like the warning on the button).
-const FLASH_RING: egui::Color32 = egui::Color32::from_rgb(255, 193, 7);
-
 /// The person page's tab, the Faces tab's sort and the pages of faces it holds.
 #[derive(Default)]
 pub struct Pages {
@@ -81,10 +78,10 @@ pub struct Pages {
     pub failed: bool,
     /// A scroll position to go to next frame ("Jump to…", a sort change, "N to check").
     pub jump: Option<f32>,
-    /// "N to check" was just clicked: the grid starts a ring round the faces to check (set by `open_to_check`).
-    flash_asked: bool,
-    /// The ring round the first `to_check` faces shows until this (egui time).
-    flash_until: Option<f64>,
+    /// "N to check" is on: only the faces under the sure line are asked for and shown (card 255).
+    pub check: bool,
+    /// The sure line from the person's answer; faces under it carry the warning mark.
+    pub sure_line: u8,
     pub jump_text: String,
     /// The "where am I" bubble's words and until when it shows (egui time).
     bubble: Option<(String, f64)>,
@@ -114,7 +111,11 @@ impl Pages {
         self.faces_total = n("faces_total", len("faces"));
         self.photos_total = n("photos_total", len("photos"));
         self.to_check = n("to_check", 0);
-        self.total = self.faces_total;
+        self.sure_line = n("sure_line", 60).min(100) as u8;
+        if self.to_check == 0 {
+            self.check = false;
+        }
+        self.total = if self.check { self.to_check } else { self.faces_total };
         self.forget();
     }
 
@@ -138,16 +139,37 @@ impl Pages {
     pub fn open_to_check(&mut self) {
         self.tab = FACES;
         self.set_sort(Sort::Sure);
-        self.flash_asked = true;
+        self.set_check(true);
     }
 
-    /// The grid asks each frame: is the ring up now? A click starts 1.5 s from this frame.
-    fn flashing(&mut self, now: f64) -> bool {
-        if std::mem::take(&mut self.flash_asked) {
-            self.flash_until = Some(now + FLASH_SECS);
+    /// "N to check" on (only those faces, asked for again) or "Show all" (every face again); back to the top.
+    pub fn set_check(&mut self, on: bool) {
+        if self.check != on {
+            self.check = on;
+            self.total = if on { self.to_check } else { self.faces_total };
+            self.forget();
         }
-        self.flash_until = self.flash_until.filter(|u| now < *u);
-        self.flash_until.is_some()
+        self.jump = Some(0.0);
+    }
+
+    /// "Confirm all": nothing is left to check here; the page's own answer follows.
+    pub fn confirmed_all(&mut self) {
+        self.pages.clear();
+        self.to_check = 0;
+        self.check = false;
+        self.total = self.faces_total;
+        self.forget();
+        self.jump = Some(0.0);
+    }
+
+    /// Faces held that carry the warning mark (test hook).
+    fn marked(&self) -> usize {
+        self.pages.values().flatten().filter(|f| self.is_check(f)).count()
+    }
+
+    /// Is this face one of those to check (under the sure line)?
+    pub fn is_check(&self, f: &FaceCard) -> bool {
+        f.sure.is_some_and(|s| s < self.sure_line)
     }
 
     /// One page's answer (None: the ask failed).
@@ -210,7 +232,7 @@ impl Pages {
     }
 
     fn url(&self, page: usize) -> String {
-        format!("api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}", crate::store::enc(&self.person), page * PAGE, self.sort.key())
+        format!("api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}{}", crate::store::enc(&self.person), page * PAGE, self.sort.key(), if self.check { "&check=1" } else { "" })
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the web test hook
@@ -219,7 +241,7 @@ impl Pages {
             "photos_total": self.photos_total, "to_check": self.to_check, "total": self.total, "held": self.held(),
             "pages": self.pages.keys().collect::<Vec<_>>(), "asking": self.asked.len(), "failed": self.failed,
             "rows_drawn": self.drawn.0, "faces_drawn": self.drawn.1, "seen_from": self.seen.0, "seen_to": self.seen.1,
-            "offset": self.offset, "flash": self.flash_until.is_some() || self.flash_asked, "bubble": self.bubble.as_ref().map(|b| &b.0)})
+            "offset": self.offset, "check": self.check, "marked": self.marked(), "bubble": self.bubble.as_ref().map(|b| &b.0)})
     }
 }
 
@@ -266,13 +288,15 @@ impl PhotoMode {
         let pg = &self.alb.ppl.pages;
         let labels =
             [format!("Photos {}", vscroll::thousands(pg.photos_total as u64)), format!("Faces {}", vscroll::thousands(pg.faces_total as u64))];
-        let (to_check, mut tab) = (pg.to_check, pg.tab);
+        let (to_check, mut tab, lit) = (pg.to_check, pg.tab, pg.check);
         let mut check = false;
         let row = ui.horizontal(|ui| {
             house::tabs(ui, &mut tab, &[labels[0].as_str(), labels[1].as_str()]);
             if to_check > 0 {
+                // Set apart from the tabs (it is a filter, not a tab), and lit while the filter is on.
+                ui.add_space(house::L);
                 let r = ui
-                    .add(house::quiet_with(Some("warning"), &format!("{} to check", vscroll::thousands(to_check as u64)), false))
+                    .add(house::quiet_with(Some("warning"), &format!("{} to check", vscroll::thousands(to_check as u64)), lit))
                     .on_hover_text(to_check_tip(to_check, who_label(&c.name)));
                 house::target(ctx, "people:to-check", r.rect);
                 check = r.clicked();
@@ -302,7 +326,34 @@ impl PhotoMode {
             house::empty_state(ui, None, "No faces yet", "They appear as pictures are scanned.", None);
             return;
         }
-        let note = if total <= 3 {
+        if pg.check {
+            let n = pg.to_check;
+            let (mut all, mut confirm_all) = (false, false);
+            ui.horizontal(|ui| {
+                let words = format!("{} {} to check", vscroll::thousands(n as u64), if n == 1 { "face" } else { "faces" });
+                let r = ui.label(egui::RichText::new(words).size(house::BODY).color(theme::text()));
+                house::target(ctx, "people:check-bar", r.rect);
+                let b = ui.add(house::quiet_with(None, "Show all", false));
+                house::target(ctx, "people:check-all", b.rect);
+                all = b.clicked();
+                let ca = ui.add(house::quiet_with(Some("check"), &format!("Confirm all {}", vscroll::thousands(n as u64)), false));
+                house::target(ctx, "people:confirm-all", ca.rect);
+                confirm_all = ca.clicked();
+            });
+            ui.add_space(house::S);
+            // Esc also clears it, unless something is being typed or picked.
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.wants_keyboard_input() && !self.alb.ppl.picking && self.alb.ppl.selected.is_empty() && self.viewer.is_none();
+            if confirm_all {
+                self.confirm_all(ctx, store, c);
+            } else if all || esc {
+                self.alb.ppl.pages.set_check(false);
+            }
+        }
+        let pg = &self.alb.ppl.pages;
+        let total = pg.total;
+        let note = if pg.check {
+            None
+        } else if total <= 3 {
             Some(format!("Only {total} {} so far. More appear as new pictures are added.", if total == 1 { "face" } else { "faces" }))
         } else if pg.sort == Sort::Sure && pg.to_check > 0 {
             Some(format!("Least sure first. Select faces that are not {label}."))
@@ -425,11 +476,6 @@ impl PhotoMode {
         let mut drawn = (0, 0);
         let mut top = 0.0_f32;
         let now = ctx.input(|i| i.time);
-        let flash = self.alb.ppl.pages.flashing(now);
-        let check_n = self.alb.ppl.pages.to_check;
-        if flash {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
-        }
         let out = area.show_viewport(ui, |ui, view| {
             top = view.min.y;
             let (_, all) = ui.allocate_space(vec2(width, content));
@@ -458,8 +504,12 @@ impl PhotoMode {
                     if shown.height() >= FACE / 2.0 {
                         house::target(ctx, &format!("face:{i}"), shown);
                     }
-                    if flash && i < check_n {
-                        p.circle_stroke(rect.center(), FACE / 2.0 - 2.0, egui::Stroke::new(4.0, FLASH_RING));
+                    if self.alb.ppl.pages.is_check(&f) {
+                        // The warning mark (card 255): a small amber disc with a "!" at the lower left.
+                        let at = rect.left_bottom() + vec2(14.0, -14.0);
+                        p.circle_filled(at, 11.0, WARN_MARK);
+                        p.text(at, egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(15.0), egui::Color32::BLACK);
+                        house::target(ctx, &format!("people:face-warn:{i}"), Rect::from_center_size(at, vec2(22.0, 22.0)));
                     }
                     let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
                     house::target(ctx, &format!("people:face-select:{i}"), dot);
@@ -480,6 +530,7 @@ impl PhotoMode {
                             open = Some(f.id.clone());
                         }
                     }
+                    let is_check = self.alb.ppl.pages.is_check(&f);
                     resp.context_menu(|ui| {
                         house::menu(ui, 420.0);
                         // Card 240 (frame V7): each row with its one-line help at the right (menu wide enough for both).
@@ -491,6 +542,14 @@ impl PhotoMode {
                             ("visibility_off", "Hide".into(), "Keep it, but don't show this face here.", "people:ctx-ignore"),
                             ("block", "Not a face".into(), "A pattern, an object or a bad crop.", "people:ctx-notface"),
                         ];
+                        if is_check {
+                            if house::menu_row(ui, Some("check"), &format!("Yes, this is {label}"), "Stop flagging this face.", true) {
+                                menu = Some((6, i, f.face, f.id.clone()));
+                            }
+                            let y = ui.min_rect().max.y;
+                            house::target(ctx, "people:ctx-confirm", Rect::from_min_max(pos2(ui.max_rect().min.x, y - 32.0), pos2(ui.max_rect().max.x, y)));
+                            ui.separator();
+                        }
                         for (k, (icon, words, help, target)) in rows.iter().enumerate() {
                             if k == 2 {
                                 ui.separator();
@@ -554,6 +613,7 @@ impl PhotoMode {
             Some((1, _, face, _)) => {
                 self.people_post(ctx, store, &format!("api/photos/people/{}/cover", c.id), json!({"face": face}));
             }
+            Some((6, _, face, _)) => self.fix_faces(ctx, store, c, super::fix::Job::Confirm, vec![face], ""),
             Some((2 | 3, _, face, _)) => {
                 self.alb.ppl.fix.name.clear();
                 self.alb.ppl.confirm = Some(vec![face]);
@@ -657,27 +717,37 @@ mod tests {
     }
 
     #[test]
-    fn to_check_from_photos_and_from_a_scrolled_faces_tab_jumps_to_the_top_and_rings_the_faces() {
-        // From Photos.
+    fn to_check_filters_from_photos_and_from_a_scrolled_faces_tab_and_show_all_clears_it() {
         let mut p = Pages::default();
-        p.take_person(&json!({"faces_total": 300, "photos_total": 40, "to_check": 12}));
-        assert_eq!((p.tab, p.jump, p.flashing(1.0)), (PHOTOS, None, false));
+        p.take_person(&json!({"faces_total": 300, "photos_total": 40, "to_check": 12, "sure_line": 60}));
+        assert_eq!((p.tab, p.check, p.total), (PHOTOS, false, 300));
+        assert!(!p.url(0).contains("check"));
+        // From Photos.
         p.open_to_check();
-        assert_eq!((p.tab, p.sort, p.jump), (FACES, Sort::Sure, Some(0.0)));
-        assert!(p.flashing(10.0), "the ring starts on the next frame");
-        assert!(p.flashing(11.4) && !p.flashing(11.6), "1.5 s, then gone");
-        // From a scrolled Faces tab on another sort: back to least sure first, top, ring again.
-        p.jump = None;
+        assert_eq!((p.tab, p.sort, p.check, p.total, p.jump), (FACES, Sort::Sure, true, 12, Some(0.0)));
+        assert!(p.url(0).ends_with("&sort=sure&check=1"), "{}", p.url(0));
+        // Faces under the line carry the mark, the others do not.
+        p.take_page(p.generation, 0, Some(&json!({"total": 12, "faces": [
+            {"face": 1, "id": "a", "v": "1", "box": [0, 0, 1, 1], "sure": 20}, {"face": 2, "id": "b", "v": "1", "box": [0, 0, 1, 1], "sure": 90}]})));
+        assert_eq!((p.held(), p.marked(), p.total), (2, 1, 12));
+        // From a scrolled Faces tab on another sort: back to least sure first, the filter, the top.
+        p.set_check(false);
         p.set_sort(Sort::New);
         p.jump = None;
         p.open_to_check();
-        assert_eq!((p.tab, p.sort, p.jump), (FACES, Sort::Sure, Some(0.0)));
-        assert!(p.flashing(20.0));
-        // Already on Faces and Sure and scrolled: still jumps to the top and rings.
+        assert_eq!((p.sort, p.check, p.jump, p.held()), (Sort::Sure, true, Some(0.0), 0));
+        // Already filtered and scrolled: still jumps to the top.
         p.jump = None;
         p.open_to_check();
         assert_eq!(p.jump, Some(0.0));
-        assert!(p.flashing(30.0));
+        // Show all.
+        p.set_check(false);
+        assert_eq!((p.check, p.total, p.jump), (false, 300, Some(0.0)));
+        assert!(!p.url(0).contains("check"));
+        // A person with nothing to check never keeps the filter.
+        p.set_check(true);
+        p.take_person(&json!({"faces_total": 300, "to_check": 0}));
+        assert!(!p.check);
     }
 
     #[test]

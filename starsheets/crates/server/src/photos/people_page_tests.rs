@@ -87,6 +87,14 @@ async fn faces_page_least_sure_first_with_right_totals_at_3_400_and_2500() {
         if n > 3 {
             assert!(to_check > 0, "the far faces are to check");
         }
+        // Card 255: check=1 keeps only the faces under the sure line, in every sort, with the right total.
+        for sort in ["sure", "new", "old"] {
+            let c = get(&app, &format!("/api/photos/people/p1/faces?check=1&sort={sort}"), Some("ada"), &[]).await.json;
+            assert_eq!(c["total"].as_u64(), Some(to_check as u64), "{sort}: {c}");
+            let faces = c["faces"].as_array().unwrap();
+            assert_eq!(faces.len(), to_check.min(PAGE_MAX));
+            assert!(faces.iter().all(|f| f["sure"].as_u64().unwrap() < u64::from(SURE_LINE)), "{sort}");
+        }
         let ph = get(&app, "/api/photos/people/p1/photos?limit=1", Some("ada"), &[]).await.json;
         assert_eq!((ph["total"].as_u64(), ph["photos"].as_array().unwrap().len()), (Some(1), 1), "{ph}");
         let _ = std::fs::remove_dir_all(root);
@@ -277,5 +285,40 @@ async fn undo_gives_faces_back_and_a_picture_takes_only_this_persons_faces() {
     let pic = get(&app, "/api/photos/people/p1/photos", Some("ada"), &[]).await.json["photos"][0]["id"].as_str().unwrap().to_string();
     let r = post(&app, "/api/photos/people/p1/remove", "ada", json!({"photos": [pic]})).await;
     assert_eq!((r.status, r.json["changed"].clone()), (200, json!(8)), "{}", r.json);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 255: "Yes, this is Sam": confirmed faces stop counting as to-check, one or many, Undo brings them back,
+/// they stay confirmed across a fresh read (what a rescan does), and another person's face is refused.
+#[tokio::test]
+async fn confirmed_faces_are_no_longer_to_check() {
+    let (app, root) = person_with("people-confirm", 12).await;
+    let count = |app: Shared| async move { get(&app, "/api/photos/people/p1?lists=0", Some("ada"), &[]).await.json["to_check"].as_u64().unwrap() };
+    let first = |app: Shared, n: usize| async move {
+        let j = get(&app, &format!("/api/photos/people/p1/faces?check=1&limit={n}"), Some("ada"), &[]).await.json;
+        j["faces"].as_array().unwrap().iter().map(|f| f["face"].as_i64().unwrap()).collect::<Vec<_>>()
+    };
+    let start = count(app.clone()).await;
+    assert!(start >= 3, "the far faces are to check: {start}");
+    let ids = first(app.clone(), 3).await;
+    let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[0]]})).await;
+    assert_eq!((r.status, count(app.clone()).await), (200, start - 1), "{}", r.json);
+    let r = post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[1], ids[2]]})).await;
+    assert_eq!((r.status, count(app.clone()).await), (200, start - 3), "{}", r.json);
+    // Sent again: nothing more changes.
+    assert_eq!(post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [ids[0]]})).await.json["changed"], json!(0));
+    // The to-check list no longer holds them, and a face is sure (100) when confirmed.
+    let left = first(app.clone(), 200).await;
+    assert!(ids.iter().all(|i| !left.contains(i)) && left.len() as u64 == start - 3);
+    let all = get(&app, "/api/photos/people/p1/faces?limit=200", Some("ada"), &[]).await.json;
+    let sure = |id: i64| all["faces"].as_array().unwrap().iter().find(|f| f["face"] == json!(id)).unwrap()["sure"].clone();
+    assert_eq!(sure(ids[0]), json!(100));
+    // Undo.
+    let r = post(&app, "/api/photos/people/p1/unconfirm", "ada", json!({"faces": ids})).await;
+    assert_eq!((r.status, count(app.clone()).await), (200, start), "{}", r.json);
+    // Not a face of this person, nobody's, or someone else's account: refused.
+    assert_eq!(post(&app, "/api/photos/people/p1/confirm", "ada", json!({"faces": [999_999]})).await.status, 404);
+    assert_ne!(post(&app, "/api/photos/people/p1/confirm", "bob", json!({"faces": [ids[0]]})).await.status, 200);
+    assert_eq!(count(app.clone()).await, start);
     let _ = std::fs::remove_dir_all(root);
 }
