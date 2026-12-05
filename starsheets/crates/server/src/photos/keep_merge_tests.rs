@@ -371,6 +371,20 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
     let (k, old) = (&ids["ann/Trip/a.jpg"], &ids["ann/Old/a.jpg"]);
     let g = keep(&app, json!({"keep": k, "others": [old]})).await;
     assert_eq!((g.status, g.json["binned"].as_array().map(Vec::len)), (200, Some(1)), "{}", g.json);
+    // The binned copy has left the index (so the group is gone)...
+    while groups(&app).await != 0 {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "binned copy never left the index");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // ...and its row is gone, as on a real server where Undo comes seconds later (its read
+    // starts again from nothing)...
+    while service(&app.store).unwrap().row("ann/Old/a.jpg").is_some() {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "binned copy's row never left the index");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    // ...then the readers and the watcher stop: the slowest index there is (a busy server's
+    // readers can take longer than any wait). Undo must read the copy back itself.
+    service(&app.store).unwrap().stop();
     let undo = json!({"keep": k, "etag": g.json["etag"], "binned": g.json["binned"]}).to_string();
     let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo).await;
     assert_eq!(u.status, 200, "{}", u.json);

@@ -151,7 +151,6 @@ impl PhotoMode {
                     "title" => ("Title", "description"),
                     _ => ("Caption", "description"),
                 };
-                head(ui, name, icon, opts.len());
                 let from = |o: &kd::Opt| {
                     let mut f =
                         if o.id == best { "Best copy".to_string() } else { o.folders.iter().map(|f| kd::short(f)).collect::<Vec<_>>().join(", ") };
@@ -160,28 +159,64 @@ impl PhotoMode {
                     }
                     f
                 };
-                for (i, o) in opts.iter().enumerate() {
-                    let on = draft.get(field).map_or(o.picked, |id| *id == o.id);
+                // The value as shown, and the quieter note beside it: the time zone, or the place's coordinates.
+                let text_of = |o: &kd::Opt| {
                     let main = if opts.len() == 1 && o.id != best { format!("+ {}", o.text) } else { o.text.clone() };
-                    // The quieter note beside the value: the time zone, or the place's coordinates.
                     let c = pv.copies.iter().find(|c| c.id == o.id);
                     let note = match field {
                         "date" => c.and_then(|c| c.d.taken.as_deref()).map(kd::zone_note).unwrap_or_default(),
                         "place" => c.and_then(|c| kd::coords(&c.d)).filter(|x| *x != o.text).unwrap_or_default(),
                         _ => String::new(),
                     };
-                    // One value only: nothing to choose, so plain text (frames); copies that differ keep the radio.
-                    let r = if opts.len() == 1 {
-                        let added = main.starts_with("+ ");
-                        starbase_design::ui::detail_line(ui, look, &main, &note, &from(o), added.then_some(house::GREEN))
-                    } else {
-                        starbase_design::ui::choice_row(ui, look, on, &main, &note, &from(o))
+                    (main, note)
+                };
+                if let [o] = opts.as_slice() {
+                    // One value only: nothing to choose, so plain text on the heading's own line (frames),
+                    // under it only when the line doesn't fit.
+                    let (main, note) = text_of(o);
+                    let right = from(o);
+                    let colour = main.starts_with("+ ").then_some(house::GREEN);
+                    let tw = |ui: &egui::Ui, s: &str, size: f32| {
+                        if s.is_empty() {
+                            0.0
+                        } else {
+                            ui.painter().layout_no_wrap(s.to_string(), egui::FontId::proportional(size), egui::Color32::WHITE).size().x
+                        }
                     };
-                    house::target(ctx, &format!("look:cmp:{field}:{i}"), r.rect);
-                    if r.clicked() && opts.len() > 1 {
-                        draft.insert(field.to_string(), o.id.clone());
-                    }
+                    let need = 18.0
+                        + tw(ui, name, house::BODY)
+                        + 24.0
+                        + tw(ui, &main, house::BODY)
+                        + tw(ui, &note, house::NOTE)
+                        + tw(ui, &right, house::NOTE)
+                        + 5.0 * house::L;
+                    let r = if need <= ui.available_width() {
+                        ui.horizontal(|ui| {
+                            if let Some(img) = crate::icons::icon_in(icon, theme::text_dim()) {
+                                ui.add(img.fit_to_exact_size(egui::vec2(18.0, 18.0)));
+                            }
+                            ui.label(RichText::new(name).size(house::BODY).strong().color(theme::text()));
+                            starbase_design::ui::detail_line(ui, look, &main, &note, &right, colour)
+                        })
+                        .inner
+                    } else {
+                        head(ui, name, icon, 1);
+                        starbase_design::ui::detail_line(ui, look, &main, &note, &right, colour)
+                    };
+                    house::target(ctx, &format!("look:cmp:{field}:0"), r.rect);
                     ui.add_space(house::XS);
+                } else {
+                    head(ui, name, icon, opts.len());
+                    for (i, o) in opts.iter().enumerate() {
+                        let on = draft.get(field).map_or(o.picked, |id| *id == o.id);
+                        let (main, note) = text_of(o);
+                        let r = starbase_design::ui::choice_row(ui, look, on, &main, &note, &from(o));
+                        house::target(ctx, &format!("look:cmp:{field}:{i}"), r.rect);
+                        if r.clicked() {
+                            draft.insert(field.to_string(), o.id.clone());
+                        }
+                        ui.add_space(house::XS);
+                    }
                 }
                 if field == "date"
                     && let Some(n) = kd::not_offered(&pv)

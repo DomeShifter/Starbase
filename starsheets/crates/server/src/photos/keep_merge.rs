@@ -726,24 +726,16 @@ fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
     Ok((reply, saved))
 }
 
-/// The copies put back are read into the Photos index now, before Undo replies, so the
-/// Duplicates list asked straight after shows the group again (the watcher would only notice
-/// them a little later). Each is read at most once, with a short limit for the whole set.
+/// The copies put back are read into the Photos index now, on this thread, before Undo replies,
+/// so the Duplicates list asked straight after shows the group again. Not left to the readers:
+/// on a busy server they can take longer than any wait (card 260: the group was missing after
+/// Undo in Firefox). A copy read before is quick (its hash and thumbnails are known).
 fn index_back(a: &App, back: &[Value]) {
     let Some(svc) = service(&a.store) else { return };
-    let until = std::time::Instant::now() + UNDO_INDEX_WAIT;
-    let paths: Vec<&str> = back.iter().filter_map(|b| b["original"].as_str()).filter(|p| svc.covers(p)).collect();
-    let waiting: Vec<&str> = paths.into_iter().filter(|p| svc.hurry(p)).collect();
-    for p in waiting {
-        let left = until.saturating_duration_since(std::time::Instant::now());
-        if left.is_zero() || !svc.wait_for(p, left) {
-            break;
-        }
-    }
+    let t = std::time::Instant::now();
+    let n = back.iter().filter_map(|b| b["original"].as_str()).filter(|p| svc.read_now(p)).count();
+    eprintln!("Photos: Undo read {n} copies back into the index in {} ms", t.elapsed().as_millis());
 }
-
-/// How long Undo waits, at most, for the copies it put back to be read into the index.
-const UNDO_INDEX_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Undo: the copies this Keep binned (`binned`, from its reply) come back exactly where they were,
 /// and the details we added are taken out (only fields that still hold our value).
