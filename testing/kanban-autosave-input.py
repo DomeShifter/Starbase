@@ -19,6 +19,7 @@ Run:  kanban-autosave-input.py --testn N [--browser chromium|firefox] [--theme l
 """
 import argparse
 import copy
+import json
 from pathlib import Path
 import sys
 import time
@@ -179,8 +180,22 @@ def safety(br, testn, theme, width):
         ctxb = s.b.new_context(viewport={"width": width, "height": 800}, **({"color_scheme": theme} if theme else {}))
         assert ctxb.request.post(s.base + "/api/login", data={"username": "bob", "password": "bobspassword"}).ok
         b = copy.copy(s); b.ctx, b.pg, b.user = ctxb, ctxb.new_page(), "bob"
+        net, t0 = [], time.time()
+
+        def watch(who, pg):
+            # Evidence for a two-user loss: every save/read of this board, in order, with line 10/3/70.
+            def l10(body):
+                try:
+                    d = json.loads(body)["columns"][0]["cards"][0]["description"].split("\n")
+                    return [x for x in d if x.startswith("line 10") or x.startswith("[Clash]") or "ada" in x or "bob" in x][:6]
+                except Exception:
+                    return "?"
+            pg.on("request", lambda r: bid in r.url and r.method == "PUT" and net.append(f"{time.time()-t0:7.3f} {who} PUT if-match {r.headers.get('if-match')} {l10(r.post_data or '')}"))
+            pg.on("response", lambda r: bid in r.url and r.request.method in ("PUT", "GET") and "/sharing" not in r.url and net.append(f"{time.time()-t0:7.3f} {who} {r.request.method} -> {r.status} etag {r.headers.get('etag')}"))
+        watch("ada", s.pg); watch("bob", b.pg)
         for case, (la, lb) in (("different lines", (3, 70)), ("same line", (10, 10))):
             wa, wb = f"ada{uuid4().hex[:6]}", f"bob{uuid4().hex[:6]}"
+            net.clear()
             s.pg.bring_to_front(); ok_a = open_card(s)
             b.pg.bring_to_front(); ok_b = open_card(b)
             rec(f"two users ({case}): both windows open", ok_a and ok_b)
@@ -189,6 +204,8 @@ def safety(br, testn, theme, width):
             b.click_text("kanban:card-close")
             s.pg.bring_to_front(); s.click_text("kanban:card-close")
             rec(f"two users ({case}): both changes kept", poll(lambda: wa in notes() and wb in notes(), 30), f"ada {wa in notes()} bob {wb in notes()} " + str([l for l in notes().split(chr(10)) if wa[:3] in l or wb[:3] in l]))
+            if not (wa in notes() and wb in notes()):
+                print("NETLOG " + case + "\n" + "\n".join(net), flush=True)
             lines = notes().split("\n")
             if case == "different lines":
                 rec("two users: each word on its own line", any(wa in l and f"line {la}" in l for l in lines) and any(wb in l and f"line {lb}" in l for l in lines))
