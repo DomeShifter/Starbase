@@ -102,6 +102,14 @@ def run(browser, width, theme, photos, testn):
         listing = lambda: call("GET", "api/files", None)[1]["files"]  # noqa: E731
         in_folder = lambda d: [f["name"] for f in listing() if f["folder"] == d]  # noqa: E731
         settled = lambda: job().get("state") in ("done", "cancelled", "failed")  # noqa: E731
+
+        def hold_bar():
+            """Pointer onto the done bar, as a person reading it: the app keeps it while hovered
+            (8 s otherwise, like the shared Undo toast). Without this, slow checks outlive it (r3)."""
+            r = tg().get("job-bar")
+            if r:
+                s._at((r[0] + r[2]) / 2 if len(r) == 4 else r[0], (r[1] + r[3]) / 2 if len(r) == 4 else r[1])
+            return bool(r)
         root = folder("ada", s.unique("C189") + tag.replace("-", ""))  # one root per pass: Photos keeps a deleted folder's (empty) listing
 
         def seed_fast(name, n):
@@ -144,9 +152,11 @@ def run(browser, width, theme, photos, testn):
             ok("Photos: Delete of 30 runs as a bin job", s.wait_for(lambda: job().get("op") == "bin" and job().get("total") == 30, secs=15), job())
             s.shot(f"{tag}-running")
             ok("Photos: job settles, bar says Bin", s.wait_for(settled, secs=90) and "Bin" in str(job().get("bar")), job())
+            ok("Photos: Undo on the bar", s.wait_for(lambda: "job-bar:undo" in tg(), secs=5, every=0.1), [k for k in tg() if "job" in k])
+            hold_bar()
             ok("Photos: server folder empty", s.wait_for(lambda: not in_folder(d), secs=10), len(in_folder(d)))
             s.shot(f"{tag}-done")
-            ok("Photos: Undo on the bar", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
+            ok("Photos: done bar stays while hovered", "job-bar:undo" in tg(), [k for k in tg() if "job" in k])
         else:
             step("bin 40")
             d = seed("Bin", 40); show(d)
@@ -155,6 +165,7 @@ def run(browser, width, theme, photos, testn):
             ok("Delete of 40 runs as a bin job", s.wait_for(lambda: job().get("op") == "bin" and job().get("total") == 40, secs=15), job())
             s.shot(f"{tag}-running")
             ok("bin job settles done", s.wait_for(settled, secs=90) and job().get("state") == "done" and job().get("done") == 40, job())
+            hold_bar()
             ok("bar title: 40 items moved to the Bin", "40" in str(job().get("bar")) and "Bin" in str(job().get("bar")), job().get("bar"))
             ok("server: folder empty", not in_folder(d), len(in_folder(d)))
             s.shot(f"{tag}-done")
@@ -174,8 +185,12 @@ def run(browser, width, theme, photos, testn):
               ok("cancel: bar has Cancel while running", s.wait_for(lambda: "job-bar:cancel" in tg(), secs=15, every=0.1), (job(), [k for k in tg() if "job" in k]))
               cr = tg().get("job-bar:cancel")
               if cr:
+                  log(f"  [{tag}] cancel target {cr} job {job()}")
                   s.click_xy(cr[0], cr[1], settle=0.2)  # targets are centres
               s.shot(f"{tag}-cancel-clicked")
+              took = s.wait_for(lambda: job().get("cancelling") is True, secs=5, every=0.1)
+              log(f"  [{tag}] after Cancel click: cancelling={job().get('cancelling')} job {job()} target now {tg().get('job-bar:cancel')}")
+              ok("cancel: the click reaches the app (cancelling)", took, job())
               ok("cancel: settles cancelled", s.wait_for(settled, secs=90) and job().get("state") == "cancelled", job())
               done_n, left = job().get("done") or 0, len(in_folder(d))
               ok(f"cancel: done part stays binned (done {done_n}, left {left} of {N})", 0 < done_n < N and done_n + left == N, job())
@@ -239,6 +254,7 @@ def run(browser, width, theme, photos, testn):
             s.shot(f"{tag}-move-running")
             # The done bar hides itself after DONE_FOR (r3: slow checks first -> the Undo click came as it went): shot + click first.
             ok("move settles", s.wait_for(settled, secs=90), job())
+            hold_bar()
             ok("move bar names Dest", "Dest" in str(job().get("bar")), job().get("bar"))
             s.shot(f"{tag}-move-done")
             u = tg().get("job-bar:undo")

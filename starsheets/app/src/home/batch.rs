@@ -14,8 +14,6 @@ use starbase_design::ui::{JobKind, JobState};
 pub(super) const BATCH_FROM: usize = 20;
 /// How often a running job is asked how far it got.
 const POLL_EVERY: f64 = 1.0;
-/// How long the finished bar stays (as the Undo note with an action: 8 s).
-const DONE_FOR: f64 = 8.0;
 
 /// What a batch request's answer is for.
 pub(super) enum BatchAsk {
@@ -130,7 +128,7 @@ impl Job {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(super) fn snapshot(&self) -> Json {
         serde_json::json!({"id": self.id, "op": self.op, "state": self.state, "total": self.total, "done": self.done,
-            "moved": self.moved, "place": self.place, "undoMoves": self.back_move.len(), "refused": self.refused.len(), "undo": self.back.len(), "reloaded": self.reloaded,
+            "moved": self.moved, "place": self.place, "undoMoves": self.back_move.len(), "refused": self.refused.len(), "undo": self.back.len(), "reloaded": self.reloaded, "cancelling": self.cancelling,
             "bar": self.bar().title})
     }
 }
@@ -210,6 +208,11 @@ impl Home {
                 if let Some(j) = self.batch.as_mut() {
                     j.id = v["job"].as_str().unwrap_or("").to_string();
                     j.next_poll = now + POLL_EVERY / 2.0;
+                    // Cancel clicked before the server named the job: send it now.
+                    if j.cancelling && !j.id.is_empty() {
+                        let url = format!("api/files/batch/{}/cancel", j.id);
+                        self.batch_call(ctx, Method::Post, url, None, BatchAsk::Cancel);
+                    }
                 }
             }
             (BatchAsk::Started, Err(e)) => {
@@ -261,7 +264,8 @@ impl Home {
         }
         if !running && !job.settled {
             job.settled = true;
-            job.until = now + DONE_FOR;
+            // As long as the shared Undo toast (Message: 8 s with an action, kept while hovered).
+            job.until = starbase_design::ui::Message::new(now, "job-bar", "", Some("Undo")).until;
             let (back, back_move, label) = (job.back.clone(), job.back_move.clone(), job.bar().title);
             if !back.is_empty() {
                 self.undo.record(label.clone(), vec![undo::Step::Batch { items: back }]);
@@ -297,8 +301,11 @@ impl Home {
         if out.action_clicked {
             if bar.state == JobState::Running {
                 job.cancelling = true;
-                let url = format!("api/files/batch/{}/cancel", job.id);
-                self.batch_call(ctx, Method::Post, url, None, BatchAsk::Cancel);
+                // No id yet (the start request is still out): the Started answer sends it.
+                if !job.id.is_empty() {
+                    let url = format!("api/files/batch/{}/cancel", job.id);
+                    self.batch_call(ctx, Method::Post, url, None, BatchAsk::Cancel);
+                }
             } else {
                 self.batch = None;
                 self.undo(ctx);
