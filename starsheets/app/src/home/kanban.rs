@@ -1108,7 +1108,7 @@ impl Kanban {
         let left_field = focus != self.last_focus && !first_frame;
         self.last_focus = focus;
         let hidden = ctx.input(|i| i.viewport().focused) == Some(false);
-        let mut commit = self.save_timer.due(now) || hidden || (self.save_timer.waiting() && left_field) || (changed && !ctx.wants_keyboard_input());
+        let mut commit = self.save_timer.due(now) || hidden || (self.save_timer.waiting() && left_field) || (changed && !ctx.memory(|m| m.focused()).is_some());
         if retry || keep_trying {
             self.error = None;
             self.retry_at = 0.0;
