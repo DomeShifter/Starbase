@@ -149,7 +149,8 @@ impl Editor {
         let size = vec2(2.0 * PART_W, house::BUTTON_HEIGHT);
         let r = Rect::from_min_size(stage.max - size - vec2(house::S, house::S), size);
         let chosen = usize::from(self.zoom100);
-        let (picked, parts) = ui.scope_builder(UiBuilder::new().max_rect(r), |ui| house::segmented(ui, &["Fit", "100 %"], chosen, &[PART_W, PART_W])).inner;
+        let (picked, parts) =
+            ui.scope_builder(UiBuilder::new().max_rect(r), |ui| house::segmented(ui, &["Fit", "100 %"], chosen, &[PART_W, PART_W])).inner;
         if let (Some(a), Some(b)) = (parts.first(), parts.last()) {
             house::target(ui.ctx(), "photo_edit:zoom", a.rect.union(b.rect));
             house::target(ui.ctx(), "photo_edit:zoom:fit", a.rect);

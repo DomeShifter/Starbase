@@ -21,11 +21,11 @@ mod model;
 mod tone;
 
 pub use auto::auto_enhance;
-pub use image::RgbaImage;
 pub use detail::Frame;
+pub use image::RgbaImage;
 pub use model::{
-    Aspect, Crop, DEFAULT_RADIUS, EditError, Edits, Filter, FilterName, MAX_ANGLE, MAX_EXPOSURE, MAX_RADIUS, MAX_RED_EYE, MAX_SHARPEN, MAX_SLIDER, MIN_CROP,
-    MIN_RADIUS, RedEye, VERSION,
+    Aspect, Crop, DEFAULT_RADIUS, EditError, Edits, Filter, FilterName, MAX_ANGLE, MAX_EXPOSURE, MAX_RADIUS, MAX_RED_EYE, MAX_SHARPEN, MAX_SLIDER,
+    MIN_CROP, MIN_RADIUS, RedEye, VERSION,
 };
 
 /// Renders `e` on `img` (already upright). Edits made in code are clamped to their ranges first,

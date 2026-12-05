@@ -53,7 +53,8 @@ fn sidecar_round_trip_and_old_sidecars() {
     assert_eq!((o.sharpen, o.noise, o.vignette, o.grain, o.sharpen_radius), (0, 0, 0, 0, 1.0));
     assert_eq!(o.contrast, 10);
     // Out of range is refused.
-    for bad in [r#"{"sharpen":151}"#, r#"{"sharpen":-1}"#, r#"{"sharpen_radius":0.1}"#, r#"{"noise":101}"#, r#"{"vignette":-101}"#, r#"{"grain":-3}"#] {
+    for bad in [r#"{"sharpen":151}"#, r#"{"sharpen":-1}"#, r#"{"sharpen_radius":0.1}"#, r#"{"noise":101}"#, r#"{"vignette":-101}"#, r#"{"grain":-3}"#]
+    {
         assert!(serde_json::from_str::<Edits>(bad).is_err(), "{bad}");
     }
 }

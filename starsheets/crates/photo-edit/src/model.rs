@@ -277,9 +277,12 @@ impl Edits {
             check_f("filter.amount", f.amount as f64, 0.0, 1.0)?;
         }
         check_f("sharpen_radius", self.sharpen_radius as f64, MIN_RADIUS as f64, MAX_RADIUS as f64)?;
-        for (name, v, lo, hi) in
-            [("sharpen", self.sharpen, 0, MAX_SHARPEN), ("noise", self.noise, 0, 100), ("vignette", self.vignette, -100, 100), ("grain", self.grain, 0, 100)]
-        {
+        for (name, v, lo, hi) in [
+            ("sharpen", self.sharpen, 0, MAX_SHARPEN),
+            ("noise", self.noise, 0, 100),
+            ("vignette", self.vignette, -100, 100),
+            ("grain", self.grain, 0, 100),
+        ] {
             if !(lo..=hi).contains(&v) {
                 return Err(EditError(format!("{name} must be {lo}..={hi}")));
             }

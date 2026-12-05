@@ -29,19 +29,21 @@ use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
 
-use starbase_photo_edit::{Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render, render_preview};
+use starbase_photo_edit::{
+    Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render, render_preview,
+};
 
 mod crop;
+mod detail;
 mod filters;
 mod light;
 mod quick;
 #[cfg(test)]
 mod tests;
-mod detail;
 mod tools;
 mod zoom;
-use detail::*;
 use crop::*;
+use detail::*;
 use light::*;
 pub(super) use tools::Tool;
 use tools::{TOOL_SETTING, heading};
@@ -474,7 +476,9 @@ impl Editor {
                 Got::Loaded(a) => self.take_loaded(a),
                 Got::Dims(w, h) => self.full_dims = Some((w, h)),
                 Got::Full(img) => {
-                    self.full = img.and_then(|i| RgbaImage::from_raw(i.size[0] as u32, i.size[1] as u32, i.pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect()));
+                    self.full = img.and_then(|i| {
+                        RgbaImage::from_raw(i.size[0] as u32, i.size[1] as u32, i.pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect())
+                    });
                     if self.full.is_none() {
                         self.error = Some("The full-size picture couldn't be opened.".into());
                         self.zoom100 = false;
@@ -1108,7 +1112,9 @@ impl Editor {
             ui.ctx().request_repaint();
         }
         if self.tab != Tool::Crop && self.ask.is_none() {
-            let dbl = ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary) && i.pointer.interact_pos().is_some_and(|p| stage.contains(p)));
+            let dbl = ui.input(|i| {
+                i.pointer.button_double_clicked(egui::PointerButton::Primary) && i.pointer.interact_pos().is_some_and(|p| stage.contains(p))
+            });
             if dbl {
                 self.zoom100 = !self.zoom100;
             }
