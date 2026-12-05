@@ -636,9 +636,9 @@ impl Home {
         let name = self.label_of(&Item::File(id.to_string()));
         match act {
             history::Act::Download(v) => {
-                call(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/{id}/versions/{}", enc(&v)), None, move |b| {
-                    Reply::Download(name, b)
-                });
+                if let Some((_, url)) = vc::request("api/files", id, &vc::Req::Show(v)) {
+                    call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| Reply::Download(name, b));
+                }
             }
             // Restore and Name: a new version / a name, then the list is asked for again.
             history::Act::Ask(req @ (vc::Req::Restore(_) | vc::Req::Name(..))) => {
