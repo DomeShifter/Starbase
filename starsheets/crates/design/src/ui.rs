@@ -51,9 +51,11 @@ pub mod date_rail;
 pub mod mini_map;
 pub mod share_dialog;
 pub mod slider;
-pub use mini_map::{MINI_MAP_WIDTH, MiniMapOut, mini_map, mini_map_size};
+pub mod swatch_row;
 pub mod tool_rail;
+pub use mini_map::{MINI_MAP_WIDTH, MiniMapOut, mini_map, mini_map_size};
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
+pub use swatch_row::{SWATCH_ROW_HEIGHT, Swatch, SwatchRowOut, swatch_row};
 #[cfg(feature = "history-client")]
 pub mod version_client;
 pub use tool_rail::{RailItem, RailOut, TOOL_RAIL_WIDTH, TOOL_RAIL_WIDTH_NARROW, tool_rail, tool_rail_width};
@@ -663,6 +665,11 @@ pub fn share_pill_opt(
         _ => unreachable!("the share pill always has two parts"),
     }
 }
+/// A colour that is data, not style (a photo pixel, a colour-range swatch): shown as given.
+pub fn data_colour(rgb: [u8; 3]) -> Color32 {
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
 /// The colour laid over the page behind a drawer or sheet (dims it).
 pub fn scrim() -> Color32 {
     Color32::from_black_alpha(SCRIM_ALPHA)

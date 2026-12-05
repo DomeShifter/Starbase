@@ -49,6 +49,58 @@ def open_versions(s, name, theme="light"):
     s.wait_for(lambda: s.snapshot("home.versions"), secs=20)
 
 
+def reach_menu(s, name):
+    """At 640 the Drive panel is a bottom sheet taller than the window: wheel it until the target shows."""
+    want = int(name.rsplit("-", 1)[1])
+    for _ in range(12):
+        tg = s.snapshot().get("targets") or {}
+        y = tg.get(name)
+        # Hidden rows publish no target. With a long list (light: load_more left ~100 rows) the wheel
+        # scrolls the inner list, not the sheet: if only later rows show, the wanted one is above them.
+        later = [k for k in tg if k.startswith("history:menu-") and k[13:].isdigit() and int(k[13:]) > want]
+        if y and (560 if WIDTH <= 700 else 0) < y[1] < 770:
+            time.sleep(0.7)  # let the scroll animation settle, then confirm the target did not move out of the sheet
+            y2 = (s.snapshot().get("targets") or {}).get(name)
+            if y2 and abs(y2[1] - y[1]) < 2:
+                return
+            continue
+        s._at(WIDTH // 2, 750)  # over the rows (the sheet starts near y=470; a wheel over its tabs scrolls nothing)
+        up = (bool(y) and y[1] <= 560) or (not y and bool(later))  # target above the sheet or above the visible rows: wheel up
+        subprocess.run(["xdotool", "click", "--repeat", "1" if up else "3", "--delay", "80", "4" if up else "5"], check=True); time.sleep(0.5)
+
+
+def load_more(s, rec, br, theme, fid, name):
+    """Card 163: 100+ versions made by real restore calls; Load more reached by the wheel, then clicked."""
+    h = s.pg.request.get(f"{s.base}/api/files/{fid}/history").json()
+    oldest = h["versions"][-1]["v"]
+    for _ in range(105):
+        r = s.pg.request.post(f"{s.base}/api/files/{fid}/versions/{oldest}/restore")
+        assert r.status == 200, r.status
+        # The server thins unnamed versions to a cap: name each new one so 100+ stay (named are kept).
+        top = s.pg.request.get(f"{s.base}/api/files/{fid}/history?limit=1").json()["versions"][0]["v"]
+        nm = s.pg.request.post(f"{s.base}/api/files/{fid}/versions/{top}/name?name=Keep%20{_}")
+        assert nm.status == 200, nm.status
+    s.key("Escape"); time.sleep(1)
+    open_versions(s, name, theme)
+    s.wait_for(lambda: len(s.snapshot("home.versions") or []) > 50, secs=20)
+    n0 = len(s.snapshot("home.versions") or [])
+    rec(br, f"{theme}: first page is full", n0 >= 100, n0)
+    y = None; reached = False
+    for _ in range(60):
+        s._at(WIDTH - 150, 400 if WIDTH > 640 else 750)  # narrow: over the rows of the bottom sheet
+        y = (s.snapshot().get("targets") or {}).get("history:load-more")
+        up = (s.snapshot().get("targets") or {}).get("history:upload")
+        # Targets are CENTRES [x, y] (house::targets). The list is a 340 px area under the action row: the button centre must sit inside it.
+        if y and up and up[1] + 15 < y[1] < up[1] + 340 - 15 and 0 < y[1] < 780:
+            reached = True; break
+        subprocess.run(["xdotool", "click", "--repeat", "5", "--delay", "80", "5"], check=True); time.sleep(0.5)
+    rec(br, f"{theme}: Load more reached by the wheel", reached, y)
+    s.click_text("history:load-more"); time.sleep(3)
+    n1 = len(s.snapshot("home.versions") or [])
+    rec(br, f"{theme}: Load more adds older versions", n1 > n0, (n0, n1))
+    s.shot(f"{br}-{theme}-load-more")
+
+
 def smoke(s, rec, br, theme):
     """Card 109: with the panel closed, the main list must still take a click, typing and the wheel."""
     s.key("Escape"); time.sleep(1)
@@ -98,16 +150,21 @@ def run(base, testn):
                     rec(br, f"{theme}: Upload on the action row, no Download before a pick, no inline name link",
                         "history:upload" in tg and "history:download" not in tg and "history:name-current" not in tg, [x for x in tg if x.startswith("history:")])
                     # ⋮ on the oldest row: Name this version + Restore only.
-                    s.click_text("history:menu-2"); time.sleep(1)
+                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(1)
                     st = s.snapshot("home.version_panel") or {}
                     rec(br, f"{theme}: menu open, no compare/copy", st.get("menu") == 2 and not st.get("can_compare") and not st.get("can_copy"), st)
                     s.shot(f"{br}-{theme}-editor-menu")
                     s.click_text("history:menu:name"); time.sleep(1)
                     subprocess.run(["xdotool", "type", "--delay", "40", "First try"]); s.shot(f"{br}-{theme}-naming"); s.key("Return"); time.sleep(2)
                     s.shot(f"{br}-{theme}-named")
-                    rows = s.snapshot("home.versions") or []
-                    rec(br, f"{theme}: named", any(r.endswith("First try") for r in rows), rows)
-                    s.click_text("history:menu-2"); time.sleep(1)
+                    for _ in range(12):
+                        rows = s.snapshot("home.versions") or []
+                        if any(r.endswith("First try") for r in rows):
+                            break
+                        time.sleep(1)
+                    api = [v.get("name") for v in s.pg.request.get(f"{s.base}/api/files/{fid}/history?limit=10").json().get("versions", [])]
+                    rec(br, f"{theme}: named", any(r.endswith("First try") for r in rows), (rows, "api", api))
+                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(1)
                     s.click_text("history:menu:restore"); time.sleep(3)
                     body = s.pg.request.get(f"{s.base}/api/files/{fid}").body()
                     rows = s.snapshot("home.versions") or []
@@ -118,6 +175,7 @@ def run(base, testn):
                     tg = s.snapshot().get("targets") or {}
                     rec(br, f"{theme}: Download appears beside Upload after a pick", "history:download" in tg, list(tg))
                     s.shot(f"{br}-{theme}-editor-restored")
+                    if theme == "light": load_more(s, rec, br, theme, fid, name)
                     smoke(s, rec, br, theme)
                 with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
                     s.sign_in("bob")
@@ -129,13 +187,21 @@ def run(base, testn):
                     tg = list((s.snapshot().get("targets") or {}))
                     rec(br, f"{theme}: viewer has no Upload/Download buttons", "history:upload" not in tg and "history:download" not in tg, tg)
                     rec(br, f"{theme}: viewer current row has no dots", "history:menu-0" not in tg, [x for x in tg if x.startswith("history:")])
-                    s.click_text("history:menu-2"); time.sleep(1)
-                    tg = list((s.snapshot().get("targets") or {}))
-                    mi = [x for x in tg if x.startswith("history:menu:")]
-                    rec(br, f"{theme}: viewer older-row menu = Download only", len(mi) == 1 and "download" in mi[0].lower(), mi)
-                    s.shot(f"{br}-{theme}-viewer-menu")
+                    reach_menu(s, "history:menu-2")
+                    pre = s.snapshot().get("targets") or {}
+                    print(f"PRE [{br}] {theme} {WIDTH}: rows={len(rows)} " + str({k: v for k, v in pre.items() if k.startswith("history:")}), flush=True)
+                    s.shot(f"{br}-{WIDTH}-{theme}-viewer-preclick")
+                    s.click_text("history:menu-2")
+                    mi = []
+                    for _ in range(40):
+                        time.sleep(0.25)
+                        tg = list((s.snapshot().get("targets") or {}))
+                        mi = [x for x in tg if x.startswith("history:menu:")]
+                        if mi: break
+                    rec(br, f"{theme}: viewer older-row menu = Download only", len(mi) == 1 and "download" in mi[0].lower(), [mi, [x for x in tg if x.startswith("history:") or x.startswith("drive:panel")], s.snapshot("home.version_panel")])
+                    s.shot(f"{br}-{WIDTH}-{theme}-viewer-menu")
                     s.wait_text("Only people who can change this file can restore it.")
-                    s.shot(f"{br}-{theme}-viewer")
+                    s.shot(f"{br}-{WIDTH}-{theme}-viewer")
             except Exception as e:
                 fails += 1; print(f"FAIL [{br}] {theme} {type(e).__name__}: {str(e)[:300]}", flush=True)
     return fails

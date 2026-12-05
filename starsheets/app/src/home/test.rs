@@ -106,8 +106,8 @@ impl Home {
             // Details › Versions rows ("16:40 · ann · Current version") and the panel state
             // (selected, menu, naming, can_restore …); targets "history:row-<n>", "history:menu-<n>",
             // "history:menu:restore", "versions download", "versions upload".
-            "versions": self.versions.as_ref().map(|(_, v)| super::history::rows(v)),
-            "version_panel": self.version_st.as_ref().map(|s| serde_json::from_str::<serde_json::Value>(&s.snapshot()).unwrap_or_default()),
+            "versions": self.versions.as_ref().map(|(_, c)| super::history::rows(c)),
+            "version_panel": self.versions.as_ref().map(|(_, c)| serde_json::from_str::<serde_json::Value>(&c.panel.snapshot()).unwrap_or_default()),
             "details_tab": super::panel::TABS.get(self.details_tab),
             "panel_open": self.details.is_some(),
             "confirm_public": self.confirm_public.is_some(),

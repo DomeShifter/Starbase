@@ -3075,38 +3075,35 @@ mod tests {
         let staged = || {
             fs::read_dir(&library).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(".starbase-restoring-")).map(|e| e.path())
         };
-        // Each file is synced to disk, so with many tests writing at once 300 files can take well
-        // over 10 s (card 233: 8 files in 10 s, still "copying"). A copy waiting for the lock makes
-        // NO progress at all, so the check is "never stuck for 10 s", not "done within 10 s"; and
-        // 30 files copied under the lock prove it, without holding the one process-wide lock (and
-        // every other test's finishing step) for the whole copy.
-        let (mut seen, mut moved) = (0, std::time::Instant::now());
-        loop {
-            let n = staged().map_or(0, |s| fs::read_dir(s.join("sub")).map_or(0, Iterator::count));
-            if n >= 30 {
-                break;
-            }
-            if n > seen {
-                (seen, moved) = (n, std::time::Instant::now());
-            }
-            assert!(moved.elapsed().as_secs() < 10, "the copy waited for the lock at {seen} files: {}", super::transfer::tests::jobs_report());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // Each file is synced to disk, so with many tests (and a build) writing at once 300 files
+        // can take minutes (card 262: 79 files after 40 s, still copying). So no wait here caps the
+        // whole copy: each fails only once nothing has moved for transfer::tests::STALL. 10 files
+        // copied while this test holds the lock prove the copy never takes it, without holding the
+        // one process-wide lock (and every other test's finishing step) for the whole copy.
+        use super::transfer::tests::{jobs_report, progress, until_stalled};
+        let count = || staged().map_or(0, |s| fs::read_dir(s.join("sub")).map_or(0, Iterator::count));
+        until_stalled(
+            || if count() >= 10 { Ok(()) } else { Err((count(), progress(&job))) },
+            || format!("the copy waited for the lock: {}", jobs_report()),
+        );
         assert!(!library.join("Big").exists(), "finished only under the lock");
         drop(guard);
-        let t0 = std::time::Instant::now();
-        while !library.join("Big").exists() || dir.join("ann/.bin/Big").exists() {
-            assert!(t0.elapsed().as_secs() < 30, "never finished: {}", super::transfer::tests::jobs_report());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        until_stalled(
+            || if library.join("Big").exists() && !dir.join("ann/.bin/Big").exists() { Ok(()) } else { Err(progress(&job)) },
+            || format!("never finished: {}", jobs_report()),
+        );
         assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
-        let t1 = std::time::Instant::now();
-        while store.load_json(&store.bin_index_path()).contains_key("ann/Big")
-            || call(&store, "GET", &format!("transfers/{job}?who=ann")).1["state"] != json!("done")
-        {
-            assert!(t1.elapsed().as_secs() < 5, "{}", call(&store, "GET", &format!("transfers/{job}?who=ann")).1);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let state = || call(&store, "GET", &format!("transfers/{job}?who=ann")).1;
+        until_stalled(
+            || {
+                if !store.load_json(&store.bin_index_path()).contains_key("ann/Big") && state()["state"] == json!("done") {
+                    Ok(())
+                } else {
+                    Err(progress(&job))
+                }
+            },
+            || format!("{}", state()),
+        );
         assert!(call(&store, "GET", &format!("transfers/{job}?who=ann")).1["files"].as_u64().is_some_and(|n| n >= 300));
         let _ = fs::remove_dir_all(&dir);
     }

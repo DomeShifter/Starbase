@@ -169,3 +169,9 @@ fn a_slides_reply_reads_like_the_others() {
     assert_eq!(rows[2].who, "Someone");
     assert_eq!(rows[3].summary.as_deref(), Some("Changed 2 slides"));
 }
+
+#[test]
+fn the_size_of_each_version_is_read() {
+    let l = Listing::parse(&json!({"current": {"saved": 5, "size": 3}, "versions": [{"v": "a", "saved": 3, "size": 2048}]}));
+    assert_eq!(l.versions.iter().map(|v| v.size).collect::<Vec<_>>(), vec![3, 2048]);
+}

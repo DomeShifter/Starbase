@@ -363,3 +363,34 @@ fn a_dtd_is_refused_by_the_prescan() {
     let doc = format!("<!DOCTYPE x [<!ENTITY a \"b\">]><rdf:RDF xmlns:rdf=\"{RDF}\"/>");
     assert!(parse(&doc).unwrap_err().contains("DTD"));
 }
+
+#[test]
+fn colour_mix_round_trips_and_reads_lightroom_hsl() {
+    let e = edits(r#"{"mix": {"blue": {"hue": -8, "saturation": 30, "brightness": -10}}}"#);
+    let Merged::Write(b) = merge(None, Some(&e), &G).unwrap() else { panic!("expected a write") };
+    let text = String::from_utf8(b.clone()).unwrap();
+    assert!(text.contains(r#"crs:HueAdjustmentBlue="-8""#) && text.contains(r#"crs:LuminanceAdjustmentBlue="-10""#), "{text}");
+    assert_eq!(read(&b).unwrap().edits, e);
+    // Back to no mix: our HSL fields go with it.
+    let plain = edits(r#"{"contrast": 5}"#);
+    let Merged::Write(b2) = merge(Some(&b), Some(&plain), &G).unwrap() else { panic!("expected a write") };
+    assert!(!String::from_utf8(b2).unwrap().contains("AdjustmentBlue"));
+    // Lightroom's own HSL fields are read into the mix.
+    let lr = LIGHTROOM_XMP.replace(r#"crs:Texture="+20""#, r#"crs:Texture="+20" crs:SaturationAdjustmentOrange="-15""#);
+    let got = read(lr.as_bytes()).unwrap().edits;
+    assert_eq!(got.mix.0[1].saturation, -15);
+}
+
+#[test]
+fn colour_mix_and_detail_both_survive_save_and_reopen() {
+    // PR 544 merged card 98 (Detail) by hand: one saved recipe must keep both.
+    let e = edits(r#"{"mix": {"aqua": {"hue": 67}}, "sharpen": 40, "sharpen_radius": 1.5, "noise": 20, "vignette": -30, "grain": 10}"#);
+    let Merged::Write(b) = merge(None, Some(&e), &G).unwrap() else { panic!("expected a write") };
+    let got = read(&b).unwrap().edits;
+    assert_eq!(got, e);
+    assert_eq!(got.mix.0[4].hue, 67);
+    assert_eq!((got.sharpen, got.noise, got.vignette, got.grain), (40, 20, -30, 10));
+    // Saving again over the first sidecar (the second Save) keeps them too.
+    let Merged::Write(b2) = merge(Some(&b), Some(&got), &G).unwrap() else { panic!("expected a write") };
+    assert_eq!(read(&b2).unwrap().edits, e);
+}
