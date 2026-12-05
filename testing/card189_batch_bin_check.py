@@ -58,6 +58,8 @@ def ids_in(api, folder):
 def seed(api, user, n):
     folder = folder_of(api, user)
     have = len(ids_in(api, folder))
+    if have == 0:  # a fresh test server has no such folder yet (409 = it is there, but empty)
+        api.call("POST", "api/folders?" + urllib.parse.urlencode({"path": user, "name": FOLDER_NAME}))
     for i in range(have, n):
         q = urllib.parse.urlencode({"name": f"b{i:05}.txt", "as_is": "1", "folder": folder})
         code, _ = api.call("POST", "api/files?" + q, raw=b"b%d" % (i % 10))
