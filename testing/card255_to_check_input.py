@@ -76,6 +76,11 @@ def main():
                     p["name"] = "Sally Ride"
                 who = p["name"]; who_id = p["id"]
                 break
+        if who:  # a run that stopped half way can leave faces marked "not a face" or hidden: give them back
+            back = [x["face"] for k in ("notfaces", "ignored") for x in (lst.get(k) or [])]
+            if back:
+                s.ctx.request.post(s.base + f"/api/photos/people/{who_id}/take", data=json.dumps({"faces": back}),
+                                   headers={"content-type": "application/json"})
         if not rec("seed: a named person with faces to check", who, [p.get("name") for p in lst.get("people") or []]):
             sys.exit(1)
         s.open("drive", tab="photos")
@@ -99,8 +104,10 @@ def main():
                     fl = s.ctx.request.get(s.base + f"/api/photos/people/{pid}/faces?limit=500").json().get("faces") or []
                     s.ctx.request.post(s.base + f"/api/photos/people/{pid}/unconfirm", data=json.dumps({"faces": [x["face"] for x in fl]}),
                                        headers={"content-type": "application/json"})
+                    want = s.ctx.request.get(s.base + f"/api/photos/people/{pid}").json()
                     click(f"person:{i}")
-                    p = s.wait_for(lambda: pg().get("faces_total") and pg(), 30) or {}
+                    # reopening the same person keeps its page: wait for the page to read the server's fresh counts
+                    p = s.wait_for(lambda: pg().get("faces_total") == want.get("faces_total") and pg().get("to_check") == want.get("to_check") and pg(), 30) or {}
                     # Pages.open keeps the tab only when the SAME person is reopened; the first open must be Photos
                     first_open = not globals().get("_OPENED")
                     globals()["_OPENED"] = True
@@ -158,10 +165,19 @@ def main():
                     q = s.wait_for(lambda: pg().get("to_check") == n - 3 and pg(), 15) or {}
                     rec(f"{tag}: Yes, this is (two selected) drops the count", q.get("to_check") == n - 3, q)
                     if n - 3 >= 2:
+                        # the count answer reloads the grid: pick a face only once the grid holds faces again
+                        h0 = pg().get("held")
+                        s.wait_for(lambda: pg().get("held") and "people:face-select:0" in tg() and pg(), 15)
+                        print(f"DIAG {tag}: held when the count arrived {h0}, after reload {pg().get('held')}", flush=True)
+                        s.shot(f"{tag}-before-notface")
                         click("people:face-select:0")
+                        sel = (pp().get("selected") or [])
                         click("people:notface-selected")
                         q = s.wait_for(lambda: pg().get("to_check") == n - 4 and pg(), 15) or {}
-                        rec(f"{tag}: Not a face drops the count", q.get("to_check") == n - 4, q)
+                        srv = s.ctx.request.get(s.base + f"/api/photos/people/{pid}").json().get("to_check")
+                        s.shot(f"{tag}-after-notface")
+                        rec(f"{tag}: Not a face drops the count", q.get("to_check") == n - 4,
+                            q or {"page": pg(), "selected_before": sel, "fix": pp().get("fix"), "server_to_check": srv, "want": n - 4})
                     left = pg().get("to_check")
                     click("message-bar:action")  # Undo brings the last change back
                     q = s.wait_for(lambda: pg().get("to_check") == left + 1 and pg(), 15) or {}
