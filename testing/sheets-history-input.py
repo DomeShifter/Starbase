@@ -43,7 +43,7 @@ def run(testn, theme, widths):
     for br in BROWSERS:
         for w in widths:
             tag = f"{br}@{w}"
-            with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+            with Session(br, testn=testn, outdir=os.environ.get("SHOTS", "shots"), theme=theme) as s:
                 s.sign_in("ada")
                 s.pg.set_viewport_size({"width": w, "height": 800})
                 s.open("sheets")
@@ -174,7 +174,7 @@ def run(testn, theme, widths):
                     check(r.status == 200, f"{tag} shared to bob as viewer ({r.status})")
                     share_fid = fid
             if w >= 1000 and fid:
-                with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+                with Session(br, testn=testn, outdir=os.environ.get("SHOTS", "shots"), theme=theme) as s:
                     s.sign_in("bob")
                     s.pg.set_viewport_size({"width": w, "height": 800})
                     s.open("sheets", path=f"/?file={share_fid}&test")
