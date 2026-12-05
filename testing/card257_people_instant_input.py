@@ -128,13 +128,13 @@ def main():
             release(); s.wait_for(lambda: ins().get("pending") == 0, 20); time.sleep(1)
             # F. a refused merge is undone
             s.pg.unroute("**/api/photos/people/**"); s.pg.route("**/api/photos/people/**", hold(0, fail="Face recognition is busy"))
-            open_unnamed(0); before = {i: c["count"] for i, c in cards().items()}
+            open_unnamed(0); before = {i: c["count"] for i, c in cards().items()}; srv0 = {i: c["count"] for i, c in api().items()}
             click("people:also"); s.wait_for(lambda: mg().get("open") and not mg().get("loading"), 20)
             tiles = mg().get("tiles") or []; pick = next((i for i, t in enumerate(tiles) if not t.get("name")), None)
             click(f"people:pick:{pick}"); click("people:merge-go", settle=0.2)
             rec(f"{tag} F: shown at once", len(cards()) == len(before) - 1 or ins().get("pending") == 1, (len(before), len(cards()), ins()))
             release(); s.wait_for(lambda: ins().get("undone"), 20); time.sleep(1.5)
-            rec(f"{tag} F: undone with the message", ins().get("last_failed") == "Couldn't merge: Face recognition is busy. Nothing changed." and {i: c["count"] for i, c in cards().items()} == before, (ins().get("last_failed"), len(cards()), len(before)))
+            rec(f"{tag} F: undone with the message", ins().get("last_failed") == "Couldn't merge: Face recognition is busy. Nothing changed." and {i: c["count"] for i, c in cards().items()} == before, (ins().get("last_failed"), len(cards()), len(before), "server before", len(srv0), "only-client", sorted(set(before) - set(srv0)), "only-server", sorted(set(srv0) - set(before)), "changed", [i for i in before if i in cards() and cards()[i]["count"] != before[i]]))
             s.shot(f"{tag}-refused")
             # G. a temporary refusal offers Retry; the retry (server fine now) goes through
             rec(f"{tag} G: Retry offered after a server error", "people:retry" in tg(), sorted(tg())[:20])
@@ -144,7 +144,10 @@ def main():
             rec(f"{tag} G: retry merged it and Retry is gone", len(cards()) < n0 and "people:retry" not in tg() and {i: c["count"] for i, c in cards().items()} == {i: c["count"] for i, c in api().items()}, (n0, len(cards()), len(api())))
             # reload = server state
             s.pg.reload(); time.sleep(6)
-            if "person:0" not in tg(): click("People") if "People" in tg() else click("photos:menu:view:people")
+            if "people:back" in tg(): click("people:back"); time.sleep(1.5)
+            if "person:0" not in tg():
+                if "photos:menu:view:people" not in tg() and "photos:menu" in tg(): click("photos:menu"); time.sleep(1)  # narrow window: the pages sit in the Menu drawer
+                click("People") if "People" in tg() else click("photos:menu:view:people")
             s.wait_for(lambda: "person:0" in tg(), 30); time.sleep(2)
             rec(f"{tag} reload matches the server", {i: c["count"] for i, c in cards().items()} == {i: c["count"] for i, c in api().items()}, (len(cards()), len(api())))
             # smoke: wheel, click into a card
