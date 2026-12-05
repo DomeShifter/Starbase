@@ -451,7 +451,7 @@ impl Home {
 
     /// Opens the shared folder picker (card #71) for Move to… (`cut`) or Copy to…, looking at
     /// the folder `item` is in now.
-    fn open_move_to(&mut self, ctx: &egui::Context, item: &Item, items: Vec<Item>, cut: bool) {
+    pub(super) fn open_move_to(&mut self, ctx: &egui::Context, item: &Item, items: Vec<Item>, cut: bool) {
         use crate::folderpick::{FolderPick, Place};
         let here = match item {
             Item::File(id) => self.file(id).map(|f| f.folder.clone()).unwrap_or_default(),

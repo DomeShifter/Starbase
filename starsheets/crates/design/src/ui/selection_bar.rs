@@ -2,7 +2,7 @@
 //! each item ([`tick_mark`]) and the pill that replaces a page's count line while something is
 //! ticked ([`selection_bar`]: "3 selected · Merge into one · Hide · Cancel").
 
-use super::{Look, primary_button, secondary_button};
+use super::{Look, primary_button, secondary_button, text_button};
 use crate::current::text;
 use egui::{Color32, CornerRadius, Frame, Margin, Painter, Pos2, Response, RichText, Stroke, Ui, vec2};
 
@@ -73,6 +73,56 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
         })
         .response;
     (r, out)
+}
+
+/// One quiet action in a [`selection_row`]: its icon, label and whether it can be pressed now
+/// (with the reason on hover when it cannot).
+pub struct RowAction {
+    pub icon: Option<egui::Image<'static>>,
+    pub label: String,
+    pub enabled: bool,
+    pub tip: Option<String>,
+}
+
+/// The selection bar that takes a page head's row 2 while things are ticked (card 250):
+/// ✕ · "3 selected" · the actions as quiet accent buttons with icons, left to right, on the
+/// [`Look::selected`] pill. `height` is the row it replaces, so the page never jumps. Returns
+/// (✕, one response per action in order).
+pub fn selection_row(
+    ui: &mut Ui,
+    look: &Look,
+    height: f32,
+    clear: Option<egui::Image<'static>>,
+    count: &str,
+    actions: &[RowAction],
+) -> (Response, Vec<Response>) {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    ui.painter().rect_filled(rect, CornerRadius::same(SELECTION_BAR_RADIUS), look.selected);
+    let mut out = Vec::with_capacity(actions.len());
+    let inner = rect.shrink2(vec2(8.0, 0.0));
+    let mut clear_r = None;
+    {
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let b = match clear {
+            Some(i) => egui::Button::image(i.fit_to_exact_size(vec2(20.0, 20.0)).tint(look.accent)),
+            None => egui::Button::new(RichText::new("✕").color(look.accent)),
+        };
+        let r = ui.add(b.frame(false).min_size(vec2(height - 4.0, height - 4.0)).corner_radius(18)).on_hover_text("Clear the selection (Esc)");
+        clear_r = Some(r);
+        ui.label(RichText::new(count).font(crate::header::bold(ui.ctx(), text::BODY)).color(look.accent));
+        ui.add_space(8.0);
+        for a in actions {
+            let pill = text_button(look, &a.label).icon(a.icon.clone());
+            let mut r = ui.add_enabled(a.enabled, pill);
+            if let Some(t) = &a.tip {
+                r = r.on_disabled_hover_text(t);
+            }
+            out.push(r);
+        }
+    }
+    ui.allocate_rect(rect, egui::Sense::hover());
+    (clear_r.expect("drawn above"), out)
 }
 
 /// The round tick on a selectable item, drawn (no glyph, so no font can lack it): ticked = an

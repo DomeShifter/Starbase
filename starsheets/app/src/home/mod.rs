@@ -329,6 +329,8 @@ pub struct Home {
     selected: Vec<Item>,
     anchor: Option<Item>,
     clipboard: Option<(Vec<Item>, bool)>,
+    /// The last selection bar action and the names it acted on (test hook, card 250).
+    sel_log: Option<(String, Vec<String>)>,
     /// The last Photos paste (test hook): what went where, or why nothing did.
     photo_paste_log: Option<String>,
     /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).

@@ -503,7 +503,7 @@ impl Home {
     /// `drive:head:chip`, `drive:head:title`, `drive:scope:count`, `Sort`, `List`, `Grid`, `drive:viewbar`).
     pub(super) fn section_head_ui(&mut self, ui: &mut Ui, crumbs: &[(String, Option<View>)], searching: bool) {
         use crate::foldertree::{Access, Load};
-        use starbase_design::ui::{HeadIcons, HeadItem, SectionHead};
+        use starbase_design::ui::{HeadIcons, HeadItem, HeadSelection, RowAction, SectionHead};
         let icon = crate::icons::icon;
         let top = match self.view.as_ref() {
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if !searching => Some(p.clone()),
@@ -588,7 +588,27 @@ impl Home {
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
         let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
         let head =
-            SectionHead { id: "drive".into(), path: path.clone(), nav, clear: searching, left, sort: Some(sort.clone()), view, menus: Vec::new() };
+            SectionHead { id: "drive".into(), path: path.clone(), nav, clear: searching, left, sort: Some(sort.clone()), view, menus: Vec::new(), selection: None };
+        // Ticked items (card 250): Esc clears them; row 2 becomes the selection bar.
+        let ctx0 = ui.ctx().clone();
+        if !self.selected.is_empty()
+            && ctx0.memory(|m| m.focused().is_none())
+            && !egui::Popup::is_any_open(&ctx0)
+            && ctx0.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
+        {
+            self.selected.clear();
+        }
+        let sel_rules = self.sel_rules();
+        let mut head = head;
+        if !self.selected.is_empty() {
+            let actions = sel_rules
+                .iter()
+                .map(|&(a, enabled, tip)| {
+                    (a.name().to_string(), RowAction { icon: icon(a.icon()), label: a.label().into(), enabled, tip: tip.map(str::to_string) })
+                })
+                .collect();
+            head.selection = Some(HeadSelection { count: format!("{} selected", self.selected.len()), actions });
+        }
         let icons = HeadIcons {
             back: icon("arrow_back"),
             forward: icon("arrow_forward"),
@@ -656,6 +676,12 @@ impl Home {
                 ui.painter().rect_stroke(*r, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
                 ctx.data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
             }
+        }
+        if out.sel_clear {
+            self.selected.clear();
+        }
+        if let Some((a, true, _)) = out.sel_action.and_then(|i| sel_rules.get(i).copied()) {
+            self.run_sel(&ctx, a);
         }
         if out.new
             && let Some(View::Kind(kind)) = self.view
@@ -733,6 +759,16 @@ impl Home {
             o.insert("fold".into(), serde_json::json!(out.fold.word()));
             o.insert("note".into(), serde_json::json!(note));
             o.insert("reason".into(), serde_json::json!(reason));
+            let acts: Vec<_> = sel_rules.iter().map(|(a, on, _)| serde_json::json!({ "name": a.name(), "enabled": on })).collect();
+            o.insert(
+                "selection".into(),
+                if self.selected.is_empty() {
+                    serde_json::Value::Null
+                } else {
+                    serde_json::json!({ "count": self.selected.len(), "actions": acts })
+                },
+            );
+            o.insert("selection_log".into(), serde_json::json!(self.sel_log));
         }
         self.head_shown = snap;
     }
@@ -1565,6 +1601,88 @@ mod card234_steady_grid {
     }
 }
 
+/// What the selection bar can do (card 250), in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SelAct {
+    Share,
+    Move,
+    Download,
+    Bin,
+}
+
+impl SelAct {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            SelAct::Share => "share",
+            SelAct::Move => "move",
+            SelAct::Download => "download",
+            SelAct::Bin => "bin",
+        }
+    }
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            SelAct::Share => "Share",
+            SelAct::Move => "Move",
+            SelAct::Download => "Download",
+            SelAct::Bin => "Move to bin",
+        }
+    }
+    pub(super) fn icon(self) -> &'static str {
+        match self {
+            SelAct::Share => "share",
+            SelAct::Move => "drive_file_move",
+            SelAct::Download => "download",
+            SelAct::Bin => "delete",
+        }
+    }
+}
+
+/// The bar's actions and whether each can be pressed, by the same rules as the right-click menu:
+/// Share one item you may share; Move and Move to bin need edit rights and no top-level space.
+pub(super) fn sel_rules_for(n: usize, accounts: bool, any_space: bool, can_edit: bool, may_share: bool) -> Vec<(SelAct, bool, Option<&'static str>)> {
+    let share = accounts && n == 1 && !any_space && may_share;
+    let share_tip = if n > 1 { "Share one item at a time" } else { "You can't share this" };
+    let edit = can_edit && !any_space;
+    vec![
+        (SelAct::Share, share, (!share).then_some(share_tip)),
+        (SelAct::Move, edit, (!edit).then_some(VIEW_ONLY)),
+        (SelAct::Download, n > 0, None),
+        (SelAct::Bin, edit, (!edit).then_some(VIEW_ONLY)),
+    ]
+}
+
+impl Home {
+    pub(super) fn sel_rules(&self) -> Vec<(SelAct, bool, Option<&'static str>)> {
+        let t = &self.selected;
+        let any_space = t.iter().any(|i| matches!(i, Item::Folder(f) if !f.contains('/') && self.accounts));
+        let can_edit = actions::all_editable(t.iter().map(|i| self.role_of(i)));
+        let may_share = t.first().is_some_and(|i| actions::drive_share_allowed(self.role_of(i)));
+        sel_rules_for(t.len(), self.accounts, any_space, can_edit, may_share)
+    }
+
+    /// Runs a selection bar action on exactly the ticked items (the paths the menu uses).
+    pub(super) fn run_sel(&mut self, ctx: &egui::Context, act: SelAct) {
+        let items = self.selected.clone();
+        let Some(first) = items.first().cloned() else { return };
+        self.sel_log = Some((act.name().to_string(), items.iter().map(|i| self.label_of(i)).collect()));
+        match act {
+            SelAct::Share => {
+                let (folder, key) = match &first {
+                    Item::Folder(p) => (true, p.clone()),
+                    Item::File(id) => (false, id.clone()),
+                };
+                #[cfg(target_arch = "wasm32")]
+                crate::share::share_item(ctx, folder, &key, &self.label_of(&first));
+                #[cfg(not(target_arch = "wasm32"))]
+                let _ = (folder, key);
+            }
+            SelAct::Move => self.open_move_to(ctx, &first, items, true),
+            SelAct::Download => self.download_items(ctx, &items),
+            SelAct::Bin => self.delete(ctx, items),
+        }
+    }
+}
+
 #[cfg(test)]
 mod head_tests {
     use super::*;
@@ -1588,5 +1706,23 @@ mod head_tests {
         assert_eq!(kind_new_parts("sheet", false).1, "New spreadsheet");
         assert!(!kind_new_parts("slides", false).2);
         assert_eq!(kind_noun("doc"), ("document", "documents"));
+    }
+    #[test]
+    fn selection_bar_actions_follow_the_menu_rules() {
+        let names = |v: Vec<(SelAct, bool, Option<&str>)>| v.iter().map(|a| (a.0.label(), a.1)).collect::<Vec<_>>();
+        // Three ticked, editor: Share greyed (one at a time), the rest on, in the bar's order.
+        assert_eq!(
+            names(sel_rules_for(3, true, false, true, true)),
+            [("Share", false), ("Move", true), ("Download", true), ("Move to bin", true)]
+        );
+        assert_eq!(sel_rules_for(3, true, false, true, true)[0].2, Some("Share one item at a time"));
+        // One ticked: Share on.
+        assert!(sel_rules_for(1, true, false, true, true)[0].1);
+        // Viewer: Move and Move to bin greyed with the reason; Download still on.
+        let v = sel_rules_for(2, true, false, false, false);
+        assert_eq!(names(v.clone()), [("Share", false), ("Move", false), ("Download", true), ("Move to bin", false)]);
+        assert_eq!(v[1].2, Some(VIEW_ONLY));
+        // A top-level space can't be moved or binned.
+        assert!(!sel_rules_for(1, true, true, true, true)[3].1);
     }
 }
