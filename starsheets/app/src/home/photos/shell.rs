@@ -719,7 +719,7 @@ impl Home {
     }
 
     /// Opens a folder from the tree or the crumbs, with the remembered switch side.
-    fn photo_open_tree_folder(&mut self, ctx: &egui::Context, path: &str) {
+    pub(in crate::home) fn photo_open_tree_folder(&mut self, ctx: &egui::Context, path: &str) {
         // From Albums, People, …: the tree's folders open in the Library.
         if self.photos.alb.tab != Tab::Photos {
             self.photos.go(Tab::Photos);
