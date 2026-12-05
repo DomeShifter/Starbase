@@ -706,6 +706,19 @@ impl PhotoMode {
             && house::status_line(ui, house::Status::Error, &e)
         {
             self.error = None;
+            self.people_retry = None;
+        }
+        if self.error.is_some()
+            && self.people_retry.is_some()
+            && {
+                let r = ui.add(house::quiet_with(Some("refresh"), "Retry", false));
+                house::target(ui.ctx(), "people:retry", r.rect);
+                r.clicked()
+            }
+            && let Some((url, body, what)) = self.people_retry.take()
+        {
+            self.error = None;
+            self.people_send(&ctx, store, &url, body, Some(what));
         }
         self.merge_ui(&ctx, store);
         self.exists_ui(&ctx, store);
