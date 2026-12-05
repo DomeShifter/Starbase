@@ -155,7 +155,8 @@ def main():
             if "drive:search" in tg():
                 s.click_text("drive:search"); time.sleep(0.4); s.pg.keyboard.type("one", delay=60); time.sleep(1.5)
                 rec(f"{tag} smoke type into Search", "one" in str(home().get("search", "")), repr(home().get("search")))
-                s.pg.keyboard.press("Escape")
+                s.key("ctrl+a", settle=0.3); s.key("BackSpace", settle=0.3); s.key("Escape", settle=1.5)
+                rec(f"{tag} smoke Search cleared for the next pass", not home().get("search"), repr(home().get("search")))
     print(f"{sum(res)}/{len(res)} passed", flush=True)
     return 0 if res and all(res) else 1
 
