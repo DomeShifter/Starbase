@@ -444,7 +444,9 @@ pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan) -> Result<Option<Vec<u8>>, St
 
 /// The sidecar with the last Keep taken out: (new bytes, fields put back, fields left because
 /// they were changed since). None when there is nothing to undo.
-pub fn undo_bytes(cur: Option<&[u8]>) -> Result<Option<(Option<Vec<u8>>, Vec<Field>, Vec<Field>)>, String> {
+pub type UndoParts = (Option<Vec<u8>>, Vec<Field>, Vec<Field>);
+
+pub fn undo_bytes(cur: Option<&[u8]>) -> Result<Option<UndoParts>, String> {
     let mut list = records(cur);
     let Some(rec) = list.pop() else { return Ok(None) };
     let (mut back, mut left) = (Vec::new(), Vec::new());
