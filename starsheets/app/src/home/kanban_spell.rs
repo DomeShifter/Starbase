@@ -398,7 +398,7 @@ mod tests {
             base.clone(),
         );
         h.run_steps(2);
-        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
         h.run_steps(2);
         for key in [egui::Key::Home].into_iter().chain(std::iter::repeat_n(egui::Key::ArrowDown, 10)).chain([egui::Key::End]) {
             let modifiers = if key == egui::Key::Home { egui::Modifiers::COMMAND } else { egui::Modifiers::NONE };
@@ -453,7 +453,7 @@ mod tests {
             "alpha béta gamma".to_string(),
         );
         h.run_steps(2);
-        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
         h.run_steps(2);
         let id = egui::Id::NULL.with(("kanban_field", "description"));
         let mut st = egui::TextEdit::load_state(&h.ctx, id).expect("field state");
