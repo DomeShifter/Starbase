@@ -251,3 +251,29 @@ mod dialog_text_tests {
         set_photo_dark(false);
     }
 }
+
+#[cfg(test)]
+mod start_look_tests {
+    /// Card 256: a dark loading screen must not turn light on the way into the app.
+    #[test]
+    fn the_pages_follow_the_loading_screens_look() {
+        let sheets = include_str!("../index.html");
+        // The sign-in page follows the class the head script sets (the saved choice), not only the computer.
+        assert!(!sheets.contains("@media (prefers-color-scheme: dark) {"), "sign-in page must follow html.sb-dark");
+        assert!(sheets.contains("html.sb-dark #ss_signin_back { background: #0F1117;"));
+        for page in [sheets, include_str!("../../../stardocs/app/index.html"), include_str!("../../../slides/app/index.html")] {
+            assert!(page.contains("html.sb-dark, html.sb-dark body { background: #0F1117;"), "dark loading screen");
+            assert!(!page.contains(r#"<meta name="color-scheme" content="light">"#), "the browser may draw dark (Docs had light only)");
+        }
+    }
+
+    /// The first frame in a dark start is already dark: the page colour follows `sync_dark`.
+    #[test]
+    fn a_dark_start_paints_a_dark_page() {
+        let ctx = egui::Context::default();
+        super::sync_dark(&ctx, true);
+        assert_eq!(super::page(), super::rgb(super::ds::dark::PAGE));
+        super::sync_dark(&ctx, false);
+        assert_eq!(super::page(), super::PAGE);
+    }
+}
