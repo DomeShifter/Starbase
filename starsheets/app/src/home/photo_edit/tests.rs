@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use egui_kittest::Harness;
@@ -18,6 +18,9 @@ struct Fake {
     calls: RefCell<Vec<Call>>,
     get: RefCell<Option<Answer>>,
     put: RefCell<Vec<Answer>>,
+    /// Picture fetches go unanswered (a slow network), so a test can hand over the decoded
+    /// picture itself.
+    hold_raw: Cell<bool>,
 }
 
 impl Store for Fake {
@@ -28,6 +31,7 @@ impl Store for Fake {
         let body = body.and_then(|b| serde_json::from_slice(&b).ok());
         self.calls.borrow_mut().push((method, url.to_string(), if_match, body));
         let a = match method {
+            Method::Get if url.contains("/raw") && self.hold_raw.get() => return,
             Method::Get if url.contains("/raw") => Ok((404, Vec::new())),
             Method::Get => self.get.borrow().clone().unwrap_or(Ok((404, Vec::new()))),
             Method::Put => self.put.borrow_mut().pop().unwrap_or(Ok((500, Vec::new()))),
@@ -781,14 +785,33 @@ fn detail_reset_puts_back_only_detail_and_undoes() {
 #[test]
 fn the_zoom_switch_and_header_sizes() {
     let mut h = harness(reply(true, &[]));
+    h.state().fake.hold_raw.set(true);
     h.run();
     assert_eq!(h.state().ed.test_state()["zoom"], "fit");
     h.get_by_label("100 %").click();
     h.step();
     assert_eq!(h.state().ed.test_state()["zoom"], "100", "the switch picks 100 %");
+    let raw_calls = |h: &Harness<'static, St>| h.state().fake.calls.borrow().iter().filter(|c| c.1 == "api/files/p1/raw").count();
+    h.run();
+    assert_eq!(raw_calls(&h), 2, "100 % asks for the full-size picture");
+    // The full-size picture arrives, decoded, the way the decoder hands it over.
+    let ctx = h.ctx.clone();
+    Editor::push(&h.state().ed.inbox, &ctx, Got::Full(Some(egui::ColorImage::new([200, 150], vec![Color32::from_rgb(90, 120, 60); 200 * 150]))));
+    h.run();
+    let snap = h.state().ed.test_state();
+    assert_eq!((snap["zoom"].as_str(), snap["fullLoaded"].as_bool()), (Some("100"), Some(true)), "shown at 100 %: {snap}");
     h.get_by_label("Fit").click();
     h.step();
     assert_eq!(h.state().ed.test_state()["zoom"], "fit", "and Fit goes back");
+    h.get_by_label("100 %").click();
+    h.run();
+    assert_eq!((h.state().ed.test_state()["zoom"].as_str(), raw_calls(&h)), (Some("100"), 2), "back at 100 % with no second fetch");
+    // No full-size picture (the server says 404): the editor says so and goes back to Fit.
+    let mut h = harness(reply(true, &[]));
+    h.get_by_label("100 %").click();
+    h.run();
+    assert_eq!(h.state().ed.test_state()["zoom"], "fit", "no full-size picture: back to Fit");
+    assert!(h.state().ed.error.as_deref().is_some_and(|e| e.contains("full-size")), "and says why");
     // The real size from a file header: PNG and a baseline JPEG.
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend(3000u32.to_be_bytes());
