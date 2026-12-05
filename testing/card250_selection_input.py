@@ -109,20 +109,25 @@ def main():
             s.shot(f"card250-sel-drive-{tag}")
             if miss:
                 continue
-            n0 = len(seen)
-            s.click_xy(*t["drive:head:sel:download"][:2]); time.sleep(2.5)
-            log = dhead().get("selection_log") or []
-            got = [u for u in seen[n0:] if "zip" in u]
-            rec(f"{tag} Download asks for the 3 as a zip", got and log and log[0] == "download" and sorted(log[1]) == ["Inner", "one.png", "two.png"], f"{got[:1]} {log}")
-            if not (dhead().get("selection") or {}).get("count"):
-                for n in ["one.png", "two.png", "Inner"]:
-                    ctrl_click(f"item:{n}")
+            # Move to bin first: Chromium's download bubble (browser UI, top right) covers the bar's
+            # right end at 960 once a download has started, so real clicks there land on the bubble.
             s.click_xy(*tg()["drive:head:sel:bin"][:2]); time.sleep(2.5)
             gone = dhead().get("count") or ""
             rec(f"{tag} Move to bin: count drops", gone != count0, f"{count0!r} -> {gone!r}")
             s.key("ctrl+z", settle=3)
             back = dhead().get("count") or ""
             rec(f"{tag} Undo brings them back", back == count0, f"{back!r}")
+            if not (dhead().get("selection") or {}).get("count"):
+                for n in ["one.png", "two.png", "Inner"]:
+                    ctrl_click(f"item:{n}")
+                time.sleep(0.5)
+            n0 = len(seen)
+            s.click_xy(*tg()["drive:head:sel:download"][:2]); time.sleep(2.5)
+            log = dhead().get("selection_log") or []
+            got = [u for u in seen[n0:] if "zip" in u]
+            rec(f"{tag} Download asks for the 3 as a zip", got and log and log[0] == "download" and sorted(log[1]) == ["Inner", "one.png", "two.png"], f"{got[:1]} {log}")
+            if (dhead().get("selection") or {}).get("count"):
+                s.click_xy(*tg()["drive:head:sel:clear"][:2]); time.sleep(0.5)
             ctrl_click("item:one.png"); ctrl_click("item:two.png"); time.sleep(0.5)
             had = (dhead().get("selection") or {}).get("count")
             ctrl_click("item:two.png"); time.sleep(0.5)
