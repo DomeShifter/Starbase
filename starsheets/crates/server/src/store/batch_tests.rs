@@ -553,3 +553,35 @@ fn cross_disk_items_become_transfer_jobs_two_at_a_time() {
     }
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 189: the server ran out of memory on a 6000-file job because every chunk and every status
+/// poll parsed the whole job file (all jobs' ids and results) again. Now it is read once and kept.
+#[test]
+fn a_big_job_reads_its_job_file_once_not_per_chunk_or_poll() {
+    let (dir, store, ids) = library(2_000);
+    let id = store.create_batch("ann", &ids, &Map::new()).unwrap();
+    snap::DOC_READS.with(|c| c.set(0));
+    let q: HashMap<String, String> = [("who".to_string(), "ann".to_string())].into();
+    let path = ["files".to_string(), "batch".to_string(), id.clone()];
+    let mut steps = 0;
+    loop {
+        // A status poll between chunks, as the app's job bar makes.
+        assert!(store.route_batch("GET", &path, &q, b"").is_ok());
+        if !store.batch_step(&id).unwrap() {
+            break;
+        }
+        steps += 1;
+    }
+    assert_eq!(steps, 10);
+    assert_eq!(snap::DOC_READS.with(std::cell::Cell::get), 0, "the job file was parsed again during the job");
+    // A file written by anything else is still read again (no stale copy).
+    let before = job(&store, &id);
+    assert_eq!(s(&before, "state"), "done");
+    let mut all = store.load_json(&store.batches_path());
+    all[&id]["message"] = json!("from outside");
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(store.batches_path(), serde_json::to_vec(&Value::Object(all)).unwrap()).unwrap();
+    assert_eq!(job(&store, &id)["message"], json!("from outside"));
+    assert_eq!(snap::DOC_READS.with(std::cell::Cell::get), 1);
+    let _ = fs::remove_dir_all(dir);
+}

@@ -180,16 +180,29 @@ def run(browser, width, theme, photos, testn):
               N = 6000  # 1500 binned before the click landed (r2: done 1500): the server does chunks with a 10 ms pause
               step(f"cancel {N}")
               d = seed_fast("Cancel", N); show(d)
-              ok(f"Ctrl+A selects {N}", select_all(N), s.snapshot("home.selected"))
-              s.key("Delete", settle=0.05)
-              ok("cancel: bar has Cancel while running", s.wait_for(lambda: "job-bar:cancel" in tg(), secs=15, every=0.1), (job(), [k for k in tg() if "job" in k]))
-              cr = tg().get("job-bar:cancel")
-              if cr:
-                  log(f"  [{tag}] cancel target {cr} job {job()}")
-                  s.click_xy(cr[0], cr[1], settle=0.2)  # targets are centres
-              s.shot(f"{tag}-cancel-clicked")
-              took = s.wait_for(lambda: job().get("cancelling") is True, secs=5, every=0.1)
-              log(f"  [{tag}] after Cancel click: cancelling={job().get('cancelling')} job {job()} target now {tg().get('job-bar:cancel')}")
+              # The server may finish all N before the click lands (a fast box, Chromium drawing
+              # the 6000-row selection first: r7 done 6000 at the click). Such an attempt proves
+              # nothing about Cancel: it is undone (checked) and the real input is repeated, at
+              # most 3 times. Every check below is made on the attempt the click reached.
+              for attempt in range(1, 4):
+                  ok(f"Ctrl+A selects {N}", select_all(N), s.snapshot("home.selected"))
+                  s.key("Delete", settle=0.0)
+                  ok("cancel: bar has Cancel while running", s.wait_for(lambda: "job-bar:cancel" in tg(), secs=15, every=0.05), (job(), [k for k in tg() if "job" in k]))
+                  cr = tg().get("job-bar:cancel")
+                  if cr:
+                      s.click_xy(cr[0], cr[1], settle=0.0)  # targets are centres: click the moment it shows
+                      log(f"  [{tag}] attempt {attempt}: cancel target {cr} job {job()}")
+                  s.shot(f"{tag}-cancel-clicked")
+                  took = s.wait_for(lambda: job().get("cancelling") is True or job().get("state") == "cancelled", secs=5, every=0.05)
+                  log(f"  [{tag}] after Cancel click: cancelling={job().get('cancelling')} job {job()} target now {tg().get('job-bar:cancel')}")
+                  if took or attempt == 3 or job().get("state") != "done" or (job().get("done") or 0) < N:
+                      break
+                  log(f"  [{tag}] attempt {attempt}: the job finished all {N} before the click: Undo, then again")
+                  ok("raced attempt: Undo offered", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
+                  s.click_text("job-bar:undo")
+                  ok(f"raced attempt: Undo puts all {N} back", s.wait_for(lambda: len(in_folder(d)) == N, secs=180) and s.wait_for(settled, secs=60), len(in_folder(d)))
+                  step(f"cancel {N} attempt {attempt + 1}")
+                  show(d)
               ok("cancel: the click reaches the app (cancelling)", took, job())
               ok("cancel: settles cancelled", s.wait_for(settled, secs=90) and job().get("state") == "cancelled", job())
               done_n, left = job().get("done") or 0, len(in_folder(d))
