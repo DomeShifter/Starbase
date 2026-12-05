@@ -332,7 +332,15 @@ impl PhotoMode {
         self.people_changed(ctx, store, id);
     }
 
-    pub(super) fn merge_call(&mut self, ctx: &egui::Context, store: &Backend, url: String, body: Json, what: Option<&'static str>, done: impl FnOnce(Json) -> Got + 'static) {
+    pub(super) fn merge_call(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Backend,
+        url: String,
+        body: Json,
+        what: Option<&'static str>,
+        done: impl FnOnce(Json) -> Got + 'static,
+    ) {
         if what.is_some() {
             self.instant_begin();
         }
@@ -626,7 +634,7 @@ impl PhotoMode {
         let name = kept.name.clone();
         let body = json!({"ids": [moved.id], "into": kept.id});
         self.merge_call(ctx, store, "api/photos/people/merge".into(), body, Some("merge"), move |v| Got::Merged(v, words, name));
-        self.merge_now(&[moved.id.clone()], kept);
+        self.merge_now(std::slice::from_ref(&moved.id), kept);
     }
 
     /// Shown at once: the joined groups leave the lists, the kept one takes their pictures (and
