@@ -95,6 +95,7 @@ mod web {
     /// says the editor has the keyboard, Ctrl/Cmd+B, I and K and Ctrl/Cmd+Shift+7/8/9 do not reach the
     /// browser (Firefox opens the bookmarks on Ctrl+B). The list chords are handed over by their key
     /// position (`code`), since the typed character (`&`, `*`, `(`) depends on the keyboard layout.
+    #[cfg(all(feature = "egui", feature = "note"))]
     pub fn install_format_keys() {
         use std::sync::atomic::{AtomicBool, Ordering};
         static DONE: AtomicBool = AtomicBool::new(false);
@@ -206,7 +207,7 @@ pub fn format_chord(key: &str, code: &str, cmd: bool, shift: bool, alt: bool) ->
 /// Stops the browser's own Ctrl+B / I / K and hands Ctrl+Shift+7 / 8 / 9 to the notes editor while it
 /// has the keyboard (see `web::install_format_keys`). Nothing off the browser.
 pub fn install_format_keys() {
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "egui", feature = "note"))]
     web::install_format_keys();
 }
 
