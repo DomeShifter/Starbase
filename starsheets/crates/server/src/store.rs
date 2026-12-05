@@ -469,6 +469,7 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
 /// finish ([`Store::finish_restore_copy`]).
 pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod batch;
 mod snap;
 mod transfer;
 
@@ -1750,6 +1751,10 @@ impl Store {
         body: &[u8],
         index: &mut Index,
     ) -> R<Reply> {
+        // Many files as one job (card 189): store/batch.rs.
+        if p.get(1).map(String::as_str) == Some("batch") {
+            return self.route_batch(method, p, q, body);
+        }
         if p.len() == 1
             && method == "GET"
             && let Some(folder) = qs(q, "folder")
