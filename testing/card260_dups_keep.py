@@ -242,22 +242,37 @@ def run(s, b, w, tag, seedno):
 
 def readonly(s, b, w=1280):
     """bob (not the server's owner) sees ada's view-only copy; with it as best copy Keep is refused."""
+    made = []
+    try:
+        _readonly(s, b, w, made)
+    finally:  # leave nothing shared with bob for later runs
+        for pa in made:
+            s.sign_in("ada")
+            st, _ = api(s, "POST", f"/api/folders/sharing?path={quote(pa)}", {"people": {}})
+            print(f"{b} {w} view-only: clean-up: ada stops sharing {pa} (status {st})", flush=True)
+
+
+def _readonly(s, b, w, made):
     pre = f"{b} {w} view-only"
-    tag = s.unique("ro")[-6:]
+    # Pixels unique to this run AND width: identical bytes from earlier runs are one picture to the server (grouped by
+    # content hash), so a fixed seed made old copies (other names) stand for the new ones on a used server.
+    tag = s.unique("ro")[-6:] + str(w)
+    seed = f"card260-ro-{tag}"
     s.sign_in("ada")
     st, j = api(s, "POST", f"/api/folders?path=ada&name={quote(s.unique('Shared ro'))}")
     pa = j["path"]
+    made.append(pa)
     s.sign_in("bob")
     st, j = api(s, "POST", f"/api/folders?path=bob&name={quote(s.unique('Bobs'))}")
     pb = j["path"]
     for p, size_c in ((pb, 40000),):
         pass
     s.sign_in("ada")
-    api(s, "POST", f"/api/files?folder={quote(pa)}&name=ro{tag}-a.jpg&as_is=1", data=jpg(777, (1800, 1200), 1000), headers={"content-type": "application/octet-stream"})
+    api(s, "POST", f"/api/files?folder={quote(pa)}&name=ro{tag}-a.jpg&as_is=1", data=jpg(seed, (1800, 1200), 1000), headers={"content-type": "application/octet-stream"})
     api(s, "POST", f"/api/folders/sharing?path={quote(pa)}", {"people": {"bob": "view"}})
     api(s, "POST", f"/api/photos/enable?folder={quote(pa)}")
     s.sign_in("bob")
-    api(s, "POST", f"/api/files?folder={quote(pb)}&name=ro{tag}-b.jpg&as_is=1", data=jpg(777, (1800, 1200), 40000, date="2023:08:01 10:00:00"), headers={"content-type": "application/octet-stream"})
+    api(s, "POST", f"/api/files?folder={quote(pb)}&name=ro{tag}-b.jpg&as_is=1", data=jpg(seed, (1800, 1200), 40000, date="2023:08:01 10:00:00"), headers={"content-type": "application/octet-stream"})
     # Photos only lists the one folder bob picked: a run before this one left his pick on an old folder, so pick the new one FIRST
     # (enabling a folder outside the pick is refused 403 by design: photo_allowed in sharing.rs).
     st, _ = api(s, "PUT", "/api/library-roots", {"my_files": None, "photos": {"folder": "/" + pb.split("/")[-1]}})
@@ -310,9 +325,11 @@ def readonly(s, b, w=1280):
     s.shot(f"c260-{b}-{w}-ro-before")
     s.click_text(f"look:keep:{gi}"); time.sleep(4)
     s.shot(f"c260-{b}-{w}-ro-refused")
-    st, j = api(s, "GET", "/api/photos?folder=" + quote(pb) + "&sub=1")
-    names = [p["name"] for p in j.get("photos", []) if f"ro{tag}-" in p["name"]]
-    check(len(names) == 2, f"{pre}: nothing changed, both copies still there {names}")
+    names = []
+    for f in (pb, pa):  # bob's copy is in his folder, ada's in hers (shared with him view-only)
+        st, j = api(s, "GET", "/api/photos?folder=" + quote(f) + "&sub=1")
+        names += [p["name"] for p in j.get("photos", []) if f"ro{tag}-" in p["name"]]
+    check(sorted(names) == [f"ro{tag}-a.jpg", f"ro{tag}-b.jpg"], f"{pre}: nothing changed, both copies still there {names}")
     st, j = api(s, "POST", "/api/photos/duplicates/keep", {"keep": g["photos"][ri]["id"], "others": [p["id"] for i, p in enumerate(g["photos"]) if i != ri], "choose": {}})
     check(st == 403 and "only view" in json.dumps(j), f"{pre}: server refuses with its message ({st} {j})")
     check(not (look(s).get("kept") or {}).get("text") or "Kept" not in look(s)["kept"]["text"], f"{pre}: no 'Kept' toast on screen ({look(s).get('kept')})")
