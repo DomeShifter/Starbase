@@ -76,8 +76,13 @@ impl Line {
 }
 
 fn span(r: &Run, dim: bool, strike: bool) -> Span {
+    // A link that may not open (javascript:, data:) stays visible as text with its address, never clickable.
+    let text = match &r.link {
+        Some(l) if !safe_link(&l.url) => format!("{} ({})", r.text, l.url),
+        _ => r.text.clone(),
+    };
     Span {
-        text: r.text.clone(),
+        text,
         bold: r.style.bold,
         italic: r.style.italic,
         strike: r.style.strike || strike,
@@ -146,7 +151,7 @@ struct Layout {
 }
 
 /// What [`rich_note`] drew this frame.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RichNoteOut {
     /// The whole note (laid out height, available width).
     pub rect: Rect,
@@ -249,11 +254,11 @@ pub fn link_host(url: &str) -> &str {
 
 /// Draws `src` (a stored note) as a page at the full available width. `salt` keeps two notes apart;
 /// `greyed` draws ticks greyed (people who cannot change the card). Links open for everyone.
-pub fn rich_note(ui: &mut Ui, salt: impl Hash, src: &str, look: &Look, greyed: bool) -> RichNoteOut {
-    let id = ui.id().with(("rich_note", salt));
+pub fn rich_note(ui: &mut Ui, salt: impl Hash + std::fmt::Debug, src: &str, look: &Look, greyed: bool) -> RichNoteOut {
+    let id = egui::Id::unique(("rich_note", ui.scope_id(), salt));
     let width = ui.available_width().max(60.0);
     let bold_ready = crate::header::bold(ui.ctx(), BODY).family != FontFamily::Proportional;
-    let key = egui::Id::new((src, width.to_bits(), look.text, look.accent, bold_ready)).value();
+    let key = egui::Id::unique((src, width.to_bits(), look.text, look.accent, bold_ready)).value();
     let cached = ui.ctx().data_mut(|d| d.get_temp::<(u64, Layout)>(id)).filter(|(k, _)| *k == key).map(|(_, l)| l);
     let layout = match cached {
         Some(l) => l,
@@ -264,7 +269,7 @@ pub fn rich_note(ui: &mut Ui, salt: impl Hash, src: &str, look: &Look, greyed: b
         }
     };
     let (rect, _) = ui.allocate_exact_size(vec2(width, layout.height.max(BODY + 4.0)), Sense::hover());
-    let mut out = RichNoteOut { rect, blocks: layout.lines.len(), ..Default::default() };
+    let mut out = RichNoteOut { rect, blocks: layout.lines.len(), opened: None, links: Vec::new(), ticks: Vec::new(), painted: 0 };
     let clip = ui.clip_rect();
     let painter = ui.painter_at(clip);
     let (_, dim, _, code_bg) = colours(look);
@@ -353,7 +358,7 @@ fn link_text(l: &Laid, link: &LinkAt) -> String {
 /// The board face's preview of a note: up to `max` plain lines (no marks) and whether more was cut,
 /// cached per note text so a big board does not parse every card every frame.
 pub fn face_lines(ctx: &egui::Context, src: &str, max: usize) -> (String, bool) {
-    let id = egui::Id::new(("rich_note_face", src, max));
+    let id = egui::Id::unique(("rich_note_face", src, max));
     if let Some(v) = ctx.data_mut(|d| d.get_temp::<(String, bool)>(id)) {
         return v;
     }

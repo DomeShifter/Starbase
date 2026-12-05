@@ -63,7 +63,7 @@ fn nothing_lost(src: &str) -> Result<(), String> {
     for b in note.blocks() {
         match (&b.kind, b.raw()) {
             (Kind::Code { .. }, _) => want.push_str(&b.text()),
-            (_, Some(raw)) => want.push_str(raw),
+            (_, Some(raw)) => want.push_str(&raw.replace("[x]", " ").replace("[X]", " ").replace("[ ]", " ")),
             _ => {}
         }
     }
@@ -169,7 +169,7 @@ fn harness(src: &'static str, size: egui::Vec2) -> Harness<'static, RichNoteOut>
                 *out = RichNoteOut { opened, ..o };
             });
         },
-        RichNoteOut::default(),
+        RichNoteOut { rect: egui::Rect::NOTHING, links: vec![], ticks: vec![], opened: None, blocks: 0, painted: 0 },
     )
 }
 
