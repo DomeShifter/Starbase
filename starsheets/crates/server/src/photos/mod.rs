@@ -40,6 +40,8 @@ mod everything;
 pub mod export;
 pub mod faces;
 #[cfg(test)]
+mod faces_regroup_tests;
+#[cfg(test)]
 mod faces_tests;
 pub mod forget;
 pub mod index;
