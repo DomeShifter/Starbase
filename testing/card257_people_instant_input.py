@@ -43,13 +43,8 @@ def main():
         api = lambda: (lambda d: {c["id"]: c for c in (d.get("people") or []) + (d.get("groups") or [])})(s.ctx.request.get(s.base + "/api/photos/people").json())
 
         def click(t, settle=0.8):
-            r = tg().get(t)
-            if not r:
-                raise AssertionError(f"no target {t}; have {sorted(tg())[:30]}")
-            for _ in range(4):  # a control scrolled off to the left (narrow window): bring it back
-                if r[0] >= 0: break
-                s.pg.mouse.move(300, 300); s.pg.mouse.wheel(-400, 0); time.sleep(0.5); r = tg().get(t)
-            s.click_xy(r[0], r[1], settle=settle)
+            x, y = s.scroll_to(t, secs=20)  # wait for the target, scroll its list until it is inside the window
+            s.click_xy(x, y, settle=settle)
 
         held = []
 
@@ -95,7 +90,7 @@ def main():
             s.pg.route("**/api/photos/people/**", hold(2.5))
             # N. naming
             to_list(); n = len(pp().get("named") or []); name = f"Inst{w} {int(time.time()) % 100000}"
-            n = next((i for i in range(n, n + 30) if 0 < (tg().get(f"people:name:{i}") or [-1, -1])[0] < w and 60 < tg()[f"people:name:{i}"][1] < 780), n)
+            s.wait_for(lambda: f"people:name:{n}" in tg(), 20)
             click(f"people:name:{n}"); time.sleep(0.5)
             s.pg.keyboard.type(name); s.pg.keyboard.press("Enter"); time.sleep(0.5)
             rec(f"{tag} N: name shows before the reply", name in [c["name"] for c in cards().values()] and ins().get("pending") == 1, (ins(), len(held), [c["name"] for c in cards().values()][:5]))
@@ -111,7 +106,7 @@ def main():
             opened = pp().get("page") and next((i for i, c in c0.items() if not c["name"]), None)
             click("people:also"); s.wait_for(lambda: mg().get("open") and not mg().get("loading"), 20)
             tiles = mg().get("tiles") or []
-            pick = next((i for i, t in enumerate(tiles) if not t.get("name") and 0 < (tg().get(f"people:pick:{i}") or [-1, -1])[0] < w and 150 < tg()[f"people:pick:{i}"][1] < 680), None)
+            pick = next((i for i, t in enumerate(tiles) if not t.get("name")), None)
             rec(f"{tag} M: a not-named tile to merge", pick is not None, len(tiles))
             click(f"people:pick:{pick}"); n_before = len(cards())
             click("people:merge-go", settle=0.3)
@@ -125,8 +120,8 @@ def main():
             click(f"person:{idx}"); p = s.wait_for(lambda: pg().get("faces_total") and pg(), 30) or {}
             click(f"tab:Faces {p.get('faces_total', 0):,}"); s.wait_for(lambda: pg().get("tab") == "faces" and pg().get("held"), 30)
             t0 = pg().get("faces_total")
-            click("people:select-faces"); s.wait_for(lambda: any(0 < (tg().get(f"people:face-select:{i}") or [-1, -1])[0] < w and 60 < tg()[f"people:face-select:{i}"][1] < 780 for i in range(30)), 8)
-            fi = next((i for i in range(30) if 0 < (tg().get(f"people:face-select:{i}") or [-1, -1])[0] < w and 60 < tg()[f"people:face-select:{i}"][1] < 780), 0)
+            click("people:select-faces"); s.wait_for(lambda: "people:face-select:0" in tg(), 20)
+            fi = 0
             click(f"people:face-select:{fi}"); click("people:remove-selected"); s.wait_for(lambda: "people:remove-yes" in tg(), 10)
             click("people:remove-yes", settle=0.3)
             rec(f"{tag} R: face gone at once", (pg().get("faces_total") or 0) == (t0 or 0) - 1, (t0, pg().get("faces_total")))
@@ -135,7 +130,7 @@ def main():
             s.pg.unroute("**/api/photos/people/**"); s.pg.route("**/api/photos/people/**", hold(0, fail="Face recognition is busy"))
             open_unnamed(0); before = {i: c["count"] for i, c in cards().items()}
             click("people:also"); s.wait_for(lambda: mg().get("open") and not mg().get("loading"), 20)
-            tiles = mg().get("tiles") or []; pick = next((i for i, t in enumerate(tiles) if not t.get("name") and 0 < (tg().get(f"people:pick:{i}") or [-1, -1])[0] < w and 150 < tg()[f"people:pick:{i}"][1] < 680), None)
+            tiles = mg().get("tiles") or []; pick = next((i for i, t in enumerate(tiles) if not t.get("name")), None)
             click(f"people:pick:{pick}"); click("people:merge-go", settle=0.2)
             rec(f"{tag} F: shown at once", len(cards()) == len(before) - 1 or ins().get("pending") == 1, (len(before), len(cards()), ins()))
             release(); s.wait_for(lambda: ins().get("undone"), 20); time.sleep(1.5)
