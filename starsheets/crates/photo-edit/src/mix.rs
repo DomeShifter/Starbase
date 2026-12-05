@@ -241,9 +241,7 @@ mod tests {
         let m = ColourMix::default();
         assert_eq!(px(&m, [12, 200, 99]), [12, 200, 99]);
         let mut all = ColourMix::default();
-        for b in &mut all.0 {
-            *b = MixBand { hue: 100, saturation: 100, brightness: 100 };
-        }
+        all.0.fill(MixBand { hue: 100, saturation: 100, brightness: 100 });
         assert_eq!(px(&all, [90, 90, 90]), [90, 90, 90]);
     }
 

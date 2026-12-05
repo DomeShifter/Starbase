@@ -661,6 +661,11 @@ pub fn share_pill_opt(
         _ => unreachable!("the share pill always has two parts"),
     }
 }
+/// A colour that is data, not style (a photo pixel, a colour-range swatch): shown as given.
+pub fn data_colour(rgb: [u8; 3]) -> Color32 {
+    Color32::from_rgb(rgb[0], rgb[1], rgb[2])
+}
+
 /// The colour laid over the page behind a drawer or sheet (dims it).
 pub fn scrim() -> Color32 {
     Color32::from_black_alpha(SCRIM_ALPHA)

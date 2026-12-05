@@ -24,7 +24,7 @@ impl Editor {
             .iter()
             .zip(self.edits.mix.0)
             .map(|(b, m)| starbase_design::ui::Swatch {
-                colour: Color32::from_rgb(b.swatch[0], b.swatch[1], b.swatch[2]),
+                colour: starbase_design::ui::data_colour(b.swatch),
                 name: b.label.into(),
                 changed: !m.is_zero(),
             })
@@ -50,6 +50,7 @@ impl Editor {
             self.reset_band(self.mix_band);
         }
         let i = self.mix_band;
+        #[allow(clippy::type_complexity, reason = "three label/key/field rows")]
         let sliders: [(&str, &str, fn(&mut MixBand) -> &mut i32); 3] = [
             ("Hue", "hue", |b| &mut b.hue),
             ("Saturation", "saturation", |b| &mut b.saturation),
@@ -113,10 +114,10 @@ impl Editor {
             if let Some(c) = self.colour_at(fx, fy) {
                 let band = &BANDS[nearest_band(c)];
                 let painter = ui.painter();
-                painter.circle_filled(p, 18.0, Color32::from_rgb(c[0], c[1], c[2]));
+                painter.circle_filled(p, 18.0, starbase_design::ui::data_colour(c));
                 painter.circle_stroke(p, 18.0, Stroke::new(3.0, Color32::WHITE));
                 let tip = Rect::from_min_size(p + vec2(28.0, -14.0), vec2(124.0, 50.0));
-                painter.rect_filled(tip, 6, Color32::from_black_alpha(200));
+                painter.rect_filled(tip, 6, starbase_design::ui::scrim());
                 painter.text(tip.min + vec2(12.0, 8.0), egui::Align2::LEFT_TOP, band.label, egui::FontId::proportional(house::NOTE), Color32::WHITE);
                 painter.text(
                     tip.min + vec2(12.0, 28.0),
