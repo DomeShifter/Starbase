@@ -533,7 +533,7 @@ pub fn segmented_dots(
     for i in 0..labels.len() {
         let part = egui::Rect::from_min_size(egui::pos2(x, rect.top()), vec2(ws[i], rect.height()));
         x += ws[i];
-        let id = ui.scope_id().with(("starbase_segmented", rect.left() as i32, i));
+        let id = ui.scope_id().with(("starbase_segmented", rect.left() as i32, i, labels.join("|")));
         let resp = ui.interact(part, id, if enabled { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, i == chosen, labels[i]));
         let first = i == 0;
