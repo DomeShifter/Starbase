@@ -65,6 +65,9 @@ def png(i):
     return b.getvalue()
 
 
+RELOAD_ONLY = 0
+
+
 def run(browser, width, theme, photos, testn):
     res = []
     tag = f"{browser}-{width}-{'photos' if photos else theme}"
@@ -157,6 +160,23 @@ def run(browser, width, theme, photos, testn):
             ok("Photos: server folder empty", s.wait_for(lambda: not in_folder(d), secs=10), len(in_folder(d)))
             s.shot(f"{tag}-done")
             ok("Photos: done bar stays while hovered", "job-bar:undo" in tg(), [k for k in tg() if "job" in k])
+        elif RELOAD_ONLY:
+            N = 6000
+            for i in range(1, RELOAD_ONLY + 1):
+                step(f"reload-only {i}/{RELOAD_ONLY}: {N} files")
+                d = seed_fast(f"Reload{i}", N); show(d)
+                select_all(N); s.key("Delete", settle=0.2)
+                s.wait_for(lambda: bool(job().get('id')) and job().get('state') == 'running', secs=15, every=0.1)
+                t0 = time.time(); before = job()
+                s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000)
+                t1 = time.time()
+                srv = [{k: r.get(k) for k in ("job", "state", "done", "total")} for r in (req.get(f"{s.base}/api/files/batch").json() or [])]
+                time.sleep(2)
+                came = s.wait_for(lambda: job().get("reloaded") is True, secs=30)
+                log(f"  [{tag}] reload {i}: before {before.get('id')} done {before.get('done')}/{before.get('total')}; page ready after {t1 - t0:.1f}s; server jobs then {srv}; after: {job()}")
+                ok(f"reload {i}: the bar comes back", came, job())
+                s.wait_for(settled, secs=180)
+                call("DELETE", f"api/folders?path={q(d)}", None)
         else:
             step("bin 40")
             d = seed("Bin", 40); show(d)
@@ -308,7 +328,9 @@ if __name__ == "__main__":
     ap.add_argument("--testn", type=int, required=True)
     ap.add_argument("--runs", default="chromium:1280:dark,chromium:960:dark,chromium:1280:light,firefox:1280:dark,photos:1280,photos:960")
     ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--reload-only", type=int, default=0, help="only the reload case, N times (m271 regression check)")
     args = ap.parse_args()
+    RELOAD_ONLY = args.reload_only
     if not args.remote:
         shots = str(Path.home() / ".cache/starbase-shots/b189e")
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-c189", env="set -o pipefail &&", shots_to=shots))
