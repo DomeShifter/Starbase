@@ -511,8 +511,8 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
         _ => keep_now(a, me.as_ref(), &keep, &v),
     })
-        .await
-        .unwrap_or_else(|| Err(error(500, "server error")));
+    .await
+    .unwrap_or_else(|| Err(error(500, "server error")));
     let (reply, saved) = match done {
         Ok(d) => d,
         Err(r) => return r,

@@ -259,7 +259,15 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!(pv.json["new"]["caption"], "At the pier");
     assert_eq!(pv.json["copies"][1]["d"]["taken"], "2019-07-14T18:30:05+01:00", "{}", pv.json);
     // Choosing a copy that has no caption falls back to the automatic pick (as Keep does).
-    let pv2 = send(&app, "POST", "/api/photos/duplicates/preview", Some("ann"), &[], &json!({"keep": k, "others": [old, phone], "choose": {"caption": phone}}).to_string()).await;
+    let pv2 = send(
+        &app,
+        "POST",
+        "/api/photos/duplicates/preview",
+        Some("ann"),
+        &[],
+        &json!({"keep": k, "others": [old, phone], "choose": {"caption": phone}}).to_string(),
+    )
+    .await;
     assert_eq!(pv2.json["new"]["caption"], "At the pier", "{}", pv2.json);
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "a preview writes nothing");
     // bob, keeping his own copy with ann's view-only copy: the copy is left out, nothing to add.

@@ -17,6 +17,8 @@ pub use side_panel::*;
 mod access;
 pub use access::*;
 mod big_dialog;
+mod pick_dialog;
+pub use pick_dialog::*;
 pub use big_dialog::*;
 mod dialog_scroll;
 mod settings_window;
@@ -41,7 +43,7 @@ pub mod new_button;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
 pub mod inline_message;
-pub use inline_message::{MessageTone, inline_message};
+pub use inline_message::{MessageTone, inline_message, warning_colour};
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;

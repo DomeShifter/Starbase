@@ -958,6 +958,8 @@ pub(super) enum Sec {
     Head(&'static str, &'static str),
     /// A line of text; dim when `true` (the quieter second line).
     Text(String, bool),
+    /// "+ Added from <folder>" (green) under a field Duplicates > Keep filled (card 260): field, words.
+    Added(&'static str, String),
     /// "In folder", then the folder (its server path) as a link with the folders above it.
     Folder(String),
     /// The picture's own tags as chips, then "+ Add tag" for someone who may edit it.
@@ -1120,6 +1122,8 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     out.push(Sec::Text(get("Day").map_or(taken.clone(), |day| format!("{day} {taken}")) + &clock, false));
     let source = if p.taken.is_some() { "From the photo" } else { "From the file's date" };
     out.push(Sec::Text(get("Time zone").map_or(source.to_string(), |z| format!("{source} · time zone {z}")), true));
+    let added = |field: &'static str| super::photos::keep_added_note(&d["details_added"], field).map(|n| Sec::Added(field, n));
+    out.extend(added("date"));
     if let Some((lat, lon)) = p.gps {
         out.extend([Sec::Head("Where", "location_on"), Sec::Map(lat, lon)]);
         if let Some(pl) = get("Place") {
@@ -1127,6 +1131,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         }
         let at = [get("Position"), get("Altitude")].into_iter().flatten().collect::<Vec<_>>();
         out.push(Sec::Text(at.join(" · "), true));
+        out.extend(added("place"));
     }
     out.push(Sec::People);
     let cam = [get("Camera"), get("Lens")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -1144,6 +1149,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         out.push(Sec::Head("Camera", "photo_mode"));
         if !cam.is_empty() {
             out.push(Sec::Text(cam, false));
+            out.extend(added("camera"));
         }
         if !exposure.is_empty() {
             out.push(Sec::Text(exposure, true));
@@ -1179,6 +1185,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     if writable || !tags.is_empty() || !ai.is_empty() {
         out.push(Sec::Head("Tags", "label"));
         out.push(Sec::Tags(tags));
+        out.extend(added("labels"));
         if !ai.is_empty() {
             out.push(Sec::AiTags(ai));
         }
@@ -1187,6 +1194,8 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     if !words.is_empty() {
         out.push(Sec::Head("Title and description", "description"));
         out.extend(words);
+        out.extend(added("title"));
+        out.extend(added("caption"));
         if writable {
             out.push(Sec::Text("Title shows under the photo; description is for longer notes.".into(), true));
         }
@@ -1584,6 +1593,11 @@ fn info_panel(
                     first_edit = true;
                     let r = info_heading(c, h, icon);
                     house::target(&ctx, &format!("viewer:info:section:{h}"), r.rect);
+                }
+                Sec::Added(field, t) => {
+                    let r = c.add(egui::Label::new(RichText::new(t).size(house::NOTE).color(house::GREEN)).wrap());
+                    house::target(&ctx, &format!("viewer:info:added:{field}"), r.rect);
+                    c.add_space(2.0);
                 }
                 Sec::Text(t, dim) => {
                     if dim {

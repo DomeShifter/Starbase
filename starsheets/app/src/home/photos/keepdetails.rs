@@ -197,7 +197,11 @@ pub fn summary(p: &Preview) -> Vec<String> {
         }
     }
     if p.place_withheld > 0 {
-        lines.push(format!("Place not added: this folder is shared with {} {}.", p.place_withheld, if p.place_withheld == 1 { "person" } else { "people" }));
+        lines.push(format!(
+            "Place not added: this folder is shared with {} {}.",
+            p.place_withheld,
+            if p.place_withheld == 1 { "person" } else { "people" }
+        ));
     }
     if lines.is_empty() {
         lines.push("All copies have the same date, place and camera.".into());
@@ -282,7 +286,10 @@ mod tests {
     #[test]
     fn the_summary_names_each_value_added_and_each_difference() {
         let l = summary(&preview());
-        assert_eq!(l[0], "Keeping adds: place 51.885, -1.758 · caption \u{201c}Bikes by the river\u{201d} · labels Bikes, Family (from the other copies)");
+        assert_eq!(
+            l[0],
+            "Keeping adds: place 51.885, -1.758 · caption \u{201c}Bikes by the river\u{201d} · labels Bikes, Family (from the other copies)"
+        );
         assert_eq!(l[1], "\u{25cf} Date taken differs: keeping Sat 1 Jun 2019, 14:03 (best copy).");
         assert_eq!(l.len(), 2);
         let mut same = preview();
