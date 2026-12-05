@@ -17,8 +17,8 @@ use crate::note::{Block, Kind, Note, Run, Style};
 pub mod format;
 #[path = "toolbar.rs"]
 pub mod toolbar;
-use format::{Cmd, Mark, Para};
 use crate::ui::Look;
+use format::{Cmd, Mark, Para};
 
 /// A caret place: block number and character inside that block's text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -706,7 +706,12 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
     let focused = ui.memory(|m| m.has_focus(id));
     KEYS.store(focused, std::sync::atomic::Ordering::Relaxed);
     if focused {
-        ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { tab: in_list(&st.note, st.caret), horizontal_arrows: true, vertical_arrows: true, escape: false }));
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                EventFilter { tab: in_list(&st.note, st.caret), horizontal_arrows: true, vertical_arrows: true, escape: false },
+            )
+        });
         let events = ui.input(|i| i.events.clone());
         for ev in events {
             let before = (st.caret, st.anchor);

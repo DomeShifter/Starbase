@@ -352,7 +352,8 @@ fn auto_kind(prefix: &str, in_bullet: bool) -> Option<Kind> {
         "- " | "* " => Some(Kind::Bullet { indent: 0, marker: prefix.chars().next().unwrap_or('-') }),
         _ => {
             let n = prefix.strip_suffix(". ")?;
-            (!n.is_empty() && n.len() <= 3 && n.bytes().all(|c| c.is_ascii_digit())).then(|| Kind::Numbered { indent: 0, number: n.parse().unwrap_or(1) })
+            (!n.is_empty() && n.len() <= 3 && n.bytes().all(|c| c.is_ascii_digit()))
+                .then(|| Kind::Numbered { indent: 0, number: n.parse().unwrap_or(1) })
         }
     }
 }
