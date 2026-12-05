@@ -69,7 +69,17 @@ impl Job {
     /// The shared bar's words for this job.
     pub(super) fn bar(&self) -> starbase_design::ui::JobBar {
         let (noun, app) = if self.photos { ("pictures", "Photos") } else { ("items", "Drive") };
-        let mut bar = starbase_design::ui::job_words(&self.kind(), self.job_state(), self.total, self.done, self.moved, &self.refused, noun, app, self.reloaded);
+        let mut bar = starbase_design::ui::job_words(
+            &self.kind(),
+            self.job_state(),
+            self.total,
+            self.done,
+            self.moved,
+            &self.refused,
+            noun,
+            app,
+            self.reloaded,
+        );
         if self.cancelling && bar.state == JobState::Running {
             bar.action = None;
         }
@@ -147,7 +157,8 @@ impl Home {
     /// Undo of a big Bin: one restore job, followed on the same bar.
     pub(super) fn restore_as_job(&mut self, ctx: &egui::Context, items: Vec<(String, String)>) {
         let names = items.iter().map(|(b, o)| (b.clone(), name_of(o).to_string())).collect();
-        self.batch = Some(Job { op: "restore".into(), total: items.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
+        self.batch =
+            Some(Job { op: "restore".into(), total: items.len(), state: "running".into(), photos: self.photos.on, names, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(restore_body(&items)), BatchAsk::Started);
     }
 
@@ -226,7 +237,10 @@ impl Home {
         let Some(job) = self.batch.as_mut() else { return };
         let bar = job.bar();
         let width = starbase_design::ui::job_bar_width(page.width());
-        let at = egui::pos2(page.left() + starbase_design::ui::job_bar::JOB_BAR_INSET, ctx.content_rect().bottom() - starbase_design::ui::MESSAGE_BAR_MARGIN);
+        let at = egui::pos2(
+            page.left() + starbase_design::ui::job_bar::JOB_BAR_INSET,
+            ctx.content_rect().bottom() - starbase_design::ui::message_bar::MESSAGE_BAR_MARGIN,
+        );
         let out = starbase_design::ui::job_bar(ctx, at, width, &bar);
         if let Some(r) = out.bar {
             house::target(ctx, "job-bar", r);
@@ -263,7 +277,8 @@ mod tests {
 
     #[test]
     fn a_status_answer_fills_the_bar_and_the_undo() {
-        let mut j = Job { op: "bin".into(), total: 4, names: HashMap::from([("f3".to_string(), "Receipts 2026.pdf".to_string())]), ..Default::default() };
+        let mut j =
+            Job { op: "bin".into(), total: 4, names: HashMap::from([("f3".to_string(), "Receipts 2026.pdf".to_string())]), ..Default::default() };
         let v = serde_json::json!({"job": "ab12", "op": "bin", "state": "running", "total": 4, "done": 2,
             "results": [{"id": "f1", "bin": "a.jpg", "original": "me/A/a.jpg", "space": "me"}],
             "failed": [{"id": "f3", "why": "You can only view that."}]});
@@ -294,6 +309,9 @@ mod tests {
         assert_eq!(bar.detail.as_deref(), Some("10 items are in the Bin. 20 stayed where they were."));
         assert_eq!((bar.action.as_deref(), j.back.len()), (Some("Undo"), 10));
         assert_eq!(bin_body(&["a".into(), "b".into()]), br#"{"ids":["a","b"],"op":"bin"}"#.to_vec());
-        assert_eq!(restore_body(&[("a.jpg".into(), "me/a.jpg".into())]), br#"{"items":[{"bin":"a.jpg","original":"me/a.jpg"}],"op":"restore"}"#.to_vec());
+        assert_eq!(
+            restore_body(&[("a.jpg".into(), "me/a.jpg".into())]),
+            br#"{"items":[{"bin":"a.jpg","original":"me/a.jpg"}],"op":"restore"}"#.to_vec()
+        );
     }
 }

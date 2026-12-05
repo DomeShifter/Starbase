@@ -191,7 +191,10 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                     ui.set_width(text_w);
                     ui.horizontal(|ui| {
                         let bold = crate::header::bold(ui.ctx(), text::BODY);
-                        let act_w = bar.action.as_ref().map_or(0.0, |a| ui.fonts_mut(|f| f.layout_no_wrap(a.clone(), bold.clone(), link).size().x) + space::L);
+                        let act_w = bar
+                            .action
+                            .as_ref()
+                            .map_or(0.0, |a| ui.fonts_mut(|f| f.layout_no_wrap(a.clone(), bold.clone(), link).size().x) + space::L);
                         ui.add_sized(
                             vec2(text_w - act_w, ICON),
                             egui::Label::new(RichText::new(&bar.title).font(bold.clone()).color(fg)).truncate().halign(egui::Align::LEFT),
@@ -224,7 +227,10 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                         ui.add_space(space::S);
                         for (name, why) in bar.refused.iter().take(5) {
                             ui.horizontal(|ui| {
-                                ui.add_sized(vec2(text_w * 0.6, 20.0), egui::Label::new(RichText::new(name).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT));
+                                ui.add_sized(
+                                    vec2(text_w * 0.6, 20.0),
+                                    egui::Label::new(RichText::new(name).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
+                                );
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     ui.label(RichText::new(why).size(13.0).color(dim));
                                 });

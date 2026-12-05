@@ -22,9 +22,9 @@ use crate::store::{Backend, Method, enc};
 use crate::theme;
 
 mod actions;
-mod batch;
 mod activity;
 mod audioface;
+mod batch;
 mod bin;
 mod filepreview;
 mod filters;
@@ -2008,16 +2008,15 @@ impl Home {
         {
             self.music = None;
         }
-        let page = egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE.fill(theme::card()).corner_radius(egui::CornerRadius { nw: 16, ..Default::default() }).inner_margin(egui::Margin {
-                    left: 24,
-                    right: 16,
-                    top: 16,
-                    bottom: 0,
-                }),
-            )
-            .show(ui, |ui| self.main_ui(ui));
+        let page =
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(theme::card())
+                        .corner_radius(egui::CornerRadius { nw: 16, ..Default::default() })
+                        .inner_margin(egui::Margin { left: 24, right: 16, top: 16, bottom: 0 }),
+                )
+                .show(ui, |ui| self.main_ui(ui));
         let page = page.response.rect;
         self.drag_ui(&ctx);
         self.move_to_ui(&ctx);
