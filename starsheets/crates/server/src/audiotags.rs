@@ -139,9 +139,13 @@ pub async fn tags(app: &Shared, me: Option<auth::User>, id: String) -> Response<
         Err(r) => return r,
     };
     let app = app.clone();
+    let id_for_log = id.clone();
     match tokio::task::spawn_blocking(move || load(&app.store, &id, &path, &version)).await {
         Ok(Ok(t)) => send_json(&t, 200),
-        Ok(Err(_)) => error(422, "This sound file can't be read."),
+        Ok(Err(e)) => {
+            eprintln!("audiotags: {id_for_log}: {e}");
+            error(422, "This sound file can't be read.")
+        }
         Err(_) => error(500, "server error"),
     }
 }
