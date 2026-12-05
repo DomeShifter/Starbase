@@ -366,9 +366,7 @@ impl Access {
     /// A folder (or file) outside my own space that a share naming me covers.
     fn shared_with_me_by_name(&self, path: &str) -> bool {
         let me = self.me();
-        !me.is_empty()
-            && crate::store::space_of(path) != me
-            && self.role_from(self.shares_above(path).cloned(), true) > Role::None
+        !me.is_empty() && crate::store::space_of(path) != me && self.role_from(self.shares_above(path).cloned(), true) > Role::None
     }
 
     fn me(&self) -> &str {

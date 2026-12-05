@@ -51,13 +51,21 @@ def main():
         S.hook("home:photos:folder", path=pb); time.sleep(4)
         p = ph(); print({k: p.get(k) for k in ("folder", "count", "items", "error", "scope")}, flush=True)
         rec("shared folder shows a picture (count >= 1)", (p.get("count") or p.get("items") or 0) >= 1, p.get("count"))
-        rec("no error on screen", not p.get("error"), p.get("error"))
+        rec("shared folder: no error on screen", not p.get("error"), p.get("error"))
         S.shot(f"{br}-261-shared-folder")
         # smoke
         S.click_xy(640, 400); time.sleep(0.4); S.pg.mouse.move(640, 400); S.pg.mouse.wheel(0, 300); time.sleep(0.5)
         rec("smoke click+wheel, page answers", bool(tg()))
         S.hook("home:photos:folder", path=pa); time.sleep(3)
         rec("own folder still shows its picture", (ph().get("count") or ph().get("items") or 0) >= 1, ph().get("count"))
+        # Lead decision (card 261): with a Photos pick the server refuses the rest of ada's space; the
+        # client asks only for the picked folders, so My files itself opens on her picked photos, no error.
+        lp = req.get(S.base + "/api/library-paths"); print("library-paths", lp.status, (lp.json() if lp.ok else {}).get("photos_mode"), flush=True)
+        S.hook("home:photos:folder", path="ada"); time.sleep(4)
+        p = ph(); print({k: p.get(k) for k in ("folder", "count", "items", "error", "scope")}, flush=True)
+        rec("picked account: My files in Photos shows the picked photos", (p.get("count") or p.get("items") or 0) >= 1, p.get("count"))
+        rec("picked account: no 'no access' error for her own library", not p.get("error"), p.get("error"))
+        S.shot(f"{br}-261-own-library")
         S.click_text("photos:menu:view:duplicates"); time.sleep(2)
         find = lambda d, k: d.get(k) if isinstance(d, dict) and isinstance(d.get(k), dict) else next((x for v in (d.values() if isinstance(d, dict) else []) for x in [find(v, k)] if x), None)
         dups = lambda: find(S.snapshot(), "dups") or {}
