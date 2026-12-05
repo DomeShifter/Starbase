@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn the_shipped_list_reads() {
         let t = list();
-        assert!(t.len() > 9000, "the generated list has about 9,000 entries");
+        assert!(t.len() > 17000, "the generated list has about 17,000 entries");
         let held = t.lookup("Held");
         assert_eq!(held[0].pos, "verb");
         assert!(held.iter().any(|s| s.words.iter().any(|w| w == "hosted")));
