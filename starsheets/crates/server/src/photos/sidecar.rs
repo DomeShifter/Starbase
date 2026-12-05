@@ -37,7 +37,7 @@ use super::crs;
 pub use super::crs::Geo;
 use super::model::Edits;
 use crate::store::Store;
-use starbase_photo_edit::{Filter, FilterName};
+use starbase_photo_edit::{Channel, Filter, FilterName};
 
 /// The biggest sidecar read (a bigger one is refused, never cut short). darktable's sidecars with
 /// long histories are tens of KB.
@@ -69,7 +69,7 @@ const XML: &str = "http://www.w3.org/XML/1998/namespace";
 pub const PROCESS_VERSION: &str = "11.0";
 
 /// The `crs:` fields we own: written from our edits, removed on reset.
-const OWNED_CRS: [&str; 19] = [
+const OWNED_CRS: [&str; 24] = [
     "HasCrop",
     "CropTop",
     "CropLeft",
@@ -89,6 +89,11 @@ const OWNED_CRS: [&str; 19] = [
     "IncrementalTemperature",
     "IncrementalTint",
     "ConvertToGrayscale",
+    "ToneCurveName2012",
+    "ToneCurvePV2012",
+    "ToneCurvePV2012Red",
+    "ToneCurvePV2012Green",
+    "ToneCurvePV2012Blue",
 ];
 /// One of ours: [`OWNED_CRS`] or a colour-mix field (`HueAdjustmentBlue`, `SaturationAdjustment…`,
 /// `LuminanceAdjustment…` for the eight bands).
@@ -451,6 +456,9 @@ fn fields(e: &Edits, g: &Geo) -> Vec<(String, String)> {
             }
         }
     }
+    if !e.curve.is_identity() {
+        out.push(("crs:ToneCurveName2012".into(), "Custom".into()));
+    }
     if e.filter.is_some_and(|f| f.name == FilterName::Bw && f.amount >= 0.5) {
         out.push(("crs:ConvertToGrayscale".into(), "True".into()));
     }
@@ -467,7 +475,25 @@ fn our_description(e: &Edits, g: &Geo) -> String {
     for (k, v) in fields(e, g) {
         s.push_str(&format!("\n   {k}=\"{}\"", escape(&v)));
     }
-    s.push_str("/>");
+    if e.curve.is_identity() {
+        s.push_str("/>");
+        return s;
+    }
+    // The curve as Lightroom's point lists ("x, y" on 0..255, as ours), all four when any is set.
+    s.push('>');
+    for (c, name) in [
+        (Channel::All, "ToneCurvePV2012"),
+        (Channel::Red, "ToneCurvePV2012Red"),
+        (Channel::Green, "ToneCurvePV2012Green"),
+        (Channel::Blue, "ToneCurvePV2012Blue"),
+    ] {
+        s.push_str(&format!("\n   <crs:{name}>\n    <rdf:Seq>"));
+        for [x, y] in e.curve.shown(c) {
+            s.push_str(&format!("\n     <rdf:li>{x}, {y}</rdf:li>"));
+        }
+        s.push_str(&format!("\n    </rdf:Seq>\n   </crs:{name}>"));
+    }
+    s.push_str("\n  </rdf:Description>");
     s
 }
 

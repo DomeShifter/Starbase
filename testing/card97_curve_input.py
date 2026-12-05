@@ -56,6 +56,21 @@ def avg(img, x, y, r=3):
     return [v / len(pts) for v in acc]
 
 
+def calibrate(S):
+    """Pin S.origin() to where the viewport really is on screen: a resized (emulated) Chromium
+    viewport makes screenX/outerWidth lie, so move the real pointer and read where the page saw it."""
+    S.pg.bring_to_front()
+    S.pg.evaluate("window.__c97xy = null; addEventListener('mousemove', e => { window.__c97xy = [e.screenX - e.clientX, e.screenY - e.clientY, e.clientX, e.clientY]; })")
+    for sx, sy in ((400, 400), (420, 410)):
+        subprocess.run(["xdotool", "mousemove", str(sx), str(sy)], check=True); time.sleep(0.4)
+    xy = S.pg.evaluate("window.__c97xy")
+    if not xy:
+        raise SystemExit("FAIL calibrate: the page saw no pointer move")
+    ox, oy = 420 - xy[2], 410 - xy[3]
+    print(f"origin {ox},{oy} (kit said {S.origin()})", flush=True)
+    S.origin = lambda: (S.pg.bring_to_front(), (ox, oy))[1]
+
+
 def main():
     a = sys.argv[1:]
     if "--remote" not in a:  # ship to the browser box, run there, pull shots back
@@ -78,6 +93,9 @@ def main():
     w, h = (int(v) for v in size.split("x"))
     S.pg.set_viewport_size({"width": w, "height": h})
     S.sign_in("ada")
+    iw, ih = S.pg.evaluate("[innerWidth, innerHeight]")
+    rec(f"viewport is {w}x{h}", (iw, ih) == (w, h), f"{iw}x{ih}")
+    calibrate(S)
 
     def ed():
         return (S.snapshot("home.photos") or {}).get("photo_edit") or {}
@@ -211,6 +229,16 @@ def main():
     S.click_text("photo_edit:tool:light"); time.sleep(1)
     S.click_text("photo_edit:light_mode:curve"); time.sleep(1)
     S.shot(f"{p}-4-end")
+
+    # Save copy (a new picture with the curve baked in), then open it.
+    S.click_text("photo_edit:copy")
+    rec("Save copy dialog opens", S.wait_for(lambda: ed().get("ask") == "copy", secs=5), str(ed().get("ask")))
+    S.click_text("Save copy")  # the dialog button's target is its label
+    rec("Save copy made a picture", S.wait_for(lambda: bool(ed().get("copyId")), secs=30), str((ed().get("copyId"), ed().get("error"))))
+    if tgt("photo_edit:open_copy"):
+        S.click_text("photo_edit:open_copy"); time.sleep(3)
+        rec("the copy opens", not ed() or ed().get("copyId") is None, str(list(ed().keys())[:5]))
+        S.shot(f"{p}-5-copy")
     ok = all(res) and res
     print(("ALL PASS" if ok else "SOME FAIL"), f"{sum(res)}/{len(res)}")
     sys.exit(0 if ok else 1)
