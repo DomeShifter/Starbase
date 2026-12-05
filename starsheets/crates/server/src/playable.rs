@@ -226,6 +226,10 @@ fn capped(command: &mut Command, memory: libc::rlim_t) {
     }
 }
 
+fn ffprobe(file: File) -> Result<Probe, String> {
+    Ok(parse_probe(&ffprobe_json(file)?))
+}
+
 /// What a running process has used so far: CPU ticks and bytes read (None once it is gone).
 fn progress_of(pid: u32) -> Option<(u64, u64)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
