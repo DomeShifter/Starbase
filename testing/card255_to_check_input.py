@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real-input check of card 255: on a person's page the "N to check" button (target people:to-check) always shows
-something: Faces tab, least sure first, grid at the top, and for 1.5 s an amber ring round the N faces to check.
+something: the Faces tab shows ONLY the N faces to check (bar: N faces to check, Show all, Confirm all N), the N carry
+an amber mark in the normal list, and Yes this is / Not a face / Confirm all (with Undo) take the count to 0.
 Usage: card255_to_check_input.py URL [--browser chromium|firefox]   (no --remote; runs through ship_and_run)
 Seed first (as bob): starbase-seed-people.sh URL, then name a person that has faces under the sure line (to_check > 0).
 Per width 1280, 960 (dark), for the first named person with to_check > 0, from (a) the Photos tab and (b) a Faces tab
@@ -95,21 +96,64 @@ def main():
                             time.sleep(0.3)
                         time.sleep(0.8)
                         rec(f"{tag}: scrolled down first", (pg().get("offset") or 0) > 0 or (pg().get("faces_total") or 0) < 30, pg().get("offset"))
-                    click("people:to-check", settle=0.05)
-                    png = s.pg.screenshot()
-                    q = s.wait_for(lambda: pg().get("tab") == "faces" and pg(), 10) or {}
-                    rec(f"{tag}: Faces tab shown", q.get("tab") == "faces", q.get("tab"))
-                    rec(f"{tag}: least sure first", q.get("sort") == "sure", q.get("sort"))
-                    rec(f"{tag}: top of the grid", (q.get("offset") or 0) < 1, q.get("offset"))
-                    rec(f"{tag}: ring is on", q.get("flash"), q.get("flash"))
-                    f0 = tg().get("face:0")
-                    if rec(f"{tag}: first face on screen", f0):
-                        cnt = amber(png, [f0[0] - 70, f0[1] - 70, 140, 140])
-                        rec(f"{tag}: amber ring pixels on face 0", cnt is None or cnt > 40, cnt)
-                    s.shot(f"{tag}-after-click")
-                    time.sleep(2.5)
-                    rec(f"{tag}: ring gone after 1.5 s", not pg().get("flash"), pg().get("flash"))
+                    # 1. The button: only the faces to check, the bar reads N, the button is lit.
+                    click("people:to-check")
+                    q = s.wait_for(lambda: pg().get("check") and pg().get("held") and pg(), 15) or {}
+                    rec(f"{tag}: Faces tab, only the faces to check", q.get("tab") == "faces" and q.get("check") and q.get("total") == n, q)
+                    rec(f"{tag}: least sure first, top of the grid", q.get("sort") == "sure" and (q.get("offset") or 0) < 1, q)
+                    rec(f"{tag}: the bar is shown", "people:check-bar" in tg() and "people:check-all" in tg() and "people:confirm-all" in tg(), sorted(k for k in tg() if k.startswith("people:c")))
+                    s.shot(f"{tag}-to-check")
+                    # 2. Show all: every face again, the N marked (pixel check on one mark).
+                    click("people:check-all")
+                    q = s.wait_for(lambda: not pg().get("check") and pg().get("held") and pg(), 15) or {}
+                    rec(f"{tag}: Show all lists every face", q.get("total") == q.get("faces_total") and "people:check-bar" not in tg(), q)
+                    rec(f"{tag}: the faces to check carry a mark", (q.get("marked") or 0) > 0, q.get("marked"))
+                    w0 = tg().get("people:face-warn:0")
+                    if rec(f"{tag}: mark on face 0", w0):
+                        s.shot(f"{tag}-all-marked")
+                        cnt = amber(s.pg.screenshot(), [w0[0] - 12, w0[1] - 12, 24, 24])
+                        rec(f"{tag}: amber mark pixels", cnt is None or cnt > 60, cnt)
+                    # 3. Esc also clears the filter.
+                    click("people:to-check")
+                    s.wait_for(lambda: pg().get("check"), 10)
+                    s.key("Escape")
+                    rec(f"{tag}: Esc shows all", s.wait_for(lambda: not pg().get("check"), 10))
+                    # 4. Confirm one by right-click, two by selection, Not a face one, Confirm all the rest.
+                    click("people:to-check")
+                    s.wait_for(lambda: pg().get("check") and pg().get("held"), 15)
+                    fx = tg()["face:0"]
+                    s.click_xy(fx[0], fx[1], button=3)
+                    s.wait_for(lambda: "people:ctx-confirm" in tg(), 5)
+                    click("people:ctx-confirm")
+                    q = s.wait_for(lambda: pg().get("to_check") == n - 1 and pg(), 15) or {}
+                    rec(f"{tag}: Yes, this is (right-click) drops the count", q.get("to_check") == n - 1 and q.get("total") == n - 1, q)
+                    click("people:face-select:0")
+                    click("people:face-select:1")
+                    click("people:confirm-selected")
+                    q = s.wait_for(lambda: pg().get("to_check") == n - 3 and pg(), 15) or {}
+                    rec(f"{tag}: Yes, this is (two selected) drops the count", q.get("to_check") == n - 3, q)
+                    if n - 3 >= 2:
+                        click("people:face-select:0")
+                        click("people:notface-selected")
+                        q = s.wait_for(lambda: pg().get("to_check") == n - 4 and pg(), 15) or {}
+                        rec(f"{tag}: Not a face drops the count", q.get("to_check") == n - 4, q)
+                    left = pg().get("to_check")
+                    click("message-bar:action")  # Undo brings the last change back
+                    q = s.wait_for(lambda: pg().get("to_check") == left + 1 and pg(), 15) or {}
+                    rec(f"{tag}: Undo brings the count back", q.get("to_check") == left + 1, q)
+                    if "people:check-bar" not in tg():
+                        click("people:to-check")
+                    s.wait_for(lambda: "people:confirm-all" in tg(), 10)
+                    click("people:confirm-all")
+                    q = s.wait_for(lambda: pg().get("to_check") == 0 and pg(), 15) or {}
+                    rec(f"{tag}: Confirm all clears it", q.get("to_check") == 0 and not q.get("check") and "people:to-check" not in tg() and "people:check-bar" not in tg(), q)
+                    s.shot(f"{tag}-confirmed-all")
+                    click("message-bar:action")
+                    q = s.wait_for(lambda: (pg().get("to_check") or 0) > 0 and pg(), 15) or {}
+                    rec(f"{tag}: Undo brings the to-check state back", (q.get("to_check") or 0) > 0 and "people:to-check" in tg(), q.get("to_check"))
                     # Smoke: wheel-scroll the main content, click a face, Escape.
+                    click("tab:Faces " + f"{p['faces_total']:,}")
+                    s.wait_for(lambda: pg().get("held"), 15)
                     g = tg().get("people:faces-grid")
                     s.pg.mouse.move(g[0], g[1])
                     for _ in range(4):
