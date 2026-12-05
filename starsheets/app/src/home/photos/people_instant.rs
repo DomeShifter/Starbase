@@ -78,6 +78,7 @@ impl Instant {
         }
     }
 
+    #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
     pub fn test_state(&self) -> Json {
         json!({"pending": self.pending, "shown": self.shown, "undone": self.undone, "last_failed": self.last_failed})
     }
