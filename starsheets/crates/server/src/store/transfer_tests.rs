@@ -159,13 +159,44 @@ fn status(store: &Store, id: &str) -> Value {
 
 /// Waits until the job has ended; its status.
 fn wait(store: &Store, id: &str) -> Value {
-    let t = Instant::now();
+    let mut v = Value::Null;
+    until_stalled(
+        || {
+            v = status(store, id);
+            if matches!(v["state"].as_str(), Some("done" | "failed" | "cancelled")) { Ok(()) } else { Err(progress(id)) }
+        },
+        || format!("never ended: {v} {}", jobs_report()),
+    );
+    v
+}
+
+/// How long a job may make no progress at all before a test calls it stuck (card 262). Never a
+/// cap on the whole job: every file is synced to disk, so with the full suite (and a build)
+/// writing at once a few hundred files took over a minute (seen: 182 of 201 files after 60 s,
+/// 79 of 300 after 40 s, each still copying), while a real hang makes no progress at all.
+pub(crate) const STALL: Duration = Duration::from_secs(60);
+
+/// What a job has done so far (its phase and files and bytes copied); None once its thread ended.
+pub(crate) fn progress(id: &str) -> Option<(&'static str, u64, u64)> {
+    lock(&RUNS).get(id).map(|r| (r.phase(), r.files_done.load(Relaxed), r.done.load(Relaxed)))
+}
+
+/// Polls `check` until it gives Ok; its Err is a measure of progress. Fails with `why()` only
+/// once that measure has not changed for [`STALL`].
+pub(crate) fn until_stalled<P: PartialEq>(mut check: impl FnMut() -> Result<(), P>, why: impl Fn() -> String) {
+    let (mut last, mut since, t0) = (None, Instant::now(), Instant::now());
     loop {
-        let v = status(store, id);
-        if matches!(v["state"].as_str(), Some("done" | "failed" | "cancelled")) {
-            return v;
+        match check() {
+            Ok(()) if t0.elapsed() > Duration::from_secs(30) => {
+                // Evidence for card 262's question (slow, or stuck?): long, yet moving all along.
+                eprintln!("until_stalled: done after {} s, never stuck {} s", t0.elapsed().as_secs(), STALL.as_secs());
+                return;
+            }
+            Ok(()) => return,
+            Err(p) if last.as_ref() != Some(&p) => (last, since) = (Some(p), Instant::now()),
+            Err(_) => {}
         }
-        assert!(t.elapsed() < Duration::from_secs(60), "never ended: {v}");
+        assert!(since.elapsed() < STALL, "no progress for {} s: {}", STALL.as_secs(), why());
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -216,11 +247,13 @@ fn t17_move_answers_at_once_others_keep_working_ids_follow() {
         let _g = lock(&LOCK);
         let before = run.files_done.load(Relaxed);
         resume(&id);
-        let t = Instant::now();
-        while run.files_done.load(Relaxed) < before + 20 {
-            assert!(t.elapsed() < Duration::from_secs(60), "the copy waited for the lock");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        until_stalled(
+            || {
+                let n = run.files_done.load(Relaxed);
+                if n >= before + 20 { Ok(()) } else { Err(n) }
+            },
+            || format!("the copy waited for the lock: {}", jobs_report()),
+        );
     }
     let v = wait(&store, &id);
     assert_eq!((v["state"].as_str(), v["path"].as_str()), (Some("done"), Some("B/Big")), "{v}");
