@@ -320,7 +320,7 @@ impl PhotoMode {
             op.name = name;
         }
         let open = self.alb.open.is_some();
-        self.people_settled(ctx, store, None, if open { person } else { None });
+        self.people_settled(ctx, store, None, if open { person } else { None }, None);
     }
 
     pub(in crate::home) fn unmerged(&mut self, ctx: &egui::Context, store: &Backend) {
