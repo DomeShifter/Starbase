@@ -38,6 +38,19 @@ pub fn within(path: &str, root: &str) -> bool {
     path == root || path.strip_prefix(root).is_some_and(|tail| tail.starts_with('/'))
 }
 
+/// The server folders `path`'s own account holds right now (card 246): a share of something in
+/// a linked folder works only while its owner still has that folder, so an unassigned or
+/// vanished mount stops every share of it cleanly.
+pub fn owner_roots(store: &Store, path: &str) -> Vec<String> {
+    let owner = store::space_of(path);
+    auth::users(store).into_iter().find(|u| u.username == owner).map(|u| choices(store, &u).into_values().collect()).unwrap_or_default()
+}
+
+/// Whether `path` sits in a linked folder its owner holds right now (see [`owner_roots`]).
+pub fn live_for_owner(store: &Store, path: &str) -> bool {
+    owner_roots(store, path).iter().any(|root| within(path, root))
+}
+
 const KEY: &str = "mount_account";
 const SELECTION: &str = "library_roots";
 const PATHS: &str = "library_paths";
@@ -1258,6 +1271,12 @@ pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<
         return Err(not_found());
     }
     store.save_json(&file, &Value::Object(grants))?;
+    // Taken from the account whose space it sits in: its shares end for good (card 246), so a
+    // different folder put at the same place later is never opened through an old share.
+    if from.is_none_or(|name| name == store::space_of(path)) {
+        crate::sharing::forget_within(store, path)?;
+        crate::publiclink::forget_within(store, path)?;
+    }
     // Taken back: a later "Add" starts as "Can change" again.
     match from {
         Some(name) => set_access(store, path, name, false),
@@ -2125,6 +2144,120 @@ mod tests {
         let access = Access::new(&f.store, true, Some(&carl));
         assert_eq!(access.file_role(&id), Role::None);
         assert!(!access.file_listed(&id));
+    }
+
+    #[test]
+    fn linked_folder_items_can_be_shared_and_nothing_beside_them_shows() {
+        use crate::sharing::{self, Access, Item, Role};
+
+        // ann is the server's owner; bob's linked folder; carl gets the shares.
+        let f = Fixture::new();
+        let root = "bob/starbase-mounts/Linked";
+        f.directory(&store::join(root, "Sub"));
+        fake_mount(&f.store, root);
+        give_folder(&f.store, root, "change", "owner", Some("bob")).unwrap();
+        let carl = auth::add_hashed(&f.store, "carl", "Carl", String::new()).unwrap();
+        let dave = auth::add_hashed(&f.store, "dave", "Dave", String::new()).unwrap();
+        let file = |name: &str| {
+            let path = store::join(root, name);
+            fs::write(f.store.full(&path), b"fixture").unwrap();
+            (f.store.give_id(&path), path)
+        };
+        let (board, board_path) = file("Server Tasks.kanban");
+        let (doc, _) = file("Sub/Notes.docx");
+        let (secret, _) = file("Secret.txt");
+        let sub = store::join(root, "Sub");
+        let sub_id = f.store.give_folder_id(&sub);
+        let root_id = f.store.give_folder_id(root);
+
+        // Before anything is shared, only bob reaches it.
+        assert_eq!(Access::new(&f.store, true, Some(&carl)).file_role(&board), Role::None);
+
+        // bob shares the board (view) and the subfolder (edit) with carl, as from My files.
+        let bob = Access::new(&f.store, true, Some(&f.bob));
+        assert_eq!(bob.file_role(&board), Role::Owner);
+        sharing::update(&f.store, Item::File(&board), &board_path, &json!({"people": {"carl": "view"}}), bob.file_role(&board)).unwrap();
+        sharing::update(&f.store, Item::Folder(&sub_id), &sub, &json!({"people": {"carl": "edit"}}), bob.folder_role(&sub)).unwrap();
+        let bob = Access::new(&f.store, true, Some(&f.bob));
+        assert!(bob.my_file_share(&board, false).is_some(), "bob's Sharing view lists it");
+
+        let check = |store: &Store| {
+            let c = Access::new(store, true, Some(&carl));
+            assert_eq!(c.file_role(&board), Role::View);
+            assert!(c.file_listed(&board));
+            assert_eq!(c.folder_role(&sub), Role::Edit);
+            assert!(c.folder_listed(&sub));
+            assert_eq!(c.file_role(&doc), Role::Edit);
+            assert!(c.file_listed(&doc));
+            // Nothing beside it: not the sibling, not the folder above, not its path.
+            assert_eq!(c.file_role(&secret), Role::None);
+            assert!(!c.file_listed(&secret));
+            assert!(!c.file_paths.contains_key(&secret));
+            assert_eq!(c.folder_role(root), Role::None);
+            assert!(!c.folder_listed(root));
+            assert!(!c.folder_ids.contains_key(root));
+            assert_eq!(c.shown_folder(&sub), "Sub");
+            assert!(!c.shown_folder(&sub).contains("starbase-mounts"));
+            let (folders, files) = c.shared_roots();
+            assert_eq!((folders, files), (vec![sub.clone()], vec![board.clone()]));
+            // Not given to dave, and the server's owner gets nothing either.
+            for other in [&dave, &f.ann] {
+                let o = Access::new(store, true, Some(other));
+                for id in [&board, &doc, &secret] {
+                    assert_eq!(o.file_role(id), Role::None, "{} {id}", other.username);
+                    assert!(!o.file_listed(id));
+                }
+                assert_eq!(o.folder_role(&sub), Role::None);
+            }
+        };
+        check(&f.store);
+        // A restart (a fresh store on the same folder) keeps the shares.
+        check(&Store { root: f.store.root.clone(), keep: 2, spaces: true });
+
+        // Public link: works while on, stops when turned off.
+        crate::publiclink::update(&f.store, &board, &json!({"public": {"on": true}})).unwrap();
+        let token = crate::publiclink::describe(&f.store, &board)["token"].as_str().unwrap().to_string();
+        assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 200);
+        // The signed-out page names the file only, never the linked folder's path.
+        let page = crate::publiclink::serve(&f.store, &token, "", "");
+        let html = String::from_utf8_lossy(&page.body).to_string();
+        assert_eq!(page.code, 200);
+        let name = f.store.path_of(&board).unwrap().unwrap().rsplit('/').next().unwrap().to_string();
+        assert!(html.contains(&name) && !html.contains("starbase-mounts"), "{html}");
+        crate::publiclink::update(&f.store, &board, &json!({"public": {"on": false}})).unwrap();
+        assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 404);
+        crate::publiclink::update(&f.store, &board, &json!({"public": {"on": true}})).unwrap();
+        let token = crate::publiclink::describe(&f.store, &board)["token"].as_str().unwrap().to_string();
+
+        // Taken from bob: every share of it stops (and stays stopped), the link too.
+        take_folder(&f.store, root, Some("bob")).unwrap();
+        let c = Access::new(&f.store, true, Some(&carl));
+        for id in [&board, &doc, &secret] {
+            assert_eq!(c.file_role(id), Role::None);
+            assert!(!c.file_listed(id));
+        }
+        assert_eq!(c.folder_role(&sub), Role::None);
+        assert!(!sharing::get(&f.store, Item::File(&board)).is_shared());
+        assert!(!sharing::get(&f.store, Item::Folder(&sub_id)).is_shared());
+        assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 404);
+        assert_eq!(crate::publiclink::describe(&f.store, &board)["on"], false, "the link is removed, not paused");
+
+        // Given back (the same folder at the same place): nothing old comes back. No share, no
+        // link, carl reaches nothing, and the old address stays dead.
+        give_folder(&f.store, root, "change", "owner", Some("bob")).unwrap();
+        assert!(live_for_owner(&f.store, &board_path));
+        assert_eq!(crate::publiclink::serve(&f.store, &token, "download", "").code, 404);
+        assert!(!crate::publiclink::live_files(&f.store).contains(&board));
+        assert!(!sharing::get(&f.store, Item::File(&board)).is_shared());
+        assert!(!sharing::get(&f.store, Item::Folder(&sub_id)).is_shared());
+        let c = Access::new(&f.store, true, Some(&carl));
+        for id in [&board, &doc, &secret] {
+            assert_eq!(c.file_role(id), Role::None);
+        }
+        assert_eq!(c.shared_roots(), (vec![], vec![]));
+        let bob = Access::new(&f.store, true, Some(&f.bob));
+        assert!(bob.my_file_share(&board, crate::publiclink::live_files(&f.store).contains(&board)).is_none(), "bob's Sharing list is empty");
+        let _ = root_id;
     }
 
     #[test]

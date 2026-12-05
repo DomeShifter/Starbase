@@ -178,6 +178,29 @@ pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
     saved
 }
 
+/// Ends every share of a file or folder inside `root` (card 246: a linked folder taken from its
+/// owner), so nothing reaches it through an old share again.
+pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
+    let inside = |p: &String| crate::mounts::within(p, root);
+    let files: std::collections::HashSet<String> = store.index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
+    let folders: std::collections::HashSet<String> = store.folder_index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
+    let mut all = load(store);
+    let mut changed = false;
+    for (group, ids) in [("files", &files), ("folders", &folders)] {
+        let Some(Value::Object(items)) = all.get_mut(group) else { continue };
+        let before = items.len();
+        items.retain(|id, _| !ids.contains(id));
+        changed |= items.len() != before;
+    }
+    if !changed {
+        return Ok(());
+    }
+    let saved = store.save_json(&path(store), &Value::Object(all));
+    bump_access_gen(&store.root);
+    crate::listcache::changed();
+    saved
+}
+
 /// The old per-file owner (from before everyone had a folder), for moving files home once.
 pub fn old_owner(store: &Store, file: &str) -> Option<String> {
     load(store).get("files")?.get(file)?.get("owner")?.as_str().map(str::to_string)
@@ -265,18 +288,51 @@ impl Access {
             .filter(|_| auth && store.spaces)
             .map(|u| crate::mounts::view_only_roots(store, &u.username).into_iter().filter(|r| private_roots.contains(r)).collect())
             .unwrap_or_default();
-        let allowed = |path: &str| !crate::mounts::private_path(path) || private_roots.iter().any(|root| crate::mounts::within(path, root));
+        // Someone else's linked folder (card 246): only what is shared with me (by name or by
+        // link) shows, and only while its owner still holds the folder; nothing beside it.
+        let me = user.filter(|_| auth).map_or("", |u| u.username.as_str());
+        let files = group("files");
+        let by_id = group("folders");
+        let gives_me = |s: &Share| s.link != Role::None || (!me.is_empty() && s.people.iter().any(|(p, r)| p == me && *r > Role::None));
+        let mut owners: HashMap<String, Vec<String>> = HashMap::new();
+        let mut live = |path: &str| {
+            let roots = owners.entry(crate::store::space_of(path).to_string()).or_insert_with(|| crate::mounts::owner_roots(store, path));
+            roots.iter().any(|root| crate::mounts::within(path, root))
+        };
+        let shared_folders: Vec<String> = if store.spaces {
+            store
+                .folder_index()
+                .iter()
+                .filter(|(id, p)| crate::mounts::private_path(p) && by_id.get(*id).is_some_and(gives_me) && live(p))
+                .map(|(_, p)| p.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let index = store.index();
+        let shared_files: std::collections::HashSet<String> = if store.spaces {
+            files
+                .iter()
+                .filter(|(id, s)| gives_me(s) && index.get(*id).is_some_and(|p| crate::mounts::private_path(p) && live(p)))
+                .map(|(id, _)| id.clone())
+                .collect()
+        } else {
+            Default::default()
+        };
+        let allowed = |path: &str| {
+            !crate::mounts::private_path(path)
+                || private_roots.iter().any(|root| crate::mounts::within(path, root))
+                || shared_folders.iter().any(|root| crate::mounts::within(path, root))
+        };
         let folder_ids: HashMap<String, String> =
             store.folder_index().iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
-        let by_id = group("folders");
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
         let mut hidden = crate::photos::locked::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
-        let file_paths = store
-            .index()
+        let file_paths = index
             .iter()
             .map(|(id, p)| (id.clone(), p.clone()))
             .filter(|(id, p)| {
-                if !allowed(p) {
+                if !allowed(p) && !shared_files.contains(id) {
                     hidden.insert(id.clone());
                 }
                 !hidden.contains(id)
@@ -285,7 +341,7 @@ impl Access {
         Access {
             auth,
             user: user.cloned(),
-            files: group("files"),
+            files,
             folders,
             folder_ids,
             file_paths,
@@ -342,8 +398,11 @@ impl Access {
                 Role::View
             } else if self.private_roots.iter().any(|root| crate::mounts::within(relpath, root)) {
                 Role::Owner
-            } else {
+            } else if self.user.is_none() {
                 Role::None
+            } else {
+                // Someone else's linked folder: only its shares count, never the server owner's rights.
+                self.role_from(self.shares_above(relpath).cloned(), false)
             };
         }
         if self.admin() {
@@ -374,6 +433,14 @@ impl Access {
         if self.hidden.contains(file) {
             return Role::None;
         }
+        if let Some(path) = self.file_paths.get(file).filter(|p| crate::mounts::private_path(p) && !self.in_given_folder(p)) {
+            // Someone else's linked folder (card 246): only its shares count.
+            if self.user.is_none() {
+                return Role::None;
+            }
+            let own = self.files.get(file).cloned().into_iter();
+            return self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false);
+        }
         if self.admin() {
             return Role::Owner;
         }
@@ -402,7 +469,8 @@ impl Access {
     /// in). A file opened only through its link isn't listed, as in Drive.
     pub fn file_listed(&self, file: &str) -> bool {
         let Some(path) = self.file_paths.get(file) else { return false };
-        if self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path) {
+        let elsewhere = crate::mounts::private_path(path) && !self.in_given_folder(path);
+        if !elsewhere && (self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path)) {
             return true;
         }
         let own = self.files.get(file).cloned().into_iter();
@@ -411,8 +479,9 @@ impl Access {
 
     pub fn folder_listed(&self, relpath: &str) -> bool {
         if crate::mounts::private_path(relpath) {
-            // The owner and anyone it was given to (Can view too) list its subfolders.
-            return self.folder_role(relpath) > Role::None;
+            // The owner and anyone it was given to (Can view too) list its subfolders; anyone
+            // else only what is shared with them by name (card 246).
+            return self.in_given_folder(relpath) || self.role_from(self.shares_above(relpath).cloned(), true) > Role::None;
         }
         if self.admin() || crate::store::space_of(relpath) == self.me() {
             return true;
@@ -424,7 +493,8 @@ impl Access {
     /// as it is; a folder shared with me starts at the shared folder's own name, so the path above
     /// it (whose space, which folders) is never shown.
     pub fn shown_folder(&self, relpath: &str) -> String {
-        if self.admin() || crate::store::space_of(relpath) == self.me() {
+        let elsewhere = crate::mounts::private_path(relpath) && !self.in_given_folder(relpath);
+        if !elsewhere && (self.admin() || crate::store::space_of(relpath) == self.me()) {
             return relpath.to_string();
         }
         let me = self.me();
@@ -467,7 +537,7 @@ impl Access {
 
     fn my_share(&self, path: &str, share: Option<&Share>, public: bool) -> Option<Value> {
         let me = self.me();
-        if me.is_empty() || crate::store::space_of(path) != me || crate::mounts::private_path(path) {
+        if me.is_empty() || crate::store::space_of(path) != me || (crate::mounts::private_path(path) && !self.in_given_folder(path)) {
             return None;
         }
         let people: Vec<Value> =
@@ -559,9 +629,6 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
 /// Errors are (HTTP status, message): 403 for a rule, 400 for a bad request.
 pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role) -> Result<Vec<String>, (u16, String)> {
     use starbase_design::share_rule::{self, OwnerOnly};
-    if crate::mounts::private_path(relpath) {
-        return Err((400, "Files and folders on account mounts are private.".into()));
-    }
     let me = you.shared().unwrap_or_default();
     let owner_side = you == Role::Owner;
     let refuse = |m: &str| (403u16, m.to_string());
