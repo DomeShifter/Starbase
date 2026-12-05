@@ -1117,6 +1117,7 @@ pub(super) fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<Strin
 
 /// What a regroup decided for each loose face: (face, person it joins, person offered, group).
 pub type Plan = Vec<(i64, Option<i64>, Option<i64>, Option<i64>)>;
+pub type PlanRow = (i64, Option<i64>, Option<i64>, Option<i64>);
 
 /// Groups the loose faces the way a first scan does, then matches them to people: a face joins
 /// its best person (at [`Thresholds::auto`]) unless it is in a group of two or more that, on
@@ -1323,7 +1324,7 @@ pub struct Applied {
 /// Writes one chunk of a plan in one transaction. Only rows that are still loose or put with a
 /// person automatically (faces changed by someone since the snapshot are left alone) AND whose
 /// values differ from the plan are written.
-fn apply_chunk(ix: &Index, rows: &[(i64, Option<i64>, Option<i64>, Option<i64>)], first: bool, last: bool) -> rusqlite::Result<usize> {
+fn apply_chunk(ix: &Index, rows: &[PlanRow], first: bool, last: bool) -> rusqlite::Result<usize> {
     let c = conn(ix);
     c.execute_batch("SAVEPOINT regroup")?;
     let r = (|| {
