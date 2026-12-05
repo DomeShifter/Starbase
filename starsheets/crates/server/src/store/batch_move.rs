@@ -1,0 +1,216 @@
+//! Card 189 slice 4: many files moved as one job. `POST api/files/batch {"op": "move",
+//! "folder": "ann/Box", "ids": […]}`, or per item `"items": [{"id", "folder", "from", "as"}, …]`
+//! (an Undo: each file back to its own old folder under its exact old name, if it is still where
+//! the move left it, as one Move with `?from=&as=` does).
+//!
+//! Each item follows the single Move rule: the same folder changes nothing, a taken name gets the
+//! next numbered one (or, with `as`, fails alone), a file being moved or a folder being moved into
+//! refuses. Same-disk items are renames, chunked like the batch Bin: per chunk every target name
+//! is claimed first and written to the job record (`pending`), then the renames, then index.json
+//! once. Items going to another disk are handed to the existing transfer jobs, never more than
+//! [`MAX_RUNNING`] of this job's at once (the job waits between chunks for a place).
+//!
+//! Every result carries `from`, `path` and an `undo` item ready to send back in a move batch.
+
+use super::*;
+use crate::store::transfer::MAX_RUNNING;
+
+/// How long the job waits for one of its transfers to finish before it tries again.
+pub(super) const WAIT_FOR_TRANSFER: std::time::Duration = std::time::Duration::from_millis(200);
+
+fn result(fid: &str, from: &str, to: &str) -> Value {
+    json!({"from": from, "path": to, "name": base_of(to),
+        "undo": {"id": fid, "folder": parent_of(from), "from": to, "as": base_of(from)}})
+}
+
+impl Store {
+    /// Records a move job: `moves` = id -> {"folder", "from"?, "as"?}; `refused` as for Bin.
+    pub(crate) fn create_move(&self, who: &str, ids: &[String], moves: Map<String, Value>, refused: &Map<String, Value>) -> io::Result<String> {
+        self.new_batch(who, "move", ids, refused, json!({"moves": moves}))
+    }
+
+    /// This job's transfers that are still running.
+    fn open_transfers(&self, results: &Map<String, Value>) -> usize {
+        let all = self.load_transfers();
+        results.values().filter_map(|r| r["transfer"].as_str()).filter(|t| all.get(*t).is_some_and(|r| s(r, "state") != "closed")).count()
+    }
+
+    /// One chunk of a move job (under the store lock). Returns where the next step starts (less
+    /// than the chunk's end when it waits for a transfer place), or None (tests: stopped dead).
+    pub(super) fn move_chunk(&self, id: &str, rec: &mut Value, ids: &[String], next: usize) -> io::Result<Option<usize>> {
+        let who = s(rec, "who").to_string();
+        let moves = rec["moves"].as_object().cloned().unwrap_or_default();
+        let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
+        let mut results = rec["results"].as_object().cloned().unwrap_or_default();
+        let mut index = self.load_index();
+        let mut running = self.open_transfers(&results);
+        let mut across: HashMap<(PathBuf, String), bool> = HashMap::new();
+        let mut planned: Vec<(String, String, String)> = Vec::new();
+        let mut stop = None;
+        for (k, fid) in ids.iter().enumerate() {
+            if failed.contains_key(fid) || results.contains_key(fid) {
+                continue;
+            }
+            let item = &moves[fid.as_str()];
+            let r = (|| -> R<Option<(String, String)>> {
+                let path = index.get(fid).filter(|p| self.full(p).is_file()).cloned().ok_or_else(|| Bad::new(404, "It is no longer there."))?;
+                let q: HashMap<String, String> = item["from"].as_str().map(|f| ("from".to_string(), f.to_string())).into_iter().collect();
+                still_at(&path, &q)?;
+                let folder = rel(item["folder"].as_str())?;
+                self.need_folder(&folder)?;
+                if folder == parent_of(&path) {
+                    return Ok(Some((path.clone(), path)));
+                }
+                self.not_busy(&path)?;
+                self.not_busy_into(&folder)?;
+                let fpath = self.full(&path);
+                let parent = fpath.parent().map(Path::to_path_buf).unwrap_or_default();
+                let cross = *across.entry((parent, folder.clone())).or_insert_with(|| crosses(&fpath, &self.full(&folder)));
+                if cross && running >= MAX_RUNNING {
+                    return Ok(None); // waits for a place; nothing claimed yet
+                }
+                let name = match item["as"].as_str() {
+                    Some(want) => {
+                        let (stem, ext) = renamed(&base_of(&path), &clean_name(Some(want)));
+                        self.claim_exact(&folder, &stem, &ext, None)?
+                    }
+                    None => {
+                        let (stem, ext) = split_existing(&base_of(&path));
+                        self.claim_name(&folder, &stem, &ext, None)?
+                    }
+                };
+                let target = join(&folder, &name);
+                if cross {
+                    // Across disks: a transfer job (card 179); the id follows when it lands.
+                    let Reply::Json(v, _) = self.job_on_claim(false, &path, &target, &[("who".to_string(), who.clone())].into())? else {
+                        return Err(Bad::new(500, "no transfer job"));
+                    };
+                    running += 1;
+                    let mut r = result(fid, &path, &target);
+                    r["transfer"] = v["job"].clone();
+                    results.insert(fid.clone(), r);
+                    return Ok(Some((String::new(), String::new())));
+                }
+                planned.push((fid.clone(), path.clone(), target.clone()));
+                Ok(Some((String::new(), String::new())))
+            })();
+            match r {
+                Ok(None) => {
+                    stop = Some(next + k);
+                    break;
+                }
+                Ok(Some((from, to))) if !from.is_empty() => {
+                    results.insert(fid.clone(), result(fid, &from, &to));
+                }
+                Ok(Some(_)) => {}
+                Err(b) => {
+                    failed.insert(fid.clone(), json!(b.msg));
+                }
+            }
+        }
+        rec["pending"] = Value::Object(planned.iter().map(|(f, from, to)| (f.clone(), json!([from, to]))).collect());
+        rec["failed"] = Value::Object(failed.clone());
+        rec["results"] = Value::Object(results.clone());
+        rec["chunk"] = json!(true);
+        self.save_batch(id, rec)?;
+        let mut moved: Vec<(String, String)> = Vec::new();
+        for (fid, from, to) in planned {
+            let src = self.full(&from);
+            match with_sidecar(&src, &sidecar_of(&src), &self.full(&to), false) {
+                Ok(()) => {
+                    index.insert(fid.clone(), to.clone());
+                    results.insert(fid.clone(), result(&fid, &from, &to));
+                    moved.push((fid, to));
+                }
+                Err(b) => {
+                    failed.insert(fid, json!(b.msg));
+                }
+            }
+        }
+        #[cfg(test)]
+        if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
+            return Ok(None);
+        }
+        if !moved.is_empty() {
+            self.save_index(&index)?;
+        }
+        rec["failed"] = Value::Object(failed);
+        rec["results"] = Value::Object(results);
+        rec["waiting"] = json!(stop.is_some());
+        // Activity (Details): "moved it" per file, with its folder, as a single Move writes it.
+        let mut by_folder: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (fid, to) in moved {
+            by_folder.entry(parent_of(&to)).or_default().push(fid);
+        }
+        for (folder, fids) in by_folder {
+            crate::activity::note_many(self, &fids, &who, "moved", &folder);
+        }
+        Ok(Some(stop.unwrap_or(next + ids.len())))
+    }
+
+    /// At start: a move chunk cut off by a restart. Moved before the stop: its id follows it now.
+    /// Not moved: the claimed name is freed and the next step tries it again.
+    pub(super) fn recover_move_chunk(&self, rec: &mut Value) -> io::Result<()> {
+        let mut index = self.load_index();
+        let mut results = rec["results"].as_object().cloned().unwrap_or_default();
+        let mut changed = false;
+        for (fid, p) in rec["pending"].as_object().cloned().unwrap_or_default() {
+            let (Some(from), Some(to)) = (p[0].as_str(), p[1].as_str()) else { continue };
+            if self.full(from).symlink_metadata().is_ok() {
+                self.free_reserved(to);
+            } else if self.full(to).symlink_metadata().is_ok() {
+                index.insert(fid.clone(), to.to_string());
+                results.insert(fid.clone(), result(&fid, from, to));
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_index(&index)?;
+        }
+        rec["results"] = Value::Object(results);
+        rec.as_object_mut().map(|o| o.remove("pending"));
+        rec["chunk"] = json!(false);
+        Ok(())
+    }
+
+    /// POST files/batch with `{"op": "move", "folder": f, "ids": […]}` and/or
+    /// `"items": [{"id", "folder"?, "from"?, "as"?}, …]`. `refused` comes from main.rs.
+    pub(super) fn start_move(&self, who: &str, q: &HashMap<String, String>, v: &Value) -> R<Reply> {
+        let (ids, moves) = move_items(v);
+        if ids.is_empty() {
+            return Err(Bad::new(400, "no ids"));
+        }
+        if ids.len() > BATCH_MAX {
+            return Err(Bad::new(413, format!("at most {BATCH_MAX} at once")));
+        }
+        if moves.values().any(|m| m["folder"].as_str().unwrap_or("").is_empty()) {
+            return Err(Bad::new(400, "which folder?"));
+        }
+        let refused: Map<String, Value> = qs(q, "refused").and_then(|r| serde_json::from_str(r).ok()).unwrap_or_default();
+        let id = self.create_move(who, &ids, moves, &refused)?;
+        self.spawn_batch(&id);
+        Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))
+    }
+}
+
+/// A move batch's items: ids in order, and id -> {"folder", "from"?, "as"?} (an item's own
+/// folder, else the request's). Used by main.rs's permission check too.
+pub(crate) fn move_items(v: &Value) -> (Vec<String>, Map<String, Value>) {
+    let top = v["folder"].as_str().unwrap_or("");
+    let (mut ids, mut moves) = (Vec::new(), Map::new());
+    let plain = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|i| json!({"id": i}));
+    let items = v["items"].as_array().into_iter().flatten().filter(|i| i["id"].is_string()).cloned();
+    for mut it in plain.chain(items) {
+        let fid = it["id"].as_str().unwrap_or("").to_string();
+        if fid.is_empty() || moves.contains_key(&fid) {
+            continue;
+        }
+        if !it["folder"].is_string() {
+            it["folder"] = json!(top);
+        }
+        it.as_object_mut().map(|o| o.remove("id"));
+        ids.push(fid.clone());
+        moves.insert(fid, it);
+    }
+    (ids, moves)
+}

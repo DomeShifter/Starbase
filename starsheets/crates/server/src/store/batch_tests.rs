@@ -361,3 +361,183 @@ fn restore_many_cancel_and_restarts_leave_each_item_in_one_place() {
     assert!(store.load_json(&store.bin_index_path()).is_empty());
     let _ = fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------------------- slice 4: move many
+
+fn move_job(store: &Store, ids: &[String], folder: &str) -> String {
+    let moves: Map<String, Value> = ids.iter().map(|i| (i.clone(), json!({"folder": folder}))).collect();
+    store.create_move("ann", ids, moves, &Map::new()).unwrap()
+}
+
+/// One Move the way the Drive sends it (POST files/<id>/move?folder=…).
+fn move_one(store: &Store, fid: &str, folder: &str) -> u16 {
+    let p: Vec<String> = ["files", fid, "move"].iter().map(|s| s.to_string()).collect();
+    let q: HashMap<String, String> = [("folder".to_string(), folder.to_string())].into();
+    match store.route("POST", &p, &q, None, b"") {
+        Ok(_) => 200,
+        Err(b) => b.code,
+    }
+}
+
+/// Every file under `ann/` (path, size), sorted: what a listing shows.
+fn listing(store: &Store) -> Vec<(String, u64)> {
+    let mut out: Vec<(String, u64)> = store.load_index().values().map(|p| (p.clone(), store.full(p).metadata().map_or(0, |m| m.len()))).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn five_thousand_moved_within_a_disk_in_25_chunks_of_one_save() {
+    let (dir, store, ids) = library(50_000);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    let pick: Vec<String> = ids.iter().step_by(10).cloned().collect();
+    let id = move_job(&store, &pick, "ann/Box");
+    SAVES.with(|c| c.set(0));
+    let t = std::time::Instant::now();
+    let steps = run(&store, &id);
+    eprintln!("moved 5,000 of 50,000 in {:?}", t.elapsed());
+    assert_eq!((steps, SAVES.with(std::cell::Cell::get)), (25, 25), "one index.json save per chunk");
+    let rec = job(&store, &id);
+    let status = store.batch_status(&id, &rec);
+    assert_eq!((s(&rec, "state"), status["moved"].as_u64(), status["failed"].clone()), ("done", Some(5_000), json!([])));
+    let index = store.load_index();
+    for (i, fid) in pick.iter().enumerate() {
+        let p = &index[fid];
+        assert_eq!(p, &format!("ann/Box/p{}.jpg", i * 10));
+        assert!(store.full(p).is_file());
+    }
+    assert_eq!(index.len(), 50_000, "no id lost or added");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_move_job_lists_the_same_as_moving_one_by_one() {
+    let (dir_a, one, ids) = library(600);
+    let (dir_b, many, _) = library(600);
+    for st in [&one, &many] {
+        fs::create_dir_all(st.full("ann/Box")).unwrap();
+        // A name already there: both ways give the next numbered name.
+        fs::write(st.full("ann/Box/p0.jpg"), b"old").unwrap();
+    }
+    let ids_many: Vec<String> = {
+        let index = many.load_index();
+        let mut v: Vec<(String, String)> = index.into_iter().filter(|(_, p)| p.starts_with("ann/Pics/")).map(|(i, p)| (p, i)).collect();
+        v.sort();
+        v.into_iter().map(|(_, i)| i).step_by(2).collect()
+    };
+    for fid in ids.iter().step_by(2) {
+        assert_eq!(move_one(&one, fid, "ann/Box"), 200, "single Move still works");
+    }
+    let id = move_job(&many, &ids_many, "ann/Box");
+    run(&many, &id);
+    assert_eq!(listing(&one), listing(&many));
+    assert!(many.full("ann/Box/p0 (2).jpg").is_file());
+    let _ = fs::remove_dir_all(dir_a);
+    let _ = fs::remove_dir_all(dir_b);
+}
+
+#[test]
+fn a_refused_id_or_folder_fails_alone_and_undo_puts_every_item_back() {
+    let (dir, store, ids) = library(450);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    let before = store.load_index();
+    let mut moves: Map<String, Value> = ids.iter().map(|i| (i.clone(), json!({"folder": "ann/Box"}))).collect();
+    moves.insert(ids[1].clone(), json!({"folder": "ann/Nowhere"}));
+    moves.insert(ids[2].clone(), json!({"folder": "ann/Box", "from": "ann/Pics/000/elsewhere.jpg"}));
+    let mut all = ids.clone();
+    all.push("not-an-id".into());
+    moves.insert("not-an-id".into(), json!({"folder": "ann/Box"}));
+    let refused: Map<String, Value> = [(ids[0].clone(), json!("You can only view that."))].into_iter().collect();
+    let id = store.create_move("ann", &all, moves, &refused).unwrap();
+    run(&store, &id);
+    let status = store.batch_status(&id, &job(&store, &id));
+    let why = |f: &str| status["failed"].as_array().unwrap().iter().find(|x| x["id"] == f).map(|x| s(x, "why").to_string());
+    assert_eq!(why(&ids[0]).as_deref(), Some("You can only view that."));
+    assert_eq!(why(&ids[1]).as_deref(), Some("no such folder"));
+    assert!(why(&ids[2]).unwrap().contains("has been moved or renamed since"));
+    assert_eq!(why("not-an-id").as_deref(), Some("It is no longer there."));
+    assert_eq!(status["moved"].as_u64(), Some(446));
+    for f in &ids[..3] {
+        assert_eq!(store.load_index()[f], before[f], "a failed item stays where it was");
+    }
+    // Undo: the results' own undo items, as one move job.
+    let undo: Vec<Value> = status["results"].as_array().unwrap().iter().map(|r| r["undo"].clone()).collect();
+    let (back_ids, back) = moves::move_items(&json!({"items": undo}));
+    // Someone used one old name meanwhile: that item fails alone, the rest go back.
+    let taken = &back_ids[5];
+    fs::write(store.full(&before[taken]), b"new").unwrap();
+    let id = store.create_move("ann", &back_ids, back, &Map::new()).unwrap();
+    run(&store, &id);
+    let status = store.batch_status(&id, &job(&store, &id));
+    assert_eq!(status["moved"].as_u64(), Some(445));
+    assert!(status["failed"][0]["why"].as_str().unwrap().contains("is there now"));
+    let index = store.load_index();
+    for f in ids.iter().filter(|f| *f != taken) {
+        assert_eq!(index[f], before[f], "back at its exact old place and name");
+        assert!(store.full(&index[f]).is_file());
+    }
+    assert_eq!(fs::read_dir(store.full("ann/Box")).unwrap().count(), 1, "only the item whose name was taken");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_move_job_cut_off_inside_a_chunk_finishes_after_a_restart() {
+    let (dir, store, ids) = library(500);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    let id = move_job(&store, &ids, "ann/Box");
+    assert!(store.batch_step(&id).unwrap());
+    CRASH_AFTER_RECORD.with(|c| c.set(true));
+    store.batch_step(&id).unwrap();
+    CRASH_AFTER_RECORD.with(|c| c.set(false));
+    let rec = job(&store, &id);
+    assert_eq!((rec["chunk"].clone(), rec["pending"].as_object().map(Map::len)), (json!(true), Some(BIN_CHUNK)));
+    // One of the cut-off chunk's renames never happened: its claimed name is freed.
+    let (fid, p) = rec["pending"].as_object().unwrap().iter().next().map(|(k, v)| (k.clone(), v.clone())).unwrap();
+    fs::rename(store.full(p[1].as_str().unwrap()), store.full(p[0].as_str().unwrap())).unwrap();
+    fs::write(store.full(p[1].as_str().unwrap()), b"").unwrap();
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.recover_batches();
+    }
+    let rec = wait_closed(&store, &id);
+    let status = store.batch_status(&id, &rec);
+    assert_eq!((status["moved"].as_u64(), status["failed"].clone()), (Some(500), json!([])));
+    let index = store.load_index();
+    for f in &ids {
+        assert!(index[f].starts_with("ann/Box/") && store.full(&index[f]).is_file(), "{f} at {}", index[f]);
+    }
+    assert!(index[&fid].starts_with("ann/Box/p"));
+    assert_eq!(fs::read_dir(store.full("ann/Box")).unwrap().count(), 500, "no stray claimed names");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cross_disk_items_become_transfer_jobs_two_at_a_time() {
+    let (dir, store, ids) = library(5);
+    fs::create_dir_all(store.full("ann/Box")).unwrap();
+    let id = move_job(&store, &ids, "ann/Box");
+    FORCE_CROSS.with(|c| c.set(true));
+    let t = std::time::Instant::now();
+    let mut most = 0;
+    while store.batch_step(&id).unwrap() {
+        let rec = job(&store, &id);
+        let open = store.open_transfers(rec["results"].as_object().unwrap());
+        most = most.max(open);
+        assert!(t.elapsed().as_secs() < 60, "still waiting");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    FORCE_CROSS.with(|c| c.set(false));
+    assert!(most <= transfer::MAX_RUNNING, "never more than two of this job's transfers at once ({most})");
+    let rec = job(&store, &id);
+    let results = rec["results"].as_object().unwrap();
+    assert!(results.values().all(|r| r["transfer"].is_string()), "each item handed to a transfer job");
+    while store.open_transfers(results) > 0 {
+        assert!(t.elapsed().as_secs() < 60, "transfers still running");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let index = store.load_index();
+    for f in &ids {
+        assert!(index[f].starts_with("ann/Box/") && store.full(&index[f]).is_file(), "{f} landed at {}", index[f]);
+    }
+    let _ = fs::remove_dir_all(dir);
+}
