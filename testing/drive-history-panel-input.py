@@ -53,10 +53,14 @@ def reach_menu(s, name):
     """At 640 the Drive panel is a bottom sheet taller than the window: wheel it until the target shows."""
     for _ in range(12):
         y = (s.snapshot().get("targets") or {}).get(name)
-        if y and (480 if WIDTH <= 700 else 0) < y[1] < 770:
-            return
+        if y and (560 if WIDTH <= 700 else 0) < y[1] < 770:
+            time.sleep(0.7)  # let the scroll animation settle, then confirm the target did not move out of the sheet
+            y2 = (s.snapshot().get("targets") or {}).get(name)
+            if y2 and abs(y2[1] - y[1]) < 2:
+                return
+            continue
         s._at(WIDTH // 2, 750)  # over the rows (the sheet starts near y=470; a wheel over its tabs scrolls nothing)
-        up = bool(y) and y[1] <= 480  # target scrolled above the sheet: wheel back up, not down
+        up = bool(y) and y[1] <= 560  # target scrolled above the sheet: wheel back up, not down
         subprocess.run(["xdotool", "click", "--repeat", "1" if up else "3", "--delay", "80", "4" if up else "5"], check=True); time.sleep(0.5)
 
 
@@ -148,8 +152,13 @@ def run(base, testn):
                     s.click_text("history:menu:name"); time.sleep(1)
                     subprocess.run(["xdotool", "type", "--delay", "40", "First try"]); s.shot(f"{br}-{theme}-naming"); s.key("Return"); time.sleep(2)
                     s.shot(f"{br}-{theme}-named")
-                    rows = s.snapshot("home.versions") or []
-                    rec(br, f"{theme}: named", any(r.endswith("First try") for r in rows), rows)
+                    for _ in range(12):
+                        rows = s.snapshot("home.versions") or []
+                        if any(r.endswith("First try") for r in rows):
+                            break
+                        time.sleep(1)
+                    api = [v.get("name") for v in s.pg.request.get(f"{s.base}/api/files/{fid}/history?limit=10").json().get("versions", [])]
+                    rec(br, f"{theme}: named", any(r.endswith("First try") for r in rows), (rows, "api", api))
                     reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(1)
                     s.click_text("history:menu:restore"); time.sleep(3)
                     body = s.pg.request.get(f"{s.base}/api/files/{fid}").body()
