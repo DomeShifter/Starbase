@@ -178,6 +178,39 @@ thread_local! {
     static FAKE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
+/// Whether the loading screen is dark: the head script in each app's index.html puts `sb-dark` on
+/// `<html>` from the saved choice, the computer's setting, and Photos (always dark). An app starts in
+/// this look so its first frame matches the loading screen, with no light frame in between (card 256).
+pub fn page_starts_dark() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+            .is_some_and(|e| e.class_name().split_whitespace().any(|c| c == "sb-dark"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+/// Takes the loading screen away once the app has painted its first frame (card 256). Removing it as
+/// soon as the app has started showed the bare page for a moment before the first frame. eframe asks for
+/// its first frame when it starts, so two animation frames later that frame is on screen.
+#[cfg(target_arch = "wasm32")]
+pub fn remove_after_first_paint(el: web_sys::Element) {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        el.remove();
+        return;
+    };
+    let again = window.clone();
+    let second = wasm_bindgen::closure::Closure::once_into_js(move || el.remove());
+    let first = wasm_bindgen::closure::Closure::once_into_js(move || {
+        let _ = again.request_animation_frame(second.unchecked_ref());
+    });
+    let _ = window.request_animation_frame(first.unchecked_ref());
+}
+
 /// Pretends the computer is set to dark (true) or light (false); None stops pretending. For tests.
 pub fn fake_system(dark: Option<bool>) {
     FAKE.with(|c| c.set(dark));
@@ -191,9 +224,20 @@ pub fn observe(system_dark: Option<bool>) {
     }
 }
 
-/// Whether the computer is set to dark, as last observed (light until known).
+/// Whether the computer is set to dark, as last observed (the browser's media query until then).
 pub fn system_dark() -> bool {
-    FAKE.with(|c| c.get()).or_else(|| SEEN.with(|c| c.get())).unwrap_or(false)
+    FAKE.with(|c| c.get()).or_else(|| SEEN.with(|c| c.get())).unwrap_or_else(browser_dark)
+}
+
+/// The browser's own answer before egui has passed one on (the first frame), so a computer set to dark
+/// does not start light (card 256). Light off the browser.
+fn browser_dark() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten()).is_some_and(|m| m.matches())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    false
 }
 
 #[cfg(test)]

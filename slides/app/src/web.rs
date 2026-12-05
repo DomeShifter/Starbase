@@ -126,7 +126,8 @@ pub fn start() {
         }
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
-                Ok(()) => el.remove(),
+                // After the first frame is on screen, so the bare page never shows between the two (card 256).
+                Ok(()) => starbase_design::scheme::remove_after_first_paint(el),
                 Err(e) => el.set_inner_html(&format!("<p>Starbase Slides failed to start: {e:?}</p><p>A browser with WebGL2 is required.</p>")),
             }
         }
@@ -170,6 +171,13 @@ struct WebShell {
 }
 
 impl eframe::App for WebShell {
+    /// What shows wherever a frame draws nothing: the panel colour of the current look. eframe's
+    /// default is a near-black grey, which flashed dark between the light loading screen and the
+    /// page (card 256).
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(bridge) = &self.bridge {
             bridge.open_files(&mut self.app);

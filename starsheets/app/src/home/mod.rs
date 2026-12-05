@@ -1197,7 +1197,9 @@ impl Home {
     /// while the photo editor is open, whichever app opened it (card 178: the editor is always dark,
     /// so from a light Drive its labels were dark-on-dark). Closing it puts the host's look back.
     fn wants_dark(&self, photo_folder: bool) -> bool {
-        photo_folder || theme::drive_dark() || self.photos.editor.is_some()
+        // Photos asked for in the address but not open yet (the list is still loading): already dark, so a
+        // dark loading screen does not flash light on the way into Photos (card 256).
+        photo_folder || theme::drive_dark() || self.photos.editor.is_some() || self.open_app.as_deref() == Some("photos")
     }
 
     fn photo_folder(&self) -> Option<String> {
