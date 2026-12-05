@@ -53,10 +53,11 @@ def reach_menu(s, name):
     """At 640 the Drive panel is a bottom sheet taller than the window: wheel it until the target shows."""
     for _ in range(12):
         y = (s.snapshot().get("targets") or {}).get(name)
-        if y and 0 < y[1] < 770:
+        if y and (480 if WIDTH <= 700 else 0) < y[1] < 770:
             return
         s._at(WIDTH // 2, 750)  # over the rows (the sheet starts near y=470; a wheel over its tabs scrolls nothing)
-        subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "80", "5"], check=True); time.sleep(0.5)
+        up = bool(y) and y[1] <= 480  # target scrolled above the sheet: wheel back up, not down
+        subprocess.run(["xdotool", "click", "--repeat", "1" if up else "3", "--delay", "80", "4" if up else "5"], check=True); time.sleep(0.5)
 
 
 def load_more(s, rec, br, theme, fid, name):
