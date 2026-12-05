@@ -153,15 +153,17 @@ def run(testn, theme, widths):
                     s.open("sheets", path=f"/?file={fid}&test"); time.sleep(3)
                     s.click_text("save-icon", settle=2)
                     poll(lambda: dig(hist(), "open") is True, 30)
+                    poll(lambda: len(dig(hist(), "versions", default=[])) > 0, 30)
                     n0 = len(dig(hist(), "versions", default=[]))
-                    check("history:load-more" in targets(), f"{tag} Load more button shown ({n0} rows)")
-                    # the button sits at the foot of the (scrolling) list: wheel the panel until it is on screen
+                    # the button sits at the foot of the (scrolling) list: wheel the panel until it is on screen, then really click it
+                    yy = None
                     for _ in range(80):
                         s.pg.mouse.move(w - 150, 400)
                         yy = (s.snapshot("targets") or {}).get("history:load-more")
                         if yy and 0 < yy[1] < 780:
                             break
                         s.pg.mouse.wheel(0, 1500); time.sleep(0.5)
+                    check(bool(yy) and 0 < yy[1] < 780, f"{tag} Load more reached by wheel ({n0} rows, y={yy})")
                     s.click_text("history:load-more", settle=3)
                     check(poll(lambda: len(dig(hist(), "versions", default=[])) > n0, 30), f"{tag} Load more adds older versions")
                     s.shot(f"loadmore-{br}-{w}")
