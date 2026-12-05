@@ -56,6 +56,11 @@ impl Sort {
     }
 }
 
+/// How long the ring round the faces to check shows after "N to check".
+const FLASH_SECS: f64 = 1.5;
+/// The ring's colour (amber, like the warning on the button).
+const FLASH_RING: egui::Color32 = egui::Color32::from_rgb(255, 193, 7);
+
 /// The person page's tab, the Faces tab's sort and the pages of faces it holds.
 #[derive(Default)]
 pub struct Pages {
@@ -76,6 +81,10 @@ pub struct Pages {
     pub failed: bool,
     /// A scroll position to go to next frame ("Jump to…", a sort change, "N to check").
     pub jump: Option<f32>,
+    /// "N to check" was just clicked: the grid starts a ring round the faces to check (set by `open_to_check`).
+    flash_asked: bool,
+    /// The ring round the first `to_check` faces shows until this (egui time).
+    flash_until: Option<f64>,
     pub jump_text: String,
     /// The "where am I" bubble's words and until when it shows (egui time).
     bubble: Option<(String, f64)>,
@@ -129,6 +138,16 @@ impl Pages {
     pub fn open_to_check(&mut self) {
         self.tab = FACES;
         self.set_sort(Sort::Sure);
+        self.flash_asked = true;
+    }
+
+    /// The grid asks each frame: is the ring up now? A click starts 1.5 s from this frame.
+    fn flashing(&mut self, now: f64) -> bool {
+        if std::mem::take(&mut self.flash_asked) {
+            self.flash_until = Some(now + FLASH_SECS);
+        }
+        self.flash_until = self.flash_until.filter(|u| now < *u);
+        self.flash_until.is_some()
     }
 
     /// One page's answer (None: the ask failed).
@@ -200,7 +219,7 @@ impl Pages {
             "photos_total": self.photos_total, "to_check": self.to_check, "total": self.total, "held": self.held(),
             "pages": self.pages.keys().collect::<Vec<_>>(), "asking": self.asked.len(), "failed": self.failed,
             "rows_drawn": self.drawn.0, "faces_drawn": self.drawn.1, "seen_from": self.seen.0, "seen_to": self.seen.1,
-            "offset": self.offset, "bubble": self.bubble.as_ref().map(|b| &b.0)})
+            "offset": self.offset, "flash": self.flash_until.is_some() || self.flash_asked, "bubble": self.bubble.as_ref().map(|b| &b.0)})
     }
 }
 
@@ -405,6 +424,12 @@ impl PhotoMode {
         let mut seen = 0..0;
         let mut drawn = (0, 0);
         let mut top = 0.0_f32;
+        let now = ctx.input(|i| i.time);
+        let flash = self.alb.ppl.pages.flashing(now);
+        let check_n = self.alb.ppl.pages.to_check;
+        if flash {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         let out = area.show_viewport(ui, |ui, view| {
             top = view.min.y;
             let (_, all) = ui.allocate_space(vec2(width, content));
@@ -432,6 +457,9 @@ impl PhotoMode {
                     let shown = rect.intersect(ui.clip_rect());
                     if shown.height() >= FACE / 2.0 {
                         house::target(ctx, &format!("face:{i}"), shown);
+                    }
+                    if flash && i < check_n {
+                        p.circle_stroke(rect.center(), FACE / 2.0 - 2.0, egui::Stroke::new(4.0, FLASH_RING));
                     }
                     let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
                     house::target(ctx, &format!("people:face-select:{i}"), dot);
@@ -482,7 +510,6 @@ impl PhotoMode {
         // Where am I: while the scrollbar is dragged, or for a second after Page Up / Down, on
         // grids taller than five screens.
         let view_h = out.inner_rect.height();
-        let now = ctx.input(|i| i.time);
         let bar = Rect::from_min_max(pos2(out.inner_rect.right() - house::SCROLL_ROOM, out.inner_rect.top()), out.inner_rect.right_bottom());
         let dragging = ctx.input(|i| i.pointer.primary_down() && i.pointer.press_origin().is_some_and(|p| bar.contains(p)));
         let paged = ctx.input(|i| i.key_pressed(egui::Key::PageDown) || i.key_pressed(egui::Key::PageUp));
@@ -627,6 +654,30 @@ mod tests {
         p.open("8");
         p.open_to_check();
         assert_eq!((p.tab, p.sort), (FACES, Sort::Sure));
+    }
+
+    #[test]
+    fn to_check_from_photos_and_from_a_scrolled_faces_tab_jumps_to_the_top_and_rings_the_faces() {
+        // From Photos.
+        let mut p = Pages::default();
+        p.take_person(&json!({"faces_total": 300, "photos_total": 40, "to_check": 12}));
+        assert_eq!((p.tab, p.jump, p.flashing(1.0)), (PHOTOS, None, false));
+        p.open_to_check();
+        assert_eq!((p.tab, p.sort, p.jump), (FACES, Sort::Sure, Some(0.0)));
+        assert!(p.flashing(10.0), "the ring starts on the next frame");
+        assert!(p.flashing(11.4) && !p.flashing(11.6), "1.5 s, then gone");
+        // From a scrolled Faces tab on another sort: back to least sure first, top, ring again.
+        p.jump = None;
+        p.set_sort(Sort::New);
+        p.jump = None;
+        p.open_to_check();
+        assert_eq!((p.tab, p.sort, p.jump), (FACES, Sort::Sure, Some(0.0)));
+        assert!(p.flashing(20.0));
+        // Already on Faces and Sure and scrolled: still jumps to the top and rings.
+        p.jump = None;
+        p.open_to_check();
+        assert_eq!(p.jump, Some(0.0));
+        assert!(p.flashing(30.0));
     }
 
     #[test]
