@@ -244,6 +244,8 @@ def run(s, b, w, tag, seedno):
     check(not info.get("caption") and not j.get("details_added"), f"{pre}: Undo: kept copy has no added details ({info.get('caption')!r}, {j.get('details_added')})")
     # Keep again, then Info of the kept copy (the labelled copy is unticked again after Undo: tick it)
     gi, g = mine(s, tag)
+    if not check(g is not None, f"{pre}: group listed again for the second Keep"):
+        return
     ci = next((i for i, p in enumerate(g["photos"]) if p["name"].endswith("-caption.jpg")), None)
     if ci is not None and not g["photos"][ci]["ticked"]:
         reveal(s, f"look:tick:{gi}:{ci}"); s.click_text(f"look:tick:{gi}:{ci}"); time.sleep(1)
