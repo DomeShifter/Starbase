@@ -43,7 +43,7 @@ async fn one_account_never_sees_anothers_pictures_through_the_memory_and_sharing
     assert_eq!(post(&app, &format!("/api/photos/people/{entry}/name"), "ada", json!({"name": "Sally"})).await.status, 200);
     assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 1));
     // Unshared: gone for Bob at once, still Ada's.
-    let g = post(&app, &format!("/api/files/{id}/sharing"), "ada", json!({"people": {}})).await;
+    let g = post(&app, &format!("/api/files/{id}/sharing"), "ada", json!({"people": {"bob": "remove"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert_eq!((shown(&app, "ada").await, shown(&app, "bob").await), (1, 0));
     let _ = std::fs::remove_dir_all(root);
@@ -102,9 +102,16 @@ async fn faces_of_one_entry_are_what_reading_every_face_gives() {
 async fn removing_many_reads_the_entry_once_and_matches_one_by_one() {
     let (app, root, model) = one_picture("vis-remove", &[[1.0, 0.0, 0.0, 0.0], [0.99, 0.1, 0.0, 0.0], [0.98, 0.15, 0.0, 0.0]], true).await;
     let ph = service(&app.store).unwrap();
+    // Faces of one picture never group by themselves: make one person of the three.
+    let first = faces::faces(&ph.db(), &model).unwrap()[0].id;
+    let p = ph.with_db(|ix| faces::name(ix, faces::Who::Loose(first), "ada", "Sally")).unwrap();
+    let ids: Vec<i64> = ph.with_db(|ix| faces::faces(ix, &model)).unwrap().iter().map(|f| f.id).collect();
+    for id in ids {
+        ph.with_db(|ix| faces::give_back(ix, id, p)).unwrap();
+    }
     let all = ph.with_db(|ix| faces::faces(ix, &model)).unwrap();
     let w = faces::Who::of(&all[0]).unwrap();
-    assert!(all.iter().all(|f| faces::Who::of(f) == Some(w)), "one group of three");
+    assert!(all.iter().all(|f| faces::Who::of(f) == Some(w)), "one group of three: {:?}", all.iter().map(|f| (f.id, f.person, f.grp)).collect::<Vec<_>>());
     // Listed twice, and one not in it: each face taken out once, in list order.
     let gone = ph.with_db(|ix| faces::remove_many(ix, w, &[all[1].id, all[1].id, 999_999, all[0].id])).unwrap();
     assert_eq!(gone, vec![all[1].id, all[0].id]);
