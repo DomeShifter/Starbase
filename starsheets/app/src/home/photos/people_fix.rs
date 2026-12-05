@@ -134,6 +134,7 @@ impl PhotoMode {
         if job != Job::Confirm {
             // Shown at once: the counts drop by the faces taken out (the answer puts the true ones).
             let gone = ids.len() as u64;
+            ppl.pages.lessen(ids.len());
             for p in ppl.named.iter_mut().chain(ppl.groups.iter_mut()).filter(|p| p.id == c.id) {
                 p.count = p.count.saturating_sub(gone);
             }

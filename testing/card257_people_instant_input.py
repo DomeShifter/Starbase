@@ -46,6 +46,9 @@ def main():
             r = tg().get(t)
             if not r:
                 raise AssertionError(f"no target {t}; have {sorted(tg())[:30]}")
+            for _ in range(4):  # a control scrolled off to the left (narrow window): bring it back
+                if r[0] >= 0: break
+                s.pg.mouse.move(300, 300); s.pg.mouse.wheel(-400, 0); time.sleep(0.5); r = tg().get(t)
             s.click_xy(r[0], r[1], settle=settle)
 
         held = []
@@ -91,14 +94,14 @@ def main():
             tag = f"{br}-{w}"
             s.pg.route("**/api/photos/people/**", hold(2.5))
             # N. naming
-            to_list(); n = len(pp().get("named") or []); name = f"Inst{w}{os.getpid() % 1000}"
-            groups0 = cards()
+            to_list(); n = len(pp().get("named") or []); name = f"Inst{w} {int(time.time()) % 100000}"
+            n = next((i for i in range(n, n + 30) if 0 < (tg().get(f"people:name:{i}") or [-1, -1])[0] < w and 60 < tg()[f"people:name:{i}"][1] < 780), n)
             click(f"people:name:{n}"); time.sleep(0.5)
             s.pg.keyboard.type(name); s.pg.keyboard.press("Enter"); time.sleep(0.5)
-            rec(f"{tag} N: name shows before the reply", name in [c["name"] for c in pp().get("named") or []] and ins().get("pending") == 1, (ins(), [c["name"] for c in pp().get("named") or []][:5]))
+            rec(f"{tag} N: name shows before the reply", name in [c["name"] for c in cards().values()] and ins().get("pending") == 1, (ins(), [c["name"] for c in cards().values()][:5]))
             s.shot(f"{tag}-named-at-once"); release()
             s.wait_for(lambda: ins().get("pending") == 0, 15)
-            rec(f"{tag} N: name kept after the reply", name in [c["name"] for c in pp().get("named") or []] and any(c.get("name") == name for c in api().values()), ins())
+            rec(f"{tag} N: name kept after the reply", name in [c["name"] for c in cards().values()] and any(c.get("name") == name for c in api().values()), ins())
             # M. merge two (the first two not-named)
             open_unnamed(0)
             c0 = {i: dict(c) for i, c in cards().items()}
@@ -119,7 +122,9 @@ def main():
             click(f"person:{idx}"); p = s.wait_for(lambda: pg().get("faces_total") and pg(), 30) or {}
             click(f"tab:Faces {p.get('faces_total', 0):,}"); s.wait_for(lambda: pg().get("tab") == "faces" and pg().get("held"), 30)
             t0 = pg().get("faces_total")
-            click("people:select-faces"); click("people:face-select:0"); click("people:remove-selected"); s.wait_for(lambda: "people:remove-yes" in tg(), 10)
+            click("people:select-faces"); s.wait_for(lambda: (tg().get("people:face-select:0") or [-1])[0] >= 0, 8)
+            fi = next((i for i in range(30) if 0 < (tg().get(f"people:face-select:{i}") or [-1, -1])[0] < w and 60 < tg()[f"people:face-select:{i}"][1] < 780), 0)
+            click(f"people:face-select:{fi}"); click("people:remove-selected"); s.wait_for(lambda: "people:remove-yes" in tg(), 10)
             click("people:remove-yes", settle=0.3)
             rec(f"{tag} R: face gone at once", (pg().get("faces_total") or 0) == (t0 or 0) - 1, (t0, pg().get("faces_total")))
             release(); s.wait_for(lambda: ins().get("pending") == 0, 20); time.sleep(1)

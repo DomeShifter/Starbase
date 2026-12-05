@@ -230,6 +230,12 @@ impl Pages {
         }
     }
 
+    /// `n` faces were taken out and shown so at once: the totals follow (the answer puts the true ones).
+    pub fn lessen(&mut self, n: usize) {
+        self.faces_total = self.faces_total.saturating_sub(n);
+        self.total = self.total.saturating_sub(n);
+    }
+
     fn url(&self, page: usize) -> String {
         format!(
             "api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}{}",
