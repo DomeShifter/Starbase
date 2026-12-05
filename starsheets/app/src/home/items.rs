@@ -319,7 +319,7 @@ impl Home {
     pub(super) fn folder_chip(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
         let item = Item::Folder(f.path.clone());
         let (cw, _, _) = self.card_dims();
-        let (r, resp) = ui.allocate_exact_size(vec2(cw, CHIP_H), Sense::click_and_drag());
+        let (r, resp) = item_slot(ui, vec2(cw, CHIP_H), &item);
         let sel = self.selected.contains(&item);
         let p = ui.painter().clone();
         p.rect_filled(
@@ -362,7 +362,7 @@ impl Home {
     pub(super) fn folder_card(&mut self, ui: &mut Ui, f: &FolderRow, clicked_item: &mut bool) {
         let item = Item::Folder(f.path.clone());
         let (cw, ch, ph) = self.card_dims();
-        let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click_and_drag());
+        let (r, resp) = item_slot(ui, vec2(cw, ch), &item);
         let sel = self.selected.contains(&item);
         let p = ui.painter().clone();
         p.rect_filled(
@@ -398,7 +398,7 @@ impl Home {
         let item = Item::File(f.id.clone());
         let kind = kind_icon(&f.name);
         let (cw, ch, ph) = self.card_dims();
-        let (r, resp) = ui.allocate_exact_size(vec2(cw, ch), Sense::click_and_drag());
+        let (r, resp) = item_slot(ui, vec2(cw, ch), &item);
         if ui.is_rect_visible(r) {
             self.want_thumb(ctx, f);
         }
@@ -957,7 +957,7 @@ impl Home {
                 Item::File(id) => self.found_snippet(id).map(str::to_string).or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
                 Item::Folder(_) => None,
             };
-            let (r, resp) = ui.allocate_exact_size(vec2(w, ROW), Sense::click_and_drag());
+            let (r, resp) = item_slot(ui, vec2(w, ROW), &item);
             let p = ui.painter().clone();
             if self.selected.contains(&item) {
                 p.rect_filled(r, 6, house::SELECTED);
@@ -1727,4 +1727,16 @@ mod head_tests {
         // A top-level space can't be moved or binned.
         assert!(!sel_rules_for(1, true, true, true, true)[3].1);
     }
+}
+
+/// An item's slot with an id that belongs to the item, not to its place in the layout: the
+/// selection bar appears when an item is picked and moves everything below it, and a right-click
+/// on an unpicked item must still keep its menu open (found by the Drive history script, card 163).
+fn item_slot(ui: &mut Ui, size: egui::Vec2, item: &Item) -> (Rect, egui::Response) {
+    let (_, r) = ui.allocate_space(size);
+    let key = match item {
+        Item::Folder(p) => (true, p.clone()),
+        Item::File(id) => (false, id.clone()),
+    };
+    (r, ui.interact(r, ui.id().with(("home_item", key)), Sense::click_and_drag()))
 }
