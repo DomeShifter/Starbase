@@ -1032,6 +1032,13 @@ pub fn assign(ix: &Index, ids: &[i64], p: i64) -> rusqlite::Result<usize> {
     Ok(n)
 }
 
+/// Gives face `id` back to person `p` whatever it is now (Undo of remove, Hide, Not a face).
+pub fn give_back(ix: &Index, id: i64, p: i64) -> rusqlite::Result<usize> {
+    let c = conn(ix);
+    c.execute("DELETE FROM face_not WHERE face = ?1 AND person = ?2", params![id, p])?;
+    c.execute("UPDATE faces SET person = ?2, auto = 0, grp = NULL, suggest = NULL, hidden = 0 WHERE id = ?1", params![id, p])
+}
+
 /// What [`regroup`] needs, read under the index lock in one go.
 #[derive(Default)]
 pub struct Snapshot {
