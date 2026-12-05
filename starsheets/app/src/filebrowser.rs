@@ -422,15 +422,15 @@ impl Browser {
                 }
                 crate::house::context_menu(&r, |ui| {
                     crate::house::menu(ui, 240.0);
-                    if ui.button("New folder").clicked() {
+                    if crate::house::menu_row(ui, None, "New folder", "", true) {
                         out.push(Action::NewFolder(self.cwd.clone()));
                         ui.close();
                     }
-                    if ui.button("New spreadsheet").clicked() {
+                    if crate::house::menu_row(ui, None, "New spreadsheet", "", true) {
                         out.push(Action::NewSheet(self.cwd.clone()));
                         ui.close();
                     }
-                    if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("Paste")).clicked() {
+                    if crate::house::menu_row(ui, None, "Paste", "", self.clipboard.is_some()) {
                         self.paste_into(self.cwd.clone(), out);
                         ui.close();
                     }
