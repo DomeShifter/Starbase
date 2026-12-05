@@ -147,12 +147,12 @@ fn send_json(v: &Value, code: u16) -> Response<Body> {
 }
 
 /// JSON already written out (e.g. with kept text put in as it is).
-fn send_json_bytes(body: Vec<u8>, code: u16) -> Response<Body> {
+fn send_json_bytes(body: impl Into<axum::body::Bytes>, code: u16) -> Response<Body> {
     Response::builder()
         .status(code)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from(body))
+        .body(Body::from(body.into()))
         .unwrap()
 }
 
@@ -2836,10 +2836,20 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // The file list and the storage total: kept a few seconds per person (listcache.rs).
     let cache_key =
         (!app.auth || me.is_some()).then(|| listcache::key(&app.store.root, me.as_ref().map_or("", |u| u.username.as_str()), &m, &p, &q)).flatten();
-    let cache_gen = listcache::start();
-    if let Some(v) = cache_key.as_deref().and_then(listcache::get) {
-        return send_json(&v, 200);
+    if let Some(b) = cache_key.as_deref().and_then(listcache::get) {
+        return send_json_bytes(b, 200);
     }
+    // One build at a time per key: those that come meanwhile wait here (not on the store lock)
+    // and use its answer, which already has every change finished before they came.
+    let came_at = listcache::start();
+    let _turn = match cache_key.as_deref() {
+        Some(k) => Some(listcache::turn(k).await),
+        None => None,
+    };
+    if let Some(b) = cache_key.as_deref().and_then(|k| listcache::get_since(k, came_at)) {
+        return send_json_bytes(b, 200);
+    }
+    let cache_gen = listcache::start();
     if let Some(resp) = contentsearch::route(&app, &m, &p, &q, me.clone()).await {
         return resp;
     }
@@ -3060,7 +3070,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 r = blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")));
             }
             if let (Some(k), Ok(Reply::Json(v, 200))) = (cache_key, &r) {
-                listcache::put(k, cache_gen, v.clone());
+                let b = axum::body::Bytes::from(serde_json::to_vec(v).unwrap_or_default());
+                drop(r);
+                listcache::put(k, cache_gen, b.clone());
+                return send_json_bytes(b, 200);
             }
             reply(r)
         }

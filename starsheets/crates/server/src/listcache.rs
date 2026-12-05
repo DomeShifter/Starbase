@@ -12,11 +12,18 @@
 //!   stored under the old count and thrown away;
 //! - the few seconds (`TTL`) are the backstop for changes made outside the server (files put
 //!   into the folder by hand).
+//!
+//! Memory and speed on big libraries (card 273: ~46k files = a 4.2 MB answer that took ~55 MB
+//! as a `serde_json::Value`):
+//! - the answer is kept as the finished bytes, shared (not copied) by every request that uses it;
+//! - one build at a time per key ([`turn`]): requests that come while it is being worked out wait
+//!   for it and use its bytes when the build began after they came ([`get_since`]), so twelve at
+//!   once cost one build, not twelve.
 
-use serde_json::Value;
+use axum::body::Bytes;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 const TTL: Duration = Duration::from_secs(5);
@@ -27,8 +34,10 @@ static GEN: AtomicU64 = AtomicU64::new(0);
 /// every [`changed`], but not by People's own saves (naming, merging, moving faces), which never
 /// change who may see a picture.
 static VIS: AtomicU64 = AtomicU64::new(0);
-type Entry = (u64, Instant, Value);
+type Entry = (u64, Instant, Bytes);
 static CACHE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
+/// One build at a time per key; a key's gate is dropped when nobody holds or waits for it.
+static TURNS: LazyLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = LazyLock::new(Default::default);
 
 /// Something that may change the list or the storage total has happened (or is about to).
 pub fn changed() {
@@ -72,22 +81,61 @@ pub fn start() -> u64 {
     GEN.load(Ordering::SeqCst)
 }
 
-pub fn get(key: &str) -> Option<Value> {
-    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let (g, at, v) = cache.get(key)?;
-    (*g == GEN.load(Ordering::SeqCst) && at.elapsed() < TTL).then(|| v.clone())
+/// The kept answer, if nothing has changed since it was worked out.
+pub fn get(key: &str) -> Option<Bytes> {
+    get_since(key, GEN.load(Ordering::SeqCst))
 }
 
-pub fn put(key: String, gen_at_start: u64, v: Value) {
-    if gen_at_start != GEN.load(Ordering::SeqCst) {
-        return;
-    }
+/// The kept answer if it was worked out from a count of at least `gen` (read when the request
+/// came in, so every change finished before then is in it), within the few seconds.
+pub fn get_since(key: &str, since: u64) -> Option<Bytes> {
+    let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let (g, at, b) = cache.get(key)?;
+    (*g >= since && at.elapsed() < TTL).then(|| b.clone())
+}
+
+/// Keeps a finished answer. It is kept even when something changed while it was worked out:
+/// [`get`] then skips it, but requests that were already waiting for it may still use it.
+pub fn put(key: String, gen_at_start: u64, b: Bytes) {
+    let now = GEN.load(Ordering::SeqCst);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= MAX_ENTRIES {
-        cache.retain(|_, (g, at, _)| *g == gen_at_start && at.elapsed() < TTL);
+        cache.retain(|_, (g, at, _)| *g == now && at.elapsed() < TTL);
         if cache.len() >= MAX_ENTRIES {
             cache.clear();
         }
     }
-    cache.insert(key, (gen_at_start, Instant::now(), v));
+    if cache.get(&key).is_some_and(|(g, ..)| *g > gen_at_start) {
+        return;
+    }
+    cache.insert(key, (gen_at_start, Instant::now(), b));
 }
+
+/// The right to work out this key's answer: held while building, so others wait for it (not
+/// for the store lock) and then use what it kept.
+pub struct Turn {
+    key: String,
+    gate: Arc<tokio::sync::Mutex<()>>,
+    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+pub async fn turn(key: &str) -> Turn {
+    let gate = TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.to_string()).or_default().clone();
+    let guard = gate.clone().lock_owned().await;
+    Turn { key: key.to_string(), gate, _guard: Some(guard) }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self._guard = None;
+        let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+        // Only this Turn and the map hold the gate: nobody else waits, so it can go.
+        if Arc::strong_count(&self.gate) == 2 {
+            turns.remove(&self.key);
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "listcache_tests.rs"]
+mod tests;
