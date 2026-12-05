@@ -30,7 +30,7 @@ impl Store {
     }
 
     /// This job's transfers that are still running.
-    fn open_transfers(&self, results: &Map<String, Value>) -> usize {
+    pub(super) fn job_open_transfers(&self, results: &Map<String, Value>) -> usize {
         let all = self.load_transfers();
         results.values().filter_map(|r| r["transfer"].as_str()).filter(|t| all.get(*t).is_some_and(|r| s(r, "state") != "closed")).count()
     }
@@ -43,7 +43,7 @@ impl Store {
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let mut index = self.load_index();
-        let mut running = self.open_transfers(&results);
+        let mut running = self.job_open_transfers(&results);
         let mut across: HashMap<(PathBuf, String), bool> = HashMap::new();
         let mut planned: Vec<(String, String, String)> = Vec::new();
         let mut stop = None;

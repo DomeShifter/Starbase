@@ -391,6 +391,7 @@ fn five_thousand_moved_within_a_disk_in_25_chunks_of_one_save() {
     let (dir, store, ids) = library(50_000);
     fs::create_dir_all(store.full("ann/Box")).unwrap();
     let pick: Vec<String> = ids.iter().step_by(10).cloned().collect();
+    let before = store.load_index();
     let id = move_job(&store, &pick, "ann/Box");
     SAVES.with(|c| c.set(0));
     let t = std::time::Instant::now();
@@ -401,9 +402,9 @@ fn five_thousand_moved_within_a_disk_in_25_chunks_of_one_save() {
     let status = store.batch_status(&id, &rec);
     assert_eq!((s(&rec, "state"), status["moved"].as_u64(), status["failed"].clone()), ("done", Some(5_000), json!([])));
     let index = store.load_index();
-    for (i, fid) in pick.iter().enumerate() {
+    for fid in &pick {
         let p = &index[fid];
-        assert_eq!(p, &format!("ann/Box/p{}.jpg", i * 10));
+        assert_eq!(p, &format!("ann/Box/{}", before[fid].rsplit('/').next().unwrap()));
         assert!(store.full(p).is_file());
     }
     assert_eq!(index.len(), 50_000, "no id lost or added");
@@ -456,7 +457,7 @@ fn a_refused_id_or_folder_fails_alone_and_undo_puts_every_item_back() {
     assert_eq!(why(&ids[1]).as_deref(), Some("no such folder"));
     assert!(why(&ids[2]).unwrap().contains("has been moved or renamed since"));
     assert_eq!(why("not-an-id").as_deref(), Some("It is no longer there."));
-    assert_eq!(status["moved"].as_u64(), Some(446));
+    assert_eq!(status["moved"].as_u64(), Some(447), "450 + 1 ids, 4 refused");
     for f in &ids[..3] {
         assert_eq!(store.load_index()[f], before[f], "a failed item stays where it was");
     }
@@ -469,7 +470,7 @@ fn a_refused_id_or_folder_fails_alone_and_undo_puts_every_item_back() {
     let id = store.create_move("ann", &back_ids, back, &Map::new()).unwrap();
     run(&store, &id);
     let status = store.batch_status(&id, &job(&store, &id));
-    assert_eq!(status["moved"].as_u64(), Some(445));
+    assert_eq!(status["moved"].as_u64(), Some(446), "447 back, 1 name taken");
     assert!(status["failed"][0]["why"].as_str().unwrap().contains("is there now"));
     let index = store.load_index();
     for f in ids.iter().filter(|f| *f != taken) {
@@ -519,9 +520,14 @@ fn cross_disk_items_become_transfer_jobs_two_at_a_time() {
     FORCE_CROSS.with(|c| c.set(true));
     let t = std::time::Instant::now();
     let mut most = 0;
-    while store.batch_step(&id).unwrap() {
+    // Under the store lock, as the worker runs it: a transfer's Finish takes the same lock.
+    let step = || {
+        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.batch_step(&id).unwrap()
+    };
+    while step() {
         let rec = job(&store, &id);
-        let open = store.open_transfers(rec["results"].as_object().unwrap());
+        let open = store.job_open_transfers(rec["results"].as_object().unwrap());
         most = most.max(open);
         assert!(t.elapsed().as_secs() < 60, "still waiting");
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -531,13 +537,19 @@ fn cross_disk_items_become_transfer_jobs_two_at_a_time() {
     let rec = job(&store, &id);
     let results = rec["results"].as_object().unwrap();
     assert!(results.values().all(|r| r["transfer"].is_string()), "each item handed to a transfer job");
-    while store.open_transfers(results) > 0 {
+    while store.job_open_transfers(results) > 0 {
         assert!(t.elapsed().as_secs() < 60, "transfers still running");
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
     let index = store.load_index();
     for f in &ids {
-        assert!(index[f].starts_with("ann/Box/") && store.full(&index[f]).is_file(), "{f} landed at {}", index[f]);
+        assert!(
+            index[f].starts_with("ann/Box/") && store.full(&index[f]).is_file(),
+            "{f} landed at {}; job {}; transfers {}",
+            index[f],
+            job(&store, &id),
+            Value::Object(store.load_transfers())
+        );
     }
     let _ = fs::remove_dir_all(dir);
 }
