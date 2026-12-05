@@ -23,12 +23,33 @@ const TTL: Duration = Duration::from_secs(5);
 const MAX_ENTRIES: usize = 256;
 
 static GEN: AtomicU64 = AtomicU64::new(0);
+/// The same for "which pictures may each person see" (People, photos/vis_cache.rs): bumped by
+/// every [`changed`], but not by People's own saves (naming, merging, moving faces), which never
+/// change who may see a picture.
+static VIS: AtomicU64 = AtomicU64::new(0);
 type Entry = (u64, Instant, Value);
 static CACHE: LazyLock<Mutex<HashMap<String, Entry>>> = LazyLock::new(Default::default);
 
 /// Something that may change the list or the storage total has happened (or is about to).
 pub fn changed() {
+    VIS.fetch_add(1, Ordering::SeqCst);
     GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Like [`changed`] for a request that can change the list but never who may see a picture.
+pub fn changed_not_visibility() {
+    GEN.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Whether a (non-GET) request leaves who may see each picture alone: People's own saves under
+/// `/api/photos/people/` (names, merges, faces moved or marked) only touch the faces database.
+pub fn keeps_visibility(p: &[String]) -> bool {
+    p.len() >= 2 && p[0] == "photos" && p[1] == "people"
+}
+
+/// The visibility count to read before working out who may see what.
+pub fn vis_start() -> u64 {
+    VIS.load(Ordering::SeqCst)
 }
 
 /// Whether a request of this kind can change what the list shows.
