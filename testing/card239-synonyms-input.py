@@ -132,9 +132,9 @@ def run(base, testn, browsers, themes):
                 # last visible line: type a word, then shrink the window to just below it (same in both browsers)
                 s.hook("stardocs.editing"); s.key("ctrl+End", 0.5)
                 typ("alpha held"); time.sleep(1)
-                # make the word sit on the last visible line: shrink the window to just below it
+                # make the word sit on the last visible line: shrink the window to just below it plus the 40px details bar (card 238)
                 c = s.snapshot("caret"); vw = s.pg.evaluate("window.innerWidth")
-                s.pg.set_viewport_size({"width": vw, "height": int(c["y"] + c["h"] + 14)}); time.sleep(1.5)
+                s.pg.set_viewport_size({"width": vw, "height": int(c["y"] + c["h"] + 14 + 40)}); time.sleep(1.5)
                 c = s.snapshot("caret")
                 pos["lasth"] = (c["x"] - 8, c["y"] + c["h"] / 2); pos["held2"] = pos["lasth"]
                 dc("held2"); poll(syn, 3); time.sleep(0.5); st = syn()
