@@ -50,15 +50,17 @@ def check(br, testn, theme, width):
     res = []
     rec = lambda n, ok, d="": (res.append(ok), print(("PASS " if ok else "FAIL ") + f"{br} {theme} {width}: {n}", d, flush=True))
     with Session(br, testn=testn, theme=theme) as s:
-        s.pg.set_viewport_size({"width": width, "height": 800})
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
         s.sign_in(); bid = board(s)
+        s.pg.set_viewport_size({"width": width, "height": 800})
         notes = lambda: s.pg.request.get(s.base + "/api/files/" + bid).json()["columns"][0]["cards"][0]["description"]
         def tg():
             st = s.snapshot() or {}; c = st.get("targets") or {}
             return c
         win = "kanban:card-window"
         s.open("drive", path=f"/?test=&board={bid}"); assert s.wait_text("kanban:card:0:0")
-        for how in ["x", "escape", "outside", "done", "tab"]:
+        # at 640 the card fills the screen: there is no dimmed board to click, so no "outside" case
+        for how in [h for h in ["x", "escape", "outside", "done", "tab"] if not (h == "outside" and width < 800)]:
             s.click_text("kanban:expand:0:0")
             rec(f"{how}: window opens", poll(lambda: win in tg(), 10))
             if how == "x":
