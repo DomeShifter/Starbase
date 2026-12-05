@@ -8,13 +8,13 @@ Per width 1280, 960 (dark), for the first named person with to_check > 0, from (
 scrolled down and sorted Newest: real mouse click on people:to-check -> tab faces, sort sure, offset 0, flash on,
 amber pixels on the first face (screenshot taken at once), ring gone 2.5 s later. Then the smoke: wheel-scroll the
 grid (offset grows), click a face (viewer opens), Escape. Shots <browser>-<w>-{photos,faces}-after-click.png."""
-import io, os, sys, time
+import io, json, os, sys, time
 
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 
 
 def amber(png, rect):
-    """Count amber ring pixels (255,193,7 +-30) inside rect=[x,y,w,h] of a full-page PNG; None when PIL is missing."""
+    """Count amber mark pixels (242,184,75, the design warning colour) inside rect=[x,y,w,h] of a full-page PNG; None when PIL is missing."""
     try:
         from PIL import Image
     except ImportError:
@@ -25,7 +25,7 @@ def amber(png, rect):
     for yy in range(max(y, 0), min(y + h, im.height)):
         for xx in range(max(x, 0), min(x + w, im.width)):
             r, g, b = im.getpixel((xx, yy))
-            n += abs(r - 255) < 30 and abs(g - 193) < 30 and b < 60
+            n += abs(r - 242) < 25 and abs(g - 184) < 25 and abs(b - 75) < 35
     return n
 
 
@@ -54,9 +54,22 @@ def main():
         s.sign_in("bob")
         lst = s.ctx.request.get(s.base + "/api/photos/people").json()
         who = None
-        for p in lst.get("people") or []:
+        gs = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda c: -c.get("count", 0))
+        if len(gs) > 2 and not any((s.ctx.request.get(s.base + f"/api/photos/people/{c['id']}").json().get("to_check") or 0) > 0 for c in gs[:3]):
+            # the seed makes small, clean groups: merge every other one into the biggest so it holds far-from-sure faces
+            s.ctx.request.post(s.base + "/api/photos/people/merge", data=json.dumps({"ids": [c["id"] for c in gs[1:]], "into": gs[0]["id"]}),
+                               headers={"content-type": "application/json"})
+            lst = s.ctx.request.get(s.base + "/api/photos/people").json()
+            gs = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda c: -c.get("count", 0))
+        for p in gs:
             r = s.ctx.request.get(s.base + f"/api/photos/people/{p['id']}")
-            if p.get("name") and r.ok and (r.json().get("to_check") or 0) > 0:
+            if r.ok and (r.json().get("to_check") or 0) > 0:
+                if not p.get("name"):  # the seed leaves people unnamed: name one (as the owner would)
+                    nm = s.ctx.request.post(s.base + f"/api/photos/people/{p['id']}/name", data=json.dumps({"name": "Sally Ride"}),
+                                            headers={"content-type": "application/json"})
+                    if not nm.ok:
+                        continue
+                    p["name"] = "Sally Ride"
                 who = p["name"]
                 break
         if not rec("seed: a named person with faces to check", who, [p.get("name") for p in lst.get("people") or []]):
@@ -79,7 +92,7 @@ def main():
                     i = next(k for k, c in enumerate(pp().get("named") or []) if c["name"] == who)
                     click(f"person:{i}")
                     p = s.wait_for(lambda: pg().get("faces_total") and pg(), 30) or {}
-                    rec(f"{tag}: opens on Photos", p.get("tab") == "photos", p)
+                    rec(f"{tag}: opens on Photos or the remembered Faces tab", p.get("tab") in ("photos", "faces"), p)
                     n = p.get("to_check") or 0
                     rec(f"{tag}: the button is there", "people:to-check" in tg(), n)
                     if start == "faces-scrolled":
