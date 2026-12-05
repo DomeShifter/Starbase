@@ -80,13 +80,25 @@ def main():
     S.wait_for(lambda: snap().get("state") in ("running", "Running"), secs=15)
     S.pg.reload(); time.sleep(3)
     rec("5 reload brings the bar back", S.wait_for(lambda: snap().get("reloaded") is True, secs=30), snap()); S.shot(f"{tag}-reloaded")
+    # 4: refused: 2 view-only files of bob among 30 own ones, found together by a search
+    bob = Api(base, "bob", "bobspassword")
+    bf = bob.call("POST", "api/folders?" + urllib.parse.urlencode({"name": f"c189-ro-{stamp}"})).get("path") or f"c189-ro-{stamp}"
+    for i in range(2): bob.call("POST", "api/files?" + urllib.parse.urlencode({"folder": bf, "name": f"c189r{stamp}-bob{i}.txt", "as_is": 1}), b"ro%d" % i)
+    bob.call("POST", "api/folders/sharing?path=" + urllib.parse.quote(bf), {"people": {user: "view"}})
+    rf = api.call("POST", "api/folders?" + urllib.parse.urlencode({"name": f"c189-own-{stamp}"})).get("path") or f"c189-own-{stamp}"
+    for i in range(30): api.call("POST", "api/files?" + urllib.parse.urlencode({"folder": rf, "name": f"c189r{stamp}-own{i:02}.txt", "as_is": 1}), b"o%d" % i)
+    S.open("drive"); time.sleep(2); S.hook("home:search", text=f"c189r{stamp}"); time.sleep(3)
+    select_and_bin()
+    rec("4 job ran", S.wait_for(lambda: snap().get("op") == "bin" and snap().get("state") in ("done", "Done"), secs=60), snap())
+    rec("4 two refused, listed", snap().get("refused") == 2, snap()); S.shot(f"{tag}-refused")
     # 7: Move 40 files to another folder as one job, then Undo
     dest = api.call("POST", "api/folders?" + urllib.parse.urlencode({"name": f"c189-dest-{stamp}"})).get("path") or f"c189-dest-{stamp}"
     folder, ids = seed(40, "move"); open_folder(folder)
-    S.click_xy(width // 2, height // 2); S.key("ctrl+a")
-    S.wait_for(lambda: "drive:head:sel:move" in tg(), secs=10); S.click_text("drive:head:sel:move")
-    rec("7 picker opens", S.wait_for(lambda: f"picker:row:{os.path.basename(dest)}" in tg(), secs=15), [k for k in tg() if "picker" in k][:6])
-    S.click_text(f"picker:row:{os.path.basename(dest)}"); time.sleep(1); S.click_text("picker:main")
+    S.hook("home:move", files=ids)  # opens the real Move to picker (the hook gives the ids); the rest is real clicks
+    dn = os.path.basename(dest)
+    rec("7 picker opens", S.wait_for(lambda: "drive:move:use" in tg(), secs=15), [k for k in tg() if k.startswith("drive:move")][:8])
+    S.wait_for(lambda: f"drive:move:browse:{dn}" in tg(), secs=15); S.click_text(f"drive:move:browse:{dn}"); time.sleep(1)
+    S.click_text("drive:move:use")
     rec("7 move job runs", S.wait_for(lambda: snap().get("op") == "move", secs=15), snap()); S.shot(f"{tag}-move-running")
     rec("7 move settles", S.wait_for(lambda: snap().get("state") in ("done", "Done"), secs=60), snap())
     rec("7 title names the folder", os.path.basename(dest) in str(snap().get("bar")), snap().get("bar")); S.shot(f"{tag}-move-done")
