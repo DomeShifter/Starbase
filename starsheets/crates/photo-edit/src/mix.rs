@@ -255,7 +255,8 @@ mod tests {
             let h = 165.0 + step as f32;
             let (r, g, b) = from_hue(h, 0.6, 0.9);
             let (r2, g2, b2) = apply_px(&m, r, g, b);
-            let moved = (r2 - r).abs() + (g2 - g).abs() + (b2 - b).abs();
+            // How much of the colour's chroma was taken away (the band's share at this hue).
+            let moved = 1.0 - hue_chroma(r2, g2, b2).1 / hue_chroma(r, g, b).1;
             assert!(moved + 1e-4 >= last, "monotonic at {h}");
             assert!(moved - last < 0.12, "no jump at {h}");
             last = moved;
