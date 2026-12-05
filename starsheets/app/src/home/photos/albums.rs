@@ -613,6 +613,9 @@ impl PhotoMode {
         self.loading = false;
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
         if t == Tab::People {
+            // The page belongs to this person before its counts land: the reply can arrive before the
+            // person's page is first drawn (Firefox, card 255), and that first draw's open() would wipe them.
+            self.alb.ppl.pages.open(key);
             self.alb.ppl.take_faces(v);
             if let (Some(o), Some(n)) = (self.alb.open.as_mut(), v["name"].as_str()) {
                 o.name = n.to_string();
