@@ -188,7 +188,7 @@ def safety(br, testn, theme, width):
             b.pg.bring_to_front(); type_at(b, lb, wb)
             b.click_text("kanban:card-close")
             s.pg.bring_to_front(); s.click_text("kanban:card-close")
-            rec(f"two users ({case}): both changes kept", poll(lambda: wa in notes() and wb in notes(), 30), notes()[:200])
+            rec(f"two users ({case}): both changes kept", poll(lambda: wa in notes() and wb in notes(), 30), f"ada {wa in notes()} bob {wb in notes()} " + str([l for l in notes().split(chr(10)) if wa[:3] in l or wb[:3] in l]))
             lines = notes().split("\n")
             if case == "different lines":
                 rec("two users: each word on its own line", any(wa in l and f"line {la}" in l for l in lines) and any(wb in l and f"line {lb}" in l for l in lines))
