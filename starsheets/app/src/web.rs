@@ -254,7 +254,7 @@ impl eframe::App for WebShell {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.
             self.home.logic(ctx);
             crate::account::set_typing(false);
-            crate::unload_guard::set(false);
+            crate::unload_guard::set(self.home.unsaved_work());
             self.share.logic(&self.app, ctx, &self.files);
             let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             for (name, bytes) in dropped {

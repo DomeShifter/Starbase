@@ -9,8 +9,8 @@ At 1280x800, 1920x1080, 1280x720 and 640x480, with a card holding 120 lines of n
  3. the notes box (kanban:card-description) is >= 140 px tall; at 1280x800 about 650x470; the right
     column (kanban:card-side) is right of the notes (under them at 640x480);
  4. wheel over the notes box scrolls the text inside it (the box stays put);
- 5. click in the notes, type, press Escape: the window is STILL there; Escape again: "Save changes?" shows
-    (kanban:ask-save); click Discard (kanban:ask-discard): the window closes and the card text is unchanged;
+ 5. click in the notes, type, press Escape: the window is STILL there; Escape again
+    saves the typing and closes the window (card 94: cards save themselves);
  6. reopen, click the dimmed board outside the window (no edits): the window closes, no question.
 Run:  kanban-card-layout-input.py --testn N [--browser chromium|firefox] [--theme light|dark]
 Shots (window open, untouched): <browser>-<theme>-<w>x<h>.png"""
@@ -100,13 +100,9 @@ def check(br, testn, theme="light"):
                 s.pg.keyboard.press("Escape"); time.sleep(0.7)
                 rec("Escape in the notes keeps the window", win in tg())
                 s.pg.keyboard.press("Escape")
-                rec("second Escape asks Save changes?", poll(lambda: "kanban:ask-save" in tg(), 5))
-                time.sleep(1)
-                rec("Save changes? stays up until answered", s.snapshot("home.kanban.askSave") is True and "kanban:ask-discard" in tg(), str(s.snapshot("home.kanban.askSave")) + " " + str(tg().get("kanban:ask-discard")))
-                s.click_text("kanban:ask-discard")
-                rec("Discard closes the window", poll(lambda: win not in tg(), 5))
-                saved = s.pg.request.get(s.base + "/api/files/" + bid).json()["columns"][0]["cards"][0]["description"]
-                rec("typed text made the card dirty and Discard left the saved notes unchanged", saved.endswith("line 119") and "teh" not in saved, saved[-20:])
+                rec("second Escape saves and closes (card 94)", poll(lambda: win not in tg(), 5))
+                saved = lambda: s.pg.request.get(s.base + "/api/files/" + bid).json()["columns"][0]["cards"][0]["description"]
+                rec("the typed text was saved", poll(lambda: "teh" in saved(), 10), saved()[-20:])
                 s.click_text("kanban:expand:0:0"); poll(lambda: win in tg(), 10)
                 s.pg.mouse.click(10, h - 10)
                 rec("click on the dimmed board closes an unchanged card", poll(lambda: win not in tg(), 5))
