@@ -122,7 +122,7 @@ def main():
             click(f"person:{idx}"); p = s.wait_for(lambda: pg().get("faces_total") and pg(), 30) or {}
             click(f"tab:Faces {p.get('faces_total', 0):,}"); s.wait_for(lambda: pg().get("tab") == "faces" and pg().get("held"), 30)
             t0 = pg().get("faces_total")
-            click("people:select-faces"); s.wait_for(lambda: (tg().get("people:face-select:0") or [-1])[0] >= 0, 8)
+            click("people:select-faces"); s.wait_for(lambda: any(0 < (tg().get(f"people:face-select:{i}") or [-1, -1])[0] < w and 60 < tg()[f"people:face-select:{i}"][1] < 780 for i in range(30)), 8)
             fi = next((i for i in range(30) if 0 < (tg().get(f"people:face-select:{i}") or [-1, -1])[0] < w and 60 < tg()[f"people:face-select:{i}"][1] < 780), 0)
             click(f"people:face-select:{fi}"); click("people:remove-selected"); s.wait_for(lambda: "people:remove-yes" in tg(), 10)
             click("people:remove-yes", settle=0.3)
