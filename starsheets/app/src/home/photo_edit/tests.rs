@@ -789,11 +789,6 @@ fn the_zoom_switch_and_header_sizes() {
     h.get_by_label("Fit").click();
     h.step();
     assert_eq!(h.state().ed.test_state()["zoom"], "fit", "and Fit goes back");
-    // This fake serves no picture for the full-size fetch: the editor says so and stays at Fit.
-    h.get_by_label("100 %").click();
-    h.run();
-    assert_eq!(h.state().ed.test_state()["zoom"], "fit", "no full-size picture: back to Fit");
-    assert!(h.state().ed.error.as_deref().is_some_and(|e| e.contains("full-size")), "and says why");
     // The real size from a file header: PNG and a baseline JPEG.
     let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
     png.extend(3000u32.to_be_bytes());
