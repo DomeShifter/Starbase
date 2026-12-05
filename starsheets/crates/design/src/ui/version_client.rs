@@ -342,7 +342,10 @@ impl Client {
                     }
                 }
                 Action::Retry => self.reqs.push(Req::Load),
-                Action::Undo => self.reqs.push(Req::Undo),
+                Action::Undo => {
+                    self.panel.toast = None;
+                    self.reqs.push(Req::Undo);
+                }
                 Action::ShowChanges(on) => self.panel.show_changes = on,
                 // A viewer's Restore/Name never leaves the client.
                 Action::Restore(_) | Action::Name(..) => {}
