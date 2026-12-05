@@ -15,15 +15,15 @@
 #![forbid(unsafe_code)]
 
 mod auto;
-mod geometry;
 mod curve;
+mod geometry;
 mod mix;
 mod model;
 mod tone;
 
 pub use auto::auto_enhance;
+pub use curve::{Channel, MAX_POINTS as MAX_CURVE_POINTS, STRAIGHT, ToneCurve, eval as curve_eval};
 pub use image::RgbaImage;
-pub use curve::{Channel, eval as curve_eval, MAX_POINTS as MAX_CURVE_POINTS, STRAIGHT, ToneCurve};
 pub use mix::{BANDS, Band, ColourMix, MixBand, nearest_band};
 pub use model::{Aspect, Crop, EditError, Edits, Filter, FilterName, MAX_ANGLE, MAX_EXPOSURE, MAX_RED_EYE, MAX_SLIDER, MIN_CROP, RedEye, VERSION};
 

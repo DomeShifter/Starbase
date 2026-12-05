@@ -123,10 +123,12 @@ pub fn curve_box(
     }
     let diag = egui::Shape::dashed_line(&[rect.left_bottom(), rect.right_top()], Stroke::new(1.0, look.dim.gamma_multiply(0.6)), 4.0, 4.0);
     painter.extend(diag);
-    let curve: Vec<Pos2> = (0..=128).map(|k| {
-        let x = k as f32 / 128.0;
-        to_screen([x * 255.0, eval(pts, x) * 255.0])
-    }).collect();
+    let curve: Vec<Pos2> = (0..=128)
+        .map(|k| {
+            let x = k as f32 / 128.0;
+            to_screen([x * 255.0, eval(pts, x) * 255.0])
+        })
+        .collect();
     painter.add(egui::Shape::line(curve, Stroke::new(2.0, line)));
     let spots: Vec<Pos2> = (0..pts.len()).map(|i| spot(pts, i)).collect();
     for (i, s) in spots.iter().enumerate() {

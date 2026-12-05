@@ -10,7 +10,8 @@ impl Editor {
     pub(super) fn light_mode_switch(&mut self, ui: &mut Ui) {
         let half = (ui.available_width() / 2.0).floor();
         let dot = (!self.edits.curve.is_identity()).then(paint::accent);
-        let (picked, parts) = dui::segmented_dots(ui, &dui::Look::DARK, &["Sliders", "Curve"], &[None, dot], usize::from(self.light_curve), &[half, half]);
+        let (picked, parts) =
+            dui::segmented_dots(ui, &dui::Look::DARK, &["Sliders", "Curve"], &[None, dot], usize::from(self.light_curve), &[half, half]);
         for (name, r) in ["sliders", "curve"].iter().zip(&parts) {
             house::target(ui.ctx(), &format!("photo_edit:light_mode:{name}"), r.rect);
         }
@@ -46,7 +47,17 @@ impl Editor {
         let hist = self.hist.as_ref().map(|h| &h[0]);
         let out = ui
             .vertical_centered(|ui| {
-                dui::curve_box(ui, &dui::Look::DARK, side, &mut pts, &mut self.curve_point, MAX_CURVE_POINTS, line, hist, starbase_photo_edit::curve_eval)
+                dui::curve_box(
+                    ui,
+                    &dui::Look::DARK,
+                    side,
+                    &mut pts,
+                    &mut self.curve_point,
+                    MAX_CURVE_POINTS,
+                    line,
+                    hist,
+                    starbase_photo_edit::curve_eval,
+                )
             })
             .inner;
         house::target(ui.ctx(), "photo_edit:curve_box", out.rect);
@@ -96,8 +107,7 @@ impl Editor {
 
     /// Test hook: shows the named channel.
     pub fn curve_channel_set(&mut self, name: &str) -> Result<(), String> {
-        self.curve_channel =
-            Channel::ALL.into_iter().find(|c| c.label().eq_ignore_ascii_case(name)).ok_or("channel is all, red, green or blue")?;
+        self.curve_channel = Channel::ALL.into_iter().find(|c| c.label().eq_ignore_ascii_case(name)).ok_or("channel is all, red, green or blue")?;
         self.curve_point = None;
         Ok(())
     }
