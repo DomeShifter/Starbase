@@ -49,6 +49,10 @@ pub struct HeadIcons {
     pub grid: Option<egui::Image<'static>>,
     pub more: Option<egui::Image<'static>>,
     pub folder: Option<egui::Image<'static>>,
+    /// Slideshow's play icon.
+    pub play: Option<egui::Image<'static>>,
+    /// One icon per [`SectionHead::menus`] pill, in order (missing = none).
+    pub menus: Vec<Option<egui::Image<'static>>>,
 }
 
 /// One thing on row 2's left, in the order given.
@@ -62,6 +66,10 @@ pub enum HeadItem {
     Count { full: String, short: String, longest: String },
     /// A plain action button ("Empty bin").
     Action { label: String, enabled: bool },
+    /// "▶ Slideshow" (Photos), before the count; the play icon alone from level 4.
+    Slideshow { enabled: bool },
+    /// An app home's New pill (card 248): the app logo `slug` and `label` ("New document").
+    New { slug: String, label: String, enabled: bool },
 }
 
 /// What row 1 shows and does.
@@ -79,6 +87,9 @@ pub struct SectionHead {
     pub sort: Option<String>,
     /// The chosen view (0 List, 1 Grid); None = no view pill.
     pub view: Option<usize>,
+    /// Extra dropdown pills on the right before Sort, as (target name, label): Photos'
+    /// "Newest first ▾" and "All types ▾". Each label is a state word and is never shortened.
+    pub menus: Vec<(String, String)>,
 }
 
 /// How the path is shown.
@@ -124,6 +135,10 @@ pub struct SectionHeadOut {
     pub share: bool,
     pub switch: bool,
     pub action: bool,
+    pub slideshow: bool,
+    pub new: bool,
+    /// The [`SectionHead::menus`] pills, in order (open a popup under each).
+    pub menus: Vec<Response>,
     pub sort: Option<Response>,
     pub view: Option<usize>,
     pub view_more: Option<Response>,
@@ -201,6 +216,11 @@ pub fn sort_word(value: &str, level: usize) -> String {
 }
 
 /// The switch's word at a level.
+/// Slideshow's words at a shortening level (level 4 on: the play sign alone).
+pub fn slideshow_word(level: usize) -> &'static str {
+    if level >= 4 { "▶" } else { "▶ Slideshow" }
+}
+
 pub fn switch_word(level: usize) -> &'static str {
     if level >= 2 { "Subfolders" } else { "Include subfolders" }
 }
@@ -355,15 +375,22 @@ fn item_width(ui: &Ui, item: &HeadItem, level: usize) -> f32 {
         HeadItem::Switch { .. } => toggle_switch_width(ui, switch_word(level)),
         HeadItem::Count { longest, short, .. } => text_w(ui, if level >= 6 { short } else { longest }, &body()),
         HeadItem::Action { label, .. } => text_w(ui, label, &body()) + 2.0 * space::L,
+        HeadItem::Slideshow { .. } => text_w(ui, slideshow_word(level), &body()) + 2.0 * space::L,
+        HeadItem::New { label, .. } => {
+            use super::new_button::{NEW_BUTTON_GAP, NEW_BUTTON_LOGO, NEW_BUTTON_PAD_LEFT, NEW_BUTTON_PAD_RIGHT};
+            NEW_BUTTON_PAD_LEFT + NEW_BUTTON_LOGO + NEW_BUTTON_GAP + text_w(ui, label, &body()) + NEW_BUTTON_PAD_RIGHT
+        }
     }
 }
 
 /// Row 2's left and right group widths at a level.
 fn group_widths(ui: &Ui, head: &SectionHead, level: usize) -> (f32, f32) {
     let left: f32 = head.left.iter().map(|i| item_width(ui, i, level)).sum::<f32>() + ITEM_GAP * head.left.len().saturating_sub(1) as f32;
-    let mut right = 0.0;
+    let mut right: f32 = head.menus.iter().map(|(_, l)| sort_pill_width(ui, l) + space::S).sum();
     if let Some(v) = &head.sort {
         right += sort_pill_width(ui, &sort_word(v, level));
+    } else if !head.menus.is_empty() && head.view.is_none() {
+        right -= space::S;
     }
     if let Some(c) = head.view {
         right += view_pill_width(ui, c, level < 5) + if head.sort.is_some() { space::S } else { 0.0 };
@@ -375,7 +402,7 @@ fn group_widths(ui: &Ui, head: &SectionHead, level: usize) -> (f32, f32) {
 pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHead, lead: impl FnOnce(&mut Ui)) -> SectionHeadOut {
     let mut out = SectionHeadOut::default();
     let mut targets: Vec<(String, Rect)> = Vec::new();
-    let HeadIcons { back, forward, up, clear, share, sort, list, grid, more, folder } = icons;
+    let HeadIcons { back, forward, up, clear, share, sort, list, grid, more, folder, play: _, menus: menu_icons } = icons;
     let full_w = ui.available_width();
     // ---- row 1
     ui.allocate_ui_with_layout(vec2(full_w, PATH_ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -511,11 +538,26 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                     targets.push(("action".into(), r.rect));
                     out.action = r.clicked();
                 }
+                HeadItem::Slideshow { enabled } => {
+                    let r = ui.add_enabled(*enabled, super::secondary_button(look, slideshow_word(level))).on_hover_text("Slideshow");
+                    targets.push(("slideshow".into(), r.rect));
+                    out.slideshow = r.clicked();
+                }
+                HeadItem::New { slug, label, enabled } => {
+                    let r = ui.add_enabled_ui(*enabled, |ui| super::new_button(ui, slug, label, text::BODY)).inner;
+                    targets.push(("new".into(), r.rect));
+                    out.new = r.clicked();
+                }
             }
         }
     };
     let right_ui = |ui: &mut Ui, out: &mut SectionHeadOut, targets: &mut Vec<(String, Rect)>| {
         ui.spacing_mut().item_spacing.x = space::S;
+        for (i, (name, label)) in head.menus.iter().enumerate() {
+            let r = sort_pill(ui, look, menu_icons.get(i).cloned().flatten(), label);
+            targets.push((name.clone(), r.rect));
+            out.menus.push(r);
+        }
         if let Some(v) = &head.sort {
             let r = sort_pill(ui, look, sort.clone(), &sort_word(v, level));
             targets.push(("sort".into(), r.rect));
@@ -593,6 +635,13 @@ mod tests {
         // Two parts never fold, they cut.
         assert_eq!(fold_parts(2, Fold::Cut), vec![Crumb::Part(0), Crumb::Part(1)]);
         assert_eq!(fold_path(&[100.0], 20.0, 36.0, 50.0), Fold::Cut);
+    }
+
+    #[test]
+    fn slideshow_shortens_to_the_play_sign() {
+        assert_eq!(slideshow_word(0), "▶ Slideshow");
+        assert_eq!(slideshow_word(3), "▶ Slideshow");
+        assert_eq!(slideshow_word(4), "▶");
     }
 
     #[test]
