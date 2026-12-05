@@ -222,8 +222,8 @@ def main():
 
     # Save, close, reopen: the curve is still there.
     kept = stored()
-    S.click_text("photo_edit:save"); time.sleep(2.5)
-    rec("saved (nothing unsaved)", not ed().get("unsaved"), str(ed().get("unsaved")))
+    S.click_text("photo_edit:save")
+    rec("saved (nothing unsaved)", S.wait_for(lambda: not ed().get("unsaved"), secs=15), str(ed().get("unsaved")))
     if tgt("photo_edit:close"):
         S.click_text("photo_edit:close"); time.sleep(1.5)
     S.hook("home:photos:edit", open=True); time.sleep(4)
