@@ -3,6 +3,7 @@
 
 use super::*;
 use starbase_clipboard::PasteRoute;
+use starbase_design::ui::version_client as vc;
 
 /// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
 pub(super) type DetailRows = (String, Vec<(&'static str, String)>, Vec<String>);
@@ -601,7 +602,6 @@ impl Home {
         self.details_tab = super::panel::TAB_DETAILS;
         self.activity = None;
         self.versions = None;
-        self.version_st = Some(history::new_state());
         // Everyone who can see the file sees its versions (card 151); the server says who may restore.
         if let Item::File(id) = &item {
             reload_history(&self.store, &self.inbox, ctx, id, None);
@@ -631,24 +631,18 @@ impl Home {
                     Reply::Download(name, b)
                 });
             }
-            history::Act::Restore(v) => {
+            // Restore and Name: a new version / a name, then the list is asked for again.
+            history::Act::Ask(req @ (vc::Req::Restore(_) | vc::Req::Name(..))) => {
+                let Some((_, url)) = vc::request("api/files", id, &req) else { return };
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                call(&self.store, &self.inbox, ctx, Method::Post, format!("api/files/{id}/versions/{}/restore", enc(&v)), None, move |_| {
-                    reload_history(&store, &inbox, &ctx2, &id2, None);
-                    refresh_after(Vec::new())
-                });
-            }
-            history::Act::Name(v, n) => {
-                let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                let url = format!("api/files/{id}/versions/{}/name?name={}", enc(&v), enc(&n));
                 call(&self.store, &self.inbox, ctx, Method::Post, url, None, move |_| {
                     reload_history(&store, &inbox, &ctx2, &id2, None);
                     refresh_after(Vec::new())
                 });
             }
-            history::Act::LoadMore(last) => reload_history(&self.store, &self.inbox, ctx, id, Some(&last)),
-            history::Act::Retry => {
-                self.versions = None;
+            history::Act::Ask(vc::Req::More(last)) => reload_history(&self.store, &self.inbox, ctx, id, Some(&last)),
+            history::Act::Ask(_) => {
+                // Retry (Load) or Undo: the list again from the top.
                 reload_history(&self.store, &self.inbox, ctx, id, None);
             }
             history::Act::Upload => {
@@ -838,9 +832,11 @@ fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::
     let id = id.to_string();
     let more = before.is_some();
     let url = match before {
-        Some(v) => format!("api/files/{id}/history?before={}&limit=100", enc(v)),
-        None => format!("api/files/{id}/history"),
-    };
+        Some(v) => vc::request("api/files", &id, &vc::Req::More(v.to_string())),
+        None => vc::request("api/files", &id, &vc::Req::Load),
+    }
+    .map(|(_, url)| url)
+    .unwrap_or_default();
     call_any_if(store, inbox, ctx, Method::Get, url, None, None, move |r| {
         let mut j: Json = match r {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({ "error": "bad answer" })),

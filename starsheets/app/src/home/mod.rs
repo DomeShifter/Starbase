@@ -291,10 +291,8 @@ pub struct Home {
     /// The panel's "Turn off the public link?" question is open for this item (card 236).
     confirm_public: Option<Item>,
     activity: Option<(String, Json)>,
-    /// Details › Versions: the file's history (file id, answer).
-    versions: Option<(String, Json)>,
-    /// Details › Versions: the shared panel's state (selection, groups, ⋮, naming).
-    version_st: Option<starbase_design::ui::version_history::HistoryState>,
+    /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
+    versions: Option<(String, starbase_design::ui::version_client::Client)>,
     search: String,
     /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
     palette: starbase_cmdsearch::Palette,
@@ -1783,17 +1781,20 @@ impl Home {
                 }
                 Reply::Versions(id, v) => {
                     if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
-                        match (&mut self.versions, v["append"].as_bool()) {
-                            // A further page of older versions: add it under the ones shown.
-                            (Some((_, have)), Some(true)) if v.get("error").is_none() => {
-                                let extra = v["versions"].as_array().cloned().unwrap_or_default();
-                                if let Some(list) = have["versions"].as_array_mut() {
-                                    list.extend(extra);
-                                }
-                                have["more"] = v["more"].clone();
-                            }
-                            _ => self.versions = Some((id, v)),
-                        }
+                        // The shared client reads the page and adds a further one under the ones shown.
+                        let page = match v["error"].as_str() {
+                            Some(e) => Err(e.to_string()),
+                            None if v.get("error").is_some() => Err("history failed".to_string()),
+                            None => Ok(starbase_design::ui::version_client::Listing::parse(&v)),
+                        };
+                        let c = match &mut self.versions {
+                            Some((have, c)) if *have == id => c,
+                            slot => &mut slot.insert((id, history::new_client())).1,
+                        };
+                        c.loaded(page, v["append"].as_bool() == Some(true));
+                        c.panel.restoring = false;
+                        // Drive shows no preview of a version: nothing to fetch for a pick.
+                        c.take_reqs();
                     }
                 }
                 Reply::Access(item, v) => {

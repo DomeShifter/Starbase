@@ -49,6 +49,32 @@ def open_versions(s, name, theme="light"):
     s.wait_for(lambda: s.snapshot("home.versions"), secs=20)
 
 
+def load_more(s, rec, br, theme, fid, name):
+    """Card 163: 100+ versions made by real restore calls; Load more reached by the wheel, then clicked."""
+    h = s.pg.request.get(f"{s.base}/api/files/{fid}/history").json()
+    oldest = h["versions"][-1]["v"]
+    for _ in range(105):
+        r = s.pg.request.post(f"{s.base}/api/files/{fid}/versions/{oldest}/restore")
+        assert r.status == 200, r.status
+    s.key("Escape"); time.sleep(1)
+    open_versions(s, name, theme)
+    s.wait_for(lambda: len(s.snapshot("home.versions") or []) > 50, secs=20)
+    n0 = len(s.snapshot("home.versions") or [])
+    rec(br, f"{theme}: first page is full", n0 >= 100, n0)
+    y = None
+    for _ in range(60):
+        s._at(WIDTH - 150, 400)
+        y = (s.snapshot().get("targets") or {}).get("history:load-more")
+        if y and 0 < y[1] < 780:
+            break
+        subprocess.run(["xdotool", "click", "--repeat", "5", "--delay", "80", "5"], check=True); time.sleep(0.5)
+    rec(br, f"{theme}: Load more reached by the wheel", bool(y) and 0 < y[1] < 780, y)
+    s.click_text("history:load-more"); time.sleep(3)
+    n1 = len(s.snapshot("home.versions") or [])
+    rec(br, f"{theme}: Load more adds older versions", n1 > n0, (n0, n1))
+    s.shot(f"{br}-{theme}-load-more")
+
+
 def smoke(s, rec, br, theme):
     """Card 109: with the panel closed, the main list must still take a click, typing and the wheel."""
     s.key("Escape"); time.sleep(1)
@@ -118,6 +144,7 @@ def run(base, testn):
                     tg = s.snapshot().get("targets") or {}
                     rec(br, f"{theme}: Download appears beside Upload after a pick", "history:download" in tg, list(tg))
                     s.shot(f"{br}-{theme}-editor-restored")
+                    if theme == "light": load_more(s, rec, br, theme, fid, name)
                     smoke(s, rec, br, theme)
                 with Session(br, testn=testn, base=base, outdir="shots", theme=theme) as s:
                     s.sign_in("bob")
