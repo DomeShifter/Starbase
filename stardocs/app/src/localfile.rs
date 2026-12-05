@@ -473,8 +473,8 @@ impl Link {
     pub fn has_history(&self) -> bool {
         false
     }
-    pub fn load_history(&self, _all: bool) {}
-    pub fn take_history(&self) -> Option<Result<crate::versions::Listing, String>> {
+    pub fn load_history(&self, _before: Option<String>) {}
+    pub fn take_history(&self) -> Option<(Result<crate::versions::Listing, String>, bool)> {
         None
     }
     pub fn previewing(&self) -> bool {
@@ -482,7 +482,7 @@ impl Link {
     }
     pub fn show_version(&self, _v: &str) {}
     pub fn end_preview(&self) {}
-    pub fn restore_version(&self, _v: &str, _label: &str) {}
+    pub fn restore_version(&self, _v: &str) {}
     pub fn copy_version(&self, _v: &str) {}
     pub fn name_version(&self, _v: &str, _name: &str) {}
 
