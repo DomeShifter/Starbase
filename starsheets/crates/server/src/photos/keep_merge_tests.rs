@@ -311,3 +311,69 @@ async fn keep_and_undo_through_the_route() {
     assert!(root.join("ann/Old/a.jpg.xmp").exists(), "with their own sidecars");
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "nothing of ours left: the sidecar goes");
 }
+
+/// The group count of ann's whole library in Duplicates.
+async fn groups(app: &Shared) -> usize {
+    let g = get(app, "/api/photos/lookalikes?folder=ann", Some("ann"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    g.json["groups"].as_array().map_or(0, Vec::len)
+}
+
+#[tokio::test]
+async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
+    let root = tmp("keep-undo-index");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let pic = jpeg(&halves(60, 40));
+    // Two files of one picture (the second has a date in its EXIF, so its bytes differ).
+    for (p, b) in [("ann/Trip/a.jpg", pic.clone()), ("ann/Old/a.jpg", with_exif(&pic, &exif_block(1, "2019:07:14 18:30:05", None)))] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    // Once both are read, the pair is confirmed by hand (the check itself: lookalike_tests.rs).
+    let t = std::time::Instant::now();
+    let keys = loop {
+        let _ = groups(&app).await;
+        let rows = service(&app.store).unwrap().rows("ann", true);
+        let k: Vec<String> = rows.iter().filter_map(|r| r.thumb_key().map(str::to_string)).collect();
+        if k.len() == 2 {
+            break k;
+        }
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "never read");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
+    let (ka, kb) = if keys[0] <= keys[1] { (&keys[0], &keys[1]) } else { (&keys[1], &keys[0]) };
+    service(&app.store).unwrap().with_db(|ix| {
+        ix.conn()
+            .execute(
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, 'saved', 0)",
+                rusqlite::params![ka, kb],
+            )
+            .unwrap();
+    });
+    while groups(&app).await != 1 {
+        assert!(t.elapsed() < std::time::Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let (k, old) = (&ids["ann/Trip/a.jpg"], &ids["ann/Old/a.jpg"]);
+    let g = keep(&app, json!({"keep": k, "others": [old]})).await;
+    assert_eq!((g.status, g.json["binned"].as_array().map(Vec::len)), (200, Some(1)), "{}", g.json);
+    let undo = json!({"keep": k, "etag": g.json["etag"], "binned": g.json["binned"]}).to_string();
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    // No waiting: the copy put back is in the index when Undo replies.
+    assert_eq!(groups(&app).await, 1, "the group is listed straight after Undo");
+}

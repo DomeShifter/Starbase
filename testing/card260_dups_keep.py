@@ -260,11 +260,21 @@ def readonly(s, b):
     api(s, "POST", f"/api/files?folder={quote(pb)}&name=ro{tag}-b.jpg&as_is=1", data=jpg(777, (1800, 1200), 40000, date="2023:08:01 10:00:00"), headers={"content-type": "application/octet-stream"})
     api(s, "POST", f"/api/photos/enable?folder={quote(pb)}")
     st, _ = api(s, "PUT", "/api/library-roots", {"my_files": None, "photos": {"folder": "/" + pb.split("/")[-1]}})
-    t0 = time.time(); found = None
+    t0 = time.time(); found = None; slow = []
     while time.time() - t0 < 600 and not found:
-        st, j = api(s, "GET", "/api/photos/lookalikes?folder=" + quote(pb))
+        t1 = time.time()
+        try:
+            st, j = api(s, "GET", "/api/photos/lookalikes?folder=" + quote(pb))
+        except Exception as e:  # a stalled request: record when and how long, then ask again
+            st, j = 0, {}
+            slow.append(f"{time.strftime('%H:%M:%S', time.gmtime(t1))}Z stalled {time.time() - t1:.1f}s ({str(e)[:60]})")
+        took = time.time() - t1
+        if took > 2:
+            slow.append(f"{time.strftime('%H:%M:%S', time.gmtime(t1))}Z {took:.1f}s status {st} checking {j.get('checking')}")
         found = any(len([p for p in g["photos"] if f"ro{tag}-" in p["name"]]) == 2 for g in j.get("groups") or [])
-        time.sleep(5)
+        if not found:
+            time.sleep(2)
+    print(f"{pre}: lookalikes after library-roots: found in {time.time() - t0:.1f}s; slow calls: {slow or 'none'}", flush=True)
     if not check(bool(found), f"{pre}: bob's group of his copy + ada's view-only copy exists"):
         return
     s.open("drive"); time.sleep(1); s.hook("home:photos", on=True); time.sleep(2.5)

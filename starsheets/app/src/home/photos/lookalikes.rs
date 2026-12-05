@@ -102,9 +102,6 @@ pub(in crate::home) struct Looks {
     pub compare: Option<(usize, std::collections::BTreeMap<String, String>)>,
     /// The Keep toast: its words, the Undo body (None after Undo) and when it goes.
     pub kept: Option<(String, Option<Json>, f64)>,
-    /// After Keep/Undo the server's picture index catches up a moment later (its folder watcher):
-    /// ask again every 2 s until this time (end, next ask), so the list shows the true state.
-    pub recheck: Option<(f64, f64)>,
 }
 
 fn parse(g: &Json) -> LGroup {
@@ -454,7 +451,6 @@ impl PhotoMode {
         self.looks_note(&ctx, store);
         self.compare_ui(&ctx);
         self.kept_note(&ctx, store);
-        self.recheck_dups(&ctx, store);
     }
 
     /// The shared message bar after "Not duplicates": "Marked as not duplicates · Undo".

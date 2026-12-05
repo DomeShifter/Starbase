@@ -15,9 +15,6 @@ use crate::theme;
 
 const AMBER: fn() -> Color32 = || starbase_design::ui::warning_colour(true);
 
-const RECHECK_FOR: f64 = 20.0;
-const RECHECK_EVERY: f64 = 2.0;
-
 impl PhotoMode {
     /// Ask the server what Keep would do, for every group whose best copy, ticks or choices changed.
     pub(super) fn ask_previews(&mut self, ctx: &egui::Context, store: &Backend) {
@@ -236,21 +233,6 @@ impl PhotoMode {
         let until = starbase_design::ui::Message::new(now, "photos-keep", "", None).until;
         self.dups.look.kept = Some((kd::undo_toast(&v), None, until));
         self.ask_dups(ctx, store, 1, 0);
-        self.dups.look.recheck = Some((now + RECHECK_FOR, now + RECHECK_EVERY));
-    }
-
-    /// Keep and Undo change files; the server's index follows a moment later, so the list is asked again
-    /// every couple of seconds for a short while (otherwise Undo's group of three never comes back).
-    pub(super) fn recheck_dups(&mut self, ctx: &egui::Context, store: &Backend) {
-        let Some((end, next)) = self.dups.look.recheck else { return };
-        let now = ctx.input(|i| i.time);
-        if now >= end {
-            self.dups.look.recheck = None;
-        } else if now >= next && !self.dups.look.page.asking {
-            self.dups.look.recheck = Some((end, now + RECHECK_EVERY));
-            self.ask_dups(ctx, store, 1, 0);
-        }
-        ctx.request_repaint_after(std::time::Duration::from_secs_f64(RECHECK_EVERY));
     }
 
     /// The shared message bar after Keep: "Kept 1 copy, moved 2 to the bin. Added … · Undo".
