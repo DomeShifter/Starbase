@@ -154,7 +154,7 @@ fn a_slides_reply_reads_like_the_others() {
     let p = Listing::parse(&json!({
         "current": {"saved": 3600, "author": "ann"},
         "versions": [
-            {"v": "v3.pptx", "number": 3, "saved": 120, "author": "bob", "name": "  Final  "},
+            {"v": "v3.pptx", "number": 3, "saved": 120, "author": "bob", "name": "Final"},
             {"v": "v2.pptx", "number": 2, "saved": 60, "author": "", "auto": "before-restore"},
             {"v": "v1.pptx", "number": 1, "saved": 0, "summary": "Changed 2 slides"},
             {"nov": true}

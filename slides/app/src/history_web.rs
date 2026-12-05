@@ -32,6 +32,8 @@ pub struct Panel {
     /// The shared version client (list, selection, rules); Slides adds the preview and the calls.
     client: Client,
     show: Vec<Show>,
+    /// The restore in flight is an Undo (no second "Restored" message).
+    undoing: bool,
     pub note: Option<String>,
     /// Height of the bar + read-only strip last frame (the room reserved above the slide).
     strip_h: f32,
@@ -39,7 +41,7 @@ pub struct Panel {
 
 impl Default for Panel {
     fn default() -> Self {
-        Panel { inbox: Rc::default(), id: String::new(), client: Client::default(), show: Vec::new(), note: None, strip_h: 0.0 }
+        Panel { inbox: Rc::default(), id: String::new(), client: Client::default(), show: Vec::new(), undoing: false, note: None, strip_h: 0.0 }
     }
 }
 
@@ -132,7 +134,13 @@ impl Panel {
                     }
                 }
                 Reply::Restored(id) => {
-                    self.client.restored(&id);
+                    if std::mem::take(&mut self.undoing) {
+                        self.client.close();
+                        self.client.take_reqs();
+                        self.client.panel.toast = None;
+                    } else {
+                        self.client.restored(&id);
+                    }
                     self.show.push(Show::Current);
                     // Find the "Before restore" version the server just kept, for Undo.
                     self.run(ctx, Req::Load);
@@ -182,6 +190,7 @@ impl Panel {
                 // Undo restores the newest "Before restore" version of the list loaded after the restore.
                 Req::Undo => {
                     if let Some(v) = self.client.undo_id() {
+                        self.undoing = true;
                         self.run(ctx, Req::Restore(v));
                     }
                 }
