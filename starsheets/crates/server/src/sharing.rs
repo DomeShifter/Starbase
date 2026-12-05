@@ -231,8 +231,8 @@ pub struct Access {
     /// Server folders given to me as "Can view" (card 116): I may look, never change.
     view_roots: Vec<String>,
     photo_root: std::sync::OnceLock<Option<Vec<crate::mounts::Root>>>,
-    /// The other accounts (card 265): inside their spaces the server's owner is treated like
-    /// anyone else, by what they shared with them, so a mis-click can't bin someone's files.
+    /// The other accounts (card 265): inside their spaces, where they shared something with the
+    /// server's owner, the owner gets that share's role, so a view-only share stays view-only.
     others: std::collections::HashSet<String>,
 }
 
@@ -382,16 +382,33 @@ impl Access {
     }
 
     /// Whether this is someone who can do everything (sign-in off, or the server's owner).
-    /// For files and folders use [`Access::admin_at`]: in another account's space the server's
-    /// owner only has what that person shared with them (card 265).
+    /// For files and folders use [`Access::admin_at`]: where another account shared something
+    /// with the server's owner, the owner gets that share's role (card 265).
     pub fn admin(&self) -> bool {
         !self.auth || self.user.as_ref().is_some_and(|u| u.owner)
     }
 
-    /// The server owner's full rights at `path`: everywhere except inside another account's
-    /// space, where only that person's shares count, as for anyone (card 265).
+    /// The server owner's full rights at the folder `path`: everywhere, except inside another
+    /// account's space where a share naming the owner reaches it; there the owner gets exactly
+    /// that share's role, like anyone (card 265). Unshared places keep full rights, so
+    /// "Everyone's files" still opens.
     pub fn admin_at(&self, path: &str) -> bool {
-        self.admin() && !self.others.contains(crate::store::space_of(path))
+        if !self.admin() {
+            return false;
+        }
+        !self.others.contains(crate::store::space_of(path)) || self.role_from(self.shares_above(path).cloned(), true) == Role::None
+    }
+
+    /// [`Access::admin_at`] for a file: its own share counts as well as its folders'.
+    fn admin_at_file(&self, file: &str, path: &str) -> bool {
+        if !self.admin() {
+            return false;
+        }
+        if !self.others.contains(crate::store::space_of(path)) {
+            return true;
+        }
+        let own = self.files.get(file).cloned().into_iter();
+        self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), true) == Role::None
     }
 
     /// The shares that apply at `relpath` (a folder or a file's folder) and above.
@@ -466,7 +483,7 @@ impl Access {
             let own = self.files.get(file).cloned().into_iter();
             return self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false);
         }
-        if self.admin() && self.file_paths.get(file).is_none_or(|p| self.admin_at(p)) {
+        if self.admin() && self.file_paths.get(file).is_none_or(|p| self.admin_at_file(file, p)) {
             return Role::Owner;
         }
         let Some(path) = self.file_paths.get(file) else { return Role::None };

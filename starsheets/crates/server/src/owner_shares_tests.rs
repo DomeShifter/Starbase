@@ -1,7 +1,8 @@
-//! Card 265 (James, 5 Dec): inside another account's space the server's owner is treated like
-//! anyone else: what that person shared with them, view-only stays view-only (no Bin, Move,
-//! Rename, edit or re-share), nothing shared is no access. Their own files and running the
-//! server (accounts) are unchanged. Through the real router.
+//! Card 265 (James, 5 Dec): where another account shared a file or folder with the server's
+//! owner, the owner gets exactly that share's role, like anyone: view-only stays view-only (no
+//! Bin, Move, Rename, edit or re-share). Where nothing is shared with them, today's full rights
+//! stay ("Everyone's files" lists and opens it). Their own files and running the server
+//! (accounts) are unchanged. Through the real router.
 
 use serde_json::{Value, json};
 
@@ -13,7 +14,7 @@ fn enc(s: &str) -> String {
 }
 
 #[tokio::test]
-async fn the_server_owner_gets_only_the_shares_role_in_someone_elses_space() {
+async fn the_server_owner_gets_the_shares_role_for_what_is_shared_with_them() {
     let (app, ip, boss) = owned().await;
     let me = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap().username;
     assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
@@ -21,8 +22,8 @@ async fn the_server_owner_gets_only_the_shares_role_in_someone_elses_space() {
     let mut ids = Vec::new();
     for (folder, file) in [("Team", "Plan.csv"), ("Edit", "Doc.csv"), ("Mine", "Secret.csv")] {
         assert!(send(&app, &ip, "POST", &format!("/api/folders?path=ann&name={folder}"), &ann, &[], vec![]).await.status < 300);
-        let r = send(&app, &ip, "POST", &format!("/api/files?name={file}&as_is=1&folder={}", enc(&format!("ann/{folder}"))), &ann, &[], b"a\n".to_vec())
-            .await;
+        let url = format!("/api/files?name={file}&as_is=1&folder={}", enc(&format!("ann/{folder}")));
+        let r = send(&app, &ip, "POST", &url, &ann, &[], b"a\n".to_vec()).await;
         ids.push(r.json["id"].as_str().unwrap_or_else(|| panic!("upload {file}: {}", r.json)).to_string());
     }
     let (plan, doc, secret) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
@@ -63,16 +64,23 @@ async fn the_server_owner_gets_only_the_shares_role_in_someone_elses_space() {
     }
     assert_eq!(app.store.load_index().get(&plan).map(String::as_str), Some("ann/Team/Plan.csv"), "ann's file untouched");
 
-    // Shared to edit: edit works. Not shared: no access (still listed in Everyone's files).
+    // Shared to edit: edit works. Not shared with them: as today, opens and can be managed.
     assert!(send(&app, &ip, "PUT", &format!("/api/files/{doc}"), &boss, &[], b"b\n".to_vec()).await.status < 300, "edit share");
     let r = send(&app, &ip, "GET", &format!("/api/files/{secret}"), &boss, &[], vec![]).await;
-    assert_eq!(r.status, 403, "not shared: {}", r.json);
+    assert_eq!(r.status, 200, "not shared opens: {}", r.json);
+    let r = send(&app, &ip, "PUT", &format!("/api/files/{secret}"), &boss, &[], b"c\n".to_vec()).await;
+    assert!(r.status < 300, "not shared stays editable: {}", r.json);
+    let r = send(&app, &ip, "POST", &format!("/api/files/{secret}/rename?name=Kept.csv"), &boss, &[], vec![]).await;
+    assert!(r.status < 300, "not shared stays manageable: {}", r.json);
     let user = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
     let a = Access::new(&app.store, true, Some(&user));
-    assert_eq!((a.file_role(&plan), a.file_role(&doc), a.file_role(&secret)), (Role::View, Role::Edit, Role::None));
-    // "Everyone's files" still lists it all for the server owner; only the role changed.
+    assert_eq!((a.file_role(&plan), a.file_role(&doc), a.file_role(&secret)), (Role::View, Role::Edit, Role::Owner));
+    // "Everyone's files" still lists it all for the server owner.
     assert!(a.file_listed(&plan) && a.file_listed(&secret) && a.folder_listed("ann/Mine"));
-    assert_eq!((a.folder_role(""), a.folder_role(&me), a.folder_role("ann")), (Role::Owner, Role::Owner, Role::None));
+    for folder in ["", me.as_str(), "ann", "ann/Mine"] {
+        assert_eq!(a.folder_role(folder), Role::Owner, "{folder}");
+    }
+    assert_eq!((a.folder_role("ann/Team"), a.folder_role("ann/Edit")), (Role::View, Role::Edit));
     assert!(a.admin(), "still the server's owner");
 
     // Their own files are unchanged; running the server (accounts) still works.
