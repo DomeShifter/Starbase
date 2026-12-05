@@ -1345,6 +1345,7 @@ impl Shell {
                 "listed": self.history.list.as_ref().map(Vec::len),
                 "selected": self.history.open.then(|| self.history.selected.clone()),
                 "panel": self.history.snapshot(),
+                "rows": self.history.rows().iter().map(|r| serde_json::json!({"who": r.who, "line": r.second_line(), "time": r.time})).collect::<Vec<_>>(),
                 "error": self.history.error,
                 "previewing": link.is_some_and(Link::previewing),
             },
