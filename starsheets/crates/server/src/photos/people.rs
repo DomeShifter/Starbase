@@ -567,7 +567,7 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
     // no faces left by then, and that is not an error.
     let (mine, vis) = match faces_of(a, &s, &me, who) {
         // Only "no such person" (404) is expected on a resend; a read failure (500) is passed on.
-        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface" | "take") => (Vec::new(), Vis::new()),
+        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface" | "take" | "confirm" | "unconfirm") => (Vec::new(), Vis::new()),
         r => r?,
     };
     let db_err = |_| error(500, "couldn't save");
@@ -673,6 +673,26 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 })
                 .map_err(db_err)?;
             json!({"id": who.key(), "changed": n})
+        }
+        "confirm" | "unconfirm" => {
+            // Card 255: "Yes, this is Sam" (and its Undo): faces of this person I may see. Any other id is refused.
+            let mut list = face_ids(b, MAX_REMOVE)?;
+            if b["all"].as_bool() == Some(true) && act == "confirm" {
+                // "Confirm all N": every face of this person I may see that is still under the sure line.
+                let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
+                let (_, sure) = super::people_page::sure_of(&s, &model, who, &mine).map_err(db_err)?;
+                list = mine.iter().map(|f| f.id).filter(|id| sure.get(id).is_some_and(|v| *v < super::people_page::SURE_LINE)).collect();
+                list.sort_unstable();
+            }
+            if list.is_empty() {
+                return Err(error(400, "Which face?"));
+            }
+            let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
+            if !list.iter().all(|id| mine.contains(id)) {
+                return Err(error(404, "That face isn't here."));
+            }
+            let n = s.with_db(|ix| faces::confirm(ix, &list, act == "confirm")).map_err(db_err)?;
+            json!({"id": who.key(), "changed": n, "faces": list})
         }
         "cover" => {
             let vis = visible(a, &s, &me);
