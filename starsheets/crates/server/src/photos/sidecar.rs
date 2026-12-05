@@ -926,6 +926,15 @@ pub fn labels_of(bytes: &[u8]) -> Option<String> {
     (!l.is_empty()).then(|| l.join("\n"))
 }
 
+/// Every simple property in a sidecar's descriptions, as (namespace, name, value), for readers
+/// of other apps' fields (`sidecar_meta.rs`). Err when it isn't a readable sidecar.
+pub(super) fn simple_values(bytes: &[u8]) -> Result<Vec<(String, String, String)>, String> {
+    let (_, text) = text_of(bytes)?;
+    let doc = parse(text)?;
+    let rdf = rdf_root(&doc).ok_or("it has no rdf:RDF")?;
+    Ok(descriptions(rdf).flat_map(props).filter_map(|p| Some((p.ns?.to_string(), p.name.to_string(), p.value?))).collect())
+}
+
 pub fn read_info(bytes: &[u8]) -> Info {
     let Ok((_, text)) = text_of(bytes) else { return Info::default() };
     let Ok(doc) = parse(text) else { return Info::default() };
