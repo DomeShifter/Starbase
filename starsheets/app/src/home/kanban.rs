@@ -380,18 +380,23 @@ fn card_side(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
                 // Leave room for the Remove X: an unbounded field pushed it past the edge (kw104).
                 let item = super::kanban_spell::edit_in_row(ui, &format!("checklist:{i}"), text, CHECKLIST_REMOVE_WIDTH);
                 house::target(ui.ctx(), &format!("kanban:checklist:{i}"), item.rect);
-                let x = blocks::remove_button(ui, look, "Remove checklist item");
-                if target(ui, &format!("kanban:checklist-remove:{i}"), x) {
-                    remove = Some(i);
+                // A viewer gets no Remove X or add button: nothing offers a change the server would refuse (card 268).
+                if kanban_model::offers_checklist_changes(writable) {
+                    let x = blocks::remove_button(ui, look, "Remove checklist item");
+                    if target(ui, &format!("kanban:checklist-remove:{i}"), x) {
+                        remove = Some(i);
+                    }
                 }
             });
         }
         if let Some(i) = remove {
             f.card.checklist.remove(i);
         }
-        let add_item = ui.add(house::quiet("+ Add checklist item"));
-        if target(ui, "kanban:add-checklist", add_item) {
-            f.card.checklist.push((false, String::new()));
+        if kanban_model::offers_checklist_changes(writable) {
+            let add_item = ui.add(house::quiet("+ Add checklist item"));
+            if target(ui, "kanban:add-checklist", add_item) {
+                f.card.checklist.push((false, String::new()));
+            }
         }
     });
     house::target(ui.ctx(), "kanban:card-side", side.response.rect);
