@@ -386,6 +386,7 @@ fn tone_curve_round_trips_through_the_sidecar() {
     let e = edits(r#"{"curve": {"all": [[0, 0], [64, 82], [255, 255]], "red": [[0, 0], [128, 150], [255, 255]]}}"#);
     let Merged::Write(b) = merge(None, Some(&e), &G).unwrap() else { panic!("expected a write") };
     assert_eq!(read(&b).unwrap().edits, e);
+    assert!(read(&b).unwrap().foreign.is_empty(), "our own curve fields are not someone else's edits");
     // Lightroom's own curve fields are written too, and cut again on reset (nothing left).
     let t = std::str::from_utf8(&b).unwrap();
     assert!(t.contains("crs:ToneCurveName2012=\"Custom\""), "{t}");

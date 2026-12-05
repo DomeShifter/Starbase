@@ -69,7 +69,7 @@ const XML: &str = "http://www.w3.org/XML/1998/namespace";
 pub const PROCESS_VERSION: &str = "11.0";
 
 /// The `crs:` fields we own: written from our edits, removed on reset.
-const OWNED_CRS: [&str; 24] = [
+const OWNED_CRS: [&str; 19] = [
     "HasCrop",
     "CropTop",
     "CropLeft",
@@ -89,12 +89,10 @@ const OWNED_CRS: [&str; 24] = [
     "IncrementalTemperature",
     "IncrementalTint",
     "ConvertToGrayscale",
-    "ToneCurveName2012",
-    "ToneCurvePV2012",
-    "ToneCurvePV2012Red",
-    "ToneCurvePV2012Green",
-    "ToneCurvePV2012Blue",
 ];
+/// Lightroom's tone curve: we don't read it back, so it is ours only in our own description or
+/// when we write a curve of our own (then Lightroom's would contradict it). Otherwise it is kept.
+const CURVE_CRS: [&str; 5] = ["ToneCurveName2012", "ToneCurvePV2012", "ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"];
 /// One of ours: [`OWNED_CRS`] or a colour-mix field (`HueAdjustmentBlue`, `SaturationAdjustment…`,
 /// `LuminanceAdjustment…` for the eight bands).
 fn owned_crs(name: &str) -> bool {
@@ -271,9 +269,9 @@ fn props<'a>(d: Node<'a, '_>) -> Vec<Prop<'a>> {
 /// Whether a property is ours to cut: our fields, and `crs:ProcessVersion` plus the `tiff:`
 /// size and orientation in our own description or wherever they are when we write ours (which
 /// carries its own), so none is ever there twice.
-fn is_ours(ns: Option<&str>, name: &str, ours_or_writing: bool) -> bool {
+fn is_ours(ns: Option<&str>, name: &str, ours_or_writing: bool, curve_ours: bool) -> bool {
     ns == Some(STARBASE)
-        || (ns == Some(CRS) && (owned_crs(name) || (ours_or_writing && name == "ProcessVersion")))
+        || (ns == Some(CRS) && (owned_crs(name) || (ours_or_writing && name == "ProcessVersion") || (curve_ours && CURVE_CRS.contains(&name))))
         || (ns == Some(TIFF) && ours_or_writing && OWNED_TIFF.contains(&name))
 }
 
@@ -317,6 +315,7 @@ pub fn read_for(bytes: &[u8], geo: Option<&Geo>) -> Result<Parsed, String> {
     let mut orientation: Option<u16> = None;
     let mut other_crs = false;
     for d in descriptions(rdf) {
+        let mine = props(d).iter().any(|p| p.ns == Some(STARBASE));
         for p in props(d) {
             match p.ns {
                 Some(STARBASE) if p.name == "Edits" => {
@@ -330,6 +329,7 @@ pub fn read_for(bytes: &[u8], geo: Option<&Geo>) -> Result<Parsed, String> {
                         crs.push((p.name.to_string(), v));
                     }
                 }
+                Some(CRS) if mine && CURVE_CRS.contains(&p.name) => {} // our own copy of the curve
                 Some(CRS) if !CRS_BOOKKEEPING.contains(&p.name) => other_crs = true,
                 Some(TIFF) if p.name == "Orientation" => {
                     orientation = orientation.or(p.value.and_then(|v| v.trim().parse().ok()).filter(|o| (1..=8).contains(o)))
@@ -539,7 +539,8 @@ pub fn merge(existing: Option<&[u8]>, edits: Option<&Edits>, g: &Geo) -> Result<
     for d in descriptions(rdf) {
         let ps = props(d);
         let mine = ps.iter().any(|p| p.ns == Some(STARBASE));
-        let owned: Vec<&Prop> = ps.iter().filter(|p| is_ours(p.ns, p.name, mine || edits.is_some())).collect();
+        let curve_ours = mine || edits.is_some_and(|e| !e.curve.is_identity());
+        let owned: Vec<&Prop> = ps.iter().filter(|p| is_ours(p.ns, p.name, mine || edits.is_some(), curve_ours)).collect();
         if owned.is_empty() {
             continue;
         }
