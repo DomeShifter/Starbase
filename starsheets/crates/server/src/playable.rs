@@ -226,25 +226,6 @@ fn capped(command: &mut Command, memory: libc::rlim_t) {
     }
 }
 
-/// Waits for `child` until `deadline`; killed when late. Ok(success).
-fn wait(child: &mut std::process::Child, deadline: Instant) -> Result<bool, String> {
-    loop {
-        match child.try_wait().map_err(|e| e.to_string())? {
-            Some(status) => return Ok(status.success()),
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("FFmpeg took too long.".into());
-            }
-            None => std::thread::sleep(Duration::from_millis(50)),
-        }
-    }
-}
-
-fn ffprobe(file: File) -> Result<Probe, String> {
-    Ok(parse_probe(&ffprobe_json(file)?))
-}
-
 /// What a running process has used so far: CPU ticks and bytes read (None once it is gone).
 fn progress_of(pid: u32) -> Option<(u64, u64)> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
