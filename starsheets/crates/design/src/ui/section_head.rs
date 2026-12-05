@@ -607,7 +607,10 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                 }
             }
             targets.push(("selection".into(), Rect::from_min_size(top, vec2(room, h))));
-            ui.allocate_space(vec2(0.0, (total - h).max(0.0)));
+            // Only when wrapped: an empty allocation still adds a row gap and the bar came out 3 px taller.
+            if wrapped {
+                ui.allocate_space(vec2(0.0, total - h));
+            }
         });
         let bottom = ui.cursor().min.y;
         targets.push(("toolbar".into(), Rect::from_min_max(top, pos2(top.x + room, bottom))));
@@ -700,8 +703,8 @@ mod tests {
             screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))),
             ..Default::default()
         };
-        let _ = ctx.run(raw, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
+        let mut frame = ctx.run_ui(raw, |ui| {
+            {
                 let act = |l: &str| super::super::RowAction { icon: None, label: l.into(), enabled: true, tip: None };
                 let head = SectionHead {
                     id: "t".into(),
@@ -718,8 +721,9 @@ mod tests {
                     }),
                 };
                 out = Some(section_head(ui, &Look::LIGHT, HeadIcons::default(), head, |_| {}));
-            });
+            }
         });
+        frame.textures_delta.clear();
         out.expect("drawn")
     }
 

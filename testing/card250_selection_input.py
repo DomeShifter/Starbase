@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-05T03:58:10Z
+# Last updated: 2026-12-05T04:12:33Z
 """Real-input check, card 250 slice 3: the selection bar in row 2 of the shared top section.
 Usage: card250_selection_input.py URL [--browser chromium|firefox] [--theme light|dark] [--widths 1280,960]
 Seeds (API calls the server tests use: POST /api/folders, POST /api/files?as_is=1):
@@ -72,9 +72,13 @@ def main():
             h = home()
             return (h.get("photos") or {}).get("head") or dhead()
 
-        def h_of(t, k):
-            r = t.get(k)
-            return r[3] if r and len(r) > 3 else None
+        def h_of(_t, k):
+            # target_sizes holds [w, h] per target; targets holds only centres.
+            r = (s.snapshot("target_sizes") or {}).get(k)
+            return r[1] if r and len(r) > 1 else None
+
+        def share_on(sel):
+            return next((a.get("enabled") for a in (sel or {}).get("actions") or [] if a.get("name") == "share"), None)
 
         def ctrl_click(k):
             t = tg()
@@ -100,6 +104,7 @@ def main():
             rec(f"{tag} Drive bar actions drawn", not miss, f"missing {miss}")
             rec(f"{tag} Drive row 2 same height", bar_h is not None and abs((h_of(t, "drive:head:toolbar") or 0) - bar_h) < 0.5, f"{bar_h} -> {h_of(t, 'drive:head:toolbar')}")
             rec(f"{tag} Drive Sort hidden while ticked", "drive:head:sort" not in t)
+            rec(f"{tag} Drive Share greyed with 3 ticked", share_on(sel) is False, repr(sel.get("actions")))
             s.shot(f"card250-sel-drive-{tag}")
             if miss:
                 continue
@@ -119,6 +124,11 @@ def main():
             rec(f"{tag} Undo brings them back", back == count0, f"{back!r}")
             ctrl_click("item:one.png"); ctrl_click("item:two.png"); time.sleep(0.5)
             had = (dhead().get("selection") or {}).get("count")
+            ctrl_click("item:two.png"); time.sleep(0.5)
+            one = dhead().get("selection") or {}
+            rec(f"{tag} Drive Share active with 1 ticked", one.get("count") == 1 and share_on(one) is True, repr(one))
+            s.shot(f"card250-sel-drive-one-{tag}")
+            ctrl_click("item:two.png"); time.sleep(0.5)
             s.pg.keyboard.press("Escape"); time.sleep(1)
             rec(f"{tag} Esc clears", had == 2 and dhead().get("selection") is None and "drive:head:sort" in tg(), f"had {had}")
             # Photos folder (always dark)
