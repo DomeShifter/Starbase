@@ -71,9 +71,9 @@ for br in BROWSERS:
             full = str(s.snapshot("text") or "")
             icon()
             check(f"{t} panel opens with versions", poll(lambda: panel("open") is True and (v("listed") or 0) >= 3))
-            rows = str(panel("rows") or panel("versions") or "")
-            check(f"{t} named version shows its name", poll(lambda: name in str((s.snapshot("shell.versions") or {}))) or name in rows)
-            check(f"{t} authors shown (ada)", "ada" in str(s.snapshot("shell.versions") or {}) or "ada" in rows)
+            rows = str(v("rows") or "")
+            check(f"{t} named version shows its name", name in rows)
+            check(f"{t} authors shown (ada)", "ada" in rows)
             s.shot(f"list-{br}-{w}")
             s.click_text("history:row-1")
             check(f"{t} older version opens read-only", poll(lambda: v("selected") not in (None, "current")) and poll(lambda: s.snapshot("shell.mode") == "viewing"))
@@ -116,10 +116,12 @@ for br in BROWSERS:
             check(f"{t} smoke typing", poll(lambda: str(s.snapshot("text") or "") != before, 8))
             typ("\n".join(f"line{i}" for i in range(60)))
             time.sleep(2)
-            clip = {"x": 50, "y": 150, "width": 400, "height": 500}
+            clip = {"x": 100, "y": 150, "width": 500, "height": 500}
             a = s.pg.screenshot(clip=clip)
-            s.pg.mouse.move(w // 2, 420)
-            s.pg.mouse.wheel(0, -1500)
+            s._at(w // 2, 420)
+            for _ in range(8):
+                subprocess.run(["xdotool", "click", "4"])
+                time.sleep(0.2)
             time.sleep(1.5)
             check(f"{t} smoke wheel scroll", s.pg.screenshot(clip=clip) != a)
 print("ALL PASS" if fails == 0 else f"{fails} FAIL")
