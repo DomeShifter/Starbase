@@ -86,7 +86,13 @@ impl Step {
             }
             Step::Made { path } => (Method::Delete, format!("api/folders?path={}&if_empty=1", enc(path))),
             Step::Binned { bin, original } => (Method::Post, format!("api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original))),
-            Step::Star { .. } | Step::AlbumAdd { .. } | Step::AlbumRemove { .. } | Step::Rotate { .. } | Step::Share { .. } | Step::Batch { .. } | Step::BatchMove { .. } => {
+            Step::Star { .. }
+            | Step::AlbumAdd { .. }
+            | Step::AlbumRemove { .. }
+            | Step::Rotate { .. }
+            | Step::Share { .. }
+            | Step::Batch { .. }
+            | Step::BatchMove { .. } => {
                 unreachable!("they have a body: see undo_request")
             }
         }

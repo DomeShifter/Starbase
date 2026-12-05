@@ -112,7 +112,8 @@ impl Job {
             .filter(|r| self.op == "bin" && r["space"].as_str().unwrap_or("") == mine)
             .filter_map(|r| Some((r["bin"].as_str()?.to_string(), r["original"].as_str()?.to_string())))
             .collect();
-        self.back_move = if self.op == "move" { results.iter().filter_map(|r| r["undo"].is_object().then(|| r["undo"].clone())).collect() } else { Vec::new() };
+        self.back_move =
+            if self.op == "move" { results.iter().filter_map(|r| r["undo"].is_object().then(|| r["undo"].clone())).collect() } else { Vec::new() };
         let key = if self.op == "restore" { "bin" } else { "id" };
         self.refused = v["failed"]
             .as_array()
@@ -186,7 +187,8 @@ impl Home {
     /// Undo of a big Move: one move job back, followed on the same bar.
     pub(super) fn unmove_as_job(&mut self, ctx: &egui::Context, items: Vec<Json>) {
         let place = items.first().and_then(|i| i["folder"].as_str()).map(|f| self.folder_label(f)).unwrap_or_default();
-        self.batch = Some(Job { op: "move".into(), place, total: items.len(), state: "running".into(), photos: self.photos.on, ..Default::default() });
+        self.batch =
+            Some(Job { op: "move".into(), place, total: items.len(), state: "running".into(), photos: self.photos.on, ..Default::default() });
         self.batch_call(ctx, Method::Post, "api/files/batch".into(), Some(unmove_body(&items)), BatchAsk::Started);
     }
 
@@ -357,9 +359,12 @@ mod tests {
     #[test]
     fn a_move_job_names_the_folder_and_keeps_the_servers_undo_items() {
         let mut j = Job { op: "move".into(), place: "Recipes".into(), ..Default::default() };
-        j.update(&serde_json::json!({"job": "m1", "op": "move", "state": "done", "total": 2, "done": 2,
+        j.update(
+            &serde_json::json!({"job": "m1", "op": "move", "state": "done", "total": 2, "done": 2,
             "results": [{"id": "a", "path": "me/Recipes/a.txt", "undo": {"id": "a", "folder": "me", "from": "me/Recipes/a.txt", "as": "a.txt"}},
-                        {"id": "b", "path": "me/Recipes/b.txt", "undo": {"id": "b", "folder": "me", "from": "me/Recipes/b.txt", "as": "b.txt"}}]}), "me");
+                        {"id": "b", "path": "me/Recipes/b.txt", "undo": {"id": "b", "folder": "me", "from": "me/Recipes/b.txt", "as": "b.txt"}}]}),
+            "me",
+        );
         assert_eq!(j.bar().title, "2 items moved to Recipes");
         assert_eq!((j.back_move.len(), j.bar().action.as_deref()), (2, Some("Undo")));
         assert_eq!(unmove_body(&j.back_move)[..16], br#"{"items":[{"as":"#[..16]);

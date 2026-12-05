@@ -80,6 +80,19 @@ def main():
     S.wait_for(lambda: snap().get("state") in ("running", "Running"), secs=15)
     S.pg.reload(); time.sleep(3)
     rec("5 reload brings the bar back", S.wait_for(lambda: snap().get("reloaded") is True, secs=30), snap()); S.shot(f"{tag}-reloaded")
+    # 7: Move 40 files to another folder as one job, then Undo
+    dest = api.call("POST", "api/folders?" + urllib.parse.urlencode({"name": f"c189-dest-{stamp}"})).get("path") or f"c189-dest-{stamp}"
+    folder, ids = seed(40, "move"); open_folder(folder)
+    S.click_xy(width // 2, height // 2); S.key("ctrl+a")
+    S.wait_for(lambda: "drive:head:sel:move" in tg(), secs=10); S.click_text("drive:head:sel:move")
+    rec("7 picker opens", S.wait_for(lambda: f"picker:row:{os.path.basename(dest)}" in tg(), secs=15), [k for k in tg() if "picker" in k][:6])
+    S.click_text(f"picker:row:{os.path.basename(dest)}"); time.sleep(1); S.click_text("picker:main")
+    rec("7 move job runs", S.wait_for(lambda: snap().get("op") == "move", secs=15), snap()); S.shot(f"{tag}-move-running")
+    rec("7 move settles", S.wait_for(lambda: snap().get("state") in ("done", "Done"), secs=60), snap())
+    rec("7 title names the folder", os.path.basename(dest) in str(snap().get("bar")), snap().get("bar")); S.shot(f"{tag}-move-done")
+    rec("7 Undo offered", S.wait_for(lambda: "job-bar:undo" in tg() and snap().get("undoMoves", 0) > 0, secs=10), snap())
+    S.click_text("job-bar:undo"); rec("7 undo runs as a move job", S.wait_for(lambda: snap().get("op") == "move" and snap().get("place") != snap().get("bar"), secs=15), snap())
+    S.wait_for(lambda: snap().get("state") in ("done", "Done"), secs=60); S.shot(f"{tag}-move-undone")
     # 6: smoke
     S.click_xy(width // 2, height // 2); S.key("a"); S.pg.mouse.wheel(0, 400); time.sleep(0.5)
     rec("6 smoke: page still answers", bool(tg()), len(tg()))
