@@ -79,6 +79,8 @@ impl Home {
                     ("shared", "folder_shared", "Nothing shared with you yet", "When someone shares a file or folder with you, it shows here.")
                 }
                 Some(View::Kind(_)) => ("kind", "description", "None yet", "Use the New button above to make one."),
+                // Include subfolders on and nothing below either (card 250: the count says 0 items too).
+                _ if a_folder && self.subfolders_on() => ("folder", "folder_open", SUBFOLDERS_EMPTY, ""),
                 _ if a_folder && here.is_some() => ("folder", "folder_open", "This folder is empty", "Drop files here, or upload them."),
                 _ if a_folder => ("folder", "folder_open", "This folder is empty", "Files and folders added here will show up here."),
                 _ => ("other", "folder_open", "Nothing here yet", ""),
@@ -134,11 +136,6 @@ impl Home {
         }
         if self.view == Some(View::Storage) {
             self.storage_header(ui);
-        }
-        if let Some(View::Kind(kind)) = self.view
-            && self.search.trim().is_empty()
-        {
-            self.kind_header(ui, kind);
         }
         let (folders, files) = self.contents();
         let ctx = ui.ctx().clone();
@@ -530,12 +527,16 @@ impl Home {
                 left.push(HeadItem::Switch { on, enabled: subfolders, tip: (!subfolders).then(|| "This folder has no subfolders".to_string()) });
                 let extra = all.saturating_sub(here);
                 let noun = ("item", "items");
-                let (full, short, longest) = if crate::foldertree::is_empty(here, Some(all)) {
+                // Count what is shown (card 250): with the switch on, the list's own rows.
+                let (fo, fi) = self.contents();
+                let in_top = fo.iter().filter(|f| parent_of(&f.path) == top.as_str()).count() + fi.iter().filter(|f| f.folder == *top).count();
+                let (n, from_sub) = head_count(on, here, (fo.len() + fi.len()) as u64, in_top as u64);
+                let (full, short, longest) = if !on && crate::foldertree::is_empty(here, Some(all)) {
                     let e = "Empty folder".to_string();
                     (e.clone(), e.clone(), e)
                 } else {
-                    let (f, s) = starbase_design::ui::section_head::count_words(if on { all.max(here) } else { here }, on.then_some(extra), noun);
-                    let (l, _) = starbase_design::ui::section_head::count_words(all.max(here), Some(extra), noun);
+                    let (f, s) = starbase_design::ui::section_head::count_words(n, from_sub, noun);
+                    let (l, _) = starbase_design::ui::section_head::count_words(all.max(here).max(n), Some(extra.max(from_sub.unwrap_or(0))), noun);
                     // A folder I can only view names its owner on the count (a removed account is said so).
                     let who = owner.as_ref().map(|o| format!(" · owner {}", o.as_deref().filter(|o| !o.is_empty()).unwrap_or("(removed account)")));
                     let who = who.unwrap_or_default();
@@ -551,6 +552,18 @@ impl Home {
                 note = owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref()));
                 reason = why;
             }
+        } else if let Some(View::Kind(kind)) = self.view
+            && !searching
+        {
+            // An app home (card 250): card 248's New pill, then the count, on row 2's left.
+            let (slug, label, enabled) = kind_new_parts(kind, self.store.has_slides());
+            if self.mine_root().is_some() {
+                left.push(HeadItem::New { slug: slug.into(), label: label.into(), enabled });
+            }
+            let (fo, fi) = self.contents();
+            let (full, short) = starbase_design::ui::section_head::count_words((fo.len() + fi.len()) as u64, None, kind_noun(kind));
+            snap = serde_json::json!({ "count": full, "new": label });
+            left.push(HeadItem::Count { longest: full.clone(), full, short });
         } else if self.view == Some(View::Bin) && !searching {
             // Bin's own page items (card 250): its count line and Empty bin.
             let meta = house::bin_meta(self.bin.len());
@@ -573,15 +586,9 @@ impl Home {
         let sort = ["Name", "Date modified", "Size"].get(self.sort_by as usize).unwrap_or(&"Name").to_string();
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
-        let head = SectionHead {
-            id: "drive".into(),
-            path: path.clone(),
-            nav: [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()],
-            clear: searching,
-            left,
-            sort: Some(sort.clone()),
-            view,
-        };
+        let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
+        let head =
+            SectionHead { id: "drive".into(), path: path.clone(), nav, clear: searching, left, sort: Some(sort.clone()), view, menus: Vec::new() };
         let icons = HeadIcons {
             back: icon("arrow_back"),
             forward: icon("arrow_forward"),
@@ -593,6 +600,8 @@ impl Home {
             grid: icon("grid_view"),
             more: icon("arrow_drop_down"),
             folder: icon("folder"),
+            play: None,
+            menus: Vec::new(),
         };
         let narrow = ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW;
         let out = starbase_design::ui::section_head(ui, theme::look(), icons, head, |ui| {
@@ -619,6 +628,11 @@ impl Home {
                 "more" => "drive:crumb:more".to_string(),
                 "path" => "drive:crumbs".to_string(),
                 "toolbar" => "drive:viewbar".to_string(),
+                "new" if self.view == Some(View::Kind("board")) => {
+                    house::target(&ctx, "kanban:new-board", *r);
+                    "kind:new".to_string()
+                }
+                "new" => "kind:new".to_string(),
                 "sort" => "Sort".to_string(),
                 "view:list" => "List".to_string(),
                 "view:grid" => "Grid".to_string(),
@@ -642,6 +656,11 @@ impl Home {
                 ui.painter().rect_stroke(*r, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
                 ctx.data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
             }
+        }
+        if out.new
+            && let Some(View::Kind(kind)) = self.view
+        {
+            self.kind_new(kind);
         }
         if out.back {
             self.go_back();
@@ -706,6 +725,7 @@ impl Home {
         if let Some(o) = snap.as_object_mut() {
             o.insert("title".into(), serde_json::json!(path.last()));
             o.insert("path".into(), serde_json::json!(path));
+            o.insert("nav".into(), serde_json::json!(nav));
             o.insert("sort".into(), serde_json::json!(sort));
             o.insert("view".into(), serde_json::json!(view.map(|v| if v == 0 { "list" } else { "grid" })));
             o.insert("level".into(), serde_json::json!(out.level));
@@ -1312,49 +1332,52 @@ fn rounded_image(p: &egui::Painter, id: egui::TextureId, rect: Rect, uv: Rect, r
 impl Home {
     /// The top of a file-type page (app selector, card 68): a button that makes a new file of this
     /// type in My files; the list below holds every one I can open, newest first.
-    fn kind_header(&mut self, ui: &mut Ui, kind: &'static str) {
-        let label = match kind {
-            "sheet" => "New spreadsheet",
-            "doc" => "New document",
-            "board" => "New board",
-            _ => "New presentation",
-        };
+    /// An app home's New pill was pressed: make one in My files.
+    fn kind_new(&mut self, kind: &'static str) {
         let Some(root) = self.mine_root().map(str::to_string) else { return };
-        ui.horizontal(|ui| {
-            let slug = match kind {
-                "sheet" => "sheets",
-                "doc" => "docs",
-                "board" => "kanban",
-                _ => "slides",
-            };
-            // Boards are made in the browser app only (Kanban is web-only).
-            let enabled = match kind {
-                "slides" => self.store.has_slides(),
-                "board" => cfg!(target_arch = "wasm32"),
-                _ => true,
-            };
-            let response = ui.add_enabled_ui(enabled, |ui| starbase_design::ui::new_button(ui, slug, label, house::BODY)).inner;
-            house::target(ui.ctx(), "kind:new", response.rect);
-            if kind == "board" {
-                house::target(ui.ctx(), "kanban:new-board", response.rect);
-            }
-            if response.clicked() {
-                match kind {
-                    "sheet" => self.new_file(&root, false),
-                    "doc" => self.new_file(&root, true),
-                    #[cfg(target_arch = "wasm32")]
-                    "board" => self.new_kanban(&root),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    "board" => {}
-                    _ => {
-                        if let Err(e) = self.store.new_presentation(&root) {
-                            self.error = Some(e);
-                        }
-                    }
+        match kind {
+            "sheet" => self.new_file(&root, false),
+            "doc" => self.new_file(&root, true),
+            #[cfg(target_arch = "wasm32")]
+            "board" => self.new_kanban(&root),
+            #[cfg(not(target_arch = "wasm32"))]
+            "board" => {}
+            _ => {
+                if let Err(e) = self.store.new_presentation(&root) {
+                    self.error = Some(e);
                 }
             }
-        });
-        ui.add_space(house::M);
+        }
+    }
+}
+
+/// The empty page's words with Include subfolders on (card 250).
+pub(super) const SUBFOLDERS_EMPTY: &str = "No files here or in subfolders";
+
+/// The head's count (card 250 slice 2): switch off, the folder's own items; on, what the list
+/// shows, and how many of those come from subfolders. Returns (number, from subfolders).
+pub(super) fn head_count(on: bool, here: u64, shown: u64, shown_here: u64) -> (u64, Option<u64>) {
+    if on { (shown, Some(shown.saturating_sub(shown_here)).filter(|n| *n > 0)) } else { (here, None) }
+}
+
+/// An app home's New pill: (logo slug, label, can press). Boards are made in the browser app
+/// only (Kanban is web-only); slides need the server's presentation support.
+pub(super) fn kind_new_parts(kind: &str, has_slides: bool) -> (&'static str, &'static str, bool) {
+    match kind {
+        "sheet" => ("sheets", "New spreadsheet", true),
+        "doc" => ("docs", "New document", true),
+        "board" => ("kanban", "New board", cfg!(target_arch = "wasm32")),
+        _ => ("slides", "New presentation", has_slides),
+    }
+}
+
+/// An app home's count noun.
+pub(super) fn kind_noun(kind: &str) -> (&'static str, &'static str) {
+    match kind {
+        "sheet" => ("spreadsheet", "spreadsheets"),
+        "doc" => ("document", "documents"),
+        "board" => ("board", "boards"),
+        _ => ("presentation", "presentations"),
     }
 }
 
@@ -1539,5 +1562,31 @@ mod card234_steady_grid {
     fn kittest_album_like_grid_is_steady() {
         assert!(album_like_flickers(true).is_some(), "the old way (fitted inside the scroll area) flickers somewhere");
         assert_eq!(album_like_flickers(false), None, "fitted before the scroll area");
+    }
+}
+
+#[cfg(test)]
+mod head_tests {
+    use super::*;
+
+    #[test]
+    fn count_is_what_is_shown() {
+        // Switch off: the folder's own items.
+        assert_eq!(head_count(false, 3, 3, 3), (3, None));
+        // On, one empty subfolder and nothing below: the list shows nothing, so 0 (was "1 item").
+        assert_eq!(head_count(true, 1, 0, 0), (0, None));
+        // On: 41 shown, 34 of them here, 7 from subfolders.
+        assert_eq!(head_count(true, 34, 41, 34), (41, Some(7)));
+        let (full, _) = starbase_design::ui::section_head::count_words(0, None, ("item", "items"));
+        assert_eq!(full, "0 items");
+        assert_eq!(SUBFOLDERS_EMPTY, "No files here or in subfolders");
+    }
+
+    #[test]
+    fn app_home_new_pill_and_noun() {
+        assert_eq!(kind_new_parts("doc", false), ("docs", "New document", true));
+        assert_eq!(kind_new_parts("sheet", false).1, "New spreadsheet");
+        assert!(!kind_new_parts("slides", false).2);
+        assert_eq!(kind_noun("doc"), ("document", "documents"));
     }
 }

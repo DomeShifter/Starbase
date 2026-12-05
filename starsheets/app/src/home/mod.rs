@@ -1280,6 +1280,16 @@ impl Home {
 
     /// Files in the shown folder, and in it with its subfolders (the count line).
     /// The folder has at least one subfolder I can see (the header switch is greyed without one).
+    /// Include subfolders is on for the open folder (and it has subfolders to include).
+    pub(super) fn subfolders_on(&self) -> bool {
+        match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => {
+                self.scope() == crate::foldertree::Scope::WithSubfolders && self.has_subfolders(p)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn has_subfolders(&self, p: &str) -> bool {
         self.folders.iter().any(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path))
     }
