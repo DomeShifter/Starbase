@@ -661,6 +661,16 @@ mod tests {
     }
 
     #[test]
+    fn counts_that_land_before_the_page_is_drawn_stay() {
+        // card 255 (Firefox): the person's answer came before the page's first draw, whose open() wiped it.
+        let mut p = Pages::default();
+        p.open("p7"); // as the answer lands
+        p.take_person(&json!({"faces_total": 24, "photos_total": 12, "to_check": 24}));
+        p.open("p7"); // the first draw
+        assert_eq!((p.faces_total, p.photos_total, p.to_check), (24, 12, 24));
+    }
+
+    #[test]
     fn asks_two_hundred_at_a_time_three_at_once_and_drops_far_pages() {
         let mut p = Pages::default();
         p.open("42");
