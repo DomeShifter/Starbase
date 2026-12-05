@@ -71,7 +71,7 @@ pub fn thousands(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -158,7 +158,7 @@ pub fn job_bar_width(content_width: f32) -> f32 {
 /// above the window's bottom), `width` wide, floating over the page.
 pub fn job_bar(ctx: &egui::Context, bottom_left: Pos2, width: f32, bar: &JobBar) -> JobBarOut {
     let mut out = JobBarOut::default();
-    let area = egui::Area::new(egui::Id::new("starbase_job_bar")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(bottom_left);
+    let area = egui::Area::new(egui::Id::unique("starbase_job_bar")).order(egui::Order::Foreground).pivot(Align2::LEFT_BOTTOM).fixed_pos(bottom_left);
     let shown = area.show(ctx, |ui| {
         out = job_bar_in(ui, width, bar);
     });
