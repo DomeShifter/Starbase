@@ -608,6 +608,7 @@ impl Home {
             more: icon("arrow_drop_down"),
             folder: icon("folder"),
             play: None,
+            menus: Vec::new(),
         };
         let narrow = ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW;
         let out = starbase_design::ui::section_head(ui, theme::look(), icons, head, |ui| {
