@@ -189,7 +189,8 @@ impl Looks {
 const TILE_W: f32 = 180.0;
 const PIC_H: f32 = 120.0;
 const LINE: f32 = 16.0;
-const ROW_H: f32 = 22.0;
+/// The tick row, plus one dim line under it for why a copy is left (card 259).
+const ROW_H: f32 = 22.0 + LINE;
 /// The "Make best copy" link's real height: house::link is a frameless button with the shared
 /// BUTTON_HEIGHT minimum, so a ROW_H row let it hang 14 px out of the tile and a wrapped row started
 /// 2 px under it (measured 2026-12-02: link rect 36 px tall).
@@ -463,22 +464,31 @@ impl PhotoMode {
         // move its cursor back, so the next tile was drawn over this one (verify 2026-12-02).
         let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
         if p.can_bin {
-            let ui = &mut ui.new_child(left(tick_row));
+            let ui = &mut ui.new_child(left(egui::Rect::from_min_size(tick_row.min, vec2(TILE_W, 22.0))));
             let mut on = p.ticked;
-            // Left unticked on purpose (in an album, starred...): the reason is the tick's own
-            // words, on the tick's row, so the tile is no taller than the others.
-            let words = match &p.why_not {
-                Some(w) if !p.ticked => w.as_str(),
-                _ => "Bin this copy",
-            };
-            let r = ui.checkbox(&mut on, RichText::new(words).size(house::NOTE));
+            // Always the same words (card 259, James: "Ticked: goes to the bin" was confusing). A copy left
+            // unticked on purpose (album, starred...) says why on the dim line under the box.
+            let r = ui.checkbox(&mut on, RichText::new("Bin this copy").size(house::NOTE));
             house::target(&ctx, &format!("look:tick:{gi}:{pi}"), r.rect);
             if r.changed() {
                 act = Some(Act::Tick(gi, pi, on));
             }
+            if let Some(w) = p.why_not.as_ref().filter(|_| !p.ticked) {
+                let mut job = egui::text::LayoutJob::simple(w.clone(), font.clone(), theme::text_dim(), TILE_W);
+                job.wrap.max_rows = 1;
+                let galley = painter.layout_job(job);
+                let at = egui::Rect::from_min_size(egui::pos2(tile.left(), tick_row.top() + 22.0), galley.size());
+                house::target(&ctx, &format!("look:note:{gi}:{pi}"), at);
+                painter.galley(at.min, galley, theme::text_dim());
+            }
         } else if let Some(w) = &p.why_not {
-            // Where the tick box would be, same row, so every tile's link stays on one line.
-            painter.text(tick_row.left_center(), egui::Align2::LEFT_CENTER, w, font, theme::text_dim());
+            // No tick box: not yours to bin ("Stays: shared with you"), one dim line, inside the column.
+            let mut job = egui::text::LayoutJob::simple(w.clone(), font.clone(), theme::text_dim(), TILE_W);
+            job.wrap.max_rows = 1;
+            let galley = painter.layout_job(job);
+            let at = egui::Rect::from_min_size(egui::pos2(tile.left(), tick_row.top() + (22.0 - galley.size().y) / 2.0), galley.size());
+            house::target(&ctx, &format!("look:note:{gi}:{pi}"), at);
+            painter.galley(at.min, galley, theme::text_dim());
         }
         {
             let ui = &mut ui.new_child(left(link_row));
