@@ -2872,7 +2872,13 @@ mod dark_picture_tests {
     #[test]
     fn pictures_inside_files_are_never_flipped() {
         let grey_photo = egui::ColorImage::from_rgb([4, 1], &[30, 30, 30, 90, 90, 90, 160, 160, 160, 240, 240, 240]);
-        for (name, look) in [("Letter.docx", PreviewLook::DarkCopy), ("Notes.odt", PreviewLook::DarkCopy), ("Deck.pptx", PreviewLook::AsIs), ("Cat.jpg", PreviewLook::AsIs), ("Scan.pdf", PreviewLook::AsIs)] {
+        for (name, look) in [
+            ("Letter.docx", PreviewLook::DarkCopy),
+            ("Notes.odt", PreviewLook::DarkCopy),
+            ("Deck.pptx", PreviewLook::AsIs),
+            ("Cat.jpg", PreviewLook::AsIs),
+            ("Scan.pdf", PreviewLook::AsIs),
+        ] {
             assert_eq!(preview_look(name, true), look, "{name}");
             assert_eq!(shown_picture(look, grey_photo.clone()).pixels, grey_photo.pixels, "{name}: the grey photo kept");
         }
