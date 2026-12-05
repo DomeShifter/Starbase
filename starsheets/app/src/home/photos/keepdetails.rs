@@ -17,6 +17,8 @@ pub struct D {
     pub lat: Option<f64>,
     pub lon: Option<f64>,
     pub alt: Option<f64>,
+    /// The place's name, from the server's place names (Photos' Info and Places use the same).
+    pub place: Option<String>,
     pub make: Option<String>,
     pub model: Option<String>,
     pub title: String,
@@ -31,6 +33,7 @@ fn d_of(v: &Json) -> D {
         lat: v["lat"].as_f64(),
         lon: v["lon"].as_f64(),
         alt: v["alt"].as_f64(),
+        place: s("place"),
         make: s("make"),
         model: s("model"),
         title: s("title").unwrap_or_default(),
@@ -44,6 +47,8 @@ pub struct Copy {
     pub id: String,
     pub folder: String,
     pub d: D,
+    /// When the file was last saved (UTC), for "Not offered" in Compare details.
+    pub saved: Option<String>,
 }
 
 /// The server's preview: copies (the kept one first), the details after Keep, what is added.
@@ -67,7 +72,12 @@ impl Preview {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|c| Copy { id: c["id"].as_str().unwrap_or("").into(), folder: c["folder"].as_str().unwrap_or("").into(), d: d_of(&c["d"]) })
+                .map(|c| Copy {
+                    id: c["id"].as_str().unwrap_or("").into(),
+                    folder: c["folder"].as_str().unwrap_or("").into(),
+                    d: d_of(&c["d"]),
+                    saved: c["saved"].as_str().map(str::to_string),
+                })
                 .collect(),
             new: d_of(&v["new"]),
             added: v["added"]
@@ -112,7 +122,7 @@ pub fn when(t: &str) -> String {
 pub fn value(field: &str, d: &D) -> Option<String> {
     match field {
         "date" => d.taken.as_deref().map(when),
-        "place" => d.lat.zip(d.lon).map(|(a, b)| format!("{a:.3}, {b:.3}")),
+        "place" => d.place.clone().or_else(|| coords(d)),
         "camera" => match (&d.make, &d.model) {
             (Some(m), Some(o)) if o.starts_with(m.as_str()) => Some(o.clone()),
             (Some(m), Some(o)) => Some(format!("{m} {o}")),
@@ -122,6 +132,41 @@ pub fn value(field: &str, d: &D) -> Option<String> {
         "caption" => Some(d.caption.clone()).filter(|s| !s.is_empty()),
         _ => None,
     }
+}
+
+/// "51.885, -1.758": the place as coordinates (Compare details shows them beside the name).
+pub fn coords(d: &D) -> Option<String> {
+    d.lat.zip(d.lon).map(|(a, b)| format!("{a:.3}, {b:.3}"))
+}
+
+/// The small note beside a taken date in Compare details: "no time zone", or "UTC+01:00".
+pub fn zone_note(taken: &str) -> String {
+    match taken.get(19..).filter(|z| !z.is_empty()) {
+        Some("Z") => "UTC".into(),
+        Some(z) => format!("UTC{z}"),
+        None => "no time zone".into(),
+    }
+}
+
+/// The copies with no taken date, by when they were saved: "Not offered: 3 Dec 2024 (Phone
+/// backup): that's when it was saved, not taken." None when every copy has a taken date.
+pub fn not_offered(p: &Preview) -> Option<String> {
+    let parts: Vec<String> = p
+        .copies
+        .iter()
+        .filter(|c| c.d.taken.is_none())
+        .filter_map(|c| {
+            let s = c.saved.as_deref()?;
+            let day = when(s.get(..10)?);
+            let day = day.split_once(' ').map_or(day.clone(), |(_, rest)| rest.to_string());
+            Some(format!("{day} ({})", short(&c.folder)))
+        })
+        .collect();
+    if parts.is_empty() {
+        return None;
+    }
+    let it = if parts.len() == 1 { "that's when it was saved, not taken" } else { "that's when they were saved, not taken" };
+    Some(format!("Not offered: {}: {it}.", parts.join(", ")))
 }
 
 /// One choice in Compare details: a distinct value and which copies have it.
@@ -265,7 +310,7 @@ mod tests {
             "copies": [
                 {"id": "k", "folder": "james/Summer 2019", "d": {"taken": "2019-06-01T14:03:00", "make": "Canon", "model": "Canon EOS 80D", "labels": ["Holiday"]}},
                 {"id": "e", "folder": "james/Edits Small", "d": {"taken": "2019-06-01T15:03:00+01:00", "lat": 51.885, "lon": -1.758, "caption": "Bikes by the river", "labels": ["Bikes", "Family"]}},
-                {"id": "p", "folder": "james/Phone backup", "d": {"lat": 51.885, "lon": -1.758}}
+                {"id": "p", "folder": "james/Phone backup", "d": {"lat": 51.885, "lon": -1.758}, "saved": "2024-12-03T10:00:00"}
             ],
             "new": {"taken": "2019-06-01T14:03:00", "lat": 51.885, "lon": -1.758, "make": "Canon", "model": "Canon EOS 80D",
                     "caption": "Bikes by the river", "labels": ["Holiday", "Bikes", "Family"]},
@@ -274,6 +319,19 @@ mod tests {
                       {"field": "labels", "from": "james/Edits Small", "replaced": false, "count": 2}],
             "say": "Added place, caption and 2 labels", "place_withheld": 0, "etag": "t1", "writable": true
         }))
+    }
+
+    #[test]
+    fn compare_notes_name_the_zone_and_the_dates_not_offered() {
+        assert_eq!(zone_note("2019-06-01T14:03:00"), "no time zone");
+        assert_eq!(zone_note("2019-06-01T15:03:00+01:00"), "UTC+01:00");
+        let p = preview();
+        assert_eq!(not_offered(&p).as_deref(), Some("Not offered: 3 Dec 2024 (Phone backup): that's when it was saved, not taken."));
+        let named = Preview::parse(
+            &json!({"copies": [{"id": "a", "folder": "x", "d": {"lat": 51.885, "lon": -1.758, "place": "Bourton-on-the-Water, UK"}}]}),
+        );
+        assert_eq!(value("place", &named.copies[0].d).as_deref(), Some("Bourton-on-the-Water, UK"));
+        assert_eq!(coords(&named.copies[0].d).as_deref(), Some("51.885, -1.758"));
     }
 
     #[test]

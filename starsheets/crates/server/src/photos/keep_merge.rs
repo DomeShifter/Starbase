@@ -577,8 +577,16 @@ fn kept_look(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Result<
 }
 
 fn details_json(d: &Details) -> Value {
-    json!({"taken": d.taken, "lat": d.lat, "lon": d.lon, "alt": d.alt, "make": d.make, "model": d.model,
+    let place = d.lat.zip(d.lon).map(|(lat, lon)| super::albums::place_name_cached(lat, lon));
+    json!({"taken": d.taken, "lat": d.lat, "lon": d.lon, "alt": d.alt, "place": place, "make": d.make, "model": d.model,
         "title": d.title, "caption": d.caption, "labels": d.labels})
+}
+
+/// When the copy's file was last saved (`YYYY-MM-DDTHH:MM:SS`, UTC): Compare details names it
+/// for a copy with no taken date ("Not offered: … that's when it was saved, not taken").
+fn saved_of(l: &Look) -> Option<String> {
+    let t = l.file.as_ref()?.metadata().ok()?.modified().ok()?;
+    Some(chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%dT%H:%M:%S").to_string())
 }
 
 /// What Keep would do, written nowhere (card 260 slice 3: the summary line and Compare details).
@@ -593,7 +601,7 @@ fn preview_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Resul
     } else {
         None
     };
-    let mut copies = vec![json!({"id": keep, "folder": kept.folder, "d": details_json(&kept.d)})];
+    let mut copies = vec![json!({"id": keep, "folder": kept.folder, "d": details_json(&kept.d), "saved": saved_of(&l)})];
     let mut others = Vec::new();
     for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
         let Ok(o) = look(a, me, id) else { continue };
@@ -601,7 +609,7 @@ fn preview_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Resul
             continue;
         }
         let d = copy_of(&o, id);
-        copies.push(json!({"id": id, "folder": d.folder, "d": details_json(&d.d)}));
+        copies.push(json!({"id": id, "folder": d.folder, "d": details_json(&d.d), "saved": saved_of(&o)}));
         others.push(d);
     }
     let choose: HashMap<Field, String> =

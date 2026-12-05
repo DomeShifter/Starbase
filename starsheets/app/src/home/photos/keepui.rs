@@ -83,12 +83,15 @@ impl PhotoMode {
 
     /// A tile's date, place and camera lines: dim "No date" when the copy has none, an amber dot
     /// when the copies differ, a green "+ value" on the best copy for a value Keep adds.
-    pub(super) fn detail_lines(&self, painter: &egui::Painter, ctx: &egui::Context, gi: usize, pi: usize, p: &LPic, x: f32, y: f32) {
+    pub(super) fn detail_lines(&self, ui: &egui::Ui, painter: &egui::Painter, ctx: &egui::Context, gi: usize, pi: usize, p: &LPic, x: f32, y: f32) {
         let groups = std::rc::Rc::clone(&self.dups.look.groups);
         let Some(pv) = groups.get(gi).and_then(|g| g.preview.as_ref()) else { return };
         let font = egui::FontId::proportional(house::NOTE);
         let copy = pv.copies.iter().find(|c| c.id == p.pic.id);
-        for (k, (field, none)) in [("date", "No date"), ("place", "No place"), ("camera", "No camera")].into_iter().enumerate() {
+        // The house icons the Info panel uses for the same fields (When / Where / Camera).
+        for (k, (field, none, icon)) in
+            [("date", "No date", "event"), ("place", "No place", "location_on"), ("camera", "No camera", "photo_mode")].into_iter().enumerate()
+        {
             let at = egui::pos2(x, y + k as f32 * 16.0);
             let differs = kd::options(pv, field).len() > 1;
             let own = copy.and_then(|c| kd::value(field, &c.d));
@@ -98,10 +101,13 @@ impl PhotoMode {
                 (None, true) => (format!("+ {}", kd::value(field, &pv.new).unwrap_or_default()), house::GREEN),
                 (None, false) => (none.to_string(), theme::text_dim()),
             };
-            if differs {
-                painter.circle_filled(at + egui::vec2(4.0, 8.0), 3.5, AMBER());
+            if let Some(img) = crate::icons::icon_in(icon, theme::text_dim()) {
+                img.paint_at(ui, egui::Rect::from_min_size(at + egui::vec2(0.0, 1.0), egui::vec2(14.0, 14.0)));
             }
-            let r = painter.text(at + egui::vec2(12.0, 0.0), egui::Align2::LEFT_TOP, text, font.clone(), colour);
+            let r = painter.text(at + egui::vec2(20.0, 0.0), egui::Align2::LEFT_TOP, text, font.clone(), colour);
+            if differs {
+                painter.circle_filled(egui::pos2(r.right() + 7.0, r.center().y), 3.5, AMBER());
+            }
             house::target(ctx, &format!("look:detail:{gi}:{pi}:{field}"), r);
         }
     }
@@ -142,7 +148,8 @@ impl PhotoMode {
                 };
                 head(ui, name, opts.len());
                 let from = |o: &kd::Opt| {
-                    let mut f = if o.id == best { "Best copy".to_string() } else { o.folders.iter().map(|f| kd::short(f)).collect::<Vec<_>>().join(", ") };
+                    let mut f =
+                        if o.id == best { "Best copy".to_string() } else { o.folders.iter().map(|f| kd::short(f)).collect::<Vec<_>>().join(", ") };
                     if o.id != best && pv.added.iter().any(|a| a.0 == field) && opts.len() == 1 {
                         f.push_str(" \u{b7} added");
                     }
@@ -151,12 +158,25 @@ impl PhotoMode {
                 for (i, o) in opts.iter().enumerate() {
                     let on = draft.get(field).map_or(o.picked, |id| *id == o.id);
                     let main = if opts.len() == 1 && o.id != best { format!("+ {}", o.text) } else { o.text.clone() };
-                    let r = starbase_design::ui::choice_row(ui, look, on || opts.len() == 1, &main, "", &from(o));
+                    // The quieter note beside the value: the time zone, or the place's coordinates.
+                    let c = pv.copies.iter().find(|c| c.id == o.id);
+                    let note = match field {
+                        "date" => c.and_then(|c| c.d.taken.as_deref()).map(kd::zone_note).unwrap_or_default(),
+                        "place" => c.and_then(|c| kd::coords(&c.d)).filter(|x| *x != o.text).unwrap_or_default(),
+                        _ => String::new(),
+                    };
+                    let r = starbase_design::ui::choice_row(ui, look, on || opts.len() == 1, &main, &note, &from(o));
                     house::target(ctx, &format!("look:cmp:{field}:{i}"), r.rect);
                     if r.clicked() && opts.len() > 1 {
                         draft.insert(field.to_string(), o.id.clone());
                     }
                     ui.add_space(house::XS);
+                }
+                if field == "date"
+                    && let Some(n) = kd::not_offered(&pv)
+                {
+                    let r = ui.add(egui::Label::new(RichText::new(n).size(house::NOTE).color(theme::text_dim())).wrap());
+                    house::target(ctx, "look:cmp:notoffered", r.rect);
                 }
                 ui.add_space(house::S);
             }
@@ -216,12 +236,7 @@ impl PhotoMode {
     /// The shared message bar after Keep: "Kept 1 copy, moved 2 to the bin. Added … · Undo".
     pub(super) fn kept_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((text, undo, until)) = self.dups.look.kept.clone() else { return };
-        let mut msg = Some(starbase_design::ui::Message {
-            text,
-            action: undo.as_ref().map(|_| "Undo".into()),
-            owner: "photos-keep".into(),
-            until,
-        });
+        let mut msg = Some(starbase_design::ui::Message { text, action: undo.as_ref().map(|_| "Undo".into()), owner: "photos-keep".into(), until });
         let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {

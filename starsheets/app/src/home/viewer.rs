@@ -960,6 +960,9 @@ pub(super) enum Sec {
     Text(String, bool),
     /// "+ Added from <folder>" (green) under a field Duplicates > Keep filled (card 260): field, words.
     Added(&'static str, String),
+    /// The box at the end after Duplicates > Keep filled details in (card 260): "Details added when
+    /// you kept this copy" (test target `viewer:info:keptbox`).
+    KeptBox,
     /// "In folder", then the folder (its server path) as a link with the folders above it.
     Folder(String),
     /// The picture's own tags as chips, then "+ Add tag" for someone who may edit it.
@@ -1210,6 +1213,9 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     }
     if let Some(u) = get("Camera ID") {
         out.extend([Sec::Head("Photo ID", "numbers_123"), Sec::Text(u, false)]);
+    }
+    if d["details_added"].as_object().is_some_and(|o| !o.is_empty()) {
+        out.push(Sec::KeptBox);
     }
     out
 }
@@ -1598,6 +1604,32 @@ fn info_panel(
                     let r = c.add(egui::Label::new(RichText::new(t).size(house::NOTE).color(house::GREEN)).wrap());
                     house::target(&ctx, &format!("viewer:info:added:{field}"), r.rect);
                     c.add_space(2.0);
+                }
+                Sec::KeptBox => {
+                    c.add_space(house::M);
+                    let r = egui::Frame::new()
+                        .fill(Color32::from_white_alpha(10))
+                        .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM.gamma_multiply(0.5)))
+                        .corner_radius(8)
+                        .inner_margin(house::M)
+                        .show(c, |c| {
+                            c.set_width(c.available_width());
+                            c.add(
+                                egui::Label::new(
+                                    RichText::new("Details added when you kept this copy").size(house::BODY).color(house::VIEW_BAR_TEXT),
+                                )
+                                .wrap(),
+                            );
+                            c.add(
+                                egui::Label::new(
+                                    RichText::new("Saved next to the picture; the file itself is unchanged.")
+                                        .size(house::NOTE)
+                                        .color(house::VIEW_BAR_DIM),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    house::target(&ctx, "viewer:info:keptbox", r.response.rect);
                 }
                 Sec::Text(t, dim) => {
                     if dim {
