@@ -215,20 +215,19 @@ fn nav_id() -> egui::Id {
 struct RowNav {
     idx: Option<usize>,
     lit: bool,
-    kbd: bool,
 }
 
 fn nav_before(ui: &mut Ui, enabled: bool) -> RowNav {
     let ctx = ui.ctx().clone();
-    let (idx, sel, kbd) = ctx.data_mut(|d| {
+    let (idx, sel) = ctx.data_mut(|d| {
         let n = d.get_temp_mut_or_default::<MenuNav>(nav_id());
         if !n.on {
-            return (None, None, false);
+            return (None, None);
         }
         n.cur.push(enabled);
-        (Some(n.cur.len() - 1), n.sel, n.kbd)
+        (Some(n.cur.len() - 1), n.sel)
     });
-    RowNav { idx, lit: idx.is_some() && idx == sel && enabled, kbd }
+    RowNav { idx, lit: idx.is_some() && idx == sel && enabled }
 }
 
 /// Draw a row; the highlighted one gets the hover tint under it, and while the keyboard drives

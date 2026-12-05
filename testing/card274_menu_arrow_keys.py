@@ -3,7 +3,7 @@
 """Real-input check, card 274: right-click menus move with the arrow keys.
 Usage: card274_menu_arrow_keys.py URL [--browser chromium|firefox] [--height 800|640] [--theme dark|light]
 Seeds its own folder and files through the API (ada, server owner). Cases (menu:sel = the highlighted row):
-  1 right-click a file, ArrowDown x3: the 4th row is highlighted;
+  1 right-click a file, ArrowDown x4: the 4th row is highlighted;
   2 Enter runs it (Star): the menu closes and reopens as "Remove star"; Esc closes the menu;
   3 ArrowUp from nothing wraps to the last row ("Move to bin") and stays inside the visible menu (scrolled in);
     Home goes to the first row, End to the last;
@@ -27,26 +27,10 @@ def main():
         s.sign_in("ada"); s.open("drive", path="/?test"); s.pg.set_viewport_size({"width": 1280, "height": h}); time.sleep(2)
         folder = s.unique("Menu keys")
         s.pg.evaluate("""async (f) => { await fetch('api/folders?path=ada&name=' + encodeURIComponent(f), {method: 'POST'});
-            for (let i = 1; i <= 6; i++) await fetch('api/files?folder=' + encodeURIComponent('ada/' + f) + '&name=k' + String(i).padStart(2, '0') + '.txt&as_is=1',
+            for (let i = 1; i <= 30; i++) await fetch('api/files?folder=' + encodeURIComponent('ada/' + f) + '&name=k' + String(i).padStart(2, '0') + '.txt&as_is=1',
                 {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: 'x'}); }""", folder)
         s.pg.reload(); time.sleep(4)
-        s.click_text(f"item:{folder}"); time.sleep(0.5)
-        s.pg.keyboard.press("Enter"); time.sleep(3)
-        items = sorted(k for k in tg() if k.startswith("item:k"))
-        rec("seed: files listed", len(items) >= 4, items[:3])
-        s.click_text(items[0]); time.sleep(1)
-        rec("smoke: click selects an item", (home().get("selected") or 0) >= 1, home().get("selected"))
-        if "drive:search" in tg():
-            s.click_text("drive:search"); time.sleep(0.5); s.pg.keyboard.type("Hol", delay=60); time.sleep(1.5)
-            rec("smoke: typing reaches Search", (home().get("search") or "") == "Hol", home().get("search"))
-            s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1.5)
-        else:
-            rec("smoke: Search box found", False, "no drive:search target")
-        r0 = tg()[items[0]]; s.pg.mouse.move(r0[0] + 10, r0[1] + 10); s.pg.mouse.wheel(0, 500); time.sleep(1.5)
-        r1 = tg().get(items[0]); rec("smoke: wheel scrolled the content", r1 is None or r1[1] != r0[1], f"{r0[1]} -> {r1 and r1[1]}")
-        s.pg.mouse.wheel(0, -2000); time.sleep(1)
-        win_h = s.pg.evaluate("innerHeight")
-
+        win_h = s.pg.evaluate('innerHeight')
         def rows():
             return [(m["label"], m["rect"]) for m in (home().get("menu") or [])]
         def sel_label():
@@ -63,12 +47,35 @@ def main():
             s.right_click_xy(*t[f"item:{name}"]); time.sleep(1.5)
             return rows()
 
+        # blank space under the rows
+        t = tg(); lowest = max(t[k][1] for k in t if k.startswith("item:"))
+        s.right_click_xy(640, min(lowest + 120, win_h - 40)); time.sleep(1.5)
+        open_blank = "menu:area" in tg()
+        press("ArrowDown")
+        rec("4 blank-space menu: ArrowDown highlights a row", open_blank and tg().get("menu:sel") is not None, open_blank)
+        press("Escape")
+        rec("4 Esc closes it", "menu:area" not in tg(), "")
+        s.click_text(f"item:{folder}"); time.sleep(0.5)
+        s.pg.keyboard.press("Enter"); time.sleep(3)
+        items = sorted(k for k in tg() if k.startswith("item:k"))
+        rec("seed: files listed", len(items) >= 4, items[:3])
+        s.click_text(items[0]); time.sleep(1)
+        rec("smoke: click selects an item", (home().get("selected") or 0) >= 1, home().get("selected"))
+        if "drive:search" in tg():
+            s.click_text("drive:search"); time.sleep(0.5); s.pg.keyboard.type("Hol", delay=60); time.sleep(1.5)
+            rec("smoke: typing reaches Search", (home().get("search") or "") == "Hol", home().get("search"))
+            s.pg.keyboard.press("Control+a"); s.pg.keyboard.press("Backspace"); time.sleep(1.5)
+        else:
+            rec("smoke: Search box found", False, "no drive:search target")
+        r0 = tg()[items[0]]; s.pg.mouse.move(r0[0] + 10, r0[1] + 10); s.pg.mouse.wheel(0, 500); time.sleep(1.5)
+        r1 = tg().get(items[0]); rec("smoke: wheel scrolled the content", r1 is None or r1[1] != r0[1], f"{r0[1]} -> {r1 and r1[1]}")
+        s.pg.mouse.wheel(0, -2000); time.sleep(1)
         name = items[1][len("item:"):]
         labels = [l for l, _ in open_menu(name)]
         rec("1 menu open, nothing highlighted yet", len(labels) >= 4 and "menu:sel" not in tg(), labels)
-        press("ArrowDown", 3)
+        press("ArrowDown", 4)
         got = sel_label()
-        rec("1 ArrowDown x3 highlights the 4th row", got == labels[3], [got, labels[3]])
+        rec("1 ArrowDown x4 highlights the 4th row", got == labels[3], [got, labels[3]])
         s.shot(f"card274-sel-{br}-{h}-{theme}")
         # Enter runs the highlighted row; Star is a harmless one, so walk to it first.
         press("Home")
@@ -95,14 +102,6 @@ def main():
         press("End"); rec("3 End -> last row", sel_label() == labels[-1], sel_label())
         press("Escape")
         rec("3 Esc closes it", "menu:area" not in tg(), "")
-        # blank space under the rows
-        t = tg(); lowest = max(t[k][1] for k in t if k.startswith("item:k"))
-        s.right_click_xy(640, min(lowest + 120, win_h - 40)); time.sleep(1.5)
-        open_blank = "menu:area" in tg()
-        press("ArrowDown")
-        rec("4 blank-space menu: ArrowDown highlights a row", open_blank and tg().get("menu:sel") is not None, open_blank)
-        press("Escape")
-        rec("4 Esc closes it", "menu:area" not in tg(), "")
     print("ALL PASS" if res and all(res) else "FAILED")
     sys.exit(0 if res and all(res) else 1)
 
