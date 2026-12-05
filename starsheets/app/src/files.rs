@@ -9,12 +9,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::versions::{CURRENT, Req};
 use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
 use starbase_design::ui::version_client::{self as vc, Listing};
-use crate::versions::{CURRENT, Req};
 use wasm_bindgen::JsCast as _;
 
 pub(crate) use crate::store::{has_data, xlsx};
@@ -738,7 +738,7 @@ impl Files {
             p.logic(ui.ctx());
         }
         self.history.ui(ui);
-        for ask in self.history.take_asks() {
+        for ask in self.history.take_reqs() {
             self.history_ask(app, ui.ctx(), ask);
         }
     }
@@ -746,7 +746,7 @@ impl Files {
     /// "Restored … Undo" on the page after a restore, and what its Undo asks for.
     pub fn history_toast(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         self.history.toast(ctx);
-        for ask in self.history.take_asks() {
+        for ask in self.history.take_reqs() {
             self.history_ask(app, ctx, ask);
         }
     }
@@ -761,17 +761,17 @@ impl Files {
             // A copy of the file as it is now is made from the open workbook: nothing to fetch.
             None if matches!(ask, Req::Copy(_)) => (vc::Method::Get, String::new()),
             None => {
-            // The file as it is now is the open workbook: no need to fetch it.
-            if matches!(ask, Req::Show(_)) {
-                let doc = app
-                    .session
-                    .active()
-                    .map(|d| gridcraft_engine::DocState::from_saved((*d.wb).clone(), None, d.title.clone(), gridcraft_engine::Trust::FromFile));
-                if let Some(doc) = doc {
-                    self.history.preview = Some(version_app(app, doc));
+                // The file as it is now is the open workbook: no need to fetch it.
+                if matches!(ask, Req::Show(_)) {
+                    let doc = app
+                        .session
+                        .active()
+                        .map(|d| gridcraft_engine::DocState::from_saved((*d.wb).clone(), None, d.title.clone(), gridcraft_engine::Trust::FromFile));
+                    if let Some(doc) = doc {
+                        self.history.preview = Some(version_app(app, doc));
+                    }
                 }
-            }
-            return;
+                return;
             }
         };
         let method = match method {

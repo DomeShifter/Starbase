@@ -15,8 +15,8 @@ use std::ops::{Deref, DerefMut};
 
 use egui::Ui;
 use gridcraft_ui_egui::SheetApp;
-use starbase_design::ui::version_client::{Client, Listing};
 pub use starbase_design::ui::version_client::{CURRENT, Req};
+use starbase_design::ui::version_client::{Client, Listing};
 use starbase_design::ui::version_history::{self as vh};
 
 use crate::{house, theme};

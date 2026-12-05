@@ -49,9 +49,9 @@ pub mod date_rail;
 pub mod share_dialog;
 pub mod slider;
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
-pub mod version_history;
 #[cfg(feature = "history-client")]
 pub mod version_client;
+pub mod version_history;
 pub use chip::{ChipIcon, ChipTone, LABEL_COLOURS, due_chip, icon_chip, label_chip, label_chip_removable, label_colour_swatches, label_colours};
 pub use info_card::info_card;
 pub mod calendar;

@@ -63,7 +63,10 @@ fn every_request_has_its_url() {
     assert_eq!(url(Req::Show("b.xlsx".into())), Some((Method::Get, "api/files/f1/versions/b.xlsx".into())));
     assert_eq!(url(Req::Copy("b.xlsx".into())), Some((Method::Get, "api/files/f1/versions/b.xlsx".into())));
     assert_eq!(url(Req::Restore("b.xlsx".into())), Some((Method::Post, "api/files/f1/versions/b.xlsx/restore".into())));
-    assert_eq!(url(Req::Name("b.xlsx".into(), "Mine & Ours".into())), Some((Method::Post, "api/files/f1/versions/b.xlsx/name?name=Mine%20%26%20Ours".into())));
+    assert_eq!(
+        url(Req::Name("b.xlsx".into(), "Mine & Ours".into())),
+        Some((Method::Post, "api/files/f1/versions/b.xlsx/name?name=Mine%20%26%20Ours".into()))
+    );
     assert_eq!(url(Req::Name("b.xlsx".into(), String::new())), Some((Method::Post, "api/files/f1/versions/b.xlsx/name?name=".into())));
     assert_eq!(url(Req::Show(CURRENT.into())), None, "the file as it is now needs no fetch");
     assert_eq!(url(Req::Close), None);

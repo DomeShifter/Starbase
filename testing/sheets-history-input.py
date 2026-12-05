@@ -99,8 +99,15 @@ def run(testn, theme, widths):
                 key("Control+Home"); print("   dbg A1", snap().get("active"), dig(snap(), "cell", "input"), flush=True)
                 fid = snap().get("fileId")
                 smoke("before")
+                # Card 163: naming goes through the shared client's request shape; name the newest earlier version by the real call
+                nm = s.unique("Named")
+                api0 = s.ctx.request
+                vs0 = api0.get(s.base + f"/api/files/{fid}/history").json()["versions"]
+                r0 = api0.post(s.base + f"/api/files/{fid}/versions/{vs0[0]['v']}/name?name={nm}")
+                check(r0.status == 200, f"{tag} name call answers 200 ({r0.status})")
                 s.click_text("save-icon", settle=2)
                 check(poll(lambda: dig(hist(), "open") is True and len(dig(hist(), "rows", default=[])) >= 2), f"{tag} panel opens with versions")
+                check(poll(lambda: nm in str(dig(hist(), "rows"))), f"{tag} the named version shows its name in the list")
                 print("   rows:", dig(hist(), "rows"))
                 pw = (snap().get("targets") or {}).get("history:panel")
                 print("   dbg panel", pw, flush=True)
