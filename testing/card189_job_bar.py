@@ -53,7 +53,7 @@ def main():
     snap = lambda: S.snapshot("home.batch") or {}
     tg = lambda: S.snapshot("targets") or {}
     def open_folder(folder):
-        S.open("drive", path=folder); time.sleep(2)
+        S.hook("home:folder", path=folder); time.sleep(2)
     def select_and_bin():
         S.click_xy(width // 2, height // 2); S.key("ctrl+a"); S.key("Delete")
     # 1+2: 40 files, bin as a job, undo
