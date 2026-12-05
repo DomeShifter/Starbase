@@ -54,7 +54,9 @@ impl Over {
 pub fn read(bytes: &[u8]) -> Over {
     let Ok(values) = super::sidecar::simple_values(bytes) else { return Over::default() };
     let get = |ns: &str, name: &str| values.iter().find(|v| v.0 == ns && v.1 == name).map(|v| v.2.trim().to_string()).filter(|v| !v.is_empty());
-    let taken = [(EXIF, "DateTimeOriginal"), (PHOTOSHOP, "DateCreated"), (EXIF, "DateTimeDigitized")].iter().find_map(|(ns, n)| get(ns, n).and_then(|v| date(&v)));
+    let taken = [(EXIF, "DateTimeOriginal"), (PHOTOSHOP, "DateCreated"), (EXIF, "DateTimeDigitized")]
+        .iter()
+        .find_map(|(ns, n)| get(ns, n).and_then(|v| date(&v)));
     let lat = get(EXIF, "GPSLatitude").and_then(|v| coord(&v, 'N', 'S')).filter(|v| v.abs() <= 90.0);
     let lon = get(EXIF, "GPSLongitude").and_then(|v| coord(&v, 'E', 'W')).filter(|v| v.abs() <= 180.0);
     let (lat, lon) = if lat.is_some() && lon.is_some() { (lat, lon) } else { (None, None) };
@@ -95,7 +97,9 @@ pub fn date(v: &str) -> Option<String> {
     let zone = match rest {
         "" => String::new(),
         "Z" => "+00:00".into(),
-        z if z.len() == 6 && matches!(&z[..1], "+" | "-") && &z[3..4] == ":" && z[1..3].bytes().chain(z[4..].bytes()).all(|c| c.is_ascii_digit()) => z.into(),
+        z if z.len() == 6 && matches!(&z[..1], "+" | "-") && &z[3..4] == ":" && z[1..3].bytes().chain(z[4..].bytes()).all(|c| c.is_ascii_digit()) => {
+            z.into()
+        }
         _ => return None,
     };
     Some(format!("{y}-{mo}-{d}T{h}:{mi}:{s}{zone}"))
@@ -177,7 +181,14 @@ mod tests {
 
     #[test]
     fn the_sidecar_wins_field_by_field() {
-        let file = Meta { taken: Some("2020-01-01T00:00:00".into()), make: Some("Sony".into()), lat: Some(1.0), lon: Some(2.0), alt: Some(3.0), ..Meta::default() };
+        let file = Meta {
+            taken: Some("2020-01-01T00:00:00".into()),
+            make: Some("Sony".into()),
+            lat: Some(1.0),
+            lon: Some(2.0),
+            alt: Some(3.0),
+            ..Meta::default()
+        };
         let only_place = Over { lat: Some(10.0), lon: Some(20.0), ..Over::default() };
         let m = only_place.apply(&file);
         assert_eq!((m.taken.as_deref(), m.make.as_deref()), (Some("2020-01-01T00:00:00"), Some("Sony")));
