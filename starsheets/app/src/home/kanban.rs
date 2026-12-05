@@ -106,6 +106,8 @@ pub(super) struct Kanban {
     reloads: u32,
     /// The card window as last drawn: (window, notes box, right column, narrow form), card 171.
     card_window: Option<(egui::Rect, egui::Rect, egui::Rect, bool)>,
+    /// A viewer's notes page (card 171): its links last frame, and the last link a click opened.
+    note_page: (Vec<String>, Option<String>),
     /// The card window was asked to close with unsaved edits: "Save changes?" is showing.
     ask_save: bool,
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
@@ -194,6 +196,11 @@ struct CardFlow<'a> {
     save: bool,
     trash: bool,
     reload: bool,
+    /// The viewer's Close button (card 171 r2-6).
+    close: bool,
+    /// Links on the notes page this frame, and one a click opened (test hook).
+    page_links: Vec<String>,
+    opened: Option<String>,
 }
 
 /// The shortest the notes box gets (about six lines).
@@ -206,6 +213,10 @@ fn rect_json(r: egui::Rect) -> serde_json::Value {
 /// The card window's left part: "Notes" and the notes box filling the room down to the bottom row
 /// (at least [`DESCRIPTION_MIN`]); long text scrolls inside the box. Target `kanban:card-description`.
 fn card_notes(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
+    if !writable {
+        notes_page(ui, f);
+        return;
+    }
     ui.add_enabled_ui(writable, |ui| {
         ui.label("Notes");
         let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
@@ -216,6 +227,40 @@ fn card_notes(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             house::target(ui.ctx(), "kanban:card-description", visible);
         });
     });
+}
+
+/// Someone who can only view the board reads the notes as a page (card 171 slice 1, frame r2-6):
+/// headings, bold, lists, greyed ticks and links that open on one click, no Markdown marks. The box
+/// has the notes box's place and size; long notes scroll inside it. Targets `kanban:card-description`,
+/// `kanban:note-link:<n>` and `kanban:note-tick:<n>`.
+fn notes_page(ui: &mut Ui, f: &mut CardFlow) {
+    let look = theme::look();
+    ui.label("Notes");
+    let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
+    let frame = egui::Frame::new()
+        .fill(look.card)
+        .stroke(egui::Stroke::new(1.0, look.edge))
+        .corner_radius(egui::CornerRadius::same(starbase_design::current::radius::FIELD))
+        .inner_margin(egui::Margin::same(house::M as i8));
+    let inner_h = box_h - 2.0 * house::M;
+    let shown = frame.show(ui, |ui| {
+        ui.set_min_size(vec2(ui.available_width(), inner_h));
+        egui::ScrollArea::vertical().id_salt("kanban_description_page").max_height(inner_h).auto_shrink([false, false]).show(ui, |ui| {
+            starbase_design::rich_note::rich_note(ui, "kanban_card_note", &f.card.description, look, true)
+        })
+    });
+    let out = shown.inner.inner;
+    house::target(ui.ctx(), "kanban:card-description", shown.response.rect);
+    for (i, (r, _)) in out.links.iter().enumerate() {
+        house::target(ui.ctx(), &format!("kanban:note-link:{i}"), *r);
+    }
+    for (i, r) in out.ticks.iter().enumerate() {
+        house::target(ui.ctx(), &format!("kanban:note-tick:{i}"), *r);
+    }
+    f.page_links = out.links.iter().map(|(_, u)| u.clone()).collect();
+    if let Some(url) = out.opened {
+        f.opened = Some(url);
+    }
 }
 
 /// The card window's right column: Label, Due date, Column, Checklist (card 171 mockup order).
@@ -533,7 +578,7 @@ impl Kanban {
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
-            "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "askSave": self.ask_save,
+            "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "askSave": self.ask_save, "notePage": { "links": self.note_page.0, "opened": self.note_page.1 },
             "cardEdit": self.editor.as_ref().map(|(_, index, _, c)| serde_json::json!({
                 "new": index.is_none(), "title": c.title, "label": c.label, "due": c.due, "description": c.description,
                 "checklist": c.checklist.iter().map(|(done, text)| serde_json::json!({"done": done, "text": text})).collect::<Vec<_>>(),
@@ -731,15 +776,17 @@ impl Kanban {
                                                             }
                                                         });
                                                         if !card.description.trim().is_empty() {
+                                                            // The note as plain lines, no Markdown marks (card 171): cached per text.
+                                                            let (face, more) = starbase_design::rich_note::face_lines(ui.ctx(), &card.description, 2);
                                                             let mut preview = egui::text::LayoutJob::simple(
-                                                                card.description.trim().into(),
+                                                                face,
                                                                 egui::TextStyle::Body.resolve(ui.style()),
                                                                 theme::text_dim(),
                                                                 ui.available_width(),
                                                             );
                                                             preview.wrap.max_rows = 2;
                                                             let galley = ui.fonts_mut(|fonts| fonts.layout_job(preview));
-                                                            let elided = galley.elided;
+                                                            let elided = galley.elided || more;
                                                             let response = ui.label(galley);
                                                             let kind = if elided { "description-elided" } else { "description" };
                                                             house::target(ui.ctx(), &format!("kanban:{kind}:{index}:{card_index}"), response.rect);
@@ -842,7 +889,7 @@ impl Kanban {
         let has_remote = self.remote.is_some();
         let writable = self.writable;
         let look = theme::look();
-        let mut flow = CardFlow { board, card, index: *index, to, save: false, trash: false, reload: false };
+        let mut flow = CardFlow { board, card, index: *index, to, save: false, trash: false, reload: false, close: false, page_links: Vec::new(), opened: None };
         let out = blocks::big_dialog(
             ctx,
             look,
@@ -850,6 +897,17 @@ impl Kanban {
             "card",
             &mut flow,
             |ui, f| {
+                if !writable {
+                    // A viewer sees the title as words with a "View only" badge beside it (frame r2-6).
+                    ui.horizontal(|ui| {
+                        ui.add_space(house::M);
+                        let title = ui.add(egui::Label::new(RichText::new(f.card.title.as_str()).size(20.0).color(look.text)).truncate());
+                        house::target(ui.ctx(), "kanban:card-title", title.rect);
+                        let badge = blocks::icon_chip(ui, look, blocks::ChipIcon::None, "View only", blocks::ChipTone::Plain);
+                        house::target(ui.ctx(), "kanban:view-only", badge.rect);
+                    });
+                    return;
+                }
                 ui.add_enabled_ui(writable, |ui| {
                     let title = super::kanban_spell::edit(ui, "title", &mut f.card.title, super::kanban_spell::Kind::Title);
                     house::target(ui.ctx(), "kanban:card-title", title.rect);
@@ -870,6 +928,12 @@ impl Kanban {
             |ui, f| card_notes(ui, f, writable),
             |ui, f| card_side(ui, f, writable),
             |ui, f| {
+                if !writable {
+                    let close = blocks::sentence_footer(ui, look, "You can read the notes and open links, but not change this card.", "Close");
+                    house::target(ui.ctx(), "kanban:viewer-close", close.rect);
+                    f.close |= close.clicked();
+                    return;
+                }
                 let left = f.index.is_some().then_some("Archive card");
                 let (archive, save) = blocks::split_footer(ui, look, left, "Save", writable && !f.card.title.trim().is_empty());
                 house::target(ui.ctx(), "kanban:save-card", save.rect);
@@ -891,7 +955,9 @@ impl Kanban {
         let notes = house::target_rect(ctx, "kanban:card-description").unwrap_or(egui::Rect::NOTHING);
         self.card_window = Some((out.rect, notes, out.side, out.narrow));
         let (mut save, trash, reload) = (flow.save, flow.trash, flow.reload);
-        let mut close = false;
+        let mut close = flow.close;
+        let opened = flow.opened.clone().or(self.note_page.1.take());
+        self.note_page = (flow.page_links.clone(), opened);
         if self.ask_save {
             let (answer, dismissed, rects) = blocks::choice_dialog(
                 ctx,
