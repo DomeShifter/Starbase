@@ -162,7 +162,7 @@ fn trashed_once(store: &Store, ids: &[String]) -> usize {
     ids.iter()
         .filter(|i| {
             let all = crate::activity::list(store, i);
-            all.as_array().unwrap().iter().filter(|e| e["kind"] == json!("trashed") && e["by"] == json!("ann")).count() == 1
+            all["activity"].as_array().unwrap().iter().filter(|e| e["kind"] == json!("trashed") && e["by"] == json!("ann")).count() == 1
         })
         .count()
 }

@@ -5093,7 +5093,7 @@ mod tests {
         }
         let what = |id: &str| -> Vec<(Value, Value, Value)> {
             let all = activity::list(&app.store, id);
-            all.as_array().unwrap().iter().map(|e| (e["kind"].clone(), e["by"].clone(), e["detail"].clone())).collect()
+            all["activity"].as_array().unwrap().iter().map(|e| (e["kind"].clone(), e["by"].clone(), e["detail"].clone())).collect()
         };
         for (b, o) in mine.iter().zip(&single) {
             assert_eq!(what(b), what(o), "batch {b} vs one by one {o}");
