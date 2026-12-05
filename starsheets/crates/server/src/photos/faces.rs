@@ -1065,7 +1065,7 @@ pub struct Snapshot {
 /// The most automatically matched faces looked at again in one pass (newest first).
 pub const RECHECK: usize = 1000;
 
-fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rusqlite::Result<Snapshot> {
+pub(super) fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rusqlite::Result<Snapshot> {
     let c = conn(ix);
     let allowed = |thumb: &str| active.is_none_or(|thumbs| thumbs.contains(thumb));
     let mut st = c.prepare(
@@ -1301,22 +1301,80 @@ pub fn entry_questions(s: &Snapshot, p: &Plan, t: Thresholds, singles: bool) -> 
     out
 }
 
-/// Writes a plan (faces changed by someone since the snapshot are left alone: only faces still
-/// loose, or still put with a person automatically, are touched).
-pub fn apply(ix: &Index, plan: &Plan) -> rusqlite::Result<()> {
+/// Plan rows written per chunk: the index lock is held for one chunk at a time, so People
+/// requests never wait behind a whole regroup (card 257: 72k rows in one go held it for 69 s).
+pub const CHUNK: usize = 500;
+
+/// Setting present while a chunked [`apply`] is under way: written with the first chunk, removed
+/// with the last. Left behind by a crash, it makes the face worker regroup again at start, so a
+/// half-written plan never stays half-written.
+pub const REGROUP_UNFINISHED: &str = "regroup_unfinished";
+
+/// What [`apply_chunks`] did.
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// Rows that really changed (rows already as planned are not written).
+    pub changed: usize,
+    pub chunks: usize,
+    /// Longest time the index lock was held for one chunk.
+    pub longest: std::time::Duration,
+}
+
+/// Writes one chunk of a plan in one transaction. Only rows that are still loose or put with a
+/// person automatically (faces changed by someone since the snapshot are left alone) AND whose
+/// values differ from the plan are written.
+fn apply_chunk(ix: &Index, rows: &[(i64, Option<i64>, Option<i64>, Option<i64>)], first: bool, last: bool) -> rusqlite::Result<usize> {
     let c = conn(ix);
     c.execute_batch("SAVEPOINT regroup")?;
     let r = (|| {
-        let mut st = c.prepare(
-            "UPDATE faces SET person = ?2, auto = ?3, suggest = ?4, grp = ?5 WHERE id = ?1 AND (person IS NULL OR auto = 1) AND hidden IN (0, 2)",
-        )?;
-        for (id, person, sug, grp) in plan {
-            st.execute(params![id, person, person.is_some() as i64, sug, grp])?;
+        if first {
+            set_setting(ix, REGROUP_UNFINISHED, "1")?;
         }
-        Ok(())
+        let mut st = c.prepare_cached(
+            "UPDATE faces SET person = ?2, auto = ?3, suggest = ?4, grp = ?5 WHERE id = ?1 AND (person IS NULL OR auto = 1) AND hidden IN (0, 2)
+               AND (person IS NOT ?2 OR auto IS NOT ?3 OR suggest IS NOT ?4 OR grp IS NOT ?5)",
+        )?;
+        let mut n = 0;
+        for (id, person, sug, grp) in rows {
+            n += st.execute(params![id, person, person.is_some() as i64, sug, grp])?;
+        }
+        if last {
+            c.execute("DELETE FROM settings WHERE k = ?1", [REGROUP_UNFINISHED])?;
+        }
+        Ok(n)
     })();
     c.execute_batch(if r.is_ok() { "RELEASE regroup" } else { "ROLLBACK TO regroup; RELEASE regroup" })?;
     r
+}
+
+/// Writes a plan in chunks of `size` rows, taking `lock` once per chunk. Every chunk is its own
+/// transaction: a crash between chunks leaves each face either as it was or as planned (never
+/// half a row) and [`REGROUP_UNFINISHED`] set. `stop_after` (tests) stops after that many chunks
+/// as a crash would.
+pub fn apply_chunks(lock: &std::sync::Mutex<Index>, plan: &Plan, size: usize, stop_after: Option<usize>) -> rusqlite::Result<Applied> {
+    let mut out = Applied::default();
+    let n = plan.len().div_ceil(size.max(1)).max(1);
+    for (k, rows) in plan.chunks(size.max(1)).chain(plan.is_empty().then_some(&plan[..])).enumerate() {
+        if stop_after == Some(k) {
+            break;
+        }
+        let ix = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let t = std::time::Instant::now();
+        out.changed += apply_chunk(&ix, rows, k == 0, k + 1 == n)?;
+        out.longest = out.longest.max(t.elapsed());
+        out.chunks += 1;
+    }
+    Ok(out)
+}
+
+/// Writes a whole plan in [`CHUNK`]-row chunks.
+pub fn apply(lock: &std::sync::Mutex<Index>, plan: &Plan) -> rusqlite::Result<Applied> {
+    apply_chunks(lock, plan, CHUNK, None)
+}
+
+/// Was a chunked regroup cut short (crash, stop)? Then the next one must run.
+pub fn regroup_unfinished(ix: &Index) -> bool {
+    setting(ix, REGROUP_UNFINISHED).is_some()
 }
 
 /// Groups all loose faces of `model` again (holding `lock` only to read and to write).
@@ -1330,7 +1388,6 @@ pub fn regroup_in(lock: &std::sync::Mutex<Index>, model: &str, active: Option<&H
         snapshot_in(&ix, model, active)?
     };
     let p = plan(&snap, thresholds(model));
-    let ix = lock.lock().unwrap_or_else(|e| e.into_inner());
-    apply(&ix, &p)?;
+    apply(lock, &p)?;
     Ok(p.len())
 }
