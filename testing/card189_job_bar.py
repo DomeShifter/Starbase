@@ -186,8 +186,8 @@ def run(browser, width, theme, photos, testn):
                   ok(f"cancel: Undo puts all {N} back", s.wait_for(lambda: len(in_folder(d)) == N, secs=180), len(in_folder(d)))
 
               step("reload 1500")
-              d = seed("Reload", 1500); show(d)
-              select_all(1500); s.key("Delete", settle=0.2)
+              d = seed_fast("Reload", N); show(d)  # 1500 ended before the reloaded page asked (r3): only a running job comes back
+              select_all(N); s.key("Delete", settle=0.2)
               s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000); time.sleep(2)
               ok("reload: the bar comes back", s.wait_for(lambda: job().get("reloaded") is True, secs=30), job())
               s.shot(f"{tag}-reloaded")
@@ -237,12 +237,16 @@ def run(browser, width, theme, photos, testn):
                 s.click_text("drive:move:main")
             ok("Move runs as a move job", s.wait_for(lambda: job().get("op") == "move" and job().get("total") == 40, secs=15), job())
             s.shot(f"{tag}-move-running")
-            ok("move settles, 40 in Dest", s.wait_for(settled, secs=90) and s.wait_for(lambda: len(in_folder(dest)) == 40, secs=20), (job(), len(in_folder(dest))))
+            # The done bar hides itself after DONE_FOR (r3: slow checks first -> the Undo click came as it went): shot + click first.
+            ok("move settles", s.wait_for(settled, secs=90), job())
             ok("move bar names Dest", "Dest" in str(job().get("bar")), job().get("bar"))
             s.shot(f"{tag}-move-done")
-            ok("move: Undo on the bar", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
-            if "job-bar:undo" in tg():
-                s.click_text("job-bar:undo")
+            u = tg().get("job-bar:undo")
+            ok("move: Undo on the bar", u, [k for k in tg() if "job" in k])
+            ok("move: 40 in Dest", len(in_folder(dest)) == 40, len(in_folder(dest)))
+            if u:
+                s.click_xy(u[0], u[1], settle=0.5)
+                log(f"  [{tag}] after move Undo: {job()} error={s.snapshot('home.error')}")
                 ok("move Undo: 40 back in Src", s.wait_for(lambda: len(in_folder(src)) == 40, secs=90), len(in_folder(src)))
 
             step("smoke")
