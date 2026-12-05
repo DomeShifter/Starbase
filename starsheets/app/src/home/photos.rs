@@ -330,7 +330,7 @@ pub(super) enum Got {
     /// A person changed (people.rs): what the opened one is called now.
     PersonIs(Option<String>),
     /// A change shown at once was refused: the screen goes back, with this message (card 257).
-    PeopleFailed(String),
+    PeopleFailed(String, Option<(String, Json, &'static str)>),
     /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words.
     SameRefused(i64, String),
     /// "This is also…" (people_merge.rs): the entries most like one (its id), a merge's answer
@@ -481,6 +481,8 @@ pub(super) struct PhotoMode {
     pub can_disable: bool,
     pub loading: bool,
     pub error: Option<String>,
+    /// A refused change whose reason is temporary: what Retry sends again (card 257).
+    pub people_retry: Option<(String, Json, &'static str)>,
     pub waiting: u64,
     /// The server's note after it repaired the photo index from a copy (card 196).
     pub repaired: Option<String>,
@@ -599,6 +601,7 @@ impl Default for PhotoMode {
             can_disable: false,
             loading: false,
             error: None,
+            people_retry: None,
             waiting: 0,
             repaired: None,
             relist_until: 0.0,
@@ -1057,8 +1060,8 @@ impl PhotoMode {
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Looks(f, v) => self.dups.look.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
-                Got::PersonIs(id) => self.people_settled(ctx, store, None, id),
-                Got::PeopleFailed(m) => self.people_settled(ctx, store, Some(m), None),
+                Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
+                Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
                 Got::SameRefused(face, e) => {
                     self.alb.ppl.answer_refused(face);
                     self.error = Some(e);
@@ -1544,6 +1547,19 @@ impl PhotoMode {
             && house::status_line(ui, house::Status::Error, &e)
         {
             self.error = None;
+            self.people_retry = None;
+        }
+        if self.error.is_some()
+            && self.people_retry.is_some()
+            && {
+                let r = ui.add(house::quiet_with(Some("refresh"), "Retry", false));
+                house::target(ui.ctx(), "people:retry", r.rect);
+                r.clicked()
+            }
+            && let Some((url, body, what)) = self.people_retry.take()
+        {
+            self.error = None;
+            self.people_send(ui.ctx(), store, &url, body, Some(what));
         }
         match self.enabled {
             None => {

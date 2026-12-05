@@ -189,7 +189,8 @@ impl PhotoMode {
         if what.is_some() {
             self.instant_begin();
         }
-        let (inbox, ctx2, gone) = (self.library_inbox.clone(), ctx.clone(), self.alb.ppl.fix.gone.clone());
+        let (inbox, ctx2, gone, url2, body2) =
+            (self.library_inbox.clone(), ctx.clone(), self.alb.ppl.fix.gone.clone(), url.to_string(), body.clone());
         store.call(
             ctx,
             Method::Post,
@@ -206,9 +207,13 @@ impl PhotoMode {
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        PhotoMode::refused(what, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                        PhotoMode::refused(
+                            what,
+                            v["error"].as_str().map_or(format!("The server said {s}."), str::to_string),
+                            (s >= 500).then_some((url2.as_str(), &body2)),
+                        )
                     }
-                    Err(e) => PhotoMode::refused(what, e),
+                    Err(e) => PhotoMode::refused(what, e, Some((url2.as_str(), &body2))),
                 };
                 PhotoMode::push(&inbox, &ctx2, g);
             }),

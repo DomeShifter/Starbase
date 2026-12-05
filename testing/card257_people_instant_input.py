@@ -138,7 +138,12 @@ def main():
             release(); s.wait_for(lambda: ins().get("undone"), 20); time.sleep(1.5)
             rec(f"{tag} F: undone with the message", ins().get("last_failed") == "Couldn't merge: Face recognition is busy. Nothing changed." and {i: c["count"] for i, c in cards().items()} == before, (ins().get("last_failed"), len(cards()), len(before)))
             s.shot(f"{tag}-refused")
+            # G. a temporary refusal offers Retry; the retry (server fine now) goes through
+            rec(f"{tag} G: Retry offered after a server error", "people:retry" in tg(), sorted(tg())[:20])
             s.pg.unroute("**/api/photos/people/**")
+            n0 = len(cards()); click("people:retry", settle=0.3)
+            s.wait_for(lambda: ins().get("pending") == 0 and len(cards()) < n0, 20); time.sleep(1.5)
+            rec(f"{tag} G: retry merged it and Retry is gone", len(cards()) < n0 and "people:retry" not in tg() and {i: c["count"] for i, c in cards().items()} == {i: c["count"] for i, c in api().items()}, (n0, len(cards()), len(api())))
             # reload = server state
             s.pg.reload(); time.sleep(6)
             if "person:0" not in tg(): click("People") if "People" in tg() else click("photos:menu:view:people")

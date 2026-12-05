@@ -346,7 +346,14 @@ impl PhotoMode {
 
     /// A shown-at-once call answered: the last one reads the server's state (after putting the
     /// screen back, with a message, if one was refused).
-    pub(super) fn people_settled(&mut self, ctx: &egui::Context, store: &Backend, err: Option<String>, id: Option<String>) {
+    pub(super) fn people_settled(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Backend,
+        err: Option<String>,
+        id: Option<String>,
+        retry: Option<(String, Json, &'static str)>,
+    ) {
         let Some((instant::Settled::Done(msg), snap)) = self.alb.ppl.instant.answer(err) else { return };
         let mut id = id;
         if let Some(s) = snap {
@@ -359,6 +366,7 @@ impl PhotoMode {
         }
         if msg.is_some() {
             self.error = msg;
+            self.people_retry = retry;
         }
         self.people_changed(ctx, store, id);
     }
@@ -372,7 +380,7 @@ impl PhotoMode {
         if what.is_some() {
             self.instant_begin();
         }
-        let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
+        let (inbox, ctx2, url2, body2) = (self.library_inbox.clone(), ctx.clone(), url.to_string(), body.clone());
         store.call(
             ctx,
             Method::Post,
@@ -386,9 +394,13 @@ impl PhotoMode {
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Self::refused(what, v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                        Self::refused(
+                            what,
+                            v["error"].as_str().map_or(format!("The server said {s}."), str::to_string),
+                            (s >= 500).then_some((url2.as_str(), &body2)),
+                        )
                     }
-                    Err(e) => Self::refused(what, e),
+                    Err(e) => Self::refused(what, e, Some((url2.as_str(), &body2))),
                 };
                 PhotoMode::push(&inbox, &ctx2, g);
             }),
@@ -396,9 +408,10 @@ impl PhotoMode {
     }
 
     /// A refused call: an undo-and-say for a change shown at once, else the plain error.
-    pub(super) fn refused(what: Option<&'static str>, why: String) -> Got {
+    /// `temp`: the reason is temporary (network or server error), so a Retry is offered.
+    pub(super) fn refused(what: Option<&'static str>, why: String, temp: Option<(&str, &Json)>) -> Got {
         match what {
-            Some(w) => Got::PeopleFailed(instant::failed_words(w, &why)),
+            Some(w) => Got::PeopleFailed(instant::failed_words(w, &why), temp.map(|(u, b)| (u.to_string(), b.clone(), w))),
             None => Got::Error(why),
         }
     }
