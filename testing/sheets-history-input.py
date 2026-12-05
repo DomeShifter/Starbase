@@ -43,7 +43,7 @@ def run(testn, theme, widths):
     for br in BROWSERS:
         for w in widths:
             tag = f"{br}@{w}"
-            with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+            with Session(br, testn=testn, outdir=os.environ.get("SHOTS", "shots"), theme=theme) as s:
                 s.sign_in("ada")
                 s.pg.set_viewport_size({"width": w, "height": 800})
                 s.open("sheets")
@@ -99,8 +99,15 @@ def run(testn, theme, widths):
                 key("Control+Home"); print("   dbg A1", snap().get("active"), dig(snap(), "cell", "input"), flush=True)
                 fid = snap().get("fileId")
                 smoke("before")
+                # Card 163: naming goes through the shared client's request shape; name the newest earlier version by the real call
+                nm = s.unique("Named")
+                api0 = s.ctx.request
+                vs0 = api0.get(s.base + f"/api/files/{fid}/history").json()["versions"]
+                r0 = api0.post(s.base + f"/api/files/{fid}/versions/{vs0[0]['v']}/name?name={nm}")
+                check(r0.status == 200, f"{tag} name call answers 200 ({r0.status})")
                 s.click_text("save-icon", settle=2)
                 check(poll(lambda: dig(hist(), "open") is True and len(dig(hist(), "rows", default=[])) >= 2), f"{tag} panel opens with versions")
+                check(poll(lambda: nm in str(dig(hist(), "rows"))), f"{tag} the named version shows its name in the list")
                 print("   rows:", dig(hist(), "rows"))
                 pw = (snap().get("targets") or {}).get("history:panel")
                 print("   dbg panel", pw, flush=True)
@@ -146,15 +153,17 @@ def run(testn, theme, widths):
                     s.open("sheets", path=f"/?file={fid}&test"); time.sleep(3)
                     s.click_text("save-icon", settle=2)
                     poll(lambda: dig(hist(), "open") is True, 30)
+                    poll(lambda: len(dig(hist(), "versions", default=[])) > 0, 30)
                     n0 = len(dig(hist(), "versions", default=[]))
-                    check("history:load-more" in targets() or s.reach("history:load-more") is not None, f"{tag} Load more button shown ({n0} rows)")
-                    # the button sits at the foot of the (scrolling) list: wheel the panel until it is on screen
+                    # the button sits at the foot of the (scrolling) list: wheel the panel until it is on screen, then really click it
+                    yy = None
                     for _ in range(80):
                         s.pg.mouse.move(w - 150, 400)
                         yy = (s.snapshot("targets") or {}).get("history:load-more")
                         if yy and 0 < yy[1] < 780:
                             break
                         s.pg.mouse.wheel(0, 1500); time.sleep(0.5)
+                    check(bool(yy) and 0 < yy[1] < 780, f"{tag} Load more reached by wheel ({n0} rows, y={yy})")
                     s.click_text("history:load-more", settle=3)
                     check(poll(lambda: len(dig(hist(), "versions", default=[])) > n0, 30), f"{tag} Load more adds older versions")
                     s.shot(f"loadmore-{br}-{w}")
@@ -165,7 +174,7 @@ def run(testn, theme, widths):
                     check(r.status == 200, f"{tag} shared to bob as viewer ({r.status})")
                     share_fid = fid
             if w >= 1000 and fid:
-                with Session(br, testn=testn, outdir="shots", theme=theme) as s:
+                with Session(br, testn=testn, outdir=os.environ.get("SHOTS", "shots"), theme=theme) as s:
                     s.sign_in("bob")
                     s.pg.set_viewport_size({"width": w, "height": 800})
                     s.open("sheets", path=f"/?file={share_fid}&test")

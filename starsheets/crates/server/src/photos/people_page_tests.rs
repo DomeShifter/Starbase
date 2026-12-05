@@ -253,3 +253,29 @@ async fn chunks_moved_to_a_new_name_land_on_one_person_and_resends_say_where() {
     assert!(v1.is_string() && v1 != v2, "{v1} {v2}");
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[tokio::test]
+async fn undo_gives_faces_back_and_a_picture_takes_only_this_persons_faces() {
+    let (app, root) = person_with("people-page-undo", 8).await;
+    let (faces, _) = all_pages(&app, "old").await;
+    let f: Vec<i64> = faces.iter().map(|x| x.0).collect();
+    assert_eq!(post(&app, "/api/photos/people/p1/name", "ada", json!({"name": "Mira"})).await.status, 200);
+    let total = |app: Shared| async move { get(&app, "/api/photos/people/p1?lists=0", Some("ada"), &[]).await.json["faces_total"].clone() };
+
+    // Remove (the answer lists the faces for Undo), Hide, Not a face: Undo ("take") brings each back.
+    let r = post(&app, "/api/photos/people/p1/remove", "ada", json!({"faces": [f[0], f[1]]})).await;
+    assert_eq!(r.json["faces"], json!([f[0], f[1]]), "{}", r.json);
+    assert_eq!(post(&app, "/api/photos/people/p1/ignore", "ada", json!({"faces": [f[2]]})).await.status, 200);
+    assert_eq!(post(&app, "/api/photos/people/p1/notface", "ada", json!({"faces": [f[3]]})).await.status, 200);
+    assert_eq!(total(app.clone()).await, json!(4));
+    assert_eq!(post(&app, "/api/photos/people/p1/take", "bob", json!({"faces": [f[0]]})).await.json["changed"], json!(0), "not Bob's");
+    let t = post(&app, "/api/photos/people/p1/take", "ada", json!({"faces": [f[0], f[1], f[2], f[3]]})).await;
+    assert_eq!((t.status, t.json["changed"].clone()), (200, json!(4)), "{}", t.json);
+    assert_eq!(total(app.clone()).await, json!(8));
+
+    // "Mira isn't in these…": every face of hers in the picture leaves, by picture id.
+    let pic = get(&app, "/api/photos/people/p1/photos", Some("ada"), &[]).await.json["photos"][0]["id"].as_str().unwrap().to_string();
+    let r = post(&app, "/api/photos/people/p1/remove", "ada", json!({"photos": [pic]})).await;
+    assert_eq!((r.status, r.json["changed"].clone()), (200, json!(8)), "{}", r.json);
+    let _ = std::fs::remove_dir_all(root);
+}

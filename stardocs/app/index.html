@@ -16,16 +16,34 @@
   <link data-trunk rel="copy-dir" href="fonts/office" />
   <link data-trunk rel="copy-dir" href="../../starsheets/crates/design/roboto" data-target-path="roboto" />
   <link data-trunk rel="rust" data-bin="stardocs" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types" data-weak-refs />
+    <!-- Card 247: the loading screen follows the saved Light/Dark/Match system choice (same key and words as
+       starbase_design::scheme) and the computer's setting, before the first paint: one tiny inline script, no
+       extra file. A class on <html> (sb-dark) picks the colours; the sign-in page and the app take over after. -->
+  <script>
+    (function () {
+      try {
+        var s = localStorage.getItem('starbase.scheme'), o = localStorage.getItem('starbase_drive_dark');
+        if (s !== 'light' && s !== 'dark' && s !== 'system') s = o === '1' ? 'dark' : 'system';
+        var dark = s === 'dark' || (s === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+        if (dark) document.documentElement.className = 'sb-dark';
+      } catch (e) {}
+    })();
+  </script>
   <style>
     html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #f9fbfd; }
     #stardocs_canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
-    #stardocs_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
-      color: #555; font: 14px system-ui, sans-serif; pointer-events: none; }
+    html, body { background: #F0F4F9; color-scheme: light; }
+    html.sb-dark, html.sb-dark body { background: #0F1117; color-scheme: dark; }
+    #stardocs_loading { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      color: #444746; font: 16px system-ui, sans-serif; pointer-events: none; }
+    #stardocs_loading img { width: 64px; height: 64px; }
+    #stardocs_loading small { font-size: 14px; }
+    html.sb-dark #stardocs_loading { color: #C4C7C5; }
   </style>
 </head>
 <body>
   <canvas id="stardocs_canvas"></canvas>
-  <div id="stardocs_loading">Loading Starbase Docs&hellip;</div>
+  <div id="stardocs_loading"><img src="favicon.svg" alt=""><div>Starbase Docs</div><small>Loading&hellip;</small></div>
 <script>
   // A file made from a template and closed without a change is removed again (the server only
   // does it while the file is still exactly what was created, and nobody else has opened it).

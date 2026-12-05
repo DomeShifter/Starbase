@@ -16,12 +16,16 @@ starbase-savestate = { path = "../savestate", optional = true }
 # Card notes (`note`, card #171): Markdown parsing of a line's inline text. Off by default so Docs and
 # Slides (by path) do not build it until they use it.
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
+# The version history client (`ui::version_client`, card 163): reads the server's JSON. Off by default.
+serde_json = { workspace = true, optional = true }
 
 [features]
 # The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
 egui = ["dep:egui", "dep:starbase-savestate"]
 # The card note model (`note`): blocks of styled runs read from and written back to Markdown, no egui.
 note = ["dep:pulldown-cmark"]
+# Version history data half (card 163): reply parsing, rows, dates, requests, undo rules. Needs egui.
+history-client = ["egui", "dep:serde_json"]
 
 # Full screen + localStorage helpers (`browser`): the browser build only.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

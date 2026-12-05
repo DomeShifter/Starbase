@@ -117,6 +117,8 @@ pub struct Node {
     pub load: Load,
     /// It has folders inside (they may not be listed yet: lazy loading).
     pub has_children: bool,
+    /// The colour set for this folder (right-click, Folder colour); its icon wears it, as in the list.
+    pub colour: Option<egui::Color32>,
 }
 
 /// The arrow at the start of a row.
@@ -458,6 +460,8 @@ impl Tree {
             "gap": self.lines().contains(&Line::Gap),
             "unreachable": self.nodes.iter().filter(|n| n.load == Load::Failed).map(|n| n.id.clone()).collect::<Vec<_>>(),
             "menu": self.menu,
+            // Card 251: the folder colour each row's icon wears ("#RRGGBB"), coloured rows only.
+            "colours": self.nodes.iter().filter_map(|n| n.colour.map(|c| (n.id.clone(), house::hex(c)))).collect::<std::collections::BTreeMap<_, _>>(),
         })
     }
 }
@@ -757,6 +761,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
                     indent: 6.0,
                     arrow: None,
                     icon: crate::icons::icon(v.icon),
+                    icon_colour: None,
                     busy: false,
                     name: v.label,
                     note: None,
@@ -779,6 +784,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
                     indent: 6.0,
                     arrow: None,
                     icon: crate::icons::icon("storage"),
+                    icon_colour: None,
                     busy: false,
                     name: "Storage",
                     note: None,
@@ -912,6 +918,8 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
     let bad = n.load == Load::Failed;
     let icon = if bad {
         "cloud_off"
+    } else if n.colour.is_some() {
+        "folder_fill"
     } else if n.parent.is_none() {
         n.kind.icon()
     } else {
@@ -929,6 +937,7 @@ fn row_ui(ui: &mut Ui, p: &str, tree: &mut Tree, id: &str, depth: usize, arrow: 
                 Arrow::Closed => Some(false),
             },
             icon: crate::icons::icon(icon),
+            icon_colour: n.colour,
             busy: n.load == Load::Loading,
             name: &n.name,
             note: note.as_deref(),
