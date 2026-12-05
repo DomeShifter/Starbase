@@ -7,6 +7,8 @@ Usage (against a TEST server, never production):
   card189_batch_bin_check.py URL poll JOB               wait for the job, then check: all binned, none failed
   card189_batch_bin_check.py URL cancel                start a job, cancel after the first progress, check
                                                         what was done stays in the Bin and the rest stay put
+  card189_batch_bin_check.py URL forbidden            bin 5 own files plus one id the user may not touch (the
+                                                        gate answers "no such file, or no access" for both): only that id fails
 For the restart check: `start`, restart the test server while it runs, then `poll JOB`: it must end
 "done" with every file in the Bin exactly once.
 Files are 3 bytes each (light on the test server's disk).
@@ -96,7 +98,7 @@ def poll(api, job, timeout=600):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("url")
-    ap.add_argument("mode", choices=["seed", "start", "poll", "cancel"])
+    ap.add_argument("mode", choices=["seed", "start", "poll", "cancel", "forbidden"])
     ap.add_argument("job", nargs="?")
     ap.add_argument("--n", type=int, default=2000)
     ap.add_argument("--user", default="ada")
@@ -112,6 +114,19 @@ def main():
         left = len(ids_in(api, folder_of(api, a.user)))
         ok = st["state"] == "done" and st["binned"] == st["total"] and not st["failed"] and left == 0
         print(("PASS" if ok else "FAIL") + f": {st['binned']} of {st['total']} in the Bin, {left} left in the folder")
+        sys.exit(0 if ok else 1)
+    elif a.mode == "forbidden":
+        own = ids_in(api, folder_of(api, a.user))[:5]
+        if len(own) < 5:
+            sys.exit("FAIL need 5 files (run seed first)")
+        bad = "nosuchfile189x"
+        code, r = api.call("POST", "api/files/batch", {"op": "bin", "ids": own + [bad]})
+        if code != 202:
+            sys.exit(f"FAIL start: {code} {r}")
+        st = poll(api, r["job"])
+        failed = [f.get("id") for f in st["failed"]]
+        ok = st["state"] == "done" and st["binned"] == 5 and failed == [bad]
+        print(("PASS" if ok else "FAIL") + f": {st['binned']} binned, failed {st['failed']}")
         sys.exit(0 if ok else 1)
     else:
         job, total = start(api, a.user)
