@@ -29,17 +29,22 @@ use crate::house;
 use crate::store::{Backend, Method};
 use crate::theme;
 
-use starbase_photo_edit::{Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render};
+use starbase_photo_edit::{
+    Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render, render_preview,
+};
 
 mod colour;
 mod crop;
+mod detail;
 mod filters;
 mod light;
 mod quick;
 #[cfg(test)]
 mod tests;
 mod tools;
+mod zoom;
 use crop::*;
+use detail::*;
 use light::*;
 pub(super) use tools::Tool;
 use tools::{TOOL_SETTING, heading};
@@ -145,6 +150,10 @@ enum Got {
     /// PUT edits: status and body; whether a copy is to be made straight after.
     Saved(Result<(u16, Vec<u8>), String>),
     Copied(Result<(u16, Vec<u8>), String>),
+    /// The photo's real size from its file header.
+    Dims(u32, u32),
+    /// The full-size photo for the 100 % view.
+    Full(Option<egui::ColorImage>),
 }
 
 /// What the editor did this frame, for the viewer and the grid.
@@ -160,6 +169,21 @@ pub(super) struct Editor {
     pub id: String,
     pub name: String,
     pub tab: Tool,
+    /// The picture at 100 % (real pixels, drag to pan) rather than fitted (card 98).
+    pub zoom100: bool,
+    /// The photo's size from the file header (before the EXIF turn).
+    full_dims: Option<(u32, u32)>,
+    /// The full-size photo (asked for the first time 100 % is chosen) and its render without
+    /// Detail, for the edits it was made with.
+    full: Option<RgbaImage>,
+    full_asked: bool,
+    full_base: Option<(Edits, RgbaImage)>,
+    /// 100 %: the top-left of the view in the full render's pixels, and the part on screen.
+    pan: egui::Vec2,
+    pan_set: bool,
+    view: [u32; 4],
+    part: Option<egui::TextureHandle>,
+    part_key: Option<(Edits, [u32; 4])>,
     pub edits: Edits,
     /// The edits as last loaded or saved (dirty = they differ).
     saved: Edits,
@@ -263,6 +287,16 @@ impl Editor {
             id: id.to_string(),
             name: name.to_string(),
             tab: Tool::Light,
+            zoom100: false,
+            full_dims: None,
+            full: None,
+            full_asked: false,
+            full_base: None,
+            pan: egui::Vec2::ZERO,
+            pan_set: false,
+            view: [0; 4],
+            part: None,
+            part_key: None,
             edits: Edits::default(),
             saved: Edits::default(),
             undo: Vec::new(),
@@ -354,7 +388,12 @@ impl Editor {
             &format!("api/files/{}/raw", self.id),
             None,
             Box::new(move |a| match a {
-                Ok((200, bytes)) => decode(bytes, max, inbox, ctx2),
+                Ok((200, bytes)) => {
+                    if let Some((w, h)) = zoom::header_dims(&bytes) {
+                        Self::push(&inbox, &ctx2, Got::Dims(w, h));
+                    }
+                    decode(bytes, max, inbox, ctx2, false)
+                }
                 _ => Self::push(&inbox, &ctx2, Got::Source(None)),
             }),
         );
@@ -422,11 +461,36 @@ impl Editor {
     }
 
     /// Answers since last frame.
-    fn logic(&mut self, _ctx: &egui::Context, _store: &Backend) {
+    fn logic(&mut self, ctx: &egui::Context, store: &Backend) {
+        if self.zoom100 && !self.full_asked && self.src.is_some() {
+            self.full_asked = true;
+            let max = ctx.input(|i| i.max_texture_side) as u32;
+            let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+            store.call(
+                ctx,
+                Method::Get,
+                &format!("api/files/{}/raw", self.id),
+                None,
+                Box::new(move |a| match a {
+                    Ok((200, bytes)) => decode(bytes, max.max(4096) * 4, inbox, ctx2, true),
+                    _ => Self::push(&inbox, &ctx2, Got::Full(None)),
+                }),
+            );
+        }
         let got: Vec<Got> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for g in got {
             match g {
                 Got::Loaded(a) => self.take_loaded(a),
+                Got::Dims(w, h) => self.full_dims = Some((w, h)),
+                Got::Full(img) => {
+                    self.full = img.and_then(|i| {
+                        RgbaImage::from_raw(i.size[0] as u32, i.size[1] as u32, i.pixels.iter().flat_map(|p| p.to_srgba_unmultiplied()).collect())
+                    });
+                    if self.full.is_none() {
+                        self.error = Some("The full-size picture couldn't be opened.".into());
+                        self.zoom100 = false;
+                    }
+                }
                 Got::Source(Some(img)) => self.set_source(&img),
                 Got::Source(None) => {
                     if self.src.is_none() {
@@ -775,7 +839,8 @@ impl Editor {
         }
         let from = if coarse { self.coarse.as_ref().unwrap_or(src) } else { src };
         let t0 = now_ms();
-        let rendered = render(from, &want);
+        let (fw, fh) = self.full_size();
+        let rendered = render_preview(from, &want, fw, fh);
         if !coarse {
             self.hist = Some(histogram(&rendered));
         }
@@ -1051,17 +1116,32 @@ impl Editor {
         // not while the red-eye tool is armed (a press there marks an eye).
         let red_eye = self.tab == Tool::Quick && self.red_eye_on && self.red_eye_possible();
         let picking = self.tab == Tool::Colour && self.picking;
-        let hold_ok = self.tab != Tool::Crop && !red_eye && !picking && self.ask.is_none();
+        let hold_ok = self.tab != Tool::Crop && !red_eye && !picking && self.ask.is_none() && !self.zoom100;
         let held = hold_ok && ui.interact(area, ui.scope_id().with("photo_edit_hold"), Sense::drag()).is_pointer_button_down_on();
         if held != self.picture_hold {
             self.picture_hold = held;
             ui.ctx().request_repaint();
+        }
+        if self.tab != Tool::Crop && self.ask.is_none() {
+            let dbl = ui.input(|i| {
+                i.pointer.button_double_clicked(egui::PointerButton::Primary) && i.pointer.interact_pos().is_some_and(|p| stage.contains(p))
+            });
+            if dbl {
+                self.zoom100 = !self.zoom100;
+            }
+            if self.zoom100 && !self.comparing && self.zoom_ui(ui, stage) {
+                self.zoom_switch(ui, stage);
+                return;
+            }
         }
         house::target(ui.ctx(), "photo_edit:picture", area);
         let tex = if self.comparing { self.original.as_ref() } else { self.preview.as_ref() };
         let Some(tex) = tex else {
             let text = if self.error.is_some() && self.src.is_none() { "" } else { "Loading…" };
             painter.text(stage.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(house::BODY), theme::text_dim());
+            if self.tab != Tool::Crop {
+                self.zoom_switch(ui, stage);
+            }
             return;
         };
         let [w, h] = tex.size();
@@ -1097,6 +1177,9 @@ impl Editor {
             self.red_eye_ui(ui, r);
         } else if self.picking && self.tab == Tool::Colour {
             self.pick_ui(ui, r);
+        }
+        if self.tab != Tool::Crop {
+            self.zoom_switch(ui, stage);
         }
     }
 
@@ -1265,16 +1348,17 @@ fn now_ms() -> f64 {
 }
 
 /// Decodes the picture (the browser on the web, a thread on the desktop) into the inbox.
-fn decode(bytes: Vec<u8>, max: u32, inbox: Arc<Mutex<Vec<Got>>>, ctx: egui::Context) {
+fn decode(bytes: Vec<u8>, max: u32, inbox: Arc<Mutex<Vec<Got>>>, ctx: egui::Context, full: bool) {
+    let got = move |img| if full { Got::Full(img) } else { Got::Source(img) };
     #[cfg(target_arch = "wasm32")]
     wasm_bindgen_futures::spawn_local(async move {
         let img = super::photos::decode_web(bytes, max).await;
-        Editor::push(&inbox, &ctx, Got::Source(img));
+        Editor::push(&inbox, &ctx, got(img));
     });
     #[cfg(not(target_arch = "wasm32"))]
     std::thread::spawn(move || {
         let img = super::photos::decode_native(&bytes, max);
-        Editor::push(&inbox, &ctx, Got::Source(img));
+        Editor::push(&inbox, &ctx, got(img));
     });
 }
 
@@ -1388,6 +1472,9 @@ impl Editor {
             "canRedo": self.can_redo(),
             "renderMs": (self.render_ms * 100.0).round() / 100.0,
             "renders": self.renders,
+            "zoom": if self.zoom100 { "100" } else { "fit" },
+            "fullLoaded": self.full.is_some(),
+            "view": self.view_rect(),
             "uploads": self.uploads,
             "preview": match &self.shown { None => "none", Some((_, true)) => "coarse", Some(_) => "full" },
             "colours": paint::snapshot(),
@@ -1444,7 +1531,7 @@ impl Editor {
             "slider" => {
                 let key = s("key").ok_or("slider needs {key, value}")?;
                 let v = params.get("value").and_then(Json::as_f64).ok_or("slider needs {key, value}")? as f32;
-                let k = knobs().into_iter().find(|k| k.key == key).ok_or_else(|| format!("no slider `{key}`"))?;
+                let k = knobs().into_iter().chain(detail::detail_knobs()).find(|k| k.key == key).ok_or_else(|| format!("no slider `{key}`"))?;
                 (k.set)(&mut self.edits, v);
                 self.settle(false);
             }

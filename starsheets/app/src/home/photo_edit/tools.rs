@@ -10,12 +10,13 @@ pub(in crate::home) enum Tool {
     Crop,
     Light,
     Colour,
+    Detail,
     Filters,
 }
 
 impl Tool {
-    /// The rail's order (Detail joins between Colour and Filters in card 98 slice 2).
-    pub const ALL: [Tool; 5] = [Tool::Quick, Tool::Crop, Tool::Light, Tool::Colour, Tool::Filters];
+    /// The rail's order.
+    pub const ALL: [Tool; 6] = [Tool::Quick, Tool::Crop, Tool::Light, Tool::Colour, Tool::Detail, Tool::Filters];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -23,6 +24,7 @@ impl Tool {
             Tool::Crop => "crop",
             Tool::Light => "light",
             Tool::Colour => "colour",
+            Tool::Detail => "detail",
             Tool::Filters => "filters",
         }
     }
@@ -33,6 +35,7 @@ impl Tool {
             "crop" => Tool::Crop,
             "light" | "adjust" => Tool::Light,
             "colour" | "color" => Tool::Colour,
+            "detail" => Tool::Detail,
             "filters" => Tool::Filters,
             _ => return None,
         })
@@ -43,6 +46,7 @@ impl Tool {
             Tool::Crop => "Crop",
             Tool::Light => "Light",
             Tool::Colour => "Colour",
+            Tool::Detail => "Detail",
             Tool::Filters => "Filters",
         }
     }
@@ -56,6 +60,7 @@ impl Tool {
             Tool::Crop => "crop",
             Tool::Light => "light_mode",
             Tool::Colour => "palette",
+            Tool::Detail => "contrast",
             Tool::Filters => "photo_filter",
         }
     }
@@ -66,6 +71,7 @@ impl Tool {
             Tool::Crop => Key::C,
             Tool::Light => Key::L,
             Tool::Colour => Key::O,
+            Tool::Detail => Key::D,
             Tool::Filters => Key::F,
         }
     }
@@ -75,6 +81,7 @@ impl Tool {
             Tool::Crop => "C",
             Tool::Light => "L",
             Tool::Colour => "O",
+            Tool::Detail => "D",
             Tool::Filters => "F",
         }
     }
@@ -93,6 +100,7 @@ impl Tool {
             Tool::Crop => "Reset crop",
             Tool::Light => "Reset Light",
             Tool::Colour => "Reset Colour",
+            Tool::Detail => "Reset Detail",
             Tool::Filters => "Reset filter",
         }
     }
@@ -140,6 +148,11 @@ impl Editor {
                 }
                 v
             }
+            Tool::Detail => detail_knobs()
+                .iter()
+                .filter(|k| (k.get)(e) != (k.get)(&Edits::default()))
+                .map(|k| format!("{} {}", k.label, detail_shown(k.key, (k.get)(e))))
+                .collect(),
             Tool::Filters => e
                 .filter
                 .map(|f| {
@@ -173,6 +186,12 @@ impl Editor {
                 }
                 if tool == Tool::Colour {
                     self.edits.mix = Default::default();
+                }
+            }
+            Tool::Detail => {
+                let d = Edits::default();
+                for k in detail_knobs() {
+                    (k.set)(&mut self.edits, (k.get)(&d));
                 }
             }
             Tool::Filters => self.edits.filter = None,
@@ -250,6 +269,7 @@ impl Editor {
                     Tool::Crop => self.crop_panel(ui),
                     Tool::Light => self.group_panel(ui, 0),
                     Tool::Colour => self.colour_panel(ui),
+                    Tool::Detail => self.detail_panel(ui),
                     Tool::Filters => self.filters_panel(ui),
                 }
                 // Room under the last control so it never sits against the panel's edge.
