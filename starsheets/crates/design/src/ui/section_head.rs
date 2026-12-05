@@ -90,6 +90,15 @@ pub struct SectionHead {
     /// Extra dropdown pills on the right before Sort, as (target name, label): Photos'
     /// "Newest first ▾" and "All types ▾". Each label is a state word and is never shortened.
     pub menus: Vec<(String, String)>,
+    /// Something is ticked: row 2 becomes the selection bar (card 250), same height.
+    pub selection: Option<HeadSelection>,
+}
+
+/// Row 2 while things are ticked: "3 selected" and the actions, in order.
+pub struct HeadSelection {
+    pub count: String,
+    /// (target name, action): targets are `sel:<name>`.
+    pub actions: Vec<(String, super::RowAction)>,
 }
 
 /// How the path is shown.
@@ -150,6 +159,10 @@ pub struct SectionHeadOut {
     /// (name, rect): `back`, `forward`, `up`, `clear`, `path`, `title`, `more`, `share`, `access`,
     /// `switch`, `count`, `action`, `sort`, `view:list`, `view:grid`, `view:more`, `toolbar`.
     pub targets: Vec<(String, Rect)>,
+    /// The selection bar's ✕ was pressed.
+    pub sel_clear: bool,
+    /// The selection bar action pressed (index into [`HeadSelection::actions`]).
+    pub sel_action: Option<usize>,
 }
 
 /// The first level whose total width fits `room`; past the last, the last level and wrap.
@@ -403,6 +416,7 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
     let mut out = SectionHeadOut::default();
     let mut targets: Vec<(String, Rect)> = Vec::new();
     let HeadIcons { back, forward, up, clear, share, sort, list, grid, more, folder, play: _, menus: menu_icons } = icons;
+    let sel_clear_icon = clear.clone();
     let full_w = ui.available_width();
     // ---- row 1
     ui.allocate_ui_with_layout(vec2(full_w, PATH_ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -573,6 +587,36 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
         }
     };
     let h = size::BUTTON_HEIGHT;
+    if let Some(sel) = &head.selection {
+        // The bar takes the row's place at the row's own height (two lines when the row wraps),
+        // so nothing below moves when the first item is ticked.
+        let total = if wrapped { 2.0 * h + space::S } else { h };
+        let acts: Vec<super::RowAction> = sel
+            .actions
+            .iter()
+            .map(|(_, a)| super::RowAction { icon: a.icon.clone(), label: a.label.clone(), enabled: a.enabled, tip: a.tip.clone() })
+            .collect();
+        ui.allocate_ui_with_layout(vec2(room, total), egui::Layout::top_down(egui::Align::Min), |ui| {
+            let (c, rs) = super::selection_row(ui, look, h, sel_clear_icon, &sel.count, &acts);
+            targets.push(("sel:clear".into(), c.rect));
+            out.sel_clear = c.clicked();
+            for (i, ((name, _), r)) in sel.actions.iter().zip(rs.iter()).enumerate() {
+                targets.push((format!("sel:{name}"), r.rect));
+                if r.clicked() {
+                    out.sel_action = Some(i);
+                }
+            }
+            targets.push(("selection".into(), Rect::from_min_size(top, vec2(room, h))));
+            // Only when wrapped: an empty allocation still adds a row gap and the bar came out 3 px taller.
+            if wrapped {
+                ui.allocate_space(vec2(0.0, total - h));
+            }
+        });
+        let bottom = ui.cursor().min.y;
+        targets.push(("toolbar".into(), Rect::from_min_max(top, pos2(top.x + room, bottom))));
+        out.targets = targets;
+        return out;
+    }
     ui.allocate_ui_with_layout(vec2(room, h), egui::Layout::left_to_right(egui::Align::Center), |ui| left_ui(ui, &mut out, &mut targets));
     let right_rect = if wrapped {
         ui.add_space(space::S);
@@ -583,9 +627,8 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
     ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         right_ui(ui, &mut out, &mut targets)
     });
-    if wrapped {
-        ui.allocate_space(vec2(right_w, h));
-    }
+    // No extra allocation when wrapped: scope_builder already moved the cursor past the right
+    // group (an allocate_space here left an empty 40 px band under a wrapped row).
     let bottom = ui.cursor().min.y;
     targets.push(("toolbar".into(), Rect::from_min_max(top, pos2(top.x + room, bottom))));
     out.targets = targets;
@@ -650,5 +693,61 @@ mod tests {
         assert_eq!(count_words(41, Some(7), ("item", "items")).0, "41 items, 7 from subfolders");
         assert_eq!(count_words(1, Some(0), ("item", "items")).0, "1 item");
         assert_eq!(count_words(12_345, Some(1_000), ("picture", "pictures")).0, "12,345 pictures, 1,000 from subfolders");
+    }
+
+    fn head_with(sel: bool, width: f32) -> SectionHeadOut {
+        let ctx = egui::Context::default();
+        let mut out = None;
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 600.0))), ..Default::default() };
+        let mut frame = ctx.run_ui(raw, |ui| {
+            let act = |l: &str| super::super::RowAction { icon: None, label: l.into(), enabled: true, tip: None };
+            let head = SectionHead {
+                id: "t".into(),
+                path: vec!["My files".into(), "Photos".into()],
+                nav: [true, false, true],
+                clear: false,
+                left: vec![HeadItem::Count { full: "34 items".into(), short: "34 items".into(), longest: "34 items".into() }],
+                sort: Some("Name".into()),
+                view: Some(1),
+                menus: Vec::new(),
+                selection: sel.then(|| HeadSelection {
+                    count: "3 selected".into(),
+                    actions: ["share", "move", "download", "bin"].iter().map(|n| (n.to_string(), act(n))).collect(),
+                }),
+            };
+            out = Some(section_head(ui, &Look::LIGHT, HeadIcons::default(), head, |_| {}));
+        });
+        frame.textures_delta.clear();
+        out.expect("drawn")
+    }
+
+    fn target(out: &SectionHeadOut, name: &str) -> Option<Rect> {
+        out.targets.iter().find(|(n, _)| n == name).map(|(_, r)| *r)
+    }
+
+    #[test]
+    fn ticking_turns_row_two_into_the_selection_bar_at_the_same_height() {
+        // A narrow window wraps row 2 onto two lines: the bar keeps that height too, and the
+        // wrapped row is two button rows plus one gap, with no empty band below it.
+        for (width, wraps) in [(300.0, true)] {
+            let (plain, sel) = (head_with(false, width), head_with(true, width));
+            assert_eq!(plain.wrapped, wraps, "width {width}");
+            let (a, b) = (target(&plain, "toolbar").unwrap(), target(&sel, "toolbar").unwrap());
+            assert_eq!(a.height(), b.height(), "width {width}: the row must not jump when the bar appears");
+            assert!(a.height() < 2.0 * size::BUTTON_HEIGHT + 3.0 * space::S, "width {width}: wrapped row {} has a gap", a.height());
+        }
+        let plain = head_with(false, 1000.0);
+        let sel = head_with(true, 1000.0);
+        assert!(!plain.wrapped);
+        let (a, b) = (target(&plain, "toolbar").unwrap(), target(&sel, "toolbar").unwrap());
+        assert_eq!(a.height(), b.height(), "the row must not jump when the bar appears");
+        for n in ["sel:clear", "sel:share", "sel:move", "sel:download", "sel:bin", "selection"] {
+            assert!(target(&sel, n).is_some(), "{n} drawn");
+        }
+        assert!(target(&sel, "sort").is_none() && target(&sel, "count").is_none(), "the bar replaces row 2");
+        assert!(target(&plain, "selection").is_none(), "hidden while nothing is ticked");
+        // Order on screen: clear, then the actions left to right.
+        let xs: Vec<f32> = ["sel:clear", "sel:share", "sel:move", "sel:download", "sel:bin"].iter().map(|n| target(&sel, n).unwrap().min.x).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
     }
 }

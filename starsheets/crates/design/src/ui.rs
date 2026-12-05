@@ -31,7 +31,7 @@ pub use selection_bar::*;
 mod view_bar;
 pub use view_bar::*;
 pub mod section_head;
-pub use section_head::{HeadIcons, HeadItem, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
+pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
 pub mod folder_picker;
 pub use folder_picker::*;
 pub mod pages;
