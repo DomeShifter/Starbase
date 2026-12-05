@@ -245,9 +245,11 @@ fn notes_page(ui: &mut Ui, f: &mut CardFlow) {
     let inner_h = box_h - 2.0 * house::M;
     let shown = frame.show(ui, |ui| {
         ui.set_min_size(vec2(ui.available_width(), inner_h));
-        egui::ScrollArea::vertical().id_salt("kanban_description_page").max_height(inner_h).auto_shrink([false, false]).show(ui, |ui| {
-            starbase_design::rich_note::rich_note(ui, "kanban_card_note", &f.card.description, look, true)
-        })
+        egui::ScrollArea::vertical()
+            .id_salt("kanban_description_page")
+            .max_height(inner_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| starbase_design::rich_note::rich_note(ui, "kanban_card_note", &f.card.description, look, true))
     });
     let out = shown.inner.inner;
     house::target(ui.ctx(), "kanban:card-description", shown.response.rect);
@@ -889,7 +891,8 @@ impl Kanban {
         let has_remote = self.remote.is_some();
         let writable = self.writable;
         let look = theme::look();
-        let mut flow = CardFlow { board, card, index: *index, to, save: false, trash: false, reload: false, close: false, page_links: Vec::new(), opened: None };
+        let mut flow =
+            CardFlow { board, card, index: *index, to, save: false, trash: false, reload: false, close: false, page_links: Vec::new(), opened: None };
         let out = blocks::big_dialog(
             ctx,
             look,
@@ -901,7 +904,7 @@ impl Kanban {
                     // A viewer sees the title as words with a "View only" badge beside it (frame r2-6).
                     ui.horizontal(|ui| {
                         ui.add_space(house::M);
-                        let title = ui.add(egui::Label::new(RichText::new(f.card.title.as_str()).size(20.0).color(look.text)).truncate());
+                        let title = ui.add(egui::Label::new(RichText::new(f.card.title.as_str()).size(house::TITLE).color(look.text)).truncate());
                         house::target(ui.ctx(), "kanban:card-title", title.rect);
                         let badge = blocks::icon_chip(ui, look, blocks::ChipIcon::None, "View only", blocks::ChipTone::Plain);
                         house::target(ui.ctx(), "kanban:view-only", badge.rect);

@@ -14,8 +14,8 @@
 use std::{hash::Hash, ops::Range, sync::Arc};
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, text::CCursor,
-    text::LayoutJob, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, text::CCursor, text::LayoutJob,
+    vec2,
 };
 
 use crate::note::{Kind, Note, Run, safe_link};
