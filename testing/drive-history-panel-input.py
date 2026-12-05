@@ -51,8 +51,13 @@ def open_versions(s, name, theme="light"):
 
 def reach_menu(s, name):
     """At 640 the Drive panel is a bottom sheet taller than the window: wheel it until the target shows."""
+    want = int(name.rsplit("-", 1)[1])
     for _ in range(12):
-        y = (s.snapshot().get("targets") or {}).get(name)
+        tg = s.snapshot().get("targets") or {}
+        y = tg.get(name)
+        # Hidden rows publish no target. With a long list (light: load_more left ~100 rows) the wheel
+        # scrolls the inner list, not the sheet: if only later rows show, the wanted one is above them.
+        later = [k for k in tg if k.startswith("history:menu-") and k[13:].isdigit() and int(k[13:]) > want]
         if y and (560 if WIDTH <= 700 else 0) < y[1] < 770:
             time.sleep(0.7)  # let the scroll animation settle, then confirm the target did not move out of the sheet
             y2 = (s.snapshot().get("targets") or {}).get(name)
@@ -60,7 +65,7 @@ def reach_menu(s, name):
                 return
             continue
         s._at(WIDTH // 2, 750)  # over the rows (the sheet starts near y=470; a wheel over its tabs scrolls nothing)
-        up = bool(y) and y[1] <= 560  # target scrolled above the sheet: wheel back up, not down
+        up = (bool(y) and y[1] <= 560) or (not y and bool(later))  # target above the sheet or above the visible rows: wheel up
         subprocess.run(["xdotool", "click", "--repeat", "1" if up else "3", "--delay", "80", "4" if up else "5"], check=True); time.sleep(0.5)
 
 
@@ -182,17 +187,21 @@ def run(base, testn):
                     tg = list((s.snapshot().get("targets") or {}))
                     rec(br, f"{theme}: viewer has no Upload/Download buttons", "history:upload" not in tg and "history:download" not in tg, tg)
                     rec(br, f"{theme}: viewer current row has no dots", "history:menu-0" not in tg, [x for x in tg if x.startswith("history:")])
-                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2")
+                    reach_menu(s, "history:menu-2")
+                    pre = s.snapshot().get("targets") or {}
+                    print(f"PRE [{br}] {theme} {WIDTH}: rows={len(rows)} " + str({k: v for k, v in pre.items() if k.startswith("history:")}), flush=True)
+                    s.shot(f"{br}-{WIDTH}-{theme}-viewer-preclick")
+                    s.click_text("history:menu-2")
                     mi = []
                     for _ in range(40):
                         time.sleep(0.25)
                         tg = list((s.snapshot().get("targets") or {}))
                         mi = [x for x in tg if x.startswith("history:menu:")]
                         if mi: break
-                    rec(br, f"{theme}: viewer older-row menu = Download only", len(mi) == 1 and "download" in mi[0].lower(), mi)
-                    s.shot(f"{br}-{theme}-viewer-menu")
+                    rec(br, f"{theme}: viewer older-row menu = Download only", len(mi) == 1 and "download" in mi[0].lower(), [mi, [x for x in tg if x.startswith("history:") or x.startswith("drive:panel")], s.snapshot("home.version_panel")])
+                    s.shot(f"{br}-{WIDTH}-{theme}-viewer-menu")
                     s.wait_text("Only people who can change this file can restore it.")
-                    s.shot(f"{br}-{theme}-viewer")
+                    s.shot(f"{br}-{WIDTH}-{theme}-viewer")
             except Exception as e:
                 fails += 1; print(f"FAIL [{br}] {theme} {type(e).__name__}: {str(e)[:300]}", flush=True)
     return fails
