@@ -349,7 +349,7 @@ impl PhotoMode {
             ui.add_space(house::S);
             // Esc also clears it, unless something is being typed or picked.
             let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape))
-                && !ctx.wants_keyboard_input()
+                && !ctx.egui_wants_keyboard_input()
                 && !self.alb.ppl.picking
                 && self.alb.ppl.selected.is_empty()
                 && self.viewer.is_none();
