@@ -48,16 +48,15 @@ def folder_of(api, user):
 
 
 def ids_in(api, folder):
-    code, listing = api.call("GET", "api/files?folder=" + urllib.parse.quote(folder, safe=""))
+    code, listing = api.call("GET", "api/files")
     if code != 200:
         return []
     files = listing.get("files", listing) if isinstance(listing, dict) else listing
-    return [f["id"] for f in files if isinstance(f, dict) and f.get("id")]
+    return [f["id"] for f in files if isinstance(f, dict) and f.get("id") and f.get("folder") == folder]
 
 
 def seed(api, user, n):
     folder = folder_of(api, user)
-    api.call("POST", "api/folders?path=" + urllib.parse.quote(folder, safe=""))
     have = len(ids_in(api, folder))
     for i in range(have, n):
         q = urllib.parse.urlencode({"name": f"b{i:05}.txt", "as_is": "1", "folder": folder})
