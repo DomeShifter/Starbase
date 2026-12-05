@@ -101,7 +101,10 @@ def main():
             rec(f"{tag} N: name shows before the reply", name in [c["name"] for c in cards().values()] and ins().get("pending") == 1, (ins(), len(held), [c["name"] for c in cards().values()][:5]))
             s.shot(f"{tag}-named-at-once"); release()
             s.wait_for(lambda: ins().get("pending") == 0, 15)
-            rec(f"{tag} N: name kept after the reply", name in [c["name"] for c in cards().values()] and any(c.get("name") == name for c in api().values()), ins())
+            gone = 0
+            for _ in range(15):  # watch 1.5 s: the name must never blink away when the reply lands
+                gone += name not in [c["name"] for c in cards().values()]; time.sleep(0.1)
+            rec(f"{tag} N: name kept after the reply", gone == 0 and any(c.get("name") == name for c in api().values()), (ins(), "missing samples", gone))
             # M. merge two (the first two not-named)
             open_unnamed(0)
             c0 = {i: dict(c) for i, c in cards().items()}
