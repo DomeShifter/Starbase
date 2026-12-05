@@ -70,7 +70,9 @@ fn apply_old(lock: &Mutex<Index>, plan: &Plan) {
     let c = ix.conn();
     c.execute_batch("BEGIN").unwrap();
     let mut st = c
-        .prepare("UPDATE faces SET person = ?2, auto = ?3, suggest = ?4, grp = ?5 WHERE id = ?1 AND (person IS NULL OR auto = 1) AND hidden IN (0, 2)")
+        .prepare(
+            "UPDATE faces SET person = ?2, auto = ?3, suggest = ?4, grp = ?5 WHERE id = ?1 AND (person IS NULL OR auto = 1) AND hidden IN (0, 2)",
+        )
         .unwrap();
     for (id, person, sug, grp) in plan {
         st.execute(params![id, person, person.is_some() as i64, sug, grp]).unwrap();
