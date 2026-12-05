@@ -157,6 +157,16 @@ fn a_job_stopped_between_chunks_finishes_after_a_restart() {
     let _ = fs::remove_dir_all(dir);
 }
 
+/// How many of `ids` have exactly one "trashed" Activity entry (as a single DELETE writes).
+fn trashed_once(store: &Store, ids: &[String]) -> usize {
+    ids.iter()
+        .filter(|i| {
+            let all = crate::activity::list(store, i);
+            all.as_array().unwrap().iter().filter(|e| e["kind"] == json!("trashed") && e["by"] == json!("ann")).count() == 1
+        })
+        .count()
+}
+
 #[test]
 fn a_job_cut_off_inside_a_chunk_neither_loses_nor_doubles() {
     // Cut off after the chunk's Bin records were saved, before any rename.
@@ -176,6 +186,7 @@ fn a_job_cut_off_inside_a_chunk_neither_loses_nor_doubles() {
     assert_eq!(store.batch_status(&id, &rec)["binned"].as_u64(), Some(500));
     assert_eq!(store.load_json(&store.bin_index_path()).len(), 500, "no stale record left");
     assert_eq!(one_place_each(&store, &ids), (500, 0));
+    assert_eq!(trashed_once(&store, &ids), 500, "one Activity entry per item, never two");
 
     // Cut off after the renames, before the job record: those items count as done once.
     let (dir2, store, ids) = library(300);
@@ -194,6 +205,7 @@ fn a_job_cut_off_inside_a_chunk_neither_loses_nor_doubles() {
     let status = store.batch_status(&id, &rec);
     assert_eq!((status["binned"].as_u64(), status["failed"].clone()), (Some(300), json!([])));
     assert_eq!(one_place_each(&store, &ids), (300, 0));
+    assert_eq!(trashed_once(&store, &ids), 300, "the cut-off chunk's items get theirs too");
     let _ = fs::remove_dir_all(dir);
     let _ = fs::remove_dir_all(dir2);
 }

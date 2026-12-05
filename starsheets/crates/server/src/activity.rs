@@ -49,6 +49,14 @@ pub fn note(store: &Store, file: &str, who: &str, kind: &str, detail: &str) {
     let _ = fs::write(&p, text);
 }
 
+/// [`note`] for many files at once (a batch job's chunk, card 189): the same entry each file
+/// gets from doing it one by one, written once per chunk instead of once per item save.
+pub fn note_many(store: &Store, files: &[String], who: &str, kind: &str, detail: &str) {
+    for f in files {
+        note(store, f, who, kind, detail);
+    }
+}
+
 /// The entries, newest first, each with the person's display name.
 pub fn list(store: &Store, file: &str) -> Value {
     let users = crate::auth::users(store);

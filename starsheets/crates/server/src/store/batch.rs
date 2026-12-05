@@ -80,6 +80,9 @@ impl Store {
             return Ok(false);
         }
         let end = (next + BIN_CHUNK).min(ids.len());
+        // A chunk cut off by a stop: its items already in the Bin are this job's work, and their
+        // Activity entry was not written yet (it is written after the chunk's record).
+        let resumed = rec["resumed"] == json!(true);
         rec["chunk"] = json!(true);
         self.save_batch(id, &rec)?;
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
@@ -87,6 +90,7 @@ impl Store {
         let mut index = self.load_index();
         let mut in_bin: Option<HashMap<String, (String, String)>> = None;
         let (mut paths, mut which, mut dropped) = (Vec::new(), Vec::new(), false);
+        let mut trashed: Vec<String> = Vec::new();
         for fid in &ids[next..end] {
             if failed.contains_key(fid) || results.contains_key(fid) {
                 continue;
@@ -111,6 +115,9 @@ impl Store {
                 let space = if self.spaces { space_of(original) } else { "" };
                 let name = key.strip_prefix(&format!("{space}/")).filter(|_| !space.is_empty()).unwrap_or(key).to_string();
                 results.insert(fid.clone(), self.binned(original, name));
+                if resumed {
+                    trashed.push(fid.clone());
+                }
                 dropped |= index.remove(fid).is_some();
             } else {
                 failed.insert(fid.clone(), json!("It is no longer there."));
@@ -126,7 +133,10 @@ impl Store {
         }
         for ((fid, path), r) in which.into_iter().zip(&paths).zip(out) {
             match r {
-                Ok(name) => results.insert(fid, self.binned(path, name)),
+                Ok(name) => {
+                    trashed.push(fid.clone());
+                    results.insert(fid, self.binned(path, name))
+                }
                 Err(e) => failed.insert(fid, json!(e.to_string())),
             };
         }
@@ -134,7 +144,10 @@ impl Store {
         rec["results"] = Value::Object(results);
         rec["next"] = json!(end);
         rec["chunk"] = json!(false);
+        rec["resumed"] = json!(false);
         self.save_batch(id, &rec)?;
+        // Activity (Details): "moved it to the bin" per file, as a single DELETE writes it.
+        crate::activity::note_many(self, &trashed, s(&rec, "who"), "trashed", "");
         Ok(true)
     }
 
@@ -219,6 +232,7 @@ impl Store {
                     let _ = self.save_json(&self.bin_index_path(), &Value::Object(bins));
                 }
                 rec["chunk"] = json!(false);
+                rec["resumed"] = json!(true);
                 let _ = self.save_batch(&id, &rec);
             }
             self.spawn_batch(&id);

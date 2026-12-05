@@ -5083,6 +5083,22 @@ mod tests {
         assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{}", mine[0]), &ann, &[], vec![]).await.status / 100, 4, "in the Bin: gone for ann");
         let bin = send(&app, &ip, "GET", "/api/bin", &ann, &[], vec![]).await;
         assert_eq!(bin.json.as_array().map_or(bin.json["items"].as_array().map_or(0, Vec::len), Vec::len), 3, "{}", bin.json);
+        // Activity: binning by batch writes what binning one by one (DELETE) writes, per file.
+        let mut single = Vec::new();
+        for i in 0..3 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i}.txt&as_is=1"), &ann, &[], format!("b{i}").into_bytes()).await;
+            let id = r.json["id"].as_str().unwrap().to_string();
+            assert_eq!(send(&app, &ip, "DELETE", &format!("/api/files/{id}"), &ann, &[], vec![]).await.status, 200);
+            single.push(id);
+        }
+        let what = |id: &str| -> Vec<(Value, Value, Value)> {
+            let all = activity::list(&app.store, id);
+            all.as_array().unwrap().iter().map(|e| (e["kind"].clone(), e["by"].clone(), e["detail"].clone())).collect()
+        };
+        for (b, o) in mine.iter().zip(&single) {
+            assert_eq!(what(b), what(o), "batch {b} vs one by one {o}");
+            assert!(what(b).iter().any(|(k, _, _)| k == "trashed"), "{:?}", what(b));
+        }
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 }
