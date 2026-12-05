@@ -82,8 +82,6 @@ def main():
         p = s.page
         did = upload(s, "pics258.docx", docx)
         sid = upload(s, "deck258.pptx", deck_with_picture(s))
-        save_in_app(s, "/docs/?file={id}&test", did)
-        save_in_app(s, "/slides/?file={id}&test", sid)
         def wait_thumbs(fid, dark, secs=100):
             end = time.time() + secs
             while time.time() < end:
@@ -91,7 +89,11 @@ def main():
                 if len(v) > 500: return v
                 p.wait_for_timeout(2000)
             return b""
+        # Stay in StarDocs until its previews are stored: a save drops the old preview and StarDocs sends the
+        # new one at most every 30 s (THUMB_MS), so leaving straight after Ctrl+S left none (card 258 relay 5).
+        save_in_app(s, "/docs/?file={id}&test", did)
         lt, dk = wait_thumbs(did, False), wait_thumbs(did, True)
+        save_in_app(s, "/slides/?file={id}&test", sid)
         check("docs: light and dark previews both stored", len(lt) > 500 and len(dk) > 500, (len(lt), len(dk)))
         check("docs: the dark copy is a different picture", lt != dk)
         check("slides: preview stored", len(wait_thumbs(sid, False)) > 500)
