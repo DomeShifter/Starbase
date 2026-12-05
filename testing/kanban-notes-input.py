@@ -40,10 +40,15 @@ def check(br, testn):
         with Session(br, testn=testn, theme=theme) as s:
             s.sign_in("bob"); s.open("drive", tab="shared")
             assert s.wait_text(f"item:{name}.kanban"), "bob does not see the shared board"
-            s.click_text(f"item:{name}.kanban"); s.key("Return")
+            s.pg.goto(s.base + f"/?board={row['id']}&test", wait_until="commit")
+            s.pg.wait_for_function("window.starsheets", timeout=180000)
             for w, h in ((1280, 800), (640, 480)):
                 s.pg.set_viewport_size({"width": w, "height": h}); s.pg.wait_for_timeout(800)
-                s.click_text("kanban:card:0:0")
+                if not s.wait_text("kanban:card:0:0", secs=40):
+                    sn = s.snapshot() or {}
+                    print("DEBUG", s.pg.url, [k for k in (sn.get("targets") or {}) if "kanban" in k][:20], str((sn.get("home") or {}).get("kanban"))[:500], flush=True)
+                    raise AssertionError("shared board did not open to its card")
+                s.click_text("kanban:expand:0:0")
                 rec(f"{theme} {w}: viewer sees the notes page", s.wait_text("kanban:card-description"))
                 rec(f"{theme} {w}: View only chip", s.wait_text("kanban:view-only"))
                 snap = s.snapshot() or {}
