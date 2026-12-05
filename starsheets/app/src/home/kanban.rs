@@ -205,7 +205,6 @@ struct CardFlow<'a> {
     card: &'a mut Card,
     index: Option<usize>,
     to: &'a mut usize,
-    save: bool,
     trash: bool,
     reload: bool,
 }
@@ -987,7 +986,7 @@ impl Kanban {
         let has_remote = self.remote.is_some();
         let writable = self.writable;
         let look = theme::look();
-        let mut flow = CardFlow { board, card, index: *index, to, save: false, trash: false, reload: false };
+        let mut flow = CardFlow { board, card, index: *index, to, trash: false, reload: false };
         // done, retry, keep trying, copy my text
         let mut clicks = [false; 4];
         let buttons: &[(&str, bool)] = if ask_unsaved {
@@ -1108,7 +1107,8 @@ impl Kanban {
         let left_field = focus != self.last_focus && !first_frame;
         self.last_focus = focus;
         let hidden = ctx.input(|i| i.viewport().focused) == Some(false);
-        let mut commit = self.save_timer.due(now) || hidden || (self.save_timer.waiting() && left_field) || (changed && !ctx.memory(|m| m.focused()).is_some());
+        let mut commit =
+            self.save_timer.due(now) || hidden || (self.save_timer.waiting() && left_field) || (changed && !ctx.memory(|m| m.focused()).is_some());
         if retry || keep_trying {
             self.error = None;
             self.retry_at = 0.0;
