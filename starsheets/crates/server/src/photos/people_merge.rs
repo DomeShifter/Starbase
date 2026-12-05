@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 use super::faces::{self, Undo, Who};
-use super::people::{Answer, card, entries, faces_of, svc, user, visible, who_of};
+use super::people::{Answer, card, entries, faces_in, faces_of, svc, user, visible, who_of};
 use crate::{App, auth, error};
 
 /// The most entries merged in one go.
@@ -52,13 +52,15 @@ pub fn merge(a: &App, me: Option<auth::User>, b: &Value) -> Answer {
     if froms.is_empty() {
         return Err(error(400, "Pick at least one other person or group."));
     }
-    // Only entries the caller may see (404 like opening them).
+    // Only entries the caller may see (404 like opening them): who may see what is worked out
+    // once for all of them (card 257), and a merge never changes it.
+    let vis = visible(a, &s, &me);
     for w in froms.iter().chain([&into]) {
-        faces_of(a, &s, &me, *w)?;
+        faces_in(a, &s, &me, &vis, *w)?;
     }
     let (p, m) = s.with_db(|ix| faces::merge_many(ix, user(&me), &froms, into)).map_err(|_| error(500, "couldn't save"))?;
     poke(&s);
-    let (mine, vis) = faces_of(a, &s, &me, Who::Person(p))?;
+    let mine = faces_in(a, &s, &me, &vis, Who::Person(p))?;
     let pics: HashSet<&String> = mine.iter().filter_map(|f| vis.get(&f.thumb)).flatten().map(|v| &v.0).collect();
     Ok(json!({"person": Who::Person(p).key(), "merge": m, "pictures": pics.len()}))
 }
@@ -81,8 +83,7 @@ pub fn undo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
 pub fn alike(a: &App, me: Option<auth::User>, id: &str) -> Answer {
     let s = svc(a)?;
     let who = who_of(id)?;
-    faces_of(a, &s, &me, who)?;
-    let vis = visible(a, &s, &me);
+    let (_, vis) = faces_of(a, &s, &me, who)?;
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
     let seen = |t: &str| vis.contains_key(t);
     let (all, names, means) = s

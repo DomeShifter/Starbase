@@ -657,6 +657,10 @@ mod scan_now_tests;
 mod shared_albums_tests;
 #[path = "tags_api_tests.rs"]
 mod tags_api_tests;
+#[path = "vis_cache_tests.rs"]
+mod vis_cache_tests;
+#[path = "perf257_tests.rs"]
+mod perf257_tests;
 
 mod http {
     use super::*;

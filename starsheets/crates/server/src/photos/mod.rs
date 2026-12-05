@@ -60,6 +60,7 @@ pub mod model;
 pub mod people;
 mod people_merge;
 mod people_page;
+mod vis_cache;
 pub mod progress;
 pub mod raw;
 pub mod routes;

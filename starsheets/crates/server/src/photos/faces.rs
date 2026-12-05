@@ -538,6 +538,18 @@ pub fn faces(ix: &Index, model: &str) -> rusqlite::Result<Vec<Face>> {
     st.query_map([model], face_row)?.collect()
 }
 
+/// The faces of `model` in `who` People shows, oldest first: [`faces`] narrowed to
+/// `Who::of(f) == Some(who)` by the database (indexed), not by reading every face.
+pub fn faces_of(ix: &Index, model: &str, who: Who) -> rusqlite::Result<Vec<Face>> {
+    let (cond, n) = match who {
+        Who::Person(n) => ("person = ?2", n),
+        Who::Group(n) => ("grp = ?2 AND person IS NULL", n),
+        Who::Loose(n) => ("id = ?2 AND person IS NULL AND grp IS NULL", n),
+    };
+    let mut st = conn(ix).prepare(&format!("SELECT {FACE_COLS} FROM faces WHERE model = ?1 AND {SHOWN} AND {cond} ORDER BY id"))?;
+    st.query_map(params![model, n], face_row)?.collect()
+}
+
 /// The ignored ([`IGNORED`]) and "not a face" ([`NOT_FACE`]) faces of `model`, newest first.
 pub fn marked(ix: &Index, model: &str) -> rusqlite::Result<Vec<Face>> {
     let mut st = conn(ix).prepare(&format!("SELECT {FACE_COLS} FROM faces WHERE model = ?1 AND hidden IN (3, 4) ORDER BY id DESC"))?;
@@ -898,20 +910,32 @@ pub fn means(ix: &Index, model: &str, seen: &dyn Fn(&str) -> bool) -> rusqlite::
 /// group (until a regroup finds it others), never matched to that person again. Out of a group,
 /// it is never grouped again. False if the face isn't in `who`.
 pub fn remove(ix: &Index, who: Who, face: i64) -> rusqlite::Result<bool> {
+    Ok(!remove_many(ix, who, &[face])?.is_empty())
+}
+
+/// [`remove`] for each face of `list` in turn, with `who`'s faces read once (card 257: not once
+/// per face). Returns the faces taken out, in `list` order (a face listed twice counts once).
+pub fn remove_many(ix: &Index, who: Who, list: &[i64]) -> rusqlite::Result<Vec<i64>> {
     let c = conn(ix);
-    if !ids_of(c, who)?.contains(&face) {
-        return Ok(false);
-    }
-    match who {
-        Who::Person(p) => {
-            c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, p])?;
-            c.execute("UPDATE faces SET person = NULL, auto = 0, suggest = NULL, grp = ?1, hidden = 0 WHERE id = ?1", [face])?;
+    let mut inside: std::collections::HashSet<i64> = ids_of(c, who)?.into_iter().collect();
+    let mut gone = Vec::new();
+    for &face in list {
+        // Taken out, it is in `who` no more (its own group, or no group): as `ids_of` would say.
+        if !inside.remove(&face) {
+            continue;
         }
-        Who::Group(_) | Who::Loose(_) => {
-            c.execute("UPDATE faces SET grp = NULL, hidden = 2 WHERE id = ?1", [face])?;
+        match who {
+            Who::Person(p) => {
+                c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, p])?;
+                c.execute("UPDATE faces SET person = NULL, auto = 0, suggest = NULL, grp = ?1, hidden = 0 WHERE id = ?1", [face])?;
+            }
+            Who::Group(_) | Who::Loose(_) => {
+                c.execute("UPDATE faces SET grp = NULL, hidden = 2 WHERE id = ?1", [face])?;
+            }
         }
+        gone.push(face);
     }
-    Ok(true)
+    Ok(gone)
 }
 
 /// The answer to "Same person?" for face `face` (with its group, when it is in one) and person

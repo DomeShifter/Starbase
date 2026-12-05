@@ -2664,7 +2664,11 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
     let out = handle_inner(State(app), req).await;
     if touches {
-        listcache::changed();
+        if listcache::keeps_visibility(&parts[1..]) {
+            listcache::changed_not_visibility();
+        } else {
+            listcache::changed();
+        }
     }
     out
 }
