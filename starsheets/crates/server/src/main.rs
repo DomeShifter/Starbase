@@ -3101,29 +3101,7 @@ fn healthcheck() -> ! {
     std::process::exit(if ok { 0 } else { 1 })
 }
 
-/// glibc gives each thread that allocates its own heap ("arena") and keeps what was freed in it
-/// for that thread. Store work runs on tokio's blocking pool (dozens of threads), each parsing the
-/// whole index, so with a big library every arena held tens of MB: a 6000-file upload + Bin grew
-/// the server past 1.5 GB and the container was OOM-killed mid-job (card 189, 2026-12-05). Two
-/// arenas keep memory close to what is really in use. A `MALLOC_ARENA_MAX` set by the operator wins.
-/// Returns whether the cap is on.
-fn cap_malloc_arenas() -> bool {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
-            return true;
-        }
-        // SAFETY: mallopt only changes allocator tuning; called before other threads start.
-        unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) == 1 }
-    }
-    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
-    {
-        false
-    }
-}
-
 fn main() {
-    cap_malloc_arenas();
     // A child that reads one picture for the photo index (photos/decode.rs), before anything
     // else starts: no async runtime, no threads, its own limits.
     if std::env::args().nth(1).as_deref() == Some("photo-worker") {
@@ -5127,13 +5105,6 @@ mod tests {
     }
 
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
-    /// Card 189: the server process keeps glibc to two heaps (the many-arena growth got it
-    /// OOM-killed during a 6000-file job).
-    #[test]
-    fn malloc_arenas_are_capped() {
-        assert_eq!(cap_malloc_arenas(), cfg!(all(target_os = "linux", target_env = "gnu")));
-    }
-
     /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
     /// requests (here: the file list) still answer quickly while it runs.
     #[tokio::test]
