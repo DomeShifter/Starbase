@@ -92,7 +92,10 @@ def main():
                     i = next(k for k, c in enumerate(pp().get("named") or []) if c["name"] == who)
                     click(f"person:{i}")
                     p = s.wait_for(lambda: pg().get("faces_total") and pg(), 30) or {}
-                    rec(f"{tag}: opens on Photos or the remembered Faces tab", p.get("tab") in ("photos", "faces"), p)
+                    # Pages.open keeps the tab only when the SAME person is reopened; the first open must be Photos
+                    first_open = not globals().get("_OPENED")
+                    globals()["_OPENED"] = True
+                    rec(f"{tag}: opens on Photos" if first_open else f"{tag}: reopen keeps the tab (same person)", p.get("tab") == "photos" if first_open else p.get("tab") in ("photos", "faces"), p)
                     n = p.get("to_check") or 0
                     rec(f"{tag}: the button is there", "people:to-check" in tg(), n)
                     if start == "faces-scrolled":
