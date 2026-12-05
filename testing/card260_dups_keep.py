@@ -240,9 +240,9 @@ def run(s, b, w, tag, seedno):
     s.key("Escape")
 
 
-def readonly(s, b):
+def readonly(s, b, w=1280):
     """bob (not the server's owner) sees ada's view-only copy; with it as best copy Keep is refused."""
-    pre = f"{b} 1280 view-only"
+    pre = f"{b} {w} view-only"
     tag = s.unique("ro")[-6:]
     s.sign_in("ada")
     st, j = api(s, "POST", f"/api/folders?path=ada&name={quote(s.unique('Shared ro'))}")
@@ -258,8 +258,11 @@ def readonly(s, b):
     api(s, "POST", f"/api/photos/enable?folder={quote(pa)}")
     s.sign_in("bob")
     api(s, "POST", f"/api/files?folder={quote(pb)}&name=ro{tag}-b.jpg&as_is=1", data=jpg(777, (1800, 1200), 40000, date="2023:08:01 10:00:00"), headers={"content-type": "application/octet-stream"})
-    api(s, "POST", f"/api/photos/enable?folder={quote(pb)}")
+    # Photos only lists the one folder bob picked: a run before this one left his pick on an old folder, so pick the new one FIRST
+    # (enabling a folder outside the pick is refused 403 by design: photo_allowed in sharing.rs).
     st, _ = api(s, "PUT", "/api/library-roots", {"my_files": None, "photos": {"folder": "/" + pb.split("/")[-1]}})
+    st, _ = api(s, "POST", f"/api/photos/enable?folder={quote(pb)}")
+    check(st == 200, f"{pre}: bob turns Photos on for his own folder (status {st})")
     t0 = time.time(); found = None; slow = []
     while time.time() - t0 < 600 and not found:
         t1 = time.time()
@@ -277,9 +280,10 @@ def readonly(s, b):
     print(f"{pre}: lookalikes after library-roots: found in {time.time() - t0:.1f}s; slow calls: {slow or 'none'}", flush=True)
     if not check(bool(found), f"{pre}: bob's group of his copy + ada's view-only copy exists"):
         return
+    s.pg.set_viewport_size({"width": 1280, "height": 900})  # the menu is drawn at full width; narrow it after the tab is open (as the main flow does)
     s.open("drive"); time.sleep(1); s.hook("home:photos", on=True); time.sleep(2.5)
     if not s.wait_for(lambda: "photos:menu:view:duplicates" in tg(s), secs=20):
-        s.shot(f"c260-{b}-ro-nomenu")
+        s.shot(f"c260-{b}-{w}-ro-nomenu")
         check(False, f"{pre}: Photos menu drawn for bob ({[k for k in tg(s) if k.startswith('photos')][:12]})")
         return
     s.click_text("photos:menu:view:duplicates"); time.sleep(1.5)
@@ -294,6 +298,8 @@ def readonly(s, b):
         time.sleep(1)
     if not check(gi is not None, f"{pre}: group listed"):
         return
+    if w != 1280:
+        s.pg.set_viewport_size({"width": w, "height": 900}); time.sleep(2.5)
     g = look(s)["groups"][gi]
     ri = next(i for i, p in enumerate(g["photos"]) if p["name"].endswith("-a.jpg"))
     if ri != 0:
@@ -301,9 +307,9 @@ def readonly(s, b):
     sm = " ".join(look(s)["groups"][gi].get("summary") or [])
     check("Can't add details" in sm, f"{pre}: summary says details can't be added ({sm})")
     reveal(s, f"look:keep:{gi}")
-    s.shot(f"c260-{b}-ro-before")
+    s.shot(f"c260-{b}-{w}-ro-before")
     s.click_text(f"look:keep:{gi}"); time.sleep(4)
-    s.shot(f"c260-{b}-ro-refused")
+    s.shot(f"c260-{b}-{w}-ro-refused")
     st, j = api(s, "GET", "/api/photos?folder=" + quote(pb) + "&sub=1")
     names = [p["name"] for p in j.get("photos", []) if f"ro{tag}-" in p["name"]]
     check(len(names) == 2, f"{pre}: nothing changed, both copies still there {names}")
@@ -322,8 +328,9 @@ def main():
             for n, w in enumerate((1280, 640) if "ONLYRO" not in os.environ and "--ro" not in sys.argv else ()):
                 tag = f"{int(time.time()) % 1000000}{n}"
                 run(s, b, w, tag, int(time.time()) % 100000 + n)
-            s.sign_in("ada")
-            readonly(s, b)
+            for w in (1280, 640):
+                s.sign_in("ada")
+                readonly(s, b, w)
     print("ALL PASS" if not FAILS else f"{len(FAILS)} FAIL", flush=True)
     sys.exit(1 if FAILS else 0)
 
