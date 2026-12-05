@@ -33,6 +33,7 @@ use starbase_photo_edit::{
     Aspect, Crop, Edits, Filter, FilterName, MAX_RED_EYE, RedEye, RgbaImage, auto_enhance, output_size, render, render_preview,
 };
 
+mod colour;
 mod crop;
 mod detail;
 mod filters;
@@ -245,6 +246,10 @@ pub(super) struct Editor {
     pub tall: bool,
     /// The red-eye tool is on: a click or drag on the picture fixes an eye.
     pub red_eye_on: bool,
+    /// Colour mix: the band shown under the swatches (index into `BANDS`).
+    pub mix_band: usize,
+    /// Colour mix's Pick from photo is on: the next click on the picture picks a band.
+    pub picking: bool,
     /// The message in the strip offers Undo (a tool was just reset).
     pub undo_link: bool,
     /// Compare clicked on: the original stays on screen until it is clicked again.
@@ -329,6 +334,8 @@ impl Editor {
             grab: None,
             tall: false,
             red_eye_on: false,
+            mix_band: 5,
+            picking: false,
             undo_link: false,
             compare_on: false,
             hits: [None; 3],
@@ -879,6 +886,9 @@ impl Editor {
                 if i.consume_key(Modifiers::COMMAND, Key::S) {
                     save_key = true;
                 }
+                if !typing && self.picking && i.consume_key(Modifiers::NONE, Key::Escape) {
+                    self.picking = false;
+                }
                 if !typing && i.consume_key(Modifiers::NONE, Key::Escape) {
                     self.cancel();
                 }
@@ -1105,7 +1115,8 @@ impl Editor {
         // Press and hold on the picture to compare. Not in Crop (a press there drags the box) and
         // not while the red-eye tool is armed (a press there marks an eye).
         let red_eye = self.tab == Tool::Quick && self.red_eye_on && self.red_eye_possible();
-        let hold_ok = self.tab != Tool::Crop && !red_eye && self.ask.is_none() && !self.zoom100;
+        let picking = self.tab == Tool::Colour && self.picking;
+        let hold_ok = self.tab != Tool::Crop && !red_eye && !picking && self.ask.is_none() && !self.zoom100;
         let held = hold_ok && ui.interact(area, ui.scope_id().with("photo_edit_hold"), Sense::drag()).is_pointer_button_down_on();
         if held != self.picture_hold {
             self.picture_hold = held;
@@ -1164,6 +1175,8 @@ impl Editor {
             painter.text(label.center(), egui::Align2::CENTER_CENTER, "Original", egui::FontId::proportional(house::NOTE), Color32::WHITE);
         } else if self.red_eye_on && self.tab == Tool::Quick && self.red_eye_possible() {
             self.red_eye_ui(ui, r);
+        } else if self.picking && self.tab == Tool::Colour {
+            self.pick_ui(ui, r);
         }
         if self.tab != Tool::Crop {
             self.zoom_switch(ui, stage);
@@ -1452,6 +1465,8 @@ impl Editor {
             "comparing": self.comparing,
             "pictureHold": self.picture_hold,
             "redEyeTool": self.red_eye_on,
+            "mixBand": starbase_photo_edit::BANDS[self.mix_band].key,
+            "picking": self.picking,
             "hits": self.hits.map(|h| h.map(|r| [r.left(), r.top(), r.right(), r.bottom()])),
             "canUndo": self.can_undo(),
             "canRedo": self.can_redo(),
@@ -1526,6 +1541,17 @@ impl Editor {
                 self.add_red_eye(g("x", 0.5), g("y", 0.5), g("r", 0.03));
             }
             "redeye_tool" => self.red_eye_on = params.get("on").and_then(Json::as_bool).unwrap_or(true),
+            "mix_pick" => self.picking = params.get("on").and_then(Json::as_bool).unwrap_or(true),
+            "mix_band" => {
+                self.mix_band = s("band")
+                    .and_then(|b| starbase_photo_edit::ColourMix::index(&b))
+                    .ok_or("band is red, orange, yellow, green, aqua, blue, purple or magenta")?;
+            }
+            "mix_pick_at" => {
+                let f = |k: &str| params.get(k).and_then(Json::as_f64).map(|v| v as f32);
+                let (Some(x), Some(y)) = (f("x"), f("y")) else { return Err("x and y (0..1 on the picture) needed".into()) };
+                self.pick_at(x, y).ok_or("no picture yet")?;
+            }
             "undo" => self.do_undo(),
             "redo" => self.do_redo(),
             "reset" => self.reset(),

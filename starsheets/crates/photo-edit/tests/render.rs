@@ -54,6 +54,11 @@ fn serde_round_trip() {
         tint: -5,
         filter: Some(Filter { name: FilterName::Sepia, amount: 0.3 }),
         red_eye: vec![],
+        mix: {
+            let mut m = starbase_photo_edit::ColourMix::default();
+            m.0[5].hue = 25;
+            m
+        },
         sharpen: 30,
         sharpen_radius: 1.3,
         noise: 20,
