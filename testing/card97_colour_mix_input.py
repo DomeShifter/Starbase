@@ -94,8 +94,11 @@ def main():
     S.hook("home:photos", on=True); time.sleep(2.5)
     S.hook("home:photos:enable"); time.sleep(5)
     S.hook("home:photos:tab", tab="photos"); time.sleep(3)
+    # Since card 250 the Photos tab shows the whole library: go into the seeded folder first.
+    S.hook("home:photos:folder", path="ada/seed-sky"); time.sleep(2.5)
     S.hook("home:photos:open", index=0); time.sleep(3)
     S.hook("home:photos:edit", open=True); time.sleep(4)
+    rec("opened ada's own sky photo (writable)", ed().get("writable") is True, str(ed().get("writable")))
     S.click_text("photo_edit:tool:colour"); time.sleep(1)
     for band in list(mix()):  # a rerun starts from a clean photo: clear a mix a previous run saved
         S.click_text(f"photo_edit:mix_swatch:{band}"); time.sleep(0.5)
