@@ -1,6 +1,8 @@
 //! Card 94: the rules of the Kanban card window's autosave, as plain state and functions, so
 //! they compile and are tested natively (the Kanban page itself is browser-only, card 165).
 //! `kanban.rs` keeps the screen and the requests and calls these.
+// Only the browser build has the Kanban page that calls these; the desktop build tests them.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
 use starbase_design::ui::SaveNote;
 
