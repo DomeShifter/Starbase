@@ -64,26 +64,26 @@ pub fn curve_box(
         pts.remove(i);
         *chosen = None;
         changed = true;
-    } else if resp.drag_started() || resp.clicked() {
-        if let Some(p) = resp.interact_pointer_pos() {
-            if let Some(i) = nearest(pts, p) {
-                *chosen = Some(i);
+    } else if (resp.drag_started() || resp.clicked())
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        if let Some(i) = nearest(pts, p) {
+            *chosen = Some(i);
+        } else {
+            let (x, _) = to_value(p);
+            let on_line = to_screen([x, eval(pts, x / 255.0) * 255.0]).y;
+            let free = !pts.iter().any(|q| q[0] as f32 == x);
+            if (on_line - p.y).abs() <= GRAB && pts.len() < max && free {
+                let at = pts.iter().position(|q| q[0] as f32 > x).unwrap_or(pts.len());
+                pts.insert(at, [x as u8, (eval(pts, x / 255.0) * 255.0).round() as u8]);
+                *chosen = Some(at);
+                changed = true;
             } else {
-                let (x, _) = to_value(p);
-                let on_line = to_screen([x, eval(pts, x / 255.0) * 255.0]).y;
-                let free = !pts.iter().any(|q| q[0] as f32 == x);
-                if (on_line - p.y).abs() <= GRAB && pts.len() < max && free {
-                    let at = pts.iter().position(|q| q[0] as f32 > x).unwrap_or(pts.len());
-                    pts.insert(at, [x as u8, (eval(pts, x / 255.0) * 255.0).round() as u8]);
-                    *chosen = Some(at);
-                    changed = true;
-                } else {
-                    *chosen = None;
-                }
+                *chosen = None;
             }
-            if resp.drag_started() {
-                ui.data_mut(|d| d.insert_temp(drag_id, *chosen));
-            }
+        }
+        if resp.drag_started() {
+            ui.data_mut(|d| d.insert_temp(drag_id, *chosen));
         }
     }
     let held: Option<usize> = if resp.dragged() { ui.data(|d| d.get_temp::<Option<usize>>(drag_id)).flatten() } else { None };

@@ -59,6 +59,7 @@ fn serde_round_trip() {
             m.0[5].hue = 25;
             m
         },
+        curve: Default::default(),
     };
     let s = serde_json::to_string(&e).unwrap();
     assert!(s.contains(r#""angle":-12.3"#) && s.contains(r#""aspect":"16:9""#) && s.contains(r#""v":1"#), "{s}");
