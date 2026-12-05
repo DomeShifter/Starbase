@@ -87,6 +87,6 @@ if __name__ == "__main__":
     ap.add_argument("--remote", action="store_true")
     a = ap.parse_args()
     if not a.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-kanban-notes", env="set -o pipefail &&"))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-kanban-notes", env="set -o pipefail &&", shots_to=os.path.expanduser("~/.cache/starbase-shots/k171a")))
     ok = all([check(b, a.testn) for b in ((a.browser,) if a.browser else ("chromium", "firefox"))])
     sys.exit(0 if ok else 1)
