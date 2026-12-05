@@ -3101,7 +3101,29 @@ fn healthcheck() -> ! {
     std::process::exit(if ok { 0 } else { 1 })
 }
 
+/// glibc gives each thread that allocates its own heap ("arena") and keeps what was freed in it
+/// for that thread. Store work runs on tokio's blocking pool (dozens of threads), each parsing the
+/// whole index, so with a big library every arena held tens of MB: a 6000-file upload + Bin grew
+/// the server past 1.5 GB and the container was OOM-killed mid-job (card 189, 2026-12-05). Two
+/// arenas keep memory close to what is really in use. A `MALLOC_ARENA_MAX` set by the operator wins.
+/// Returns whether the cap is on.
+fn cap_malloc_arenas() -> bool {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+            return true;
+        }
+        // SAFETY: mallopt only changes allocator tuning; called before other threads start.
+        unsafe { libc::mallopt(libc::M_ARENA_MAX, 2) == 1 }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        false
+    }
+}
+
 fn main() {
+    cap_malloc_arenas();
     // A child that reads one picture for the photo index (photos/decode.rs), before anything
     // else starts: no async runtime, no threads, its own limits.
     if std::env::args().nth(1).as_deref() == Some("photo-worker") {
@@ -5105,6 +5127,43 @@ mod tests {
     }
 
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
+    /// Card 189: the server process keeps glibc to two heaps (the many-arena growth got it
+    /// OOM-killed during a 6000-file job).
+    #[test]
+    fn malloc_arenas_are_capped() {
+        assert_eq!(cap_malloc_arenas(), cfg!(all(target_os = "linux", target_env = "gnu")));
+    }
+
+    /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
+    /// requests (here: the file list) still answer quickly while it runs.
+    #[tokio::test]
+    async fn other_requests_answer_quickly_during_a_big_bin_job() {
+        let (app, ip, boss) = owned().await;
+        let mut ids = Vec::new();
+        for i in 0..1500 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let (mut slowest, mut during) = (std::time::Duration::ZERO, 0);
+        for _ in 0..3000 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            slowest = slowest.max(t.elapsed());
+            let status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.json;
+            if status["state"] != json!("running") {
+                assert_eq!(status["state"], json!("done"), "{status}");
+                break;
+            }
+            during += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(during >= 2, "the list was asked while the job ran ({during} times)");
+        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+    }
+
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
     #[tokio::test]
     async fn a_batch_bins_what_it_may_and_refuses_the_rest_alone() {
