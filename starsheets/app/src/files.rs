@@ -13,6 +13,8 @@ use egui::{RichText, Ui, vec2};
 use gridcraft_engine::model::Workbook;
 use gridcraft_ui_egui::SheetApp;
 use serde_json::{Value as Json, json};
+use starbase_design::ui::version_client::{self as vc, Listing};
+use crate::versions::{CURRENT, Req};
 use wasm_bindgen::JsCast as _;
 
 pub(crate) use crate::store::{has_data, xlsx};
@@ -61,7 +63,7 @@ enum Reply {
     Download(String, Vec<u8>),
     /// Version history's list, or why it couldn't be had.
     /// A page of version history; `true` = an older page (`history?before=`).
-    History(Result<crate::versions::Page, String>, bool),
+    History(Result<Listing, String>, bool),
     /// A restore of this version went through.
     Restored(String),
     /// A version's content (its id, the .xlsx bytes), to show read-only.
@@ -461,7 +463,7 @@ impl Files {
             }
             Reply::History(page, more) => self.history.loaded(page, more),
             Reply::Restored(v) => self.history.restored(&v),
-            Reply::HistoryReload => self.history_ask(app, ctx, crate::versions::Ask::Load),
+            Reply::HistoryReload => self.history_ask(app, ctx, Req::Load),
             Reply::HistoryError(e) => {
                 self.history.panel.restoring = false;
                 self.history.error = Some(e);
@@ -749,45 +751,18 @@ impl Files {
         }
     }
 
-    fn history_ask(&mut self, app: &mut SheetApp, ctx: &egui::Context, ask: crate::versions::Ask) {
-        use crate::versions::{Ask, CURRENT};
+    /// Carry out one thing the history view asked for. The URLs and the undo rule come from the
+    /// shared client; this only fetches and says what to do with the answer.
+    fn history_ask(&mut self, app: &mut SheetApp, ctx: &egui::Context, ask: Req) {
         let Some(l) = self.link.clone() else { return };
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
-        match ask {
-            Ask::Load => get_then(format!("{API}/{}/history", l.id), inbox, ctx2, |r| {
-                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())), false)
-            }),
-            Ask::More(before) => get_then(format!("{API}/{}/history?before={}", l.id, enc(&before)), inbox, ctx2, |r| {
-                Reply::History(r.map(|b| crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default())), true)
-            }),
-            // Undo a restore: the newest "Before restore" version the server kept goes back.
-            Ask::Undo => {
-                let list = format!("{API}/{}/history", l.id);
-                wasm_bindgen_futures::spawn_local(async move {
-                    let reply = match fetch(Method::Get, &list, None, None).await {
-                        Ok((s, _, b)) if s < 400 => {
-                            let page = crate::versions::parse(&serde_json::from_slice(&b).unwrap_or_default());
-                            match page.list.iter().find(|v| v.auto == crate::versions::BEFORE_RESTORE) {
-                                Some(v) => {
-                                    let url = format!("{API}/{}/versions/{}/restore", l.id, enc(&v.id));
-                                    match fetch(Method::Post, &url, None, None).await {
-                                        Ok((s, ..)) if s < 400 => Reply::Navigate(l.id),
-                                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "undo failed")),
-                                        Err(e) => Reply::HistoryError(e),
-                                    }
-                                }
-                                None => Reply::HistoryError("Nothing to undo.".into()),
-                            }
-                        }
-                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "undo failed")),
-                        Err(e) => Reply::HistoryError(e),
-                    };
-                    inbox.borrow_mut().push(reply);
-                    ctx2.request_repaint();
-                });
-            }
+        let (method, url) = match vc::request(API, &l.id, &ask) {
+            Some(call) => call,
+            // A copy of the file as it is now is made from the open workbook: nothing to fetch.
+            None if matches!(ask, Req::Copy(_)) => (vc::Method::Get, String::new()),
+            None => {
             // The file as it is now is the open workbook: no need to fetch it.
-            Ask::Show(id) if id == CURRENT => {
+            if matches!(ask, Req::Show(_)) {
                 let doc = app
                     .session
                     .active()
@@ -796,52 +771,73 @@ impl Files {
                     self.history.preview = Some(version_app(app, doc));
                 }
             }
-            Ask::Show(id) => {
-                let v = id.clone();
-                get_then(format!("{API}/{}/versions/{}", l.id, enc(&v)), inbox, ctx2, move |r| Reply::VersionBytes(id, r));
+            return;
             }
+        };
+        let method = match method {
+            vc::Method::Get => Method::Get,
+            vc::Method::Post => Method::Post,
+        };
+        let failed = vc::failure_word(&ask);
+        match ask {
+            Req::Load => get_then(url, inbox, ctx2, |r| Reply::History(r.map(|b| Listing::parse_bytes(&b)), false)),
+            Req::More(_) => get_then(url, inbox, ctx2, |r| Reply::History(r.map(|b| Listing::parse_bytes(&b)), true)),
+            // Undo a restore: the newest "Before restore" version the server kept goes back.
+            Req::Undo => wasm_bindgen_futures::spawn_local(async move {
+                let reply = match fetch(method, &url, None, None).await {
+                    Ok((s, _, b)) if s < 400 => match Listing::parse_bytes(&b).undo_target() {
+                        Some(v) => match vc::request(API, &l.id, &Req::Restore(v.id.clone())) {
+                            Some((_, url)) => match fetch(Method::Post, &url, None, None).await {
+                                Ok((s, ..)) if s < 400 => Reply::Navigate(l.id),
+                                Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
+                                Err(e) => Reply::HistoryError(e),
+                            },
+                            None => Reply::HistoryError("Nothing to undo.".into()),
+                        },
+                        None => Reply::HistoryError("Nothing to undo.".into()),
+                    },
+                    Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
+                    Err(e) => Reply::HistoryError(e),
+                };
+                inbox.borrow_mut().push(reply);
+                ctx2.request_repaint();
+            }),
+            Req::Show(id) => get_then(url, inbox, ctx2, move |r| Reply::VersionBytes(id, r)),
             // The server keeps the current content as a version first, so a restore loses nothing;
             // the page then opens the file again.
-            Ask::Restore(v) => {
-                let url = format!("{API}/{}/versions/{}/restore", l.id, enc(&v));
-                wasm_bindgen_futures::spawn_local(async move {
-                    let reply = match fetch(Method::Post, &url, None, None).await {
-                        Ok((s, ..)) if s < 400 => {
-                            inbox.borrow_mut().push(Reply::Restored(v));
-                            Reply::Navigate(l.id)
-                        }
-                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "restore failed")),
-                        Err(e) => Reply::HistoryError(e),
-                    };
-                    inbox.borrow_mut().push(reply);
-                    ctx2.request_repaint();
-                });
-            }
-            Ask::Name(v, name) => {
-                let url = format!("{API}/{}/versions/{}/name?name={}", l.id, enc(&v), enc(&name));
-                wasm_bindgen_futures::spawn_local(async move {
-                    let reply = match fetch(Method::Post, &url, None, None).await {
-                        Ok((s, ..)) if s < 400 => Reply::HistoryReload,
-                        Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "naming failed")),
-                        Err(e) => Reply::HistoryError(e),
-                    };
-                    inbox.borrow_mut().push(reply);
-                    ctx2.request_repaint();
-                });
-            }
+            Req::Restore(v) => wasm_bindgen_futures::spawn_local(async move {
+                let reply = match fetch(method, &url, None, None).await {
+                    Ok((s, ..)) if s < 400 => {
+                        inbox.borrow_mut().push(Reply::Restored(v));
+                        Reply::Navigate(l.id)
+                    }
+                    Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
+                    Err(e) => Reply::HistoryError(e),
+                };
+                inbox.borrow_mut().push(reply);
+                ctx2.request_repaint();
+            }),
+            Req::Name(..) => wasm_bindgen_futures::spawn_local(async move {
+                let reply = match fetch(method, &url, None, None).await {
+                    Ok((s, ..)) if s < 400 => Reply::HistoryReload,
+                    Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
+                    Err(e) => Reply::HistoryError(e),
+                };
+                inbox.borrow_mut().push(reply);
+                ctx2.request_repaint();
+            }),
             // A copy of that version as a new file beside this one, opened in a new tab.
-            Ask::Copy(v) => {
-                let when = self.history.list.iter().flatten().find(|x| x.id == v).map(|x| crate::versions::when(x.saved)).unwrap_or_default();
+            Req::Copy(v) => {
+                let when = self.history.list.iter().flatten().find(|x| x.id == v).map(|x| vc::when(x.saved)).unwrap_or_default();
                 let name = format!("Copy of {} ({when})", stem(&l.name));
                 let current = if v == CURRENT { app.session.active().and_then(|d| xlsx(&d.wb, "copy.xlsx").ok()) } else { None };
-                let get = format!("{API}/{}/versions/{}", l.id, enc(&v));
                 let post = format!("{API}?name={}&folder={}", enc(&format!("{name}.xlsx")), enc(&l.folder));
                 wasm_bindgen_futures::spawn_local(async move {
                     let bytes = match current {
                         Some(b) => Ok(b),
-                        None => match fetch(Method::Get, &get, None, None).await {
+                        None => match fetch(method, &url, None, None).await {
                             Ok((s, _, b)) if s < 400 => Ok(b),
-                            Ok((s, _, b)) => Err(server_error(s, &b, "copy failed")),
+                            Ok((s, _, b)) => Err(server_error(s, &b, failed)),
                             Err(e) => Err(e),
                         },
                     };
@@ -851,7 +847,7 @@ impl Files {
                                 let v: Json = serde_json::from_slice(&body).unwrap_or_default();
                                 Reply::OpenTab(v["id"].as_str().unwrap_or("").to_string())
                             }
-                            Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, "copy failed")),
+                            Ok((s, _, b)) => Reply::HistoryError(server_error(s, &b, failed)),
                             Err(e) => Reply::HistoryError(e),
                         },
                         Err(e) => Reply::HistoryError(e),
@@ -860,7 +856,7 @@ impl Files {
                     ctx2.request_repaint();
                 });
             }
-            Ask::Close => {}
+            Req::Close => {}
         }
     }
 
