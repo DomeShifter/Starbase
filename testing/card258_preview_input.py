@@ -56,7 +56,12 @@ def save_in_app(s, path, fid):
     p = s.page
     p.goto(s.base + path.format(id=fid), wait_until="commit")
     p.wait_for_timeout(6000)
-    p.mouse.click(640, 430); p.keyboard.type("x"); p.wait_for_timeout(500)
+    p.mouse.click(640, 430)
+    if path.startswith("/docs/"):
+        # The click lands on the colour picture and selects it: typing would replace the picture with "x" (relay 5
+        # shots). Go to the start of the text first.
+        p.keyboard.press("Control+Home")
+    p.keyboard.type("x"); p.wait_for_timeout(500)
     p.keyboard.press("Control+s"); p.wait_for_timeout(4000)
 
 
