@@ -22,8 +22,8 @@ mod dups;
 mod empty;
 mod justify;
 mod keepdetails;
-mod locked;
 mod keepui;
+mod locked;
 /// Info's "+ Added from <folder>" note (viewer.rs), from Duplicates > Keep (keepdetails.rs).
 pub(super) fn keep_added_note(details_added: &serde_json::Value, field: &str) -> Option<String> {
     keepdetails::added_note(details_added, field)

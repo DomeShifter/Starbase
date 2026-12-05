@@ -12,7 +12,15 @@ pub struct PickDialogOut<R> {
 }
 
 /// The dialog, `width` wide: title + close X on the top row, `line` under it (dim), then `body`.
-pub fn pick_dialog<R>(ctx: &egui::Context, look: &Look, id: &str, width: f32, title: &str, line: &str, body: impl FnOnce(&mut Ui) -> R) -> PickDialogOut<R> {
+pub fn pick_dialog<R>(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    width: f32,
+    title: &str,
+    line: &str,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> PickDialogOut<R> {
     let frame = Frame::new()
         .fill(look.card)
         .inner_margin(Margin::same(space::XL as i8))
