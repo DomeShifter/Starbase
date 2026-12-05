@@ -21,9 +21,14 @@
 //! Per chunk every target name is reserved first and written to the job record (`pending`),
 //! then the moves, then bin.json, index.json and folders.json once each; a restart finishes a
 //! cut-off chunk from `pending` ([`Store::recover_batches`]).
+//!
+//! Slice 4: `{"op": "move", …}` moves many files (see `batch_move.rs`).
 
 use super::*;
 use std::collections::HashSet;
+
+#[path = "batch_move.rs"]
+pub(crate) mod moves;
 
 /// Most ids in one batch (a bigger selection is split by the client).
 pub(crate) const BATCH_MAX: usize = 20_000;
@@ -104,6 +109,16 @@ impl Store {
             return Ok(false);
         }
         let end = (next + BIN_CHUNK).min(ids.len());
+        if s(&rec, "op") == "move" {
+            let Some(to) = self.move_chunk(id, &mut rec, &ids[next..end], next)? else {
+                return Ok(false); // tests: stopped dead inside the chunk
+            };
+            rec["next"] = json!(to);
+            rec["chunk"] = json!(false);
+            rec.as_object_mut().map(|o| o.remove("pending"));
+            self.save_batch(id, &rec)?;
+            return Ok(true);
+        }
         if s(&rec, "op") == "restore" {
             if !self.restore_chunk(id, &mut rec, &ids[next..end])? {
                 return Ok(false); // tests: stopped dead inside the chunk
@@ -338,7 +353,8 @@ impl Store {
                 if !matches!(step, Ok(true)) {
                     return;
                 }
-                std::thread::sleep(BETWEEN_CHUNKS);
+                let waiting = store.load_batches().get(&id).is_some_and(|r| r["waiting"] == json!(true));
+                std::thread::sleep(if waiting { moves::WAIT_FOR_TRANSFER } else { BETWEEN_CHUNKS });
             }
         });
     }
@@ -359,7 +375,12 @@ impl Store {
             if s(&rec, "state") != "running" {
                 continue;
             }
-            if rec["chunk"] == json!(true) && s(&rec, "op") == "restore" {
+            if rec["chunk"] == json!(true) && s(&rec, "op") == "move" {
+                if let Err(e) = self.recover_move_chunk(&mut rec) {
+                    eprintln!("batch {id}: couldn't finish a cut-off chunk: {e}");
+                }
+                let _ = self.save_batch(&id, &rec);
+            } else if rec["chunk"] == json!(true) && s(&rec, "op") == "restore" {
                 // Moved before the stop: ids and records finished now. Not moved: the reserved
                 // name is freed and the next step tries it again.
                 let space = s(&rec, "space").to_string();
@@ -421,7 +442,7 @@ impl Store {
         }
         json!({
             "job": id, "op": rec["op"], "state": rec["state"], "total": ids.len(),
-            "done": results.len() + failed.len(), "binned": results.len(), "restored": results.len(),
+            "done": results.len() + failed.len(), "binned": results.len(), "restored": results.len(), "moved": results.len(),
             "failed": ids.iter().filter_map(|f| Some(json!({key: f, "why": failed.get(f)?}))).collect::<Vec<_>>(),
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         })
@@ -465,8 +486,11 @@ impl Store {
                 if s(&v, "op") == "restore" {
                     return self.start_restore(who, q, &v);
                 }
+                if s(&v, "op") == "move" {
+                    return self.start_move(who, q, &v);
+                }
                 if s(&v, "op") != "bin" {
-                    return Err(Bad::new(400, "\"op\" is \"bin\" or \"restore\""));
+                    return Err(Bad::new(400, "\"op\" is \"bin\", \"move\" or \"restore\""));
                 }
                 let ids = ids_of(&v, "ids");
                 if ids.is_empty() {

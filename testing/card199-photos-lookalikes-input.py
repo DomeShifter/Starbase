@@ -157,6 +157,14 @@ def layout(s, b, w):
         f_right, f_bottom = fr[0] + sz["look:free:0"][0] / 2, fr[1] + sz["look:free:0"][1] / 2
         n_left, n_top = nd[0] - sz["look:not:0"][0] / 2, nd[1] - sz["look:not:0"][1] / 2
         check(n_left - f_right >= 8 or n_top >= f_bottom, f"{b} {w}: header actions clear the chips (gap {round(n_left - f_right, 1)}, below {n_top >= f_bottom})")
+    # Card 259: every line under a copy (tick label, "Left: ..." / "Stays: shared with you" note) stays inside
+    # its own 180 px column (it ran into the next tile).
+    ticks = {k: v for k, v in t.items() if (k.startswith("look:tick:0:") or k.startswith("look:note:0:")) and k in sz}
+    for k, v in ticks.items():
+        pic = t.get("look:pic:0:" + k.rsplit(":", 1)[1])
+        if pic:
+            col_left, col_right = pic[0] - 90, pic[0] + 90
+            check(v[0] - sz[k][0] / 2 >= col_left - 1 and v[0] + sz[k][0] / 2 <= col_right + 1, f"{b} {w}: {k} note inside its column")
     badge, p0 = t.get("look:badge:0"), t.get("look:pic:0:0")
     check(bool(badge and p0) and abs(badge[1] - p0[1]) < 60, f"{b} {w}: Best copy badge on the first picture")
     rows = {}

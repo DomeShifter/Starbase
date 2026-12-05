@@ -107,8 +107,13 @@ impl Listing {
 
     /// The version to restore to undo the last restore: the newest "Before restore" one.
     pub fn undo_target(&self) -> Option<&Version> {
-        self.versions.iter().find(|v| v.auto == BEFORE_RESTORE)
+        undo_target(&self.versions)
     }
+}
+
+/// The newest "Before restore" version of a list, newest first (what Undo puts back).
+pub fn undo_target(list: &[Version]) -> Option<&Version> {
+    list.iter().find(|v| v.auto == BEFORE_RESTORE)
 }
 
 /// What the client asks the app to do.
@@ -247,6 +252,11 @@ impl Client {
         self.reqs.push(req);
     }
 
+    /// The id Undo restores: the newest "Before restore" version of the loaded list.
+    pub fn undo_id(&self) -> Option<String> {
+        undo_target(self.list.as_deref()?).map(|v| v.id.clone())
+    }
+
     /// The id of the version at this place in the list.
     pub fn id_of(&self, v: u64) -> Option<String> {
         self.list.as_ref()?.get(usize::try_from(v).ok()?).map(|x| x.id.clone())
@@ -332,7 +342,10 @@ impl Client {
                     }
                 }
                 Action::Retry => self.reqs.push(Req::Load),
-                Action::Undo => self.reqs.push(Req::Undo),
+                Action::Undo => {
+                    self.panel.toast = None;
+                    self.reqs.push(Req::Undo);
+                }
                 Action::ShowChanges(on) => self.panel.show_changes = on,
                 // A viewer's Restore/Name never leaves the client.
                 Action::Restore(_) | Action::Name(..) => {}
