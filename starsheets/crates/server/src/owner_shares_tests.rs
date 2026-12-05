@@ -65,10 +65,10 @@ async fn the_server_owner_gets_the_shares_role_for_what_is_shared_with_them() {
     assert_eq!(app.store.path_of(&plan).unwrap().as_deref(), Some("ann/Team/Plan.csv"), "ann's file untouched");
 
     // Shared to edit: edit works. Not shared with them: as today, opens and can be managed.
-    assert!(send(&app, &ip, "PUT", &format!("/api/files/{doc}"), &boss, &[], b"b\n".to_vec()).await.status < 300, "edit share");
+    assert!(send(&app, &ip, "PUT", &format!("/api/files/{doc}"), &boss, &[("if-match", "*")], b"b\n".to_vec()).await.status < 300, "edit share");
     let r = send(&app, &ip, "GET", &format!("/api/files/{secret}"), &boss, &[], vec![]).await;
     assert_eq!(r.status, 200, "not shared opens: {}", r.json);
-    let r = send(&app, &ip, "PUT", &format!("/api/files/{secret}"), &boss, &[], b"c\n".to_vec()).await;
+    let r = send(&app, &ip, "PUT", &format!("/api/files/{secret}"), &boss, &[("if-match", "*")], b"c\n".to_vec()).await;
     assert!(r.status < 300, "not shared stays editable: {}", r.json);
     let r = send(&app, &ip, "POST", &format!("/api/files/{secret}/rename?name=Kept.csv"), &boss, &[], vec![]).await;
     assert!(r.status < 300, "not shared stays manageable: {}", r.json);
