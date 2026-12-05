@@ -1570,6 +1570,10 @@ async fn gate(
                     }
                 }
                 q.insert("refused".into(), Value::Object(refused).to_string());
+                // Restore-many (card 189 slice 3): names in the person's own Bin, as `bin/restore`.
+                if json["op"] == "restore" {
+                    q.insert("space".into(), home.clone());
+                }
             }
             // Status and cancel: only the person who started the job (`who`, set above).
             (["files", "batch", ..], _) => {}
