@@ -65,7 +65,9 @@ pub fn curve_box(
         *chosen = None;
         changed = true;
     } else if (resp.drag_started() || resp.clicked())
-        && let Some(p) = resp.interact_pointer_pos()
+        // Where the button went down, not where the pointer is now: a drag only starts once the
+        // pointer has moved a few pixels, and by then a quick drag is already off the point.
+        && let Some(p) = ui.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos())
     {
         if let Some(i) = nearest(pts, p) {
             *chosen = Some(i);

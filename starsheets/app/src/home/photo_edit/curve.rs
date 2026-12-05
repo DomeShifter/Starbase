@@ -39,7 +39,7 @@ impl Editor {
         ui.add_space(house::S);
         // Square, but never taller than what is left of the panel minus the readout and hint, so
         // Light never needs a scroll (1280x720 and 960x640).
-        let room = ui.clip_rect().bottom() - ui.cursor().top() - 100.0;
+        let room = ui.clip_rect().bottom() - ui.cursor().top() - 124.0;
         let side = ui.available_width().min(room).max(160.0);
         let c = self.curve_channel;
         let mut pts = self.edits.curve.shown(c);

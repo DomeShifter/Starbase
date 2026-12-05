@@ -101,3 +101,15 @@ fn save_copy_equals_preview() {
         }
     }
 }
+
+/// A point clicked onto the straight line is kept (it is about to be dragged); the curve still
+/// counts as unchanged until it moves off the line.
+#[test]
+fn point_on_the_line_is_kept() {
+    let mut e = Edits::default();
+    e.curve.set(Channel::All, vec![[0, 0], [128, 128], [255, 255]]);
+    assert_eq!(e.curve.shown(Channel::All).len(), 3);
+    assert!(e.curve.is_identity());
+    e.curve.set(Channel::All, vec![[0, 0], [255, 255]]);
+    assert!(e.curve.points(Channel::All).is_empty());
+}

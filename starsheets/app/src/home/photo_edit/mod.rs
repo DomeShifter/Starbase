@@ -1250,7 +1250,22 @@ fn flat(e: &Edits) -> Edits {
 fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (default, step): (f32, f64), fmt: impl Fn(f32) -> String) -> (bool, Rect) {
     use starbase_design::ui as dui;
     let slider = dui::Slider::new(label, min, max).step(step).reset(default).fill(dui::Fill::Centre).colours(dui::DARK_RAIL, paint::accent());
-    let r = dui::slider_row(ui, (theme::text(), theme::text_dim()), label, &fmt(*v), slider, v);
+    // A tight row (label 16 px, 2 px gap, slider 18 px; the mockup's 44 px pitch with the panel's
+    // 8 px between rows) so Light and Colour with its mix fit the panel without a scroll at 960x640.
+    let r = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().interact_size.y = 16.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(fmt(*v)).size(house::NOTE).color(theme::text_dim()));
+                });
+            });
+            ui.spacing_mut().interact_size.y = 18.0;
+            slider.show(ui, v)
+        })
+        .inner;
     (r.changed(), r.rect)
 }
 

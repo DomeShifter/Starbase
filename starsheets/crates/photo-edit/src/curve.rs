@@ -84,9 +84,11 @@ impl ToneCurve {
         if p.is_empty() { STRAIGHT.to_vec() } else { p.clone() }
     }
 
-    /// Store points for a channel, dropping them when they are the straight line again.
+    /// Store points for a channel, dropping them when they are the bare straight line again (the
+    /// two end points only). A point added ON the line is kept: it is the point the user just
+    /// clicked and is about to drag (dropping it left the selection on the end point).
     pub fn set(&mut self, c: Channel, pts: Vec<[u8; 2]>) {
-        *self.points_mut(c) = if channel_is_straight(&pts) { Vec::new() } else { pts };
+        *self.points_mut(c) = if pts.is_empty() || pts == STRAIGHT { Vec::new() } else { pts };
     }
 
     pub fn channel_is_identity(&self, c: Channel) -> bool {

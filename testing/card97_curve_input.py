@@ -133,7 +133,9 @@ def main():
     S.hook("home:photos", on=True); time.sleep(2.5)
     S.hook("home:photos:enable"); time.sleep(5)
     S.hook("home:photos:tab", tab="photos"); time.sleep(3)
-    S.hook("home:photos:open", index=0); time.sleep(3)
+    # Open greys-01.jpg itself: a rerun's Save copy (newest first) would otherwise be index 0.
+    names = [it.get("name") for it in (S.snapshot("home.photos") or {}).get("items") or []]
+    S.hook("home:photos:open", index=names.index("greys-01.jpg") if "greys-01.jpg" in names else 0); time.sleep(3)
     S.hook("home:photos:edit", open=True); time.sleep(4)
 
     # Colour fits without a scroll (the fix in this slice).
