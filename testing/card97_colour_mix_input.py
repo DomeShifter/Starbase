@@ -7,6 +7,7 @@ picking; a real click right of the Hue slider's middle sets that band's hue; onl
 saved edits AND on screen (pixel check: sky pixels change, skin/grey/red stay within
 a small tolerance); the band's Reset puts it back and Undo brings it again; Save; close and reopen keeps the mix.
 SMOKE: click into the picture, type (a key), wheel-scroll the panel, each asserted. Shots: <browser>-c97-N-*."""
+import json
 import os, struct, subprocess, sys, time, zlib
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as ui
@@ -96,7 +97,16 @@ def main():
     S.hook("home:photos:tab", tab="photos"); time.sleep(3)
     # Since card 250 the Photos tab shows the whole library: go into the seeded folder first.
     S.hook("home:photos:folder", path="ada/seed-sky"); time.sleep(2.5)
-    S.hook("home:photos:open", index=0); time.sleep(3)
+    # wait until the grid shows the folder (header names it) and lists its pictures, then open the first
+    rec("seed-sky grid lists pictures", bool(S.wait_for(lambda: "photos:tile:0" in ((S.snapshot() or {}).get("targets") or {}), secs=40)), "")
+    time.sleep(3)  # let the folder's own list replace any library list
+    opened = None
+    for _ in range(10):
+        try:
+            opened = S.hook("home:photos:open", index=0); break
+        except AssertionError:
+            time.sleep(2)  # grid not loaded yet
+    rec("opened a picture in the seed-sky folder", opened is not None, str(opened)); time.sleep(3)
     S.hook("home:photos:edit", open=True); time.sleep(4)
     rec("opened ada's own sky photo (writable)", ed().get("writable") is True, str(ed().get("writable")))
     S.click_text("photo_edit:tool:colour"); time.sleep(1)
