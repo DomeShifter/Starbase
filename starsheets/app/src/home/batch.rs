@@ -113,7 +113,7 @@ impl Job {
             .filter_map(|r| Some((r["bin"].as_str()?.to_string(), r["original"].as_str()?.to_string())))
             .collect();
         self.back_move =
-            if self.op == "move" { results.iter().filter_map(|r| r["undo"].is_object().then(|| r["undo"].clone())).collect() } else { Vec::new() };
+            if self.op == "move" { results.iter().filter(|r| r["undo"].is_object()).map(|r| r["undo"].clone()).collect() } else { Vec::new() };
         let key = if self.op == "restore" { "bin" } else { "id" };
         self.refused = v["failed"]
             .as_array()
@@ -127,6 +127,7 @@ impl Job {
             .collect();
     }
 
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(super) fn snapshot(&self) -> Json {
         serde_json::json!({"id": self.id, "op": self.op, "state": self.state, "total": self.total, "done": self.done,
             "moved": self.moved, "place": self.place, "undoMoves": self.back_move.len(), "refused": self.refused.len(), "undo": self.back.len(), "reloaded": self.reloaded,
