@@ -193,9 +193,13 @@ def run(browser, width, theme, photos, testn):
                       s.click_xy(cr[0], cr[1], settle=0.0)  # targets are centres: click the moment it shows
                       log(f"  [{tag}] attempt {attempt}: cancel target {cr} job {job()}")
                   s.shot(f"{tag}-cancel-clicked")
-                  took = s.wait_for(lambda: job().get("cancelling") is True or job().get("state") == "cancelled", secs=5, every=0.05)
-                  log(f"  [{tag}] after Cancel click: cancelling={job().get('cancelling')} job {job()} target now {tg().get('job-bar:cancel')}")
-                  if attempt == 5 or job().get("state") != "done" or (job().get("done") or 0) < N:
+                  # Stop at the first sign of the click (cancelling) or of an end: a finished job's bar goes after 8 s, so hold it at once and read the job ONCE (m271: a second read found the bar gone and the attempt was not repeated).
+                  took = s.wait_for(lambda: job().get("cancelling") is True or job().get("state") in ("cancelled", "done"), secs=5, every=0.05)
+                  hold_bar()
+                  j = job()
+                  took = took and (j.get("cancelling") is True or j.get("state") == "cancelled")
+                  log(f"  [{tag}] after Cancel click: cancelling={j.get('cancelling')} job {j} target now {tg().get('job-bar:cancel')}")
+                  if attempt == 5 or j.get("state") != "done" or (j.get("done") or 0) < N:
                       break
                   log(f"  [{tag}] attempt {attempt}: the job finished all {N} before the click: Undo, then again")
                   ok("raced attempt: Undo offered", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
