@@ -26,7 +26,6 @@ const FACE: f32 = 96.0;
 const GAP: f32 = 12.0;
 const ROW: f32 = FACE + GAP;
 /// The warning mark on a face to check (amber, like the warning on the "N to check" button).
-const WARN_MARK: egui::Color32 = egui::Color32::from_rgb(255, 193, 7);
 /// The tabs: Photos first, always.
 #[cfg_attr(not(test), allow(dead_code))] // the default tab; tests name it
 pub const PHOTOS: usize = 0;
@@ -517,8 +516,8 @@ impl PhotoMode {
                     if self.alb.ppl.pages.is_check(&f) {
                         // The warning mark (card 255): a small amber disc with a "!" at the lower left.
                         let at = rect.left_bottom() + vec2(14.0, -14.0);
-                        p.circle_filled(at, 11.0, WARN_MARK);
-                        p.text(at, egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(15.0), egui::Color32::BLACK);
+                        p.circle_filled(at, 11.0, starbase_design::ui::inline_message::warning_colour(true));
+                        p.text(at, egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(starbase_design::guide::text::SECTION_TITLE), egui::Color32::BLACK);
                         house::target(ctx, &format!("people:face-warn:{i}"), Rect::from_center_size(at, vec2(22.0, 22.0)));
                     }
                     let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
