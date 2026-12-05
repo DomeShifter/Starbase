@@ -147,3 +147,9 @@ fn dates_and_month_words() {
     assert_eq!(civil(1_709_164_800), (2024, 2, 29, 0, 0), "leap day");
     assert_eq!(day_heading(1_767_225_599, 1_767_225_600 + 100), "Yesterday");
 }
+
+#[test]
+fn the_size_of_each_version_is_read() {
+    let l = Listing::parse(&json!({"current": {"saved": 5, "size": 3}, "versions": [{"v": "a", "saved": 3, "size": 2048}]}));
+    assert_eq!(l.versions.iter().map(|v| v.size).collect::<Vec<_>>(), vec![3, 2048]);
+}

@@ -649,6 +649,8 @@ mod people_merge_tests;
 mod people_page_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
+#[path = "perf257_tests.rs"]
+mod perf257_tests;
 #[path = "progress_route_tests.rs"]
 mod progress_route_tests;
 #[path = "scan_now_tests.rs"]
@@ -657,6 +659,8 @@ mod scan_now_tests;
 mod shared_albums_tests;
 #[path = "tags_api_tests.rs"]
 mod tags_api_tests;
+#[path = "vis_cache_tests.rs"]
+mod vis_cache_tests;
 
 mod http {
     use super::*;

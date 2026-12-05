@@ -647,6 +647,10 @@ fn body(ui: &mut Ui, look: &Look, rows: &[VersionRow], st: &mut HistoryState, li
 }
 
 fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mut HistoryOut) {
+    // Rows scrolled out of the list are clipped: publish no target for them (a click there hits
+    // whatever is drawn on top, e.g. the Named chip), so a test cannot "click" a hidden ⋮.
+    let clip = ui.clip_rect();
+    let shown = |x: Rect| clip.contains(x.center());
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
     let picked = st.selected == Some(r.v);
     let p = ui.painter().clone();
@@ -667,7 +671,10 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
     if let Some(c) = r.who_dot() {
         let at = line1_end + vec2(8.0, 0.0);
         p.circle_filled(at, 4.0, c);
-        out.target(format!("history:dot-{}", r.v), Rect::from_center_size(at, vec2(8.0, 8.0)));
+        let d = Rect::from_center_size(at, vec2(8.0, 8.0));
+        if shown(d) {
+            out.target(format!("history:dot-{}", r.v), d);
+        }
     }
     let y2 = rect.center().y + 2.0;
     if let Some((v, name)) = st.naming.as_mut().filter(|n| n.0 == r.v) {
@@ -697,7 +704,9 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
     // The fixed ⋮ column, centred on the two lines.
     // No ⋮ when it would open an empty menu (a viewer on the current version in Drive).
     if menu_items(st, r.mark == Mark::Current).is_empty() {
-        out.target(format!("history:row-{}", r.v), rect);
+        if shown(rect) {
+            out.target(format!("history:row-{}", r.v), rect);
+        }
         if resp.clicked() {
             select(st, r.v, is_narrow(ui.ctx().content_rect().width()), out);
         }
@@ -712,8 +721,10 @@ fn row(ui: &mut Ui, look: &Look, r: &VersionRow, st: &mut HistoryState, out: &mu
         p.circle_filled(m.center(), m.width() / 2.0, look.hover);
     }
     dots(&p, look, m);
-    out.target(format!("history:row-{}", r.v), rect);
-    out.target(format!("history:menu-{}", r.v), m);
+    if shown(rect) {
+        out.target(format!("history:row-{}", r.v), rect);
+        out.target(format!("history:menu-{}", r.v), m);
+    }
     if mr.clicked() {
         st.menu = if st.menu.is_some_and(|x| x.0 == r.v) { None } else { Some((r.v, m.left_bottom())) };
     } else if resp.clicked() {

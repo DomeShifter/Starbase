@@ -17,12 +17,14 @@
 mod auto;
 mod detail;
 mod geometry;
+mod mix;
 mod model;
 mod tone;
 
 pub use auto::auto_enhance;
 pub use detail::Frame;
 pub use image::RgbaImage;
+pub use mix::{BANDS, Band, ColourMix, MixBand, nearest_band};
 pub use model::{
     Aspect, Crop, DEFAULT_RADIUS, EditError, Edits, Filter, FilterName, MAX_ANGLE, MAX_EXPOSURE, MAX_RADIUS, MAX_RED_EYE, MAX_SHARPEN, MAX_SLIDER,
     MIN_CROP, MIN_RADIUS, RedEye, VERSION,
@@ -122,6 +124,7 @@ fn sanitize(e: &Edits) -> Edits {
             .take(MAX_RED_EYE)
             .map(|s| RedEye { x: fin(s.x, 0.0, 1.0, 0.0), y: fin(s.y, 0.0, 1.0, 0.0), r: fin(s.r, 0.001, 0.5, 0.01) })
             .collect(),
+        mix: crate::mix::ColourMix(e.mix.0.map(|b| crate::mix::MixBand { hue: s(b.hue), saturation: s(b.saturation), brightness: s(b.brightness) })),
         sharpen: e.sharpen.clamp(0, MAX_SHARPEN),
         sharpen_radius: fin(e.sharpen_radius, MIN_RADIUS, MAX_RADIUS, DEFAULT_RADIUS),
         noise: e.noise.clamp(0, 100),
