@@ -310,7 +310,7 @@ impl Home {
             ui.painter().rect_stroke(resp.rect, 8, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
             ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f.clone()));
         }
-        crate::house::context_menu(&resp, |ui| {
+        crate::house::context_menu(resp, |ui| {
             *clicked_item = true;
             self.item_menu(ui, item);
         });
