@@ -199,7 +199,7 @@ impl Home {
             self.selected.clear();
         }
         if !clicked_item {
-            bg.context_menu(|ui| {
+            crate::house::context_menu(&bg, |ui| {
                 house::menu(ui, 260.0);
                 if self.view_only_here() {
                     // Card 116: greyed, with the reason (never into my own folder instead).
@@ -310,7 +310,7 @@ impl Home {
             ui.painter().rect_stroke(resp.rect, 8, Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
             ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f.clone()));
         }
-        resp.context_menu(|ui| {
+        crate::house::context_menu(&resp, |ui| {
             *clicked_item = true;
             self.item_menu(ui, item);
         });

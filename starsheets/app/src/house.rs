@@ -1184,13 +1184,42 @@ fn tab_chrome(ui: &mut Ui, rect: egui::Rect, r: egui::Response, on: bool, label:
     r
 }
 
+/// A right-click menu that always fits the window: its rows sit in a scroll area no taller than
+/// [`menu_max_height`], so a menu taller than a short window scrolls inside itself (wheel) and
+/// every row stays reachable. egui itself moves the menu up when it opens near the bottom edge.
+/// Every right-click menu in the apps goes through this, never `Response::context_menu`.
+pub fn context_menu(resp: &egui::Response, add: impl FnOnce(&mut Ui)) -> Option<egui::InnerResponse<()>> {
+    resp.context_menu(|ui| {
+        let out = egui::ScrollArea::vertical().max_height(menu_max_height(ui.ctx())).show(ui, add);
+        // The part of the menu on screen, for the real-input checks (rows below it are wheel-scrolled in).
+        target(ui.ctx(), "menu:area", out.inner_rect);
+    })
+}
+
+/// The tallest a menu's list gets in a window `window_h` tall (see [`menu_max_height`]).
+pub fn menu_height_for(window_h: f32) -> f32 {
+    (window_h - 2.0 * XL).max(160.0)
+}
+
 /// The most a menu's list may take before it scrolls: the window's height less a margin.
 pub fn menu_max_height(ctx: &egui::Context) -> f32 {
-    (ctx.content_rect().height() - 2.0 * XL).max(160.0)
+    menu_height_for(ctx.content_rect().height())
 }
 
 #[cfg(test)]
 mod tests {
+    /// A menu never asks for more height than the window has: 640 and 800 tall windows, and a
+    /// tiny one still leaves a usable list.
+    #[test]
+    fn menu_height_fits_short_windows() {
+        for h in [640.0_f32, 800.0, 300.0] {
+            let m = super::menu_height_for(h);
+            assert!(m <= h || m == 160.0, "{m} in {h}");
+            assert!(m >= 160.0);
+        }
+        assert!(super::menu_height_for(640.0) < 640.0);
+    }
+
     /// A ticked box shows its tick in the dark look and the light one (Photos > Duplicates had a
     /// light tick on a light grey box in the dark look): tick against box fill at least 3:1.
     #[test]

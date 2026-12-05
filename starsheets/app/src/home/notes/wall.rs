@@ -204,7 +204,7 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
     if !can_edit || note.state == State::Binned {
         return act;
     }
-    response.context_menu(|ui| {
+    crate::house::context_menu(&response, |ui| {
         house::menu(ui, 240.0);
         if house::menu_row(ui, None, "Open", "", true) {
             act = Some(Act::Open);
