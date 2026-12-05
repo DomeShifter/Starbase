@@ -107,8 +107,13 @@ impl Listing {
 
     /// The version to restore to undo the last restore: the newest "Before restore" one.
     pub fn undo_target(&self) -> Option<&Version> {
-        self.versions.iter().find(|v| v.auto == BEFORE_RESTORE)
+        undo_target(&self.versions)
     }
+}
+
+/// The newest "Before restore" version of a list, newest first (what Undo puts back).
+pub fn undo_target(list: &[Version]) -> Option<&Version> {
+    list.iter().find(|v| v.auto == BEFORE_RESTORE)
 }
 
 /// What the client asks the app to do.
@@ -245,6 +250,11 @@ impl Client {
 
     pub fn push(&mut self, req: Req) {
         self.reqs.push(req);
+    }
+
+    /// The id Undo restores: the newest "Before restore" version of the loaded list.
+    pub fn undo_id(&self) -> Option<String> {
+        undo_target(self.list.as_deref()?).map(|v| v.id.clone())
     }
 
     /// The id of the version at this place in the list.

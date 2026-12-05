@@ -870,7 +870,7 @@ impl Flags {
 }
 
 use crate::server::{Link, Saved};
-use crate::versions::Ask;
+use crate::versions::Req;
 
 /// Asks the title row to start renaming (File › Rename), for the next frame.
 const RENAME: &str = "stardocs_rename";
@@ -1489,41 +1489,46 @@ impl Shell {
             self.history.name_current();
         }
         let server = link.filter(|l| l.has_history());
-        if let Some(r) = server.and_then(Link::take_history) {
-            self.history.loaded(r);
+        if let Some((r, more)) = server.and_then(Link::take_history) {
+            self.history.loaded(r, more);
         }
         self.history.panel(ui);
         self.history.dialog(ui.ctx());
-        for ask in self.history.take_asks() {
+        for ask in self.history.take_reqs() {
             let Some(link) = server else {
-                if let Ask::Load(_) = ask {
-                    self.history.loaded(Err(crate::versions::NO_SERVER.to_string()));
-                } else if let Ask::Name(..) = ask {
+                if let Req::Load | Req::More(_) = ask {
+                    self.history.loaded(Err(crate::versions::NO_SERVER.to_string()), false);
+                } else if let Req::Name(..) = ask {
                     app.status(crate::versions::NO_SERVER.to_string());
                 }
                 continue;
             };
             match ask {
-                Ask::Load(all) => link.load_history(all),
-                Ask::Show(v) if v == crate::versions::CURRENT => link.end_preview(),
-                Ask::Show(v) => {
+                Req::Load => link.load_history(None),
+                Req::More(before) => link.load_history(Some(before)),
+                Req::Show(v) if v == crate::versions::CURRENT => link.end_preview(),
+                Req::Show(v) => {
                     // Edits not saved yet go to the server before the earlier version is shown.
                     if app.session.dirty && !link.view_only() && !link.previewing() {
                         run(app, "file.save", json!({}));
                     }
                     link.show_version(&v);
                 }
-                Ask::Restore(v) => {
-                    let when = self.history.list.iter().flatten().find(|x| x.id == v).map(|x| crate::versions::when(x.saved)).unwrap_or_default();
-                    self.history.restoring();
-                    link.restore_version(&v, &when);
+                Req::Restore(v) => {
+                    self.history.restoring(&v);
+                    link.restore_version(&v);
                 }
                 // Undo of a restore: no `restoring` (it would show a second "Restored …" message
                 // for the version just selected).
-                Ask::Undo(v) => link.restore_version(&v, ""),
-                Ask::Copy(v) => link.copy_version(&v),
-                Ask::Name(v, name) => link.name_version(&v, &name),
-                Ask::Close => link.end_preview(),
+                Req::Undo => {
+                    self.history.panel.toast = None;
+                    if let Some(v) = self.history.undo_id() {
+                        link.restore_version(&v);
+                    }
+                }
+                Req::Copy(v) => link.copy_version(&v),
+                Req::Name(v, name) => link.name_version(&v, &name),
+                Req::Close => link.end_preview(),
             }
         }
         // While the history shows, the document is read-only (whichever version is shown).
