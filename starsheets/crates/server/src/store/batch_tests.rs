@@ -607,12 +607,12 @@ fn a_new_job_drops_old_closed_jobs_from_the_job_file() {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// Moves every closed job's end back past the detail window, as the job threads' sweep would
-/// find it KEEP_DETAIL seconds later.
+/// Moves every closed job's end back past the unread window, as the job threads' sweep would
+/// find it KEEP_UNREAD seconds later.
 fn age_closed_jobs(store: &Store) {
     let mut all = store.load_batches();
     for r in all.values_mut().filter(|r| s(r, "state") != "running") {
-        r["ended"] = json!(now() as i64 - KEEP_DETAIL - 1);
+        r["ended"] = json!(now() as i64 - KEEP_UNREAD - 1);
     }
     store.save_json_unrelated(&store.batches_path(), &Value::Object(all)).unwrap();
 }
@@ -638,7 +638,10 @@ fn three_big_jobs_leave_only_small_summaries_behind() {
     let all = store.load_batches();
     assert_eq!(all.len(), 6);
     for r in all.values() {
-        assert!(r.as_object().unwrap().values().all(|v| !v.is_array() && !v.is_object()), "detail kept: {r}");
+        // Only the refused items (none here) stay beside the counts.
+        let o = r.as_object().unwrap();
+        assert!(o.iter().all(|(k, v)| k == "failed" || (!v.is_array() && !v.is_object())), "detail kept: {r}");
+        assert_eq!(o.get("failed").and_then(Value::as_object).map_or(0, Map::len), 0, "{r}");
     }
     let small = fs::metadata(store.batches_path()).unwrap().len();
     assert!(small < empty + 3_000, "job file after the sweep: {small} bytes (was {full})");
@@ -663,5 +666,55 @@ fn a_just_closed_job_keeps_its_detail_through_a_sweep() {
     store.sweep_closed();
     let st = store.batch_status(&id, &job(&store, &id));
     assert_eq!((st["binned"].as_u64(), st["results"].as_array().map(Vec::len)), (Some(30), Some(30)), "{st}");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Card 271: a closed job keeps its detail until its tab has read the closed status (and
+/// KEEP_DETAIL has passed since): a tab left in the background still gets its Undo later.
+#[test]
+fn a_closed_job_keeps_its_detail_until_its_tab_has_read_it() {
+    let (dir, store, ids) = library(40);
+    let id = store.create_batch("ann", &ids, &Map::new()).unwrap();
+    run(&store, &id);
+    let mut all = store.load_batches();
+    all.get_mut(&id).unwrap()["ended"] = json!(now() as i64 - KEEP_DETAIL - 5);
+    store.save_json_unrelated(&store.batches_path(), &Value::Object(all)).unwrap();
+    assert!(!store.sweep_closed(), "unread: detail stays");
+    assert_eq!(job(&store, &id)["ids"].as_array().map(Vec::len), Some(40));
+    // Read just now: still kept for KEEP_DETAIL.
+    mark_read(&id, now() as i64);
+    store.sweep_closed();
+    assert_eq!(job(&store, &id)["ids"].as_array().map(Vec::len), Some(40));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Card 271: Undo of a big Bin after the record was slimmed. The tab's Undo step holds the items
+/// it read in the closed status, so it puts back every file; a tab that never read the detail
+/// gets no results (its bar offers no Undo), never a partial list. Refused items survive the slim.
+#[test]
+fn undo_after_the_slim_puts_back_everything_or_is_not_offered() {
+    let (dir, store, ids) = library(1500);
+    let refused: Map<String, Value> = [(ids[0].clone(), json!("You can only view that."))].into_iter().collect();
+    let id = store.create_batch("ann", &ids, &refused).unwrap();
+    run(&store, &id);
+    let read = store.batch_status(&id, &job(&store, &id));
+    mark_read(&id, now() as i64 - KEEP_DETAIL - 1);
+    let items: Vec<(String, String)> =
+        read["results"].as_array().unwrap().iter().map(|r| (s(r, "bin").to_string(), s(r, "original").to_string())).collect();
+    assert_eq!(items.len(), 1499);
+    assert!(store.sweep_closed());
+    let slim = job(&store, &id);
+    assert!(slim.get("ids").is_none() && slim.get("results").is_none(), "{slim}");
+    let late = store.batch_status(&id, &slim);
+    assert_eq!(late["results"].as_array().map(Vec::len), Some(0), "a late reader gets no Undo items");
+    assert_eq!(
+        (&late["failed"], late["total"].as_u64(), late["binned"].as_u64()),
+        (&read["failed"], read["total"].as_u64(), read["binned"].as_u64()),
+        "{late}"
+    );
+    let back = restore_job(&store, &items);
+    run(&store, &back);
+    assert_eq!(job(&store, &back)["failed"].as_object().map_or(0, Map::len), 0);
+    assert_eq!(one_place_each(&store, &ids), (0, 1500));
     let _ = fs::remove_dir_all(dir);
 }

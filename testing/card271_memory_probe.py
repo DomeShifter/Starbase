@@ -19,6 +19,7 @@ import os
 import subprocess
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -48,6 +49,26 @@ class User:
             if st.get("state") != "running":
                 return st
             time.sleep(0.5)
+
+
+def sample_latency(me, secs):
+    """A small request every 0.2 s for `secs` (the job threads slim and give memory back in this
+    time): returns each one's time in ms. A 404 answer is fine: it went through the server."""
+    out, end = [], time.time() + secs
+    while time.time() < end:
+        t = time.time()
+        try:
+            me.call("GET", "api/files/batch/none271")
+        except urllib.error.HTTPError:
+            pass
+        out.append((time.time() - t) * 1000)
+        time.sleep(0.2)
+    return out
+
+
+def pct(xs, p):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(len(xs) * p / 100))] if xs else 0.0
 
 
 def rss_mb(cmd):
@@ -89,10 +110,11 @@ def main():
         files = files if isinstance(files, list) else files.get("files", [])
         ids = [f["id"] for f in files if isinstance(f, dict) and f.get("folder") == folder]
         assert len(ids) == a.n, ("back after undo", len(ids))
-        time.sleep(a.settle)
+        lat = sample_latency(me, a.settle)
         settled = rss_mb(cmd)
         rows.append((k, after_bin, settled, time.time() - t0))
-        print(f"round {k}: after bin {after_bin} MB, after undo + {a.settle:.0f}s {settled} MB ({time.time() - t0:.0f}s)", flush=True)
+        print(f"round {k}: after bin {after_bin} MB, after undo + {a.settle:.0f}s {settled} MB ({time.time() - t0:.0f}s); "
+              f"requests while settling (slim + memory give-back): n={len(lat)} p95={pct(lat, 95):.0f} ms max={max(lat):.0f} ms", flush=True)
     print("ROUNDS " + " ".join(f"{s}" for _, _, s, _ in rows))
 
 

@@ -34,10 +34,27 @@ pub(crate) mod moves;
 pub(crate) const BATCH_MAX: usize = 20_000;
 /// How long a finished job's record is kept (a page reloaded later still reads its result).
 const KEEP_CLOSED: i64 = 86_400;
-/// How long a closed job keeps its full detail (every id, result and reason): the watching tab
-/// reads it in its last status poll, seconds after the end (Undo keeps its own copy of the items).
-/// After that only a summary stays (card 271: ten 6,000-file records held ~60 MB for a day).
+/// How long a closed job keeps its full detail (every id and result) after the watching tab has
+/// READ its closed status: from that read on the tab holds its own copy (the bar's refused list,
+/// and the Undo step, which sends the items back itself and never reads this record again).
+/// After that only a summary and the refused items stay (card 271: ten 6,000-file records held
+/// ~60 MB for a day).
 pub(crate) const KEEP_DETAIL: i64 = 120;
+/// A closed job nobody has read yet (its tab was in the background, or closed) keeps its detail
+/// this long, so a tab that comes back still gets its Undo.
+pub(crate) const KEEP_UNREAD: i64 = 3_600;
+/// A job of at least this many items gives freed memory back to the system when it ends.
+const BIG_JOB: usize = 1_000;
+/// When each closed job's status was first read (job id → time). In memory only: after a
+/// restart a closed job counts as unread (it keeps its detail up to [`KEEP_UNREAD`]).
+static READ_AT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, i64>>> = std::sync::LazyLock::new(Default::default);
+/// Notes that the tab watching `id` has read its closed status (the first read counts).
+pub(crate) fn mark_read(id: &str, at: i64) {
+    READ_AT.lock().unwrap_or_else(|e| e.into_inner()).entry(id.to_string()).or_insert(at);
+}
+fn read_at(id: &str) -> Option<i64> {
+    READ_AT.lock().unwrap_or_else(|e| e.into_inner()).get(id).copied()
+}
 /// Drops closed job records that ended more than [`KEEP_CLOSED`] ago (running ones always stay:
 /// a restart carries them on) and slims those that ended more than [`KEEP_DETAIL`] ago to a
 /// summary ([`slim`]). Returns whether any changed.
@@ -46,15 +63,19 @@ pub(crate) fn prune_closed(all: &mut Map<String, Value>) -> bool {
     let before = all.len();
     all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > now - KEEP_CLOSED);
     let mut changed = all.len() != before;
-    for r in all.values_mut() {
-        if s(r, "state") != "running" && r["ended"].as_i64().unwrap_or(0) <= now - KEEP_DETAIL {
+    for (id, r) in all.iter_mut() {
+        let read = read_at(id).is_some_and(|t| t <= now - KEEP_DETAIL);
+        if s(r, "state") != "running" && (read || r["ended"].as_i64().unwrap_or(0) <= now - KEEP_UNREAD) {
             changed |= slim(r);
+            // Slimmed: its read time is no longer needed (READ_AT stays as small as the open jobs).
+            READ_AT.lock().unwrap_or_else(|e| e.into_inner()).remove(id);
         }
     }
     changed
 }
 /// A closed job's record without its per-item detail: the counts its status needs stay
-/// (`total`, `ok`, `failed_n`). Returns whether anything went.
+/// (`total`, `ok`, `failed_n`) and so do the refused items (`failed`, reason per item: the bar's
+/// "show which" list). Returns whether anything went.
 pub(crate) fn slim(rec: &mut Value) -> bool {
     let Some(o) = rec.as_object_mut() else { return false };
     let len = |v: Option<&Value>| v.map_or(0, |v| v.as_array().map(Vec::len).or(v.as_object().map(Map::len)).unwrap_or(0));
@@ -64,7 +85,7 @@ pub(crate) fn slim(rec: &mut Value) -> bool {
         o.insert("ok".into(), json!(ok));
         o.insert("failed_n".into(), json!(failed));
     }
-    let bulky: Vec<String> = o.iter().filter(|(_, v)| v.is_array() || v.is_object()).map(|(k, _)| k.clone()).collect();
+    let bulky: Vec<String> = o.iter().filter(|(k, v)| *k != "failed" && (v.is_array() || v.is_object())).map(|(k, _)| k.clone()).collect();
     for k in &bulky {
         o.remove(k);
     }
@@ -426,24 +447,39 @@ impl Store {
                 let waiting = store.batches().get(&id).is_some_and(|r| r["waiting"] == json!(true));
                 std::thread::sleep(if waiting { moves::WAIT_FOR_TRANSFER } else { BETWEEN_CHUNKS });
             }
-            give_back_memory();
+            let big = store.batches().get(&id).is_some_and(|r| ids_of(r, "ids").len() >= BIG_JOB);
+            if big {
+                give_back_memory();
+            }
             // Tests run the sweep themselves (a sleeping thread would outlive their folder).
             #[cfg(not(test))]
             {
-                std::thread::sleep(std::time::Duration::from_secs(KEEP_DETAIL as u64 + 1));
-                store.sweep_closed();
+                // Until this job is slimmed (its tab read it and KEEP_DETAIL passed, or KEEP_UNREAD).
+                let start = std::time::Instant::now();
+                while start.elapsed().as_secs() <= KEEP_UNREAD as u64 + 60 {
+                    std::thread::sleep(std::time::Duration::from_secs(15));
+                    let changed = store.sweep_closed();
+                    if big && changed {
+                        give_back_memory();
+                    }
+                    if store.batches().get(&id).is_none_or(|r| !r.get("ids").is_some_and(Value::is_array)) {
+                        break;
+                    }
+                }
             }
         });
     }
 
-    /// Slims (and drops) closed job records that are past their time, then gives the freed memory
-    /// back: a finished job's thread calls it once its detail is no longer needed.
-    pub(crate) fn sweep_closed(&self) {
+    /// Slims (and drops) closed job records that are past their time: a finished job's thread
+    /// calls it until its own detail is no longer needed. Returns whether any changed.
+    pub(crate) fn sweep_closed(&self) -> bool {
+        let changed;
         {
             let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let path = self.batches_path();
             let mut all = snap::DOCS.take(&path, || self.read_batches());
-            if prune_closed(&mut all) {
+            changed = prune_closed(&mut all);
+            if changed {
                 let all = Value::Object(all);
                 if self.save_json_unrelated(&path, &all).is_ok()
                     && let Value::Object(all) = all
@@ -454,7 +490,7 @@ impl Store {
                 snap::DOCS.put(&path, std::sync::Arc::new(all));
             }
         }
-        give_back_memory();
+        changed
     }
 
     /// At start (under the store lock): a job a restart cut off carries on from the chunk it was
@@ -542,7 +578,11 @@ impl Store {
             "job": id, "op": rec["op"], "state": rec["state"], "total": n("total", ids.len()),
             "done": n("ok", results.len()) + n("failed_n", failed.len()), "binned": n("ok", results.len()),
             "restored": n("ok", results.len()), "moved": n("ok", results.len()),
-            "failed": ids.iter().filter_map(|f| Some(json!({key: f, "why": failed.get(f)?}))).collect::<Vec<_>>(),
+            "failed": if ids.is_empty() {
+                failed.iter().map(|(f, why)| json!({key: f, "why": why})).collect::<Vec<_>>()
+            } else {
+                ids.iter().filter_map(|f| Some(json!({key: f, "why": failed.get(f)?}))).collect::<Vec<_>>()
+            },
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         })
     }
@@ -610,6 +650,10 @@ impl Store {
             ([id], "GET") => {
                 let all = self.batches();
                 let r = all.get(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
+                if s(r, "state") != "running" {
+                    // The watching tab now holds what it needs (refused list, Undo items).
+                    mark_read(id, now() as i64);
+                }
                 ok(self.batch_status(id, r))
             }
             ([id, c], "POST") if c == "cancel" => {
