@@ -144,11 +144,12 @@ def check(br, testn):
             s.click_text("kanban:expand:0:0")
             rec(f"{theme}: switch off shows the notes box", s.wait_text("kanban:card-description"))
             rec(f"{theme}: switch off has no rich editor", dig(s.snapshot() or {}, "home.kanban.richNote") is None)
+            desc0 = dig(s.snapshot() or {}, "home.kanban.cardEdit.description") or ""
             s.click_text("kanban:card-description")
             s.pg.keyboard.type("x")
             s.pg.wait_for_timeout(300)
             desc = dig(s.snapshot() or {}, "home.kanban.cardEdit.description") or ""
-            rec(f"{theme}: switch off, the old box still takes typing", len(desc) == len(NOTE) + 1 and "x" in desc, desc[-20:])
+            rec(f"{theme}: switch off, the old box still takes typing", len(desc) == len(desc0) + 1 and desc.count("x") == desc0.count("x") + 1, desc[-20:])
             s.click_text("kanban:card-close")
     print("RESULT", "PASS" if all(res) else "FAIL", flush=True)
     return all(res)

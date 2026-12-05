@@ -52,7 +52,8 @@ fn enter_in_a_paragraph_is_a_new_line_and_in_a_list_a_new_item() {
     assert_eq!(p, Pos::new(0, 6));
     assert_eq!(n.to_markdown(), "hello\n world");
 
-    let mut n = note("- one two\n- three\n");
+    // A split keeps every character: the space stays with the part it was in.
+    let mut n = note("- onetwo\n- three\n");
     let p = enter(&mut n, Pos::new(0, 3));
     assert_eq!(p, Pos::new(1, 0));
     assert_eq!(n.to_markdown(), "- one\n- two\n- three\n");
@@ -102,7 +103,8 @@ fn a_blank_line_or_rule_above_goes_and_the_block_keeps_its_bytes() {
 fn a_selection_across_blocks_is_deleted_and_the_ends_join() {
     let mut n = note("# Head line\n\nmiddle\n\n- item text\n");
     let a = Pos::new(0, 4);
-    let b = Pos::new(4, 5);
+    // "item" is 4 chars: cutting from after "Head" to after "item" leaves "Head" + " text".
+    let b = Pos::new(4, 4);
     let p = delete_range(&mut n, a, b);
     assert_eq!(p, a);
     assert_eq!(plain(&n), "Head text");
@@ -118,7 +120,9 @@ fn a_selection_across_blocks_is_deleted_and_the_ends_join() {
 fn deleting_from_a_blank_line_takes_the_next_block_kind() {
     let mut n = note("\n\n- x y\n");
     let first = n.blocks().iter().position(|b| b.kind == Kind::Blank).unwrap();
-    let p = delete_range(&mut n, Pos::new(first, 0), Pos::new(first + 1, 2));
+    // One Blank block per empty line, so the list item is found, not assumed to be first + 1.
+    let item = n.blocks().iter().position(|b| matches!(b.kind, Kind::Bullet { .. })).unwrap();
+    let p = delete_range(&mut n, Pos::new(first, 0), Pos::new(item, 2));
     assert_eq!(p.block, first);
     assert!(matches!(n.blocks()[first].kind, Kind::Bullet { .. }));
     assert_eq!(plain(&n).trim_start(), "y");

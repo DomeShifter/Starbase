@@ -34,10 +34,11 @@ fn remember(id: &str) {
 }
 
 /// The notebook named in the address bar (`?notes=<id>`), so a reload, a pasted link and the Back
-/// button reopen it.
+/// button reopen it. `?notes=rich` is not a notebook: it is Kanban's rich-notes switch (card 171
+/// slice 2, kanban::rich_notes), and treating it as one made the board view drop it from the address.
 fn query_notes() -> Option<String> {
     let search = web_sys::window()?.location().search().ok()?;
-    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("notes").filter(|s| !s.is_empty())
+    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("notes").filter(|s| !s.is_empty() && s != "rich")
 }
 
 /// Puts `?notes=<id>` (or nothing) in the address bar without reloading. `push` adds a history
