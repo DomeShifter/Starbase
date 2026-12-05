@@ -145,7 +145,12 @@ async fn one_size(n: usize) -> bool {
     let (bigk, smallk, l2k) = (keys[0].0.clone(), keys[1].0.clone(), keys[2].0.clone());
     let named0 = keys[3].0.clone();
     let v = timed(&app, "GET", "/api/photos/people", json!({}), "list_cold", n).await;
-    println!("PERF n={n} check people={} groups_total={} questions_total={}", v["people"].as_array().map_or(0, |a| a.len()), v["groups_total"], v["questions_total"]);
+    println!(
+        "PERF n={n} check people={} groups_total={} questions_total={}",
+        v["people"].as_array().map_or(0, |a| a.len()),
+        v["groups_total"],
+        v["questions_total"]
+    );
     timed(&app, "GET", "/api/photos/people", json!({}), "list_warm", n).await;
     timed(&app, "GET", &format!("/api/photos/people/{bigk}"), json!({}), "open_big", n).await;
     timed(&app, "GET", &format!("/api/photos/people/{bigk}/faces?from=0&limit=60"), json!({}), "faces_page_big", n).await;

@@ -909,6 +909,7 @@ pub fn means(ix: &Index, model: &str, seen: &dyn Fn(&str) -> bool) -> rusqlite::
 /// Takes face `face` out of `who`. Out of a person it is a new face again: its own unnamed
 /// group (until a regroup finds it others), never matched to that person again. Out of a group,
 /// it is never grouped again. False if the face isn't in `who`.
+#[cfg(test)]
 pub fn remove(ix: &Index, who: Who, face: i64) -> rusqlite::Result<bool> {
     Ok(!remove_many(ix, who, &[face])?.is_empty())
 }

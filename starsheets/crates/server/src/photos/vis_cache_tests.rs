@@ -81,7 +81,8 @@ fn only_peoples_own_saves_keep_the_visibility_memory() {
 #[tokio::test]
 async fn faces_of_one_entry_are_what_reading_every_face_gives() {
     // Two alike faces grouped, one loose, one named: each entry's faces as before (same order).
-    let (app, root, model) = one_picture("vis-faces-of", &[[1.0, 0.0, 0.0, 0.0], [0.99, 0.1, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], true).await;
+    let (app, root, model) =
+        one_picture("vis-faces-of", &[[1.0, 0.0, 0.0, 0.0], [0.99, 0.1, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]], true).await;
     let ph = service(&app.store).unwrap();
     let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
     let first = l["groups"][0]["id"].as_str().unwrap().to_string();
@@ -111,7 +112,11 @@ async fn removing_many_reads_the_entry_once_and_matches_one_by_one() {
     }
     let all = ph.with_db(|ix| faces::faces(ix, &model)).unwrap();
     let w = faces::Who::of(&all[0]).unwrap();
-    assert!(all.iter().all(|f| faces::Who::of(f) == Some(w)), "one group of three: {:?}", all.iter().map(|f| (f.id, f.person, f.grp)).collect::<Vec<_>>());
+    assert!(
+        all.iter().all(|f| faces::Who::of(f) == Some(w)),
+        "one group of three: {:?}",
+        all.iter().map(|f| (f.id, f.person, f.grp)).collect::<Vec<_>>()
+    );
     // Listed twice, and one not in it: each face taken out once, in list order.
     let gone = ph.with_db(|ix| faces::remove_many(ix, w, &[all[1].id, all[1].id, 999_999, all[0].id])).unwrap();
     assert_eq!(gone, vec![all[1].id, all[0].id]);

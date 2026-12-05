@@ -60,7 +60,6 @@ pub mod model;
 pub mod people;
 mod people_merge;
 mod people_page;
-mod vis_cache;
 pub mod progress;
 pub mod raw;
 pub mod routes;
@@ -77,6 +76,7 @@ pub mod tags_api;
 mod tags_tests;
 pub mod tiles;
 pub mod video;
+mod vis_cache;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek};
