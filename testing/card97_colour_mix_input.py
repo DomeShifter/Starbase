@@ -58,7 +58,9 @@ def avg(img, x, y, r=3):
 
 def main():
     a = sys.argv[1:]
-    base = a[0]
+    if "--remote" not in a:  # ship to CT105 (where Playwright lives), run there, pull shots back
+        sys.exit(ui.ship_and_run(__file__, a, "/tmp/card97-mix", shots_to=os.path.expanduser("~/.cache/starbase-shots/e97a")))
+    base = next(x for x in a if x.startswith("http"))
     br = arg(a, "--browser", "chromium")
     testn = arg(a, "--testn")
     size = arg(a, "--size", "1280x720")
@@ -95,6 +97,10 @@ def main():
     S.hook("home:photos:open", index=0); time.sleep(3)
     S.hook("home:photos:edit", open=True); time.sleep(4)
     S.click_text("photo_edit:tool:colour"); time.sleep(1)
+    for band in list(mix()):  # a rerun starts from a clean photo: clear a mix a previous run saved
+        S.click_text(f"photo_edit:mix_swatch:{band}"); time.sleep(0.5)
+        S.click_text("photo_edit:mix_reset"); time.sleep(0.8)
+    rec("starts with no mix", not mix(), str(mix()))
     rec("Colour tool open", ed().get("tab") == "colour", str(ed().get("tab")))
     for t in ["photo_edit:mix_pick", "photo_edit:mix_reset"] + [f"photo_edit:mix_slider:{k}" for k in ("hue", "saturation", "brightness")] + [
         f"photo_edit:mix_swatch:{k}" for k in ("red", "orange", "yellow", "green", "aqua", "blue", "purple", "magenta")
@@ -161,8 +167,9 @@ def main():
     # Save, close, reopen: the mix is still there.
     kept = mix()
     S.click_text("photo_edit:save"); time.sleep(2.5)
-    rec("saved (nothing unsaved)", ed().get("dirty") is False, str(ed().get("dirty")))
-    S.click_text("photo_edit:close"); time.sleep(1.5)
+    rec("saved (nothing unsaved)", not ed().get("unsaved"), str(ed().get("unsaved")))
+    if tgt("photo_edit:close"):  # Save may leave the editor open
+        S.click_text("photo_edit:close"); time.sleep(1.5)
     S.hook("home:photos:edit", open=True); time.sleep(4)
     rec("reopen keeps the Colour mix", bool(kept) and mix() == kept, f"{kept} -> {mix()}")
     S.shot(f"{p}-4-end")
