@@ -24,11 +24,7 @@ impl Home {
     pub(super) fn bin_ui(&mut self, ui: &mut Ui) {
         self.empty_kind = None;
         self.purge_dialog(ui.ctx());
-        // Card 170 frame 16: the shared Bin header (house::bin_header), as in the desktop file browser.
-        if house::bin_header(ui, self.bin.len()).clicked() {
-            self.confirm_purge = Some(None);
-        }
-        ui.add_space(house::S);
+        // The count line and Empty bin are in the page's top section now (card 250, items.rs).
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && self.bin.is_empty() {
                 ui.label(RichText::new("Loading…").color(theme::text_dim()));

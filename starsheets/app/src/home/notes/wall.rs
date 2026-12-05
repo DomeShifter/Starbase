@@ -42,6 +42,7 @@ fn side_item(ui: &mut Ui, target: &str, icon: &str, name: &str, count: Option<us
             indent: 6.0,
             arrow: None,
             icon: crate::icons::icon(icon),
+            icon_colour: None,
             busy: false,
             name,
             note: None,

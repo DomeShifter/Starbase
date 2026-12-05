@@ -111,136 +111,7 @@ impl Home {
         let bg = ui.interact(ui.max_rect(), egui::Id::unique("home_bg"), Sense::click());
         let searching = !self.search.trim().is_empty();
         let crumbs = if searching { vec![("Search results".to_string(), None)] } else { self.title() };
-        ui.horizontal(|ui| {
-            // Back, forward and up (the mouse's back button goes up too).
-            let nav = |ui: &mut Ui, icon: &str, enabled: bool, tip: &str| {
-                let b = match crate::icons::icon(icon) {
-                    Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(22.0, 22.0))),
-                    None => egui::Button::new(tip),
-                };
-                let r = ui
-                    .add_enabled(enabled, b.frame(false).min_size(vec2(36.0, 36.0)).corner_radius(18))
-                    .on_hover_text(tip)
-                    .on_disabled_hover_text(tip);
-                // Test targets drive:nav:arrow_back, drive:nav:arrow_forward, drive:nav:arrow_upward.
-                house::target(ui.ctx(), &format!("drive:nav:{icon}"), r.rect);
-                r.clicked()
-            };
-            // Narrow window: the folders live in the "Menu" drawer.
-            if ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW {
-                // Pages, then folders, in the drawer shared with Photos; picking a page or folder closes it.
-                let before = self.view.clone();
-                let mut open = self.menu_open;
-                crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui, room| self.left_ui(ui, room));
-                self.menu_open = open && self.view == before;
-            }
-            if nav(ui, "arrow_back", !self.back.is_empty(), "Back (your mouse's back button)") {
-                self.go_back();
-            }
-            if nav(ui, "arrow_forward", !self.forward.is_empty(), "Forward") {
-                self.go_forward();
-            }
-            if nav(ui, "arrow_upward", self.up_view().is_some(), "Up one folder (Backspace)") {
-                self.go_up();
-            }
-            ui.add_space(house::S);
-            // The crumbs get only the room the right-hand buttons leave (measured last frame), so a
-            // narrow window truncates them instead of drawing them under Sort / Grid / List.
-            let reserve_id = egui::Id::unique("drive_crumb_reserve");
-            let reserve = ui.ctx().data(|d| d.get_temp::<f32>(reserve_id)).unwrap_or(320.0);
-            let crumb_w = (ui.available_width() - reserve - house::S).max(0.0);
-            let crumb_h = ui.available_height().clamp(36.0, 44.0);
-            let crumb_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(crumb_w, crumb_h));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(crumb_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-                ui.set_max_width(crumb_w);
-                ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
-                house::target(ui.ctx(), "drive:crumbs", ui.max_rect());
-                let last = crumbs.len().saturating_sub(1);
-                // A deep path folds its middle into "… ▾" (a menu of the folded folders).
-                let max = if ui.ctx().content_rect().width() < 760.0 { 3 } else { 5 };
-                for (k, c) in crate::foldertree::crumbs(crumbs.len(), max).into_iter().enumerate() {
-                    if k > 0 && !matches!(c, crate::foldertree::Crumb::Part(i) if i == last) {
-                        ui.label(RichText::new("›").color(theme::text_dim()));
-                    }
-                    let i = match c {
-                        crate::foldertree::Crumb::Part(i) => i,
-                        crate::foldertree::Crumb::More(hidden) => {
-                            let r = ui.add(house::quiet_in("… ▾", theme::text_dim()));
-                            house::target(ui.ctx(), "drive:crumb:more", r.rect);
-                            egui::Popup::menu(&r).show(|ui| {
-                                house::menu(ui, 220.0);
-                                for h in hidden {
-                                    if house::menu_row(ui, Some("folder"), &crumbs[h].0, "", true)
-                                        && let Some(v) = crumbs[h].1.clone()
-                                    {
-                                        self.navigate(v);
-                                    }
-                                }
-                            });
-                            continue;
-                        }
-                    };
-                    // The last part is the title under this row (head_ui); the rest are links (mockup A).
-                    if i == last {
-                        continue;
-                    }
-                    let (label, view) = crumbs[i].clone();
-                    let r = ui.add(house::link(&label).wrap_mode(egui::TextWrapMode::Truncate));
-                    house::target(ui.ctx(), &format!("drive:crumb:{i}"), r.rect);
-                    let folder = match &view {
-                        Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
-                        Some(View::Shared(Some(p))) => Some(p.clone()),
-                        _ => None,
-                    };
-                    if self.dragging.is_some()
-                        && r.contains_pointer()
-                        && let Some(f) = folder
-                    {
-                        ui.painter().rect_stroke(r.rect, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
-                        ui.ctx().data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
-                    }
-                    if r.clicked()
-                        && let Some(v) = view
-                    {
-                        self.navigate(v);
-                    }
-                }
-                if searching
-                    && ui
-                        .add(egui::Button::new(RichText::new("×").size(22.0).color(theme::text_dim())).frame(false))
-                        .on_hover_text("Clear search")
-                        .clicked()
-                {
-                    self.search.clear();
-                    self.filters = Default::default();
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let photos = self.photo_folder().is_some();
-                // [Grid | ▾] and [List | ▾]: the ▾ holds that view's options (viewopts.rs).
-                let (grid, more) = self.view_button(ui, "grid_view", !self.list && !photos, "Grid");
-                self.grid_menu(&more);
-                if grid {
-                    self.list = false;
-                    self.store.set_setting("starsheets_home_list", "0");
-                    self.photos.set_on(&self.store, false);
-                }
-                ui.add_space(house::S);
-                let (list, more) = self.view_button(ui, "view_list", self.list && !photos, "List");
-                self.list_menu(&more);
-                if list {
-                    self.list = true;
-                    self.store.set_setting("starsheets_home_list", "1");
-                    self.photos.set_on(&self.store, false);
-                }
-                ui.add_space(house::S);
-                self.sort_menu(ui);
-                let used = ui.min_rect().width() + house::S;
-                ui.ctx().data_mut(|d| d.insert_temp(reserve_id, used));
-                house::target(ui.ctx(), "drive:viewbar", ui.min_rect());
-            });
-        });
-        self.scope_row(ui, crumbs.last().map_or("", |c| c.0.as_str()), searching);
+        self.section_head_ui(ui, &crumbs, searching);
         if let Some(e) = self.error.clone() {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
@@ -621,93 +492,229 @@ impl Home {
         }
     }
 
-    /// The title block under the path row (shared with Photos: foldertree::head_ui): the 20 px
-    /// title, then for a folder (not Recent, Starred, …) the access chip, the count line, the
-    /// "This folder | Include subfolders" switch and Share. A view-only folder says why Share is greyed.
-    /// Targets: `drive:head:title`, `drive:head:chip`, `drive:scope:this|all|count`, `drive:share`, `drive:share:why`.
+    /// One-part head for tests and pages without a path: `title` as the page name.
+    #[cfg(test)]
     pub(super) fn scope_row(&mut self, ui: &mut Ui, title: &str, searching: bool) {
+        self.section_head_ui(ui, &[(title.to_string(), None)], searching);
+    }
+
+    /// The top section (card 250, shared part `starbase_design::ui::section_head`): row 1 is
+    /// back, forward, up (× for search results) and the path; row 2 is the page's own things
+    /// (a folder: [Share │ access], Include subfolders, the count) with Sort and the view pill on
+    /// the right. A view-only folder gets the note, a blocked Share its reason, under the rows.
+    /// Targets `drive:head:<part>` plus the older names (`drive:nav:arrow_back`, `drive:share`,
+    /// `drive:head:chip`, `drive:head:title`, `drive:scope:count`, `Sort`, `List`, `Grid`, `drive:viewbar`).
+    pub(super) fn section_head_ui(&mut self, ui: &mut Ui, crumbs: &[(String, Option<View>)], searching: bool) {
+        use crate::foldertree::{Access, Load};
+        use starbase_design::ui::{HeadIcons, HeadItem, SectionHead};
+        let icon = crate::icons::icon;
         let top = match self.view.as_ref() {
             Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if !searching => Some(p.clone()),
             _ => None,
         };
-        let Some(top) = top else {
-            self.head_shown = serde_json::Value::Null;
-            crate::foldertree::head_ui(
-                ui,
-                "drive",
-                crate::foldertree::Head {
-                    crumbs: &[],
-                    title,
-                    page: false,
-                    access: None,
-                    count: None,
-                    scope: None,
-                    subfolders: false,
-                    share: None,
-                    slideshow: None,
-                    progress: None,
-                    empty: false,
-                    reason: None,
-                    note: None,
-                },
-            );
-            return;
-        };
-        let (access, load) = self.shown_state();
-        if load == crate::foldertree::Load::Failed {
-            // Card 170 frame 7: an unreachable folder's header is its title alone (the page says why).
-            let head = crate::foldertree::Head {
-                crumbs: &[],
-                title,
-                page: false,
-                access: None,
-                count: None,
-                scope: None,
-                subfolders: false,
-                share: None,
-                slideshow: None,
-                progress: None,
-                empty: false,
-                reason: None,
-                note: None,
+        let mut left = Vec::new();
+        let mut snap = serde_json::json!({});
+        let (mut note, mut reason, mut share_top) = (None, None, None);
+        if let Some(top) = top.as_ref() {
+            let (access, load) = self.shown_state();
+            if load != Load::Failed {
+                let (here, all) = self.scope_counts(top);
+                let why = crate::foldertree::share_blocked(access, load);
+                let owner = (access == Access::CanView).then(|| self.folder_owner(top));
+                let subfolders = self.has_subfolders(top);
+                let on = subfolders && self.scope() == crate::foldertree::Scope::WithSubfolders;
+                if self.accounts {
+                    left.push(HeadItem::Share { access: access.chip_word(), access_icon: icon(access.icon()), can: why.is_none() });
+                    share_top = Some(top.clone());
+                }
+                left.push(HeadItem::Switch { on, enabled: subfolders, tip: (!subfolders).then(|| "This folder has no subfolders".to_string()) });
+                let extra = all.saturating_sub(here);
+                let noun = ("item", "items");
+                let (full, short, longest) = if crate::foldertree::is_empty(here, Some(all)) {
+                    let e = "Empty folder".to_string();
+                    (e.clone(), e.clone(), e)
+                } else {
+                    let (f, s) = starbase_design::ui::section_head::count_words(if on { all.max(here) } else { here }, on.then_some(extra), noun);
+                    let (l, _) = starbase_design::ui::section_head::count_words(all.max(here), Some(extra), noun);
+                    // A folder I can only view names its owner on the count (a removed account is said so).
+                    let who = owner.as_ref().map(|o| format!(" · owner {}", o.as_deref().filter(|o| !o.is_empty()).unwrap_or("(removed account)")));
+                    let who = who.unwrap_or_default();
+                    (format!("{f}{who}"), format!("{s}{who}"), format!("{l}{who}"))
+                };
+                snap = serde_json::json!({
+                    "chip": access.chip_word(),
+                    "count": full,
+                    "switch": {"on": on, "enabled": subfolders, "subfolders": subfolders},
+                    "share": self.accounts.then_some(why.is_none()),
+                });
+                left.push(HeadItem::Count { full, short, longest });
+                note = owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref()));
+                reason = why;
+            }
+        } else if self.view == Some(View::Bin) && !searching {
+            // Bin's own page items (card 250): its count line and Empty bin.
+            let meta = house::bin_meta(self.bin.len());
+            snap = serde_json::json!({ "count": meta });
+            left.push(HeadItem::Count { full: meta.clone(), short: meta.clone(), longest: meta });
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() });
+        } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::Sharing | View::Storage)) {
+            // Starred, Recent, Shared with me, search results: the count of what the page lists.
+            let (fo, fi) = self.contents();
+            let n = (fo.len() + fi.len()) as u64;
+            let noun = match (&self.view, searching) {
+                (_, true) => ("result", "results"),
+                (Some(View::Starred), _) => ("starred", "starred"),
+                _ => ("item", "items"),
             };
-            self.head_shown = head.snapshot();
-            crate::foldertree::head_ui(ui, "drive", head);
-            return;
+            let (full, short) = starbase_design::ui::section_head::count_words(n, None, noun);
+            snap = serde_json::json!({ "count": full });
+            left.push(HeadItem::Count { longest: full.clone(), full, short });
         }
-        let (here, all) = self.scope_counts(&top);
-        let why = crate::foldertree::share_blocked(access, load);
-        let failed = load == crate::foldertree::Load::Failed;
-        let scope = self.scope();
-        // A folder I can only view names its owner (count line and note); a removed account is said so.
-        let owner = (access == crate::foldertree::Access::CanView).then(|| self.folder_owner(&top));
-        let who = owner.as_ref().map_or(crate::foldertree::Who::Me, |o| crate::foldertree::Who::Owner(o.as_deref()));
-        let subfolders = self.has_subfolders(&top);
-        let head = crate::foldertree::Head {
-            crumbs: &[],
-            title,
-            page: false,
-            access: Some(access),
-            count: Some(crate::foldertree::count_line(scope, here, Some(all), subfolders, ("item", "items"), who)),
-            scope: Some((scope, !failed)),
-            subfolders,
-            share: self.accounts.then_some(why.is_none()),
-            slideshow: None,
-            progress: None,
-            empty: !failed && crate::foldertree::is_empty(here, Some(all)),
-            reason: why,
-            note: owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref())),
+        let sort = ["Name", "Date modified", "Size"].get(self.sort_by as usize).unwrap_or(&"Name").to_string();
+        let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
+        let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
+        let head = SectionHead {
+            id: "drive".into(),
+            path: path.clone(),
+            nav: [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()],
+            clear: searching,
+            left,
+            sort: Some(sort.clone()),
+            view,
         };
-        self.head_shown = head.snapshot();
-        let out = crate::foldertree::head_ui(ui, "drive", head);
-        if let Some(scope) = out.scope {
-            self.scope_all = scope == crate::foldertree::Scope::WithSubfolders;
+        let icons = HeadIcons {
+            back: icon("arrow_back"),
+            forward: icon("arrow_forward"),
+            up: icon("arrow_upward"),
+            clear: icon("close"),
+            share: icon("share"),
+            sort: icon("sort"),
+            list: icon("view_list"),
+            grid: icon("grid_view"),
+            more: icon("arrow_drop_down"),
+            folder: icon("folder"),
+        };
+        let narrow = ui.ctx().content_rect().width() < crate::foldertree::DRAWER_BELOW;
+        let out = starbase_design::ui::section_head(ui, theme::look(), icons, head, |ui| {
+            // Narrow window: the folders live in the "Menu" drawer (shared with Photos).
+            if narrow {
+                let before = self.view.clone();
+                let mut open = self.menu_open;
+                crate::foldertree::drawer_ui(ui, "drive", &mut open, |ui, room| self.left_ui(ui, room));
+                self.menu_open = open && self.view == before;
+            }
+        });
+        let ctx = ui.ctx().clone();
+        for (name, r) in &out.targets {
+            house::target(&ctx, &format!("drive:head:{name}"), *r);
+            let old = match name.as_str() {
+                "action" if self.view == Some(View::Bin) => "bin:empty".to_string(),
+                "count" if self.view == Some(View::Bin) => "bin:meta".to_string(),
+                "back" => "drive:nav:arrow_back".to_string(),
+                "forward" => "drive:nav:arrow_forward".to_string(),
+                "up" => "drive:nav:arrow_upward".to_string(),
+                "share" => "drive:share".to_string(),
+                "access" => "drive:head:chip".to_string(),
+                "count" => "drive:scope:count".to_string(),
+                "more" => "drive:crumb:more".to_string(),
+                "path" => "drive:crumbs".to_string(),
+                "toolbar" => "drive:viewbar".to_string(),
+                "sort" => "Sort".to_string(),
+                "view:list" => "List".to_string(),
+                "view:grid" => "Grid".to_string(),
+                n if n.starts_with("menu:") => n["menu:".len()..].to_string(),
+                "view:more" => format!("{} options", if self.list { "List" } else { "Grid" }),
+                _ => continue,
+            };
+            house::target(&ctx, &old, *r);
+        }
+        for (i, r) in &out.crumb_rects {
+            house::target(&ctx, &format!("drive:crumb:{i}"), *r);
+            let folder = match &crumbs[*i].1 {
+                Some(View::Mine(p) | View::Everyone(p)) if !p.is_empty() => Some(p.clone()),
+                Some(View::Shared(Some(p))) => Some(p.clone()),
+                _ => None,
+            };
+            if self.dragging.is_some()
+                && ctx.pointer_hover_pos().is_some_and(|p| r.contains(p))
+                && let Some(f) = folder
+            {
+                ui.painter().rect_stroke(*r, 6, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+                ctx.data_mut(|m| m.insert_temp(egui::Id::unique("home_drop"), f));
+            }
+        }
+        if out.back {
+            self.go_back();
+        }
+        if out.forward {
+            self.go_forward();
+        }
+        if out.up {
+            self.go_up();
+        }
+        if out.clear {
+            self.search.clear();
+            self.filters = Default::default();
+        }
+        if let Some(v) = out.crumb.and_then(|i| crumbs.get(i)).and_then(|c| c.1.clone()) {
+            self.navigate(v);
+        }
+        if out.action && self.view == Some(View::Bin) {
+            self.confirm_purge = Some(None);
+        }
+        if out.switch {
+            self.scope_all = !self.scope_all;
             self.store.set_setting("tree_scope_drive", if self.scope_all { "all" } else { "this" });
         }
-        if out.share {
-            #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), true, &top, &self.folder_label(&top));
+        if let Some(r) = out.sort.as_ref() {
+            egui::Popup::menu(r).show(|ui| self.sort_menu_body(ui));
         }
+        match out.view {
+            Some(0) => {
+                self.list = true;
+                self.store.set_setting("starsheets_home_list", "1");
+                self.photos.set_on(&self.store, false);
+            }
+            Some(_) => {
+                self.list = false;
+                self.store.set_setting("starsheets_home_list", "0");
+                self.photos.set_on(&self.store, false);
+            }
+            None => {}
+        }
+        if let Some(m) = out.view_more.as_ref() {
+            if self.list { self.list_menu(m) } else { self.grid_menu(m) }
+        }
+        if out.share
+            && let Some(top) = share_top.as_ref()
+        {
+            #[cfg(target_arch = "wasm32")]
+            crate::share::share_item(ui.ctx(), true, top, &self.folder_label(top));
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = top;
+        }
+        if let Some(n) = note.as_ref() {
+            ui.add_space(house::S);
+            let r = starbase_design::ui::notice_strip(ui, theme::look(), icon("visibility"), n);
+            house::target(&ctx, "drive:head:note", r.rect);
+        }
+        if let Some(why) = reason {
+            let t = if note.is_some() { format!("Share is off: {}.", why.to_lowercase()) } else { why.to_string() };
+            let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
+            house::target(&ctx, "drive:share:why", r.rect);
+        }
+        if let Some(o) = snap.as_object_mut() {
+            o.insert("title".into(), serde_json::json!(path.last()));
+            o.insert("path".into(), serde_json::json!(path));
+            o.insert("sort".into(), serde_json::json!(sort));
+            o.insert("view".into(), serde_json::json!(view.map(|v| if v == 0 { "list" } else { "grid" })));
+            o.insert("level".into(), serde_json::json!(out.level));
+            o.insert("wrapped".into(), serde_json::json!(out.wrapped));
+            o.insert("fold".into(), serde_json::json!(out.fold.word()));
+            o.insert("note".into(), serde_json::json!(note));
+            o.insert("reason".into(), serde_json::json!(reason));
+        }
+        self.head_shown = snap;
     }
 
     /// With "Include subfolders" on, a file from a subfolder says where it is: "In Raw › 2024".

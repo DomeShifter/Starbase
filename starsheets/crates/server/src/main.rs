@@ -2344,6 +2344,31 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     let changed = spaces::changed_by(&app.store);
     let mentioned = spaces::mentions(&app.store, me);
     let public = publiclink::live_files(&app.store);
+    // card 246: a file shared with me from someone's linked folder is never in the walk; the full
+    // list (not a folder listing) still carries its row, so "Shared with me" shows it.
+    let mut v = v;
+    if v.get("lazy").is_none() {
+        let have: std::collections::HashSet<String> =
+            v["files"].as_array().into_iter().flatten().filter_map(|f| f["id"].as_str().map(str::to_string)).collect();
+        let extra: Vec<Value> = a
+            .shared_roots()
+            .1
+            .into_iter()
+            .filter(|id| !have.contains(id))
+            .filter_map(|id| {
+                a.file_paths.get(&id).filter(|p| mounts::private_path(p)).and_then(|p| {
+                    // Its folder shows as the owner's space only: the linked folder's path stays hidden.
+                    app.store.file_row(&id, p).map(|mut row| {
+                        row["folder"] = json!(store::space_of(p));
+                        row
+                    })
+                })
+            })
+            .collect();
+        if let Some(list) = v["files"].as_array_mut() {
+            list.extend(extra);
+        }
+    }
     let files: Vec<Value> = v["files"]
         .as_array()
         .cloned()
@@ -2892,7 +2917,12 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         // A folder inside an extra folder is read only for someone that extra folder is granted to.
         if m == "GET" && p.len() == 1 && p[0] == "files" && q.contains_key("folder") && app2.store.spaces {
             let folder = q.get("folder").map(String::as_str).unwrap_or("");
-            let granted = me2.as_ref().is_some_and(|u| mounts::choices(&app2.store, u).values().any(|root| mounts::within(folder, root)));
+            // ...or for someone a folder at or above it is shared with (card 246); the listing is
+            // then cut down to what they may see like any other (`after_files`).
+            let granted = me2.as_ref().is_some_and(|u| {
+                mounts::choices(&app2.store, u).values().any(|root| mounts::within(folder, root))
+                    || (mounts::private_path(folder) && sharing::Access::new(&app2.store, true, Some(u)).folder_listed(folder))
+            });
             if !granted {
                 return Err(store::Bad::new(404, "no such folder"));
             }
