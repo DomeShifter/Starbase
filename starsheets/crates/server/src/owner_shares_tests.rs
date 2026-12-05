@@ -63,14 +63,15 @@ async fn the_server_owner_gets_only_the_shares_role_in_someone_elses_space() {
     }
     assert_eq!(app.store.load_index().get(&plan).map(String::as_str), Some("ann/Team/Plan.csv"), "ann's file untouched");
 
-    // Shared to edit: edit works. Not shared: no access, and not listed.
+    // Shared to edit: edit works. Not shared: no access (still listed in Everyone's files).
     assert!(send(&app, &ip, "PUT", &format!("/api/files/{doc}"), &boss, &[], b"b\n".to_vec()).await.status < 300, "edit share");
     let r = send(&app, &ip, "GET", &format!("/api/files/{secret}"), &boss, &[], vec![]).await;
     assert_eq!(r.status, 403, "not shared: {}", r.json);
     let user = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
     let a = Access::new(&app.store, true, Some(&user));
     assert_eq!((a.file_role(&plan), a.file_role(&doc), a.file_role(&secret)), (Role::View, Role::Edit, Role::None));
-    assert!(a.file_listed(&plan) && !a.file_listed(&secret) && !a.folder_listed("ann/Mine"));
+    // "Everyone's files" still lists it all for the server owner; only the role changed.
+    assert!(a.file_listed(&plan) && a.file_listed(&secret) && a.folder_listed("ann/Mine"));
     assert_eq!((a.folder_role(""), a.folder_role(&me), a.folder_role("ann")), (Role::Owner, Role::Owner, Role::None));
     assert!(a.admin(), "still the server's owner");
 

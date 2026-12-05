@@ -495,7 +495,7 @@ impl Access {
     pub fn file_listed(&self, file: &str) -> bool {
         let Some(path) = self.file_paths.get(file) else { return false };
         let elsewhere = crate::mounts::private_path(path) && !self.in_given_folder(path);
-        if !elsewhere && (self.admin_at(path) || crate::store::space_of(path) == self.me() || self.in_given_folder(path)) {
+        if !elsewhere && (self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path)) {
             return true;
         }
         let own = self.files.get(file).cloned().into_iter();
@@ -508,7 +508,9 @@ impl Access {
             // else only what is shared with them by name (card 246).
             return self.in_given_folder(relpath) || self.role_from(self.shares_above(relpath).cloned(), true) > Role::None;
         }
-        if self.admin_at(relpath) || crate::store::space_of(relpath) == self.me() {
+        // The server owner still lists every folder ("Everyone's files", card 265 keeps it);
+        // what they may DO there is the share's role (folder_role / file_role).
+        if self.admin() || crate::store::space_of(relpath) == self.me() {
             return true;
         }
         self.role_from(self.shares_above(relpath).cloned(), true) > Role::None
@@ -519,7 +521,7 @@ impl Access {
     /// it (whose space, which folders) is never shown.
     pub fn shown_folder(&self, relpath: &str) -> String {
         let elsewhere = crate::mounts::private_path(relpath) && !self.in_given_folder(relpath);
-        if !elsewhere && (self.admin_at(relpath) || crate::store::space_of(relpath) == self.me()) {
+        if !elsewhere && (self.admin() || crate::store::space_of(relpath) == self.me()) {
             return relpath.to_string();
         }
         let me = self.me();
