@@ -165,7 +165,7 @@ fn wait(store: &Store, id: &str) -> Value {
             v = status(store, id);
             if matches!(v["state"].as_str(), Some("done" | "failed" | "cancelled")) { Ok(()) } else { Err(progress(id)) }
         },
-        || format!("never ended: {v} {}", jobs_report()),
+        || format!("never ended: {} {}", status(store, id), jobs_report()),
     );
     v
 }
