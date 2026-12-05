@@ -408,7 +408,7 @@ impl Browser {
                     self.selected = set.clone();
                     self.dragging = Some(set);
                 }
-                resp.context_menu(|ui| {
+                crate::house::context_menu(&resp, |ui| {
                     clicked_empty = false;
                     self.item_menu(ui, item, out);
                 });
@@ -420,7 +420,7 @@ impl Browser {
                 if r.clicked() && clicked_empty {
                     self.selected.clear();
                 }
-                r.context_menu(|ui| {
+                crate::house::context_menu(&r, |ui| {
                     crate::house::menu(ui, 240.0);
                     if ui.button("New folder").clicked() {
                         out.push(Action::NewFolder(self.cwd.clone()));

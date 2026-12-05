@@ -347,8 +347,8 @@ impl Bottom {
             self.renaming = Some((tab.index, tab.name.clone()));
         }
         // One menu per right-click: the name and the arrow each own a different popup.
-        name.context_menu(|ui| self.tab_menu(app, ui, tab, count));
-        arrow.context_menu(|ui| self.tab_menu(app, ui, tab, count));
+        crate::house::context_menu(&name, |ui| self.tab_menu(app, ui, tab, count));
+        crate::house::context_menu(&arrow, |ui| self.tab_menu(app, ui, tab, count));
         egui::Popup::menu(&arrow).show(|ui| self.tab_menu(app, ui, tab, count));
     }
 
