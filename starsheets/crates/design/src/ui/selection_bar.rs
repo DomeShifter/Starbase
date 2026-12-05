@@ -100,7 +100,7 @@ pub fn selection_row(
     ui.painter().rect_filled(rect, CornerRadius::same(SELECTION_BAR_RADIUS), look.selected);
     let mut out = Vec::with_capacity(actions.len());
     let inner = rect.shrink2(vec2(8.0, 0.0));
-    let mut clear_r = None;
+    let clear_r;
     {
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
         ui.spacing_mut().item_spacing.x = 4.0;
@@ -109,7 +109,7 @@ pub fn selection_row(
             None => egui::Button::new(RichText::new("✕").color(look.accent)),
         };
         let r = ui.add(b.frame(false).min_size(vec2(height - 4.0, height - 4.0)).corner_radius(18)).on_hover_text("Clear the selection (Esc)");
-        clear_r = Some(r);
+        clear_r = r;
         ui.label(RichText::new(count).font(crate::header::bold(ui.ctx(), text::BODY)).color(look.accent));
         ui.add_space(8.0);
         for a in actions {
@@ -122,7 +122,7 @@ pub fn selection_row(
         }
     }
     ui.allocate_rect(rect, egui::Sense::hover());
-    (clear_r.expect("drawn above"), out)
+    (clear_r, out)
 }
 
 /// The round tick on a selectable item, drawn (no glyph, so no font can lack it): ticked = an
