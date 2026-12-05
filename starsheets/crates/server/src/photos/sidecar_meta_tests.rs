@@ -143,6 +143,13 @@ fn the_index_steps_up_and_forgets_sidecar_stamps() {
     let ix = index::Index::open(&db).unwrap();
     let r = ix.get("ann/a.jpg").unwrap().unwrap();
     assert_eq!((r.side, r.meta.taken.as_deref()), (None, Some("2020-01-01T00:00:00")), "stamp forgotten, details kept");
+    // Stepped down by hand with the new column still there: the step runs again, nothing lost.
+    ix.conn().execute_batch("PRAGMA user_version = 13;").unwrap();
+    drop(ix);
+    let ix = index::Index::open(&db).unwrap();
+    let v: i32 = ix.conn().query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+    assert_eq!(v, index::SCHEMA);
+    assert_eq!(ix.get("ann/a.jpg").unwrap().unwrap().meta.taken.as_deref(), Some("2020-01-01T00:00:00"));
 }
 
 /// What the step up to schema 14 costs after deploy: every picture with a sidecar is read again

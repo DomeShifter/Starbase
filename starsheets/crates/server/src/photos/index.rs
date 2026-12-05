@@ -282,13 +282,17 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
     if v < 14 {
         // Card 260: the file's own date, place and camera (JSON), while the columns hold the
         // sidecar's first. Forgetting the sidecars' stamps makes the next scan read them again.
-        conn.execute_batch(
+        // A column already there (an index or kept copy stepped down by hand) is kept, so the
+        // step can run again, like step 13.
+        let has_own: bool = conn.query_row("SELECT COUNT(*) FROM pragma_table_info('photos') WHERE name = 'own'", [], |r| r.get::<_, i64>(0))? > 0;
+        let add = if has_own { "" } else { "ALTER TABLE photos ADD COLUMN own TEXT;" };
+        conn.execute_batch(&format!(
             "BEGIN;
-            ALTER TABLE photos ADD COLUMN own TEXT;
+            {add}
             UPDATE photos SET side = NULL WHERE side IS NOT NULL;
             PRAGMA user_version = 14;
-            COMMIT;",
-        )?;
+            COMMIT;"
+        ))?;
     }
     Ok(())
 }
