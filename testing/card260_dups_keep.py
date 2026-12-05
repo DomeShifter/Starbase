@@ -268,6 +268,10 @@ def readonly(s, b):
     if not check(bool(found), f"{pre}: bob's group of his copy + ada's view-only copy exists"):
         return
     s.open("drive"); time.sleep(1); s.hook("home:photos", on=True); time.sleep(2.5)
+    if not s.wait_for(lambda: "photos:menu:view:duplicates" in tg(s), secs=20):
+        s.shot(f"c260-{b}-ro-nomenu")
+        check(False, f"{pre}: Photos menu drawn for bob ({[k for k in tg(s) if k.startswith('photos')][:12]})")
+        return
     s.click_text("photos:menu:view:duplicates"); time.sleep(1.5)
     tab = s.wait_for(lambda: next((k for k in tg(s) if k.startswith("tab:Look-alikes")), None), secs=15)
     s.click_text(tab); time.sleep(1)
@@ -300,12 +304,12 @@ def readonly(s, b):
 
 def main():
     from starbase_ui import Session
-    a = [x for x in sys.argv[1:] if x != "--remote"]
+    a = [x for x in sys.argv[1:] if x not in ("--remote", "--ro")]
     testn, browsers = int(a[0]), (a[1:] or ["chromium", "firefox"])
     for b in browsers:
         with Session(b, testn=testn, outdir="shots", theme="dark") as s:
             s.pg.set_default_navigation_timeout(90000)
-            for n, w in enumerate((1280, 640)):
+            for n, w in enumerate((1280, 640) if "ONLYRO" not in os.environ and "--ro" not in sys.argv else ()):
                 tag = f"{int(time.time()) % 1000000}{n}"
                 run(s, b, w, tag, int(time.time()) % 100000 + n)
             s.sign_in("ada")
