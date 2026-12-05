@@ -123,6 +123,23 @@ pub fn split_footer(ui: &mut Ui, look: &Look, left: Option<&str>, right: &str, r
     (l, r.expect("drawn"))
 }
 
+/// A bottom row for someone who cannot change what the dialog shows: a plain sentence saying why at
+/// the LEFT (dim, cut short with "…" when the row is narrow) and one main button ("Close") at the
+/// RIGHT, spaced like [`split_footer`]. Returns the button.
+pub fn sentence_footer(ui: &mut Ui, look: &Look, sentence: &str, button: &str) -> Response {
+    ui.add_space(space::M);
+    let mut r = None;
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        r = Some(ui.add(primary_button(look, button)));
+        ui.add_space(space::M);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(sentence).color(look.dim)).truncate());
+        });
+    });
+    ui.add_space(space::M);
+    r.expect("drawn")
+}
+
 /// The big dialog. `state` is handed to each part in turn so they can share what they edit:
 /// `title` (the header field, given the width left of the menu and close), `menu` (the "⋮"
 /// popup's rows), `main` (left; in the wide form it gets the full body height to fill), `side`
