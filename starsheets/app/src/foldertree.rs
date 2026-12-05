@@ -193,7 +193,7 @@ pub struct Tree {
 /// menu for the row id it is given. Call after [`side_menu`], every frame.
 pub fn row_menus(rows: Vec<(String, egui::Response)>, mut menu: impl FnMut(&mut Ui, &str)) {
     for (id, resp) in rows {
-        resp.context_menu(|ui| menu(ui, &id));
+        crate::house::context_menu(&resp, |ui| menu(ui, &id));
     }
 }
 
