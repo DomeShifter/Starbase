@@ -145,7 +145,7 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
         && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
         && let Some(range) = state.cursor.char_range()
     {
-        let map = |c: CCursor| CCursor::new(map_cursor(&old, text, c.index));
+        let map = |c: CCursor| CCursor::new(map_cursor(&old, text, c.index.0));
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(map(range.secondary), map(range.primary))));
         state.store(ui.ctx(), id);
     }
@@ -429,5 +429,40 @@ mod tests {
         assert_eq!(map_cursor("ab\ncd", "ab\nXY", 1), 1);
         // The cursor's line changed by someone else too: falls back to its distance from the end.
         assert_eq!(map_cursor("ab\nq\ncd", "ab\nZ\ncd", 4), 4);
+        // Text inserted before the cursor on its own line: still after "Two peop".
+        assert_eq!(map_cursor("Two people", "[Clash] Two people", 8), 16);
+        // The user's own line deleted by the other user: lands at the end of the line above.
+        assert_eq!(map_cursor("a\nhello\nb", "a\nb", 7), 1);
+        // Multi-byte characters count as one character each (egui's cursor is a char index).
+        assert_eq!(map_cursor("café ok", "Xé café ok", 4), 7);
+        assert_eq!(map_cursor("🙂ab", "é🙂ab", 2), 3);
+        assert_eq!(map_cursor("a 👩‍💻 b", "zz\na 👩‍💻 b", 5), 8);
+        // Never past the end, whatever the old index.
+        assert_eq!(map_cursor("abc", "x", 99), 1);
+    }
+
+    #[test]
+    fn a_selection_follows_its_words_when_the_text_is_swapped() {
+        use egui::text::{CCursor, CCursorRange};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_accessibility_check(false).build_ui_state(
+            |ui, text: &mut String| {
+                edit(ui, "description", text, Kind::Fill(400.0));
+            },
+            "alpha béta gamma".to_string(),
+        );
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run_steps(2);
+        let id = egui::Id::NULL.with(("kanban_field", "description"));
+        let mut st = egui::TextEdit::load_state(&h.ctx, id).expect("field state");
+        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(6), CCursor::new(10))));
+        st.store(&h.ctx, id);
+        *h.state_mut() = "NEW 🙂\nalpha béta gamma".to_string();
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("X".into()));
+        h.run_steps(2);
+        assert_eq!(h.state(), "NEW 🙂\nalpha X gamma");
     }
 }
