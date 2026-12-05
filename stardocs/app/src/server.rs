@@ -619,18 +619,28 @@ impl Link {
         let layout = app.session.export_layout();
         let Some(page) = layout.pages.first() else { return };
         let scale = f64::from(THUMB_W) / f64::from(page.w.max(1.0));
-        let picture = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, kurbo::Affine::scale(scale), &Default::default());
-        let png = picture.to_png();
-        if png.is_empty() {
+        // Two pictures: the light page, and the dark-mode page Drive shows in dark mode (dark paper,
+        // light text, the document's own pictures in their real colours: card 258).
+        let view = kurbo::Affine::scale(scale);
+        let light = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &Default::default()).to_png();
+        let dark_opts = wordcraft_render::RenderOptions { dark: true, ..Default::default() };
+        let dark = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &dark_opts).to_png();
+        if light.is_empty() {
             return;
         }
         let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
         wasm_bindgen_futures::spawn_local(async move {
-            // 409: a newer save got there first; its own picture follows.
-            match fetch("PUT", &url, None, Some(&png)).await {
-                Ok((200 | 409, ..)) => {}
-                Ok((code, _, body)) => log::warn!("preview picture not kept: {}", reason(code, &body)),
-                Err(e) => log::warn!("preview picture not sent: {e}"),
+            for (url, png) in [(url.clone(), light), (format!("{url}&dark=1"), dark)] {
+                if png.is_empty() {
+                    continue;
+                }
+                // 409: a newer save got there first; its own pictures follow.
+                match fetch("PUT", &url, None, Some(&png)).await {
+                    Ok((200, ..)) => {}
+                    Ok((409, ..)) => return,
+                    Ok((code, _, body)) => log::warn!("preview picture not kept: {}", reason(code, &body)),
+                    Err(e) => log::warn!("preview picture not sent: {e}"),
+                }
             }
         });
     }
