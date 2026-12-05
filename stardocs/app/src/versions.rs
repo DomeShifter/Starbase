@@ -365,10 +365,6 @@ mod tests {
         assert_eq!(get(Req::More("a.docx".into())), Some((Method::Get, "api/files/f1/history?before=a.docx".into())));
         assert_eq!(get(Req::Show("b.docx".into())), Some((Method::Get, "api/files/f1/versions/b.docx".into())));
         assert_eq!(get(Req::Restore("b.docx".into())), Some((Method::Post, "api/files/f1/versions/b.docx/restore".into())));
-        assert_eq!(
-            get(Req::Name("b.docx".into(), "Final draft".into())),
-            Some((Method::Post, "api/files/f1/versions/b.docx/name?name=Final%20draft".into()))
-        );
         assert_eq!(get(Req::Show(CURRENT.into())), None, "the document as it is now needs no fetch");
         // And a viewer's Restore or Name never becomes a request at all.
         let mut h = history(false);

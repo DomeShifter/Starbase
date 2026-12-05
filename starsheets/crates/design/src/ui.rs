@@ -44,6 +44,8 @@ pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
 pub mod inline_message;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
+pub mod job_bar;
+pub use job_bar::{JobBar, JobBarOut, JobKind, JobState, job_bar, job_bar_width, job_words};
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;
