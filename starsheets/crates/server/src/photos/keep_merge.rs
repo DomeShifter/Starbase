@@ -1,0 +1,628 @@
+//! Duplicates > Keep adds the best details to the kept copy (card 260, slice 2).
+//!
+//! `POST /api/photos/duplicates/keep` `{keep, others: [ids, best-ranked first], choose: {field:
+//! id}, etag}` writes the kept copy's XMP sidecar (never the picture), etag-checked, and records
+//! what it wrote in `starbase-keep:DetailsAdded`; the client bins the others with the existing
+//! bin only after this succeeded (a failed write = nothing binned; a crash between = a written
+//! sidecar and no binned copies: harmless). `POST /api/photos/duplicates/undo` `{keep, etag}`
+//! takes the last Keep's details out again, each field only if it still holds our value.
+//!
+//! Rules (spec-260 section 4 with James's 5 Dec note): a missing detail is always filled; when
+//! copies differ, the oldest / most complete value is picked: the earliest real taken date
+//! (never a saved date), the most precise place (has altitude, then most decimals; within 50 m
+//! is the same place), make + model over make only, the longest title/caption; labels are
+//! joined. Ties go to the best-ranked copy (the kept copy first, then `others` in order). A
+//! per-field choice from the client wins. Privacy: a kept copy without a place in a folder shared
+//! with other people doesn't get one unless the client chose it.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+
+use axum::{body::Body, http::Response};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::edits::{Look, look};
+use super::index::Side;
+use super::sidecar::{self, Info, MAX_LABEL, MAX_LABELS, Merged, SetProp, WriteError};
+use super::{decode, service, sidecar_meta};
+use crate::{App, Shared, auth, blocking, error, send_json, sharing, store};
+
+const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+/// Starbase's own Keep record.
+pub const KEEP: &str = "https://github.com/DomeShifter/Starbase/ns/keep/1.0/";
+const CLASH: &str = "The details were changed somewhere else since you opened them.";
+const NOT_ADDED: &str = "Couldn't add the details, so nothing was binned. Try again.";
+/// The most copies one Keep reads.
+const MAX_COPIES: usize = 50;
+/// How much of each copy is read for its EXIF.
+const MAX_READ: u64 = 32 << 20;
+
+/// The details that count for one copy (sidecar first, then the file).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Details {
+    /// A real taken date only (`YYYY-MM-DDTHH:MM:SS[+HH:MM]`).
+    pub taken: Option<String>,
+    pub lat: Option<f64>,
+    pub lon: Option<f64>,
+    pub alt: Option<f64>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub title: String,
+    pub caption: String,
+    pub labels: Vec<String>,
+}
+
+/// One copy: its file id, folder and details.
+#[derive(Clone, Debug, Default)]
+pub struct Dup {
+    pub id: String,
+    pub folder: String,
+    pub d: Details,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    Date,
+    Place,
+    Camera,
+    Title,
+    Caption,
+    Labels,
+}
+
+impl Field {
+    fn parse(s: &str) -> Option<Field> {
+        serde_json::from_value(json!(s)).ok()
+    }
+}
+
+/// One detail Keep adds or replaces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Added {
+    pub field: Field,
+    /// The folder of the copy it came from.
+    pub from: String,
+    /// It replaced a value the kept copy had (rather than filling a gap).
+    pub replaced: bool,
+    /// Labels: how many were added.
+    pub count: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Plan {
+    /// The kept copy's details after Keep.
+    pub new: Details,
+    pub added: Vec<Added>,
+    /// The place wasn't added because the kept copy's folder is shared with this many people.
+    pub place_withheld: usize,
+}
+
+// ---------------------------------------------------------------- the rules
+
+fn days(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy
+}
+
+/// A taken date as (local seconds, zone offset in seconds if known).
+fn moment(s: &str) -> Option<(i64, Option<i64>)> {
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let local = days(n(0..4)?, n(5..7)?, n(8..10)?) * 86_400 + n(11..13)? * 3600 + n(14..16)? * 60 + n(17..19)?;
+    let zone = match s.get(19..) {
+        Some(z) if z.len() == 6 => {
+            let sign = if z.starts_with('-') { -1 } else { 1 };
+            Some(sign * (z.get(1..3)?.parse::<i64>().ok()? * 3600 + z.get(4..6)?.parse::<i64>().ok()? * 60))
+        }
+        _ => None,
+    };
+    Some((local, zone))
+}
+
+/// Whether two taken dates are the same moment: equal instants, or the same local time when one
+/// has no zone.
+pub fn same_moment(a: &str, b: &str) -> bool {
+    match (moment(a), moment(b)) {
+        (Some((la, Some(za))), Some((lb, Some(zb)))) => la - za == lb - zb,
+        (Some((la, _)), Some((lb, _))) => la == lb,
+        _ => a == b,
+    }
+}
+
+/// `a` is earlier than `b` (instants when both have a zone, else local times).
+fn earlier(a: &str, b: &str) -> bool {
+    match (moment(a), moment(b)) {
+        (Some((la, Some(za))), Some((lb, Some(zb)))) => la - za < lb - zb,
+        (Some((la, _)), Some((lb, _))) => la < lb,
+        _ => false,
+    }
+}
+
+fn decimals(v: f64) -> usize {
+    let s = format!("{v}");
+    s.split_once('.').map_or(0, |(_, f)| f.len().min(12))
+}
+
+/// Metres between two places.
+pub fn metres(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (p1, p2) = (a.0.to_radians(), b.0.to_radians());
+    let (dp, dl) = ((b.0 - a.0).to_radians(), (b.1 - a.1).to_radians());
+    let h = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    2.0 * 6_371_000.0 * h.sqrt().min(1.0).asin()
+}
+
+fn has(field: Field, d: &Details) -> bool {
+    match field {
+        Field::Date => d.taken.is_some(),
+        Field::Place => d.lat.is_some() && d.lon.is_some(),
+        Field::Camera => d.make.is_some() || d.model.is_some(),
+        Field::Title => !d.title.is_empty(),
+        Field::Caption => !d.caption.is_empty(),
+        Field::Labels => !d.labels.is_empty(),
+    }
+}
+
+/// `a` is a better value than `b` for `field` (strictly: ties stay with the earlier copy).
+fn better(field: Field, a: &Details, b: &Details) -> bool {
+    match field {
+        Field::Date => {
+            let (x, y) = (a.taken.as_deref().unwrap_or(""), b.taken.as_deref().unwrap_or(""));
+            let zone = |s: &str| moment(s).and_then(|m| m.1).is_some();
+            earlier(x, y) || (same_moment(x, y) && zone(x) && !zone(y))
+        }
+        Field::Place => {
+            let score = |d: &Details| (d.alt.is_some(), decimals(d.lat.unwrap_or(0.0)) + decimals(d.lon.unwrap_or(0.0)));
+            score(a) > score(b)
+        }
+        Field::Camera => {
+            let score = |d: &Details| d.make.is_some() as u8 + d.model.is_some() as u8;
+            score(a) > score(b)
+        }
+        Field::Title => a.title.chars().count() > b.title.chars().count(),
+        Field::Caption => a.caption.chars().count() > b.caption.chars().count(),
+        Field::Labels => false,
+    }
+}
+
+/// Whether the kept copy's value and `pick` count as the same.
+fn same(field: Field, kept: &Details, pick: &Details) -> bool {
+    let low = |v: &Option<String>| v.as_deref().map(|s| s.trim().to_lowercase());
+    match field {
+        Field::Date => same_moment(kept.taken.as_deref().unwrap_or(""), pick.taken.as_deref().unwrap_or("")),
+        Field::Place => metres((kept.lat.unwrap_or(0.0), kept.lon.unwrap_or(0.0)), (pick.lat.unwrap_or(0.0), pick.lon.unwrap_or(0.0))) <= 50.0,
+        Field::Camera => low(&kept.make) == low(&pick.make) && low(&kept.model) == low(&pick.model),
+        Field::Title => kept.title == pick.title,
+        Field::Caption => kept.caption == pick.caption,
+        Field::Labels => true,
+    }
+}
+
+fn take(field: Field, into: &mut Details, from: &Details) {
+    match field {
+        Field::Date => into.taken = from.taken.clone(),
+        Field::Place => (into.lat, into.lon, into.alt) = (from.lat, from.lon, from.alt),
+        Field::Camera => (into.make, into.model) = (from.make.clone(), from.model.clone()),
+        Field::Title => into.title = from.title.clone(),
+        Field::Caption => into.caption = from.caption.clone(),
+        Field::Labels => {}
+    }
+}
+
+/// What Keep does to the kept copy. `others` best-ranked first; `choose`: field → the copy id
+/// whose value the person picked; `shared_with`: how many other people see the kept copy's folder.
+pub fn plan(kept: &Dup, others: &[Dup], choose: &HashMap<Field, String>, shared_with: usize) -> Plan {
+    let mut p = Plan { new: kept.d.clone(), ..Plan::default() };
+    let all: Vec<&Dup> = std::iter::once(kept).chain(others.iter()).collect();
+    for field in [Field::Date, Field::Place, Field::Camera, Field::Title, Field::Caption] {
+        let chosen = choose.get(&field).and_then(|id| all.iter().find(|c| &c.id == id)).filter(|c| has(field, &c.d));
+        let pick = chosen.copied().or_else(|| {
+            all.iter().copied().filter(|c| has(field, &c.d)).fold(None::<&Dup>, |best, c| match best {
+                Some(b) if !better(field, &c.d, &b.d) => Some(b),
+                _ => Some(c),
+            })
+        });
+        let Some(pick) = pick else { continue };
+        if pick.id == kept.id {
+            continue;
+        }
+        let had = has(field, &kept.d);
+        if had && same(field, &kept.d, &pick.d) {
+            // The same moment: only a zone the kept copy lacks is added.
+            let zone = |d: &Details| d.taken.as_deref().and_then(moment).and_then(|m| m.1).is_some();
+            if field == Field::Date && !zone(&kept.d) && zone(&pick.d) {
+                take(field, &mut p.new, &pick.d);
+                p.added.push(Added { field, from: pick.folder.clone(), replaced: true, count: 1 });
+            }
+            continue;
+        }
+        if field == Field::Place && !had && shared_with > 0 && chosen.is_none() {
+            p.place_withheld = shared_with;
+            continue;
+        }
+        take(field, &mut p.new, &pick.d);
+        p.added.push(Added { field, from: pick.folder.clone(), replaced: had, count: 1 });
+    }
+    // Labels: all of them, the kept copy's first.
+    let mut from: Option<String> = None;
+    let mut n = 0;
+    for c in others {
+        for l in &c.d.labels {
+            let l = l.trim();
+            if l.is_empty() || l.chars().count() > MAX_LABEL || p.new.labels.len() >= MAX_LABELS {
+                continue;
+            }
+            if !p.new.labels.iter().any(|k| k.eq_ignore_ascii_case(l)) {
+                p.new.labels.push(l.to_string());
+                from.get_or_insert_with(|| c.folder.clone());
+                n += 1;
+            }
+        }
+    }
+    if let Some(from) = from {
+        p.added.push(Added { field: Field::Labels, from, replaced: false, count: n });
+    }
+    p
+}
+
+/// "Added place, caption and 2 labels".
+pub fn say(added: &[Added]) -> String {
+    let words: Vec<String> = added
+        .iter()
+        .map(|a| match a.field {
+            Field::Date => "date taken".into(),
+            Field::Place => "place".into(),
+            Field::Camera => "camera".into(),
+            Field::Title => "title".into(),
+            Field::Caption => "caption".into(),
+            Field::Labels if a.count == 1 => "1 label".into(),
+            Field::Labels => format!("{} labels", a.count),
+        })
+        .collect();
+    match words.len() {
+        0 => String::new(),
+        1 => format!("Added {}", words[0]),
+        n => format!("Added {} and {}", words[..n - 1].join(", "), words[n - 1]),
+    }
+}
+
+// ---------------------------------------------------------------- the sidecar
+
+/// The record of one Keep, kept in the sidecar (a list: the last Keep is undone first).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub fields: Vec<RecField>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecField {
+    pub field: Field,
+    /// The folder the value came from.
+    pub from: String,
+    /// Date, place, camera: each property we set, what it held before and what we wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub props: Vec<RecProp>,
+    /// Title, caption: before and after.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub was: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<String>,
+    /// Labels: the ones added.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RecProp {
+    /// `exif:GPSLatitude`.
+    pub name: String,
+    pub was: Option<String>,
+    pub now: Option<String>,
+}
+
+fn props_of(field: Field) -> &'static [(&'static str, &'static str, &'static str)] {
+    match field {
+        Field::Date => &[(EXIF, "exif", "DateTimeOriginal")],
+        Field::Place => {
+            &[(EXIF, "exif", "GPSLatitude"), (EXIF, "exif", "GPSLongitude"), (EXIF, "exif", "GPSAltitude"), (EXIF, "exif", "GPSAltitudeRef")]
+        }
+        Field::Camera => &[(TIFF, "tiff", "Make"), (TIFF, "tiff", "Model")],
+        _ => &[],
+    }
+}
+
+fn find_prop(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    [Field::Date, Field::Place, Field::Camera].into_iter().flat_map(props_of).find(|(_, p, n)| format!("{p}:{n}") == name).copied()
+}
+
+/// An XMP GPS coordinate: `51,30.12345678N`.
+fn coord(v: f64, pos: char, neg: char) -> String {
+    let a = v.abs();
+    let deg = a.trunc();
+    let min = (a - deg) * 60.0;
+    format!("{},{:.8}{}", deg as i64, min, if v < 0.0 { neg } else { pos })
+}
+
+/// The values to write for `field` from `d`, in [`props_of`] order.
+fn values(field: Field, d: &Details) -> Vec<Option<String>> {
+    match field {
+        Field::Date => vec![d.taken.clone()],
+        Field::Place => {
+            let alt = d.alt.map(|a| format!("{}/100", (a.abs() * 100.0).round() as i64));
+            let r = d.alt.map(|a| if a < 0.0 { "1".to_string() } else { "0".to_string() });
+            vec![d.lat.map(|v| coord(v, 'N', 'S')), d.lon.map(|v| coord(v, 'E', 'W')), alt, r]
+        }
+        Field::Camera => vec![d.make.clone(), d.model.clone()],
+        _ => vec![],
+    }
+}
+
+/// Every Keep record in a sidecar (oldest first).
+pub fn records(bytes: Option<&[u8]>) -> Vec<Record> {
+    bytes.and_then(|b| sidecar::simple_value(b, KEEP, "DetailsAdded")).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+}
+
+/// What the Info panel shows: each detail added and where from (the last record wins).
+pub fn added_for_info(bytes: Option<&[u8]>) -> Value {
+    let mut out = serde_json::Map::new();
+    for r in records(bytes) {
+        for f in r.fields {
+            out.insert(json!(f.field).as_str().unwrap_or("").to_string(), json!({ "from": f.from }));
+        }
+    }
+    Value::Object(out)
+}
+
+fn apply_simple(bytes: Option<Vec<u8>>, set: &[SetProp]) -> Result<Option<Vec<u8>>, String> {
+    Ok(match sidecar::set_simple(bytes.as_deref(), set)? {
+        Merged::Same => bytes,
+        Merged::Write(b) => Some(b),
+        Merged::Delete => None,
+    })
+}
+
+fn apply_info(bytes: Option<Vec<u8>>, info: &Info) -> Result<Option<Vec<u8>>, String> {
+    Ok(match sidecar::merge_info(bytes.as_deref(), info)? {
+        Merged::Same => bytes,
+        Merged::Write(b) => Some(b),
+        Merged::Delete => None,
+    })
+}
+
+fn record_prop(list: Vec<Record>) -> SetProp {
+    let value = (!list.is_empty()).then(|| serde_json::to_string(&list).unwrap_or_default());
+    SetProp { ns: KEEP, prefix: "starbasekeep", name: "DetailsAdded", value }
+}
+
+/// The kept copy's new sidecar for `plan` (None: no change), with its Keep record added.
+pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan) -> Result<Option<Vec<u8>>, String> {
+    if plan.added.is_empty() {
+        return Ok(None);
+    }
+    let mut rec = Record::default();
+    let mut set = Vec::new();
+    let mut info = old.map(sidecar::read_info).unwrap_or_default();
+    let info_was = info.clone();
+    for a in &plan.added {
+        let mut f = RecField { field: a.field, from: a.from.clone(), props: vec![], was: None, now: None, labels: vec![] };
+        match a.field {
+            Field::Date | Field::Place | Field::Camera => {
+                for (&(ns, prefix, name), now) in props_of(a.field).iter().zip(values(a.field, &plan.new)) {
+                    let was = old.and_then(|b| sidecar::simple_value(b, ns, name));
+                    f.props.push(RecProp { name: format!("{prefix}:{name}"), was, now: now.clone() });
+                    set.push(SetProp { ns, prefix, name, value: now });
+                }
+            }
+            Field::Title => {
+                (f.was, f.now) = (Some(info.title.clone()), Some(plan.new.title.clone()));
+                info.title = plan.new.title.clone();
+            }
+            Field::Caption => {
+                (f.was, f.now) = (Some(info.caption.clone()), Some(plan.new.caption.clone()));
+                info.caption = plan.new.caption.clone();
+            }
+            Field::Labels => {
+                f.labels = plan.new.labels.iter().filter(|l| !info.labels.iter().any(|k| k.eq_ignore_ascii_case(l))).cloned().collect();
+                info.labels.extend(f.labels.iter().cloned());
+            }
+        }
+        rec.fields.push(f);
+    }
+    let mut list = records(old);
+    list.push(rec);
+    set.push(record_prop(list));
+    let mut out = apply_simple(old.map(<[u8]>::to_vec), &set)?;
+    if info != info_was {
+        out = apply_info(out, &info.cleaned()?)?;
+    }
+    Ok(out)
+}
+
+/// The sidecar with the last Keep taken out: (new bytes, fields put back, fields left because
+/// they were changed since). None when there is nothing to undo.
+pub fn undo_bytes(cur: Option<&[u8]>) -> Result<Option<(Option<Vec<u8>>, Vec<Field>, Vec<Field>)>, String> {
+    let mut list = records(cur);
+    let Some(rec) = list.pop() else { return Ok(None) };
+    let (mut back, mut left) = (Vec::new(), Vec::new());
+    let mut set = Vec::new();
+    let mut info = cur.map(sidecar::read_info).unwrap_or_default();
+    let info_was = info.clone();
+    for f in &rec.fields {
+        match f.field {
+            Field::Date | Field::Place | Field::Camera => {
+                let ours = f
+                    .props
+                    .iter()
+                    .all(|p| find_prop(&p.name).is_some_and(|(ns, _, name)| cur.and_then(|b| sidecar::simple_value(b, ns, name)) == p.now));
+                if !ours {
+                    left.push(f.field);
+                    continue;
+                }
+                for p in &f.props {
+                    if let Some((ns, prefix, name)) = find_prop(&p.name) {
+                        set.push(SetProp { ns, prefix, name, value: p.was.clone() });
+                    }
+                }
+                back.push(f.field);
+            }
+            Field::Title | Field::Caption => {
+                let slot = if f.field == Field::Title { &mut info.title } else { &mut info.caption };
+                if Some(&*slot) != f.now.as_ref() {
+                    left.push(f.field);
+                    continue;
+                }
+                *slot = f.was.clone().unwrap_or_default();
+                back.push(f.field);
+            }
+            Field::Labels => {
+                info.labels.retain(|l| !f.labels.iter().any(|k| k.eq_ignore_ascii_case(l)));
+                back.push(f.field);
+            }
+        }
+    }
+    set.push(record_prop(list));
+    let mut out = apply_simple(cur.map(<[u8]>::to_vec), &set)?;
+    if info != info_was {
+        out = apply_info(out, &info.cleaned()?)?;
+    }
+    Ok(Some((out, back, left)))
+}
+
+// ---------------------------------------------------------------- the routes
+
+pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+    if m != "POST" {
+        return error(405, "use POST");
+    }
+    if app.auth && me.is_none() {
+        return error(401, "sign in first");
+    }
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let Some(keep) = v["keep"].as_str().map(str::to_string) else { return error(400, "Say which copy to keep.") };
+    let undo = what == "undo";
+    let done = blocking(app, move |a| if undo { undo_now(a, me.as_ref(), &keep, &v) } else { keep_now(a, me.as_ref(), &keep, &v) })
+        .await
+        .unwrap_or_else(|| Err(error(500, "server error")));
+    let (reply, saved) = match done {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    // The index keeps the sidecar's stat and its date, place and camera (card 260 slice 1).
+    if let Some((path, side)) = saved {
+        let app2 = app.clone();
+        let _ = tokio::task::spawn_blocking(move || service(&app2.store).filter(|s| s.covers(&path)).and_then(|s| s.edits_saved(&path, &side))).await;
+    }
+    send_json(&reply, 200)
+}
+
+type Done = Result<(Value, Option<(String, Side)>), Response<Body>>;
+
+/// A copy's details: its sidecar first, then the file's EXIF (a real taken date only).
+fn copy_of(l: &Look, id: &str) -> Dup {
+    let mut meta = decode::Meta::default();
+    if let Some(f) = &l.file
+        && let Ok(mut f) = f.try_clone()
+        && f.seek(SeekFrom::Start(0)).is_ok()
+    {
+        let mut buf = Vec::new();
+        if (&mut f).take(MAX_READ).read_to_end(&mut buf).is_ok() {
+            meta = decode::exif_meta_real(&buf);
+        }
+    }
+    let side = l.bytes();
+    let m = side.map(sidecar_meta::read).unwrap_or_default().apply(&meta);
+    let info = side.map(sidecar::read_info).unwrap_or_default();
+    Dup {
+        id: id.to_string(),
+        folder: store::parent_of(&l.path),
+        d: Details {
+            taken: m.taken,
+            lat: m.lat,
+            lon: m.lon,
+            alt: m.alt,
+            make: m.make,
+            model: m.model,
+            title: info.title,
+            caption: info.caption,
+            labels: info.labels,
+        },
+    }
+}
+
+/// The kept copy, checked: editable, a readable sidecar, the etag the client read with.
+fn kept_look(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Result<Look, Response<Body>> {
+    let l = look(a, me, keep)?;
+    if !l.may_edit || l.read_only.is_some() {
+        return Err(error(403, "You can only view the copy to keep, so details can't be added to it."));
+    }
+    if l.disk.is_err() {
+        return Err(error(409, &format!("Its sidecar ({}) can't be read, so nothing was changed.", l.side_name)));
+    }
+    if let Some(want) = v["etag"].as_str()
+        && want != l.etag()
+    {
+        return Err(send_json(&json!({"error": CLASH, "etag": l.etag()}), 409));
+    }
+    Ok(l)
+}
+
+/// Writes `out` as the kept copy's sidecar (checked against the stat it was read with).
+fn write(l: &Look, out: Option<Vec<u8>>) -> Result<(String, Side), Response<Body>> {
+    let fail = |e: WriteError| match e {
+        WriteError::Changed => send_json(&json!({"error": NOT_ADDED, "etag": l.etag()}), 409),
+        WriteError::Io(e) => error(500, &format!("{NOT_ADDED} ({e})")),
+    };
+    let stat = match &out {
+        Some(b) => Some(l.dir.write(&l.side_name, b, l.stat()).map_err(fail)?),
+        None => {
+            if let Some(s) = l.stat() {
+                l.dir.remove(&l.side_name, s).map_err(fail)?;
+            }
+            None
+        }
+    };
+    let b = out.as_deref();
+    let edits = b.and_then(|b| sidecar::read(b).ok()).map(|p| p.edits).unwrap_or_default();
+    let side = Side {
+        edits: sidecar::edits_hash(&edits),
+        stat,
+        labels: b.and_then(sidecar::labels_of),
+        over: b.map(sidecar_meta::read).unwrap_or_default(),
+    };
+    Ok((sidecar::etag(b), side))
+}
+
+fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
+    let l = kept_look(a, me, keep, v)?;
+    let kept = copy_of(&l, keep);
+    let mut others = Vec::new();
+    for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
+        let o = look(a, me, id)?;
+        others.push(copy_of(&o, id));
+    }
+    let choose: HashMap<Field, String> =
+        v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
+    let shared = sharing::Access::new(&a.store, a.auth, me).folder_people(&kept.folder);
+    let p = plan(&kept, &others, &choose, shared);
+    let added: Vec<Value> = p.added.iter().map(|x| json!({"field": x.field, "from": x.from, "replaced": x.replaced, "count": x.count})).collect();
+    let mut reply = json!({"added": added, "say": say(&p.added), "place_withheld": p.place_withheld, "etag": l.etag()});
+    let out = keep_bytes(l.bytes(), &p).map_err(|e| error(409, &format!("{NOT_ADDED} (its sidecar couldn't be merged: {e})")))?;
+    let Some(out) = out else { return Ok((reply, None)) };
+    let (etag, side) = write(&l, Some(out))?;
+    reply["etag"] = json!(etag);
+    Ok((reply, Some((l.path.clone(), side))))
+}
+
+fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
+    let l = kept_look(a, me, keep, v)?;
+    let Some((out, back, left)) = undo_bytes(l.bytes()).map_err(|e| error(409, &format!("The added details couldn't be taken out ({e}).")))? else {
+        return Ok((json!({"restored": [], "left": [], "say": "", "etag": l.etag()}), None));
+    };
+    let say = if left.is_empty() { "" } else { "Some added details were changed since, so they were left." };
+    let (etag, side) = write(&l, out)?;
+    Ok((json!({"restored": back, "left": left, "say": say, "etag": etag}), Some((l.path.clone(), side))))
+}
