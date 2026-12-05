@@ -446,8 +446,23 @@ impl Kanban {
     /// Combines someone else's newer board with this tab's unsaved edits (card #112); the result is
     /// saved again by the normal autosave. Nothing either person did is dropped.
     fn merge_in(&mut self, theirs: Board, version: String) {
-        let Some(mine) = self.board.clone() else { return self.take_board(theirs, version) };
+        let Some(mut mine) = self.board.clone() else { return self.take_board(theirs, version) };
         let base = self.base.take().unwrap_or_else(|| mine.clone());
+        // Card 94: the open card's text was copied into `mine` by commit_editor. If someone else
+        // archived or removed that card, put its old text back for the merge, so the merge cannot
+        // bring the card back; the text stays in the card window until the user chooses.
+        if let Some((_, Some(_), _, open)) = &self.editor
+            && open.uid != 0
+            && !theirs.columns.iter().any(|c| c.cards.iter().any(|k| k.uid == open.uid))
+        {
+            for column in &mut mine.columns {
+                for card in column.cards.iter_mut().filter(|k| k.uid == open.uid) {
+                    if let Some(old) = base.columns.iter().flat_map(|c| c.cards.iter()).find(|k| k.uid == open.uid) {
+                        *card = old.clone();
+                    }
+                }
+            }
+        }
         let merged = kanban_model::merge::merge(&base, &mine, &theirs);
         if !merged.conflicts.is_empty() {
             let n = merged.conflicts.len();
