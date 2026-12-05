@@ -137,11 +137,16 @@ impl Editor {
             }
             Tool::Light | Tool::Colour => {
                 let g = tool.group().unwrap_or(0);
-                knobs()
+                let mut v: Vec<String> = knobs()
                     .iter()
                     .filter(|k| GROUPS[g].2.contains(&k.key) && (k.get)(e) != 0.0)
                     .map(|k| format!("{} {}", k.label, shown(k.key == "exposure", (k.get)(e))))
-                    .collect()
+                    .collect();
+                if tool == Tool::Colour {
+                    let bands = starbase_photo_edit::BANDS.iter().zip(e.mix.0).filter(|(_, m)| !m.is_zero());
+                    v.extend(bands.map(|(b, _)| format!("Colour mix {}", b.label)));
+                }
+                v
             }
             Tool::Detail => detail_knobs()
                 .iter()
@@ -179,6 +184,9 @@ impl Editor {
                 for k in knobs().iter().filter(|k| GROUPS[g].2.contains(&k.key)) {
                     (k.set)(&mut self.edits, 0.0);
                 }
+                if tool == Tool::Colour {
+                    self.edits.mix = Default::default();
+                }
             }
             Tool::Detail => {
                 let d = Edits::default();
@@ -199,6 +207,7 @@ impl Editor {
         if self.tab != tool {
             self.tab = tool;
             self.red_eye_on = self.red_eye_on && tool == Tool::Quick;
+            self.picking = self.picking && tool == Tool::Colour;
             if let Some(s) = store {
                 s.set_setting(TOOL_SETTING, tool.name());
             }
@@ -259,7 +268,7 @@ impl Editor {
                     Tool::Quick => self.quick_panel(ui),
                     Tool::Crop => self.crop_panel(ui),
                     Tool::Light => self.group_panel(ui, 0),
-                    Tool::Colour => self.group_panel(ui, 1),
+                    Tool::Colour => self.colour_panel(ui),
                     Tool::Detail => self.detail_panel(ui),
                     Tool::Filters => self.filters_panel(ui),
                 }

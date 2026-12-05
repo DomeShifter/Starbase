@@ -90,6 +90,17 @@ const OWNED_CRS: [&str; 19] = [
     "IncrementalTint",
     "ConvertToGrayscale",
 ];
+/// One of ours: [`OWNED_CRS`] or a colour-mix field (`HueAdjustmentBlue`, `SaturationAdjustment…`,
+/// `LuminanceAdjustment…` for the eight bands).
+fn owned_crs(name: &str) -> bool {
+    OWNED_CRS.contains(&name)
+        || ["Hue", "Saturation", "Luminance"].iter().any(|w| {
+            name.strip_prefix(w)
+                .and_then(|r| r.strip_prefix("Adjustment"))
+                .is_some_and(|band| starbase_photo_edit::BANDS.iter().any(|b| b.label == band))
+        })
+}
+
 /// `crs:` bookkeeping fields that aren't edits (they don't make a sidecar "Lightroom's").
 const CRS_BOOKKEEPING: [&str; 7] =
     ["ProcessVersion", "Version", "CompatibleVersion", "HasSettings", "AlreadyApplied", "RawFileName", "CropConstrainToWarp"];
@@ -257,7 +268,7 @@ fn props<'a>(d: Node<'a, '_>) -> Vec<Prop<'a>> {
 /// carries its own), so none is ever there twice.
 fn is_ours(ns: Option<&str>, name: &str, ours_or_writing: bool) -> bool {
     ns == Some(STARBASE)
-        || (ns == Some(CRS) && (OWNED_CRS.contains(&name) || (ours_or_writing && name == "ProcessVersion")))
+        || (ns == Some(CRS) && (owned_crs(name) || (ours_or_writing && name == "ProcessVersion")))
         || (ns == Some(TIFF) && ours_or_writing && OWNED_TIFF.contains(&name))
 }
 
@@ -309,7 +320,7 @@ pub fn read_for(bytes: &[u8], geo: Option<&Geo>) -> Result<Parsed, String> {
                     }
                 }
                 Some(STARBASE) if p.name == "EditsVersion" => version = version.or(p.value),
-                Some(CRS) if OWNED_CRS.contains(&p.name) => {
+                Some(CRS) if owned_crs(p.name) => {
                     if let Some(v) = p.value {
                         crs.push((p.name.to_string(), v));
                     }
@@ -357,6 +368,10 @@ fn import_crs(crs: &[(String, String)], orientation: Option<u16>, geo: Option<&G
         "tint": int("IncrementalTint"),
     });
     let mut e: Edits = serde_json::from_value(e).unwrap_or_default();
+    for (i, band) in starbase_photo_edit::BANDS.iter().enumerate() {
+        let v = |what: &str| int(&format!("{what}Adjustment{}", band.label)) as i32;
+        e.mix.0[i] = starbase_photo_edit::MixBand { hue: v("Hue"), saturation: v("Saturation"), brightness: v("Luminance") };
+    }
     let yes = |k: &str| crs.iter().any(|(n, v)| n == k && v.trim().eq_ignore_ascii_case("true"));
     if yes("ConvertToGrayscale") {
         e.filter = Some(Filter { name: FilterName::Bw, amount: 1.0 });
@@ -426,6 +441,14 @@ fn fields(e: &Edits, g: &Geo) -> Vec<(String, String)> {
     ] {
         if v != 0 {
             out.push((format!("crs:{crs}"), format!("{v:+}")));
+        }
+    }
+    // Colour mix as Lightroom's HSL fields (the same eight bands).
+    for (band, b) in starbase_photo_edit::BANDS.iter().zip(e.mix.0) {
+        for (v, what) in [(b.hue, "Hue"), (b.saturation, "Saturation"), (b.brightness, "Luminance")] {
+            if v != 0 {
+                out.push((format!("crs:{what}Adjustment{}", band.label), format!("{v:+}")));
+            }
         }
     }
     if e.filter.is_some_and(|f| f.name == FilterName::Bw && f.amount >= 0.5) {
