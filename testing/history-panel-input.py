@@ -43,7 +43,7 @@ def poll(cond, secs=20):
 
 
 def older_row(s):
-    return sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and not t.endswith("18446744073709551615"))
+    return sorted(t for t in (s.snapshot("targets") or {}) if t.startswith("history:row-") and t != "history:row-0")  # row 0 = the file as it is now (rows are keyed by place, shared client)
 
 
 def editor(br, theme, testn, shared):
