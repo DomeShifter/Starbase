@@ -796,7 +796,7 @@ fn the_zoom_switch_and_header_sizes() {
     assert_eq!(raw_calls(&h), 2, "100 % asks for the full-size picture");
     // The full-size picture arrives, decoded, the way the decoder hands it over.
     let ctx = h.ctx.clone();
-    Editor::push(&h.state().ed.inbox, &ctx, Got::Full(Some(egui::ColorImage::new([200, 150], vec![Color32::from_rgb(90, 120, 60); 200 * 150]))));
+    Editor::push(&h.state().ed.inbox, &ctx, Got::Full(Some(egui::ColorImage::new([200, 150], vec![Color32::GRAY; 200 * 150]))));
     h.run();
     let snap = h.state().ed.test_state();
     assert_eq!((snap["zoom"].as_str(), snap["fullLoaded"].as_bool()), (Some("100"), Some(true)), "shown at 100 %: {snap}");
