@@ -1,0 +1,756 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+use super::*;
+use crate::store::{Answer, Done, Store};
+
+/// One call to the fake server: method, address, If-Match, body.
+type Call = (Method, String, Option<String>, Option<Json>);
+
+/// A server that answers from a script and remembers what it was asked.
+#[derive(Default)]
+struct Fake {
+    calls: RefCell<Vec<Call>>,
+    get: RefCell<Option<Answer>>,
+    put: RefCell<Vec<Answer>>,
+}
+
+impl Store for Fake {
+    fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
+        self.call_if(ctx, method, url, body, None, done);
+    }
+    fn call_if(&self, _ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, if_match: Option<String>, done: Done) {
+        let body = body.and_then(|b| serde_json::from_slice(&b).ok());
+        self.calls.borrow_mut().push((method, url.to_string(), if_match, body));
+        let a = match method {
+            Method::Get if url.contains("/raw") => Ok((404, Vec::new())),
+            Method::Get => self.get.borrow().clone().unwrap_or(Ok((404, Vec::new()))),
+            Method::Put => self.put.borrow_mut().pop().unwrap_or(Ok((500, Vec::new()))),
+            _ => Ok((200, br#"{"path":"ada/Pics/pic (edited).jpg","id":"x2"}"#.to_vec())),
+        };
+        done(a);
+    }
+    fn open(&self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+    fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+        Ok(())
+    }
+    fn setting(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn set_setting(&self, _: &str, _: &str) {}
+    fn has_photos(&self) -> bool {
+        true
+    }
+}
+
+struct St {
+    ed: Editor,
+    store: Backend,
+    fake: Rc<Fake>,
+    out: Vec<Outcome>,
+}
+
+fn reply(writable: bool, foreign: &[&str]) -> Answer {
+    Ok((200, json!({ "edits": {"exposure": 0.5}, "etag": "e1", "writable": writable, "foreign": foreign }).to_string().into_bytes()))
+}
+
+fn harness(get: Answer) -> Harness<'static, St> {
+    let fake = Rc::new(Fake::default());
+    *fake.get.borrow_mut() = Some(get);
+    let store = Backend(fake.clone());
+    let ctx = egui::Context::default();
+    let mut ed = Editor::open(&ctx, &store, "p1", "pic.jpg");
+    ed.set_source(&egui::ColorImage::new([64, 48], vec![Color32::from_rgb(120, 90, 60); 64 * 48]));
+    // 1/60 s a frame, so two quick clicks fit egui's 0.3 s double-click window (the default
+    // step is 0.5 s a frame).
+    let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).with_step_dt(1.0 / 60.0).build_ui_state(
+        |ui, st: &mut St| {
+            let o = st.ed.ui(ui.ctx(), &st.store);
+            if o != Outcome::Open {
+                st.out.push(o);
+            }
+        },
+        St { ed, store, fake, out: Vec::new() },
+    );
+    h.run();
+    h
+}
+
+#[test]
+fn opens_with_the_saved_edits_and_closes_clean() {
+    let mut h = harness(reply(true, &[]));
+    let st = h.state();
+    assert!(st.ed.loaded && st.ed.writable);
+    assert_eq!(st.ed.edits.exposure, 0.5);
+    assert!(!st.ed.dirty());
+    assert_eq!(st.ed.test_state()["preview"], "full");
+    let calls = st.fake.calls.borrow().iter().map(|c| c.1.clone()).collect::<Vec<_>>();
+    assert_eq!(calls, vec!["api/photos/edits/p1", "api/files/p1/raw"]);
+    h.get_by_label("Close (Esc)").click();
+    h.run();
+    assert_eq!(h.state().out, vec![Outcome::Closed], "nothing changed: closes without asking");
+}
+
+#[test]
+fn a_slider_changes_the_edits_and_a_drag_is_one_undo_step() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "contrast", "value": 30})).unwrap();
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "temperature", "value": -20})).unwrap();
+    h.run();
+    let ed = &h.state().ed;
+    assert_eq!((ed.edits.contrast, ed.edits.temperature), (30, -20));
+    assert!(ed.dirty() && ed.can_undo());
+    // A drag (pointer held) settles once, when let go.
+    let ed = &mut h.state_mut().ed;
+    ed.edits.shadows = 10;
+    ed.settle(true);
+    ed.edits.shadows = 40;
+    ed.settle(true);
+    ed.settle(false);
+    assert_eq!(ed.undo.len(), 3, "two slider commands and one drag");
+    ed.do_undo();
+    assert_eq!(ed.edits.shadows, 0);
+    assert!(ed.test_run(&c, &store, "slider", &json!({"key": "nope", "value": 1})).is_err());
+}
+
+#[test]
+fn the_shared_slider_takes_shift_arrows_and_a_double_click_resets_it() {
+    use egui::accesskit::Role;
+    let mut h = harness(reply(true, &[]));
+    h.state_mut().ed.tab = Tool::Light;
+    h.run();
+    let at = h.get_by_role_and_label(Role::Slider, "Contrast").rect().center();
+    // A press focuses it (and sets the value under the pointer); then the arrows nudge it.
+    press(&mut h, at, true);
+    press(&mut h, at, false);
+    let v0 = h.state().ed.edits.contrast;
+    h.key_press(Key::ArrowRight);
+    h.run();
+    let v1 = h.state().ed.edits.contrast;
+    assert_eq!(v1 - v0, 1, "{v0} -> {v1}");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
+    h.run();
+    let v2 = h.state().ed.edits.contrast;
+    assert_eq!(v1 - v2, 10, "Shift = ten steps: {v1} -> {v2}");
+    // Move it away from 0, then a double click puts it back.
+    for _ in 0..3 {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        h.run();
+    }
+    assert_ne!(h.state().ed.edits.contrast, 0);
+    let off = at + egui::vec2(40.0, 0.0);
+    // One frame per event (see `click_step`): a press held over many frames is not a click.
+    for _ in 0..2 {
+        click_step(&mut h, off, true);
+        click_step(&mut h, off, false);
+    }
+    h.run();
+    assert_eq!(h.state().ed.edits.contrast, 0, "double click resets");
+}
+
+/// Like `press` but one frame only: `run()` keeps stepping while the hover tip repaints, and
+/// a double click must fit in egui's 0.3 s window.
+fn click_step(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+    h.step();
+}
+
+fn press(h: &mut Harness<'static, St>, at: egui::Pos2, down: bool) {
+    h.event(egui::Event::PointerMoved(at));
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: Modifiers::NONE });
+    h.run();
+}
+
+#[test]
+fn holding_the_picture_compares_except_in_crop() {
+    let mut h = harness(reply(true, &[]));
+    h.run();
+    let at = h.state().ed.hits[2].expect("the picture is drawn").center();
+    for tab in [Tool::Light, Tool::Filters] {
+        h.state_mut().ed.tab = tab;
+        h.run();
+        let at = h.state().ed.hits[2].map_or(at, |r| r.center());
+        press(&mut h, at, true);
+        h.run();
+        assert!(h.state().ed.comparing && h.state().ed.picture_hold, "{tab:?}: held");
+        press(&mut h, at, false);
+        h.run();
+        assert!(!h.state().ed.comparing, "{tab:?}: let go");
+    }
+    h.state_mut().ed.tab = Tool::Crop;
+    h.run();
+    let at = h.state().ed.hits[2].map_or(at, |r| r.center());
+    press(&mut h, at, true);
+    h.run();
+    assert!(!h.state().ed.comparing, "no hold-compare in Crop");
+    press(&mut h, at, false);
+}
+
+#[test]
+fn question_mark_lists_the_shortcuts_and_esc_closes() {
+    let mut h = harness(reply(true, &[]));
+    h.run();
+    h.key_press(Key::Questionmark);
+    h.run();
+    assert_eq!(h.state().ed.ask, Some(Ask::Shortcuts));
+    h.run();
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().ed.ask, None);
+    assert!(h.state().out.is_empty(), "Esc closed the list, not the editor");
+}
+
+#[test]
+fn undo_and_redo_keys_belong_to_the_editor() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state_mut().ed.test_run(&c, &store, "set", &json!({"saturation": 25, "rot90": 1})).unwrap();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!((h.state().ed.edits.saturation, h.state().ed.edits.rot90), (0, 0));
+    assert!(h.state().ed.can_redo());
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    h.run();
+    assert_eq!(h.state().ed.edits.saturation, 25);
+    // Keys never reach what is behind the editor.
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert!(h.ctx.input(|i| i.events.iter().all(|e| !matches!(e, egui::Event::Key { .. }))));
+    // Hold \ to compare.
+    h.key_down(Key::Backslash);
+    h.run();
+    assert!(h.state().ed.comparing);
+    h.key_up(Key::Backslash);
+    h.run();
+    assert!(!h.state().ed.comparing);
+}
+
+#[test]
+fn sliders_share_one_scale_and_a_double_click_resets() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "exposure", "value": 0.8})).unwrap();
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "contrast", "value": 40})).unwrap();
+    h.run();
+    assert_eq!(shown(true, 0.8), "+16");
+    assert_eq!(shown(true, -5.0), "-100");
+    assert_eq!(shown(false, 40.0), "+40");
+    assert!(h.query_by_label("+0.80").is_none(), "no stops shown");
+    assert!(h.query_by_label("+16").is_some());
+    let s = h.get_all_by_role(egui::accesskit::Role::Slider).nth(1).unwrap();
+    s.click();
+    s.click();
+    h.run();
+    assert_eq!(h.state().ed.edits.contrast, 0, "double click resets");
+}
+
+#[test]
+fn a_group_reset_puts_back_only_its_group() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    for (k, v) in [("contrast", 30), ("shadows", -10), ("saturation", 25), ("tint", 5)] {
+        h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": k, "value": v})).unwrap();
+    }
+    h.run();
+    let before = h.state().ed.undo.len();
+    let snap = h.state().ed.test_state();
+    let light: Vec<&str> = snap["rail"][2]["changes"].as_array().unwrap().iter().filter_map(serde_json::Value::as_str).collect();
+    assert!(light.ends_with(&["Contrast +30", "Shadows -10"]), "the Light dot lists its changes (after any saved ones): {light:?}");
+    assert_eq!(snap["rail"][3]["changes"], json!(["Saturation +25", "Tint +5"]));
+    assert_eq!(snap["rail"][4]["changes"], json!([]), "no dot on Filters");
+    h.get_by_label("Reset Light").click();
+    h.run();
+    let e = &h.state().ed.edits;
+    assert_eq!((e.contrast, e.shadows, e.exposure), (0, 0, 0.0), "Light is back");
+    assert_eq!((e.saturation, e.tint), (25, 5), "Colour untouched");
+    assert_eq!(h.state().ed.undo.len(), before + 1, "one undo step");
+    assert!(h.state().ed.test_state()["adjust"]["groups"][0]["changed"] == false);
+    assert_eq!(h.state().ed.message.as_deref(), Some("Light put back to the original."));
+    // Undo in the strip brings Light back and the message goes.
+    h.get_by_label("Undo").click();
+    h.run();
+    assert_eq!((h.state().ed.edits.contrast, h.state().ed.edits.shadows), (30, -10), "Undo in the strip");
+    assert!(h.state().ed.message.is_none());
+    // Ctrl+Z after a reset does the same.
+    h.state_mut().ed.reset_tool(Tool::Colour);
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run();
+    assert_eq!(h.state().ed.edits.saturation, 25, "Ctrl+Z undoes a tool reset");
+    // Reset all edits lives in the panel's menu, not as a loose button.
+    assert!(h.query_by_label("Reset all edits").is_none());
+}
+
+#[test]
+fn an_arrow_key_nudges_the_focused_slider() {
+    let mut h = harness(reply(true, &[]));
+    h.run();
+    let s = h.get_all_by_role(egui::accesskit::Role::Slider).nth(1).unwrap();
+    s.focus();
+    h.run();
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert_eq!(h.state().ed.edits.contrast, 1, "one step right");
+    h.key_press(Key::ArrowLeft);
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    assert_eq!(h.state().ed.edits.contrast, -1);
+}
+
+#[test]
+fn cancel_with_changes_asks_first() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "exposure", "value": 1.0})).unwrap();
+    h.run();
+    h.get_by_label("Close (Esc)").click();
+    h.run();
+    assert_eq!(h.state().ed.ask, Some(Ask::Discard));
+    assert!(h.state().out.is_empty());
+    h.get_by_label("Keep editing").click();
+    h.run();
+    assert_eq!(h.state().ed.ask, None);
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().ed.ask, Some(Ask::Discard), "Esc is Cancel too");
+    h.get_by_label("Discard").click();
+    h.run();
+    assert_eq!(h.state().out, vec![Outcome::Closed]);
+}
+
+#[test]
+fn save_sends_if_match_and_a_conflict_offers_reload() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state().fake.put.borrow_mut().push(Ok((409, br#"{"error":"changed"}"#.to_vec())));
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "vibrance", "value": 15})).unwrap();
+    h.run();
+    h.get_by_label("Save").click();
+    h.run();
+    h.run();
+    {
+        let calls = h.state().fake.calls.borrow();
+        let put = calls.iter().find(|c| c.0 == Method::Put).unwrap();
+        assert_eq!(put.1, "api/photos/edits/p1");
+        assert_eq!(put.2.as_deref(), Some("e1"));
+        assert_eq!(put.3.as_ref().unwrap()["vibrance"], 15);
+    }
+    assert_eq!(h.state().ed.ask, Some(Ask::Conflict));
+    assert!(h.state().out.is_empty() && h.state().ed.dirty());
+    h.get_by_label("Reload").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().ed.edits.vibrance, 0, "their edits are back");
+    assert!(!h.state().ed.dirty());
+    // Saving again goes through and closes, with the new thumbnail version.
+    h.state().fake.put.borrow_mut().push(Ok((200, br#"{"etag":"e2","thumb_v":"t2"}"#.to_vec())));
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "tint", "value": 5})).unwrap();
+    h.state_mut().ed.test_run(&c, &store, "save", &json!({})).unwrap();
+    h.run();
+    assert_eq!(h.state().out, vec![Outcome::Saved(Some("t2".into()))]);
+}
+
+#[test]
+fn read_only_pictures_cannot_be_saved_and_say_why() {
+    let mut h = harness(reply(false, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "contrast", "value": 10})).unwrap();
+    h.run();
+    assert!(!h.state().ed.writable);
+    h.get_by_label_contains("can't be changed");
+    h.state_mut().ed.test_run(&c, &store, "save", &json!({})).unwrap();
+    h.run();
+    assert!(h.state().fake.calls.borrow().iter().all(|c| c.0 != Method::Put), "never sent");
+    // No server support at all: the same, with its own reason.
+    let h = harness(Ok((404, Vec::new())));
+    assert!(!h.state().ed.writable && h.state().ed.why_not.as_deref().unwrap_or("").contains("can't keep"));
+}
+
+#[test]
+fn in_photo_modes_dark_look_the_editor_paints_no_light_area() {
+    let was = crate::theme::photo_dark();
+    crate::theme::set_photo_dark(true);
+    let c = super::paint::snapshot();
+    crate::theme::set_photo_dark(was);
+    assert_eq!(c["dark"], true);
+    for k in ["page", "bars", "stage", "panel"] {
+        let h = c[k].as_str().unwrap();
+        let v = u32::from_str_radix(&h[1..], 16).unwrap();
+        let brightest = [v >> 16, (v >> 8) & 0xFF, v & 0xFF].into_iter().max().unwrap();
+        assert!(brightest < 0x40, "{k} is {h}: too light for the dark editor");
+    }
+    assert_eq!(c["stage"], "#0A0B0D", "the mockup's stage");
+    assert_eq!(c["accent"], "#8AB4F8", "the mockup's accent");
+}
+
+#[test]
+fn save_a_copy_sends_the_edits_and_never_saves_the_original() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "contrast", "value": 30})).unwrap();
+    h.state_mut().ed.test_run(&c, &store, "copy", &json!({})).unwrap();
+    h.run();
+    let calls = h.state().fake.calls.borrow().clone();
+    assert!(calls.iter().all(|c| c.0 != Method::Put), "the original's edits are not saved");
+    let post = calls.iter().find(|c| c.0 == Method::Post).expect("export asked");
+    assert_eq!(post.1, "api/photos/export/p1");
+    let body = post.3.clone().unwrap();
+    assert_eq!(body["edits"]["contrast"], json!(h.state().ed.edits.contrast), "{body}");
+    assert_eq!(body["edits"]["exposure"], 0.5);
+}
+
+#[test]
+fn open_link_after_a_copy_closes_and_hands_over_the_copy() {
+    let mut h = harness(reply(true, &[]));
+    {
+        let ed = &mut h.state_mut().ed;
+        ed.message = Some("Saved a copy as \u{201C}x.jpg\u{201D}".into());
+        ed.copy_id = Some("c9".into());
+    }
+    h.run();
+    assert_eq!(h.state().ed.test_state()["openCopyLink"], true);
+    h.get_by_label("Open").click();
+    h.run();
+    assert_eq!(h.state().ed.open_copy.as_deref(), Some("c9"));
+    assert_eq!(h.state().out, vec![Outcome::Closed]);
+}
+
+#[test]
+fn the_location_box_is_ticked_by_default() {
+    let mut h = harness(reply(true, &[]));
+    assert!(h.state().ed.strip_location, "ticked by default");
+    h.state_mut().ed.ask_copy();
+    assert_eq!(h.state().ed.test_state()["stripLocation"], true);
+}
+
+#[test]
+fn after_save_a_copy_the_original_is_clean_until_edited_again() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.run(); // the saved edits arrive first
+    h.state_mut().ed.rotate();
+    assert!(h.state().ed.dirty(), "rotated, not yet copied");
+    h.state_mut().ed.copy(&c, &store);
+    let ed = &mut h.state_mut().ed;
+    ed.logic(&c, &store); // takes the server's answer, as the next frame would
+    assert!(ed.message.as_deref().unwrap_or("").contains("Saved a copy"));
+    assert!(!ed.dirty(), "the copy has the rotation; the original is unchanged");
+    assert!(ed.unsaved(), "Save would still write it to the original");
+    ed.cancel();
+    assert!(ed.ask.is_none() && matches!(ed.outcome, Some(Outcome::Closed)), "leaving asks nothing");
+    // Another change after the copy is a change again.
+    ed.outcome = None;
+    ed.rotate();
+    assert!(ed.dirty());
+    ed.cancel();
+    assert_eq!(ed.ask, Some(Ask::Discard));
+}
+
+#[test]
+fn a_failed_copy_leaves_the_edits_dirty() {
+    let mut h = harness(reply(true, &[]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state_mut().ed.rotate();
+    h.state_mut().ed.copy(&c, &store);
+    // The fake answers 200 to every POST, so make the failure by hand.
+    h.state_mut().ed.copied = None;
+    assert!(h.state().ed.dirty());
+}
+
+#[test]
+fn darktable_edits_are_mentioned_once_before_the_first_save() {
+    let mut h = harness(reply(true, &["darktable"]));
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    h.state().fake.put.borrow_mut().push(Ok((200, br#"{"etag":"e2","thumb_v":"t2"}"#.to_vec())));
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "contrast", "value": 10})).unwrap();
+    h.state_mut().ed.test_run(&c, &store, "save", &json!({})).unwrap();
+    h.run();
+    assert_eq!(h.state().ed.ask, Some(Ask::Foreign));
+    h.get_by_label_contains("darktable");
+    h.get_by_label("Save anyway").click();
+    h.run();
+    h.run();
+    assert_eq!(h.state().out, vec![Outcome::Saved(Some("t2".into()))]);
+}
+
+#[test]
+fn tabs_and_the_crop_tools() {
+    let mut h = harness(reply(true, &[]));
+    h.get_by_label("Filters").click();
+    h.run();
+    assert_eq!(h.state().ed.tab, Tool::Filters);
+    assert_eq!(h.state().ed.filter_tex.len(), 6);
+    h.get_by_label("Sepia").click();
+    h.run();
+    assert_eq!(h.state().ed.edits.filter.map(|f| f.name), Some(FilterName::Sepia));
+    h.get_by_label("Crop").click();
+    h.run();
+    h.get_by_label("Square").click();
+    h.run();
+    let c = h.state().ed.edits.crop;
+    // 64 × 48: a square is 0.75 of the width, all of the height, in the middle.
+    assert!((c.r - c.l - 0.75).abs() < 1e-4 && (c.b - c.t - 1.0).abs() < 1e-4 && (c.l - 0.125).abs() < 1e-4, "{c:?}");
+    h.get_by_label("Rotate left (R)").click();
+    h.run();
+    assert_eq!(h.state().ed.edits.rot90, 3, "a quarter to the left");
+    h.get_by_label("Flip (H)").click();
+    h.run();
+    assert!(h.state().ed.edits.flip_h);
+    h.get_by_label("More").click();
+    h.run();
+    h.get_by_label("Reset all edits").click();
+    h.run();
+    assert!(h.state().ed.edits.is_identity());
+    let renders = h.state().ed.renders;
+    h.run();
+    h.run();
+    assert_eq!(h.state().ed.renders, renders, "nothing rendered again when nothing changed");
+}
+
+#[test]
+fn the_rail_tools_have_icons_and_keys_and_compare_toggles() {
+    let mut h = harness(reply(true, &[]));
+    for (key, tab) in
+        [(Key::C, Tool::Crop), (Key::F, Tool::Filters), (Key::A, Tool::Light), (Key::Q, Tool::Quick), (Key::O, Tool::Colour), (Key::L, Tool::Light)]
+    {
+        h.key_press(key);
+        h.run();
+        assert_eq!(h.state().ed.tab, tab, "{key:?}");
+    }
+    assert!(["auto_awesome", "crop", "light_mode", "palette", "photo_filter"].iter().all(|n| crate::icons::has(n)));
+    // The rail: one item per tool, Detail not yet (card 98 slice 2).
+    let labels: Vec<String> =
+        h.state().ed.test_state()["rail"].as_array().unwrap().iter().map(|t| t["label"].as_str().unwrap().to_string()).collect();
+    assert_eq!(labels, ["Quick fix", "Crop", "Light", "Colour", "Filters"]);
+    h.get_by_label("Quick fix").click();
+    h.run();
+    assert_eq!(h.state().ed.tab, Tool::Quick, "a click on the rail opens the tool");
+    // One click on Compare keeps the original on screen; the next click goes back.
+    h.get_by_label("Compare").click();
+    h.run();
+    h.run();
+    assert!(h.state().ed.compare_on && h.state().ed.comparing, "clicked on");
+    h.get_by_label("Compare").click();
+    h.run();
+    h.run();
+    assert!(!h.state().ed.comparing, "clicked off");
+}
+
+#[test]
+fn crop_mode_ratios_wide_tall_reset_keys_and_ruler() {
+    let mut h = harness(reply(true, &[]));
+    h.get_by_label("Crop").click();
+    h.run();
+    // The ratio list is one row each, with Wide / Tall that turns 4:3 on its side.
+    assert_eq!(h.state().ed.test_state()["crop"]["ratios"].as_array().map(Vec::len), Some(7));
+    h.get_by_label("4:3").click();
+    h.run();
+    let ratio = |h: &Harness<'_, St>| {
+        let c = h.state().ed.edits.crop;
+        let (w, hh) = h.state().ed.src.as_ref().map_or((64, 48), |s| s.dimensions());
+        ((c.r - c.l) * w as f32) / ((c.b - c.t) * hh as f32)
+    };
+    assert!((ratio(&h) - 4.0 / 3.0).abs() < 1e-3, "wide 4:3: {}", ratio(&h));
+    h.get_by_label("Tall").click();
+    h.run();
+    assert!((ratio(&h) - 3.0 / 4.0).abs() < 1e-3, "tall 4:3: {}", ratio(&h));
+    h.get_by_label("Wide").click();
+    h.run();
+    assert!((ratio(&h) - 4.0 / 3.0).abs() < 1e-3);
+    // Arrow keys nudge the box; Shift = five times as far; it stays inside the picture.
+    h.get_by_label("Tall").click();
+    h.run();
+    let l0 = h.state().ed.edits.crop.l;
+    h.key_press(Key::ArrowRight);
+    h.run();
+    let l1 = h.state().ed.edits.crop.l;
+    assert!((l1 - l0 - NUDGE).abs() < 1e-5, "{l0} -> {l1}");
+    h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+    h.run();
+    let l2 = h.state().ed.edits.crop.l;
+    assert!((l2 - l1 - 5.0 * NUDGE).abs() < 1e-5, "{l1} -> {l2}");
+    for _ in 0..40 {
+        h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowRight);
+        h.run();
+    }
+    assert!((h.state().ed.edits.crop.r - 1.0).abs() < 1e-5, "stopped at the edge");
+    // R turns left, H flips.
+    h.key_press(Key::R);
+    h.run();
+    assert_eq!(h.state().ed.edits.rot90, 3);
+    h.key_press(Key::H);
+    h.run();
+    assert!(h.state().ed.edits.flip_h);
+    // Reset crop: the full picture, and nothing else.
+    h.state_mut().ed.edits.angle = 3.0;
+    h.state_mut().ed.edits.contrast = 20;
+    let before = h.state().ed.edits.clone();
+    assert!(!before.crop.is_full());
+    h.get_by_label("Reset crop").click();
+    h.run();
+    let after = h.state().ed.edits.clone();
+    assert!(after.crop.is_full());
+    // Reset crop is the Crop tool's named Reset: it puts back every Crop change (box, straighten, turn, flip), and nothing else.
+    assert_eq!((after.rot90 % 4, after.flip_h, after.angle, after.contrast), (0, false, 0.0, before.contrast));
+    // The ruler is a slider named Straighten; its end stops are +-45.
+    h.get_by_label("Straighten").click();
+    h.run();
+    let (a0, l0) = (h.state().ed.edits.angle, h.state().ed.edits.crop.l);
+    h.key_press(Key::ArrowRight);
+    h.run();
+    assert!((h.state().ed.edits.angle - (a0.round() + 1.0)).abs() < 1e-4, "ruler Right = +1 degree");
+    assert_eq!(h.state().ed.edits.crop.l, l0, "and the box does not move");
+    h.key_press(Key::ArrowLeft);
+    h.run();
+    let back = h.state().ed.edits.angle;
+    assert!((back - a0.round()).abs() < 1e-4, "ruler Left = -1 degree: {back} from {a0}");
+}
+
+#[test]
+fn straightening_turns_the_preview_and_the_box_stays_inside() {
+    let mut h = harness(reply(true, &[]));
+    h.get_by_label("Crop").click();
+    h.run();
+    let flat = h.state().ed.preview.as_ref().map(|t| t.size()).unwrap();
+    h.state_mut().ed.edits.angle = -27.0;
+    h.run();
+    h.run();
+    let st = h.state();
+    assert_eq!(st.ed.shown.as_ref().map(|(e, _)| e.angle), Some(0.0), "the Crop preview is not straightened by the renderer");
+    let tilted = st.ed.preview.as_ref().map(|t| t.size()).unwrap();
+    // Card 105: while straightening the whole picture shows (turned on the stage), not the
+    // auto-cropped result; the frame the crop box lives in is the smaller straightened one.
+    assert_eq!(tilted, flat, "the Crop preview is the whole picture, not the auto-crop");
+    let frame = st.ed.hits[2].unwrap();
+    let mut g = super::flat(&st.ed.edits);
+    g.angle = -27.0;
+    let (sw, sh) = output_size(flat[0] as u32, flat[1] as u32, &g);
+    let want = sw as f32 / sh as f32;
+    assert!((frame.width() / frame.height() - want).abs() < 0.05, "the box frame is the straightened part: {frame:?} vs {want}");
+    let c = st.ed.edits.crop;
+    assert!(c.l >= 0.0 && c.t >= 0.0 && c.r <= 1.0 && c.b <= 1.0, "box inside the straightened picture");
+}
+
+#[test]
+fn ruler_maths_nudge_and_reset_crop_in_code() {
+    let mut e = Editor::empty("x", "x.jpg");
+    e.edits.crop = Crop { l: 0.1, t: 0.1, r: 0.5, b: 0.5 };
+    e.nudge(-0.5, 0.0);
+    assert_eq!((e.edits.crop.l, e.edits.crop.r), (0.0, 0.4), "size kept, stops at the edge");
+    e.edits.aspect = Some(Aspect::Square);
+    e.set_tall(true);
+    assert!(!e.can_turn(), "a square has no other way round");
+    e.reset_crop();
+    assert!(e.edits.crop.is_full());
+}
+
+#[test]
+fn crop_maths() {
+    let full = Crop::default();
+    let sq = fit_aspect(full, 1.0, 2.0);
+    assert!((sq.r - sq.l - 0.5).abs() < 1e-6 && (sq.b - sq.t - 1.0).abs() < 1e-6);
+    let moved = drag_crop(sq, Grab::Move, 0.9, 0.0, Some(1.0), 2.0);
+    assert!((moved.r - 1.0).abs() < 1e-6, "stays inside");
+    let smaller = drag_crop(sq, Grab::Edges(false, false, true, false), -0.1, 0.0, Some(1.0), 2.0);
+    assert!(((smaller.r - smaller.l) * 2.0 - (smaller.b - smaller.t)).abs() < 1e-5, "keeps square: {smaller:?}");
+    let free = drag_crop(full, Grab::Edges(true, true, false, false), 0.2, 0.3, None, 2.0);
+    assert_eq!((free.l, free.t, free.r, free.b), (0.2, 0.3, 1.0, 1.0));
+    let tiny = drag_crop(full, Grab::Edges(true, false, false, false), 2.0, 0.0, None, 1.0);
+    assert!(tiny.r - tiny.l >= MIN_CROP - 1e-6);
+}
+
+#[test]
+fn every_action_is_in_the_top_bar_with_its_keys() {
+    let mut h = harness(reply(true, &[]));
+    // The copy question's Size drop-down draws "\u{25BE}", which the app's own fonts have but the
+    // test harness's default fonts don't.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let c = egui::Context::default();
+    let store = h.state().store.clone();
+    // One way out, no bottom bar: no Cancel, no "Save a copy…" button.
+    assert!(h.query_by_label("Cancel").is_none() && h.query_by_label("Save a copy…").is_none());
+    for l in ["Close (Esc)", "Undo (Ctrl+Z)", "Redo (Ctrl+Shift+Z)", "Compare", "Save copy", "Save"] {
+        h.get_by_label(l);
+    }
+    assert!(h.query_by_label_contains("Unsaved").is_none(), "nothing changed yet");
+    assert_eq!(h.state().ed.test_state()["bar"]["unsavedDot"], false);
+    // Every button sits in the top bar.
+    let bar_bottom = h.get_by_label("Close (Esc)").rect().max.y + 16.0;
+    for l in ["Undo (Ctrl+Z)", "Compare", "Save copy", "Save"] {
+        assert!(h.get_by_label(l).rect().max.y <= bar_bottom, "{l} is in the top bar");
+    }
+    // Save is right of Save copy, at the right edge.
+    assert!(h.get_by_label("Save").rect().min.x > h.get_by_label("Save copy").rect().max.x);
+    h.state_mut().ed.test_run(&c, &store, "slider", &json!({"key": "tint", "value": 10})).unwrap();
+    h.run();
+    h.get_by_label_contains("Unsaved");
+    h.get_by_label("Undo (Ctrl+Z)").click();
+    h.run();
+    assert_eq!(h.state().ed.edits.tint, 0, "the top bar's Undo");
+    h.get_by_label("Redo (Ctrl+Shift+Z)").click();
+    h.run();
+    assert_eq!(h.state().ed.edits.tint, 10, "the top bar's Redo");
+    // Ctrl+Shift+S: the copy's options; Esc puts the question away.
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::S);
+    h.run();
+    assert_eq!(h.state().ed.ask, Some(Ask::Copy));
+    assert!(h.state().fake.calls.borrow().iter().all(|c| c.0 != Method::Put), "Ctrl+Shift+S doesn't save");
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().ed.ask, None);
+    // Esc with edits asks first.
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().ed.ask, Some(Ask::Discard));
+    h.get_by_label("Keep editing").click();
+    h.run();
+    // A result shows in the strip under the bar, and can be put away.
+    h.state_mut().ed.message = Some("Saved a copy as \u{201C}x.jpg\u{201D}".into());
+    h.run();
+    let strip = h.get_by_label_contains("Saved a copy as").rect();
+    assert!(strip.min.y >= bar_bottom - 16.0 && strip.max.y < bar_bottom + 48.0, "just under the bar");
+    h.get_by_label("Dismiss").click();
+    h.run();
+    assert!(h.state().ed.message.is_none());
+    // Ctrl+S saves and closes.
+    h.state().fake.put.borrow_mut().push(Ok((200, br#"{"etag":"e2","thumb_v":"t2"}"#.to_vec())));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run();
+    h.run();
+    assert!(h.state().fake.calls.borrow().iter().any(|c| c.0 == Method::Put), "Ctrl+S saves");
+    assert_eq!(h.state().out, vec![Outcome::Saved(Some("t2".into()))]);
+}
+
+#[test]
+fn esc_without_edits_closes_at_once() {
+    let mut h = harness(reply(true, &[]));
+    h.key_press(Key::Escape);
+    h.run();
+    assert_eq!(h.state().ed.ask, None);
+    assert_eq!(h.state().out, vec![Outcome::Closed]);
+}

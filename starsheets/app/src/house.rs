@@ -1106,7 +1106,7 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, current: &mut usize, labels: &[
 
 /// A row of tabs (Google's dialog tabs): text labels, the chosen one blue with a 3 px blue bar
 /// under it, a 1 px divider under the whole row. Returns true when the choice changed.
-/// Drawn with the same `tab_chrome` as `icon_tabs`: a soft hover tint, never a button frame, and a
+/// Drawn with `tab_chrome`: a soft hover tint, never a button frame, and a
 /// focus ring only for keyboard focus (a mouse click leaves none).
 pub fn tabs(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> bool {
     tabs_rects(ui, current, labels).0
@@ -1156,7 +1156,7 @@ pub fn tabs_rects(ui: &mut Ui, current: &mut usize, labels: &[&str]) -> (bool, V
     (changed, rects)
 }
 
-/// What every tab shares (`tabs`, `icon_tabs`): the hover tint on a tab that is not chosen, the blue
+/// What every tab shares (`tabs`): the hover tint on a tab that is not chosen, the blue
 /// bar under the chosen one, a focus ring only while it has keyboard focus (a click gives the focus
 /// back, so clicking never leaves a box), the `tab:<label>` target and the accessibility role.
 fn tab_chrome(ui: &mut Ui, rect: egui::Rect, r: egui::Response, on: bool, label: &str) -> egui::Response {
@@ -1181,38 +1181,6 @@ fn tab_chrome(ui: &mut Ui, rect: egui::Rect, r: egui::Response, on: bool, label:
     target(ui.ctx(), &format!("tab:{label}"), rect);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, label));
     r
-}
-
-/// Big tabs for a side panel: each is an equal share of the width with its icon above its label
-/// and the chosen one blue with a bar under it. `tabs` is (icon, label, key letter); the key is
-/// shown in the tooltip. Targeted `tab:<label>`. True when the choice changed.
-pub fn icon_tabs(ui: &mut Ui, current: &mut usize, tabs: &[(&str, &str, &str)]) -> bool {
-    let mut changed = false;
-    let w = (ui.available_width() / tabs.len().max(1) as f32).floor();
-    let row = ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (i, (icon, label, key)) in tabs.iter().enumerate() {
-            let on = i == *current;
-            let colour = if on { theme::BLUE } else { theme::text_dim() };
-            let (rect, r) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
-            let r = tab_chrome(ui, rect, r, on, label);
-            if let Some(img) = crate::icons::icon_in(icon, colour) {
-                let at = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 18.0), vec2(ICON, ICON));
-                img.fit_to_exact_size(vec2(ICON, ICON)).paint_at(ui, at);
-            }
-            let font = egui::FontId::proportional(NOTE);
-            ui.painter().text(egui::pos2(rect.center().x, rect.top() + 40.0), egui::Align2::CENTER_CENTER, label, font, colour);
-            let r = r.on_hover_text(format!("{label} ({key})"));
-            if r.clicked() && !on {
-                *current = i;
-                changed = true;
-            }
-        }
-    });
-    let r = row.response.rect;
-    ui.painter().hline(ui.max_rect().x_range(), r.bottom(), Stroke::new(1.0, theme::divider()));
-    ui.add_space(L);
-    changed
 }
 
 /// The most a menu's list may take before it scrolls: the window's height less a margin.
