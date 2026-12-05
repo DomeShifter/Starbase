@@ -1,0 +1,19 @@
+# Every app builds its version-history calls with the shared client (design crate
+# ui/version_client.rs); fails on a hand-built "/versions/" or "/history" URL in app code (card 163).
+name: Version URLs
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  urls:
+    name: No hand-built version URLs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/check-version-urls.sh
