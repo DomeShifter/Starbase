@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use egui::{CCursor, CornerRadius, EventFilter, Id, Key, Pos2, Rect, Sense, Ui, vec2};
+use egui::{CornerRadius, EventFilter, Id, Key, Pos2, Rect, Sense, Ui, text::CCursor, vec2};
 
 use super::{BODY, Layout, RichNoteOut, lay, paint, render_model};
 use crate::note::{Block, Kind, Note, Run};
@@ -461,7 +461,7 @@ impl State {
 }
 
 fn state_id(salt: &str) -> Id {
-    Id::new(("rich_note_edit", salt))
+    Id::unique(("rich_note_edit", salt))
 }
 
 /// Forget the editor's caret and undo steps (call when the card closes: another card starts clean).
@@ -552,7 +552,7 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
     let mut st = ui.ctx().data_mut(|d| d.remove_temp::<State>(id)).filter(|s| s.src == *src).unwrap_or_else(|| State::new(src));
     let width = ui.available_width().max(60.0);
     let bold_ready = crate::header::bold(ui.ctx(), BODY).family != egui::FontFamily::Proportional;
-    let key = Id::new((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value();
+    let key = Id::unique((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value();
     let mut layout = match st.layout.take() {
         Some((k, l)) if k == key => l,
         _ => lay(ui, look, &edit_lines(&st.note), width),
@@ -764,7 +764,7 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         redo,
         plain: plain(&st.note),
     };
-    st.layout = Some((Id::new((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value(), layout));
+    st.layout = Some((Id::unique((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value(), layout));
     ui.ctx().data_mut(|d| d.insert_temp(id, st));
     INFO.with(|m| m.borrow_mut().insert(salt.to_string(), info.clone()));
     info

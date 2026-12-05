@@ -286,9 +286,11 @@ fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
     let inner_h = box_h - 2.0 * house::M;
     let shown = frame.show(ui, |ui| {
         ui.set_min_size(vec2(ui.available_width(), inner_h));
-        egui::ScrollArea::vertical().id_salt("kanban_description_editor").max_height(inner_h).auto_shrink([false, false]).show(ui, |ui| {
-            starbase_design::rich_note::edit::rich_note_edit(ui, NOTE_EDIT, &mut f.card.description, look, "Add notes…", inner_h)
-        })
+        egui::ScrollArea::vertical()
+            .id_salt("kanban_description_editor")
+            .max_height(inner_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| starbase_design::rich_note::edit::rich_note_edit(ui, NOTE_EDIT, &mut f.card.description, look, "Add notes…", inner_h))
     });
     let out = shown.inner.inner;
     house::target(ui.ctx(), "kanban:card-description", shown.response.rect);
