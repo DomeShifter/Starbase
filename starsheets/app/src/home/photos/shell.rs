@@ -864,6 +864,7 @@ impl Home {
             share: icon("share"),
             folder: icon("folder"),
             play: icon("slideshow"),
+            menus: vec![icon("sort"), icon("filter_list")],
             ..Default::default()
         };
         let out = starbase_design::ui::section_head(ui, crate::theme::look(), icons, head, |_| {});

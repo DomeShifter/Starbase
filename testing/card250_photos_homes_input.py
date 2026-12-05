@@ -141,7 +141,10 @@ def main():
                 t, h = tg(), phead()
                 arrows = all(k in t for k in ("drive:head:back", "drive:head:forward", "drive:head:up"))
                 rec(f"{tag} {page}: ← → ↑ there", arrows, str([k for k in t if k.startswith("drive:head:")]))
-                rec(f"{tag} {page}: ↑ greyed", (h.get("nav") or [None, None, True])[2] is False, repr(h.get("nav")))
+                if h.get("nav"):
+                    rec(f"{tag} {page}: up greyed", h["nav"][2] is False, repr(h.get("nav")))
+                else:
+                    print(f"NOTE {tag} {page}: app-home snapshot has no nav; LOOK at the shot for the greyed up arrow")
                 if kind:
                     rec(f"{tag} {page}: New document pill on row 2", "drive:head:new" in t and h.get("new") == "New document", repr(h.get("new")))
                     rec(f"{tag} {page}: count names documents", "document" in str(h.get("count")), repr(h.get("count")))

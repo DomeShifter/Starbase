@@ -51,6 +51,8 @@ pub struct HeadIcons {
     pub folder: Option<egui::Image<'static>>,
     /// Slideshow's play icon.
     pub play: Option<egui::Image<'static>>,
+    /// One icon per [`SectionHead::menus`] pill, in order (missing = none).
+    pub menus: Vec<Option<egui::Image<'static>>>,
 }
 
 /// One thing on row 2's left, in the order given.
@@ -400,7 +402,7 @@ fn group_widths(ui: &Ui, head: &SectionHead, level: usize) -> (f32, f32) {
 pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHead, lead: impl FnOnce(&mut Ui)) -> SectionHeadOut {
     let mut out = SectionHeadOut::default();
     let mut targets: Vec<(String, Rect)> = Vec::new();
-    let HeadIcons { back, forward, up, clear, share, sort, list, grid, more, folder, play: _ } = icons;
+    let HeadIcons { back, forward, up, clear, share, sort, list, grid, more, folder, play: _, menus: menu_icons } = icons;
     let full_w = ui.available_width();
     // ---- row 1
     ui.allocate_ui_with_layout(vec2(full_w, PATH_ROW_H), egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -551,8 +553,8 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
     };
     let right_ui = |ui: &mut Ui, out: &mut SectionHeadOut, targets: &mut Vec<(String, Rect)>| {
         ui.spacing_mut().item_spacing.x = space::S;
-        for (name, label) in &head.menus {
-            let r = sort_pill(ui, look, None, label);
+        for (i, (name, label)) in head.menus.iter().enumerate() {
+            let r = sort_pill(ui, look, menu_icons.get(i).cloned().flatten(), label);
             targets.push((name.clone(), r.rect));
             out.menus.push(r);
         }
