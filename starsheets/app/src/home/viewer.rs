@@ -334,6 +334,12 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
     let now = ctx.input(|i| i.time);
     let mut open = true;
     let mut edit = false;
+    // An animated GIF or WebP plays in the browser over the picture; Edit would flatten it.
+    let moving = pm
+        .pics
+        .get(v.index())
+        .is_some_and(|p| !p.is_video() && super::animated::may_move(&p.name, &p.media) && super::animated::moves(&p.id, ctx) == Some(true));
+    let mut shown_moving = false;
     let mut menu_at: Option<Rect> = None;
     // The open album's Share dialog, asked for from the bar.
     // An album clicked in the Info panel: opened once the viewer is closed.
@@ -409,7 +415,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         if i.consume_key(Modifiers::NONE, Key::I) {
             v.info = !v.info;
         }
-        if i.consume_key(Modifiers::NONE, Key::E) && pm.guest().is_none() {
+        if i.consume_key(Modifiers::NONE, Key::E) && pm.guest().is_none() && !moving {
             edit = true;
         }
         if i.consume_key(Modifiers::NONE, Key::Home) {
@@ -561,7 +567,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 }
             }
         } else {
-            super::video::hide();
+            super::video::hide_video();
         }
         v.showing = match best.as_ref().map(|b| b.1) {
             Some(ORIGINAL) => "original",
@@ -583,11 +589,20 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                 v.pan = v.pan.clamp(-room, room);
                 let r = Rect::from_center_size(area.center() + v.pan, size);
                 painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                if moving {
+                    // The browser draws the moving picture over this still first frame.
+                    let hidden = v.menu || egui::Popup::is_any_open(ctx);
+                    super::animated::show(&super::video::raw_url(&id), r, area, ctx.pixels_per_point(), hidden);
+                    shown_moving = true;
+                }
             }
             None if is_video => {}
             None => {
                 painter.text(area.center(), egui::Align2::CENTER_CENTER, "Loading…", egui::FontId::proportional(house::BODY), house::VIEW_BAR_DIM);
             }
+        }
+        if !shown_moving {
+            super::animated::hide();
         }
         // The bar at the top: close, name and date, where we are; zoom, slideshow, download.
         let bar = Rect::from_min_size(rect.min, vec2(rect.width(), house::VIEW_BAR_HEIGHT));
@@ -600,6 +615,10 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         let rows = more_rows(guest, pm.in_library(), pm.open_album().is_some());
         let words = bar.width() >= BAR_WORDS_MIN;
         let keys = bar_keys(guest, !rows.is_empty(), raw_file.is_some(), cfg!(target_arch = "wasm32"));
+        let mut keys = keys;
+        if moving {
+            keys.retain(|k| *k != "edit");
+        }
         let slots = bar_slots(bar, &keys, words);
         let back = bar_back(bar);
         for (k, r) in &slots {
@@ -743,6 +762,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                         download(&id);
                         crate::house::toast(ctx, "Downloading the original");
                     }
+                    _ if moving => {}
                     _ => edit = true,
                 }
             } else if let Some(m) = chosen {
