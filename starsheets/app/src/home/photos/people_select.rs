@@ -150,9 +150,12 @@ impl PhotoMode {
         if go {
             let kept = choices[keep.min(choices.len() - 1)].clone();
             let ids: Vec<&str> = choices.iter().filter(|c| c.id != kept.id).map(|c| c.id.as_str()).collect();
+            let ids_owned: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
             let (words, name) = (many_done(choices.len(), &kept), kept.name.clone());
             let body = json!({"ids": ids, "into": kept.id});
-            self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| Got::Merged(v, words, name));
+            self.merge_call(ctx, store, "api/photos/people/merge".into(), body, Some("merge"), move |v| Got::Merged(v, words, name));
+            let moved: Vec<String> = ids_owned;
+            self.merge_now(&moved, &kept);
             self.alb.ppl.many.close();
         } else if cancel || close || starbase_design::typing::escape_pressed(ctx) {
             self.alb.ppl.many.keep = None;

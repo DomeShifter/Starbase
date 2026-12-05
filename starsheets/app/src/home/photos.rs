@@ -329,6 +329,8 @@ pub(super) enum Got {
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
     PersonIs(Option<String>),
+    /// A change shown at once was refused: the screen goes back, with this message (card 257).
+    PeopleFailed(String),
     /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words.
     SameRefused(i64, String),
     /// "This is also…" (people_merge.rs): the entries most like one (its id), a merge's answer
@@ -1028,6 +1030,7 @@ impl PhotoMode {
         for g in got {
             match g {
                 Got::Background(v) => self.bg = v,
+                Got::Cards(albums::Tab::People, _) if self.alb.ppl.instant.busy() => {}
                 Got::Cards(t, v) => {
                     self.alb.take_cards(t, &v);
                     if t == albums::Tab::Albums {
@@ -1046,6 +1049,7 @@ impl PhotoMode {
                     self.shell.take_described(&q, &v);
                     self.refilter();
                 }
+                Got::Opened(albums::Tab::People, ..) if self.alb.ppl.instant.busy() => {}
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
                 Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
@@ -1053,7 +1057,8 @@ impl PhotoMode {
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Looks(f, v) => self.dups.look.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
-                Got::PersonIs(id) => self.people_changed(ctx, store, id),
+                Got::PersonIs(id) => self.people_settled(ctx, store, None, id),
+                Got::PeopleFailed(m) => self.people_settled(ctx, store, Some(m), None),
                 Got::SameRefused(face, e) => {
                     self.alb.ppl.answer_refused(face);
                     self.error = Some(e);
