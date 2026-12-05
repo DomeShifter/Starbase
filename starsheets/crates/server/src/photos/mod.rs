@@ -1283,6 +1283,8 @@ impl Photos {
                 for op in chunk {
                     match op {
                         Op::Moved(from, to) => ix.moved(from, to)?,
+                        // Back on disk since the walk (a Drive move undone meanwhile, card 275): kept.
+                        Op::Removed(p) if self.store.full(p).exists() => {}
                         Op::Removed(p) => ix.remove(p)?,
                         Op::Found(p, size, mtime) => {
                             let Some((media, ok)) = media_of(p) else { continue };

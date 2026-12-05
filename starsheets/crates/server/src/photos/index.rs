@@ -582,6 +582,12 @@ impl Index {
     /// A file moved or renamed: its row (id, hash, EXIF) goes with it.
     pub fn moved(&self, from: &str, to: &str) -> rusqlite::Result<()> {
         let (folder, name) = split(to);
+        // Already followed (the Drive told Photos before the scanner saw it, card 275): the row
+        // at `to` is the picture, never dropped for a stale move.
+        let known: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE path = ?1)", params![from], |r| r.get(0))?;
+        if !known {
+            return Ok(());
+        }
         self.conn.execute("DELETE FROM photos WHERE path = ?1", params![to])?;
         self.conn.execute("UPDATE photos SET path = ?2, folder = ?3, name = ?4 WHERE path = ?1", params![from, to, folder, name])?;
         Ok(())
