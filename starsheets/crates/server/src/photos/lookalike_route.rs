@@ -254,18 +254,16 @@ pub fn edited(reason: &str) -> bool {
 
 /// Why a copy is not ticked for the Bin (None: ticked).
 pub fn why_not(can_bin: bool, in_album: bool, starred: bool, labels: bool, edits: bool, given: bool) -> Option<&'static str> {
-    if !can_bin {
-        Some("You can only view this one")
+    if !can_bin || given {
+        Some("Stays: shared with you")
     } else if in_album {
-        Some("Not ticked: in an album")
+        Some("Left: in an album")
     } else if starred {
-        Some("Not ticked: starred")
+        Some("Left: starred")
     } else if labels {
-        Some("Not ticked: has labels")
+        Some("Left: has labels")
     } else if edits {
-        Some("Not ticked: edited in Starbase")
-    } else if given {
-        Some("Not ticked: in a folder shared with you")
+        Some("Left: edited in Starbase")
     } else {
         None
     }
@@ -510,7 +508,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             j["where"] = json!(shown);
             j["best"] = json!(u == best);
             j["ticked"] = json!(ticked);
-            j["can_bin"] = json!(can_bin);
+            j["can_bin"] = json!(can_bin && !given.contains(&id));
             j["why_not"] = json!(wn);
             j["reason"] = json!(if u == best {
                 best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>())

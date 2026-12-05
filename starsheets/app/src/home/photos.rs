@@ -1507,7 +1507,8 @@ impl PhotoMode {
             }
             Some(true) => {}
         }
-        if self.alb.selected.is_empty() {
+        // In a folder the head's row 2 is the selection bar (card 250); elsewhere Photos' own.
+        if self.alb.selected.is_empty() || self.header_count.is_some() {
             self.bar_ui(ui);
             if super::LOCKED_PHOTOS_VISIBLE && self.in_library() {
                 self.locked_hint_ui(ui, store);

@@ -740,6 +740,45 @@ impl Home {
 
     /// Above the grid: the crumbs ("My files › …"), the This folder / Include subfolders switch and
     /// the count line. Library (everything) has no folder, so the switch is off there.
+    /// The selection bar's actions in a Photos folder: Share takes several pictures here; Move
+    /// and Move to bin follow the guest and Locked rules of Photos' own menu.
+    fn photo_sel_rules(&self) -> Vec<(crate::home::items::SelAct, bool, Option<&'static str>)> {
+        use super::pick::{Act, guest_may};
+        use crate::home::items::SelAct;
+        let may = |act: Act| self.photos.guest().is_none_or(|edit| guest_may(act, edit));
+        let edit = may(Act::Delete);
+        let why = (!edit).then_some(crate::home::actions::VIEW_ONLY);
+        vec![
+            (SelAct::Share, may(Act::Share), (!may(Act::Share)).then_some("You can't share these")),
+            (SelAct::Move, edit, why),
+            (SelAct::Download, true, None),
+            (SelAct::Bin, edit, why),
+        ]
+    }
+
+    /// Runs a Photos selection bar action on exactly the ticked pictures (Move to bin keeps
+    /// Photos' own note with Undo).
+    fn run_photo_sel(&mut self, ctx: &egui::Context, a: crate::home::items::SelAct) {
+        use super::pick::Act;
+        use crate::home::items::SelAct;
+        let ids = self.photos.selection();
+        if ids.is_empty() {
+            return;
+        }
+        let names: Vec<String> = self.photos.pics.iter().filter(|p| ids.contains(&p.id)).map(|p| p.name.clone()).collect();
+        self.sel_log = Some((a.name().to_string(), names));
+        match a {
+            SelAct::Share => self.photos.act(ctx, &self.store, Act::Share, ids, None),
+            SelAct::Download => self.photos.act(ctx, &self.store, Act::Download, ids, None),
+            SelAct::Bin => self.photos.act(ctx, &self.store, Act::Delete, ids, None),
+            SelAct::Move => {
+                let items: Vec<crate::home::Item> = ids.into_iter().map(crate::home::Item::File).collect();
+                let first = items[0].clone();
+                self.open_move_to(ctx, &first, items, true);
+            }
+        }
+    }
+
     fn photo_place_ui(&mut self, ui: &mut Ui) {
         self.photos.header_count = None;
         // No header row drawn: Slideshow stays reachable from the ⋮ menu.
@@ -862,7 +901,22 @@ impl Home {
             sort: None,
             view: None,
             menus: vec![("sort".into(), sort.into()), ("type".into(), types.clone())],
+            selection: None,
         };
+        // Ticked pictures (card 250): row 2 becomes the shared selection bar (Esc clears, photos.rs).
+        let sel_rules = self.photo_sel_rules();
+        let mut head = head;
+        let picked = self.photos.alb.selected.len();
+        if picked > 0 {
+            let actions = sel_rules
+                .iter()
+                .map(|&(a, enabled, tip)| {
+                    let r = starbase_design::ui::RowAction { icon: icon(a.icon()), label: a.label().into(), enabled, tip: tip.map(str::to_string) };
+                    (a.name().to_string(), r)
+                })
+                .collect();
+            head.selection = Some(starbase_design::ui::HeadSelection { count: format!("{picked} selected"), actions });
+        }
         let icons = HeadIcons {
             back: icon("arrow_back"),
             forward: icon("arrow_forward"),
@@ -901,6 +955,18 @@ impl Home {
             "wrapped": out.wrapped,
             "fold": out.fold.word(),
         });
+        if let Some(o) = self.head_shown.as_object_mut() {
+            let acts: Vec<_> = sel_rules.iter().map(|(a, on, _)| serde_json::json!({ "name": a.name(), "enabled": on })).collect();
+            let sel = if picked == 0 { serde_json::Value::Null } else { serde_json::json!({ "count": picked, "actions": acts }) };
+            o.insert("selection".into(), sel);
+            o.insert("selection_log".into(), serde_json::json!(self.sel_log));
+        }
+        if out.sel_clear {
+            self.photos.clear_selection();
+        }
+        if let Some((a, true, _)) = out.sel_action.and_then(|i| sel_rules.get(i).copied()) {
+            self.run_photo_sel(&ctx, a);
+        }
         self.photos.slideshow_in_menu = false;
         self.photos.header_count = count;
         let mut go = out.crumb;
