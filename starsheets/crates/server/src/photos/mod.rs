@@ -48,6 +48,7 @@ pub mod index;
 pub mod index_copy;
 pub mod info;
 pub mod jxl;
+pub mod keep_merge;
 pub mod library;
 pub mod locked;
 pub mod lookalike;

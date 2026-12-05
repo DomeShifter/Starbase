@@ -637,6 +637,8 @@ mod export_tests;
 mod forget_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
+#[path = "keep_merge_tests.rs"]
+mod keep_merge_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 #[path = "locked_tests.rs"]

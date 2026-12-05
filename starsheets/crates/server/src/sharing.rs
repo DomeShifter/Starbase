@@ -561,6 +561,27 @@ impl Access {
     pub fn file_shared(&self, file: &str) -> bool {
         self.files.get(file).is_some_and(Share::is_shared)
     }
+    /// Card 260: how many other people see a folder through a share of it or of a folder above
+    /// it (a link counts as at least one).
+    pub fn folder_people(&self, relpath: &str) -> usize {
+        let mut who = std::collections::HashSet::new();
+        let mut link = false;
+        let mut at = relpath.to_string();
+        loop {
+            if let Some(s) = self.folders.get(&at) {
+                who.extend(s.people.iter().map(|(u, _)| u.clone()));
+                link |= s.link != Role::None;
+            }
+            match at.rfind('/') {
+                Some(i) => at.truncate(i),
+                None => break,
+            }
+        }
+        if let Some(me) = &self.user {
+            who.remove(&me.username);
+        }
+        if link { who.len().max(1) } else { who.len() }
+    }
     pub fn folder_shared(&self, relpath: &str) -> bool {
         self.folders.get(relpath).is_some_and(Share::is_shared)
     }
