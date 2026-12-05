@@ -36,21 +36,17 @@ impl Editor {
         if self.zoom100 {
             ui.label(RichText::new("Showing 100 %: what you see is what the saved photo will look like.").size(house::NOTE).color(theme::text_dim()));
         } else {
-            let r = egui::Frame::new().fill(theme::menu_hover()).corner_radius(8).inner_margin(house::M).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new("Shown smaller than full size, so sharpening and noise are only roughly right here.")
-                        .size(house::NOTE)
-                        .color(theme::text()),
-                );
-                ui.add_space(house::S);
-                let b = ui.add(starbase_design::ui::secondary_button(&look, "View at 100 %"));
-                house::target(ui.ctx(), "photo_edit:view_100", b.rect);
-                if b.clicked() {
-                    self.zoom100 = true;
-                }
-            });
-            house::target(ui.ctx(), "photo_edit:detail_note", r.response.rect);
+            let n = starbase_design::ui::note_card(
+                ui,
+                &look,
+                "Shown smaller than full size, so sharpening and noise are only roughly right here.",
+                "View at 100 %",
+            );
+            house::target(ui.ctx(), "photo_edit:view_100", n.button.rect);
+            if n.button.clicked() {
+                self.zoom100 = true;
+            }
+            house::target(ui.ctx(), "photo_edit:detail_note", n.rect);
         }
         ui.add_space(house::S);
         let d = Edits::default();

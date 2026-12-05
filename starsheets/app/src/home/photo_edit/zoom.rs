@@ -2,14 +2,13 @@
 //! you are, and the "Fit / 100 %" switch under the picture. Only the part on screen gets Detail
 //! (plus a margin of real pixels, so it matches the saved photo exactly).
 
-use egui::{Color32, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use egui::{Color32, Rect, Sense, Ui, UiBuilder, pos2, vec2};
 use starbase_photo_edit::{Edits, Frame, RgbaImage, detail, detail_margin, render_base};
 
 use super::{Editor, to_color_image};
 use crate::house;
 
 /// The small map's width (points) and the switch's part width.
-const MAP_W: f32 = 128.0;
 const PART_W: f32 = 64.0;
 
 /// `e` without its Detail sliders: the cache key of the whole-photo base render.
@@ -123,22 +122,15 @@ impl Editor {
 
     /// The small map above the switch: the whole photo with a frame where you are. A click there
     /// moves the view to that spot.
-    fn map_ui(&mut self, ui: &mut Ui, stage: Rect, (bw, bh): (u32, u32)) {
+    fn map_ui(&mut self, ui: &mut Ui, stage: Rect, pixels: (u32, u32)) {
         let Some(tex) = &self.preview else { return };
-        let mh = (MAP_W * bh as f32 / bw.max(1) as f32).clamp(24.0, 96.0);
-        let switch_top = stage.bottom() - house::S - house::BUTTON_HEIGHT;
-        let map = Rect::from_min_size(pos2(stage.right() - house::S - MAP_W, switch_top - house::S - mh), vec2(MAP_W, mh));
-        let p = ui.painter_at(stage);
-        p.rect_filled(map.expand(3.0), 6, Color32::from_black_alpha(170));
-        p.image(tex.id(), map, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-        let k = vec2(MAP_W / bw as f32, mh / bh as f32);
+        let corner = pos2(stage.right() - house::S, stage.bottom() - 2.0 * house::S - house::BUTTON_HEIGHT);
         let [x, y, w, h] = self.view;
-        let frame = Rect::from_min_size(map.min + vec2(x as f32 * k.x, y as f32 * k.y), vec2(w as f32 * k.x, h as f32 * k.y));
-        p.rect_stroke(frame, 0, Stroke::new(1.5, Color32::WHITE), egui::StrokeKind::Inside);
-        let r = ui.interact(map, ui.scope_id().with("photo_edit_map"), Sense::click_and_drag());
-        house::target(ui.ctx(), "photo_edit:map", map);
-        if let Some(at) = r.interact_pointer_pos().filter(|_| r.clicked() || r.dragged()) {
-            let c = (at - map.min) / k;
+        let view = Rect::from_min_size(pos2(x as f32, y as f32), vec2(w as f32, h as f32));
+        let look = starbase_design::ui::Look::DARK;
+        let out = starbase_design::ui::mini_map(ui, &look, ui.scope_id().with("photo_edit_map"), corner, tex.id(), pixels, view);
+        house::target(ui.ctx(), "photo_edit:map", out.rect);
+        if let Some(c) = out.centre_on {
             self.pan = vec2(c.x - w as f32 / 2.0, c.y - h as f32 / 2.0);
             ui.ctx().request_repaint();
         }

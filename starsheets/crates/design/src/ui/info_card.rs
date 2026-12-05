@@ -22,3 +22,21 @@ pub fn info_card(ui: &mut Ui, look: &Look, label: &str, line: &str, hint: &str) 
         });
     r.response.rect
 }
+
+/// What [`note_card`] drew: the card's rectangle and its button.
+pub struct NoteCardOut {
+    pub rect: egui::Rect,
+    pub button: egui::Response,
+}
+
+/// A short note in a filled box with one button under it (card 98: the photo editor's Detail note
+/// "Shown smaller than full size…" with "View at 100 %").
+pub fn note_card(ui: &mut Ui, look: &Look, note: &str, button: &str) -> NoteCardOut {
+    let r = Frame::NONE.fill(look.hover).corner_radius(CornerRadius::same(radius::PANEL)).inner_margin(Margin::same(space::M as i8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(note).size(text::NOTE).color(look.text));
+        ui.add_space(space::S);
+        ui.add(super::secondary_button(look, button))
+    });
+    NoteCardOut { rect: r.response.rect, button: r.inner }
+}
