@@ -172,7 +172,7 @@ def run(base, testn):
                     tg = list((s.snapshot().get("targets") or {}))
                     rec(br, f"{theme}: viewer has no Upload/Download buttons", "history:upload" not in tg and "history:download" not in tg, tg)
                     rec(br, f"{theme}: viewer current row has no dots", "history:menu-0" not in tg, [x for x in tg if x.startswith("history:")])
-                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(1)
+                    reach_menu(s, "history:menu-2"); s.click_text("history:menu-2"); time.sleep(2)
                     tg = list((s.snapshot().get("targets") or {}))
                     mi = [x for x in tg if x.startswith("history:menu:")]
                     rec(br, f"{theme}: viewer older-row menu = Download only", len(mi) == 1 and "download" in mi[0].lower(), mi)
