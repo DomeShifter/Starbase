@@ -606,3 +606,62 @@ fn a_new_job_drops_old_closed_jobs_from_the_job_file() {
     assert_eq!(kept, want);
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Moves every closed job's end back past the detail window, as the job threads' sweep would
+/// find it KEEP_DETAIL seconds later.
+fn age_closed_jobs(store: &Store) {
+    let mut all = store.load_batches();
+    for r in all.values_mut().filter(|r| s(r, "state") != "running") {
+        r["ended"] = json!(now() as i64 - KEEP_DETAIL - 1);
+    }
+    store.save_json_unrelated(&store.batches_path(), &Value::Object(all)).unwrap();
+}
+
+/// Card 271: three big Bin jobs, each undone, in one server run. Every finished job kept all its
+/// ids and results (in the job file and in memory) for a day, so memory climbed job after job.
+/// Once a job's detail window has passed, only a summary stays, and its status still adds up.
+#[test]
+fn three_big_jobs_leave_only_small_summaries_behind() {
+    let (dir, store, ids) = library(1500);
+    let empty = fs::metadata(store.batches_path()).map_or(0, |m| m.len());
+    let mut jobs = Vec::new();
+    for _ in 0..3 {
+        let items = bin_by_batch(&store, &ids);
+        let back = restore_job(&store, &items);
+        run(&store, &back);
+        jobs.push(back);
+    }
+    let full = fs::metadata(store.batches_path()).unwrap().len();
+    assert!(full > 300_000, "six 1,500-item records: {full} bytes");
+    age_closed_jobs(&store);
+    store.sweep_closed();
+    let all = store.load_batches();
+    assert_eq!(all.len(), 6);
+    for r in all.values() {
+        assert!(r.as_object().unwrap().values().all(|v| !v.is_array() && !v.is_object()), "detail kept: {r}");
+    }
+    let small = fs::metadata(store.batches_path()).unwrap().len();
+    assert!(small < empty + 3_000, "job file after the sweep: {small} bytes (was {full})");
+    let last = store.batch_status(&jobs[2], &all[&jobs[2]]);
+    assert_eq!(
+        (last["state"].as_str(), last["total"].as_u64(), last["restored"].as_u64(), last["done"].as_u64()),
+        (Some("done"), Some(1500), Some(1500), Some(1500)),
+        "{last}"
+    );
+    assert_eq!(last["results"].as_array().map(Vec::len), Some(0));
+    // Everything is back where it was.
+    assert_eq!(one_place_each(&store, &ids), (0, 1500));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A job that closed moments ago keeps its detail: the watching tab's last poll reads it.
+#[test]
+fn a_just_closed_job_keeps_its_detail_through_a_sweep() {
+    let (dir, store, ids) = library(30);
+    let id = store.create_batch("ann", &ids, &Map::new()).unwrap();
+    run(&store, &id);
+    store.sweep_closed();
+    let st = store.batch_status(&id, &job(&store, &id));
+    assert_eq!((st["binned"].as_u64(), st["results"].as_array().map(Vec::len)), (Some(30), Some(30)), "{st}");
+    let _ = fs::remove_dir_all(dir);
+}

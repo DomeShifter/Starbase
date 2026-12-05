@@ -34,14 +34,50 @@ pub(crate) mod moves;
 pub(crate) const BATCH_MAX: usize = 20_000;
 /// How long a finished job's record is kept (a page reloaded later still reads its result).
 const KEEP_CLOSED: i64 = 86_400;
+/// How long a closed job keeps its full detail (every id, result and reason): the watching tab
+/// reads it in its last status poll, seconds after the end (Undo keeps its own copy of the items).
+/// After that only a summary stays (card 271: ten 6,000-file records held ~60 MB for a day).
+pub(crate) const KEEP_DETAIL: i64 = 120;
 /// Drops closed job records that ended more than [`KEEP_CLOSED`] ago (running ones always stay:
-/// a restart carries them on; Undo only needs a record while its bar shows, seconds after the
-/// end). Returns whether any went.
+/// a restart carries them on) and slims those that ended more than [`KEEP_DETAIL`] ago to a
+/// summary ([`slim`]). Returns whether any changed.
 pub(crate) fn prune_closed(all: &mut Map<String, Value>) -> bool {
-    let cutoff = now() as i64 - KEEP_CLOSED;
+    let now = now() as i64;
     let before = all.len();
-    all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > cutoff);
-    all.len() != before
+    all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > now - KEEP_CLOSED);
+    let mut changed = all.len() != before;
+    for r in all.values_mut() {
+        if s(r, "state") != "running" && r["ended"].as_i64().unwrap_or(0) <= now - KEEP_DETAIL {
+            changed |= slim(r);
+        }
+    }
+    changed
+}
+/// A closed job's record without its per-item detail: the counts its status needs stay
+/// (`total`, `ok`, `failed_n`). Returns whether anything went.
+pub(crate) fn slim(rec: &mut Value) -> bool {
+    let Some(o) = rec.as_object_mut() else { return false };
+    let len = |v: Option<&Value>| v.map_or(0, |v| v.as_array().map(Vec::len).or(v.as_object().map(Map::len)).unwrap_or(0));
+    if !o.contains_key("total") {
+        let (total, ok, failed) = (len(o.get("ids")), len(o.get("results")), len(o.get("failed")));
+        o.insert("total".into(), json!(total));
+        o.insert("ok".into(), json!(ok));
+        o.insert("failed_n".into(), json!(failed));
+    }
+    let bulky: Vec<String> = o.iter().filter(|(_, v)| v.is_array() || v.is_object()).map(|(k, _)| k.clone()).collect();
+    for k in &bulky {
+        o.remove(k);
+    }
+    !bulky.is_empty()
+}
+/// Gives memory the server freed back to the system (glibc keeps freed blocks of every thread's
+/// arena otherwise: after five 6,000-file jobs ~150 MB of the RSS was free space, card 271).
+pub(crate) fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only releases free heap pages; it takes no pointers.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 /// Pause between chunks, without the lock: other people's saves get in.
 const BETWEEN_CHUNKS: std::time::Duration = std::time::Duration::from_millis(10);
@@ -385,12 +421,40 @@ impl Store {
                     })
                 };
                 if !matches!(step, Ok(true)) {
-                    return;
+                    break;
                 }
                 let waiting = store.batches().get(&id).is_some_and(|r| r["waiting"] == json!(true));
                 std::thread::sleep(if waiting { moves::WAIT_FOR_TRANSFER } else { BETWEEN_CHUNKS });
             }
+            give_back_memory();
+            // Tests run the sweep themselves (a sleeping thread would outlive their folder).
+            #[cfg(not(test))]
+            {
+                std::thread::sleep(std::time::Duration::from_secs(KEEP_DETAIL as u64 + 1));
+                store.sweep_closed();
+            }
         });
+    }
+
+    /// Slims (and drops) closed job records that are past their time, then gives the freed memory
+    /// back: a finished job's thread calls it once its detail is no longer needed.
+    pub(crate) fn sweep_closed(&self) {
+        {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let path = self.batches_path();
+            let mut all = snap::DOCS.take(&path, || self.read_batches());
+            if prune_closed(&mut all) {
+                let all = Value::Object(all);
+                if self.save_json_unrelated(&path, &all).is_ok()
+                    && let Value::Object(all) = all
+                {
+                    snap::DOCS.put(&path, std::sync::Arc::new(all));
+                }
+            } else {
+                snap::DOCS.put(&path, std::sync::Arc::new(all));
+            }
+        }
+        give_back_memory();
     }
 
     /// At start (under the store lock): a job a restart cut off carries on from the chunk it was
@@ -464,6 +528,8 @@ impl Store {
         let results = rec["results"].as_object().unwrap_or(&none);
         // A bin job's items are file ids; a restore job's are names in the Bin.
         let key = if s(rec, "op") == "restore" { "bin" } else { "id" };
+        // A slimmed record (closed a while ago) has only its counts.
+        let n = |k: &str, live: usize| rec[k].as_u64().map_or(live, |v| v as usize);
         let mut done_results = Vec::new();
         for fid in &ids {
             if let Some(r) = results.get(fid) {
@@ -473,8 +539,9 @@ impl Store {
             }
         }
         json!({
-            "job": id, "op": rec["op"], "state": rec["state"], "total": ids.len(),
-            "done": results.len() + failed.len(), "binned": results.len(), "restored": results.len(), "moved": results.len(),
+            "job": id, "op": rec["op"], "state": rec["state"], "total": n("total", ids.len()),
+            "done": n("ok", results.len()) + n("failed_n", failed.len()), "binned": n("ok", results.len()),
+            "restored": n("ok", results.len()), "moved": n("ok", results.len()),
             "failed": ids.iter().filter_map(|f| Some(json!({key: f, "why": failed.get(f)?}))).collect::<Vec<_>>(),
             "results": done_results, "message": rec.get("message").cloned().unwrap_or(json!("")), "started": rec["started"],
         })
