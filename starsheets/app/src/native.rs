@@ -27,7 +27,7 @@ use crate::localstore::{OnDisk, Saved, launch, stem_of};
 use crate::store::{has_data, is_doc, xlsx};
 
 /// Quiet time after the last change before saving (ms), as on the web.
-const SAVE_AFTER: f64 = 1500.0;
+const SAVE_AFTER: f64 = starbase_savestate::SAVE_QUIET_MS;
 /// A save to the server that failed is tried again 2 s later, then after twice as long each
 /// time it fails again, at most every 30 s (ms).
 const RETRY_FIRST: f64 = 2_000.0;
