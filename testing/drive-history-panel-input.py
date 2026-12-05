@@ -55,8 +55,10 @@ def reach_menu(s, name):
         y = (s.snapshot().get("targets") or {}).get(name)
         if y and 0 < y[1] < 770:
             return
-        s._at(WIDTH // 2, 600)
+        s._at(WIDTH // 2, 750)  # over the rows (the sheet starts near y=470; a wheel over its tabs scrolls nothing)
         subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "80", "5"], check=True); time.sleep(0.5)
+    tg = s.snapshot().get("targets") or {}
+    print("REACH", name, tg.get(name), tg.get("panel:panel"), [(k, v) for k, v in tg.items() if k.startswith("history:")][:10]); s.shot("reach-fail")
 
 
 def load_more(s, rec, br, theme, fid, name):
@@ -77,11 +79,11 @@ def load_more(s, rec, br, theme, fid, name):
     rec(br, f"{theme}: first page is full", n0 >= 100, n0)
     y = None; reached = False
     for _ in range(60):
-        s._at(WIDTH - 150, 400)
+        s._at(WIDTH - 150, 400 if WIDTH > 640 else 750)  # narrow: over the rows of the bottom sheet
         y = (s.snapshot().get("targets") or {}).get("history:load-more")
         up = (s.snapshot().get("targets") or {}).get("history:upload")
         # Targets are CENTRES [x, y] (house::targets). The list is a 340 px area under the action row: the button centre must sit inside it.
-        if y and up and up[1] + 15 < y[1] < up[1] + 340 - 15:
+        if y and up and up[1] + 15 < y[1] < up[1] + 340 - 15 and 0 < y[1] < 780:
             reached = True; break
         subprocess.run(["xdotool", "click", "--repeat", "5", "--delay", "80", "5"], check=True); time.sleep(0.5)
     rec(br, f"{theme}: Load more reached by the wheel", reached, y)
