@@ -916,13 +916,14 @@ pub(in crate::home) mod tests {
         let mut home = seeded();
         home.view = Some(View::Mine("a".into()));
         let mut h = row_ui(home);
-        // Card 250 wording: "N items", and with subfolders on "N items, M from subfolders".
+        // Card 250 wording: "N items", and with subfolders on "N items, M from subfolders", counting
+        // what is shown (slice 2): the switch lists the 3 files, 2 of them from subfolders.
         assert!(h.query_by_label("2 items").is_some());
         assert_eq!(h.state().head_shown["chip"], "Only you");
         h.get_by_label("Include subfolders").click();
         h.run();
         assert!(h.state().scope_all);
-        assert!(h.query_by_label("5 items, 3 from subfolders").is_some());
+        assert!(h.query_by_label("3 items, 2 from subfolders").is_some());
     }
 
     /// kittest: a view-only folder greys Share and says why.
