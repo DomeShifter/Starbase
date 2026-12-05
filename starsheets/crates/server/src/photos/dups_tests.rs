@@ -140,3 +140,64 @@ async fn whole_library_and_only_mine() {
     let past = get(&app, "/api/photos/duplicates?offset=100", Some("ann"), &[]).await.json;
     assert_eq!((past["total"].clone(), past["groups"].as_array().unwrap().len()), (json!(1), 0), "{past}");
 }
+
+/// Card 261: someone who picked their own Photos folders (Settings > Folders) still sees a folder
+/// shared with them by name: it opens with its pictures (and the sidebar count), and its copy
+/// joins their Duplicates next to their own look-alike. A folder not shared with them stays shut.
+#[tokio::test]
+async fn shared_folder_opens_when_my_photos_folders_are_picked() {
+    use crate::mounts::{self, Kind, PhotosMode};
+    use crate::sharing::{self, Item};
+    let root = tmp("dups-shared-picked");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "boss", "Boss", "bosspassword").unwrap();
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let bob = auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
+    let same = jpeg(&halves(60, 40));
+    for p in ["ann/Dup/a.jpg", "ann/Private/a.jpg", "bob/Pics/b.jpg"] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &same).unwrap();
+    }
+    let _ = s.synced_index().unwrap();
+    let dup = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Dup").unwrap().0.clone();
+    sharing::update(&s, Item::Folder(&dup), "ann/Dup", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
+    // Bob's Photos covers only bob/Pics, so his Photos scope is set (James's case on the server).
+    mounts::set_photos_mode(&s, &bob, PhotosMode::Only).unwrap();
+    mounts::add_path(&s, &bob, Kind::PhotosOnly, "bob/Pics", "").unwrap();
+    assert!(mounts::photo_scope(&s, &bob).is_some());
+    let app = app_of(root, s);
+    for (u, f) in [("ann", "ann/Dup"), ("ann", "ann/Private"), ("bob", "bob/Pics")] {
+        let r = send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some(u), &[], "").await;
+        assert_eq!(r.status, 200, "{f}: {}", r.json);
+    }
+    // The shared folder opens for Bob (was 403 "You don't have access to that.") with its picture.
+    let t = Instant::now();
+    loop {
+        let g = get(&app, "/api/photos?folder=ann/Dup&sub=1", Some("bob"), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        if g.json.to_string().contains("a.jpg") {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "shared picture never listed: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    // Not shared with him: still refused.
+    assert_eq!(get(&app, "/api/photos?folder=ann/Private", Some("bob"), &[]).await.status, 403);
+    // Duplicates: his own copy and the shared one, the shared one never binnable.
+    let t = Instant::now();
+    let d = loop {
+        let g = get(&app, "/api/photos/duplicates", Some("bob"), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        if g.json["total"] == 1 {
+            break g.json;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "bob never grouped: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let photos = d["groups"][0]["photos"].as_array().unwrap();
+    assert_eq!(photos.len(), 2, "{d}");
+    assert!(!d.to_string().contains("Private"), "{d}");
+    for p in photos {
+        assert_eq!(p["can_bin"], p["where"].as_str().unwrap().starts_with("bob/"), "{d}");
+    }
+}
