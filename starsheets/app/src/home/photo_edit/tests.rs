@@ -754,3 +754,32 @@ fn esc_without_edits_closes_at_once() {
     assert_eq!(h.state().ed.ask, None);
     assert_eq!(h.state().out, vec![Outcome::Closed]);
 }
+
+#[test]
+fn pick_from_photo_finds_the_sky_switches_off_and_a_band_reset_can_be_undone() {
+    let mut h = harness(reply(true, &[]));
+    let (w, hgt) = (64usize, 48usize);
+    // Top half sky blue, bottom half a skin tone.
+    let px = (0..w * hgt).map(|i| if i / w < hgt / 2 { Color32::from_rgb(90, 150, 230) } else { Color32::from_rgb(224, 172, 140) }).collect();
+    let ed = &mut h.state_mut().ed;
+    ed.set_source(&egui::ColorImage::new([w, hgt], px));
+    ed.picking = true;
+    assert_eq!(ed.pick_at(0.5, 0.2), Some(5), "the sky picks Blue");
+    assert!(!ed.picking, "one pick switches picking off");
+    assert_eq!(ed.test_state()["mixBand"], "blue");
+    assert_eq!(ed.pick_at(0.5, 0.8).map(|i| starbase_photo_edit::BANDS[i].key), Some("orange"), "skin picks Orange");
+    ed.mix_band = 5;
+    ed.edits.mix.0[5].hue = 40;
+    ed.settle(false);
+    let before = ed.undo.len();
+    ed.reset_band(5);
+    assert!(ed.edits.mix.0[5].is_zero());
+    assert_eq!(ed.undo.len(), before + 1, "the reset is one undo step");
+    assert!(ed.message.as_deref().unwrap_or("").contains("Blue"));
+    ed.do_undo();
+    assert_eq!(ed.edits.mix.0[5].hue, 40, "Undo brings the blue change back");
+    // Resetting an untouched band does nothing.
+    let n = ed.undo.len();
+    ed.reset_band(0);
+    assert_eq!(ed.undo.len(), n);
+}

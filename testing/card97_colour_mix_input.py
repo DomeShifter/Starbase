@@ -1,18 +1,59 @@
 """Real-input check, card 97 slice 1 (Photos editor: Colour mix).
-Seed first: python3 -I testing/seed.py --url <URL> --password adapassword --set gps
+Seed first: python3 -I testing/seed.py --url <URL> --password adapassword --set sky
 Run: card97_colour_mix_input.py <URL> --browser chromium|firefox [--testn N] [--size 1280x720]
 Checks: Colour tool shows Colour mix (8 swatches, Pick from photo, band Reset, 3 sliders); a real click on
 Pick from photo then a real click on the top of the photo picks a band and switches picking off; Esc stops
 picking; a real click right of the Hue slider's middle sets that band's hue; only that band changes in the
-saved edits; the band's Reset puts it back and Undo brings it again; Save copy; reopen keeps the mix.
+saved edits AND on screen (pixel check: sky pixels change, skin/grey/red stay within
+a small tolerance); the band's Reset puts it back and Undo brings it again; Save; close and reopen keeps the mix.
 SMOKE: click into the picture, type (a key), wheel-scroll the panel, each asserted. Shots: <browser>-c97-N-*."""
-import os, subprocess, sys, time
+import os, struct, subprocess, sys, time, zlib
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 import starbase_ui as ui
 
 
 def arg(a, k, d=None):
     return a[a.index(k) + 1] if k in a else d
+
+
+def png_rgb(data):
+    """Decode an 8-bit RGB/RGBA PNG (what the browser screenshot gives) to (w, h, rows of bytes, bpp)."""
+    pos, idat, w = 8, b"", 0
+    while pos < len(data):
+        n, kind = struct.unpack(">I4s", data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b"IHDR":
+            w, h, depth, ctype = struct.unpack(">IIBB", body[:10])
+            assert depth == 8 and ctype in (2, 6), (depth, ctype)
+            bpp = 3 if ctype == 2 else 4
+        elif kind == b"IDAT":
+            idat += body
+        pos += 12 + n
+    raw, stride, rows, prev = zlib.decompress(idat), w * bpp, [], bytearray(w * bpp)
+    for y in range(h):
+        f, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        for i in range(stride):
+            a = line[i - bpp] if i >= bpp else 0
+            b, c = prev[i], (prev[i - bpp] if i >= bpp else 0)
+            if f == 1: line[i] = (line[i] + a) & 255
+            elif f == 2: line[i] = (line[i] + b) & 255
+            elif f == 3: line[i] = (line[i] + (a + b) // 2) & 255
+            elif f == 4:
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        rows.append(line); prev = line
+    return w, h, rows, bpp
+
+
+def avg(img, x, y, r=3):
+    """Mean colour of a (2r+1)^2 box around viewport point (x, y)."""
+    w, h, rows, bpp = img
+    acc = [0, 0, 0]
+    pts = [(xx, yy) for yy in range(int(y) - r, int(y) + r + 1) for xx in range(int(x) - r, int(x) + r + 1)]
+    for xx, yy in pts:
+        px = rows[min(max(yy, 0), h - 1)][min(max(xx, 0), w - 1) * bpp:]
+        for k in range(3): acc[k] += px[k]
+    return [v / len(pts) for v in acc]
 
 
 def main():
@@ -47,7 +88,7 @@ def main():
         return (ed().get("edits") or {}).get("mix") or {}
 
     S.open("drive")
-    S.hook("home:folder", path="ada/seed-gps"); time.sleep(2)
+    S.hook("home:folder", path="ada/seed-sky"); time.sleep(2)
     S.hook("home:photos", on=True); time.sleep(2.5)
     S.hook("home:photos:enable"); time.sleep(5)
     S.hook("home:photos:tab", tab="photos"); time.sleep(3)
@@ -69,16 +110,32 @@ def main():
     S.click_text("photo_edit:mix_pick"); time.sleep(0.8)
     pic = tgt("photo_edit:picture")
     psz = sz("photo_edit:picture")
-    S.click_xy(pic[0], pic[1] - psz[1] * 0.4); time.sleep(1.2)
+    dw = min(psz[0], psz[1] * 4 / 3) * 0.95
+    dh = dw * 3 / 4
+    spots = {"sky": (pic[0], pic[1] - dh * 0.3), "skin": (pic[0] - dw / 3, pic[1] + dh * 0.3),
+             "grey": (pic[0], pic[1] + dh * 0.3), "red": (pic[0] + dw / 3, pic[1] + dh * 0.3)}
+
+    def colours():
+        S.pg.mouse.move(1, 1); time.sleep(0.8)
+        img = png_rgb(S.pg.screenshot())
+        return {k: avg(img, *xy) for k, xy in spots.items()}
+
+    S.click_xy(*spots["sky"]); time.sleep(1.2)
     band = ed().get("mixBand")
-    rec("a click on the photo picks a band and switches picking off", bool(band) and ed().get("picking") is False, str(band))
+    rec("a click on the sky picks Blue and switches picking off", band == "blue" and ed().get("picking") is False, str(band))
     S.shot(f"{p}-2-picked")
 
     # Hue: real click right of the slider's middle.
+    c0 = colours()
     h = tgt("photo_edit:mix_slider:hue")
     S.click_xy(h[0] + sz("photo_edit:mix_slider:hue")[0] * 0.3, h[1]); time.sleep(1.2)
     m = mix()
     rec("hue set on the picked band only", list(m.keys()) == [band] and (m[band].get("hue") or 0) > 0, str(m))
+    c1 = colours()
+    d = {k: max(abs(a - b) for a, b in zip(c0[k], c1[k])) for k in spots}
+    print("pixels before", {k: [round(v) for v in c] for k, c in c0.items()}, "after", {k: [round(v) for v in c] for k, c in c1.items()})
+    rec("pixels: the sky changed", d["sky"] >= 12, str(d))
+    rec("pixels: skin, grey and red stayed (within 4)", max(d["skin"], d["grey"], d["red"]) <= 4, str(d))
     S.shot(f"{p}-3-hue")
 
     # The band's Reset, then Undo brings it back.
@@ -101,6 +158,13 @@ def main():
     after = tgt("photo_edit:mix_slider:brightness")
     rec("smoke: wheel over the panel is handled (no error, panel still there)", bool(after) and bool(before), f"{before} -> {after}")
 
+    # Save, close, reopen: the mix is still there.
+    kept = mix()
+    S.click_text("photo_edit:save"); time.sleep(2.5)
+    rec("saved (nothing unsaved)", ed().get("dirty") is False, str(ed().get("dirty")))
+    S.click_text("photo_edit:close"); time.sleep(1.5)
+    S.hook("home:photos:edit", open=True); time.sleep(4)
+    rec("reopen keeps the Colour mix", bool(kept) and mix() == kept, f"{kept} -> {mix()}")
     S.shot(f"{p}-4-end")
     ok = all(res) and res
     print(("ALL PASS" if ok else "SOME FAIL"), f"{sum(res)}/{len(res)}")
