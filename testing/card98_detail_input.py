@@ -85,10 +85,17 @@ def main():
     S.click_text("photo_edit:tool:detail")
     for k in DETAIL:
         before, renders = edits().get(k), ed().get("renders", 0)
-        c = tg().get(f"photo_edit:slider:{k}"); sz = (S.snapshot("target_sizes") or {}).get(f"photo_edit:slider:{k}")
+        c = tg().get(f"photo_edit:slider:{k}")
+        if c and c[1] > height - 50:  # below the window (960x640): scroll the panel until the slider is on screen
+            S._at(c[0], height - 200)
+            for _ in range(6):
+                S.pg.mouse.wheel(0, 200); time.sleep(0.5); c = tg().get(f"photo_edit:slider:{k}")
+                if c and c[1] <= height - 50: break
+        sz = (S.snapshot("target_sizes") or {}).get(f"photo_edit:slider:{k}")
         if c and sz: S.click_xy(c[0] + sz[0] * 0.3, c[1])
         rec(f"slider {k} changes the edit", S.wait_for(lambda: edits().get(k) != before, secs=5), (before, edits().get(k), c, sz))
         rec(f"slider {k} redraws the picture", S.wait_for(lambda: ed().get("renders", 0) > renders, secs=5), ed().get("renders"))
+    S._at(width - 200, 300); S.pg.mouse.wheel(0, -1500); time.sleep(0.7)
     S.shot(f"{tag}-c98d-fit")
     # 2. Fit note -> View at 100 %
     S.click_text("photo_edit:view_100")
