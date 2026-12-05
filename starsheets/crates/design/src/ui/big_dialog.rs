@@ -279,3 +279,101 @@ mod tests {
         assert_eq!(big_dialog_rect(s), (s, true), "narrow: the whole window");
     }
 }
+
+/// The save state shown left of the buttons in a [`save_footer`] (card 94). Only `Problem` uses
+/// colour; every other state is muted so a normal save never asks for attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveNote {
+    Saved,
+    Saving,
+    Offline,
+    Problem,
+    /// The main button was pressed while the changes could not be saved yet.
+    NotSavedYet,
+    /// A question above must be answered before anything is saved.
+    ChooseAbove,
+}
+
+impl SaveNote {
+    pub fn words(self) -> &'static str {
+        match self {
+            SaveNote::Saved => "All changes saved",
+            SaveNote::Saving => "Saving…",
+            SaveNote::Offline => "Not saved yet: you're offline. Keeps trying.",
+            SaveNote::Problem => "Couldn't save yet. Your text is kept here.",
+            SaveNote::NotSavedYet => "Not saved yet.",
+            SaveNote::ChooseAbove => "Not saved: choose above",
+        }
+    }
+}
+
+/// Draws the small icon of a [`SaveNote`] (14 px, drawn, no font glyph).
+fn save_note_icon(ui: &mut Ui, note: SaveNote, colour: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+    let r = 6.5;
+    let stroke = Stroke::new(1.3, colour);
+    match note {
+        SaveNote::Saving => {
+            let t = ui.input(|i| i.time) as f32 * 4.0;
+            let points: Vec<_> = (0..=16).map(|k| t + k as f32 * 0.3).map(|a| c + vec2(a.cos(), a.sin()) * r).collect();
+            p.add(egui::Shape::line(points, stroke));
+            ui.ctx().request_repaint();
+        }
+        _ => {
+            p.circle_stroke(c, r, stroke);
+            match note {
+                SaveNote::Saved => p.line(vec![c + vec2(-3.0, 0.0), c + vec2(-0.8, 2.4), c + vec2(3.2, -2.4)], stroke),
+                SaveNote::Problem => {
+                    p.line_segment([c + vec2(0.0, -3.5), c + vec2(0.0, 1.0)], stroke);
+                    p.circle_filled(c + vec2(0.0, 3.2), 0.9, colour);
+                }
+                _ => p.line_segment([c + vec2(-3.2, 0.0), c + vec2(3.2, 0.0)], stroke),
+            }
+        }
+    }
+}
+
+/// What [`save_footer`] drew.
+pub struct SaveFooterOut {
+    pub left: Option<Response>,
+    /// The save note (icon + words), for test targets.
+    pub note: Option<Rect>,
+    /// The right-hand buttons in the order given.
+    pub buttons: Vec<Response>,
+}
+
+/// A bottom row for a window that saves itself (card 94): an optional secondary button at the
+/// LEFT ("Archive card"), then at the RIGHT the save `note` and the `buttons` (label, primary),
+/// left to right. Same spacing as [`split_footer`]; buttons are never disabled.
+pub fn save_footer(ui: &mut Ui, look: &Look, left: Option<&str>, note: Option<SaveNote>, buttons: &[(&str, bool)]) -> SaveFooterOut {
+    ui.add_space(space::M);
+    let mut out = SaveFooterOut { left: None, note: None, buttons: Vec::new() };
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), size::BUTTON_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        if let Some(label) = left {
+            out.left = Some(ui.add(secondary_button(look, label)));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let mut drawn: Vec<Response> = buttons
+                .iter()
+                .rev()
+                .map(|(label, primary)| if *primary { ui.add(primary_button(look, label)) } else { ui.add(secondary_button(look, label)) })
+                .collect();
+            drawn.reverse();
+            out.buttons = drawn;
+            if let Some(note) = note {
+                let colour = if note == SaveNote::Problem { look.danger } else { look.dim };
+                let row = ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    // Right to left: the words first, then the icon to their left.
+                    ui.label(egui::RichText::new(note.words()).size(14.0).color(colour));
+                    save_note_icon(ui, note, colour);
+                });
+                out.note = Some(row.response.rect);
+            }
+        });
+    });
+    ui.add_space(space::M);
+    out
+}

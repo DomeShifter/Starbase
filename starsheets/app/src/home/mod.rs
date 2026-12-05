@@ -1174,6 +1174,13 @@ impl Home {
         self.kanban.is_some()
     }
 
+    /// Something typed on the home screen is not saved yet (an open Kanban card or board, card 94):
+    /// the browser then asks "Leave page?" before the tab closes.
+    #[cfg(target_arch = "wasm32")]
+    pub fn unsaved_work(&self) -> bool {
+        self.kanban.as_ref().is_some_and(kanban::Kanban::unsaved_work)
+    }
+
     /// Starbase Notes is showing (the browser tab then shows the Starbase Notes logo).
     #[cfg(target_arch = "wasm32")]
     pub fn in_notes(&self) -> bool {
