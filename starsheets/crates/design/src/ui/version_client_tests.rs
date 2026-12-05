@@ -149,6 +149,28 @@ fn dates_and_month_words() {
 }
 
 #[test]
+fn a_slides_reply_reads_like_the_others() {
+    // Slides' server sends `number` too; the shared reader ignores it and keys by place.
+    let p = Listing::parse(&json!({
+        "current": {"saved": 3600, "author": "ann"},
+        "versions": [
+            {"v": "v3.pptx", "number": 3, "saved": 120, "author": "bob", "name": "Final"},
+            {"v": "v2.pptx", "number": 2, "saved": 60, "author": "", "auto": "before-restore"},
+            {"v": "v1.pptx", "number": 1, "saved": 0, "summary": "Changed 2 slides"},
+            {"nov": true}
+        ],
+        "more": true,
+    }));
+    assert!(p.more && !p.can_restore, "a reply without the flag is read only");
+    assert_eq!(p.versions.iter().map(|v| v.id.as_str()).collect::<Vec<_>>(), [CURRENT, "v3.pptx", "v2.pptx", "v1.pptx"]);
+    assert_eq!(p.undo_target().map(|v| v.id.as_str()), Some("v2.pptx"));
+    let rows: Vec<_> = p.versions.iter().enumerate().map(|(i, v)| v.row(i as u64)).collect();
+    assert_eq!(rows[1].name.as_deref(), Some("Final"));
+    assert_eq!(rows[2].who, "Someone");
+    assert_eq!(rows[3].summary.as_deref(), Some("Changed 2 slides"));
+}
+
+#[test]
 fn the_size_of_each_version_is_read() {
     let l = Listing::parse(&json!({"current": {"saved": 5, "size": 3}, "versions": [{"v": "a", "saved": 3, "size": 2048}]}));
     assert_eq!(l.versions.iter().map(|v| v.size).collect::<Vec<_>>(), vec![3, 2048]);

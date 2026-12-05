@@ -428,6 +428,16 @@ pub fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
 
 /// Orientation, date, camera and place from the picture's EXIF (all optional; none = defaults).
 pub fn exif_meta(bytes: &[u8]) -> Meta {
+    exif_meta_with(bytes, true)
+}
+
+/// As [`exif_meta`], with the date taken only from a real taken date (DateTimeOriginal or
+/// DateTimeDigitized), never the saved date (DateTime): what Duplicates Keep may copy (card 260).
+pub fn exif_meta_real(bytes: &[u8]) -> Meta {
+    exif_meta_with(bytes, false)
+}
+
+fn exif_meta_with(bytes: &[u8], saved: bool) -> Meta {
     use exif::{In, Tag, Value};
     let mut m = Meta { orientation: 1, ..Meta::default() };
     let Ok(e) = exif::Reader::new().read_from_container(&mut Cursor::new(bytes)) else { return m };
@@ -448,7 +458,7 @@ pub fn exif_meta(bytes: &[u8]) -> Meta {
     }
     let when =
         [(Tag::DateTimeOriginal, Tag::OffsetTimeOriginal), (Tag::DateTimeDigitized, Tag::OffsetTimeDigitized), (Tag::DateTime, Tag::OffsetTime)];
-    m.taken = when.iter().find_map(|(t, zone)| {
+    m.taken = when[..if saved { 3 } else { 2 }].iter().find_map(|(t, zone)| {
         let d = exif::DateTime::from_ascii(text(*t)?.as_bytes()).ok()?;
         if d.year < 1800 || d.month == 0 || d.month > 12 || d.day == 0 || d.day > 31 || d.hour > 23 || d.minute > 59 || d.second > 60 {
             return None;

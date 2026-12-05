@@ -231,6 +231,9 @@ pub struct Access {
     /// Server folders given to me as "Can view" (card 116): I may look, never change.
     view_roots: Vec<String>,
     photo_root: std::sync::OnceLock<Option<Vec<crate::mounts::Root>>>,
+    /// The other accounts (card 265): inside their spaces, where they shared something with the
+    /// server's owner, the owner gets that share's role, so a view-only share stays view-only.
+    others: std::collections::HashSet<String>,
 }
 
 impl Access {
@@ -349,6 +352,11 @@ impl Access {
             private_roots,
             view_roots,
             photo_root: std::sync::OnceLock::new(),
+            others: if auth && store.spaces && user.is_some_and(|u| u.owner) {
+                auth::users(store).into_iter().map(|u| u.username).filter(|u| u.as_str() != me).collect()
+            } else {
+                Default::default()
+            },
         }
     }
 
@@ -374,8 +382,33 @@ impl Access {
     }
 
     /// Whether this is someone who can do everything (sign-in off, or the server's owner).
+    /// For files and folders use [`Access::admin_at`]: where another account shared something
+    /// with the server's owner, the owner gets that share's role (card 265).
     pub fn admin(&self) -> bool {
         !self.auth || self.user.as_ref().is_some_and(|u| u.owner)
+    }
+
+    /// The server owner's full rights at the folder `path`: everywhere, except inside another
+    /// account's space where a share naming the owner reaches it; there the owner gets exactly
+    /// that share's role, like anyone (card 265). Unshared places keep full rights, so
+    /// "Everyone's files" still opens.
+    pub fn admin_at(&self, path: &str) -> bool {
+        if !self.admin() {
+            return false;
+        }
+        !self.others.contains(crate::store::space_of(path)) || self.role_from(self.shares_above(path).cloned(), true) == Role::None
+    }
+
+    /// [`Access::admin_at`] for a file: its own share counts as well as its folders'.
+    fn admin_at_file(&self, file: &str, path: &str) -> bool {
+        if !self.admin() {
+            return false;
+        }
+        if !self.others.contains(crate::store::space_of(path)) {
+            return true;
+        }
+        let own = self.files.get(file).cloned().into_iter();
+        self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), true) == Role::None
     }
 
     /// The shares that apply at `relpath` (a folder or a file's folder) and above.
@@ -414,7 +447,7 @@ impl Access {
                 self.role_from(self.shares_above(relpath).cloned(), false)
             };
         }
-        if self.admin() {
+        if self.admin_at(relpath) {
             return Role::Owner;
         }
         if self.user.is_none() || relpath.is_empty() {
@@ -450,7 +483,7 @@ impl Access {
             let own = self.files.get(file).cloned().into_iter();
             return self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false);
         }
-        if self.admin() {
+        if self.admin() && self.file_paths.get(file).is_none_or(|p| self.admin_at_file(file, p)) {
             return Role::Owner;
         }
         let Some(path) = self.file_paths.get(file) else { return Role::None };
@@ -492,6 +525,8 @@ impl Access {
             // else only what is shared with them by name (card 246).
             return self.in_given_folder(relpath) || self.role_from(self.shares_above(relpath).cloned(), true) > Role::None;
         }
+        // The server owner still lists every folder ("Everyone's files", card 265 keeps it);
+        // what they may DO there is the share's role (folder_role / file_role).
         if self.admin() || crate::store::space_of(relpath) == self.me() {
             return true;
         }
@@ -525,6 +560,27 @@ impl Access {
     /// Whether this item has its own share (shown as a "shared" mark).
     pub fn file_shared(&self, file: &str) -> bool {
         self.files.get(file).is_some_and(Share::is_shared)
+    }
+    /// Card 260: how many other people see a folder through a share of it or of a folder above
+    /// it (a link counts as at least one).
+    pub fn folder_people(&self, relpath: &str) -> usize {
+        let mut who = std::collections::HashSet::new();
+        let mut link = false;
+        let mut at = relpath.to_string();
+        loop {
+            if let Some(s) = self.folders.get(&at) {
+                who.extend(s.people.iter().map(|(u, _)| u.clone()));
+                link |= s.link != Role::None;
+            }
+            match at.rfind('/') {
+                Some(i) => at.truncate(i),
+                None => break,
+            }
+        }
+        if let Some(me) = &self.user {
+            who.remove(&me.username);
+        }
+        if link { who.len().max(1) } else { who.len() }
     }
     pub fn folder_shared(&self, relpath: &str) -> bool {
         self.folders.get(relpath).is_some_and(Share::is_shared)
@@ -727,3 +783,7 @@ pub fn saved(store: &Store, item: Item, relpath: &str, you: Role, skipped: Vec<S
 #[cfg(test)]
 #[path = "sharing_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "owner_shares_tests.rs"]
+mod owner_shares_tests;

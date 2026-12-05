@@ -25,6 +25,8 @@ pub(in crate::home) struct FaceCard {
     pub bx: [f32; 4],
     /// The group it is (or, ignored / not a face, was) in.
     pub grp: Option<i64>,
+    /// How sure the computer is it is this person (0..100); None where the answer has none.
+    pub sure: Option<u8>,
 }
 
 /// "Same person?": face `a` (alone or in a group) looks somewhat like person `person` (face `b`).
@@ -62,6 +64,7 @@ fn face_card(f: &Json) -> Option<FaceCard> {
         v: f["v"].as_str()?.to_string(),
         bx: [n(0), n(1), n(2), n(3)],
         grp: f["grp"].as_i64(),
+        sure: f["sure"].as_u64().map(|n| n.min(100) as u8),
     })
 }
 
@@ -1554,7 +1557,7 @@ mod tests {
     use super::*;
 
     fn question(face: i64) -> Question {
-        let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None };
+        let fc = |f: i64| FaceCard { face: f, id: format!("f{f}"), v: "1".into(), bx: [0.1, 0.1, 0.2, 0.2], grp: None, sure: None };
         Question { face, person: "p1".into(), name: "Sam".into(), count: 2, a: fc(face), b: fc(100), was: [None, None], more: vec![] }
     }
 
@@ -1846,7 +1849,7 @@ mod tests {
     /// Verify of #183: an ignored group of 7 is one tile, not 7; loose faces are a tile each.
     #[test]
     fn marked_faces_are_one_tile_per_group() {
-        let f = |face: i64, grp: Option<i64>| FaceCard { face, id: "x".into(), v: "v".into(), bx: [0.0; 4], grp };
+        let f = |face: i64, grp: Option<i64>| FaceCard { face, id: "x".into(), v: "v".into(), bx: [0.0; 4], grp, sure: None };
         let list: Vec<FaceCard> = (1..=7).map(|i| f(i, Some(1))).chain([f(20, None), f(21, Some(21)), f(30, None)]).chain([f(8, Some(1))]).collect();
         let tiles = mark_groups(&list);
         assert_eq!(tiles.iter().map(Vec::len).collect::<Vec<_>>(), [8, 1, 1, 1]);
