@@ -54,6 +54,11 @@ fn serde_round_trip() {
         tint: -5,
         filter: Some(Filter { name: FilterName::Sepia, amount: 0.3 }),
         red_eye: vec![],
+        mix: {
+            let mut m = starbase_photo_edit::ColourMix::default();
+            m.0[5].hue = 25;
+            m
+        },
     };
     let s = serde_json::to_string(&e).unwrap();
     assert!(s.contains(r#""angle":-12.3"#) && s.contains(r#""aspect":"16:9""#) && s.contains(r#""v":1"#), "{s}");

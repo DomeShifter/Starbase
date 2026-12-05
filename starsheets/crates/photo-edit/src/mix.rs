@@ -95,9 +95,9 @@ pub fn nearest_band(rgb: [u8; 3]) -> usize {
 /// The two bands a hue lies between and the share of the second (smoothed, 0..1).
 fn neighbours(h: f32) -> (usize, usize, f32) {
     let n = BANDS.len();
-    for i in 0..n {
+    for (i, band) in BANDS.iter().enumerate() {
         let j = (i + 1) % n;
-        let (a, mut b) = (BANDS[i].centre, BANDS[j].centre);
+        let (a, mut b) = (band.centre, BANDS[j].centre);
         if b <= a {
             b += 360.0;
         }

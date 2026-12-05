@@ -1,3 +1,4 @@
+use super::quick::quick_fix;
 use super::*;
 use starbase_photo_edit::{BANDS, MixBand, nearest_band};
 
