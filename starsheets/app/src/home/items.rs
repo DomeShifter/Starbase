@@ -587,16 +587,8 @@ impl Home {
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
         let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
-        let head = SectionHead {
-            id: "drive".into(),
-            path: path.clone(),
-            nav,
-            clear: searching,
-            left,
-            sort: Some(sort.clone()),
-            view,
-            menus: Vec::new(),
-        };
+        let head =
+            SectionHead { id: "drive".into(), path: path.clone(), nav, clear: searching, left, sort: Some(sort.clone()), view, menus: Vec::new() };
         let icons = HeadIcons {
             back: icon("arrow_back"),
             forward: icon("arrow_forward"),
