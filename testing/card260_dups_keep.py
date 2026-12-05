@@ -111,7 +111,7 @@ def seed(s, tag, seedno):
     assert len(ids) == 3, f"not indexed: {ids}"
     cid = ids[out["Caption"][1]]
     st, j = api(s, "GET", f"/api/photos/info/{cid}")
-    st, j2 = api(s, "PUT", f"/api/photos/info/{cid}", {"title": "", "caption": "Sunset at the lake", "labels": [], "subject": "", "copyright": "", "artist": "", "licence": ""},
+    st, j2 = api(s, "PUT", f"/api/photos/info/{cid}", {"title": "", "caption": "Sunset at the lake", "labels": ["Bikes", "Family"], "subject": "", "copyright": "", "artist": "", "licence": ""},
                  headers={"If-Match": str(j.get("etag", "none"))})
     assert st == 200, f"caption save {st} {j2}"
     t0 = time.time()
@@ -185,6 +185,7 @@ def run(s, b, w, tag, seedno):
     check("look:cmp:date:0" in t and "look:cmp:date:1" in t, f"{pre}: Compare lists both dates as choices")
     check("look:cmp:notoffered" in t, f"{pre}: Compare has the 'Not offered' line (saved date of the copy with no taken date)")
     check("look:cmp:place:0" in t and "look:cmp:caption:0" in t, f"{pre}: Compare lists place and caption")
+    check("look:cmp:labels:0" in t, f"{pre}: Compare has the Labels row (chips for the labels the copies carry)")
     s.shot(f"c260-{b}-{w}-compare")
     s.click_text("look:cmp:date:1"); time.sleep(0.6)
     s.click_text("look:cmp:save")

@@ -127,8 +127,11 @@ impl PhotoMode {
         let line = "What you pick goes into the copy you keep. Picture files are never changed.";
         let best = pv.copies.first().map(|c| c.id.clone()).unwrap_or_default();
         let out = starbase_design::ui::pick_dialog(ctx, look, "photos-compare", 600.0, "Compare details", line, |ui| {
-            let head = |ui: &mut egui::Ui, name: &str, n: usize| {
+            let head = |ui: &mut egui::Ui, name: &str, icon: &str, n: usize| {
                 ui.horizontal(|ui| {
+                    if let Some(img) = crate::icons::icon_in(icon, theme::text_dim()) {
+                        ui.add(img.fit_to_exact_size(egui::vec2(18.0, 18.0)));
+                    }
                     ui.label(RichText::new(name).size(house::BODY).strong().color(theme::text()));
                     if n > 1 {
                         ui.add_space(house::L);
@@ -141,14 +144,14 @@ impl PhotoMode {
                 if opts.is_empty() {
                     continue;
                 }
-                let name = match field {
-                    "date" => "Date taken",
-                    "place" => "Place",
-                    "camera" => "Camera",
-                    "title" => "Title",
-                    _ => "Caption",
+                let (name, icon) = match field {
+                    "date" => ("Date taken", "event"),
+                    "place" => ("Place", "location_on"),
+                    "camera" => ("Camera", "photo_mode"),
+                    "title" => ("Title", "description"),
+                    _ => ("Caption", "description"),
                 };
-                head(ui, name, opts.len());
+                head(ui, name, icon, opts.len());
                 let from = |o: &kd::Opt| {
                     let mut f =
                         if o.id == best { "Best copy".to_string() } else { o.folders.iter().map(|f| kd::short(f)).collect::<Vec<_>>().join(", ") };
@@ -167,7 +170,13 @@ impl PhotoMode {
                         "place" => c.and_then(|c| kd::coords(&c.d)).filter(|x| *x != o.text).unwrap_or_default(),
                         _ => String::new(),
                     };
-                    let r = starbase_design::ui::choice_row(ui, look, on || opts.len() == 1, &main, &note, &from(o));
+                    // One value only: nothing to choose, so plain text (frames); copies that differ keep the radio.
+                    let r = if opts.len() == 1 {
+                        let added = main.starts_with("+ ");
+                        starbase_design::ui::detail_line(ui, look, &main, &note, &from(o), added.then_some(house::GREEN))
+                    } else {
+                        starbase_design::ui::choice_row(ui, look, on, &main, &note, &from(o))
+                    };
                     house::target(ctx, &format!("look:cmp:{field}:{i}"), r.rect);
                     if r.clicked() && opts.len() > 1 {
                         draft.insert(field.to_string(), o.id.clone());
@@ -184,7 +193,7 @@ impl PhotoMode {
             }
             let had = pv.copies.first().map(|c| c.d.labels.clone()).unwrap_or_default();
             if !pv.new.labels.is_empty() {
-                head(ui, "Labels", 1);
+                head(ui, "Labels", "label", 1);
                 ui.horizontal_wrapped(|ui| {
                     for (i, l) in pv.new.labels.iter().enumerate() {
                         let old = had.contains(l);

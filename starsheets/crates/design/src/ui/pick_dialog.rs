@@ -77,3 +77,24 @@ pub fn choice_row(ui: &mut Ui, look: &Look, on: bool, main: &str, note: &str, ri
     }
     resp
 }
+
+/// A plain line for a detail that has one value only (nothing to choose): the value, a quieter
+/// note after it, and where it came from at the right. `colour` (green for an added value, with
+/// the "+" the caller put in front) replaces the text colour.
+pub fn detail_line(ui: &mut Ui, look: &Look, main: &str, note: &str, right: &str, colour: Option<Color32>) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let p = ui.painter_at(rect);
+    let colour = colour.unwrap_or(look.text);
+    let g = p.layout_no_wrap(main.to_string(), egui::FontId::proportional(text::BODY), colour);
+    let x = rect.left() + 24.0;
+    let w = g.size().x;
+    p.galley(egui::pos2(x, rect.center().y - g.size().y / 2.0), g, colour);
+    let small = egui::FontId::proportional(text::NOTE);
+    if !note.is_empty() {
+        p.text(egui::pos2(x + w + space::L, rect.center().y), egui::Align2::LEFT_CENTER, note, small.clone(), look.dim);
+    }
+    if !right.is_empty() {
+        p.text(egui::pos2(rect.right() - space::L, rect.center().y), egui::Align2::RIGHT_CENTER, right, small, look.dim);
+    }
+    resp
+}
