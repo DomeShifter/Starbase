@@ -106,7 +106,7 @@ def check(browser, testn):
         got = labels()
         if "Move to bin" in got:
             menu("Move to bin")
-            ok("Bin refused with the usual message", s.wait_for(lambda: MSG in str(s.snapshot("home.error") or ""), secs=10), s.snapshot("home.error"))
+            ok("Bin refused with the usual message", s.wait_for(lambda: MSG in str((str(s.snapshot("snackbar")) + str(s.snapshot("message_bar"))) or ""), secs=10), (str(s.snapshot("snackbar")) + str(s.snapshot("message_bar"))))
             s.shot(f"{browser}-bin-refused")
         else:
             ok("menu offers no Move to bin (view-only)", "Move to bin" not in got and got, got)
@@ -119,7 +119,7 @@ def check(browser, testn):
         if "Move to…" in got:
             menu("Move to…")
             mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
-            ok("Move picker refuses a view-only file", s.wait_for(lambda: not mv() or MSG in str(mv()) or MSG in str(s.snapshot("home.error") or ""), secs=8), mv())
+            ok("Move picker refuses a view-only file", s.wait_for(lambda: not mv() or MSG in str(mv()) or MSG in str((str(s.snapshot("snackbar")) + str(s.snapshot("message_bar"))) or ""), secs=8), mv())
             s.key("Escape")
         else:
             ok("menu offers no Move (view-only)", got, got)
