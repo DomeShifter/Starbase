@@ -35,6 +35,8 @@ pub struct Version {
     pub auto: String,
     /// "Edited 14 cells"; empty for versions saved before summaries existed.
     pub summary: String,
+    /// Size of the file in bytes at this version (0 when the server did not say; Drive shows it).
+    pub size: u64,
 }
 
 impl Version {
@@ -50,6 +52,7 @@ impl Version {
             restored_from: v["restored_from"].as_i64(),
             auto: s("auto"),
             summary: s("summary"),
+            size: v["size"].as_u64().unwrap_or(0),
         }
     }
 
