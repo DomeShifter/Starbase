@@ -57,8 +57,6 @@ def reach_menu(s, name):
             return
         s._at(WIDTH // 2, 750)  # over the rows (the sheet starts near y=470; a wheel over its tabs scrolls nothing)
         subprocess.run(["xdotool", "click", "--repeat", "3", "--delay", "80", "5"], check=True); time.sleep(0.5)
-    tg = s.snapshot().get("targets") or {}
-    print("REACH", name, tg.get(name), tg.get("panel:panel"), [(k, v) for k, v in tg.items() if k.startswith("history:")][:10]); s.shot("reach-fail")
 
 
 def load_more(s, rec, br, theme, fid, name):
