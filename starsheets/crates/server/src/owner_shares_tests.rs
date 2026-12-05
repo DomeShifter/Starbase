@@ -62,7 +62,7 @@ async fn the_server_owner_gets_the_shares_role_for_what_is_shared_with_them() {
         assert_eq!(status["failed"][0]["id"], json!(plan), "{body}: {status}");
         assert!(status.to_string().contains("You can only view that."), "{body}: {status}");
     }
-    assert_eq!(app.store.load_index().get(&plan).map(String::as_str), Some("ann/Team/Plan.csv"), "ann's file untouched");
+    assert_eq!(app.store.path_of(&plan).unwrap().as_deref(), Some("ann/Team/Plan.csv"), "ann's file untouched");
 
     // Shared to edit: edit works. Not shared with them: as today, opens and can be managed.
     assert!(send(&app, &ip, "PUT", &format!("/api/files/{doc}"), &boss, &[], b"b\n".to_vec()).await.status < 300, "edit share");
