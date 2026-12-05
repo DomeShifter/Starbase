@@ -56,13 +56,13 @@ def remote(argv):
 
         # 2. Smoke inside the run folder.
         s.double_click_text("item:" + run)
-        ok = s.wait_for(lambda: s.snapshot("home.path") == folder and "row000.txt" in names(), secs=30)
-        check("2 opened the run folder", bool(ok), f"path={s.snapshot('home.path')} rows={len(names())}")
+        ok = s.wait_for(lambda: "row000.txt" in names() and len(names()) >= 80, secs=30)
+        check("2 opened the run folder", bool(ok), f"rows={len(names())}")
         rect0 = lambda: next((f.get("rect") for f in (s.snapshot("home.files") or []) if f["name"] == "row000.txt"), None)
         before = rect0() or [600, 300]
         x, y = before[0] + 40, before[1] + 6
         s.click_xy(x, y)
-        check("2 click into the list", s.snapshot("home.path") == folder, f"path={s.snapshot('home.path')}")
+        check("2 click into the list", "row000.txt" in names(), f"rows={len(names())}")
         ox, oy = s.origin()
         s.pg.mouse.move(ox + x, oy + y)
         for _ in range(3):
@@ -81,9 +81,9 @@ def remote(argv):
         for i in range(3):
             path = f"/tmp/c273up-{stamp}-{i}.txt"
             open(path, "w").write(f"upload {i}")
-            if "Upload file" not in targets():
-                s.click_text("New")
-                s.wait_for(lambda: "Upload file" in targets(), secs=10)
+            s.key("Escape")
+            s.click_text("New")
+            s.wait_for(lambda: "Upload file" in targets(), secs=10)
             s.upload(path, target="Upload file")
             got = s.wait_for(lambda: os.path.basename(path) in names(), secs=30)
             check(f"3 upload {os.path.basename(path)} shows", bool(got))

@@ -2424,32 +2424,32 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         Value::Array(a) => a,
         _ => Vec::new(),
     }
-        .into_iter()
-        .filter_map(|mut f| {
-            let id = f["id"].as_str()?.to_string();
-            if !a.file_listed(&id) {
-                return None;
-            }
-            let folder = f["folder"].as_str().unwrap_or("").to_string();
-            f["owner"] = json!(store::space_of(&folder));
-            f["role"] = json!(a.file_role(&id).name());
-            f["starred"] = json!(starred.contains(&format!("f:{id}")));
-            f["shared"] = json!(a.file_shared(&id));
-            if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
-                f["sharing"] = mine;
-            }
-            if let Some(by) = changed.get(&id) {
-                f["changed_by"] = by.clone();
-            }
-            if let Some(t) = opened.get(&id) {
-                f["opened"] = t.clone();
-            }
-            if let Some(by) = mentioned.get(&id).and_then(|m| m.get("by")) {
-                f["mentioned_by"] = by.clone();
-            }
-            Some(f)
-        })
-        .collect();
+    .into_iter()
+    .filter_map(|mut f| {
+        let id = f["id"].as_str()?.to_string();
+        if !a.file_listed(&id) {
+            return None;
+        }
+        let folder = f["folder"].as_str().unwrap_or("").to_string();
+        f["owner"] = json!(store::space_of(&folder));
+        f["role"] = json!(a.file_role(&id).name());
+        f["starred"] = json!(starred.contains(&format!("f:{id}")));
+        f["shared"] = json!(a.file_shared(&id));
+        if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
+            f["sharing"] = mine;
+        }
+        if let Some(by) = changed.get(&id) {
+            f["changed_by"] = by.clone();
+        }
+        if let Some(t) = opened.get(&id) {
+            f["opened"] = t.clone();
+        }
+        if let Some(by) = mentioned.get(&id).and_then(|m| m.get("by")) {
+            f["mentioned_by"] = by.clone();
+        }
+        Some(f)
+    })
+    .collect();
     let folders: Vec<String> = v["folders"]
         .as_array()
         .cloned()
