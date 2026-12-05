@@ -203,6 +203,7 @@ def run(browser, width, theme, photos, testn):
               step("reload 1500")
               d = seed_fast("Reload", N); show(d)  # 1500 ended before the reloaded page asked (r3): only a running job comes back
               select_all(N); s.key("Delete", settle=0.2)
+              s.wait_for(lambda: bool(job().get('id')) and job().get('state') == 'running', secs=15, every=0.1)  # the server must have named the job before the page goes
               s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000); time.sleep(2)
               ok("reload: the bar comes back", s.wait_for(lambda: job().get("reloaded") is True, secs=30), job())
               s.shot(f"{tag}-reloaded")
