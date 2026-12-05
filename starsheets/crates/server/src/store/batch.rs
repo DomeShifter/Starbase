@@ -34,6 +34,15 @@ pub(crate) mod moves;
 pub(crate) const BATCH_MAX: usize = 20_000;
 /// How long a finished job's record is kept (a page reloaded later still reads its result).
 const KEEP_CLOSED: i64 = 86_400;
+/// Drops closed job records that ended more than [`KEEP_CLOSED`] ago (running ones always stay:
+/// a restart carries them on; Undo only needs a record while its bar shows, seconds after the
+/// end). Returns whether any went.
+pub(crate) fn prune_closed(all: &mut Map<String, Value>) -> bool {
+    let cutoff = now() as i64 - KEEP_CLOSED;
+    let before = all.len();
+    all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > cutoff);
+    all.len() != before
+}
 /// Pause between chunks, without the lock: other people's saves get in.
 const BETWEEN_CHUNKS: std::time::Duration = std::time::Duration::from_millis(10);
 
@@ -55,14 +64,39 @@ impl Store {
     fn batches_path(&self) -> PathBuf {
         self.meta().join("batches.json")
     }
-    pub(crate) fn load_batches(&self) -> Map<String, Value> {
+    fn read_batches(&self) -> Map<String, Value> {
+        #[cfg(test)]
+        snap::DOC_READS.with(|c| c.set(c.get() + 1));
         self.load_json(&self.batches_path())
     }
-    /// The job record decides nobody's view: the permission count stays put.
+    /// Every job, from memory (the file is parsed again only when something else wrote it).
+    fn batches(&self) -> std::sync::Arc<Map<String, Value>> {
+        snap::DOCS.get(&self.batches_path(), || self.read_batches())
+    }
+    /// One job's record.
+    fn batch_rec(&self, id: &str) -> Option<Value> {
+        self.batches().get(id).cloned()
+    }
+    pub(crate) fn load_batches(&self) -> Map<String, Value> {
+        (*self.batches()).clone()
+    }
+    /// The job record decides nobody's view: the permission count stays put. Written through
+    /// to the file at once; the copy in memory is changed in place, not parsed again.
     fn save_batch(&self, id: &str, rec: &Value) -> io::Result<()> {
-        let mut all = self.load_batches();
+        let path = self.batches_path();
+        let mut all = snap::DOCS.take(&path, || self.read_batches());
+        if !all.contains_key(id) {
+            // A new job: drop old closed ones, so the file (and every parse of it) stays small on a
+            // server that runs for weeks (it was only pruned at start: 3.8 MB on a test server).
+            prune_closed(&mut all);
+        }
         all.insert(id.to_string(), rec.clone());
-        self.save_json_unrelated(&self.batches_path(), &Value::Object(all))
+        let all = Value::Object(all);
+        self.save_json_unrelated(&path, &all)?;
+        if let Value::Object(all) = all {
+            snap::DOCS.put(&path, std::sync::Arc::new(all));
+        }
+        Ok(())
     }
 
     /// Records a new Bin job for `ids` (under the store lock); `refused` = {id: why} for the ids
@@ -97,7 +131,7 @@ impl Store {
 
     /// One chunk of job `id`, under the store lock. Ok(true) = more to do.
     pub(crate) fn batch_step(&self, id: &str) -> io::Result<bool> {
-        let Some(mut rec) = self.load_batches().remove(id) else { return Ok(false) };
+        let Some(mut rec) = self.batch_rec(id) else { return Ok(false) };
         if s(&rec, "state") != "running" {
             return Ok(false);
         }
@@ -345,7 +379,7 @@ impl Store {
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
                     store.batch_step(&id).inspect_err(|e| {
                         eprintln!("batch {id}: stopped: {e}");
-                        if let Some(rec) = store.load_batches().remove(&id) {
+                        if let Some(rec) = store.batch_rec(&id) {
                             let _ = store.close_batch(&id, rec, "failed", &format!("Something went wrong: {e}."));
                         }
                     })
@@ -353,7 +387,7 @@ impl Store {
                 if !matches!(step, Ok(true)) {
                     return;
                 }
-                let waiting = store.load_batches().get(&id).is_some_and(|r| r["waiting"] == json!(true));
+                let waiting = store.batches().get(&id).is_some_and(|r| r["waiting"] == json!(true));
                 std::thread::sleep(if waiting { moves::WAIT_FOR_TRANSFER } else { BETWEEN_CHUNKS });
             }
         });
@@ -365,10 +399,7 @@ impl Store {
     /// Old closed records are dropped.
     pub fn recover_batches(&self) {
         let mut all = self.load_batches();
-        let cutoff = now() as i64 - KEEP_CLOSED;
-        let before = all.len();
-        all.retain(|_, r| s(r, "state") == "running" || r["ended"].as_i64().unwrap_or(0) > cutoff);
-        if all.len() != before {
+        if prune_closed(&mut all) {
             let _ = self.save_json_unrelated(&self.batches_path(), &Value::Object(all.clone()));
         }
         for (id, mut rec) in all {
@@ -428,8 +459,9 @@ impl Store {
 
     fn batch_status(&self, id: &str, rec: &Value) -> Value {
         let ids = ids_of(rec, "ids");
-        let failed = rec["failed"].as_object().cloned().unwrap_or_default();
-        let results = rec["results"].as_object().cloned().unwrap_or_default();
+        let none = Map::new();
+        let failed = rec["failed"].as_object().unwrap_or(&none);
+        let results = rec["results"].as_object().unwrap_or(&none);
         // A bin job's items are file ids; a restore job's are names in the Bin.
         let key = if s(rec, "op") == "restore" { "bin" } else { "id" };
         let mut done_results = Vec::new();
@@ -505,16 +537,16 @@ impl Store {
                 Ok(Reply::Json(json!({"job": id, "total": ids.len()}), 202))
             }
             ([], "GET") => {
-                let all = self.load_batches();
+                let all = self.batches();
                 ok(Value::Array(all.iter().filter(|(_, r)| s(r, "who") == who).map(|(id, r)| self.batch_status(id, r)).collect()))
             }
             ([id], "GET") => {
-                let all = self.load_batches();
+                let all = self.batches();
                 let r = all.get(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
                 ok(self.batch_status(id, r))
             }
             ([id, c], "POST") if c == "cancel" => {
-                let mut r = self.load_batches().remove(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
+                let mut r = self.batch_rec(id.as_str()).filter(|r| s(r, "who") == who).ok_or_else(|| Bad::new(404, "no such job"))?;
                 if s(&r, "state") != "running" {
                     return Err(Bad::new(409, "It has already finished."));
                 }

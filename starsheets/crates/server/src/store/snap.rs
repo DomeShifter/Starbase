@@ -9,52 +9,104 @@
 //!   again. That costs one `stat`, not a walk.
 //! - Files added or removed outside Starbase are picked up by the Drive list (which walks anyway)
 //!   and by a background walk every few minutes ([`super::Store::rewalk`]).
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::SystemTime;
 
+use serde_json::{Map, Value};
+
 use super::Index;
 
 type Stamp = (u64, Option<SystemTime>);
-/// Each id file's map in memory, with the file stamp it was read at.
-type Maps = HashMap<PathBuf, (Stamp, Arc<Index>)>;
-static MAPS: LazyLock<Mutex<Maps>> = LazyLock::new(Default::default);
+
+/// Files kept in memory, each with the file stamp it was read at.
+pub(super) struct Cache<T>(Mutex<BTreeMap<PathBuf, (Stamp, Arc<T>)>>);
+
+/// The id maps.
+static MAPS: Cache<Index> = Cache::new();
+/// The Bin/Move/Restore jobs (`batches.json`): every chunk of a job and every status poll needs
+/// one record, and re-parsing the whole file (every job's ids and results, megabytes after a few
+/// big jobs) each time, on many threads, ran the server out of memory (card 189).
+pub(super) static DOCS: Cache<Map<String, Value>> = Cache::new();
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread parsed a file into [`DOCS`] (tests: a job reads its file once).
+    pub(super) static DOC_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 fn stamp(path: &Path) -> Option<Stamp> {
     fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
 }
 
+impl<T> Cache<T> {
+    const fn new() -> Self {
+        Cache(Mutex::new(BTreeMap::new()))
+    }
+    fn lock(&self) -> std::sync::MutexGuard<'_, BTreeMap<PathBuf, (Stamp, Arc<T>)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The copy of `path`, from memory when the file has not changed since; `read` loads it.
+    pub(super) fn get(&self, path: &Path, read: impl FnOnce() -> T) -> Arc<T> {
+        let now = stamp(path);
+        if let Some((s, v)) = self.lock().get(path)
+            && Some(*s) == now
+        {
+            return v.clone();
+        }
+        let v = Arc::new(read());
+        // The stamp read before the file was: a write racing the read leaves a stamp that no
+        // longer matches, so the next call reads again rather than trusting a half-old copy.
+        if let Some(s) = now {
+            self.lock().insert(path.to_path_buf(), (s, v.clone()));
+        }
+        v
+    }
+
+    /// The copy of `path` to change and write back: taken out of memory (no copy is made unless
+    /// a reader still holds it), loaded by `read` when the file changed.
+    pub(super) fn take(&self, path: &Path, read: impl FnOnce() -> T) -> T
+    where
+        T: Clone,
+    {
+        let now = stamp(path);
+        match self.lock().remove(path) {
+            Some((s, v)) if Some(s) == now => Arc::unwrap_or_clone(v),
+            _ => read(),
+        }
+    }
+
+    /// `v` was just written to `path`: remember it under the file's new stamp.
+    pub(super) fn put(&self, path: &Path, v: Arc<T>) {
+        let mut all = self.lock();
+        match stamp(path) {
+            Some(s) => all.insert(path.to_path_buf(), (s, v)),
+            None => all.remove(path),
+        };
+    }
+
+    fn forget(&self, path: &Path) {
+        self.lock().remove(path);
+    }
+}
+
 /// The map saved at `path`, from memory when the file has not changed since; `read` loads it.
 pub(super) fn get(path: &Path, read: impl FnOnce() -> Index) -> Arc<Index> {
-    let now = stamp(path);
-    if let Some((s, map)) = MAPS.lock().unwrap_or_else(|e| e.into_inner()).get(path)
-        && Some(*s) == now
-    {
-        return map.clone();
-    }
-    let map = Arc::new(read());
-    // The stamp read before the file was: a write racing the read leaves a stamp that no longer
-    // matches, so the next call reads again rather than trusting a half-old copy.
-    if let Some(s) = now {
-        MAPS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (s, map.clone()));
-    }
-    map
+    MAPS.get(path, read)
 }
 
 /// `map` was just written to `path`: remember it under the file's new stamp.
 pub(super) fn put(path: &Path, map: Index) {
-    let mut maps = MAPS.lock().unwrap_or_else(|e| e.into_inner());
-    match stamp(path) {
-        Some(s) => maps.insert(path.to_path_buf(), (s, Arc::new(map))),
-        None => maps.remove(path),
-    };
+    MAPS.put(path, Arc::new(map));
 }
 
 /// Something else was written to `path`: forget the copy (the next read loads the file).
 pub(super) fn forget(path: &Path) {
-    MAPS.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+    MAPS.forget(path);
+    DOCS.forget(path);
 }
 
 /// `STARBASE_TIMING=1`: one line per whole-tree walk, to see how often and how slow they are.
