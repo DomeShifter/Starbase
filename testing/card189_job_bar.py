@@ -199,7 +199,12 @@ def run(browser, width, theme, photos, testn):
                       break
                   log(f"  [{tag}] attempt {attempt}: the job finished all {N} before the click: Undo, then again")
                   ok("raced attempt: Undo offered", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
+                  hs = lambda: {k: (s.snapshot("home") or {}).get(k) for k in ("note", "undo", "undoWaiting", "undoing", "undoDone", "error", "batch")}  # noqa: E731
+                  log(f"  [{tag}] raced: before Undo click {hs()} target {tg().get('job-bar:undo')}")
                   s.click_text("job-bar:undo")
+                  time.sleep(0.5)
+                  log(f"  [{tag}] raced: after Undo click {hs()}")
+                  s.shot(f"{tag}-raced-undo-clicked")
                   ok(f"raced attempt: Undo puts all {N} back", s.wait_for(lambda: len(in_folder(d)) == N, secs=180) and s.wait_for(settled, secs=60), len(in_folder(d)))
                   step(f"cancel {N} attempt {attempt + 1}")
                   show(d)
