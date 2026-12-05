@@ -234,9 +234,7 @@ pub fn system_dark() -> bool {
 fn browser_dark() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
-        web_sys::window()
-            .and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten())
-            .is_some_and(|m| m.matches())
+        web_sys::window().and_then(|w| w.match_media("(prefers-color-scheme: dark)").ok().flatten()).is_some_and(|m| m.matches())
     }
     #[cfg(not(target_arch = "wasm32"))]
     false
