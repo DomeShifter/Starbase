@@ -453,6 +453,21 @@ fn running(store: &Store) -> Option<Arc<Photos>> {
     SERVICES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned()
 }
 
+/// A file the Drive moved or renamed (card 275): its index row (and so its faces and names) goes
+/// with it now. Left to the scanner, a picture moved out of the library was dropped as gone when
+/// the scanner looked before it came back, and People missed it until it was read again. Only a
+/// running Photos is told (one that starts later scans anyway). Called under the store lock.
+pub(crate) fn file_moved(store: &Store, from: &str, to: &str) {
+    if from == to || media_of(from).is_none() && media_of(to).is_none() {
+        return;
+    }
+    if let Some(p) = running(store)
+        && let Err(e) = p.db().moved(from, to)
+    {
+        eprintln!("Photos: couldn't follow a move: {e}");
+    }
+}
+
 /// The folder Photos keeps its index and thumbnails in for `store` ([`pick_cache`]: a local disk,
 /// normally the volume at /cache), worked out without starting Photos. Other copies the server can
 /// make again (prepared videos) are kept beside it, never in anyone's Drive.

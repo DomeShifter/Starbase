@@ -68,6 +68,33 @@ async fn a_picture_moved_out_of_the_library_or_binned_leaves_people_on_the_next_
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Card 275: the scanner (inotify settles every 2 s, on its own thread) looking at the library
+/// between the move out and the move back used to drop the picture's index row, so People showed
+/// nothing until the picture was read again. The row now follows the Drive's move at once.
+#[tokio::test]
+async fn a_picture_moved_out_and_back_in_stays_in_people_whenever_the_scanner_looks() {
+    let (app, root, _) = one_picture("vis-move-scan", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let ph = service(&app.store).unwrap();
+    let id = picture_id(&app);
+    assert_eq!(shown(&app, "ada").await, 1);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    // The scanner looks at the library now (what the 2 s inotify settle does on a slow runner).
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    assert_eq!(shown(&app, "ada").await, 0);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada/Pics"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(shown(&app, "ada").await, 1, "moved back in: shown on the very next request");
+    // And the scanner looking again changes nothing.
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    assert_eq!(shown(&app, "ada").await, 1);
+    // Renamed in place: still shown at once.
+    let g = send(&app, "POST", &format!("/api/files/{id}/rename?name=y.jpg"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(shown(&app, "ada").await, 1, "renamed: shown on the very next request");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn only_peoples_own_saves_keep_the_visibility_memory() {
     let p = |s: &str| s.split('/').map(str::to_string).collect::<Vec<_>>();

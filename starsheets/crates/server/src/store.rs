@@ -1914,6 +1914,7 @@ impl Store {
                 let new = join(&folder, &name);
                 if new != path {
                     with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new), false)?;
+                    crate::photos::file_moved(self, &path, &new);
                     index.insert(fid.to_string(), new);
                     self.save_index(index)?;
                 }
@@ -1947,6 +1948,7 @@ impl Store {
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
                 index.insert(fid.to_string(), join(&folder, &name));
                 self.save_index(index)?;
+                crate::photos::file_moved(self, &path, &join(&folder, &name));
                 ok(json!({"name": name, "id": fid}))
             }
             (["copy"], "POST") => {
