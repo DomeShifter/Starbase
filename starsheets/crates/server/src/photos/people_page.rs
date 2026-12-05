@@ -269,12 +269,7 @@ pub(super) fn remove_and_move(
 ) -> rusqlite::Result<(usize, Option<i64>)> {
     let c = ix.conn();
     let tx = c.unchecked_transaction()?;
-    let mut gone = Vec::new();
-    for id in list {
-        if faces::remove(ix, who, *id)? {
-            gone.push(*id);
-        }
-    }
+    let gone = faces::remove_many(ix, who, list)?;
     let p = match to {
         None => None,
         Some(MoveTo::Person(p)) => Some(*p),

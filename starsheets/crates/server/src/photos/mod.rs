@@ -76,6 +76,7 @@ pub mod tags_api;
 mod tags_tests;
 pub mod tiles;
 pub mod video;
+mod vis_cache;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek};
