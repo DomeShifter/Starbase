@@ -70,7 +70,7 @@ def main():
                     if not nm.ok:
                         continue
                     p["name"] = "Sally Ride"
-                who = p["name"]
+                who = p["name"]; who_id = p["id"]
                 break
         if not rec("seed: a named person with faces to check", who, [p.get("name") for p in lst.get("people") or []]):
             sys.exit(1)
@@ -90,6 +90,11 @@ def main():
                         s.wait_for(lambda: "person:0" in tg(), 30)
                     s.wait_for(lambda: any(c["name"] == who for c in pp().get("named") or []), 40)
                     i = next(k for k, c in enumerate(pp().get("named") or []) if c["name"] == who)
+                    # a fresh start every pass: earlier passes confirmed faces, so put them back under the sure line
+                    pid = who_id
+                    fl = s.ctx.request.get(s.base + f"/api/photos/people/{pid}/faces?limit=500").json().get("faces") or []
+                    s.ctx.request.post(s.base + f"/api/photos/people/{pid}/unconfirm", data=json.dumps({"faces": [x["face"] for x in fl]}),
+                                       headers={"content-type": "application/json"})
                     click(f"person:{i}")
                     p = s.wait_for(lambda: pg().get("faces_total") and pg(), 30) or {}
                     # Pages.open keeps the tab only when the SAME person is reopened; the first open must be Photos
