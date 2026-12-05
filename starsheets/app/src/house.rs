@@ -847,6 +847,7 @@ pub fn bin_meta(n: usize) -> String {
 /// The Bin's header, the one used by every Bin in Drive (web home and desktop file browser):
 /// "<N> items · Items in the Bin are deleted…" and a house "Empty bin" button beside it
 /// (greyed when the bin is empty). Targets `bin:meta`, `bin:empty`. Returns the button.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // web Bin page uses section_head now; filebrowser (web) still uses this
 pub fn bin_header(ui: &mut Ui, n: usize) -> egui::Response {
     ui.horizontal_wrapped(|ui| {
         let r = ui.label(RichText::new(bin_meta(n)).size(NOTE).color(theme::text_dim()));

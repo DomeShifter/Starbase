@@ -183,33 +183,6 @@ pub(super) fn type_label(item: &Item, name: &str) -> &'static str {
 }
 
 impl Home {
-    /// One half-pair of the segmented view buttons, [List | ▾] / [Grid | ▾], drawn right to left
-    /// (the ▾ first). Returns (main clicked, the ▾'s response).
-    pub(super) fn view_button(&mut self, ui: &mut Ui, icon: &str, on: bool, tip: &str) -> (bool, egui::Response) {
-        let fill = if on { theme::drive_selection() } else { theme::card() };
-        let mut out = (false, None);
-        ui.scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            let more = match crate::icons::icon("arrow_drop_down") {
-                Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(18.0, 18.0))),
-                None => egui::Button::new("▾"),
-            };
-            let more = ui
-                .add(more.fill(fill).corner_radius(egui::CornerRadius { nw: 0, sw: 0, ne: 16, se: 16 }).min_size(vec2(26.0, 32.0)))
-                .on_hover_text(format!("{tip} options"));
-            house::target(ui.ctx(), &format!("{tip} options"), more.rect);
-            let b = match crate::icons::icon(icon) {
-                Some(img) => egui::Button::image(img.fit_to_exact_size(vec2(20.0, 20.0))),
-                None => egui::Button::new(tip),
-            };
-            let main =
-                ui.add(b.fill(fill).corner_radius(egui::CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }).min_size(vec2(40.0, 32.0))).on_hover_text(tip);
-            house::target(ui.ctx(), tip, main.rect);
-            out = (main.clicked(), Some(more));
-        });
-        (out.0, out.1.expect("drawn"))
-    }
-
     /// The List ▾ menu: a tick box per column.
     pub(super) fn list_menu(&mut self, more: &egui::Response) {
         let storage = self.view == Some(View::Storage);
