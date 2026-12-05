@@ -517,7 +517,13 @@ impl PhotoMode {
                         // The warning mark (card 255): a small amber disc with a "!" at the lower left.
                         let at = rect.left_bottom() + vec2(14.0, -14.0);
                         p.circle_filled(at, 11.0, starbase_design::ui::inline_message::warning_colour(true));
-                        p.text(at, egui::Align2::CENTER_CENTER, "!", egui::FontId::proportional(starbase_design::guide::text::SECTION_TITLE), egui::Color32::BLACK);
+                        p.text(
+                            at,
+                            egui::Align2::CENTER_CENTER,
+                            "!",
+                            egui::FontId::proportional(starbase_design::guide::text::SECTION_TITLE),
+                            egui::Color32::BLACK,
+                        );
                         house::target(ctx, &format!("people:face-warn:{i}"), Rect::from_center_size(at, vec2(22.0, 22.0)));
                     }
                     let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));

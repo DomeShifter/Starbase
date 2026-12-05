@@ -292,7 +292,7 @@ async fn undo_gives_faces_back_and_a_picture_takes_only_this_persons_faces() {
 /// they stay confirmed across a fresh read (what a rescan does), and another person's face is refused.
 #[tokio::test]
 async fn confirmed_faces_are_no_longer_to_check() {
-    let (app, root) = person_with("people-confirm", 12).await;
+    let (app, root) = person_with("people-confirm", 25).await;
     let count = |app: Shared| async move { get(&app, "/api/photos/people/p1?lists=0", Some("ada"), &[]).await.json["to_check"].as_u64().unwrap() };
     let first = |app: Shared, n: usize| async move {
         let j = get(&app, &format!("/api/photos/people/p1/faces?check=1&limit={n}"), Some("ada"), &[]).await.json;
