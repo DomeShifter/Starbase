@@ -136,6 +136,19 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     // A fixed id per field: with a position-based id, the "changed by someone else" banner that a
     // poll can add above the fields moved them to a new id mid-typing and the rest was lost (#112).
     let id = egui::Id::NULL.with(("kanban_field", name));
+    // Card 94: a merge can swap this field's text while the user is typing in it (someone else's
+    // newer card arrived). The cursor is a character index, so without this the next keys landed
+    // somewhere else in the new text and split the word being typed ("peop|c|le", 2026-12-05).
+    let shown_id = id.with("shown");
+    if let Some(old) = ui.ctx().data(|d| d.get_temp::<String>(shown_id))
+        && old != *text
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+        && let Some(range) = state.cursor.char_range()
+    {
+        let map = |c: CCursor| CCursor::new(map_cursor(&old, text, c.index.0));
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::two(map(range.secondary), map(range.primary))));
+        state.store(ui.ctx(), id);
+    }
     let output = match kind {
         Kind::Line => house::field(text, house::BODY).id(id).desired_width(f32::INFINITY).show(ui),
         Kind::Title => house::field(text, 20.0).id(id).desired_width(f32::INFINITY).show(ui),
@@ -148,6 +161,7 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
             .desired_width(f32::INFINITY)
             .show(ui),
     };
+    ui.ctx().data_mut(|d| d.insert_temp(shown_id, text.clone()));
     let response = output.response.response.clone();
     let changed = *text != before;
     let byte_ranges = ranges(name, text);
@@ -268,6 +282,30 @@ fn menu(ctx: &egui::Context, name: &str, text: &mut String) {
     });
 }
 
+/// Where a cursor at character `c` of `old` belongs once the field shows `new` instead: after the
+/// same words it followed on its line (nearest match), else kept as far from the end as it was
+/// when only text before it changed, else at the same index.
+pub(super) fn map_cursor(old: &str, new: &str, c: usize) -> usize {
+    let (o, n): (Vec<char>, Vec<char>) = (old.chars().collect(), new.chars().collect());
+    let c = c.min(o.len());
+    let same_start = o.iter().zip(&n).take_while(|(a, b)| a == b).count();
+    if c <= same_start {
+        return c;
+    }
+    let same_end = o.iter().rev().zip(n.iter().rev()).take_while(|(a, b)| a == b).count();
+    let from_end = o.len() - c;
+    let by_end = n.len().saturating_sub(from_end);
+    let line_start = o[..c].iter().rposition(|&ch| ch == '\n').map_or(0, |i| i + 1);
+    let before = &o[line_start.max(c.saturating_sub(80))..c];
+    if !before.is_empty() {
+        let best = (before.len()..=n.len()).filter(|&end| n[end - before.len()..end] == *before).min_by_key(|&end| end.abs_diff(by_end));
+        if let Some(end) = best {
+            return end;
+        }
+    }
+    if from_end <= same_end { by_end } else { c.min(n.len()) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -343,5 +381,90 @@ mod tests {
         h.input_mut().events.push(egui::Event::Text("y ada".into()));
         h.run_steps(2);
         assert_eq!(h.state().1, "Card by ada");
+    }
+
+    /// Card 94 (2026-12-05 full run, chromium 1280): Bob is typing on line 10 when Ada's change to
+    /// the same line is merged into his open card. His next keys must finish his own word inside
+    /// the clash note, not land wherever the old character index now points.
+    #[test]
+    fn typing_continues_after_a_merge_swaps_the_text() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let base: String = (0..20).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n");
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_accessibility_check(false).build_ui_state(
+            |ui, text: &mut String| {
+                edit(ui, "description", text, Kind::Fill(400.0));
+            },
+            base.clone(),
+        );
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
+        h.run_steps(2);
+        // Caret at the end of "line 10" (set directly: key navigation in a headless harness is not reliable).
+        let at = base.find("line 10\n").expect("line 10") + "line 10".len();
+        let id = egui::Id::NULL.with(("kanban_field", "description"));
+        let mut st = egui::TextEdit::load_state(&h.ctx, id).expect("field state");
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        st.store(&h.ctx, id);
+        h.run_steps(1);
+        h.input_mut().events.push(egui::Event::Text(" bob12".into()));
+        h.run_steps(2);
+        assert!(h.state().contains("line 10 bob12\n"), "{}", h.state());
+        // Ada's save of the same line arrives and is merged in: the window's text is replaced.
+        let theirs = base.replace("line 10\n", "line 10 ada9\n");
+        let (merged, clashes) = starsheets_sync::textmerge::merge_lines(&base, h.state(), &theirs);
+        assert_eq!(clashes, 1);
+        *h.state_mut() = merged;
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("34".into()));
+        h.run_steps(2);
+        let text = h.state();
+        assert!(text.contains("line 10 bob1234\n") && text.contains("line 10 ada9\n"), "{text}");
+        assert!(text.contains(starsheets_sync::textmerge::CLASH_START), "{text}");
+    }
+
+    #[test]
+    fn cursor_follows_its_words() {
+        // Text added above the cursor: it stays after the same words.
+        assert_eq!(map_cursor("a\nbc", "x\na\nbc", 3), 5);
+        // Text changed after the cursor only: same index.
+        assert_eq!(map_cursor("ab\ncd", "ab\nXY", 1), 1);
+        // The cursor's line changed by someone else too: falls back to its distance from the end.
+        assert_eq!(map_cursor("ab\nq\ncd", "ab\nZ\ncd", 4), 4);
+        // Text inserted before the cursor on its own line: still after "Two peop".
+        assert_eq!(map_cursor("Two people", "[Clash] Two people", 8), 16);
+        // The user's own line deleted by the other user: lands at the end of the line above.
+        assert_eq!(map_cursor("a\nhello\nb", "a\nb", 7), 1);
+        // Multi-byte characters count as one character each (egui's cursor is a char index).
+        assert_eq!(map_cursor("café ok", "Xé café ok", 4), 7);
+        assert_eq!(map_cursor("🙂ab", "é🙂ab", 2), 3);
+        assert_eq!(map_cursor("a 👩‍💻 b", "zz\na 👩‍💻 b", 5), 8);
+        // Never past the end, whatever the old index.
+        assert_eq!(map_cursor("abc", "x", 99), 1);
+    }
+
+    #[test]
+    fn a_selection_follows_its_words_when_the_text_is_swapped() {
+        use egui::text::{CCursor, CCursorRange};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        let mut h = Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_accessibility_check(false).build_ui_state(
+            |ui, text: &mut String| {
+                edit(ui, "description", text, Kind::Fill(400.0));
+            },
+            "alpha béta gamma".to_string(),
+        );
+        h.run_steps(2);
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput).click();
+        h.run_steps(2);
+        let id = egui::Id::NULL.with(("kanban_field", "description"));
+        let mut st = egui::TextEdit::load_state(&h.ctx, id).expect("field state");
+        st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(6), CCursor::new(10))));
+        st.store(&h.ctx, id);
+        *h.state_mut() = "NEW ü€\nalpha béta gamma".to_string();
+        h.run_steps(2);
+        h.input_mut().events.push(egui::Event::Text("X".into()));
+        h.run_steps(2);
+        assert_eq!(h.state(), "NEW ü€\nalpha X gamma");
     }
 }

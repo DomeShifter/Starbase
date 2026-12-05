@@ -546,7 +546,7 @@ impl PhotoMode {
                         }
                     }
                     let is_check = self.alb.ppl.pages.is_check(&f);
-                    resp.context_menu(|ui| {
+                    crate::house::context_menu(&resp, |ui| {
                         house::menu(ui, 420.0);
                         // Card 240 (frame V7): each row with its one-line help at the right (menu wide enough for both).
                         let rows: [(&str, String, &str, &str); 6] = [
