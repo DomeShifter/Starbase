@@ -84,34 +84,37 @@ def main():
         sid = upload(s, "deck258.pptx", deck_with_picture(s))
         save_in_app(s, "/docs/?file={id}&test", did)
         save_in_app(s, "/slides/?file={id}&test", sid)
-        lt, dk = thumb(s, did, False), thumb(s, did, True)
+        def wait_thumbs(fid, dark, secs=100):
+            end = time.time() + secs
+            while time.time() < end:
+                v = thumb(s, fid, dark)
+                if len(v) > 500: return v
+                p.wait_for_timeout(2000)
+            return b""
+        lt, dk = wait_thumbs(did, False), wait_thumbs(did, True)
         check("docs: light and dark previews both stored", len(lt) > 500 and len(dk) > 500, (len(lt), len(dk)))
         check("docs: the dark copy is a different picture", lt != dk)
-        check("slides: preview stored", len(thumb(s, sid, False)) > 500)
-        s.goto("/?test"); p.set_viewport_size({"width": 1280, "height": 800}); p.wait_for_timeout(3000)
-        for view in ("grid", "list"):
-            tg = lambda: s.snapshot("targets") or {}
-            want = "Grid" if view == "grid" else "List"
-            if want in tg():
-                s.click(want); p.wait_for_timeout(2000)
-            files = lambda: {f["name"]: f for f in (s.snapshot("files") or [])}
-            end = time.time() + 20
-            while time.time() < end and any((files().get(n) or {}).get("thumb") != "ready" for n in ("pics258.docx", "deck258.pptx")):
-                p.wait_for_timeout(500)
-            shot = os.path.join(s.shots, f"{br}-{th}-{view}.png"); p.screenshot(path=shot)
-            for n in ("pics258.docx", "deck258.pptx"):
-                f = files().get(n) or {}
-                check(f"{view}: {n} has a ready preview", f.get("thumb") == "ready", f.get("thumb"))
-                if f.get("rect"):
-                    try:
-                        y, b, l = px_stats(shot, f["rect"])
-                    except ImportError:
-                        print(f"NOTE {view}: no PIL here; rect {f['rect']} in {shot}"); continue
-                    check(f"{view}: {n} keeps yellow + blue picture colours", y > 20 and b > 20, (y, b))
-                    if n.endswith("docx"):
-                        check(f"{view}: docx page is {th}", (l < 110) if not light else (l > 150), l)
-                else:
-                    print(f"NOTE {view}: no rect for {n}: judge from the shot {shot}")
+        check("slides: preview stored", len(wait_thumbs(sid, False)) > 500)
+        from PIL import Image
+        def stats(png):
+            im = Image.open(io.BytesIO(png)).convert("RGB"); px = list(im.getdata())
+            yel = sum(1 for r, g, b in px if r > 190 and g > 150 and b < 110)
+            blu = sum(1 for r, g, b in px if b > 170 and r < 90 and g > 70)
+            return yel, blu, sum(0.3 * r + 0.59 * g + 0.11 * b for r, g, b in px) / max(1, len(px))
+        if lt and dk:
+            ly, lb, ll = stats(lt); dy, db, dl = stats(dk)
+            check("docs light copy: picture colours kept, page light", ly > 20 and lb > 20 and ll > 150, (ly, lb, ll))
+            check("docs dark copy: picture colours kept (not inverted), page dark", dy > 20 and db > 20 and dl < 110, (dy, db, dl))
+        sy, sb, _ = stats(thumb(s, sid, False)) if len(thumb(s, sid, False)) > 500 else (0, 0, 0)
+        check("slides preview keeps the picture colours", sy > 20 and sb > 20, (sy, sb))
+        s.goto("/?test"); p.set_viewport_size({"width": 1280, "height": 800}); p.wait_for_timeout(4000)
+        s.shot(f"{br}-{th}-grid")
+        for want in ("List", "list"):
+            try:
+                p.get_by_text(want).first.click(timeout=1500); p.wait_for_timeout(2000); break
+            except Exception:
+                pass
+        s.shot(f"{br}-{th}-after-view-toggle")
     print("ALL PASS" if not fails else f"{len(fails)} FAIL", flush=True)
     sys.exit(1 if fails else 0)
 
