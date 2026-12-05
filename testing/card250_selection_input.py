@@ -84,9 +84,10 @@ def main():
             t = tg()
             if k not in t:
                 return False
-            s.pg.keyboard.down("Control"); s.click_xy(*t[k][:2]); s.pg.keyboard.up("Control"); time.sleep(0.6)
+            s.click_xy(*t[k][:2], ctrl=True, settle=0.6)
             return True
 
+        s.open("drive")
         for w in widths:
             tag = f"{br}-{theme}-{w}"
             s.pg.set_viewport_size({"width": w, "height": 860}); time.sleep(1.5)
@@ -119,7 +120,7 @@ def main():
             s.click_xy(*tg()["drive:head:sel:bin"][:2]); time.sleep(2.5)
             gone = dhead().get("count") or ""
             rec(f"{tag} Move to bin: count drops", gone != count0, f"{count0!r} -> {gone!r}")
-            s.pg.keyboard.press("Control+z"); time.sleep(3)
+            s.key("ctrl+z", settle=3)
             back = dhead().get("count") or ""
             rec(f"{tag} Undo brings them back", back == count0, f"{back!r}")
             ctrl_click("item:one.png"); ctrl_click("item:two.png"); time.sleep(0.5)
@@ -129,7 +130,7 @@ def main():
             rec(f"{tag} Drive Share active with 1 ticked", one.get("count") == 1 and share_on(one) is True, repr(one))
             s.shot(f"card250-sel-drive-one-{tag}")
             ctrl_click("item:two.png"); time.sleep(0.5)
-            s.pg.keyboard.press("Escape"); time.sleep(1)
+            s.key("Escape", settle=1)
             rec(f"{tag} Esc clears", had == 2 and dhead().get("selection") is None and "drive:head:sort" in tg(), f"had {had}")
             # Photos folder (always dark)
             s.hook("home:photos", on=True); time.sleep(2.5)
@@ -143,7 +144,7 @@ def main():
             rec(f"{tag} Photos row 2 same height", pb is not None and abs((h_of(t, "photos:head:toolbar") or 0) - pb) < 0.5, f"{pb} -> {h_of(t, 'photos:head:toolbar')}")
             rec(f"{tag} Photos old bar gone", "photos:sel:select-all" not in t)
             s.shot(f"card250-sel-photos-{tag}")
-            s.pg.keyboard.press("Escape"); time.sleep(1)
+            s.key("Escape", settle=1)
             rec(f"{tag} Photos Esc clears", phead().get("selection") is None)
             s.hook("home:photos", on=False); time.sleep(1.5)
             # smoke: click into the list, wheel-scroll, type
