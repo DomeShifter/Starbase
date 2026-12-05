@@ -2845,7 +2845,7 @@ mod dark_picture_tests {
         let rgb = [255, 255, 255, 230, 190, 40, 60, 140, 50];
         let before = egui::ColorImage::from_rgb([3, 1], &rgb);
         let img = dark_page_picture(before.clone());
-        assert!(img.pixels[0].r() < 100, "white paper turns dark");
+        assert_eq!(img.pixels[0], crate::theme::card(), "white paper becomes the card colour");
         assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
         assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
     }
