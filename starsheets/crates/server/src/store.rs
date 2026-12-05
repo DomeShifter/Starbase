@@ -3082,7 +3082,10 @@ mod tests {
         // one process-wide lock (and every other test's finishing step) for the whole copy.
         use super::transfer::tests::{jobs_report, progress, until_stalled};
         let count = || staged().map_or(0, |s| fs::read_dir(s.join("sub")).map_or(0, Iterator::count));
-        until_stalled(|| if count() >= 10 { Ok(()) } else { Err((count(), progress(&job))) }, || format!("the copy waited for the lock: {}", jobs_report()));
+        until_stalled(
+            || if count() >= 10 { Ok(()) } else { Err((count(), progress(&job))) },
+            || format!("the copy waited for the lock: {}", jobs_report()),
+        );
         assert!(!library.join("Big").exists(), "finished only under the lock");
         drop(guard);
         until_stalled(
@@ -3092,7 +3095,13 @@ mod tests {
         assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
         let state = || call(&store, "GET", &format!("transfers/{job}?who=ann")).1;
         until_stalled(
-            || if !store.load_json(&store.bin_index_path()).contains_key("ann/Big") && state()["state"] == json!("done") { Ok(()) } else { Err(progress(&job)) },
+            || {
+                if !store.load_json(&store.bin_index_path()).contains_key("ann/Big") && state()["state"] == json!("done") {
+                    Ok(())
+                } else {
+                    Err(progress(&job))
+                }
+            },
             || format!("{}", state()),
         );
         assert!(call(&store, "GET", &format!("transfers/{job}?who=ann")).1["files"].as_u64().is_some_and(|n| n >= 300));
