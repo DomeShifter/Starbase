@@ -1,0 +1,291 @@
+//! Card 260 slice 2: Duplicates Keep adds the best details to the kept copy's sidecar (fill
+//! gaps; when copies differ the oldest / most complete value; a choice wins; privacy), and Undo
+//! takes back only what still holds our value.
+
+use super::http::{Got, get, send};
+use super::*;
+use crate::photos::keep_merge::{self, Details, Dup, Field, plan};
+use crate::photos::sidecar::{self, Info, Merged};
+use crate::{Shared, auth, sharing};
+use serde_json::Value;
+
+fn copy(id: &str, folder: &str, d: Details) -> Dup {
+    Dup { id: id.into(), folder: folder.into(), d }
+}
+
+fn none() -> HashMap<Field, String> {
+    HashMap::new()
+}
+
+fn fields(p: &keep_merge::Plan) -> Vec<Field> {
+    p.added.iter().map(|a| a.field).collect()
+}
+
+#[test]
+fn missing_details_are_filled_from_the_other_copies() {
+    let kept = copy("k", "ann/Trip", Details { title: "Beach".into(), ..Details::default() });
+    let a = copy(
+        "a",
+        "ann/Old",
+        Details {
+            taken: Some("2019-06-01T10:00:00".into()),
+            make: Some("Canon".into()),
+            model: Some("EOS R5".into()),
+            caption: "Sunset at the pier".into(),
+            labels: vec!["sea".into(), "Sun".into()],
+            ..Details::default()
+        },
+    );
+    let b = copy("b", "ann/Phone", Details { lat: Some(51.5), lon: Some(-0.12), labels: vec!["sun".into(), "pier".into()], ..Details::default() });
+    let p = plan(&kept, &[a, b], &none(), 0);
+    assert_eq!(fields(&p), [Field::Date, Field::Place, Field::Camera, Field::Caption, Field::Labels]);
+    assert_eq!(p.new.title, "Beach", "a value the kept copy has stays");
+    assert_eq!(p.new.taken.as_deref(), Some("2019-06-01T10:00:00"));
+    assert_eq!((p.new.lat, p.new.lon), (Some(51.5), Some(-0.12)));
+    assert_eq!(p.new.labels, ["sea", "Sun", "pier"], "labels joined without case repeats");
+    assert_eq!(p.added.iter().find(|a| a.field == Field::Place).unwrap().from, "ann/Phone");
+    assert!(p.added.iter().all(|a| !a.replaced));
+    assert_eq!(keep_merge::say(&p.added), "Added date taken, place, camera, caption and 3 labels");
+}
+
+#[test]
+fn when_copies_differ_the_oldest_or_most_complete_value_is_picked() {
+    let kept = copy(
+        "k",
+        "f",
+        Details {
+            taken: Some("2021-01-01T12:00:00+00:00".into()),
+            lat: Some(48.8566),
+            lon: Some(2.3522),
+            make: Some("Canon".into()),
+            title: "Hi".into(),
+            ..Details::default()
+        },
+    );
+    let a = copy(
+        "a",
+        "g",
+        Details {
+            taken: Some("2020-05-05T09:00:00".into()),
+            lat: Some(48.8566123),
+            lon: Some(2.3522456),
+            alt: Some(35.0),
+            make: Some("Canon".into()),
+            model: Some("EOS R5".into()),
+            title: "Hello there".into(),
+            ..Details::default()
+        },
+    );
+    let p = plan(&kept, &[a], &none(), 0);
+    assert_eq!(fields(&p), [Field::Date, Field::Camera, Field::Title], "places 50 m apart or less are the same place");
+    assert!(p.added.iter().all(|a| a.replaced));
+    assert_eq!(p.new.taken.as_deref(), Some("2020-05-05T09:00:00"), "earliest real taken date");
+    assert_eq!(p.new.model.as_deref(), Some("EOS R5"), "make + model over make only");
+    assert_eq!(p.new.title, "Hello there", "longest title");
+    // A place far away and more precise (altitude) replaces the kept copy's.
+    let far = copy("c", "h", Details { lat: Some(51.5), lon: Some(-0.1), alt: Some(10.0), ..Details::default() });
+    let p = plan(&kept, &[far], &none(), 0);
+    assert_eq!((fields(&p), p.new.alt), (vec![Field::Place], Some(10.0)));
+    // A less precise place far away doesn't.
+    let rough = copy("d", "h", Details { lat: Some(51.0), lon: Some(-1.0), ..Details::default() });
+    assert!(plan(&kept, &[rough], &none(), 0).added.is_empty());
+}
+
+#[test]
+fn the_same_moment_is_not_a_difference_but_its_zone_is_added() {
+    let kept = copy("k", "f", Details { taken: Some("2021-01-01T12:00:00".into()), ..Details::default() });
+    let a = copy("a", "g", Details { taken: Some("2021-01-01T12:00:00+01:00".into()), ..Details::default() });
+    let p = plan(&kept, &[a], &none(), 0);
+    assert_eq!(p.new.taken.as_deref(), Some("2021-01-01T12:00:00+01:00"));
+    // Equal instants in other zones: nothing to do.
+    let kept = copy("k", "f", Details { taken: Some("2021-01-01T12:00:00+00:00".into()), ..Details::default() });
+    let b = copy("b", "g", Details { taken: Some("2021-01-01T13:00:00+01:00".into()), ..Details::default() });
+    assert!(plan(&kept, &[b], &none(), 0).added.is_empty());
+    assert!(keep_merge::same_moment("2021-01-01T12:00:00+00:00", "2021-01-01T13:00:00+01:00"));
+    assert!(!keep_merge::same_moment("2021-01-01T12:00:00+00:00", "2021-01-01T12:00:00+01:00"));
+}
+
+#[test]
+fn ties_go_to_the_best_ranked_copy_and_a_choice_wins() {
+    let kept = copy("k", "f", Details::default());
+    let a = copy("a", "first", Details { caption: "abc".into(), make: Some("A".into()), model: Some("1".into()), ..Details::default() });
+    let b = copy("b", "second", Details { caption: "xyz".into(), make: Some("B".into()), model: Some("2".into()), ..Details::default() });
+    let p = plan(&kept, &[a.clone(), b.clone()], &none(), 0);
+    assert_eq!((p.new.caption.as_str(), p.new.make.as_deref()), ("abc", Some("A")));
+    let choose = HashMap::from([(Field::Caption, "b".to_string()), (Field::Camera, "b".to_string())]);
+    let p = plan(&kept, &[a, b], &choose, 0);
+    assert_eq!((p.new.caption.as_str(), p.new.make.as_deref()), ("xyz", Some("B")));
+    // Choosing the kept copy's own value keeps it.
+    let kept = copy("k", "f", Details { taken: Some("2022-01-01T00:00:00".into()), ..Details::default() });
+    let old = copy("o", "g", Details { taken: Some("2001-01-01T00:00:00".into()), ..Details::default() });
+    assert!(plan(&kept, &[old], &HashMap::from([(Field::Date, "k".to_string())]), 0).added.is_empty());
+}
+
+#[test]
+fn no_place_is_added_to_a_folder_shared_with_others_unless_chosen() {
+    let kept = copy("k", "ann/Shared", Details::default());
+    let a = copy("a", "ann/Old", Details { lat: Some(51.5), lon: Some(-0.12), caption: "c".into(), ..Details::default() });
+    let p = plan(&kept, std::slice::from_ref(&a), &none(), 2);
+    assert_eq!((fields(&p), p.place_withheld), (vec![Field::Caption], 2));
+    let p = plan(&kept, &[a], &HashMap::from([(Field::Place, "a".to_string())]), 2);
+    assert_eq!((fields(&p), p.place_withheld), (vec![Field::Place, Field::Caption], 0));
+}
+
+const OTHER: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4" exif:DateTimeOriginal="2023-03-03T03:03:03"/></rdf:RDF></x:xmpmeta>"#;
+
+#[test]
+fn the_sidecar_is_merged_and_undo_puts_back_what_was_there() {
+    let kept = copy("k", "f", Details { taken: Some("2023-03-03T03:03:03".into()), labels: vec!["mine".into()], ..Details::default() });
+    let a = copy(
+        "a",
+        "ann/Old",
+        Details {
+            taken: Some("2020-02-02T02:02:02+01:00".into()),
+            lat: Some(-33.8688),
+            lon: Some(151.2093),
+            alt: Some(-3.5),
+            make: Some("Canon".into()),
+            model: Some("EOS".into()),
+            title: "T".into(),
+            labels: vec!["x".into()],
+            ..Details::default()
+        },
+    );
+    let p = plan(&kept, &[a], &none(), 0);
+    let out = keep_merge::keep_bytes(Some(OTHER.as_bytes()), &p).unwrap().unwrap();
+    let text = String::from_utf8(out.clone()).unwrap();
+    assert!(text.contains(r#"xmp:Rating="4""#), "others' fields kept: {text}");
+    let over = sidecar_meta::read(&out);
+    assert_eq!(over.taken.as_deref(), Some("2020-02-02T02:02:02+01:00"));
+    assert!((over.lat.unwrap() + 33.8688).abs() < 1e-6 && (over.lon.unwrap() - 151.2093).abs() < 1e-6, "{over:?}");
+    assert_eq!((over.alt, over.make.as_deref()), (Some(-3.5), Some("Canon")));
+    let info = sidecar::read_info(&out);
+    assert_eq!((info.title.as_str(), info.labels.clone()), ("T", vec!["mine".to_string(), "x".to_string()]));
+    assert_eq!(keep_merge::records(Some(&out)).len(), 1);
+    assert_eq!(keep_merge::added_for_info(Some(&out))["place"]["from"], "ann/Old");
+    // Undo: back to the other app's date, no place, camera, title or record; its rating stays.
+    let (back, restored, left) = keep_merge::undo_bytes(Some(&out)).unwrap().unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(restored.len(), 5);
+    let back = back.unwrap();
+    assert_eq!(sidecar_meta::read(&back), sidecar_meta::read(OTHER.as_bytes()));
+    assert_eq!(sidecar::read_info(&back), Info { labels: vec![], ..Info::default() });
+    assert!(keep_merge::records(Some(&back)).is_empty());
+    assert!(String::from_utf8(back).unwrap().contains(r#"xmp:Rating="4""#));
+    // Nothing more to undo.
+    assert!(keep_merge::undo_bytes(Some(OTHER.as_bytes())).unwrap().is_none());
+}
+
+#[test]
+fn undo_leaves_a_detail_someone_changed_since() {
+    let kept = copy("k", "f", Details::default());
+    let a = copy("a", "g", Details { title: "Ours".into(), make: Some("Nikon".into()), ..Details::default() });
+    let p = plan(&kept, &[a], &none(), 0);
+    let out = keep_merge::keep_bytes(None, &p).unwrap().unwrap();
+    let mut info = sidecar::read_info(&out);
+    info.title = "Theirs".into();
+    let Merged::Write(changed) = sidecar::merge_info(Some(&out), &info).unwrap() else { panic!() };
+    let (back, restored, left) = keep_merge::undo_bytes(Some(&changed)).unwrap().unwrap();
+    assert_eq!((restored, left), (vec![Field::Camera], vec![Field::Title]));
+    let back = back.unwrap();
+    assert_eq!(sidecar::read_info(&back).title, "Theirs");
+    assert_eq!(sidecar_meta::read(&back).make, None);
+}
+
+async fn keep(app: &Shared, body: serde_json::Value) -> Got {
+    send(app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await
+}
+
+#[tokio::test]
+async fn keep_and_undo_through_the_route() {
+    let root = tmp("keep-merge");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
+    let put = |p: &str, b: &[u8]| {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    };
+    // a.jpg (kept): no details. Old/a.jpg: taken 2019 in its EXIF, a caption. Phone/a.jpg: a
+    // place and camera in its sidecar, a later date.
+    let pic = jpeg(&halves(60, 40));
+    put("ann/Trip/a.jpg", &pic);
+    put("ann/Old/a.jpg", &with_exif(&pic, &exif_block(1, "2019:07:14 18:30:05", None)));
+    let info = sidecar::Info { caption: "At the pier".into(), labels: vec!["sea".into()], ..Info::default() };
+    let Merged::Write(side) = sidecar::merge_info(None, &info).unwrap() else { panic!() };
+    put("ann/Old/a.jpg.xmp", &side);
+    put(
+        "ann/Phone/a.jpg.xmp",
+        OTHER
+            .replace("xmp:Rating", r#"exif:GPSLatitude="51,30.0N" exif:GPSLongitude="0,7.0W" tiff:Make="Canon" tiff:Model="EOS R5" xmp:Rating"#)
+            .replace("xmlns:xmp=", r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:xmp="#)
+            .as_bytes(),
+    );
+    put("ann/Phone/a.jpg", &pic);
+    put("bob/Mine/a.jpg", &pic);
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    let (k, old, phone) = (&ids["ann/Trip/a.jpg"], &ids["ann/Old/a.jpg"], &ids["ann/Phone/a.jpg"]);
+    assert_eq!(send(&app, "POST", "/api/photos/duplicates/keep", None, &[], "{}").await.status, 401);
+    // A copy the person can only view can't be binned: refused, nothing written or binned.
+    let old_folder = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Old").unwrap().0;
+    sharing::set(
+        &app.store,
+        sharing::Item::Folder(&old_folder),
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
+    )
+    .unwrap();
+    let mine = &ids["bob/Mine/a.jpg"];
+    let g = send(&app, "POST", "/api/photos/duplicates/keep", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
+    assert_eq!(g.status, 403, "{}", g.json);
+    assert!(g.json["error"].as_str().unwrap().contains("Nothing was changed"), "{}", g.json);
+    assert!(!root.join("bob/Mine/a.jpg.xmp").exists(), "a refused bin writes nothing");
+    assert!(root.join("ann/Old/a.jpg").exists(), "and bins nothing");
+    // A stale etag: nothing written, nothing binned.
+    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale"})).await;
+    assert_eq!(g.status, 409, "{}", g.json);
+    assert!(!root.join("ann/Trip/a.jpg.xmp").exists());
+    assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists());
+    let info0 = get(&app, &format!("/api/photos/info/{k}"), Some("ann"), &[]).await;
+    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": info0.json["etag"]})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(g.json["say"], "Added date taken, place, camera, caption and 1 label", "{}", g.json);
+    let side = std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap();
+    assert_eq!(sidecar_meta::read(&side).taken.as_deref(), Some("2019-07-14T18:30:05+01:00"), "the earlier, real taken date");
+    assert_eq!(sidecar::read_info(&side).caption, "At the pier");
+    assert_eq!(std::fs::read(root.join("ann/Trip/a.jpg")).unwrap(), pic, "the picture itself is never written");
+    // Keep binned exactly the other copies (sidecars go with them), never the kept one.
+    let binned = g.json["binned"].as_array().unwrap();
+    let mut gone: Vec<&str> = binned.iter().map(|b| b["original"].as_str().unwrap()).collect();
+    gone.sort();
+    assert_eq!(gone, vec!["ann/Old/a.jpg", "ann/Phone/a.jpg"], "{}", g.json);
+    assert_eq!(g.json["not_binned"], json!([]));
+    assert!(!root.join("ann/Old/a.jpg").exists() && !root.join("ann/Phone/a.jpg").exists());
+    assert!(root.join("ann/Trip/a.jpg").exists());
+    let info = get(&app, &format!("/api/photos/info/{k}"), Some("ann"), &[]).await;
+    assert_eq!(info.json["details_added"]["place"]["from"], "ann/Phone", "{}", info.json);
+    // Keeping again (as after a crash before the bin): nothing more to add, nothing to bin.
+    let again = keep(&app, json!({"keep": k, "others": []})).await;
+    assert_eq!((again.status, again.json["say"].as_str()), (200, Some("")), "{}", again.json);
+    // Undo with a stale etag is refused (nothing comes back); with the right one, both go back.
+    let undo = |etag: &Value| json!({"keep": k, "etag": etag, "binned": g.json["binned"]}).to_string();
+    assert_eq!(send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&json!("x"))).await.status, 409);
+    assert!(!root.join("ann/Old/a.jpg").exists());
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&g.json["etag"])).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    assert_eq!(u.json["left"], json!([]));
+    assert_eq!((u.json["unbinned"].as_array().map(Vec::len), &u.json["not_unbinned"]), (Some(2), &json!([])), "{}", u.json);
+    assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists(), "the copies are back where they were");
+    assert!(root.join("ann/Old/a.jpg.xmp").exists(), "with their own sidecars");
+    assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "nothing of ours left: the sidecar goes");
+}
