@@ -62,10 +62,6 @@ def main():
             lst = s.ctx.request.get(s.base + "/api/photos/people").json()
             gs = sorted((lst.get("people") or []) + (lst.get("groups") or []), key=lambda c: -c.get("count", 0))
         for p in gs:
-            fl0 = s.ctx.request.get(s.base + f"/api/photos/people/{p['id']}/faces?limit=500").json().get("faces") or []
-            if fl0:  # a run that stopped half way leaves faces confirmed: put them back
-                s.ctx.request.post(s.base + f"/api/photos/people/{p['id']}/unconfirm", data=json.dumps({"faces": [x["face"] for x in fl0]}),
-                                   headers={"content-type": "application/json"})
             r = s.ctx.request.get(s.base + f"/api/photos/people/{p['id']}")
             if r.ok and (r.json().get("to_check") or 0) > 0:
                 if not p.get("name"):  # the seed leaves people unnamed: name one (as the owner would)
