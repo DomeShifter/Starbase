@@ -586,10 +586,11 @@ impl Home {
         let sort = ["Name", "Date modified", "Size"].get(self.sort_by as usize).unwrap_or(&"Name").to_string();
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
+        let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
         let head = SectionHead {
             id: "drive".into(),
             path: path.clone(),
-            nav: [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()],
+            nav,
             clear: searching,
             left,
             sort: Some(sort.clone()),
@@ -732,6 +733,7 @@ impl Home {
         if let Some(o) = snap.as_object_mut() {
             o.insert("title".into(), serde_json::json!(path.last()));
             o.insert("path".into(), serde_json::json!(path));
+            o.insert("nav".into(), serde_json::json!(nav));
             o.insert("sort".into(), serde_json::json!(sort));
             o.insert("view".into(), serde_json::json!(view.map(|v| if v == 0 { "list" } else { "grid" })));
             o.insert("level".into(), serde_json::json!(out.level));

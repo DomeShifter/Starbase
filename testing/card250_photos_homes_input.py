@@ -141,10 +141,11 @@ def main():
                 t, h = tg(), phead()
                 arrows = all(k in t for k in ("drive:head:back", "drive:head:forward", "drive:head:up"))
                 rec(f"{tag} {page}: ← → ↑ there", arrows, str([k for k in t if k.startswith("drive:head:")]))
-                if h.get("nav"):
-                    rec(f"{tag} {page}: up greyed", h["nav"][2] is False, repr(h.get("nav")))
-                else:
-                    print(f"NOTE {tag} {page}: app-home snapshot has no nav; LOOK at the shot for the greyed up arrow")
+                rec(f"{tag} {page}: up greyed (nav state from the head)", isinstance(h.get("nav"), list) and h["nav"][2] is False, repr(h.get("nav")))
+                before_h = (h.get("title"), h.get("count"))
+                s.click_xy(*t["drive:head:up"][:2]); time.sleep(1)
+                h2 = phead()
+                rec(f"{tag} {page}: clicking the greyed up changes nothing", (h2.get("title"), h2.get("count")) == before_h, repr((h2.get("title"), h2.get("count"))))
                 if kind:
                     rec(f"{tag} {page}: New document pill on row 2", "drive:head:new" in t and h.get("new") == "New document", repr(h.get("new")))
                     rec(f"{tag} {page}: count names documents", "document" in str(h.get("count")), repr(h.get("count")))
