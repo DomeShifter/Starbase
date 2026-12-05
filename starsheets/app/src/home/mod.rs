@@ -601,15 +601,27 @@ fn refresh_after(_: Vec<u8>) -> Reply {
 }
 
 /// A white page picture recoloured for the dark look: white becomes the dark card colour and dark ink
-/// becomes the dark text colour (lightness flipped), both from the shared design crate.
+/// becomes the dark text colour (lightness flipped), both from the shared design crate. Only the
+/// page's neutral pixels (paper, text, lines) are flipped: coloured pixels, such as a picture
+/// inside the document, keep their real colours (card 258).
 fn dark_page_picture(mut img: egui::ColorImage) -> egui::ColorImage {
     let (bg, ink) = (theme::card(), theme::text());
     for px in img.pixels.iter_mut() {
         let [r, g, b, a] = px.to_srgba_unmultiplied();
-        let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
-        *px = bg.lerp_to_gamma(ink, 1.0 - light).gamma_multiply(a as f32 / 255.0);
+        *px = dark_pixel([r, g, b, a], bg, ink);
     }
     img
+}
+
+/// One page pixel for the dark look: the flipped neutral colour, blended back to the original as the
+/// pixel gets more colourful (full original from a spread of about a quarter of the range).
+fn dark_pixel([r, g, b, a]: [u8; 4], bg: egui::Color32, ink: egui::Color32) -> egui::Color32 {
+    let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+    let flipped = bg.lerp_to_gamma(ink, 1.0 - light);
+    let spread = (r.max(g).max(b) - r.min(g).min(b)) as f32 / 255.0;
+    let keep = (spread * 4.0).clamp(0.0, 1.0);
+    let own = egui::Color32::from_rgb(r, g, b);
+    flipped.lerp_to_gamma(own, keep).gamma_multiply(a as f32 / 255.0)
 }
 
 fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -2820,5 +2832,22 @@ mod card200_top_bar_tests {
         {
             assert!(!src.contains(gone), "{file} still draws the Photos mode button");
         }
+    }
+}
+
+#[cfg(test)]
+mod dark_picture_tests {
+    use super::dark_page_picture;
+
+    /// Card 258: in dark a page's paper and ink are flipped to the dark colours, but a coloured picture
+    /// inside the document (a yellow pineapple, a green leaf) keeps its real colours.
+    #[test]
+    fn a_dark_page_picture_keeps_coloured_pictures() {
+        let px = |r, g, b| egui::Color32::from_rgb(r, g, b);
+        let mut img = egui::ColorImage::new([3, 1], vec![px(255, 255, 255), px(230, 190, 40), px(60, 140, 50)]);
+        img = dark_page_picture(img);
+        assert!(img.pixels[0].r() < 100, "white paper turns dark");
+        assert_eq!(img.pixels[1], px(230, 190, 40), "yellow stays yellow");
+        assert_eq!(img.pixels[2], px(60, 140, 50), "green stays green");
     }
 }
