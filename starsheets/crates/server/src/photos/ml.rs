@@ -443,6 +443,10 @@ impl Photos {
         super::low_priority();
         let model = self.face_model().to_string();
         let mut engine: Option<Box<dyn Engine>> = None;
+        // A regroup cut short by a crash or stop is finished first (faces::REGROUP_UNFINISHED).
+        if faces::regroup_unfinished(&self.db_lock().lock().unwrap_or_else(|e| e.into_inner())) {
+            self.ml.dirty.store(true, Ordering::Relaxed);
+        }
         loop {
             if self.stopped() {
                 return;

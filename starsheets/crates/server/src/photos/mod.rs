@@ -40,6 +40,8 @@ mod everything;
 pub mod export;
 pub mod faces;
 #[cfg(test)]
+mod faces_regroup_tests;
+#[cfg(test)]
 mod faces_tests;
 pub mod forget;
 pub mod index;
@@ -76,6 +78,7 @@ pub mod tags_api;
 mod tags_tests;
 pub mod tiles;
 pub mod video;
+mod vis_cache;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Seek};
