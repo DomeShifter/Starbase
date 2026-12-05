@@ -596,13 +596,57 @@ fn write(l: &Look, out: Option<Vec<u8>>) -> Result<(String, Side), Response<Body
     Ok((sidecar::etag(b), side))
 }
 
+/// Puts copy `id` in the bin through the store's own Bin (as the Files bin does).
+fn bin_one(a: &App, id: &str) -> Result<Value, String> {
+    let p = ["files".to_string(), id.to_string()];
+    match a.store.route("DELETE", &p, &HashMap::new(), None, &[]) {
+        Ok(store::Reply::Json(v, 200)) => Ok(json!({"id": id, "bin": v["bin"], "original": v["original"], "space": v["space"]})),
+        Ok(store::Reply::Json(v, _)) => Err(v["error"].as_str().unwrap_or("It couldn't be binned.").to_string()),
+        Ok(_) => Err("It couldn't be binned.".into()),
+        Err(e) => Err(e.msg),
+    }
+}
+
+/// Puts one copy this Keep binned back exactly where it was (an Undo). Only where the person may
+/// still edit that folder; the bin entry must be the one binned from `original`.
+fn unbin_one(a: &App, acc: &sharing::Access, item: &Value) -> Result<Value, String> {
+    let (Some(name), Some(original)) = (item["bin"].as_str(), item["original"].as_str()) else { return Err("Not a binned copy.".into()) };
+    let original = store::rel(Some(original)).map_err(|e| e.msg)?;
+    if acc.folder_role(&store::parent_of(&original)) < sharing::Role::Edit {
+        return Err("You can't put files back in that folder.".into());
+    }
+    let space = if a.store.spaces { store::space_of(&original).to_string() } else { String::new() };
+    let q: HashMap<String, String> = [("space", space), ("name", name.to_string()), ("expect", original.clone()), ("exact", "1".into())]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    match a.store.route("POST", &["bin".to_string(), "restore".to_string()], &q, None, &[]) {
+        Ok(store::Reply::Json(v, 200)) => Ok(json!({"bin": name, "original": original, "path": v["path"]})),
+        Ok(store::Reply::Json(v, _)) => Err(v["error"].as_str().unwrap_or("It couldn't be put back.").to_string()),
+        Ok(_) => Err("It couldn't be put back.".into()),
+        Err(e) => Err(e.msg),
+    }
+}
+
+/// Keep (spec 260 section 5): one route, in this order. Every other copy is checked first (one
+/// the person can't bin = refused, nothing written); then the kept copy's sidecar is written
+/// (etag-checked); then the other copies are binned. A failed write bins nothing.
 fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
     let mut others = Vec::new();
+    let mut ids = Vec::new();
     for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
         let o = look(a, me, id)?;
+        if !o.may_edit || o.read_only.is_some() {
+            let name = store::base_of(&o.path);
+            return Err(error(
+                403,
+                &format!("You can only view {name} in {}, so it can't be binned. Nothing was changed.", store::parent_of(&o.path)),
+            ));
+        }
         others.push(copy_of(&o, id));
+        ids.push(id.to_string());
     }
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
@@ -611,18 +655,45 @@ fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
     let added: Vec<Value> = p.added.iter().map(|x| json!({"field": x.field, "from": x.from, "replaced": x.replaced, "count": x.count})).collect();
     let mut reply = json!({"added": added, "say": say(&p.added), "place_withheld": p.place_withheld, "etag": l.etag()});
     let out = keep_bytes(l.bytes(), &p).map_err(|e| error(409, &format!("{NOT_ADDED} (its sidecar couldn't be merged: {e})")))?;
-    let Some(out) = out else { return Ok((reply, None)) };
-    let (etag, side) = write(&l, Some(out))?;
-    reply["etag"] = json!(etag);
-    Ok((reply, Some((l.path.clone(), side))))
+    let saved = match out {
+        Some(out) => {
+            let (etag, side) = write(&l, Some(out))?;
+            reply["etag"] = json!(etag);
+            Some((l.path.clone(), side))
+        }
+        None => None,
+    };
+    let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
+    for id in &ids {
+        match bin_one(a, id) {
+            Ok(b) => binned.push(b),
+            Err(why) => not_binned.push(json!({"id": id, "error": why})),
+        }
+    }
+    reply["binned"] = json!(binned);
+    reply["not_binned"] = json!(not_binned);
+    Ok((reply, saved))
 }
 
+/// Undo: the copies this Keep binned (`binned`, from its reply) come back exactly where they were,
+/// and the details we added are taken out (only fields that still hold our value).
 fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
     let l = kept_look(a, me, keep, v)?;
+    let acc = sharing::Access::new(&a.store, a.auth, me);
+    let (mut back_copies, mut not_back) = (Vec::new(), Vec::new());
+    for item in v["binned"].as_array().into_iter().flatten().take(MAX_COPIES) {
+        match unbin_one(a, &acc, item) {
+            Ok(b) => back_copies.push(b),
+            Err(why) => not_back.push(json!({"bin": item["bin"], "error": why})),
+        }
+    }
     let Some((out, back, left)) = undo_bytes(l.bytes()).map_err(|e| error(409, &format!("The added details couldn't be taken out ({e}).")))? else {
-        return Ok((json!({"restored": [], "left": [], "say": "", "etag": l.etag()}), None));
+        return Ok((json!({"restored": [], "left": [], "say": "", "etag": l.etag(), "unbinned": back_copies, "not_unbinned": not_back}), None));
     };
     let say = if left.is_empty() { "" } else { "Some added details were changed since, so they were left." };
     let (etag, side) = write(&l, out)?;
-    Ok((json!({"restored": back, "left": left, "say": say, "etag": etag}), Some((l.path.clone(), side))))
+    Ok((
+        json!({"restored": back, "left": left, "say": say, "etag": etag, "unbinned": back_copies, "not_unbinned": not_back}),
+        Some((l.path.clone(), side)),
+    ))
 }

@@ -6,7 +6,8 @@ use super::http::{Got, get, send};
 use super::*;
 use crate::photos::keep_merge::{self, Details, Dup, Field, plan};
 use crate::photos::sidecar::{self, Info, Merged};
-use crate::{Shared, auth};
+use crate::{Shared, auth, sharing};
+use serde_json::Value;
 
 fn copy(id: &str, folder: &str, d: Details) -> Dup {
     Dup { id: id.into(), folder: folder.into(), d }
@@ -200,6 +201,7 @@ async fn keep_and_undo_through_the_route() {
     let root = tmp("keep-merge");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
     let put = |p: &str, b: &[u8]| {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
@@ -220,6 +222,7 @@ async fn keep_and_undo_through_the_route() {
             .as_bytes(),
     );
     put("ann/Phone/a.jpg", &pic);
+    put("bob/Mine/a.jpg", &pic);
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let app: Shared = Arc::new(crate::App {
         store: s,
@@ -234,10 +237,25 @@ async fn keep_and_undo_through_the_route() {
     });
     let (k, old, phone) = (&ids["ann/Trip/a.jpg"], &ids["ann/Old/a.jpg"], &ids["ann/Phone/a.jpg"]);
     assert_eq!(send(&app, "POST", "/api/photos/duplicates/keep", None, &[], "{}").await.status, 401);
-    // A stale etag: nothing written.
+    // A copy the person can only view can't be binned: refused, nothing written or binned.
+    let old_folder = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Old").unwrap().0;
+    sharing::set(
+        &app.store,
+        sharing::Item::Folder(&old_folder),
+        &sharing::Share { people: vec![("bob".into(), sharing::Role::View)], link: sharing::Role::None, ..Default::default() },
+    )
+    .unwrap();
+    let mine = &ids["bob/Mine/a.jpg"];
+    let g = send(&app, "POST", "/api/photos/duplicates/keep", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
+    assert_eq!(g.status, 403, "{}", g.json);
+    assert!(g.json["error"].as_str().unwrap().contains("Nothing was changed"), "{}", g.json);
+    assert!(!root.join("bob/Mine/a.jpg.xmp").exists(), "a refused bin writes nothing");
+    assert!(root.join("ann/Old/a.jpg").exists(), "and bins nothing");
+    // A stale etag: nothing written, nothing binned.
     let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale"})).await;
     assert_eq!(g.status, 409, "{}", g.json);
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists());
+    assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists());
     let info0 = get(&app, &format!("/api/photos/info/{k}"), Some("ann"), &[]).await;
     let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": info0.json["etag"]})).await;
     assert_eq!(g.status, 200, "{}", g.json);
@@ -246,15 +264,28 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!(sidecar_meta::read(&side).taken.as_deref(), Some("2019-07-14T18:30:05+01:00"), "the earlier, real taken date");
     assert_eq!(sidecar::read_info(&side).caption, "At the pier");
     assert_eq!(std::fs::read(root.join("ann/Trip/a.jpg")).unwrap(), pic, "the picture itself is never written");
+    // Keep binned exactly the other copies (sidecars go with them), never the kept one.
+    let binned = g.json["binned"].as_array().unwrap();
+    let mut gone: Vec<&str> = binned.iter().map(|b| b["original"].as_str().unwrap()).collect();
+    gone.sort();
+    assert_eq!(gone, vec!["ann/Old/a.jpg", "ann/Phone/a.jpg"], "{}", g.json);
+    assert_eq!(g.json["not_binned"], json!([]));
+    assert!(!root.join("ann/Old/a.jpg").exists() && !root.join("ann/Phone/a.jpg").exists());
+    assert!(root.join("ann/Trip/a.jpg").exists());
     let info = get(&app, &format!("/api/photos/info/{k}"), Some("ann"), &[]).await;
     assert_eq!(info.json["details_added"]["place"]["from"], "ann/Phone", "{}", info.json);
-    // Keeping again (as after a crash before the bin): nothing more to add.
-    let again = keep(&app, json!({"keep": k, "others": [old, phone]})).await;
+    // Keeping again (as after a crash before the bin): nothing more to add, nothing to bin.
+    let again = keep(&app, json!({"keep": k, "others": []})).await;
     assert_eq!((again.status, again.json["say"].as_str()), (200, Some("")), "{}", again.json);
-    // Undo with a stale etag is refused; with the right one, everything goes back.
-    assert_eq!(send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &json!({"keep": k, "etag": "x"}).to_string()).await.status, 409);
-    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &json!({"keep": k, "etag": g.json["etag"]}).to_string()).await;
+    // Undo with a stale etag is refused (nothing comes back); with the right one, both go back.
+    let undo = |etag: &Value| json!({"keep": k, "etag": etag, "binned": g.json["binned"]}).to_string();
+    assert_eq!(send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&json!("x"))).await.status, 409);
+    assert!(!root.join("ann/Old/a.jpg").exists());
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&g.json["etag"])).await;
     assert_eq!(u.status, 200, "{}", u.json);
     assert_eq!(u.json["left"], json!([]));
+    assert_eq!((u.json["unbinned"].as_array().map(Vec::len), &u.json["not_unbinned"]), (Some(2), &json!([])), "{}", u.json);
+    assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists(), "the copies are back where they were");
+    assert!(root.join("ann/Old/a.jpg.xmp").exists(), "with their own sidecars");
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "nothing of ours left: the sidecar goes");
 }
