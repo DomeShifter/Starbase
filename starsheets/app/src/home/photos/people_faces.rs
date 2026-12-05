@@ -232,7 +232,13 @@ impl Pages {
     }
 
     fn url(&self, page: usize) -> String {
-        format!("api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}{}", crate::store::enc(&self.person), page * PAGE, self.sort.key(), if self.check { "&check=1" } else { "" })
+        format!(
+            "api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}{}",
+            crate::store::enc(&self.person),
+            page * PAGE,
+            self.sort.key(),
+            if self.check { "&check=1" } else { "" }
+        )
     }
 
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))] // read by the web test hook
@@ -342,7 +348,11 @@ impl PhotoMode {
             });
             ui.add_space(house::S);
             // Esc also clears it, unless something is being typed or picked.
-            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.wants_keyboard_input() && !self.alb.ppl.picking && self.alb.ppl.selected.is_empty() && self.viewer.is_none();
+            let esc = ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                && !ctx.wants_keyboard_input()
+                && !self.alb.ppl.picking
+                && self.alb.ppl.selected.is_empty()
+                && self.viewer.is_none();
             if confirm_all {
                 self.confirm_all(ctx, store, c);
             } else if all || esc {
@@ -547,7 +557,11 @@ impl PhotoMode {
                                 menu = Some((6, i, f.face, f.id.clone()));
                             }
                             let y = ui.min_rect().max.y;
-                            house::target(ctx, "people:ctx-confirm", Rect::from_min_max(pos2(ui.max_rect().min.x, y - 32.0), pos2(ui.max_rect().max.x, y)));
+                            house::target(
+                                ctx,
+                                "people:ctx-confirm",
+                                Rect::from_min_max(pos2(ui.max_rect().min.x, y - 32.0), pos2(ui.max_rect().max.x, y)),
+                            );
                             ui.separator();
                         }
                         for (k, (icon, words, help, target)) in rows.iter().enumerate() {
@@ -727,8 +741,12 @@ mod tests {
         assert_eq!((p.tab, p.sort, p.check, p.total, p.jump), (FACES, Sort::Sure, true, 12, Some(0.0)));
         assert!(p.url(0).ends_with("&sort=sure&check=1"), "{}", p.url(0));
         // Faces under the line carry the mark, the others do not.
-        p.take_page(p.generation, 0, Some(&json!({"total": 12, "faces": [
-            {"face": 1, "id": "a", "v": "1", "box": [0, 0, 1, 1], "sure": 20}, {"face": 2, "id": "b", "v": "1", "box": [0, 0, 1, 1], "sure": 90}]})));
+        p.take_page(
+            p.generation,
+            0,
+            Some(&json!({"total": 12, "faces": [
+            {"face": 1, "id": "a", "v": "1", "box": [0, 0, 1, 1], "sure": 20}, {"face": 2, "id": "b", "v": "1", "box": [0, 0, 1, 1], "sure": 90}]})),
+        );
         assert_eq!((p.held(), p.marked(), p.total), (2, 1, 12));
         // From a scrolled Faces tab on another sort: back to least sure first, the filter, the top.
         p.set_check(false);
