@@ -102,7 +102,7 @@ enum Plan {
     /// GET: the answer.
     Reply(Value),
     /// PUT/DELETE: write these bytes (None = delete the sidecar), then the sidecar's edits.
-    Write { out: Option<Vec<u8>>, edits: Edits, removed: &'static str },
+    Write { out: Option<Vec<u8>>, edits: Box<Edits>, removed: &'static str },
     /// Nothing to change (the same edits again, or a reset with nothing of ours in it).
     Same { removed: &'static str },
 }
@@ -164,9 +164,9 @@ fn plan(l: &Look, m: &str, new: Option<&Edits>, if_match: Option<&str>) -> Resul
         Merged::Write(out) if Some(out.as_slice()) == bytes => Plan::Same { removed },
         Merged::Write(out) => {
             let edits = sidecar::read(&out).map(|p| p.edits).unwrap_or_default();
-            Plan::Write { out: Some(out), edits, removed }
+            Plan::Write { out: Some(out), edits: Box::new(edits), removed }
         }
-        Merged::Delete => Plan::Write { out: None, edits: Edits::default(), removed },
+        Merged::Delete => Plan::Write { out: None, edits: Box::default(), removed },
         Merged::Same => Plan::Same { removed },
     })
 }

@@ -204,6 +204,7 @@ pub(crate) fn apply(img: &mut RgbaImage, e: &Edits) {
     let (sat, vib) = (e.saturation as f32 / 100.0, e.vibrance as f32 / 100.0);
     let colour = sat != 0.0 || vib != 0.0;
     let filt = e.filter.filter(|f| f.amount > 0.0);
+    let mix = (!e.mix.is_identity()).then_some(&e.mix);
 
     for p in img.as_mut().as_chunks_mut::<4>().0 {
         let (mut r, mut g, mut b) = (lut[p[0] as usize], lut[p[1] as usize], lut[p[2] as usize]);
@@ -219,6 +220,9 @@ pub(crate) fn apply(img: &mut RgbaImage, e: &Edits) {
             // Vibrance lifts muted colours more than strong ones.
             let chroma = r.max(g).max(b) - r.min(g).min(b);
             (r, g, b) = saturate(r, g, b, (1.0 + sat) * (1.0 + vib * (1.0 - chroma)));
+        }
+        if let Some(m) = mix {
+            (r, g, b) = crate::mix::apply_px(m, r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
         }
         if let Some(f) = filt {
             let (r0, g0, b0) = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0));
