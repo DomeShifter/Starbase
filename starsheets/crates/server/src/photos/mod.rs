@@ -68,6 +68,7 @@ pub mod routes;
 mod scan_now;
 pub mod shared_albums;
 pub mod sidecar;
+pub mod sidecar_meta;
 pub mod strip;
 pub mod tag_worker;
 #[cfg(test)]
@@ -421,7 +422,15 @@ fn sidecar_edits_at(store: &Store, path: &str, geo: impl FnOnce() -> Option<side
     let Some(dir) = sidecar::Folder::open(store, folder) else { return (index::Side::default(), None) };
     let Ok(Some(d)) = dir.read(&sidecar::name_for(name)) else { return (index::Side::default(), None) };
     let edits = sidecar::read_for(&d.bytes, geo().as_ref()).ok().map(|p| p.edits).filter(|e| !e.is_identity());
-    (index::Side { edits: edits.as_ref().and_then(sidecar::edits_hash), stat: Some(d.stat), labels: sidecar::labels_of(&d.bytes) }, edits)
+    (
+        index::Side {
+            edits: edits.as_ref().and_then(sidecar::edits_hash),
+            stat: Some(d.stat),
+            labels: sidecar::labels_of(&d.bytes),
+            over: sidecar_meta::read(&d.bytes),
+        },
+        edits,
+    )
 }
 
 /// The photo service of `store`, started on first use.
