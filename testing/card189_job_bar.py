@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-05T11:03:00Z
+# Last updated: 2026-12-05T11:38:23Z
 """Card 189 slice 5: real-input check of the shared job bar (big Bin and Move in Drive, Bin in Photos).
 Built on card177_drive_smoke.py (sign-in, folders, hooks, API paths) and card250_photos_homes_input.py (Photos).
     card189_job_bar.py --testn N [--runs chromium:1280:dark,chromium:960:light,firefox:1280:dark,photos:1280,photos:960]
@@ -42,12 +42,12 @@ def log(line):
         pass
 
 
-class Bob:
-    """bob's own sign-in (urllib, own cookies): the browser context stays ada's."""
-    def __init__(self, base):
+class User:
+    """A second sign-in (urllib, own cookies), apart from the browser's."""
+    def __init__(self, base, who="bob"):
         self.base = base.rstrip("/") + "/"
         self.op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
-        self.call("POST", "api/login", json.dumps({"username": "bob", "password": "bobspassword"}).encode(), "application/json")
+        self.call("POST", "api/login", json.dumps({"username": who, "password": who + "spassword" if who == "bob" else who + "password"}).encode(), "application/json")
 
     def call(self, m, path, data=None, ctype="application/json"):
         rq = urllib.request.Request(self.base + path, data=data, method=m)
@@ -102,7 +102,15 @@ def run(browser, width, theme, photos, testn):
         listing = lambda: call("GET", "api/files", None)[1]["files"]  # noqa: E731
         in_folder = lambda d: [f["name"] for f in listing() if f["folder"] == d]  # noqa: E731
         settled = lambda: job().get("state") in ("done", "cancelled", "failed")  # noqa: E731
-        root = folder("ada", s.unique("C189"))
+        root = folder("ada", s.unique("C189") + tag.replace("-", ""))  # one root per pass: Photos keeps a deleted folder's (empty) listing
+
+        def seed_fast(name, n):
+            """Many files in parallel (ada's urllib sign-in): a Cancel test needs a job that runs for seconds."""
+            from concurrent.futures import ThreadPoolExecutor
+            d = folder(root, name); me = User(s.base, "ada")
+            with ThreadPoolExecutor(12) as ex:
+                list(ex.map(lambda i: me.call("POST", f"api/files?folder={q(d)}&name=f{i:05}.txt&as_is=1", f"c189 {i}".encode(), "application/octet-stream"), range(n)))
+            return d
 
         def seed(name, n, data=lambda i: f"c189 {i} {time.time()}".encode(), ext="txt"):
             d = folder(root, name)
@@ -130,6 +138,7 @@ def run(browser, width, theme, photos, testn):
             s.hook("home:photos", on=True); time.sleep(2.5)
             s.hook("home:photos:tab", tab="photos"); time.sleep(3)
             s.hook("home:photos:folder", path=d); time.sleep(4)
+            ok("Photos: the folder shows 30", s.wait_for(lambda: (s.snapshot("home.photos.count") or 0) >= 30, secs=30), s.snapshot("home.photos.count"))
             s.click_xy(width // 2, 360); s.key("Escape")
             s.key("ctrl+a"); s.key("Delete", settle=0.3)
             ok("Photos: Delete of 30 runs as a bin job", s.wait_for(lambda: job().get("op") == "bin" and job().get("total") == 30, secs=15), job())
@@ -157,22 +166,24 @@ def run(browser, width, theme, photos, testn):
 
             big = width == 1280 and theme == "dark"  # Cancel/reload need a job that runs for seconds: 1500 files, two passes only
             if big:
-              step("cancel 1500")
-              d = seed("Cancel", 1500); show(d)
-              ok("Ctrl+A selects 1500", select_all(1500), s.snapshot("home.selected"))
-              s.key("Delete", settle=0.2)
-              ok("cancel: bar has Cancel while running", s.wait_for(lambda: "job-bar:cancel" in tg(), secs=15), (job(), [k for k in tg() if "job" in k]))
-              if "job-bar:cancel" in tg():
-                  s.click_text("job-bar:cancel")
+              N = 6000  # 1500 binned before the click landed (r2: done 1500): the server does chunks with a 10 ms pause
+              step(f"cancel {N}")
+              d = seed_fast("Cancel", N); show(d)
+              ok(f"Ctrl+A selects {N}", select_all(N), s.snapshot("home.selected"))
+              s.key("Delete", settle=0.05)
+              ok("cancel: bar has Cancel while running", s.wait_for(lambda: "job-bar:cancel" in tg(), secs=15, every=0.1), (job(), [k for k in tg() if "job" in k]))
+              cr = tg().get("job-bar:cancel")
+              if cr:
+                  s.click_xy(cr[0], cr[1], settle=0.2)  # targets are centres
               s.shot(f"{tag}-cancel-clicked")
               ok("cancel: settles cancelled", s.wait_for(settled, secs=90) and job().get("state") == "cancelled", job())
               done_n, left = job().get("done") or 0, len(in_folder(d))
-              ok(f"cancel: done part stays binned (done {done_n}, left {left} of 1500)", 0 < done_n < 1500 and done_n + left == 1500, job())
+              ok(f"cancel: done part stays binned (done {done_n}, left {left} of {N})", 0 < done_n < N and done_n + left == N, job())
               ok("cancel: Undo offered", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
               s.shot(f"{tag}-cancelled")
               if "job-bar:undo" in tg():
                   s.click_text("job-bar:undo")
-                  ok("cancel: Undo puts all 1500 back", s.wait_for(lambda: len(in_folder(d)) == 1500, secs=120), len(in_folder(d)))
+                  ok(f"cancel: Undo puts all {N} back", s.wait_for(lambda: len(in_folder(d)) == N, secs=180), len(in_folder(d)))
 
               step("reload 1500")
               d = seed("Reload", 1500); show(d)
@@ -182,24 +193,29 @@ def run(browser, width, theme, photos, testn):
               s.shot(f"{tag}-reloaded")
               s.wait_for(settled, secs=120)
 
-            step("refused: 30 own + 2 of bob's view-only")
-            key = s.unique("c189r").lower()
-            bob = Bob(s.base)
-            bf = bob.call("POST", f"api/folders?path=bob&name={q(s.unique('RO'))}")["path"]  # name must NOT match the search: a folder in the selection takes the per-item path
+            step("refused: bob bins 30 own + 2 of ada's view-only (ada is the server owner: she may bin anything)")
+            key = s.unique("c189r").lower() + tag.replace("-", "")
+            af = folder("ada", s.unique("RO") + tag.replace("-", ""))  # name must NOT match the search: a folder in the selection takes the per-item path
             for i in range(2):
-                bob.call("POST", f"api/files?folder={q(bf)}&name={key}-bob{i}.txt&as_is=1", b"ro %d" % i, "application/octet-stream")
-            bob.call("POST", f"api/folders/sharing?path={q(bf)}", json.dumps({"people": {"ada": "view"}}).encode())
-            od = folder(root, "Own")
+                upload(af, f"{key}-ada{i}.txt", b"ro %d" % i)
+            r = req.post(f"{s.base}/api/folders/sharing?path={q(af)}", data=json.dumps({"people": {"bob": "view"}}), headers={"content-type": "application/json"})
+            assert r.status in (200, 204), f"share {r.status}"
+            ada = User(s.base, "ada")
+            s.sign_in("bob"); s.open("drive")
+            od = folder("bob", s.unique("Own") + tag.replace("-", ""))
             for i in range(30):
                 upload(od, f"{key}-own{i:02}.txt", f"own {i}".encode())
             s.hook("home:refresh"); time.sleep(2); s.hook("home:search", text=key); time.sleep(3)
-            ok("search lists 32 (2 of bob's)", s.wait_for(lambda: len([f for f in files() if key in f["name"]]) >= 32, secs=20), len(files()))
+            ok("bob's search lists 32 (2 of ada's)", s.wait_for(lambda: len([f for f in files() if key in f["name"]]) >= 32, secs=20), len(files()))
             select_all(32); s.key("Delete", settle=0.3)
             ok("refused: job settles, 2 refused", s.wait_for(settled, secs=90) and job().get("refused") == 2, job())
-            kept = [f for f in bob.call("GET", "api/files")["files"] if f["folder"] == bf]
-            ok("refused: 30 own binned, bob's 2 kept", not in_folder(od) and len(kept) == 2, (len(in_folder(od)), len(kept)))
+            kept = [f for f in ada.call("GET", "api/files")["files"] if f["folder"] == af]
+            ok("refused: bob's 30 binned, ada's 2 kept", not in_folder(od) and len(kept) == 2, (len(in_folder(od)), len(kept)))
             s.shot(f"{tag}-refused")
             s.hook("home:search", text="")
+            call("DELETE", f"api/folders?path={q(od)}", None)
+            s.sign_in("ada"); s.open("drive")
+            call("DELETE", f"api/folders?path={q(af)}", None)
 
             step("move 40")
             src = seed("Src", 40); dest = folder(root, "Dest"); show(src)
@@ -212,14 +228,13 @@ def run(browser, width, theme, photos, testn):
                 s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
             mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
             ok("picker opens for 40", s.wait_for(lambda: mv().get("count") == 40, secs=8), {k: mv().get(k) for k in ("count", "crumbs")})
-            crumb = f"drive:move:crumb:{len(mv().get('crumbs') or [0, 0]) - 2}"
-            ok("picker crumb to the parent", s.wait_for(lambda: crumb in tg() and not mv().get("loading"), secs=10), (mv(), [k for k in tg() if k.startswith("drive:move")][:12]))
-            if crumb in tg():
-                s.click_text(f"drive:move:crumb:{len(mv()['crumbs']) - 2}")
-                s.wait_for(lambda: "Dest" in mv().get("folders", []), secs=6)
-                s.click_text("drive:move:browse:Dest")
-                s.wait_for(lambda: mv().get("main") == "Move to Dest", secs=6)
-                s.click_text("drive:move:use")
+            ok("picker Back to the parent", s.wait_for(lambda: "drive:move:back" in tg() and not mv().get("loading"), secs=10), [k for k in tg() if k.startswith("drive:move")][:12])
+            if "drive:move:back" in tg():
+                s.click_text("drive:move:back")
+                ok("picker lists Dest", s.wait_for(lambda: "drive:move:row:Dest" in tg() and not mv().get("loading"), secs=8), (mv().get("at"), [k for k in tg() if k.startswith("drive:move")][:12]))
+                s.click_text("drive:move:row:Dest")
+                ok("picker in Dest, Move here on", s.wait_for(lambda: str(mv().get("at", "")).endswith("/Dest") and mv().get("main_on"), secs=8), {k: mv().get(k) for k in ("at", "main", "main_on")})
+                s.click_text("drive:move:main")
             ok("Move runs as a move job", s.wait_for(lambda: job().get("op") == "move" and job().get("total") == 40, secs=15), job())
             s.shot(f"{tag}-move-running")
             ok("move settles, 40 in Dest", s.wait_for(settled, secs=90) and s.wait_for(lambda: len(in_folder(dest)) == 40, secs=20), (job(), len(in_folder(dest))))
@@ -231,7 +246,7 @@ def run(browser, width, theme, photos, testn):
                 ok("move Undo: 40 back in Src", s.wait_for(lambda: len(in_folder(src)) == 40, secs=90), len(in_folder(src)))
 
             step("smoke")
-            show(src)
+            s.key("Escape"); show(src)
             fr = [f for f in files() if f.get("rect")]
             click_row(0)
             ok("smoke: click selects a row", s.wait_for(lambda: (s.snapshot("home.selected") or 0) >= 1, secs=4), s.snapshot("home.selected"))
