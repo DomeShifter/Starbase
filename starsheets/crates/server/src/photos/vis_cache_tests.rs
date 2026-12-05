@@ -253,7 +253,9 @@ async fn picks(app: &Shared, who: &str) -> (Vec<String>, Vec<String>) {
         .filter_map(|e| e["path"].as_str().map(str::to_string))
         .collect();
     listed.sort();
-    (listed, service(&app.store).unwrap().with_db(|ix| ix.enabled()).unwrap())
+    let mut on: Vec<String> = service(&app.store).unwrap().with_db(|ix| ix.enabled()).unwrap();
+    on.retain(|p| p.starts_with("ada/")); // the fixture also switches on bob's own folder
+    (listed, on)
 }
 
 #[tokio::test]
