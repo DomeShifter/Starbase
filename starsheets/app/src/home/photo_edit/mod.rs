@@ -1456,7 +1456,9 @@ impl Editor {
             "redeye_tool" => self.red_eye_on = params.get("on").and_then(Json::as_bool).unwrap_or(true),
             "mix_pick" => self.picking = params.get("on").and_then(Json::as_bool).unwrap_or(true),
             "mix_band" => {
-                self.mix_band = s("band").and_then(|b| starbase_photo_edit::ColourMix::index(&b)).ok_or("band is red, orange, yellow, green, aqua, blue, purple or magenta")?;
+                self.mix_band = s("band")
+                    .and_then(|b| starbase_photo_edit::ColourMix::index(&b))
+                    .ok_or("band is red, orange, yellow, green, aqua, blue, purple or magenta")?;
             }
             "mix_pick_at" => {
                 let f = |k: &str| params.get(k).and_then(Json::as_f64).map(|v| v as f32);

@@ -230,7 +230,8 @@ mod tests {
         let mut m = ColourMix::default();
         m.0[5] = MixBand { hue: -60, saturation: 80, brightness: -50 };
         assert_ne!(px(&m, [88, 140, 200]), [88, 140, 200], "sky changes");
-        for other in [[220, 30, 40], [224, 172, 140], [230, 200, 60], [40, 160, 60], [150, 80, 200], [210, 60, 170], [128, 128, 128], [250, 250, 250]] {
+        for other in [[220, 30, 40], [224, 172, 140], [230, 200, 60], [40, 160, 60], [150, 80, 200], [210, 60, 170], [128, 128, 128], [250, 250, 250]]
+        {
             assert_eq!(px(&m, other), other, "{other:?} must not move");
         }
     }

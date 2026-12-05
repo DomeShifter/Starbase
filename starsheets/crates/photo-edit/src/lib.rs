@@ -16,8 +16,8 @@
 
 mod auto;
 mod geometry;
-mod model;
 mod mix;
+mod model;
 mod tone;
 
 pub use auto::auto_enhance;

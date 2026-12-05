@@ -49,8 +49,11 @@ impl Editor {
             self.reset_band(self.mix_band);
         }
         let i = self.mix_band;
-        let sliders: [(&str, &str, fn(&mut MixBand) -> &mut i32); 3] =
-            [("Hue", "hue", |b| &mut b.hue), ("Saturation", "saturation", |b| &mut b.saturation), ("Brightness", "brightness", |b| &mut b.brightness)];
+        let sliders: [(&str, &str, fn(&mut MixBand) -> &mut i32); 3] = [
+            ("Hue", "hue", |b| &mut b.hue),
+            ("Saturation", "saturation", |b| &mut b.saturation),
+            ("Brightness", "brightness", |b| &mut b.brightness),
+        ];
         for (label, key, field) in sliders {
             let mut v = *field(&mut self.edits.mix.0[i]) as f32;
             let (changed, rect) = slider_row(ui, label, &mut v, -100.0, 100.0, (0.0, 1.0), |v| shown(false, v));
@@ -114,7 +117,13 @@ impl Editor {
                 let tip = Rect::from_min_size(p + vec2(28.0, -14.0), vec2(124.0, 50.0));
                 painter.rect_filled(tip, 6, Color32::from_black_alpha(200));
                 painter.text(tip.min + vec2(12.0, 8.0), egui::Align2::LEFT_TOP, band.label, egui::FontId::proportional(house::NOTE), Color32::WHITE);
-                painter.text(tip.min + vec2(12.0, 28.0), egui::Align2::LEFT_TOP, "Click to pick", egui::FontId::proportional(house::NOTE), Color32::WHITE);
+                painter.text(
+                    tip.min + vec2(12.0, 28.0),
+                    egui::Align2::LEFT_TOP,
+                    "Click to pick",
+                    egui::FontId::proportional(house::NOTE),
+                    Color32::WHITE,
+                );
             }
         }
         if resp.clicked()
