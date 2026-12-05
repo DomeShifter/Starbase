@@ -35,7 +35,6 @@ mod dialog_kit;
 mod dialogs;
 #[cfg(target_arch = "wasm32")]
 mod fullscreen;
-mod history;
 #[cfg(target_arch = "wasm32")]
 mod history_web;
 #[cfg(target_arch = "wasm32")]

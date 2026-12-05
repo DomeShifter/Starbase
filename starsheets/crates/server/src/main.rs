@@ -2220,7 +2220,9 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
 
 /// GET /api/files/ID/thumb: the file's preview picture (thumbs.rs), drawn if there isn't one for
 /// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
-async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap) -> Response<Body> {
+/// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
+/// pictures untouched: card 258), else the light one.
+async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, dark: bool) -> Response<Body> {
     /// Draws one picture (run on a blocking thread).
     type DrawJob = Box<dyn FnOnce(&App) -> Result<Vec<u8>, String> + Send>;
     enum Got {
@@ -2241,6 +2243,9 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         let media = photos::media_of(&path);
         if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
             return Ok(Got::Video(path, version));
+        }
+        if let Some(png) = dark.then(|| thumbs::cached_look(&app.store, &f2, &version, true)).flatten() {
+            return Ok(Got::Have(png, format!("{version}/dark")));
         }
         if let Some(png) = thumbs::cached(&app.store, &f2, &version) {
             return Ok(Got::Have(png, version));
@@ -2352,16 +2357,18 @@ async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) 
 }
 
 /// PUT /api/files/ID/thumb?version=V: StarDocs' picture of the top of page 1 of document ID,
-/// taken right after saving version V (thumbs::take says what's refused).
+/// taken right after saving version V (thumbs::take says what's refused). `&dark=1`: the same
+/// picture drawn for dark mode, kept beside the light one.
 async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
     let version = q.get("version").cloned().unwrap_or_default();
+    let dark = q.get("dark").is_some_and(|v| v == "1");
     let r = blocking(app, move |a| {
         let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
         let path = a.store.path_of(&file).ok().flatten();
         match path {
             None if role == sharing::Role::None => Err(Bad::new(403, "You don't have access to that.")),
             None => Err(Bad::new(404, "no such file")),
-            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body),
+            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body, dark),
         }
     })
     .await;
@@ -2853,7 +2860,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return add_sheets(&app, me, p[1].clone(), &q, body).await;
     }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "thumb" {
-        return thumb(&app, me, p[1].clone(), &headers).await;
+        return thumb(&app, me, p[1].clone(), &headers, q.get("dark").is_some_and(|v| v == "1")).await;
     }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "picture" {
         let size = if q.get("size").is_some_and(|v| v == "256") { 256 } else { 1024 };
@@ -5109,6 +5116,36 @@ mod tests {
     }
 
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
+    /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
+    /// requests (here: the file list) still answer quickly while it runs.
+    #[tokio::test]
+    async fn other_requests_answer_quickly_during_a_big_bin_job() {
+        let (app, ip, boss) = owned().await;
+        let mut ids = Vec::new();
+        for i in 0..1500 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let (mut slowest, mut during) = (std::time::Duration::ZERO, 0);
+        for _ in 0..3000 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            slowest = slowest.max(t.elapsed());
+            let status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.json;
+            if status["state"] != json!("running") {
+                assert_eq!(status["state"], json!("done"), "{status}");
+                break;
+            }
+            during += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(during >= 2, "the list was asked while the job ran ({during} times)");
+        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+    }
+
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
     #[tokio::test]
     async fn a_batch_bins_what_it_may_and_refuses_the_rest_alone() {

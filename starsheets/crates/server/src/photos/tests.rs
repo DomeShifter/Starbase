@@ -637,6 +637,8 @@ mod export_tests;
 mod forget_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
+#[path = "keep_merge_tests.rs"]
+mod keep_merge_tests;
 #[path = "library_tests.rs"]
 mod library_tests;
 #[path = "locked_tests.rs"]
@@ -657,6 +659,8 @@ mod progress_route_tests;
 mod scan_now_tests;
 #[path = "shared_albums_tests.rs"]
 mod shared_albums_tests;
+#[path = "sidecar_meta_tests.rs"]
+mod sidecar_meta_tests;
 #[path = "tags_api_tests.rs"]
 mod tags_api_tests;
 #[path = "vis_cache_tests.rs"]

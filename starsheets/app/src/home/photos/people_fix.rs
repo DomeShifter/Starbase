@@ -33,6 +33,8 @@ pub enum Job {
     Remove,
     Hide,
     NotFace,
+    /// "Yes, this is Sam": the faces are confirmed (no longer to check).
+    Confirm,
 }
 
 impl Job {
@@ -41,6 +43,7 @@ impl Job {
             Job::Remove => "remove",
             Job::Hide => "ignore",
             Job::NotFace => "notface",
+            Job::Confirm => "confirm",
         }
     }
 }
@@ -60,6 +63,8 @@ pub struct Fix {
     pub gone: Arc<Mutex<Vec<i64>>>,
     /// Test hook: the last job sent (act, faces or pictures, chunks, the name given).
     pub last: Json,
+    /// What Undo sends: `take` (faces back to the person) or `unconfirm`.
+    pub undo_act: &'static str,
 }
 
 /// The faces from place `a` to place `b` (either way round) that are here, at most [`CHUNK`].
@@ -96,6 +101,7 @@ pub fn done_words(job: Job, n: usize, who: &str, to: &str) -> String {
         Job::Remove => format!("Moved {faces} from {who} to {}.", to.trim()),
         Job::Hide => format!("Hid {faces}."),
         Job::NotFace => format!("Marked {faces} as not a face."),
+        Job::Confirm => format!("Confirmed {faces} as {who}."),
     }
 }
 
@@ -119,7 +125,23 @@ impl PhotoMode {
         ppl.faces.retain(|f| !ids.contains(&f.face));
         ppl.pages.drop_faces(&ids);
         let undo = c.id.starts_with('p').then(|| (c.id.clone(), ids.clone()));
+        ppl.fix.undo_act = if job == Job::Confirm { "unconfirm" } else { "take" };
         ppl.fix.note = Some((done_words(job, ids.len(), who_label(&c.name), name), undo, ctx.input(|i| i.time) + UNDO_SECS));
+    }
+
+    /// "Confirm all N": every face still to check is confirmed (the server finds them; its answer names them, for Undo).
+    pub(super) fn confirm_all(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
+        self.alb.ppl.fix.gone.lock().map(|mut g| g.clear()).ok();
+        let n = self.alb.ppl.pages.to_check;
+        self.fix_post(ctx, store, &format!("api/photos/people/{}/confirm", c.id), json!({"all": true}));
+        let ppl = &mut self.alb.ppl;
+        ppl.fix.last = json!({"act": "confirm", "all": true});
+        ppl.selected.clear();
+        ppl.picking = false;
+        ppl.pages.confirmed_all();
+        let undo = c.id.starts_with('p').then(|| (c.id.clone(), Vec::new()));
+        ppl.fix.undo_act = "unconfirm";
+        ppl.fix.note = Some((done_words(Job::Confirm, n, who_label(&c.name), ""), undo, ctx.input(|i| i.time) + UNDO_SECS));
     }
 
     /// "Sam isn't in these…": this person's faces in the selected pictures leave (the server
@@ -184,9 +206,9 @@ impl PhotoMode {
                 ids = self.alb.ppl.fix.gone.lock().map(|g| g.clone()).unwrap_or_default();
             }
             for part in ids.chunks(CHUNK) {
-                self.fix_post(ctx, store, &format!("api/photos/people/{person}/take"), json!({ "faces": part }));
+                self.fix_post(ctx, store, &format!("api/photos/people/{person}/{}", self.alb.ppl.fix.undo_act), json!({ "faces": part }));
             }
-            self.alb.ppl.fix.last = json!({"act": "take", "faces": ids});
+            self.alb.ppl.fix.last = json!({"act": self.alb.ppl.fix.undo_act, "faces": ids});
             self.alb.ppl.pages.open(&person);
             self.alb.ppl.fix.note = Some(("Undone.".into(), None, ctx.input(|i| i.time) + 4.0));
         } else if out.closed || msg.is_none() {

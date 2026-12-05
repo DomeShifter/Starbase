@@ -122,6 +122,8 @@ pub(super) struct Kanban {
     /// The shared Undo bar ("Changes saved · Undo") and the card it puts back (uid, card as opened).
     message: Option<blocks::Message>,
     undo: Option<(u64, Option<Card>)>,
+    /// A viewer's notes page (card 171): its links last frame, and the last link a click opened.
+    note_page: (Vec<String>, Option<String>),
     /// Someone else saved a newer board while this tab had edits of its own: the newer board waits
     /// here until the user picks "Reload".
     remote: Option<(Board, String)>,
@@ -207,10 +209,25 @@ struct CardFlow<'a> {
     to: &'a mut usize,
     trash: bool,
     reload: bool,
+    /// The viewer's Close button (card 171 r2-6).
+    close: bool,
+    /// Links on the notes page this frame, and one a click opened (test hook).
+    page_links: Vec<String>,
+    opened: Option<String>,
 }
 
 /// The shortest the notes box gets (about six lines).
 const DESCRIPTION_MIN: f32 = 140.0;
+
+/// The notes editor's last frame for the test hook (null when the switch is off or no card is open).
+fn rich_note_json() -> serde_json::Value {
+    let Some(i) = starbase_design::rich_note::edit::info(NOTE_EDIT).filter(|_| rich_notes()) else { return serde_json::Value::Null };
+    serde_json::json!({
+        "on": true, "focused": i.focused, "caret": [i.caret.block, i.caret.ch], "anchor": [i.anchor.block, i.anchor.ch],
+        "blocks": i.blocks, "undo": i.undo, "redo": i.redo, "plain": i.plain,
+        "caretRect": i.caret_rect.map_or(serde_json::Value::Null, rect_json),
+    })
+}
 
 fn rect_json(r: egui::Rect) -> serde_json::Value {
     if r.is_finite() && r.is_positive() { serde_json::json!([r.left(), r.top(), r.width(), r.height()]) } else { serde_json::Value::Null }
@@ -219,6 +236,14 @@ fn rect_json(r: egui::Rect) -> serde_json::Value {
 /// The card window's left part: "Notes" and the notes box filling the room down to the bottom row
 /// (at least [`DESCRIPTION_MIN`]); long text scrolls inside the box. Target `kanban:card-description`.
 fn card_notes(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
+    if !writable {
+        notes_page(ui, f);
+        return;
+    }
+    if rich_notes() {
+        notes_editor(ui, f);
+        return;
+    }
     ui.add_enabled_ui(writable, |ui| {
         ui.label("Notes");
         let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
@@ -229,6 +254,98 @@ fn card_notes(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
             house::target(ui.ctx(), "kanban:card-description", visible);
         });
     });
+}
+
+/// Card 171 slice 2: the rich notes editor is on only with `?notes=rich` in the address (off for
+/// everyone else until slice 4 switches it on).
+pub(super) fn rich_notes() -> bool {
+    thread_local! {
+        static ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+    ON.with(|on| {
+        if let Some(v) = on.get() {
+            return v;
+        }
+        #[cfg(target_arch = "wasm32")]
+        let v = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
+            .and_then(|q| q.get("notes"))
+            .is_some_and(|v| v == "rich");
+        #[cfg(not(target_arch = "wasm32"))]
+        let v = std::env::var("STARSHEETS_NOTES").is_ok_and(|v| v == "rich");
+        on.set(Some(v));
+        v
+    })
+}
+
+/// The editor's memory key: one card is open at a time, its state is dropped when the card closes.
+const NOTE_EDIT: &str = "kanban_card_note_edit";
+
+/// Writers edit the notes as a page (card 171 slice 2, frames r2-1 and r2-3): same box as the
+/// read view, accent border while typing, "Add notes…" while empty, long notes scroll inside.
+/// Every change goes into the card's notes text at once, so the card's own save path saves it.
+/// Targets `kanban:card-description` and `kanban:note-caret`.
+fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
+    let look = theme::look();
+    ui.label("Notes");
+    let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
+    let focused = starbase_design::rich_note::edit::has_focus(ui.ctx(), NOTE_EDIT);
+    let frame = egui::Frame::new()
+        .fill(look.card)
+        .stroke(if focused { egui::Stroke::new(1.5, look.accent) } else { egui::Stroke::new(1.0, look.edge) })
+        .corner_radius(egui::CornerRadius::same(starbase_design::current::radius::FIELD))
+        .inner_margin(egui::Margin::same(house::M as i8));
+    let inner_h = box_h - 2.0 * house::M;
+    let shown = frame.show(ui, |ui| {
+        ui.set_min_size(vec2(ui.available_width(), inner_h));
+        egui::ScrollArea::vertical()
+            .id_salt("kanban_description_editor")
+            .max_height(inner_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| starbase_design::rich_note::edit::rich_note_edit(ui, NOTE_EDIT, &mut f.card.description, look, "Add notes…", inner_h))
+    });
+    let out = shown.inner.inner;
+    house::target(ui.ctx(), "kanban:card-description", shown.response.rect);
+    if let Some(r) = out.caret_rect.filter(|_| out.focused) {
+        house::target(ui.ctx(), "kanban:note-caret", r.intersect(shown.response.rect));
+    }
+}
+
+/// Someone who can only view the board reads the notes as a page (card 171 slice 1, frame r2-6):
+/// headings, bold, lists, greyed ticks and links that open on one click, no Markdown marks. The box
+/// has the notes box's place and size; long notes scroll inside it. Targets `kanban:card-description`,
+/// `kanban:note-link:<n>` and `kanban:note-tick:<n>`.
+fn notes_page(ui: &mut Ui, f: &mut CardFlow) {
+    let look = theme::look();
+    ui.label("Notes");
+    let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
+    let frame = egui::Frame::new()
+        .fill(look.card)
+        .stroke(egui::Stroke::new(1.0, look.edge))
+        .corner_radius(egui::CornerRadius::same(starbase_design::current::radius::FIELD))
+        .inner_margin(egui::Margin::same(house::M as i8));
+    let inner_h = box_h - 2.0 * house::M;
+    let shown = frame.show(ui, |ui| {
+        ui.set_min_size(vec2(ui.available_width(), inner_h));
+        egui::ScrollArea::vertical()
+            .id_salt("kanban_description_page")
+            .max_height(inner_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| starbase_design::rich_note::rich_note(ui, "kanban_card_note", &f.card.description, look, true))
+    });
+    let out = shown.inner.inner;
+    house::target(ui.ctx(), "kanban:card-description", shown.response.rect);
+    for (i, (r, _)) in out.links.iter().enumerate() {
+        house::target(ui.ctx(), &format!("kanban:note-link:{i}"), *r);
+    }
+    for (i, r) in out.ticks.iter().enumerate() {
+        house::target(ui.ctx(), &format!("kanban:note-tick:{i}"), *r);
+    }
+    f.page_links = out.links.iter().map(|(_, u)| u.clone()).collect();
+    if let Some(url) = out.opened {
+        f.opened = Some(url);
+    }
 }
 
 /// The card window's right column: Label, Due date, Column, Checklist (card 171 mockup order).
@@ -564,7 +681,7 @@ impl Kanban {
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.board.is_some(),
             "dirty": self.dirty, "pending": self.pending, "cardDialog": self.editor.is_some(),
-            "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "askUnsaved": self.ask_unsaved, "cardSave": self.save_note().map(|n| n.words()), "gone": self.gone, "message": self.message.as_ref().map(|m| m.text.clone()),
+            "cardWindow": self.card_window.filter(|_| self.editor.is_some()).map(|(w, n, s, narrow)| serde_json::json!({ "rect": rect_json(w), "notes": rect_json(n), "side": rect_json(s), "narrow": narrow })), "notePage": { "links": self.note_page.0, "opened": self.note_page.1 }, "richNote": rich_note_json(), "askUnsaved": self.ask_unsaved, "cardSave": self.save_note().map(|n| n.words()), "gone": self.gone, "message": self.message.as_ref().map(|m| m.text.clone()),
             "cardEdit": self.editor.as_ref().map(|(_, index, _, c)| serde_json::json!({
                 "new": index.is_none(), "title": c.title, "label": c.label, "due": c.due, "description": c.description,
                 "checklist": c.checklist.iter().map(|(done, text)| serde_json::json!({"done": done, "text": text})).collect::<Vec<_>>(),
@@ -762,15 +879,17 @@ impl Kanban {
                                                             }
                                                         });
                                                         if !card.description.trim().is_empty() {
+                                                            // The note as plain lines, no Markdown marks (card 171): cached per text.
+                                                            let (face, more) = starbase_design::rich_note::face_lines(ui.ctx(), &card.description, 2);
                                                             let mut preview = egui::text::LayoutJob::simple(
-                                                                card.description.trim().into(),
+                                                                face,
                                                                 egui::TextStyle::Body.resolve(ui.style()),
                                                                 theme::text_dim(),
                                                                 ui.available_width(),
                                                             );
                                                             preview.wrap.max_rows = 2;
                                                             let galley = ui.fonts_mut(|fonts| fonts.layout_job(preview));
-                                                            let elided = galley.elided;
+                                                            let elided = galley.elided || more;
                                                             let response = ui.label(galley);
                                                             let kind = if elided { "description-elided" } else { "description" };
                                                             house::target(ui.ctx(), &format!("kanban:{kind}:{index}:{card_index}"), response.rect);
@@ -988,6 +1107,7 @@ impl Kanban {
         if self.editor.is_none() {
             self.reset_card_state();
             super::kanban_spell::clear();
+            starbase_design::rich_note::edit::forget(ctx, NOTE_EDIT);
             return;
         }
         let now = ctx.input(|i| i.time);
@@ -1002,7 +1122,7 @@ impl Kanban {
         let has_remote = self.remote.is_some();
         let writable = self.writable;
         let look = theme::look();
-        let mut flow = CardFlow { board, card, index: *index, to, trash: false, reload: false };
+        let mut flow = CardFlow { board, card, index: *index, to, trash: false, reload: false, close: false, page_links: Vec::new(), opened: None };
         // done, retry, keep trying, copy my text
         let mut clicks = [false; 4];
         let buttons: &[(&str, bool)] = if ask_unsaved {
@@ -1019,6 +1139,17 @@ impl Kanban {
             "card",
             &mut flow,
             |ui, f| {
+                if !writable {
+                    // A viewer sees the title as words with a "View only" badge beside it (frame r2-6).
+                    ui.horizontal(|ui| {
+                        ui.add_space(house::M);
+                        let title = ui.add(egui::Label::new(RichText::new(f.card.title.as_str()).size(house::TITLE).color(look.text)).truncate());
+                        house::target(ui.ctx(), "kanban:card-title", title.rect);
+                        let badge = blocks::icon_chip(ui, look, blocks::ChipIcon::None, "View only", blocks::ChipTone::Plain);
+                        house::target(ui.ctx(), "kanban:view-only", badge.rect);
+                    });
+                    return;
+                }
                 ui.add_enabled_ui(writable, |ui| {
                     let title = super::kanban_spell::edit(ui, "title", &mut f.card.title, super::kanban_spell::Kind::Title);
                     house::target(ui.ctx(), "kanban:card-title", title.rect);
@@ -1039,6 +1170,12 @@ impl Kanban {
             |ui, f| card_notes(ui, f, writable),
             |ui, f| card_side(ui, f, writable),
             |ui, f| {
+                if !writable {
+                    let close = blocks::sentence_footer(ui, look, "You can read the notes and open links, but not change this card.", "Close");
+                    house::target(ui.ctx(), "kanban:viewer-close", close.rect);
+                    f.close |= close.clicked();
+                    return;
+                }
                 let left = (f.index.is_some() && writable).then_some("Archive card");
                 let row = blocks::save_footer(ui, look, left, note, buttons);
                 if let Some(r) = row.note {
@@ -1082,6 +1219,9 @@ impl Kanban {
         let (trash, reload) = (flow.trash, flow.reload);
         let [done, retry, keep_trying, copy] = clicks;
         let draft = flow.card.clone();
+        let close = flow.close;
+        let opened = flow.opened.clone().or(self.note_page.1.take());
+        self.note_page = (flow.page_links.clone(), opened);
         if reload {
             self.reload_remote();
             return;
@@ -1157,7 +1297,7 @@ impl Kanban {
         if done && (self.error.is_some() || self.retries > 0) {
             // It cannot be saved right now: the card stays open, nothing is dropped.
             self.ask_unsaved = true;
-        } else if done || out.dismiss {
+        } else if done || out.dismiss || close {
             self.close_card(now);
         }
     }
