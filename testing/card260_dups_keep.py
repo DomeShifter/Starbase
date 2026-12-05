@@ -114,6 +114,16 @@ def seed(s, tag, seedno):
     st, j2 = api(s, "PUT", f"/api/photos/info/{cid}", {"title": "", "caption": "Sunset at the lake", "labels": ["Bikes", "Family"], "subject": "", "copyright": "", "artist": "", "licence": ""},
                  headers={"If-Match": str(j.get("etag", "none"))})
     assert st == 200, f"caption save {st} {j2}"
+    # the caption and labels must be in the index before the page asks (a stale preview made runs flake)
+    kid = ids[out["Kept"][1]]
+    others = [i for n, i in ids.items() if i != kid]
+    for _ in range(60):
+        st, pj = api(s, "POST", "/api/photos/duplicates/preview", {"keep": kid, "others": others})
+        if "Sunset at the lake" in json.dumps(pj) and "Bikes" in json.dumps(pj):
+            break
+        time.sleep(2)
+    else:
+        raise AssertionError("caption and labels never reached the index")
     t0 = time.time()
     while time.time() - t0 < 600:
         st, j = api(s, "GET", "/api/photos/lookalikes?folder=ada")
