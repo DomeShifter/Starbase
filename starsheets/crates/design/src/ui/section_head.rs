@@ -627,9 +627,8 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
     ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
         right_ui(ui, &mut out, &mut targets)
     });
-    if wrapped {
-        ui.allocate_space(vec2(right_w, h));
-    }
+    // No extra allocation when wrapped: scope_builder already moved the cursor past the right
+    // group (an allocate_space here left an empty 40 px band under a wrapped row).
     let bottom = ui.cursor().min.y;
     targets.push(("toolbar".into(), Rect::from_min_max(top, pos2(top.x + room, bottom))));
     out.targets = targets;
@@ -696,32 +695,27 @@ mod tests {
         assert_eq!(count_words(12_345, Some(1_000), ("picture", "pictures")).0, "12,345 pictures, 1,000 from subfolders");
     }
 
-    fn head_with(sel: bool) -> SectionHeadOut {
+    fn head_with(sel: bool, width: f32) -> SectionHeadOut {
         let ctx = egui::Context::default();
         let mut out = None;
-        let raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0))),
-            ..Default::default()
-        };
+        let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 600.0))), ..Default::default() };
         let mut frame = ctx.run_ui(raw, |ui| {
-            {
-                let act = |l: &str| super::super::RowAction { icon: None, label: l.into(), enabled: true, tip: None };
-                let head = SectionHead {
-                    id: "t".into(),
-                    path: vec!["My files".into(), "Photos".into()],
-                    nav: [true, false, true],
-                    clear: false,
-                    left: vec![HeadItem::Count { full: "34 items".into(), short: "34 items".into(), longest: "34 items".into() }],
-                    sort: Some("Name".into()),
-                    view: Some(1),
-                    menus: Vec::new(),
-                    selection: sel.then(|| HeadSelection {
-                        count: "3 selected".into(),
-                        actions: ["share", "move", "download", "bin"].iter().map(|n| (n.to_string(), act(n))).collect(),
-                    }),
-                };
-                out = Some(section_head(ui, &Look::LIGHT, HeadIcons::default(), head, |_| {}));
-            }
+            let act = |l: &str| super::super::RowAction { icon: None, label: l.into(), enabled: true, tip: None };
+            let head = SectionHead {
+                id: "t".into(),
+                path: vec!["My files".into(), "Photos".into()],
+                nav: [true, false, true],
+                clear: false,
+                left: vec![HeadItem::Count { full: "34 items".into(), short: "34 items".into(), longest: "34 items".into() }],
+                sort: Some("Name".into()),
+                view: Some(1),
+                menus: Vec::new(),
+                selection: sel.then(|| HeadSelection {
+                    count: "3 selected".into(),
+                    actions: ["share", "move", "download", "bin"].iter().map(|n| (n.to_string(), act(n))).collect(),
+                }),
+            };
+            out = Some(section_head(ui, &Look::LIGHT, HeadIcons::default(), head, |_| {}));
         });
         frame.textures_delta.clear();
         out.expect("drawn")
@@ -733,8 +727,18 @@ mod tests {
 
     #[test]
     fn ticking_turns_row_two_into_the_selection_bar_at_the_same_height() {
-        let plain = head_with(false);
-        let sel = head_with(true);
+        // A narrow window wraps row 2 onto two lines: the bar keeps that height too, and the
+        // wrapped row is two button rows plus one gap, with no empty band below it.
+        for (width, wraps) in [(300.0, true)] {
+            let (plain, sel) = (head_with(false, width), head_with(true, width));
+            assert_eq!(plain.wrapped, wraps, "width {width}");
+            let (a, b) = (target(&plain, "toolbar").unwrap(), target(&sel, "toolbar").unwrap());
+            assert_eq!(a.height(), b.height(), "width {width}: the row must not jump when the bar appears");
+            assert!(a.height() < 2.0 * size::BUTTON_HEIGHT + 3.0 * space::S, "width {width}: wrapped row {} has a gap", a.height());
+        }
+        let plain = head_with(false, 1000.0);
+        let sel = head_with(true, 1000.0);
+        assert!(!plain.wrapped);
         let (a, b) = (target(&plain, "toolbar").unwrap(), target(&sel, "toolbar").unwrap());
         assert_eq!(a.height(), b.height(), "the row must not jump when the bar appears");
         for n in ["sel:clear", "sel:share", "sel:move", "sel:download", "sel:bin", "selection"] {
@@ -746,5 +750,4 @@ mod tests {
         let xs: Vec<f32> = ["sel:clear", "sel:share", "sel:move", "sel:download", "sel:bin"].iter().map(|n| target(&sel, n).unwrap().min.x).collect();
         assert!(xs.windows(2).all(|w| w[0] < w[1]), "{xs:?}");
     }
-
 }

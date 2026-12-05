@@ -587,8 +587,17 @@ impl Home {
         let view = (self.view != Some(View::Storage)).then_some(if self.list { 0 } else { 1 });
         let path: Vec<String> = crumbs.iter().map(|c| c.0.clone()).collect();
         let nav = [!self.back.is_empty(), !self.forward.is_empty(), self.up_view().is_some()];
-        let head =
-            SectionHead { id: "drive".into(), path: path.clone(), nav, clear: searching, left, sort: Some(sort.clone()), view, menus: Vec::new(), selection: None };
+        let head = SectionHead {
+            id: "drive".into(),
+            path: path.clone(),
+            nav,
+            clear: searching,
+            left,
+            sort: Some(sort.clone()),
+            view,
+            menus: Vec::new(),
+            selection: None,
+        };
         // Ticked items (card 250): Esc clears them; row 2 becomes the selection bar.
         let ctx0 = ui.ctx().clone();
         if !self.selected.is_empty()
@@ -762,11 +771,7 @@ impl Home {
             let acts: Vec<_> = sel_rules.iter().map(|(a, on, _)| serde_json::json!({ "name": a.name(), "enabled": on })).collect();
             o.insert(
                 "selection".into(),
-                if self.selected.is_empty() {
-                    serde_json::Value::Null
-                } else {
-                    serde_json::json!({ "count": self.selected.len(), "actions": acts })
-                },
+                if self.selected.is_empty() { serde_json::Value::Null } else { serde_json::json!({ "count": self.selected.len(), "actions": acts }) },
             );
             o.insert("selection_log".into(), serde_json::json!(self.sel_log));
         }
@@ -1711,10 +1716,7 @@ mod head_tests {
     fn selection_bar_actions_follow_the_menu_rules() {
         let names = |v: Vec<(SelAct, bool, Option<&str>)>| v.iter().map(|a| (a.0.label(), a.1)).collect::<Vec<_>>();
         // Three ticked, editor: Share greyed (one at a time), the rest on, in the bar's order.
-        assert_eq!(
-            names(sel_rules_for(3, true, false, true, true)),
-            [("Share", false), ("Move", true), ("Download", true), ("Move to bin", true)]
-        );
+        assert_eq!(names(sel_rules_for(3, true, false, true, true)), [("Share", false), ("Move", true), ("Download", true), ("Move to bin", true)]);
         assert_eq!(sel_rules_for(3, true, false, true, true)[0].2, Some("Share one item at a time"));
         // One ticked: Share on.
         assert!(sel_rules_for(1, true, false, true, true)[0].1);
