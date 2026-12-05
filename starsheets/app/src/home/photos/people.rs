@@ -523,7 +523,7 @@ impl PhotoMode {
         house::target(ctx, &format!("person:{n}:count"), count);
         one_line(&p, count.center_top(), &pictures(c.count), line_w, house::NOTE, theme::text_dim());
         let (mut mark, mut also) = (None, false);
-        resp.context_menu(|ui| {
+        crate::house::context_menu(&resp, |ui| {
             house::menu(ui, 220.0);
             also = menu_row_at(ui, ctx, "call_merge", ALSO, "people:ctx-merge");
             mark = mark_rows(ui, ctx);

@@ -27,7 +27,7 @@ pub const STATUS_TIP: &str = "starsheets_save_status_tip";
 pub const LAST_EDIT: &str = "starsheets_last_edit";
 const API: &str = "api/files";
 /// Quiet time after the last change before saving (ms).
-const SAVE_AFTER: f64 = 1500.0;
+const SAVE_AFTER: f64 = starbase_savestate::SAVE_QUIET_MS;
 
 #[derive(Clone)]
 struct Link {

@@ -277,6 +277,11 @@ impl Home {
 
     /// [`Self::delete`] with the caller's words for the note (Photos: "12 pictures moved to the Bin").
     pub(super) fn delete_saying(&mut self, ctx: &egui::Context, items: Vec<Item>, label: String) {
+        // Many files: one job on the server, followed on the job bar (card 189, batch.rs).
+        let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+            return self.bin_as_job(ctx, files);
+        }
         let group = self.undo.start(label, items.len(), true);
         let mine = if self.accounts { self.space.clone() } else { String::new() };
         for item in items {
@@ -414,6 +419,10 @@ impl Home {
 
     /// Moves items into `folder` as one action that Ctrl+Z or the note's Undo can undo (undo.rs).
     fn move_items(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str) {
+        let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+            return self.move_as_job(ctx, files, folder);
+        }
         let place = self.folder_label(folder);
         let label = if items.len() == 1 { format!("Moved to {place}") } else { format!("{} items moved to {place}", items.len()) };
         let group = self.undo.start(label, items.len(), true);
@@ -627,9 +636,9 @@ impl Home {
         let name = self.label_of(&Item::File(id.to_string()));
         match act {
             history::Act::Download(v) => {
-                call(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/{id}/versions/{}", enc(&v)), None, move |b| {
-                    Reply::Download(name, b)
-                });
+                if let Some((_, url)) = vc::request("api/files", id, &vc::Req::Show(v)) {
+                    call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| Reply::Download(name, b));
+                }
             }
             // Restore and Name: a new version / a name, then the list is asked for again.
             history::Act::Ask(req @ (vc::Req::Restore(_) | vc::Req::Name(..))) => {

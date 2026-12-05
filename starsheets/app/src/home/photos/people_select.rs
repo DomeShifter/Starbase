@@ -170,10 +170,10 @@ impl PhotoMode {
         let yes = format!("Yes, this is {}", who_label(&c.name));
         let acts = [
             SelectionAction::main(&not, n >= 1),
-            SelectionAction::plain(&yes, n >= 1),
+            SelectionAction::plain(&yes, n >= 1).short("Yes"),
             SelectionAction::plain("Not a face", n >= 1),
             SelectionAction::plain("Hide", n >= 1),
-            SelectionAction::plain("Select all shown", true),
+            SelectionAction::plain("Select all shown", true).short("All shown"),
             SelectionAction::plain("Next 100", true),
             SelectionAction::plain("Cancel", true),
         ];

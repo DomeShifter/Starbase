@@ -5116,6 +5116,36 @@ mod tests {
     }
 
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
+    /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
+    /// requests (here: the file list) still answer quickly while it runs.
+    #[tokio::test]
+    async fn other_requests_answer_quickly_during_a_big_bin_job() {
+        let (app, ip, boss) = owned().await;
+        let mut ids = Vec::new();
+        for i in 0..1500 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let (mut slowest, mut during) = (std::time::Duration::ZERO, 0);
+        for _ in 0..3000 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            slowest = slowest.max(t.elapsed());
+            let status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.json;
+            if status["state"] != json!("running") {
+                assert_eq!(status["state"], json!("done"), "{status}");
+                break;
+            }
+            during += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(during >= 2, "the list was asked while the job ran ({during} times)");
+        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+    }
+
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
     #[tokio::test]
     async fn a_batch_bins_what_it_may_and_refuses_the_rest_alone() {

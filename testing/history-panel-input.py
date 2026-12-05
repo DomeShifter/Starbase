@@ -79,6 +79,7 @@ def editor(br, theme, testn, shared):
             s.click_xy(758, 320); time.sleep(0.5)
             s.pg.keyboard.type(f" edit {i}", delay=30); time.sleep(0.5)
             s.pg.keyboard.press("Control+s")
+            poll(lambda: (s.snapshot("documents") or [{}])[0].get("dirty"), 4)  # the typed edit must register first, else "not dirty" is true before anything was saved
             poll(lambda: not (s.snapshot("documents") or [{}])[0].get("dirty"))
             time.sleep(3)
         # open the panel
@@ -86,7 +87,7 @@ def editor(br, theme, testn, shared):
         check(f"{tag} panel opens", poll(lambda: hist(s).get("open") is True), hist(s))
         poll(lambda: len(older_row(s)) >= 2)
         rows = older_row(s)
-        check(f"{tag} list has older versions", len(rows) >= 2, rows)
+        check(f"{tag} list has older versions", len(rows) >= 2, (rows, hist(s), s.snapshot("documents")))
         r = tgt(s, rows[0]) if rows else None
         if r:
             # targets are click points: the row's centre sits inside a panel at most ~320 wide on the right edge

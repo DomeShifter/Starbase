@@ -1625,7 +1625,7 @@ impl PhotoMode {
             self.clear_selection();
         }
         let mut chosen = None;
-        resp.context_menu(|ui| {
+        crate::house::context_menu(&resp, |ui| {
             house::menu(ui, 240.0);
             if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
                 chosen = Some(Out::NewFolder);
@@ -1830,7 +1830,7 @@ impl PhotoMode {
         house::target(ui.ctx(), &format!("photos:tile:{i}"), rect);
         self.tile_heights.insert(i, rect.height());
         let mut chosen = None;
-        resp.context_menu(|ui| {
+        crate::house::context_menu(&resp, |ui| {
             house::menu(ui, 240.0);
             for (act, icon, label) in pick::menu_rows(in_album, self.locked_tab()) {
                 if !self.in_library() && matches!(act, Act::AddTo | Act::Lock) {

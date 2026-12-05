@@ -110,7 +110,7 @@ fn reply_get(l: &Look) -> Value {
     let why = why_not(l);
     json!({
         "exif": d, "info": info, "keywords": keywords(&l.path, &d, &info), "folder": store::parent_of(&l.path),
-        "etag": l.etag(), "writable": why.is_none(), "reason": why.map(|w| w.0),
+        "etag": l.etag(), "details_added": super::keep_merge::added_for_info(l.bytes()), "writable": why.is_none(), "reason": why.map(|w| w.0),
     })
 }
 
