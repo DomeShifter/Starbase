@@ -70,7 +70,12 @@ def main():
         s.page.set_viewport_size({"width": width, "height": 800})
         a = upload(s, s.unique("Calibri-test") + ".docx", make_docx("Calibri", "Times New Roman"))
         b = upload(s, s.unique("Carlito-test") + ".docx", make_docx("Carlito", "Tinos"))
+        webreq = []
+        s.page.on("request", lambda r: webreq.append(r.url) if "/fonts/web/" in r.url or "/web/" in r.url and r.url.endswith(".ttf") else None)
         open_doc(s, a)
+        time.sleep(2)
+        res["web_font_requests_at_start"] = list(webreq)
+        assert not webreq, f"font files fetched at start: {webreq}"
         # SMOKE: click into the page, type, wheel-scroll the page.
         s.key("ctrl+Home")
         s.page.keyboard.type("Hello ")
