@@ -158,3 +158,120 @@ where
     }
     out
 }
+
+/// A server folder with Ann's files, signed in as Ann (the same set-up as above, for the tests below).
+fn rig(tag: &str, files: &[&str]) -> (std::path::PathBuf, crate::Shared, String) {
+    let dir = std::env::temp_dir().join(unique(tag));
+    std::fs::create_dir_all(&dir).unwrap();
+    let s = Store { root: dir.clone(), keep: 2, spaces: true };
+    std::fs::create_dir_all(s.meta()).unwrap();
+    crate::auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    for f in files {
+        let full = s.full(f);
+        std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+        std::fs::write(full, "x").unwrap();
+    }
+    let token = crate::auth::new_session(&s, "ann").unwrap();
+    let app: crate::Shared = Arc::new(crate::App {
+        store: s,
+        base: dir.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    (dir, app, token)
+}
+
+async fn ask(app: &crate::Shared, token: &str, method: &str, uri: &str, body: Vec<u8>) -> (u16, Bytes) {
+    use axum::http::header;
+    use tower::ServiceExt;
+    let mut req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header(header::HOST, "192.168.1.5:8080")
+        .header(header::ORIGIN, "http://192.168.1.5:8080")
+        .header(header::COOKIE, format!("{}={token}", crate::COOKIE))
+        .body(Body::from(body))
+        .unwrap();
+    req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new([10, 9, 8, 7].into(), 50000)));
+    let resp = crate::router(app.clone()).oneshot(req).await.unwrap();
+    let status = resp.status().as_u16();
+    (status, axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap())
+}
+
+fn list_names(b: &Bytes) -> Vec<String> {
+    let v: serde_json::Value = serde_json::from_slice(b).unwrap();
+    let list = v.get("files").cloned().unwrap_or(v);
+    list.as_array().unwrap().iter().filter_map(|f| Some(format!("{}/{}", f["folder"].as_str()?, f["name"].as_str()?))).collect()
+}
+
+/// Card 273 "twelve at once": twelve list requests through the router, all at once, are answered
+/// from ONE serialized copy (the same bytes in memory), not twelve. Other tests in this binary may
+/// bump the shared change count mid-way (that rightly forces a second build), so a round where
+/// that happened is tried again; one clean round out of five proves the sharing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn twelve_list_requests_at_once_share_one_serialized_copy() {
+    let files: Vec<String> = (0..400).map(|i| format!("ann/F{}/file-{i}.txt", i % 20)).collect();
+    let (dir, app, token) = rig("starsheets-listcache12", &files.iter().map(String::as_str).collect::<Vec<_>>());
+    let mut shared = false;
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        changed(); // start cold: nobody has the answer yet
+        let tasks: Vec<_> = (0..12)
+            .map(|_| {
+                let (app, token) = (app.clone(), token.clone());
+                tokio::spawn(async move { ask(&app, &token, "GET", "/api/files", Vec::new()).await })
+            })
+            .collect();
+        let mut out = Vec::new();
+        for t in tasks {
+            out.push(t.await.unwrap());
+        }
+        assert!(out.iter().all(|(st, b)| *st == 200 && *b == out[0].1), "all twelve get the same list");
+        assert_eq!(list_names(&out[0].1).len(), 400);
+        let copies: std::collections::HashSet<usize> = out.iter().map(|(_, b)| b.as_ptr() as usize).collect();
+        seen.push(copies.len());
+        if copies.len() == 1 {
+            shared = true;
+            break;
+        }
+    }
+    assert!(shared, "twelve at once shared one copy in no round (copies per round: {seen:?})");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Card 273 "no stale list": a change made while list requests are in flight (one build under
+/// way, others waiting for it) shows in the next list asked for after the change's reply,
+/// round after round, and a request that came before the change never blocks one that came after.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_change_between_list_requests_is_always_seen() {
+    let files: Vec<String> = (0..300).map(|i| format!("ann/D{}/old-{i}.txt", i % 10)).collect();
+    let (dir, app, token) = rig("starsheets-listcache-stale", &files.iter().map(String::as_str).collect::<Vec<_>>());
+    // Warm the cache, so a stale kept answer is there to be (wrongly) handed out.
+    assert_eq!(ask(&app, &token, "GET", "/api/files", Vec::new()).await.0, 200);
+    for round in 0..6 {
+        let early: Vec<_> = (0..6)
+            .map(|_| {
+                let (app, token) = (app.clone(), token.clone());
+                tokio::spawn(async move { ask(&app, &token, "GET", "/api/files", Vec::new()).await })
+            })
+            .collect();
+        let uri = format!("/api/files?folder=ann&name=Round{round}.txt&as_is=1");
+        let (st, up) = ask(&app, &token, "POST", &uri, b"hello".to_vec()).await;
+        assert!(st == 200 || st == 201, "{st} {}", String::from_utf8_lossy(&up));
+        let (st, after) = ask(&app, &token, "GET", "/api/files", Vec::new()).await;
+        assert_eq!(st, 200);
+        let names = list_names(&after);
+        for r in 0..=round {
+            assert!(names.iter().any(|p| *p == format!("ann/Round{r}.txt")), "round {round}: Round{r}.txt missing from the next list");
+        }
+        for t in early {
+            assert_eq!(t.await.unwrap().0, 200);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
