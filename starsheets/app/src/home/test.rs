@@ -125,12 +125,15 @@ impl Home {
             "undo": self.undo.done.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
             "note": self.note_text(),
             "batch": self.batch.as_ref().map(|j| j.snapshot()),
+            "bigMove": self.big.as_ref().map(|j| j.snapshot()),
             // Card 181 row 12: deletes still waiting for their answer, and an undo running (Ctrl+Z
-            // or Undo says "Still working" while either is non-zero).
+            // or Undo is queued, "Undo follows as soon as…", while either is non-zero).
             "undoWaiting": self.undo.waiting.len(),
             "undoing": self.undo.undoing.is_some(),
             // Actions Ctrl+Z / Undo can still take back (newest last).
             "undoDone": self.undo.done.len(),
+            // Card 271: an Undo asked while the last change was still out, waiting to run.
+            "undoQueued": self.undo.queued,
             "folders": folders.iter().map(|f| json!({ "path": f.path, "name": name_of(&f.path) })).collect::<Vec<_>>(),
             "files": files
                 .iter()

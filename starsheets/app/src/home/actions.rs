@@ -428,6 +428,16 @@ impl Home {
         let group = self.undo.start(label, items.len(), true);
         for item in items {
             let to = folder.to_string();
+            let (name, is_dir, file_id) = match &item {
+                Item::File(id) => (self.file(id).map(|f| f.name.clone()).unwrap_or_default(), false, id.clone()),
+                Item::Folder(p) => (name_of(p).to_string(), true, String::new()),
+            };
+            let was_path = match &item {
+                Item::File(id) => self.file(id).map(|f| join(&f.folder, &f.name)).unwrap_or_default(),
+                Item::Folder(p) => p.clone(),
+            };
+            let now_path = join(folder, &name);
+            let to_label = place.clone();
             let (url, then): (String, undo::Then) = match item {
                 Item::File(id) => {
                     let was = self.file(&id).map(|f| join(&f.folder, &f.name)).unwrap_or_default();
@@ -453,7 +463,23 @@ impl Home {
                     )
                 }
             };
+            // A big move between server folders comes back as a job (bigmove.rs).
+            let start = bigmove::BigStart {
+                kind: starbase_design::ui::BigKind::Move,
+                name: name.clone(),
+                to: to_label.clone(),
+                was: was_path,
+                now: now_path,
+                is_dir,
+                file_id,
+                url: url.clone(),
+                group: Some(group),
+            };
             call_any(&self.store, &self.inbox, ctx, Method::Post, url, None, move |r| {
+                let v: Json = r.as_ref().ok().and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+                if v["moving"] == true {
+                    return Reply::Moving(start, v);
+                }
                 Reply::Did(group, r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
             });
         }
