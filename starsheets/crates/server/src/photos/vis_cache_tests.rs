@@ -355,9 +355,13 @@ async fn a_scan_that_saw_the_moves_placeholder_never_resets_the_moved_picture() 
         std::fs::rename(store.full(from), store.full(to)).unwrap();
         file_moved(&store, from, to);
     };
-    *SCAN_BEFORE_APPLY.lock().unwrap() = Some((app.store.root.clone(), Box::new(hook)));
+    // Only this thread's scan takes the hook: when Photos' own background scanner took it, this
+    // scan could apply the placeholder before the move ran and look before the move landed. In
+    // the app a scan that indexes a placeholder first is fine: the move's file_moved replaces
+    // that row with the moved picture's own.
+    *SCAN_BEFORE_APPLY.lock().unwrap() = Some((app.store.root.clone(), std::thread::current().id(), Box::new(hook)));
     service(&app.store).unwrap().scan(&[("ada/Other".to_string(), true)]);
-    assert!(SCAN_BEFORE_APPLY.lock().unwrap().is_none(), "the hook ran inside that scan");
+    assert!(SCAN_BEFORE_APPLY.lock().unwrap().is_none(), "the hook ran inside this scan");
     let row = service(&app.store).unwrap().all_rows().into_iter().find(|r| r.path == to).expect("row followed the move");
     assert_eq!(row.state, State::Ready, "the moved picture was not reset to be read again");
     assert_eq!(names(&app, "ada").await, ["Sally"], "still named right after the scan");

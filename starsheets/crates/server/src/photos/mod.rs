@@ -460,17 +460,19 @@ fn running(store: &Store) -> Option<Arc<Photos>> {
 /// the scanner looked before it came back, and People missed it until it was read again. Only a
 /// running Photos is told (one that starts later scans anyway). Called under the store lock.
 /// Test hook (card 275): runs once, after a scan's walk and before its changes are applied, so a
-/// test can put a Drive move exactly in that window. Only a scan of that store root runs it.
+/// test can put a Drive move exactly in that window. Only a scan of that store root, run on the
+/// thread that set the hook, runs it: the store's own background scanner never takes it.
 #[cfg(test)]
 #[allow(clippy::type_complexity)]
-pub(crate) static SCAN_BEFORE_APPLY: Mutex<Option<(PathBuf, Box<dyn FnOnce() + Send>)>> = Mutex::new(None);
+pub(crate) static SCAN_BEFORE_APPLY: Mutex<Option<(PathBuf, std::thread::ThreadId, Box<dyn FnOnce() + Send>)>> = Mutex::new(None);
 
 #[cfg(test)]
 fn scan_before_apply(root: &Path) {
+    let me = std::thread::current().id();
     let mut h = SCAN_BEFORE_APPLY.lock().unwrap_or_else(|e| e.into_inner());
-    let hook = if h.as_ref().is_some_and(|(r, _)| r == root) { h.take() } else { None };
+    let hook = if h.as_ref().is_some_and(|(r, t, _)| r == root && *t == me) { h.take() } else { None };
     drop(h);
-    if let Some((_, hook)) = hook {
+    if let Some((_, _, hook)) = hook {
         hook();
     }
 }
