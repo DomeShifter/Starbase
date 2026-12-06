@@ -21,7 +21,9 @@ def run(s):
     # wrong password: typed into the real form, refused with a message
     s.pg.click("#ss_username"); s.pg.keyboard.type("ada", delay=30)
     s.pg.click("#ss_password"); s.pg.keyboard.type("not-the-password", delay=30); s.pg.keyboard.press("Enter")
-    time.sleep(2)
+    # the server waits 1.5 s on a wrong password on purpose (WRONG_WAIT, main.rs) plus Argon2: about 2 s in a release build, so a fixed
+    # 2 s sleep raced it (failed on staging, 6 Dec). Wait for the refusal text itself, up to 10 s.
+    s.wait_for(lambda: s.pg.evaluate("() => (document.getElementById('ss_signin_error') || {}).textContent || ''") != "", secs=10)
     msg = s.pg.evaluate("() => document.body.innerText")
     check(s.pg.is_visible("#ss_username"), "login form still showing after the wrong password", msg[:200])
     check(any(w in msg.lower() for w in ("isn't right",)), "a refusal message is shown", msg[:300])
