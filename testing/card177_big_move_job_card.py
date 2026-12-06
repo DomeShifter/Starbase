@@ -82,9 +82,9 @@ def run(browser, width, theme, testn):
         # Smoke: click into main content, type in search, wheel-scroll.
         show(WORK)
         s.pg.mouse.click(width // 2, 300); time.sleep(0.3)
-        s.click_text("home:search") if "home:search" in tg() else None
+        s.click_text("workspace:search") if "workspace:search" in tg() else None
         subprocess.run(["xdotool", "type", "--delay", "60", "Big"], check=True); time.sleep(0.8)
-        ok("smoke: typing reaches search", "Big" in str(s.snapshot("home.search") or ""), s.snapshot("home.search"))
+        ok("smoke: typing reaches search", "Big" in str((s.snapshot("home") or {}).get("search") or ""), [k for k in tg() if "search" in k])
         s._at(width // 2, 450); subprocess.run(["xdotool", "click", "--repeat", "3", "5"], check=True)
         ok("smoke: wheel did not break the page", s.snapshot("home.error") in (None, ""), s.snapshot("home.error"))
         req.delete(f"{s.base}/api/folders?path={q(path)}")
