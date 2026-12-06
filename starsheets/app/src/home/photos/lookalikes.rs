@@ -5,9 +5,10 @@
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::{Value as Json, json};
 
-use super::albums::post;
+use super::albums::{post, post_get};
 use super::dups::human;
-use super::{Out, PhotoMode, Pic, SMALL, cover_uv};
+use super::keepdetails::{self as kd, Preview};
+use super::{PhotoMode, Pic, SMALL, cover_uv};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
@@ -37,9 +38,23 @@ pub(in crate::home) struct LGroup {
     pub kind: String,
     pub pics: Vec<LPic>,
     pub pairs: Json,
+    /// What Keep will put in the kept copy (card 260), asked for `preview_for` (best, bins, choices).
+    pub preview: Option<Preview>,
+    pub preview_for: String,
+    /// The person's own choices in Compare details: field -> the copy whose value goes in.
+    pub choose: std::collections::BTreeMap<String, String>,
 }
 
 impl LGroup {
+    pub fn best_id(&self) -> Option<String> {
+        self.pics.iter().find(|p| p.best).map(|p| p.pic.id.clone())
+    }
+    /// The Keep (and preview) body for this group as it stands now, `etag` when known.
+    pub fn keep_body(&self, etag: &str) -> Option<Json> {
+        let keep = self.best_id()?;
+        let bins = self.bin_ids();
+        (!bins.is_empty()).then(|| kd::keep_body(&keep, &bins, etag, &self.choose))
+    }
     /// Files "Keep best, bin N" moves to the bin: ticked pictures and their exact copies.
     pub fn bin_ids(&self) -> Vec<String> {
         self.pics
@@ -83,6 +98,10 @@ pub(in crate::home) struct Looks {
     pub show_hidden: bool,
     /// The last "Not duplicates" (its pairs), for the Undo bar.
     pub undo: Option<(Json, f64)>,
+    /// Compare details open: the group and the choices being made (Save keeps them).
+    pub compare: Option<(usize, std::collections::BTreeMap<String, String>)>,
+    /// The Keep toast: its words, the Undo body (None after Undo) and when it goes.
+    pub kept: Option<(String, Option<Json>, f64)>,
 }
 
 fn parse(g: &Json) -> LGroup {
@@ -92,6 +111,9 @@ fn parse(g: &Json) -> LGroup {
         key: g["key"].as_str().unwrap_or("").into(),
         kind: g["kind"].as_str().unwrap_or("").into(),
         pairs: g["pairs"].clone(),
+        preview: None,
+        preview_for: String::new(),
+        choose: Default::default(),
         pics: pics
             .into_iter()
             .zip(raw)
@@ -137,7 +159,15 @@ impl Looks {
         self.groups.iter().map(LGroup::free).sum()
     }
 
-    /// "Keep best, bin N": the files to bin; the group goes.
+    /// The server's preview for a group, if it is still the one asked for.
+    pub fn take_preview(&mut self, key: &str, sig: &str, v: &Json) {
+        if let Some(g) = std::rc::Rc::make_mut(&mut self.groups).iter_mut().find(|g| g.key == key && g.preview_for == sig) {
+            g.preview = Some(Preview::parse(v));
+        }
+    }
+
+    /// "Keep best, bin N": the files to bin; the group goes (the screen now asks the server: keepui.rs).
+    #[cfg(test)]
     pub fn keep_best(&mut self, g: usize) -> Option<Vec<String>> {
         let ids = self.groups.get(g)?.bin_ids();
         if ids.is_empty() {
@@ -177,10 +207,12 @@ impl Looks {
         let g = |g: &LGroup| {
             json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
-                    "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>()})
+                    "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>(),
+                "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
         json!({"loaded": self.loaded, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
             "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
+            "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
     }
 }
@@ -197,7 +229,9 @@ const ROW_H: f32 = 22.0 + LINE;
 const LINK_H: f32 = house::BUTTON_HEIGHT;
 /// Lines kept for the reason under the size line (every tile keeps both, so ticks line up in a row).
 const WHY_ROWS: usize = 2;
-const TILE_H: f32 = PIC_H + house::XS + 2.0 + (2.0 + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H;
+/// Date, place and camera lines under the folder line (card 260).
+const DETAIL_ROWS: f32 = 3.0;
+const TILE_H: f32 = PIC_H + house::XS + 2.0 + (2.0 + DETAIL_ROWS + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H;
 
 enum Act {
     Open(usize, usize),
@@ -206,6 +240,7 @@ enum Act {
     Keep(usize),
     Dismiss(usize),
     ShowAgain(usize),
+    Compare(usize),
 }
 
 impl PhotoMode {
@@ -222,6 +257,8 @@ impl PhotoMode {
             ui.label(dim("Turn Photos on for a folder first (Photos tab)."));
             return;
         }
+        self.ask_previews(&ctx, store);
+        let l = &self.dups.look;
         let n = l.page.total;
         let summary = if n == 0 {
             "No look-alikes found.".to_string()
@@ -305,6 +342,12 @@ impl PhotoMode {
                             ui.data_mut(|d| d.insert_temp(wid, w));
                         });
                     }
+                    if let Some(p) = &g.preview {
+                        ui.add_space(house::S);
+                        if self.summary_box(ui, gi, p) {
+                            act = Some(Act::Compare(gi));
+                        }
+                    }
                     ui.add_space(house::S);
                     // Tiles wrap onto new rows (shared card_row: how many fit), every tile the same
                     // fixed rows under the picture so the lines sit on one baseline across a row.
@@ -376,10 +419,15 @@ impl PhotoMode {
                 }
             }
             Some(Act::Keep(g)) => {
-                if let Some(ids) = self.dups.look.keep_best(g) {
-                    let n = ids.len();
-                    self.out.push(Out::Delete(ids, n));
+                // One Keep call (card 260): details go into the kept copy, then the others go to the bin.
+                let grp = &groups[g];
+                let etag = grp.preview.as_ref().map_or("", |p| p.etag.as_str());
+                if let (Some(body), Some(keep)) = (grp.keep_body(etag), grp.best_id()) {
+                    post_get(&ctx, store, &self.library_inbox, "api/photos/duplicates/keep", body, move |v| super::Got::DupKept(keep, v));
                 }
+            }
+            Some(Act::Compare(g)) => {
+                self.dups.look.compare = Some((g, groups[g].choose.clone()));
             }
             Some(Act::Dismiss(g)) => {
                 if let Some(pairs) = self.dups.look.dismiss(g) {
@@ -401,6 +449,8 @@ impl PhotoMode {
             self.ask_dups(&ctx, store, 1, self.dups.look.page.sent);
         }
         self.looks_note(&ctx, store);
+        self.compare_ui(&ctx);
+        self.kept_note(&ctx, store);
     }
 
     /// The shared message bar after "Not duplicates": "Marked as not duplicates · Undo".
@@ -443,6 +493,8 @@ impl PhotoMode {
         painter.text(at.min, egui::Align2::LEFT_TOP, super::dups::where_line(&p.folder), font.clone(), theme::text_dim());
         house::target(&ctx, &format!("look:where:{gi}:{pi}"), at);
         ui.interact(at, egui::Id::unique(("look-where", gi, pi)), Sense::hover()).on_hover_text(&p.folder);
+        self.detail_lines(ui, &painter, (gi, pi), p, (tile.left(), y0 + 2.0 * LINE));
+        let y0 = y0 + DETAIL_ROWS * LINE;
         let mut why = p.reason.clone();
         if !p.copies.is_empty() {
             why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });

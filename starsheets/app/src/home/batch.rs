@@ -104,7 +104,8 @@ impl Job {
         self.total = v["total"].as_u64().map_or(self.total, |n| n as usize);
         self.done = v["done"].as_u64().unwrap_or(0) as usize;
         let results = v["results"].as_array().cloned().unwrap_or_default();
-        self.moved = results.len();
+        // The server's count: a job read long after its end has only counts, no items (card 271).
+        self.moved = v["moved"].as_u64().map_or(results.len(), |n| n as usize);
         self.back = results
             .iter()
             .filter(|r| self.op == "bin" && r["space"].as_str().unwrap_or("") == mine)
@@ -362,6 +363,20 @@ mod tests {
             restore_body(&[("a.jpg".into(), "me/a.jpg".into())]),
             br#"{"items":[{"bin":"a.jpg","original":"me/a.jpg"}],"op":"restore"}"#.to_vec()
         );
+    }
+
+    #[test]
+    fn a_job_read_after_the_servers_slim_offers_no_undo_but_keeps_its_counts() {
+        // Card 271: a tab that first reads a closed job after the server slimmed it (counts and
+        // refused items only) shows the right numbers and no Undo: never a partial one.
+        let mut j = Job { op: "bin".into(), ..Default::default() };
+        j.update(
+            &serde_json::json!({"job": "j1", "op": "bin", "state": "done", "total": 6000, "done": 6000, "binned": 5999,
+                "moved": 5999, "results": [], "failed": [{"id": "f3", "why": "You can only view that."}]}),
+            "me",
+        );
+        let bar = j.bar();
+        assert_eq!((j.moved, j.refused.len(), bar.action.as_deref()), (5999, 1, None));
     }
 
     #[test]
