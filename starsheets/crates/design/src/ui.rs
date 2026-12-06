@@ -402,7 +402,7 @@ fn framed_field_icon(
         .show(ui, |ui| {
             ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
             if icon.is_none() && paint.is_none() {
-                return ui.add(edit_of(edit, id, font, look, hint));
+                return named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, look, hint)), hint);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
@@ -412,11 +412,19 @@ fn framed_field_icon(
                     let (r, _) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::hover());
                     paint(ui, r, look.dim);
                 }
-                ui.add(edit_of(edit, id, font, look, hint))
+                named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, look, hint)), hint)
             })
             .inner
         })
         .inner
+}
+
+/// Gives a text box its accessible name (its hint), so screen readers and kittest can find it by label.
+fn named(ctx: &egui::Context, response: Response, hint: &str) -> Response {
+    if !hint.is_empty() {
+        ctx.accesskit_node_builder(response.id, |node| node.set_label(hint));
+    }
+    response
 }
 
 fn edit_of<'t>(edit: egui::TextEdit<'t>, id: egui::Id, font: f32, look: &Look, hint: &str) -> egui::TextEdit<'t> {
@@ -460,7 +468,7 @@ pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<
     let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
-    let mut r = child.add(edit_of(edit, id, font, look, hint).margin(Margin::ZERO).desired_width(inner.width()));
+    let mut r = named(&ui.ctx().clone(), child.add(edit_of(edit, id, font, look, hint).margin(Margin::ZERO).desired_width(inner.width())), hint);
     r.rect = rect;
     r.interact_rect = rect;
     r
@@ -2202,3 +2210,7 @@ pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: 
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+#[cfg(test)]
+#[path = "ui/field_name_tests.rs"]
+mod field_name_tests;

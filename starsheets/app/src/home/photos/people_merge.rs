@@ -810,7 +810,7 @@ mod tests {
         p.alb.ppl.merge.alike = Some(vec![card("p2", "Mae", 1), card("p3", "Sam", 214), card("g2", "", 14)]);
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(1280.0, 800.0))
-            .with_accessibility_check(false)
+            
             .build_ui_state(move |ui, p: &mut PhotoMode| p.merge_ui(ui.ctx(), &store), p);
         // Fonts and the house theme before the first frame (as web.rs does).
         crate::fonts::install();

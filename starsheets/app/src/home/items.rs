@@ -1530,7 +1530,7 @@ mod card234_steady_grid {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(1800.0 / ppp, 900.0 / ppp))
                 .with_pixels_per_point(ppp)
-                .with_accessibility_check(false)
+                
                 .build_ui_state(|ui, home: &mut Home| home.ui(ui), drive());
             crate::fonts::install();
             h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());

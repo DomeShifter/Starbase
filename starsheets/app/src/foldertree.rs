@@ -1387,7 +1387,7 @@ mod tests {
 
     /// `slideshow`: the Photos header (Share, then "▶ Slideshow"; mockup frames 00 and 04).
     fn header_row_with(window: f32, content: f32, slideshow: Option<bool>) -> (serde_json::Value, serde_json::Value) {
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).build_ui(|ui| {
             ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
             let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -1423,7 +1423,7 @@ mod tests {
     #[test]
     fn kittest_card181_count_level_with_slideshow() {
         for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
-            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).build_ui(|ui| {
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
                 let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -1464,7 +1464,7 @@ mod tests {
         let full = "Finding faces: 3,085 left, about 3 h";
         assert_eq!(super::progress_variants(full), vec![full.to_string(), "Finding faces: 3,085 left".into(), "Finding faces: 3,085".into()]);
         for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
-            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(|ui| {
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).build_ui(|ui| {
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
                 let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -1525,7 +1525,7 @@ mod tests {
         for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
             let draw = |which: u8| {
                 let mut h =
-                    egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).with_accessibility_check(false).build_ui(move |ui| {
+                    egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).build_ui(move |ui| {
                         ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
                         let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
                         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| match which {
@@ -1676,7 +1676,7 @@ mod tests {
         t.nodes[2].name = long.into();
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(260.0, 400.0))
-            .with_accessibility_check(false)
+            
             .build_ui_state(|ui, t: &mut Tree| _ = tree_ui(ui, "t", t), t);
         h.run();
         let sizes = house::target_sizes(&h.ctx);
@@ -1869,7 +1869,7 @@ mod tests {
     fn tall_harness(t: Tree) -> egui_kittest::Harness<'static, Tree> {
         egui_kittest::Harness::builder()
             .with_size(egui::vec2(260.0, 400.0))
-            .with_accessibility_check(false)
+            
             // The scroll to the open row is animated over a few frames.
             .with_max_steps(30)
             .build_ui_state(|ui, t: &mut Tree| _ = tree_list_ui(ui, "t", t, 300.0), t)
@@ -2256,7 +2256,7 @@ mod tests {
         }
 
         fn menu_h(tree: Tree, size: egui::Vec2, view: Option<&'static str>, drawer: bool) -> Harness<'static, M> {
-            let mut h = Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
+            let mut h = Harness::builder().with_size(size).build_ui_state(
                 |ui, m: &mut M| {
                     let views = [
                         ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None },
@@ -2409,7 +2409,7 @@ mod tests {
         /// rows in the 1280x800 column: Storage ends inside the column at every frame after the first.
         #[test]
         fn fourteen_tops_five_views_storage_in_sight() {
-            let mut h = Harness::builder().with_size(vec2(288.0, 720.0)).with_accessibility_check(false).build_ui_state(
+            let mut h = Harness::builder().with_size(vec2(288.0, 720.0)).build_ui_state(
                 |ui, t: &mut Tree| {
                     let views = [
                         ViewRow { key: "recent", label: "Recent", icon: "schedule", count: None },
@@ -2445,7 +2445,7 @@ mod tests {
         fn folders_part_hides_and_comes_back() {
             use std::sync::atomic::{AtomicBool, Ordering};
             static SHOW: AtomicBool = AtomicBool::new(true);
-            let mut h = Harness::builder().with_size(vec2(288.0, 720.0)).with_accessibility_check(false).build_ui_state(
+            let mut h = Harness::builder().with_size(vec2(288.0, 720.0)).build_ui_state(
                 |ui, t: &mut Tree| {
                     let views = [ViewRow { key: "all", label: "All photos", icon: "photo_library", count: Some(57) }];
                     let height = ui.available_height();
@@ -2536,7 +2536,7 @@ mod tests {
         /// and the New slot stays pinned at the top.
         #[test]
         fn the_drawer_wheels_down_to_storage_with_new_pinned() {
-            let mut h = Harness::builder().with_size(vec2(640.0, 800.0)).with_accessibility_check(false).build_ui_state(
+            let mut h = Harness::builder().with_size(vec2(640.0, 800.0)).build_ui_state(
                 |ui, m: &mut M| {
                     let mut open = true;
                     drawer_ui(ui, "drive", &mut open, |ui, room| {

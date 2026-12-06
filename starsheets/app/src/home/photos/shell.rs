@@ -1273,7 +1273,7 @@ mod tests {
     fn photos_menu(home: Home) -> egui_kittest::Harness<'static, Home> {
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(1280.0, 800.0))
-            .with_accessibility_check(false)
+            
             .build_ui_state(|ui, h: &mut Home| h.photo_left_ui(ui, 720.0), home);
         h.run_steps(3);
         h
