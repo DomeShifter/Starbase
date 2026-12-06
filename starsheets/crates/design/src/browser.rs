@@ -90,6 +90,36 @@ mod web {
         on_key.forget();
     }
 
+    /// Listens (once) for the notes editor's formatting chords on the whole page, in the capture phase
+    /// (eframe stops keydown at its own text input): while [`crate::rich_note::edit::wants_format_keys`]
+    /// says the editor has the keyboard, Ctrl/Cmd+B, I and K and Ctrl/Cmd+Shift+7/8/9 do not reach the
+    /// browser (Firefox opens the bookmarks on Ctrl+B). The list chords are handed over by their key
+    /// position (`code`), since the typed character (`&`, `*`, `(`) depends on the keyboard layout.
+    #[cfg(all(feature = "egui", feature = "note"))]
+    pub fn install_format_keys() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static DONE: AtomicBool = AtomicBool::new(false);
+        if DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let Some(win) = web_sys::window() else { return };
+        let on_key = Closure::<dyn FnMut(web_sys::KeyboardEvent)>::new(|e: web_sys::KeyboardEvent| {
+            if !crate::rich_note::edit::wants_format_keys() {
+                return;
+            }
+            if let Some(list) = super::format_chord(&e.key(), &e.code(), e.ctrl_key() || e.meta_key(), e.shift_key(), e.alt_key()) {
+                e.prevent_default();
+                if let Some(n) = list
+                    && !e.repeat()
+                {
+                    crate::rich_note::edit::web_list_chord(n);
+                }
+            }
+        });
+        let _ = win.add_event_listener_with_callback_and_bool("keydown", on_key.as_ref().unchecked_ref(), true);
+        on_key.forget();
+    }
+
     fn storage() -> Option<web_sys::Storage> {
         web_sys::window()?.local_storage().ok().flatten()
     }
@@ -158,6 +188,29 @@ pub fn is_plain_f11(key: &str, ctrl: bool, alt: bool, shift: bool, meta: bool) -
     key == "F11" && !(ctrl || alt || shift || meta)
 }
 
+/// A notes-editor formatting chord: `Some(None)` for Ctrl/Cmd+B, I or K (the editor reads those
+/// itself), `Some(Some(n))` for Ctrl/Cmd+Shift+7 / 8 / 9 (numbers, bullets, ticks), `None` for any
+/// other key.
+pub fn format_chord(key: &str, code: &str, cmd: bool, shift: bool, alt: bool) -> Option<Option<u8>> {
+    if !cmd || alt {
+        return None;
+    }
+    match (shift, code) {
+        (true, "Digit7") => Some(Some(7)),
+        (true, "Digit8") => Some(Some(8)),
+        (true, "Digit9") => Some(Some(9)),
+        (false, _) if matches!(key, "b" | "B" | "i" | "I" | "k" | "K") => Some(None),
+        _ => None,
+    }
+}
+
+/// Stops the browser's own Ctrl+B / I / K and hands Ctrl+Shift+7 / 8 / 9 to the notes editor while it
+/// has the keyboard (see `web::install_format_keys`). Nothing off the browser.
+pub fn install_format_keys() {
+    #[cfg(all(target_arch = "wasm32", feature = "egui", feature = "note"))]
+    web::install_format_keys();
+}
+
 /// Makes F11 toggle full screen like View > Full screen, and keeps the browser's own F11 from
 /// also firing. Call once at start-up; more calls do nothing. No-op off the browser.
 pub fn install_f11() {
@@ -223,6 +276,21 @@ pub fn forget_all_unsent() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_chords_are_caught_and_others_left_alone() {
+        assert_eq!(format_chord("b", "KeyB", true, false, false), Some(None));
+        assert_eq!(format_chord("I", "KeyI", true, false, false), Some(None));
+        assert_eq!(format_chord("k", "KeyK", true, false, false), Some(None));
+        // Shift+7 types '/' or '&' depending on the layout: the physical key decides.
+        assert_eq!(format_chord("&", "Digit7", true, true, false), Some(Some(7)));
+        assert_eq!(format_chord("*", "Digit8", true, true, false), Some(Some(8)));
+        assert_eq!(format_chord("(", "Digit9", true, true, false), Some(Some(9)));
+        assert_eq!(format_chord("b", "KeyB", false, false, false), None);
+        assert_eq!(format_chord("b", "KeyB", true, false, true), None);
+        assert_eq!(format_chord("c", "KeyC", true, false, false), None);
+        assert_eq!(format_chord("7", "Digit7", true, false, false), None);
+    }
 
     #[test]
     fn only_a_bare_f11_is_the_full_screen_key() {
