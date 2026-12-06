@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Card 275 real input (Chromium + Firefox, 1280): a named person survives renaming the Photos folder and moving pictures.
-Usage: card275_people_move_input.py URL [--browser chromium|firefox]
+"""People move race, real input (Chromium + Firefox, 1280): a named person survives renaming the Photos folder and moving pictures.
+Usage: people-move-race-input.py URL [--browser chromium|firefox]
 Seeds itself (card182 seed: folder + faces), then with real mouse/keyboard:
  1 name a person in Photos > People; 2 rename the Photos folder in the Drive tree: person + name still there;
  3 drag a named picture to another switched-on folder: still there; 4 drag it to a folder outside Photos: leaves People;
@@ -45,7 +45,26 @@ def main():
             r = tg().get(t)
             if not r: raise AssertionError(f"no target {t}: {sorted(tg())[:12]}")
             s.click_xy(r[0], r[1]); time.sleep(0.8)
-        def photos_of(p): return [x["name"] for x in s.ctx.request.get(f"{s.base}/api/photos/people/{p['id']}").json()["photos"]]
+        def full_of(p): return s.ctx.request.get(f"{s.base}/api/photos/people/{p['id']}").json()["photos"]
+        def photos_of(p): return [x["name"] for x in full_of(p)]
+        def ids_of(p): return [x["id"] for x in full_of(p)]  # same names live in the folders earlier runs left: compare by id
+        trows = lambda: (s.snapshot("home.tree") or {}).get("rows", [])
+        def reveal(path):  # the tree starts collapsed: expand each ancestor whose child row is not drawn yet, then wait for the row
+            if "drive:tree:find" not in tg() and "m:ada" not in trows(): s.hook("home:photos", on=False)  # Drive remembers the Photos tab
+            assert s.wait_for(lambda: "m:ada" in trows(), secs=25), ("tree not drawn", trows()[:8], sorted(tg())[:10])
+            parts = path.split("/")
+            for k in range(1, len(parts)):
+                if "m:" + "/".join(parts[:k + 1]) in trows(): continue
+                s.click_text("drive:tree:toggle:m:" + "/".join(parts[:k]))
+                assert s.wait_for(lambda: "m:" + "/".join(parts[:k + 1]) in trows(), secs=20), ("tree row", path, trows()[:12])
+        def in_view(path):  # the tree list scrolls (earlier runs leave folders): wheel over it until the row is drawn inside it
+            row = f"drive:tree:row:m:{path}"
+            def seen():
+                r = tg().get(row); return bool(r) and 130 < r[1] < 495
+            for _ in range(40):
+                if seen(): return
+                r = tg().get(row); s.pg.mouse.move(140, 300); s.pg.mouse.wheel(0, 150 if (not r or r[1] >= 495) else -150); time.sleep(0.3)
+            assert seen(), ("tree row not in view", path, tg().get(row))
         # 1 name a person (real click + typing)
         s.open("drive", tab="photos"); time.sleep(5)
         if "people:name:0" not in tg(): click("photos:menu:view:people"); time.sleep(3)
@@ -57,15 +76,19 @@ def main():
         print("after Enter:", pp().get("editing"), [p.get("name") for p in pp().get("named") or []], flush=True)
         if not mine() and "people:name-row:0" in tg(): click("people:name-row:0"); time.sleep(2.5)
         rec("1 named in People", len(mine()) == 1, [p.get("name") for p in people()])
-        pics = photos_of(mine()[0]); n0 = len(pics); pic = pics[0]
+        pics = photos_of(mine()[0]); n0 = len(pics)
+        mine_here = [x for x in full_of(mine()[0]) if x["folder"] == src]; assert mine_here, ("no picture of this run's folder", src); pic, pic_id = mine_here[0]["name"], mine_here[0]["id"]
         rec("1 person has pictures", n0 >= 1, pics)
         s.shot(f"{br}-1-named")
         # 2 rename the Photos folder in Drive
         s.open("drive", path="/?test"); time.sleep(4)
         row = f"drive:tree:row:m:{src}"
-        assert s.wait_for(lambda: f"m:{src}" in ((s.snapshot("home") or {}).get("tree") or {}).get("rows", []), secs=20), "tree row"
+        reveal(src); in_view(src)
         s.click_text(row, button=3)
-        m = [x for x in (s.snapshot("home") or {}).get("menu") or [] if x["label"] == "Rename"]
+        menu = lambda: [x for x in (s.snapshot("home") or {}).get("menu") or [] if x["label"] == "Rename"]
+        if not s.wait_for(menu, secs=10): s.shot(f"{br}-nomenu")
+        assert s.wait_for(menu, secs=10), ("no menu after right-click", (s.snapshot("home") or {}).get("menu"))
+        m = menu()
         assert m, "no Rename in menu"
         x0, y0, x1, y1 = m[0]["rect"]; s.click_xy((x0 + x1) / 2, (y0 + y1) / 2)
         assert s.wait_for(lambda: "drive:tree:rename" in tg(), secs=10), "no rename box"
@@ -80,18 +103,18 @@ def main():
         # 3-5 drag the named picture between folders
         def drag_to(folder, frm):
             s.open("drive", path="/?test"); time.sleep(4)
-            s.click_text(f"drive:tree:row:m:{frm}"); 
+            reveal(frm); in_view(frm); s.click_text(f"drive:tree:row:m:{frm}")
             assert s.wait_for(lambda: f"item:{pic}" in tg(), secs=15), ("picture not listed", frm)
-            src_xy, dst = tg()[f"item:{pic}"], tg().get(f"drive:tree:row:m:{folder}")
+            src_xy = tg()[f"item:{pic}"]; reveal(folder); in_view(folder); dst = tg().get(f"drive:tree:row:m:{folder}")
             assert dst, ("no tree row", folder)
             s.pg.mouse.move(*src_xy); s.pg.mouse.down(); s.pg.mouse.move(*dst, steps=20); time.sleep(0.4); s.pg.mouse.up(); time.sleep(3)
             ok = s.wait_for(lambda: any(f["name"] == pic and f["folder"] == folder for f in s.ctx.request.get(f"{s.base}/api/files").json().get("files", [])), secs=15)
             assert ok, f"{pic} did not move to {folder}"
-        def has(): return len(mine()) == 1 and pic in photos_of(mine()[0])
+        def has(): return len(mine()) == 1 and pic_id in ids_of(mine()[0])
         drag_to(other, newp); time.sleep(4)
         rec("3 moved to another Photos folder: still there with name", has(), [p.get("name") for p in people()])
         drag_to(out, other); time.sleep(4)
-        gone = not mine() or pic not in photos_of(mine()[0])
+        gone = not mine() or pic_id not in ids_of(mine()[0])
         rec("4 moved outside Photos: leaves People", gone, [p.get("name") for p in people()])
         s.shot(f"{br}-4-out")
         drag_to(newp, out); time.sleep(4)
