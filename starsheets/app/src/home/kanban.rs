@@ -222,7 +222,7 @@ const DESCRIPTION_MIN: f32 = 140.0;
 
 /// The notes editor's last frame for the test hook (null when the switch is off or no card is open).
 fn rich_note_json() -> serde_json::Value {
-    let Some(i) = starbase_design::rich_note::edit::info(NOTE_EDIT).filter(|_| rich_notes()) else { return serde_json::Value::Null };
+    let Some(i) = starbase_design::rich_note::edit::info(NOTE_EDIT) else { return serde_json::Value::Null };
     serde_json::json!({
         "on": true, "focused": i.focused, "caret": [i.caret.block, i.caret.ch], "anchor": [i.anchor.block, i.anchor.ch],
         "blocks": i.blocks, "undo": i.undo, "redo": i.redo, "plain": i.plain,
@@ -230,6 +230,9 @@ fn rich_note_json() -> serde_json::Value {
         "bold": i.marks.bold, "italic": i.marks.italic, "strike": i.marks.strike,
         "para": format!("{:?}", i.para),
         "ticks": i.ticks.iter().map(|(b, done, _)| serde_json::json!([b, done])).collect::<Vec<_>>(),
+        "link": i.link, "form": i.form,
+        "parts": i.parts.iter().map(|(n, r)| serde_json::json!({ "name": n, "rect": rect_json(*r) })).collect::<Vec<_>>(),
+        "spelling": i.spelling.iter().map(|(w, r)| serde_json::json!({ "word": w, "rect": rect_json(*r) })).collect::<Vec<_>>(),
     })
 }
 
@@ -244,43 +247,7 @@ fn card_notes(ui: &mut Ui, f: &mut CardFlow, writable: bool) {
         notes_page(ui, f);
         return;
     }
-    if rich_notes() {
-        notes_editor(ui, f);
-        return;
-    }
-    ui.add_enabled_ui(writable, |ui| {
-        ui.label("Notes");
-        let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
-        // Its own wheel: the box scrolls while the pointer is over it and has text to scroll.
-        egui::ScrollArea::vertical().id_salt("kanban_description").min_scrolled_height(box_h).max_height(box_h).show(ui, |ui| {
-            let description = super::kanban_spell::edit(ui, "description", &mut f.card.description, super::kanban_spell::Kind::Fill(box_h));
-            let visible = description.rect.intersect(ui.clip_rect());
-            house::target(ui.ctx(), "kanban:card-description", visible);
-        });
-    });
-}
-
-/// Card 171 slice 2: the rich notes editor is on only with `?notes=rich` in the address (off for
-/// everyone else until slice 4 switches it on).
-pub(super) fn rich_notes() -> bool {
-    thread_local! {
-        static ON: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
-    }
-    ON.with(|on| {
-        if let Some(v) = on.get() {
-            return v;
-        }
-        #[cfg(target_arch = "wasm32")]
-        let v = web_sys::window()
-            .and_then(|w| w.location().search().ok())
-            .and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok())
-            .and_then(|q| q.get("notes"))
-            .is_some_and(|v| v == "rich");
-        #[cfg(not(target_arch = "wasm32"))]
-        let v = std::env::var("STARSHEETS_NOTES").is_ok_and(|v| v == "rich");
-        on.set(Some(v));
-        v
-    })
+    notes_editor(ui, f);
 }
 
 /// The editor's memory key: one card is open at a time, its state is dropped when the card closes.
@@ -298,6 +265,7 @@ fn toolbar_icons() -> starbase_design::rich_note::edit::toolbar::ToolbarIcons {
         bullets: icon("format_list_bulleted"),
         numbers: icon("format_list_numbered"),
         ticks: icon("checklist"),
+        link: icon("link"),
         clear: icon("format_clear"),
         more: icon("more_vert"),
     }
@@ -309,6 +277,14 @@ fn toolbar_icons() -> starbase_design::rich_note::edit::toolbar::ToolbarIcons {
 /// Targets `kanban:card-description` and `kanban:note-caret`.
 fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
     let look = theme::look();
+    crate::spelling::ensure_loaded();
+    starbase_design::rich_note::edit::link::set_spell(starbase_design::rich_note::edit::link::SpellHook {
+        generation: crate::spelling::generation,
+        check: crate::spelling::check_ranges,
+        suggest: crate::spelling::suggestions,
+        ignore: crate::spelling::ignore_word,
+        add: crate::spelling::add_word,
+    });
     ui.label("Notes");
     let box_h = (ui.available_height() - 4.0).max(DESCRIPTION_MIN).floor();
     let focused = starbase_design::rich_note::edit::has_focus(ui.ctx(), NOTE_EDIT);
@@ -339,6 +315,14 @@ fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
     house::target(ui.ctx(), "kanban:card-description", shown.response.rect);
     for (n, (_, _, r)) in out.ticks.iter().enumerate() {
         house::target(ui.ctx(), &format!("kanban:note-tick:{n}"), r.intersect(shown.response.rect));
+    }
+    for (name, r) in &out.parts {
+        let target = if name.starts_with("spell:") { format!("kanban:{name}") } else { format!("kanban:note-{name}") };
+        house::target(ui.ctx(), &target, *r);
+    }
+    super::kanban_spell::set_marks("description", &out.spelling);
+    for (n, (_, r)) in out.spelling.iter().enumerate() {
+        house::target(ui.ctx(), &format!("kanban:spell:description:{n}"), *r);
     }
     if let Some(r) = out.caret_rect.filter(|_| out.focused) {
         house::target(ui.ctx(), "kanban:note-caret", r.intersect(shown.response.rect));

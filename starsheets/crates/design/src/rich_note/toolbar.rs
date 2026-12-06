@@ -18,6 +18,7 @@ pub struct ToolbarIcons {
     pub bullets: Option<Image<'static>>,
     pub numbers: Option<Image<'static>>,
     pub ticks: Option<Image<'static>>,
+    pub link: Option<Image<'static>>,
     pub clear: Option<Image<'static>>,
     pub more: Option<Image<'static>>,
 }
@@ -46,6 +47,7 @@ fn buttons(icons: &ToolbarIcons) -> (Vec<Btn>, Vec<Btn>) {
         b("bullets", "Bulleted list (Ctrl+Shift+8)", "Ctrl+Shift+8", Cmd::List(Para::Bullet), &icons.bullets, "•"),
         b("numbers", "Numbered list (Ctrl+Shift+7)", "Ctrl+Shift+7", Cmd::List(Para::Numbered), &icons.numbers, "1."),
         b("ticks", TICK_TIP, "Ctrl+Shift+9", Cmd::List(Para::Tick), &icons.ticks, "☐"),
+        b("link", "Link (Ctrl+K)", "Ctrl+K", Cmd::Link, &icons.link, "Link"),
         b("clear", "Clear formatting", "", Cmd::Clear, &icons.clear, "Tx"),
     ];
     (marks, rest)
@@ -55,6 +57,7 @@ fn lit(cmd: Cmd, info: &super::EditInfo) -> bool {
     match cmd {
         Cmd::Mark(m) => m.get(&info.marks),
         Cmd::List(p) => info.para == p,
+        Cmd::Link => info.link.is_some() || info.form,
         _ => false,
     }
 }

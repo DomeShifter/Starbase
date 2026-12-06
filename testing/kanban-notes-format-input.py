@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Real input for card 171 slice 3: the notes toolbar, shortcuts, lists and ticks (switch ?notes=rich).
+"""Real input for card 171 slice 3: the notes toolbar, shortcuts, lists and ticks.
 Run: python3 testing/kanban-notes-format-input.py --testn N [--browser chromium|firefox]
-ada seeds a board with one card whose note is "Budget 2400", opens it with ?notes=rich and, with real
+ada seeds a board with one card whose note is "Budget 2400", opens it and, with real
 keys and clicks: selects "2400" and makes it bold with the toolbar; Ctrl+I / Ctrl+B / Strikethrough toggle
 on and off (Firefox's own Ctrl+B / Ctrl+I must not take the key); the text style menu sets Heading 1,
 Heading 2 and Normal text; "- " starts a bulleted list and Ctrl+Z gives the typed "- " back; Tab / Shift+Tab
 indent and outdent; Enter on an empty item ends the list; "1. " starts a numbered list; Ctrl+Shift+8 / 7
 and the bullets / numbers buttons switch the list kind; "[] " starts a tick list, Ctrl+Shift+9 and the
 ticks button toggle it; Clear formatting and Ctrl+Z; a click on a tick flips it; Done, then the stored
-note is checked exactly and a reopen still shows the tick done. Without the switch the old box is unchanged.
+note is checked exactly and a reopen still shows the tick done.
 Smoke: wheel over the box. Light and dark, 1280x800 and 640x480 (buttons in the More menu there).
 Shots in ~/.cache/starbase-shots/k171c (compare with card171-mock r2-4-toolbar-*).
 Keep at merge: yes (slice 4 adds links)."""
@@ -93,7 +93,7 @@ def check(br, testn):
                 tag = f"{theme} {w}"
                 rec(f"{tag}: card seeded", ok)
                 s.pg.set_viewport_size({"width": w, "height": h})
-                s.pg.goto(s.base + f"/?board={fid}&test&notes=rich", wait_until="commit")
+                s.pg.goto(s.base + f"/?board={fid}&test", wait_until="commit")
                 s.pg.wait_for_function("window.starsheets", timeout=180000)
                 assert s.wait_text("kanban:card:0:0", secs=60), "board did not open"
                 s.click_text("kanban:expand:0:0")
@@ -211,21 +211,6 @@ def check(br, testn):
                 s.shot(f"c171c-{br}-{theme}-{w}-reopened")
                 s.click_text("kanban:card-close")
                 s.wait_text("kanban:card:0:0", secs=20)
-            # Switch off: the old notes box, no toolbar, no rich editor.
-            s.pg.set_viewport_size({"width": 1280, "height": 800})
-            s.pg.goto(s.base + f"/?board={fid}&test", wait_until="commit")
-            s.pg.wait_for_function("window.starsheets", timeout=180000)
-            assert s.wait_text("kanban:card:0:0", secs=60)
-            s.click_text("kanban:expand:0:0")
-            rec(f"{theme}: switch off shows the notes box", s.wait_text("kanban:card-description"))
-            rec(f"{theme}: switch off has no rich editor or toolbar", dig(s.snapshot() or {}, "home.kanban.richNote") is None and not s.wait_text("kanban:note-tool:bold", secs=1))
-            desc0 = dig(s.snapshot() or {}, "home.kanban.cardEdit.description") or ""
-            s.click_text("kanban:card-description")
-            s.pg.keyboard.type("x")
-            s.pg.wait_for_timeout(300)
-            desc = dig(s.snapshot() or {}, "home.kanban.cardEdit.description") or ""
-            rec(f"{theme}: switch off, the old box still takes typing", len(desc) == len(desc0) + 1, desc[-20:])
-            s.click_text("kanban:card-close")
     print("RESULT", "PASS" if all(res) else "FAIL", flush=True)
     return all(res)
 

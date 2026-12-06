@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Real input for card 171 slice 2: a writer edits a Kanban card's notes as a page (switch ?notes=rich).
+"""Real input for card 171 slice 2: a writer edits a Kanban card's notes as a page.
 Run: python3 testing/kanban-notes-edit-input.py --testn N [--browser chromium|firefox]
-ada seeds a board with one card (a line, a blank line, two bullets), opens it with ?notes=rich and:
+ada seeds a board with one card (a line, a blank line, two bullets), opens it and:
 clicks at the end of the notes, types fast (é and emoji included), none lost; Enter splits a line and
 Backspace joins it again; Shift+arrows select across two blocks and Backspace deletes them; Ctrl+Z / Ctrl+Y
-step back and forward; Save, reopen: the text reads exactly as typed. Without the switch the old box is
+step back and forward; Save, reopen: the text reads exactly as typed.
 unchanged (no rich editor). Smoke: wheel over the box. Light and dark, 1280 and 640.
 Shots in ~/.cache/starbase-shots/k171b (compare with card171-mock r2-1 / r2-3).
 Keep at merge: yes (slice 3 and 4 extend it)."""
@@ -62,7 +62,7 @@ def check(br, testn):
                 rec(f"{theme} {w}: card seeded", ok)
                 tag = f"{theme} {w}"
                 s.pg.set_viewport_size({"width": w, "height": h})
-                s.pg.goto(s.base + f"/?board={fid}&test&notes=rich", wait_until="commit")
+                s.pg.goto(s.base + f"/?board={fid}&test", wait_until="commit")
                 s.pg.wait_for_function("window.starsheets", timeout=180000)
                 assert s.wait_text("kanban:card:0:0", secs=60), "board did not open"
                 s.click_text("kanban:expand:0:0")
@@ -88,6 +88,11 @@ def check(br, testn):
                 s.pg.wait_for_timeout(300)
                 r3 = rich(s)
                 rec(f"{tag}: Enter makes a new item", r3.get("blocks") == r2.get("blocks", 0) + 1 and r3.get("caret") == [4, 0], (r3.get("blocks"), r3.get("caret")))
+                # Slice 3: the first Backspace at an item's start drops its bullet (as in Google Docs), the second joins.
+                s.pg.keyboard.press("Backspace")
+                s.pg.wait_for_timeout(300)
+                r3b = rich(s)
+                rec(f"{tag}: first Backspace drops the bullet, text kept", r3b.get("blocks") == r3.get("blocks") and r3b.get("caret") == [4, 0] and (r3b.get("plain") or "").replace("\n", "") == want.replace("\n", ""), (r3b.get("blocks"), r3b.get("caret")))
                 s.pg.keyboard.press("Backspace")
                 s.pg.wait_for_timeout(300)
                 r4 = rich(s)
@@ -136,21 +141,6 @@ def check(br, testn):
                 s.shot(f"c171b-{br}-{theme}-{w}-reopened")
                 s.click_text("kanban:card-close")
                 s.wait_text("kanban:card:0:0", secs=20)
-            # Switch off: the old notes box, no rich editor.
-            s.pg.set_viewport_size({"width": 1280, "height": 800})
-            s.pg.goto(s.base + f"/?board={fid}&test", wait_until="commit")
-            s.pg.wait_for_function("window.starsheets", timeout=180000)
-            assert s.wait_text("kanban:card:0:0", secs=60)
-            s.click_text("kanban:expand:0:0")
-            rec(f"{theme}: switch off shows the notes box", s.wait_text("kanban:card-description"))
-            rec(f"{theme}: switch off has no rich editor", dig(s.snapshot() or {}, "home.kanban.richNote") is None)
-            desc0 = dig(s.snapshot() or {}, "home.kanban.cardEdit.description") or ""
-            s.click_text("kanban:card-description")
-            s.pg.keyboard.type("x")
-            s.pg.wait_for_timeout(300)
-            desc = dig(s.snapshot() or {}, "home.kanban.cardEdit.description") or ""
-            rec(f"{theme}: switch off, the old box still takes typing", len(desc) == len(desc0) + 1 and desc.count("x") == desc0.count("x") + 1, desc[-20:])
-            s.click_text("kanban:card-close")
     print("RESULT", "PASS" if all(res) else "FAIL", flush=True)
     return all(res)
 
