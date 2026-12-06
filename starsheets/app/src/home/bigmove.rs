@@ -68,6 +68,7 @@ impl BigJob {
         self.done = v["done"].as_u64().unwrap_or(0);
         self.message = v["message"].as_str().unwrap_or("").to_string();
     }
+    #[allow(dead_code)] // the wasm test hook calls it
     pub(super) fn snapshot(&self) -> Json {
         serde_json::json!({"id": self.id, "phase": self.phase, "bytes": self.bytes, "done": self.done, "kind": format!("{:?}", self.start.kind),
             "name": self.start.name, "to": self.start.to, "reloaded": self.reloaded, "cancelling": self.cancelling, "bar": self.bar().title,
