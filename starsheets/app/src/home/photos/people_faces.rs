@@ -513,8 +513,15 @@ impl PhotoMode {
                     if shown.height() >= FACE / 2.0 {
                         house::target(ctx, &format!("face:{i}"), shown);
                     }
+                    let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
+                    house::target(ctx, &format!("people:face-select:{i}"), dot);
+                    self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), FACE / 2.0);
+                    let on = self.alb.ppl.selected.contains(&f.face);
+                    if on {
+                        p.circle_stroke(rect.center(), FACE / 2.0 - 1.5, egui::Stroke::new(3.0, super::super::super::ACCENT));
+                    }
                     if self.alb.ppl.pages.is_check(&f) {
-                        // The warning mark (card 255): a small amber disc with a "!" at the lower left.
+                        // The warning mark (card 255; card 279: painted after the picture so it sits on top): a small amber disc with a "!" at the lower left.
                         let at = rect.left_bottom() + vec2(14.0, -14.0);
                         p.circle_filled(at, 11.0, starbase_design::ui::inline_message::warning_colour(true));
                         p.text(
@@ -525,13 +532,6 @@ impl PhotoMode {
                             egui::Color32::BLACK,
                         );
                         house::target(ctx, &format!("people:face-warn:{i}"), Rect::from_center_size(at, vec2(22.0, 22.0)));
-                    }
-                    let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
-                    house::target(ctx, &format!("people:face-select:{i}"), dot);
-                    self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), FACE / 2.0);
-                    let on = self.alb.ppl.selected.contains(&f.face);
-                    if on {
-                        p.circle_stroke(rect.center(), FACE / 2.0 - 1.5, egui::Stroke::new(3.0, super::super::super::ACCENT));
                     }
                     if on || any || resp.hovered() {
                         starbase_design::ui::tick_mark(&p, theme::look(), dot.center(), 10.0, on);
