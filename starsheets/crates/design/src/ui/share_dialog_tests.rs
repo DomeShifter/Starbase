@@ -249,3 +249,71 @@ fn short_window_footer_says_where_they_find_it() {
     assert!(h.query_by_label(SHARED_NOTE).is_none(), "tall window: Copy link instead");
     assert!(h.state().1.copy.is_some());
 }
+
+// Card 159 step B: Sheets + Drive use this one window, so the public link and location are proved here.
+fn with_extras(you: Role, kind: Kind, public: bool, keep: Option<bool>) -> ShareDialog {
+    let mut d = ShareDialog::new(kind, "Budget");
+    let with = vec![p("james", Some(Role::Owner)), p("aurelie", Some(Role::Editor))];
+    let all = ["james", "aurelie", "sam"].iter().map(|u| p(u, None)).collect();
+    d.load(with, all, None, you);
+    let link = public.then(|| PublicLink { on: false, url: "x".into(), ..PublicLink::default() });
+    d.load_extras(link, keep);
+    d
+}
+
+#[test]
+fn owner_turns_public_link_on_and_done_sends_it_then_undo_turns_it_off() {
+    let mut h = harness(with_extras(Role::Owner, Kind::Sheet, true, None), vec2(1280.0, 800.0), &Look::LIGHT);
+    if h.state().1.extras.public_switch.is_none() {
+        let ls = h.state().1.link_settings.expect("Link settings");
+        click(&mut h, ls.center());
+    }
+    let sw = h.state().1.extras.public_switch.expect("owner sees the Public link switch").center();
+    click(&mut h, sw);
+    let d = &h.state().0;
+    assert!(d.has_changes(), "the switch counts as a change");
+    assert_eq!(d.public_change().map(|c| c.on), Some(true));
+    assert!(!d.extras_summary().is_empty(), "the summary mentions it");
+    let (undo, _) = d.extras_undo();
+    assert_eq!(undo.map(|u| u.on), Some(false), "Undo turns it back off");
+    let done = h.state().1.buttons[1].center();
+    click(&mut h, done);
+    assert!(matches!(h.state().1.event, Some(ShareEvent::Save { .. })), "Done saves");
+}
+
+#[test]
+fn co_editor_cannot_change_the_public_link() {
+    let h = harness(with_extras(Role::Editor, Kind::Sheet, true, Some(true)), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(h.state().1.extras.public_switch.is_none(), "no switch for a co-editor");
+    assert!(h.state().1.extras.location.is_none(), "no location switch for a co-editor");
+    assert!(!h.state().0.may_set_extras());
+    assert!(!h.state().0.has_changes());
+}
+
+#[test]
+fn location_switch_shows_only_where_it_applies_and_only_changes_what_was_touched() {
+    let d = with_extras(Role::Owner, Kind::Folder, false, None);
+    assert!(d.keep_location_change().is_none() && !d.has_changes(), "nothing touched, nothing sent");
+    let mut d = with_extras(Role::Owner, Kind::Folder, false, Some(true));
+    assert!(d.keep_location_change().is_none());
+    d.location = d.location.map(|(s, n)| (s, !n));
+    assert!(d.keep_location_change().is_some() && d.has_changes());
+}
+
+#[test]
+fn password_expiry_and_remove_password_are_sent_only_when_set() {
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true, None);
+    assert!(d.public_change().is_none());
+    {
+        let p = d.public.as_mut().unwrap();
+        p.now.on = true;
+        p.now.expires = " 2027-01-01 ".into();
+        p.password = "secret".into();
+    }
+    let c = d.public_change().unwrap();
+    assert_eq!((c.expires.as_str(), c.password.as_deref()), ("2027-01-01", Some("secret")));
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true, None);
+    d.public.as_mut().unwrap().start.has_password = true;
+    d.public.as_mut().unwrap().remove_password = true;
+    assert_eq!(d.public_change().unwrap().password.as_deref(), Some(""), "removing a password sends an empty one");
+}
