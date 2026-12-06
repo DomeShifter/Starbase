@@ -392,6 +392,23 @@ impl Index {
         Ok(hashes)
     }
 
+    /// Switched-on folders at or inside `from` now live under `to` (card 275). Returns their
+    /// new paths. A switch already at the new path wins.
+    pub fn moved_enabled(&self, from: &str, to: &str) -> rusqlite::Result<Vec<String>> {
+        let fp = format!("{from}/");
+        let n = fp.chars().count() as i64;
+        let mut s = self.conn.prepare("SELECT path FROM folders WHERE path = ?1 OR substr(path, 1, ?3) = ?2")?;
+        let old: Vec<String> = s.query_map(params![from, fp, n], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let mut moved = Vec::new();
+        for path in old {
+            let new = if path == from { to.to_string() } else { format!("{to}/{}", &path[fp.len()..]) };
+            self.conn.execute("UPDATE OR IGNORE folders SET path = ?2 WHERE path = ?1", params![path, new])?;
+            self.conn.execute("DELETE FROM folders WHERE path = ?1", params![path])?;
+            moved.push(new);
+        }
+        Ok(moved)
+    }
+
     /// The folders Photos is on for.
     pub fn enabled(&self) -> rusqlite::Result<Vec<String>> {
         let mut s = self.conn.prepare_cached("SELECT path FROM folders ORDER BY path")?;
@@ -582,8 +599,36 @@ impl Index {
     /// A file moved or renamed: its row (id, hash, EXIF) goes with it.
     pub fn moved(&self, from: &str, to: &str) -> rusqlite::Result<()> {
         let (folder, name) = split(to);
+        // Already followed (the Drive told Photos before the scanner saw it, card 275): the row
+        // at `to` is the picture, never dropped for a stale move.
+        let known: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE path = ?1)", params![from], |r| r.get(0))?;
+        if !known {
+            return Ok(());
+        }
         self.conn.execute("DELETE FROM photos WHERE path = ?1", params![to])?;
         self.conn.execute("UPDATE photos SET path = ?2, folder = ?3, name = ?4 WHERE path = ?1", params![from, to, folder, name])?;
+        Ok(())
+    }
+
+    /// A folder the Drive moved or renamed (card 275): every row inside it follows, faces and
+    /// names with them. Rows already at the new place (a stale copy) give way.
+    pub fn moved_folder(&self, from: &str, to: &str) -> rusqlite::Result<()> {
+        let (fp, tp) = (format!("{from}/"), format!("{to}/"));
+        let (fnn, tn) = (fp.chars().count() as i64, tp.chars().count() as i64);
+        // Already followed (a transfer redone after a crash): nothing left at `from`, so the rows
+        // now at `to` are the pictures, never dropped.
+        let known: bool =
+            self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE substr(path, 1, ?2) = ?1)", params![fp, fnn], |r| r.get(0))?;
+        if !known {
+            return Ok(());
+        }
+        self.conn.execute("DELETE FROM photos WHERE substr(path, 1, ?2) = ?1", params![tp, tn])?;
+        self.conn.execute(
+            "UPDATE photos SET path = ?3 || substr(path, ?2 + 1),
+                folder = CASE WHEN folder = ?4 THEN ?5 ELSE ?3 || substr(folder, ?2 + 1) END
+             WHERE substr(path, 1, ?2) = ?1",
+            params![fp, fnn, tp, from, to],
+        )?;
         Ok(())
     }
 
