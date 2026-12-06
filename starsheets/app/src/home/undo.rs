@@ -297,7 +297,28 @@ impl Home {
             let (method, url, body) = step.undo_request();
             let label = step.label();
             let turned = if let Step::Rotate { id, .. } = &step { Some(id.clone()) } else { None };
+            // Undo of a big move: the same move the other way, which is a job too (bigmove.rs).
+            let start = match &step {
+                Step::File { id, was, now } | Step::Folder { id, was, now } => Some(bigmove::BigStart {
+                    kind: starbase_design::ui::BigKind::Back,
+                    name: name_of(was).to_string(),
+                    to: self.folder_label(parent_of(now)),
+                    was: now.clone(),
+                    now: was.clone(),
+                    is_dir: matches!(step, Step::Folder { .. }),
+                    file_id: id.clone(),
+                    url: url.clone(),
+                    group: None,
+                }),
+                _ => None,
+            };
             call_any(&self.store, &self.inbox, ctx, method, url, body, move |r| {
+                if let (Some(start), Ok(b)) = (start, &r)
+                    && let Ok(v) = serde_json::from_slice::<serde_json::Value>(b)
+                    && v["moving"] == true
+                {
+                    return Reply::Moving(start, v);
+                }
                 // A turned picture's new thumbnail version, so the grid and viewer redraw it.
                 Reply::Undone(
                     r.map(|b| {
