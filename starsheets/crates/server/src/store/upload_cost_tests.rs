@@ -36,7 +36,7 @@ fn burst(n: usize, k: usize) -> (u128, usize, Store, PathBuf, Vec<String>) {
     let index_mtime = fs::metadata(store.index_path()).unwrap().modified().unwrap();
     let changed = store.meta().join("changed.json");
     let changed_mtime = fs::metadata(&changed).unwrap().modified().unwrap();
-    let gen = crate::sharing::access_gen(&store.root);
+    let gen0 = crate::sharing::access_gen(&store.root);
     let t = std::time::Instant::now();
     let mut ids = Vec::new();
     for i in 0..k {
@@ -48,7 +48,7 @@ fn burst(n: usize, k: usize) -> (u128, usize, Store, PathBuf, Vec<String>) {
     let rewrites = usize::from(fs::metadata(store.index_path()).unwrap().modified().unwrap() != index_mtime)
         + usize::from(fs::metadata(&changed).unwrap().modified().unwrap() != changed_mtime);
     // Who changed a file decides nobody's access: the kept permission views stay valid.
-    assert_eq!(crate::sharing::access_gen(&store.root), gen, "an upload threw away the permission views");
+    assert_eq!(crate::sharing::access_gen(&store.root), gen0, "an upload threw away the permission views");
     (per, rewrites, store, dir, ids)
 }
 
