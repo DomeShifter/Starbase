@@ -1131,13 +1131,14 @@ mod tests {
         let mut frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
             let mut got = None;
-            let _ = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 got = name_box(ui, "Report", draft, 300.0, true, Color32::BLACK);
                 let r = ui.add(egui::TextEdit::multiline(page));
                 if page_asks {
                     r.request_focus();
                 }
             });
+            out.textures_delta.clear();
             got
         };
         for _ in 0..3 {
