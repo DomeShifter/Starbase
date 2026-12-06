@@ -56,6 +56,8 @@ pub struct JobBar {
     pub progress: Option<f32>,
     /// Refused items: (name, why), listed under a line.
     pub refused: Vec<(String, String)>,
+    /// No known length yet (counting, waiting): a sliding stretch instead of a filling line.
+    pub sweep: bool,
 }
 
 /// What [`job_bar`] drew (rects for the test hook's real clicks).
@@ -117,7 +119,7 @@ pub fn job_words(
                 format!("You can keep using {app}. The list updates at the end.")
             };
             let progress = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-            JobBar { state, title, detail: Some(detail), warn: false, action: Some("Cancel".into()), progress: Some(progress), refused: vec![] }
+            JobBar { state, title, detail: Some(detail), warn: false, action: Some("Cancel".into()), progress: Some(progress), refused: vec![], sweep: false }
         }
         JobState::Cancelled => {
             let stayed = total.saturating_sub(moved);
@@ -127,7 +129,7 @@ pub fn job_words(
                 JobKind::Restore => format!("{} {noun} are back. {} are still in the Bin.", thousands(moved), thousands(stayed)),
             };
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
-            JobBar { state, title: "Cancelled".into(), detail: Some(detail), warn: false, action: undo, progress: None, refused: vec![] }
+            JobBar { state, title: "Cancelled".into(), detail: Some(detail), warn: false, action: undo, progress: None, refused: vec![], sweep: false }
         }
         JobState::Finished => {
             let title = match kind {
@@ -144,9 +146,106 @@ pub fn job_words(
                 }
             });
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
-            JobBar { state, title, detail, warn: n > 0, action: undo, progress: None, refused: refused_rows }
+            JobBar { state, title, detail, warn: n > 0, action: undo, progress: None, refused: refused_rows, sweep: false }
         }
     }
+}
+
+/// Which big move between server folders a bar is for (card 177).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BigKind {
+    #[default]
+    Move,
+    Copy,
+    /// The Undo of a big move.
+    Back,
+}
+
+/// "5.2 GB" (decimal, as the server counts).
+pub fn gb_words(bytes: u64) -> String {
+    if bytes >= 100_000_000 {
+        format!("{:.1} GB", bytes as f64 / 1e9)
+    } else if bytes >= 1_000_000 {
+        format!("{:.1} MB", bytes as f64 / 1e6)
+    } else {
+        format!("{} KB", bytes.div_ceil(1000))
+    }
+}
+
+/// The job bar for one big move/copy between server folders (mockup card177-b, frames 1, 2, 7, 8):
+/// `phase` is what the transfer jobs API reports ("waiting", "counting", "copying", "finishing",
+/// "done", "cancelled"); `bytes`/`done` its progress. TODO(card 177 slice 2): "Counting… N files so
+/// far" needs a running count from the server (it reports the count only once counted).
+pub fn big_move_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u64, done: u64) -> JobBar {
+    let bar = |state, title: String, detail: Option<String>, action: Option<&str>, progress, sweep| JobBar {
+        state,
+        title,
+        detail,
+        warn: false,
+        action: action.map(str::to_string),
+        progress,
+        refused: vec![],
+        sweep,
+    };
+    match phase {
+        "done" => match kind {
+            BigKind::Move => bar(JobState::Finished, format!("{name} moved to {to}"), None, Some("Undo"), None, false),
+            BigKind::Copy => bar(JobState::Finished, format!("{name} copied to {to}"), None, None, None, false),
+            BigKind::Back => bar(JobState::Finished, format!("{name} is back in {to}"), None, None, None, false),
+        },
+        "cancelled" => bar(JobState::Cancelled, "Cancelled".into(), Some(format!("Nothing was {}.", if kind == BigKind::Copy { "copied" } else { "moved" })), None, None, false),
+        _ => {
+            let title = match kind {
+                BigKind::Move => format!("Moving {name} to {to}"),
+                BigKind::Copy => format!("Copying {name} to {to}"),
+                BigKind::Back => format!("Putting {name} back"),
+            };
+            let verb = match kind {
+                BigKind::Move => "Moving",
+                BigKind::Copy => "Copying",
+                BigKind::Back => "Putting back",
+            };
+            match phase {
+                "waiting" => bar(JobState::Running, title, Some("Waiting for its turn\u{2026}".into()), Some("Cancel"), None, true),
+                "counting" => {
+                    let d = if kind == BigKind::Back { "Checking there is enough free space\u{2026}" } else { "Counting\u{2026}" };
+                    bar(JobState::Running, title, Some(d.into()), Some("Cancel"), None, true)
+                }
+                _ => {
+                    let (total, so_far) = (gb_words(bytes), gb_words(done.min(bytes)));
+                    // "2.1 of 5.2 GB": the unit once when both have it.
+                    let unit = total.rsplit(' ').next().unwrap_or("");
+                    let so_far = so_far.strip_suffix(&format!(" {unit}")).unwrap_or(&so_far).to_string();
+                    let d = format!("{verb}\u{2026} {so_far} of {total}. This can take a while.");
+                    let p = if bytes == 0 { 0.0 } else { done as f32 / bytes as f32 };
+                    // The last step (swapping the copy into place) can't be cancelled.
+                    let action = (phase != "finishing").then_some("Cancel");
+                    bar(JobState::Running, title, Some(d), action, Some(p), false)
+                }
+            }
+        }
+    }
+}
+
+/// What a failed big move says (mockup frames 5, 6, 9) and whether it offers "Try again".
+/// `message` is the server's reason, `bytes` what the move needs. TODO(card 177 slice 2): the
+/// mockup also says how much is free; the server reports only what is needed.
+pub fn big_move_failure(kind: BigKind, name: &str, to: &str, message: &str, bytes: u64) -> (String, bool) {
+    let back = kind == BigKind::Back;
+    let (lead, stays) = if back {
+        ("Can't undo: ".to_string(), format!(" {name} stays in {to}."))
+    } else {
+        (format!("Couldn't {} {name}: ", if kind == BigKind::Copy { "copy" } else { "move" }), " Nothing was moved.".to_string())
+    };
+    if message.starts_with("Not enough space") {
+        let t = if back { format!("there isn't enough free space to put {name} back. It needs {}.{stays}", gb_words(bytes)) } else { format!("there isn't enough free space. It needs {}.{stays}", gb_words(bytes)) };
+        return (format!("{lead}{t}"), false);
+    }
+    if message.contains("keeps changing") {
+        let t = if back { format!("files in it kept changing while it was put back.{stays}") } else { format!("files in it kept changing during the move.{stays}") };
+        return (format!("{lead}{t}"), !back);
+    }
+    (if message.is_empty() { format!("{lead}something went wrong.{stays}") } else { message.to_string() }, !back)
 }
 
 /// How wide the bar is for a page `content_width` wide.
@@ -210,6 +309,19 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                     if let Some(d) = &bar.detail {
                         let c = if bar.warn { amber } else { dim };
                         ui.add(egui::Label::new(RichText::new(d).size(13.0).color(c)).wrap());
+                    }
+                    if bar.sweep {
+                        ui.add_space(space::S);
+                        let (rect, _) = ui.allocate_exact_size(vec2(text_w, 3.0), Sense::hover());
+                        let painter = ui.painter_at(rect);
+                        painter.rect_filled(rect, CornerRadius::same(2), rgb(house::TIP_HOVER));
+                        let (w, t) = (text_w * 0.22, ui.input(|i| i.time) as f32 * 0.6);
+                        // Back and forth along the line.
+                        let at = (t % 2.0 - 1.0).abs();
+                        let mut part = rect;
+                        part.min.x = rect.min.x + (text_w - w) * at;
+                        part.set_width(w);
+                        painter.rect_filled(part, CornerRadius::same(2), link);
                     }
                     if let Some(p) = bar.progress {
                         ui.add_space(space::S);
@@ -309,6 +421,23 @@ mod tests {
         assert_eq!(moved.title, "40 items moved to Recipes");
         let back = job_words(&JobKind::Restore, JobState::Finished, 40, 40, 40, &[], "items", "Drive", false);
         assert_eq!((back.title.as_str(), back.action), ("40 items are back", None));
+    }
+
+    #[test]
+    fn big_move_words_match_the_mockup_frames() {
+        let c = big_move_words(BigKind::Move, "counting", "Big", "Games", 0, 0);
+        assert_eq!((c.title.as_str(), c.detail.as_deref(), c.sweep), ("Moving Big to Games", Some("Counting\u{2026}"), true));
+        let m = big_move_words(BigKind::Move, "copying", "Big", "Games", 5_200_000_000, 2_100_000_000);
+        assert_eq!(m.detail.as_deref(), Some("Moving\u{2026} 2.1 of 5.2 GB. This can take a while."));
+        assert_eq!((m.action.as_deref(), m.sweep), (Some("Cancel"), false));
+        let d = big_move_words(BigKind::Move, "done", "Big", "Games", 0, 0);
+        assert_eq!((d.title.as_str(), d.action.as_deref()), ("Big moved to Games", Some("Undo")));
+        let b = big_move_words(BigKind::Back, "counting", "Big", "Mockup177", 0, 0);
+        assert_eq!((b.title.as_str(), b.detail.as_deref()), ("Putting Big back", Some("Checking there is enough free space\u{2026}")));
+        let (t, retry) = big_move_failure(BigKind::Move, "Big", "Games", "Big keeps changing, so it wasn't moved.", 0);
+        assert_eq!((t.as_str(), retry), ("Couldn't move Big: files in it kept changing during the move. Nothing was moved.", true));
+        let (t, retry) = big_move_failure(BigKind::Back, "Big", "Games", "Not enough space in x for y (5.2 GB needed).", 5_200_000_000);
+        assert_eq!((t.as_str(), retry), ("Can't undo: there isn't enough free space to put Big back. It needs 5.2 GB. Big stays in Games.", false));
     }
 
     #[test]

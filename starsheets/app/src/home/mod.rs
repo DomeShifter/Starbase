@@ -25,6 +25,7 @@ mod actions;
 mod activity;
 mod audioface;
 mod batch;
+mod bigmove;
 mod bin;
 mod filepreview;
 mod filters;
@@ -180,6 +181,9 @@ enum Reply {
     Did(u64, Result<Option<undo::Step>, String>),
     /// A many-file job answer (batch.rs).
     Batch(batch::BatchAsk, Result<Json, String>),
+    /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
+    Big(bigmove::BigAsk, Result<Json, String>),
+    Moving(bigmove::BigStart, Json),
     /// One request of an undo answered.
     Undone(Result<Option<(String, Option<String>)>, String>),
     /// The files whose text matches a search: (the search, [(file id, snippet)]).
@@ -374,6 +378,10 @@ pub struct Home {
     batch: Option<batch::Job>,
     /// Asked the server for a job left running (page reload) once.
     batch_checked: bool,
+    /// The big move on the job bar (card 177, bigmove.rs) and its failure note.
+    big: Option<bigmove::BigJob>,
+    big_checked: bool,
+    big_message: Option<(starbase_design::ui::Message, bigmove::BigStart)>,
     error: Option<String>,
     /// Why the file list could not be read (the error page, until it loads or Try again).
     load_failed: Option<String>,
@@ -1900,6 +1908,16 @@ impl Home {
                     }
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
+                Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
+                Reply::Moving(start, v) => {
+                    // Counts as the answer of the move (or the Undo) that started it.
+                    if let Some(g) = start.group {
+                        self.undo.answered(g, None, ctx.input(|i| i.time));
+                    } else {
+                        self.undo.undoing = None;
+                    }
+                    self.big_started(ctx, start, &v);
+                }
                 Reply::Undone(r) => {
                     self.undone(ctx, r);
                     self.reload_access(ctx);
@@ -2095,6 +2113,7 @@ impl Home {
             self.undo(&ctx);
         }
         self.job_ui(&ctx, page);
+        self.big_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
         let dialog = self.photos.pick_busy();
         let editing = self.photos.editor.is_some();
