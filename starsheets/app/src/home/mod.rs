@@ -2090,6 +2090,10 @@ impl Home {
         self.panel_ui(&ctx, panel_area, sheet);
         self.pending_move_ui(&ctx);
         self.note_ui(&ctx);
+        // Card 271: an Undo asked while the last change was still out runs now it's done.
+        if self.undo.due() {
+            self.undo(&ctx);
+        }
         self.job_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
         let dialog = self.photos.pick_busy();

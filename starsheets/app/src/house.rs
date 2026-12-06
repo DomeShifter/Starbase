@@ -135,14 +135,15 @@ pub fn fit_width<'a>(ui: &Ui, labels: impl IntoIterator<Item = &'a str>, icon_co
 /// right. Returns true when clicked.
 pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enabled: bool) -> bool {
     let look = look();
-    let r = match icon.map(crate::icons::icon) {
+    let nav = nav_before(ui, enabled);
+    let r = nav_scope(ui, nav.lit, |ui| match icon.map(crate::icons::icon) {
         Some(Some(img)) => ui::menu_row(ui, &look, Some(img), label, keys, enabled),
         // A named icon that isn't in the set: keep the label in line with the other rows.
         Some(None) => ui::menu_row(ui, &look, None, &format!("       {label}"), keys, enabled),
         None => ui::menu_row(ui, &look, None, label, keys, enabled),
-    };
+    });
     target(ui.ctx(), label, r.rect);
-    r.clicked()
+    nav_after(ui, &r, nav) || r.clicked()
 }
 
 /// The red last row of a menu ("Move to bin"): like [`menu_row`] in the danger colour.
@@ -150,9 +151,184 @@ pub fn menu_row(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enable
 pub fn menu_row_danger(ui: &mut Ui, icon: Option<&str>, label: &str, keys: &str, enabled: bool) -> bool {
     let look = look();
     let img = icon.and_then(crate::icons::icon);
-    let r = ui::menu_row_danger(ui, &look, img, label, keys, enabled);
+    let nav = nav_before(ui, enabled);
+    let r = nav_scope(ui, nav.lit, |ui| ui::menu_row_danger(ui, &look, img, label, keys, enabled));
     target(ui.ctx(), label, r.rect);
-    r.clicked()
+    nav_after(ui, &r, nav) || r.clicked()
+}
+
+// ---------------------------------------------------------------- menu keyboard
+
+/// One key the menu listens to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum MenuKey {
+    Up,
+    Down,
+    Home,
+    End,
+}
+
+/// Where the highlight goes when `key` is pressed: `enabled` has one entry per row (dividers are
+/// not rows), greyed rows are skipped, Up/Down wrap at the ends, Home/End jump to the first/last
+/// usable row. With nothing highlighted yet, Down picks the first and Up the last.
+pub fn menu_step(enabled: &[bool], sel: Option<usize>, key: MenuKey) -> Option<usize> {
+    let n = enabled.len();
+    let usable: Vec<usize> = (0..n).filter(|&i| enabled[i]).collect();
+    if usable.is_empty() {
+        return None;
+    }
+    let (first, last) = (usable[0], usable[usable.len() - 1]);
+    Some(match (key, sel) {
+        (MenuKey::Home, _) => first,
+        (MenuKey::End, _) => last,
+        (MenuKey::Down, None) => first,
+        (MenuKey::Up, None) => last,
+        (MenuKey::Down, Some(i)) => usable.iter().copied().find(|&j| j > i).unwrap_or(first),
+        (MenuKey::Up, Some(i)) => usable.iter().rev().copied().find(|&j| j < i).unwrap_or(last),
+    })
+}
+
+/// The keyboard highlight of the open right-click menu (kept in the egui context).
+#[derive(Clone, Default)]
+struct MenuNav {
+    on: bool,
+    pass: u64,
+    sel: Option<usize>,
+    /// The highlight came from the keyboard (so the mouse's own hover tint stands down).
+    kbd: bool,
+    /// Which rows were usable last frame, in order.
+    last: Vec<bool>,
+    /// Rows drawn so far this frame.
+    cur: Vec<bool>,
+    /// The highlight moved this frame: scroll it into view.
+    moved: bool,
+    /// Enter was pressed: the highlighted row fires.
+    fire: bool,
+}
+
+fn nav_id() -> egui::Id {
+    egui::Id::unique("house_menu_nav")
+}
+
+/// What a row learns before it draws: its place and whether it is the highlighted one.
+#[derive(Clone, Copy)]
+struct RowNav {
+    idx: Option<usize>,
+    lit: bool,
+}
+
+fn nav_before(ui: &mut Ui, enabled: bool) -> RowNav {
+    let ctx = ui.ctx().clone();
+    let (idx, sel) = ctx.data_mut(|d| {
+        let n = d.get_temp_mut_or_default::<MenuNav>(nav_id());
+        if !n.on {
+            return (None, None);
+        }
+        n.cur.push(enabled);
+        (Some(n.cur.len() - 1), n.sel)
+    });
+    RowNav { idx, lit: idx.is_some() && idx == sel && enabled }
+}
+
+/// Draw a row; the highlighted one gets the hover tint under it, and while the keyboard drives
+/// the mouse's hover tint is switched off, so there is only ever one highlighted row.
+fn nav_scope(ui: &mut Ui, lit: bool, add: impl FnOnce(&mut Ui) -> egui::Response) -> egui::Response {
+    let kbd = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<MenuNav>(nav_id()).kbd);
+    if lit {
+        let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), ui::MENU_ROW_HEIGHT));
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::menu_hover());
+    }
+    if kbd {
+        ui.scope(|ui| {
+            let w = &mut ui.style_mut().visuals.widgets;
+            w.hovered.weak_bg_fill = Color32::TRANSPARENT;
+            w.active.weak_bg_fill = Color32::TRANSPARENT;
+            add(ui)
+        })
+        .inner
+    } else {
+        add(ui)
+    }
+}
+
+/// After a row: the mouse moving onto a row takes the highlight; the highlighted row scrolls into
+/// view and, when Enter was pressed, fires (returns true; the menu closes).
+fn nav_after(ui: &mut Ui, r: &egui::Response, nav: RowNav) -> bool {
+    let Some(i) = nav.idx else { return false };
+    let ctx = ui.ctx().clone();
+    let moved_mouse = r.hovered() && ctx.input(|i| i.pointer.delta() != vec2(0.0, 0.0));
+    let (scroll, fire) = ctx.data_mut(|d| {
+        let n = d.get_temp_mut_or_default::<MenuNav>(nav_id());
+        if moved_mouse {
+            n.sel = Some(i);
+            n.kbd = false;
+        }
+        (n.moved && nav.lit, n.fire && nav.lit)
+    });
+    if nav.lit {
+        target(&ctx, "menu:sel", r.rect);
+    }
+    if scroll {
+        ui.scroll_to_rect(r.rect, None);
+    }
+    if fire {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<MenuNav>(nav_id()).fire = false);
+        ui.close();
+    }
+    fire
+}
+
+/// Start of a menu's frame: read the keys, move the highlight. A menu that was closed a moment
+/// ago starts with nothing highlighted.
+fn nav_begin(ctx: &egui::Context) {
+    let pass = ctx.cumulative_pass_nr();
+    let keys = ctx.input_mut(|i| {
+        let m = egui::Modifiers::NONE;
+        let mut k = None;
+        for (key, mk) in [
+            (egui::Key::ArrowDown, MenuKey::Down),
+            (egui::Key::ArrowUp, MenuKey::Up),
+            (egui::Key::Home, MenuKey::Home),
+            (egui::Key::End, MenuKey::End),
+        ] {
+            if i.consume_key(m, key) {
+                k = Some(mk);
+            }
+        }
+        k
+    });
+    let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter));
+    ctx.data_mut(|d| {
+        let n = d.get_temp_mut_or_default::<MenuNav>(nav_id());
+        if pass > n.pass + 3 {
+            *n = MenuNav::default();
+        }
+        n.pass = pass;
+        n.on = true;
+        n.cur.clear();
+        n.moved = false;
+        n.fire = false;
+        if let Some(k) = keys {
+            n.sel = menu_step(&n.last, n.sel, k);
+            n.kbd = true;
+            n.moved = true;
+        }
+        if enter && n.sel.is_some_and(|i| n.last.get(i).copied().unwrap_or(false)) {
+            n.fire = true;
+        }
+    });
+    if enter && ctx.data(|d| d.get_temp::<MenuNav>(nav_id()).is_some_and(|n| n.fire)) {
+        ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    }
+}
+
+fn nav_end(ctx: &egui::Context) {
+    ctx.data_mut(|d| {
+        let n = d.get_temp_mut_or_default::<MenuNav>(nav_id());
+        n.on = false;
+        n.last = std::mem::take(&mut n.cur);
+        n.fire = false;
+    });
 }
 
 /// The shared "can't be undone" dialog: Cancel and a red `action` button. `name` names its two
@@ -1190,7 +1366,9 @@ fn tab_chrome(ui: &mut Ui, rect: egui::Rect, r: egui::Response, on: bool, label:
 /// Every right-click menu in the apps goes through this, never `Response::context_menu`.
 pub fn context_menu(resp: &egui::Response, add: impl FnOnce(&mut Ui)) -> Option<egui::InnerResponse<()>> {
     resp.context_menu(|ui| {
+        nav_begin(ui.ctx());
         let out = egui::ScrollArea::vertical().max_height(menu_max_height(ui.ctx())).show(ui, add);
+        nav_end(ui.ctx());
         // The part of the menu on screen, for the real-input checks (rows below it are wheel-scrolled in).
         target(ui.ctx(), "menu:area", out.inner_rect);
     })
@@ -1210,6 +1388,23 @@ pub fn menu_max_height(ctx: &egui::Context) -> f32 {
 mod tests {
     /// A menu never asks for more height than the window has: 640 and 800 tall windows, and a
     /// tiny one still leaves a usable list.
+    /// Card 274: the highlight skips greyed rows, wraps, and Home/End jump.
+    #[test]
+    fn menu_highlight_skips_greyed_and_wraps() {
+        use super::{MenuKey::*, menu_step as st};
+        let e = [true, false, true, true, false];
+        assert_eq!(st(&e, None, Down), Some(0));
+        assert_eq!(st(&e, None, Up), Some(3));
+        assert_eq!(st(&e, Some(0), Down), Some(2));
+        assert_eq!(st(&e, Some(3), Down), Some(0));
+        assert_eq!(st(&e, Some(0), Up), Some(3));
+        assert_eq!(st(&e, Some(2), Up), Some(0));
+        assert_eq!(st(&e, Some(2), Home), Some(0));
+        assert_eq!(st(&e, Some(0), End), Some(3));
+        assert_eq!(st(&[false, false], None, Down), None);
+        assert_eq!(st(&[], Some(0), Up), None);
+    }
+
     #[test]
     fn menu_height_fits_short_windows() {
         for h in [640.0_f32, 800.0, 300.0] {
