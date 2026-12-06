@@ -292,6 +292,7 @@ impl Share {
         {
             call(&self.inbox, ctx, Method::Post, self.undo_url.clone(), Some(b), |_| Reply::Undone);
         }
+        let link = self.link_url();
         let Some(d) = self.dialog.as_mut() else { return };
         self.out = d.show(ctx, crate::theme::look(), "starsheets_share");
         let o = &self.out;
@@ -333,7 +334,10 @@ impl Share {
         }
         let mut retry = false;
         match o.event.clone() {
-            Some(ShareEvent::Close) => self.dialog = None,
+            Some(ShareEvent::Close) => {
+                self.dialog = None;
+                return;
+            }
             Some(ShareEvent::Retry) => retry = true,
             Some(ShareEvent::CopyLink) => {
                 ctx.copy_text(d.link_url.clone());
@@ -350,7 +354,7 @@ impl Share {
             if let Some(k) = self.kind {
                 let name = d.name.clone();
                 *d = ShareDialog::new(k, &name);
-                d.link_url = self.link_url();
+                d.link_url = link;
             }
             self.fetch(ctx);
         }
