@@ -474,7 +474,8 @@ pub const FOLD_LINES: usize = 500;
 /// ... or once its oldest line is this old ([`Store::fold_if_due`]).
 pub const FOLD_AGE: std::time::Duration = std::time::Duration::from_secs(60);
 /// Lines in each journal since its last fold, and when the first of them was written.
-static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std::time::Instant)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std::time::Instant)>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 mod batch;
 mod snap;
