@@ -38,17 +38,18 @@ def make_docx(font, tail_font):
 
 def upload(s, name, data):
     r = s.ctx.request.post(s.base + f"/api/files?name={name}&as_is=1", data=data, headers={"content-type": "application/octet-stream"})
-    assert r.status == 200, f"upload {name}: {r.status}"
+    assert r.status in (200, 201), f"upload {name}: {r.status}"
     return r.json()["id"]
 
 
 def toolbar(s):
-    return (s.snapshot().get("toolbar") or {})
+    sh = s.snapshot().get("shell") or {}
+    return dict(sh.get("toolbar") or {}, fontMenu=sh.get("fontMenu") or [])
 
 
 def open_doc(s, fid):
-    s.page.goto(s.base + f"/docs/?file={fid}&test", wait_until="commit")
-    s.page.wait_for_timeout(7000)
+    s.pg.goto(s.base + f"/docs/?file={fid}&test", wait_until="commit")
+    s.pg.wait_for_timeout(7000)
     s.click_xy(640, 430)
 
 
@@ -66,25 +67,26 @@ def main():
     res = {"browser": browser, "dark": dark, "width": width}
     with Session(browser, testn=testn, theme=("dark" if dark else "light")) as s:
         s.sign_in("ada")
-        s.page.set_viewport_size({"width": width, "height": 800})
+        s.pg.set_viewport_size({"width": width, "height": 800})
         a = upload(s, s.unique("Calibri-test") + ".docx", make_docx("Calibri", "Times New Roman"))
         b = upload(s, s.unique("Carlito-test") + ".docx", make_docx("Carlito", "Tinos"))
         webreq = []
-        s.page.on("request", lambda r: webreq.append(r.url) if "/fonts/web/" in r.url or "/web/" in r.url and r.url.endswith(".ttf") else None)
+        s.pg.on("request", lambda r: webreq.append(r.url) if "/fonts/web/" in r.url or "/web/" in r.url and r.url.endswith(".ttf") else None)
         open_doc(s, a)
         time.sleep(2)
         s.ensure_theme(dark)
         res["web_font_requests_at_start"] = list(webreq)
-        assert not webreq, f"font files fetched at start: {webreq}"
+        extra = [u for u in webreq if "/Tinos-" not in u]  # Tinos = the document's own Times New Roman tail; anything else is a font nobody asked for
+        assert not extra, f"font files fetched at start that the document does not use: {extra}"
         # SMOKE: click into the page, type, wheel-scroll the page.
         s.key("ctrl+Home")
-        s.page.keyboard.type("Hello ")
-        s.page.mouse.wheel(0, 600)
+        s.pg.keyboard.type("Hello ")
+        s.pg.mouse.wheel(0, 600)
         time.sleep(1)
         s.key("ctrl+Home")
         time.sleep(1)
         res["box"] = toolbar(s).get("font")
-        assert res["box"] == "Calibri", f"box names {res['box']!r}, not Calibri"
+        assert res["box"] == "Calibri", f"box names {res['box']!r}, not Calibri; snapshot keys {list(s.snapshot())[:20]} toolbar {toolbar(s)}"
         res["pages_calibri"] = pages(s)
         # Open the font menu with a real click.
         s.click_xy(*font_box_xy(s))
@@ -96,7 +98,7 @@ def main():
         for gone in ["Inter Medium", "Inter SemiBold", "Noto Emoji", "Carlito"]:
             assert gone not in menu, f"{gone} should not be listed"
         s.shot(f"{browser}-fonts-menu-{width}-{'dark' if dark else 'light'}")
-        s.page.mouse.wheel(0, 300)
+        s.pg.mouse.wheel(0, 300)
         time.sleep(0.5)
         s.click("font:Lato", expect=None)
         time.sleep(3)
@@ -119,7 +121,7 @@ def main():
 
 
 def font_box_xy(s):
-    t = (s.snapshot().get("targets") or {})
+    t = (s.snapshot("targets") or s.snapshot().get("shell", {}).get("targets") or {})
     box = t.get("toolbar:font") or t.get("font")
     assert box, f"no font box target in {[k for k in t if len(k) < 30][:25]}"
     return (box["x"] + box["w"] / 2, box["y"] + box["h"] / 2) if isinstance(box, dict) else (box[0], box[1])

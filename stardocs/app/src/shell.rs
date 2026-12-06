@@ -2043,6 +2043,7 @@ impl Tools<'_> {
                         }
                     });
                 });
+                target(ui.ctx(), "toolbar:font", font.rect);
                 match &cur.shown_as {
                     Some(face) => font.on_hover_text(format!("Font: {} (not available, shown as {face})", cur.font)),
                     None => font.on_hover_text("Font"),
