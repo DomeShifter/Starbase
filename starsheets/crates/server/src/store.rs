@@ -471,6 +471,8 @@ pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod batch;
 mod snap;
+#[cfg(test)]
+mod upload_cost_tests;
 mod transfer;
 pub(crate) use batch::moves::move_items as batch_move_items;
 
@@ -686,6 +688,13 @@ pub fn space_of(relpath: &str) -> &str {
 
 type Index = BTreeMap<String, String>;
 
+/// The append-only journal beside a JSON map file ([`Store::append_json`]).
+fn journal_of(path: &Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(".add");
+    PathBuf::from(p)
+}
+
 /// Where a Bin item goes back to ([`Store::back_target`]).
 pub(crate) enum Back {
     /// This path (name reserved); the item is moved there by [`Store::move_back`].
@@ -827,11 +836,42 @@ impl Store {
     }
 
     pub fn load_json(&self, path: &Path) -> Map<String, Value> {
-        fs::read(path)
+        let mut m = fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| if let Value::Object(m) = v { Some(m) } else { None })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // Entries added since the file was last written whole ([`Self::append_json`]).
+        if let Ok(j) = fs::read(journal_of(path)) {
+            for line in j.split(|b| *b == b'\n') {
+                // A line cut short by a crash mid-write is skipped; the next line starts clean.
+                if let Ok(Value::Array(kv)) = serde_json::from_slice::<Value>(line)
+                    && let [Value::String(k), v] = kv.as_slice()
+                {
+                    m.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        m
+    }
+
+    /// Adds `key: value` to the map saved at `path` by appending one short line to the journal
+    /// beside it (`<file>.add`), instead of reading, parsing and rewriting the whole file (card
+    /// 276: every upload rewrote the 2 MB id list and the 3 MB changed.json in a big library).
+    /// [`Self::load_json`] reads the journal back; the next whole write folds it in and removes it.
+    /// Returns true once the journal has grown to a quarter of the file (at least 64 KiB): the
+    /// caller then writes the whole map, so each entry still costs the same on average.
+    pub(crate) fn append_json(&self, path: &Path, key: &str, value: &Value) -> io::Result<bool> {
+        use std::io::Write;
+        fs::create_dir_all(self.meta())?;
+        // The line starts with a newline: a line a crash cut short is ended before this one.
+        let mut line = b"\n".to_vec();
+        line.extend(serde_json::to_vec(&json!([key, value]))?);
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(journal_of(path))?;
+        f.write_all(&line)?;
+        let journal = f.metadata()?.len();
+        let whole = fs::metadata(path).map_or(0, |m| m.len());
+        Ok(journal > (whole / 4).max(64 * 1024))
     }
 
     pub fn save_json(&self, path: &Path, data: &Value) -> io::Result<()> {
@@ -859,6 +899,9 @@ impl Store {
         // what someone may see: cached permission views built before it are not used again.
         snap::forget(path);
         fs::rename(&tmp, path)?;
+        // The whole map now holds every journal entry (a crash before this line only means the
+        // same entries are read twice, which changes nothing).
+        remove_any(&journal_of(path));
         Ok(())
     }
 
@@ -879,6 +922,14 @@ impl Store {
 
     fn load_folders(&self) -> Index {
         (*self.folder_index()).clone()
+    }
+
+    /// A new file's id (an upload, card 276): one journal line, the whole list only now and then.
+    fn add_index_entry(&self, index: &Index, id: &str, path: &str) -> io::Result<()> {
+        if self.append_json(&self.index_path(), id, &json!(path))? {
+            self.save_index(index)?;
+        }
+        Ok(())
     }
 
     fn save_folders(&self, folders: &Index) -> io::Result<()> {
@@ -1726,6 +1777,18 @@ impl Store {
         fs::create_dir_all(self.meta())?;
         // The ids from memory (card 187): the whole-tree list below walks and brings them in line;
         // nothing else needs a walk per request.
+        // An upload (card 276) borrows the ids kept in memory instead of copying all of them (52k
+        // in a big library, every upload) and hands them back with its one new id.
+        if method == "POST" && p.len() == 1 && p[0] == "files" {
+            let path = self.index_path();
+            let mut index = snap::take(&path, || self.read_ids(&path));
+            let r = self.route_files(method, p, q, if_match, body, &mut index);
+            // A failed upload may have added an id it never saved: the next read loads the file.
+            if r.is_ok() {
+                snap::put(&path, index);
+            }
+            return r;
+        }
         let mut index = self.load_index();
         let head = p.first().map(String::as_str);
         match head {
@@ -1829,7 +1892,7 @@ impl Store {
             self.write_file(&self.full(&path), body)?;
             let fid = random_hex(8);
             index.insert(fid.clone(), path.clone());
-            self.save_index(index)?;
+            self.add_index_entry(index, &fid, &path)?;
             let version = self.version_of(&self.full(&path))?;
             return Ok(Reply::Json(json!({"id": fid, "name": name, "folder": folder, "version": version}), 201));
         }

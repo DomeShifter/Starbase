@@ -98,6 +98,12 @@ pub(super) fn get(path: &Path, read: impl FnOnce() -> Index) -> Arc<Index> {
     MAPS.get(path, read)
 }
 
+/// The map saved at `path`, taken out of memory to change (no copy unless a reader holds it);
+/// hand it back with [`put`].
+pub(super) fn take(path: &Path, read: impl FnOnce() -> Index) -> Index {
+    MAPS.take(path, read)
+}
+
 /// `map` was just written to `path`: remember it under the file's new stamp.
 pub(super) fn put(path: &Path, map: Index) {
     MAPS.put(path, Arc::new(map));

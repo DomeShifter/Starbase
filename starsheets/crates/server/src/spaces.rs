@@ -187,10 +187,18 @@ fn changed_path(store: &Store) -> std::path::PathBuf {
 }
 
 /// Notes that `username` saved a change to `file` just now (for Details: "Modified … by …").
+/// One journal line per change (card 276: it read, parsed and rewrote the whole file, 3 MB in a
+/// big library, on every upload); the whole file is written only when the journal has grown.
+/// Who changed a file decides nobody's access, so the kept permission views stay valid.
 pub fn note_changed(store: &Store, file: &str, username: &str) -> io::Result<()> {
-    let mut all = store.load_json(&changed_path(store));
-    all.insert(file.to_string(), json!({ "by": username, "at": now() as i64 }));
-    store.save_json(&changed_path(store), &Value::Object(all))
+    // Callers need not hold the store lock: a whole write must not drop a line added meanwhile.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let path = changed_path(store);
+    if store.append_json(&path, file, &json!({ "by": username, "at": now() as i64 }))? {
+        store.save_json_unrelated(&path, &Value::Object(store.load_json(&path)))?;
+    }
+    Ok(())
 }
 
 /// Who last changed `file` (username) and when (Unix seconds), where known.

@@ -1,0 +1,1 @@
+- Drive: uploading into a big library no longer gets slower and hungrier with every file. Each upload now adds one short line to the file-id list and to the "last changed by" list instead of rewriting both whole lists (about 5 MB per upload with 46,000 files), and no longer throws away the kept sharing permissions (card 276).
