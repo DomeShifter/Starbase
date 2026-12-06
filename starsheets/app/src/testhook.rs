@@ -59,6 +59,8 @@ pub struct Parts<'a> {
     /// Card 52: toolbar tools in the "..." menu, and whether the menus are folded into "Menu".
     pub toolbar_hidden: usize,
     pub menus_folded: bool,
+    /// Card 159 step B: the Share window (Sheets and Drive), `null` when closed.
+    pub share: Value,
 }
 
 impl TestHook {
@@ -477,6 +479,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "compact": p.compact,
         "toolbar_hidden": p.toolbar_hidden,
         "menus_folded": p.menus_folded,
+        "share": p.share,
         "fullscreen": starbase_design::browser::is_fullscreen(),
     })
 }

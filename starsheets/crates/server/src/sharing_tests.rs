@@ -202,3 +202,29 @@ async fn cached_views_are_per_person_and_a_removed_share_counts_at_once() {
     assert!(Access::cached(store, true, Some(&vic), true).file_role(&w.file) < Role::View, "a removed share counts at once");
     assert!(Access::cached(store, true, Some(&eve), true).file_role(&w.file) < Role::View);
 }
+
+/// Card 159 step B: changing a person to view only, or removing them, counts on their very next
+/// request through the router: a view-only person's save is refused and the file is unchanged; a
+/// removed person can no longer open it.
+#[tokio::test]
+async fn view_only_cannot_write_and_removal_counts_at_once() {
+    let w = world().await;
+    let put = |who: String, body: &'static [u8]| {
+        let (app, ip, file) = (w.app.clone(), w.ip.clone(), w.file.clone());
+        async move { send(&app, &ip, "PUT", &format!("/api/files/{file}"), &who, &[("if-match", "*")], body.to_vec()).await }
+    };
+    let open = |who: String| {
+        let (app, ip, file) = (w.app.clone(), w.ip.clone(), w.file.clone());
+        async move { send(&app, &ip, "GET", &format!("/api/files/{file}"), &who, &[], vec![]).await }
+    };
+    assert_eq!(put(w.ann.clone(), b"by ann").await.status, 200, "an editor saves");
+    assert!(put(w.vic.clone(), b"by vic").await.status >= 400, "a viewer is refused");
+    // ann becomes view only: her next save is refused, the file keeps her last save.
+    assert_eq!(w.save(&w.boss, json!({"people": {"ann": "view"}})).await.status, 200);
+    assert!(put(w.ann.clone(), b"by ann again").await.status >= 400, "view only now");
+    assert_eq!(open(w.ann.clone()).await.bytes, b"by ann", "she can still read it");
+    // Removed: the very next open is refused.
+    assert_eq!(w.save(&w.boss, json!({"people": {"ann": "remove"}})).await.status, 200);
+    assert!(open(w.ann.clone()).await.status >= 400, "removed at once");
+    assert!(!people(&w.now()).iter().any(|(u, _)| u == "ann"));
+}
