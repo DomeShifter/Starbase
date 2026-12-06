@@ -95,7 +95,7 @@ impl ShareDialog {
     /// The reverse of the extras about to be saved (for Undo). A password set now is removed; an
     /// old password can't be brought back.
     pub fn extras_undo(&self) -> (Option<PublicSave>, Option<bool>) {
-        let public = self.public_change().and_then(|_| self.public.as_ref()).map(|p| PublicSave {
+        let public = self.public_change().and(self.public.as_ref()).map(|p| PublicSave {
             on: p.start.on,
             expires: p.start.expires.clone(),
             no_download: p.start.no_download,
