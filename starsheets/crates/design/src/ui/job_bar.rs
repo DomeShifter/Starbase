@@ -263,7 +263,7 @@ pub fn big_move_failure(kind: BigKind, name: &str, to: &str, message: &str, byte
     };
     if message.starts_with("Not enough space") {
         // The server says "(5.2 GB needed, 1.1 GB free)": the free figure is part of the text.
-        let free = message.split(", ").nth_back(0).and_then(|t| t.strip_suffix(" free).")).map(|f| format!(" and {f} is free")).unwrap_or_default();
+        let free = message.rsplit(", ").next().and_then(|t| t.strip_suffix(" free).")).map(|f| format!(" and {f} is free")).unwrap_or_default();
         let t = if back {
             format!("there isn't enough free space to put {name} back. It needs {}{free}.{stays}", gb_words(bytes))
         } else {
