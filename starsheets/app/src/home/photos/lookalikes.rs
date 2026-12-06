@@ -46,6 +46,26 @@ pub(in crate::home) struct LGroup {
 }
 
 impl LGroup {
+    /// An Exact copies group in the same shape: the first copy is kept, every other copy I may
+    /// bin is ticked (card 288: both tabs use the Keep details screens in keepui.rs).
+    pub fn from_exact(g: &super::dups::Group) -> LGroup {
+        let key = format!("x:{}", g.pics.first().map(|(p, _, _)| p.id.as_str()).unwrap_or(""));
+        let pics = g
+            .pics
+            .iter()
+            .enumerate()
+            .map(|(i, (p, folder, can_bin))| LPic {
+                pic: p.clone(),
+                best: i == 0,
+                ticked: i > 0 && *can_bin,
+                can_bin: *can_bin,
+                folder: folder.clone(),
+                all_size: p.size,
+                ..LPic::default()
+            })
+            .collect();
+        LGroup { key, kind: "exact".into(), pics, ..LGroup::default() }
+    }
     pub fn best_id(&self) -> Option<String> {
         self.pics.iter().find(|p| p.best).map(|p| p.pic.id.clone())
     }
@@ -102,6 +122,8 @@ pub(in crate::home) struct Looks {
     pub compare: Option<(usize, std::collections::BTreeMap<String, String>)>,
     /// The Keep toast: its words, the Undo body (None after Undo) and when it goes.
     pub kept: Option<(String, Option<Json>, f64)>,
+    /// Compare details was opened from the Exact copies tab (its groups are `Dups::exact`).
+    pub compare_exact: bool,
 }
 
 fn parse(g: &Json) -> LGroup {
@@ -229,9 +251,11 @@ const ROW_H: f32 = 22.0 + LINE;
 const LINK_H: f32 = house::BUTTON_HEIGHT;
 /// Lines kept for the reason under the size line (every tile keeps both, so ticks line up in a row).
 const WHY_ROWS: usize = 2;
-/// Date, place and camera lines under the folder line (card 260).
-const DETAIL_ROWS: f32 = 3.0;
-const TILE_H: f32 = PIC_H + house::XS + 2.0 + (2.0 + DETAIL_ROWS + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H;
+/// A tile's height with `rows` date / place / camera lines under the folder line (card 260; only the
+/// rows some copy has a value for, card 288: kd::rows).
+fn tile_h(rows: usize) -> f32 {
+    PIC_H + house::XS + 2.0 + (2.0 + rows as f32 + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H
+}
 
 enum Act {
     Open(usize, usize),
@@ -344,7 +368,7 @@ impl PhotoMode {
                     }
                     if let Some(p) = &g.preview {
                         ui.add_space(house::S);
-                        if self.summary_box(ui, gi, p) {
+                        if self.summary_box(ui, (false, gi), p) {
                             act = Some(Act::Compare(gi));
                         }
                     }
@@ -427,6 +451,7 @@ impl PhotoMode {
                 }
             }
             Some(Act::Compare(g)) => {
+                self.dups.look.compare_exact = false;
                 self.dups.look.compare = Some((g, groups[g].choose.clone()));
             }
             Some(Act::Dismiss(g)) => {
@@ -461,7 +486,8 @@ impl PhotoMode {
         let ctx = ui.ctx().clone();
         let look = theme::look();
         let mut act = None;
-        let (tile, _) = ui.allocate_exact_size(vec2(TILE_W, TILE_H), Sense::hover());
+        let rows = kd::rows(self.dups.look.groups.get(gi).and_then(|g| g.preview.as_ref())).len();
+        let (tile, _) = ui.allocate_exact_size(vec2(TILE_W, tile_h(rows)), Sense::hover());
         let rect = egui::Rect::from_min_size(tile.min, vec2(TILE_W, PIC_H));
         let resp = ui.interact(rect, ui.scope_id().with(("look-pic", gi, pi)), Sense::click());
         house::target(&ctx, &format!("look:pic:{gi}:{pi}"), rect);
@@ -493,8 +519,8 @@ impl PhotoMode {
         painter.text(at.min, egui::Align2::LEFT_TOP, super::dups::where_line(&p.folder), font.clone(), theme::text_dim());
         house::target(&ctx, &format!("look:where:{gi}:{pi}"), at);
         ui.interact(at, egui::Id::unique(("look-where", gi, pi)), Sense::hover()).on_hover_text(&p.folder);
-        self.detail_lines(ui, &painter, (gi, pi), p, (tile.left(), y0 + 2.0 * LINE));
-        let y0 = y0 + DETAIL_ROWS * LINE;
+        self.detail_lines(ui, &painter, (false, gi, pi), p, (tile.left(), y0 + 2.0 * LINE));
+        let y0 = y0 + rows as f32 * LINE;
         let mut why = p.reason.clone();
         if !p.copies.is_empty() {
             why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });

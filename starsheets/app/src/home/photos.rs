@@ -1063,7 +1063,7 @@ impl PhotoMode {
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Looks(f, v) => self.dups.look.take(&f, &v),
-                Got::DupPreview(k, sig, v) => self.dups.look.take_preview(&k, &sig, &v),
+                Got::DupPreview(k, sig, v) => self.dups.take_preview(&k, &sig, &v),
                 Got::DupKept(keep, v) => self.dup_kept(ctx, store, keep, v),
                 Got::DupUndone(v) => self.dup_undone(ctx, store, v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
