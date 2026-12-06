@@ -249,7 +249,10 @@ def run(browser, width, theme, photos, testn):
               s.wait_for(settled, secs=180); prev = job().get("id")
               d = seed_fast("Reload", N); show(d)  # 1500 ended before the reloaded page asked (r3): only a running job comes back
               select_all(N); s.key("Delete", settle=0.2)
-              s.wait_for(lambda: bool(job().get('id')) and job().get('id') != prev and job().get('op') == 'bin' and job().get('state') == 'running', secs=15, every=0.1)  # the server must have named the job before the page goes
+              # r9: waiting for the TAB to show the job lost ~3,600 of 6,000 items (poll interval), and the rest finished
+              # while the page reloaded (1.1 s). Ask the server directly and reload the moment its new bin job runs.
+              seen = {r.get("job") for r in (req.get(f"{s.base}/api/files/batch").json() or [])}
+              s.wait_for(lambda: any(r.get("job") not in seen and r.get("state") == "running" for r in (req.get(f"{s.base}/api/files/batch").json() or [])), secs=15, every=0.05)  # the server must have named the job before the page goes
               t0 = time.time(); before = job()
               s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000)
               t1 = time.time()
@@ -299,7 +302,17 @@ def run(browser, width, theme, photos, testn):
                 time.sleep(0.25); r = rect_of()
                 if r and r == last: break
                 last = r
-            log(f"  [{tag}] move: menu row rect {r}, menu:area {tg().get('menu:area')}")
+            # r9: the row sat at the bottom edge of the menu's visible area (rect y 694-726, window 720): wheel it into
+            # view inside the menu first, as testing/card270_menu_fits_input.py does.
+            for _ in range(12):
+                r = rect_of(); ar = tg().get("menu:area"); az = (s.snapshot("target_sizes") or {}).get("menu:area")
+                if not (r and ar and az):
+                    break
+                y0, y1, cy = ar[1] - az[1] / 2, ar[1] + az[1] / 2, (r[1] + r[3]) / 2
+                if y0 + 2 <= r[1] and r[3] <= y1 - 2 and cy <= s.pg.viewport_size["height"]:
+                    break
+                s.pg.mouse.move(ar[0], ar[1]); s.pg.mouse.wheel(0, 150 if cy > y1 - 2 else -150); time.sleep(0.5)
+            log(f"  [{tag}] move: menu row rect {r}, menu:area {tg().get('menu:area')} size {(s.snapshot('target_sizes') or {}).get('menu:area')}")
             if r:
                 s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
             mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
