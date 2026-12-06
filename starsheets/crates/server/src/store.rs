@@ -471,9 +471,9 @@ pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod batch;
 mod snap;
+mod transfer;
 #[cfg(test)]
 mod upload_cost_tests;
-mod transfer;
 pub(crate) use batch::moves::move_items as batch_move_items;
 
 /// The hidden Bin at the top of a server folder (a NAS share mounted at
