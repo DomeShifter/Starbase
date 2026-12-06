@@ -83,6 +83,15 @@ impl LGroup {
             .flat_map(|p| std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()))
             .collect()
     }
+    /// The group chip: "could free X", or why not when no copy may be binned (card 288).
+    pub fn free_chip(&self) -> String {
+        let any_bin = self.pics.iter().any(|p| !p.best && p.can_bin);
+        if !any_bin && self.pics.iter().any(|p| !p.best) {
+            "nothing to free: not yours to bin".into()
+        } else {
+            format!("could free {}", human(self.free()))
+        }
+    }
     pub fn free(&self) -> u64 {
         self.pics.iter().filter(|p| p.ticked && !p.best && p.can_bin).map(|p| p.all_size).sum()
     }
@@ -345,7 +354,7 @@ impl PhotoMode {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(&g.kind).size(house::BODY).strong().color(theme::text()));
                         let _ = ui.add(starbase_design::ui::chip(look, &format!("{} pictures", g.pics.len()), false));
-                        let r = ui.add(starbase_design::ui::chip(look, &format!("could free {}", human(g.free())), false));
+                        let r = ui.add(starbase_design::ui::chip(look, &g.free_chip(), false));
                         house::target(&ctx, &format!("look:free:{gi}"), r.rect);
                         if ui.available_width() >= need + house::L {
                             let (a, w) = actions(ui);
@@ -634,6 +643,15 @@ mod tests {
         assert_eq!(l.groups.len(), 1);
         assert_eq!(l.keep_best(0).unwrap(), vec!["a"]);
         assert!(l.groups.is_empty());
+    }
+
+    #[test]
+    fn the_free_chip_says_why_nothing_can_be_freed() {
+        let mut g = LGroup { pics: vec![pic("a", true, false, true), pic("b", false, false, false)], ..LGroup::default() };
+        assert_eq!(g.free_chip(), "nothing to free: not yours to bin");
+        g.pics[1].can_bin = true;
+        g.pics[1].ticked = true;
+        assert!(g.free_chip().starts_with("could free "));
     }
 
     #[test]
