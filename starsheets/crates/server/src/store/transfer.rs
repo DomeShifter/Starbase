@@ -537,6 +537,9 @@ pub(crate) enum Step {
 thread_local! {
     /// Tests: a transfer step stops after its file change, before it records the new state.
     pub(crate) static CRASH_BEFORE_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests (card 275): the "swapped" step dies after ids and Photos rows followed, before the
+    /// source goes aside.
+    pub(crate) static CRASH_BEFORE_ASIDE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn crash_point() -> io::Result<()> {
@@ -694,6 +697,10 @@ impl Store {
                     // rename, so a crash redoes it (idempotent).
                     if rec["dir"].as_bool() != Some(true) {
                         crate::photos::file_moved(self, &old, &target);
+                    }
+                    #[cfg(test)]
+                    if CRASH_BEFORE_ASIDE.with(std::cell::Cell::get) {
+                        return Err(io::Error::other("killed (test)"));
                     }
                     let aside = self.full(s(&rec, "aside"));
                     let side = sidecar_of(&src);

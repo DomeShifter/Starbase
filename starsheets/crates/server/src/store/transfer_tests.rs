@@ -620,3 +620,20 @@ pub(crate) fn wait_job(store: &Store, id: &str) -> Value {
 pub(crate) fn move_as_job(store: &Store, url: &str) -> String {
     begin(store, url).1
 }
+
+/// Card 275 (Photos tests): a Move as a transfer job whose "swapped" step dies after the rows
+/// followed, before the source went aside; then a restart redoes that step.
+pub(crate) fn move_killed_before_aside(store: &Store, url: &str) {
+    set(store, Knobs { hold: true, ..Default::default() });
+    let (_, id) = begin(store, url);
+    wait_gone(&id);
+    let _g = lock(&LOCK);
+    while store.load_transfers()[&id]["state"] != "swapped" {
+        assert!(matches!(store.transfer_step(&id), Ok(Step::More)), "{}", store.load_transfers()[&id]);
+    }
+    CRASH_BEFORE_ASIDE.with(|c| c.set(true));
+    assert!(store.transfer_step(&id).is_err(), "killed before aside");
+    CRASH_BEFORE_ASIDE.with(|c| c.set(false));
+    store.recover_transfers();
+    assert_eq!(store.load_transfers()[&id]["state"], "closed");
+}

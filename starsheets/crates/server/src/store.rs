@@ -560,7 +560,7 @@ thread_local! {
 /// Card 275 Photos tests: Moves as transfer jobs (as across disks), paused and waited on.
 #[cfg(test)]
 pub(crate) mod job_test {
-    pub(crate) use super::transfer::tests::{move_as_job, pause_next, resume_job, wait_job, wait_job_copying};
+    pub(crate) use super::transfer::tests::{move_as_job, move_killed_before_aside, pause_next, resume_job, wait_job, wait_job_copying};
 }
 
 #[cfg(test)]
