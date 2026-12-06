@@ -436,6 +436,8 @@ impl Notes {
         } else if !self.writable {
             house::note(ui, "View only: you can read this notebook but not change it.");
         }
+        // Card 177 B4: under the title row while the notebook's folder is being moved.
+        starbase_design::ui::message_bar::moving_bar(ui.ctx(), theme::look(), self.moving.on(), ui.min_rect().bottom());
         let can_edit = self.can_edit();
         let wall = egui::ScrollArea::vertical().id_salt("notes_wall").auto_shrink([false, false]).show(ui, |ui| {
             if can_edit && self.view == View::Notes {
@@ -1066,6 +1068,32 @@ mod tests {
         h.run();
         h.run();
         h.into_state()
+    }
+
+    /// Card 177 B4: a notebook in a moving folder shows the band under the title row and cannot be
+    /// changed (no Take-a-note box, no actions); when the move ends the band goes and editing is back.
+    #[test]
+    fn a_notebook_in_a_moving_folder_shows_the_band_and_cannot_be_changed() {
+        const BAND: &str = "This file is being moved. Changes are paused until the move ends.";
+        let mut nb = book::Notebook::default();
+        nb.add("a", "Milk", "", "2026-01-01T00:00:00.000Z");
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 700.0)).build_ui_state(
+            |ui, notes: &mut Notes| {
+                notes.body(ui, &[], true, false);
+            },
+            Notes { id: "f1".into(), writable: true, book: Some(nb), ..Notes::default() },
+        );
+        h.run();
+        assert!(h.query_by_label(BAND).is_none(), "no band normally");
+        assert!(h.state().can_edit(), "editable normally");
+        h.state_mut().moving.set(true);
+        h.run_steps(3);
+        assert!(h.query_by_label(BAND).is_some(), "the band shows");
+        assert!(!h.state().can_edit(), "nothing can be changed");
+        h.state_mut().moving.set(false);
+        h.run_steps(3);
+        assert!(h.query_by_label(BAND).is_none(), "the band goes");
+        assert!(h.state().can_edit(), "editing is back");
     }
 
     #[test]
