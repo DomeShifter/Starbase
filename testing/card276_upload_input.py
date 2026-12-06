@@ -92,7 +92,7 @@ def remote(argv):
         t = time.time()
         sent = False
         try:
-            s.upload(paths, target="Upload file", opener="New", attempts=4, expect_request="api/files")
+            s.upload(paths, target="Upload file", opener="New", attempts=4, timeout=15000, expect_request="api/files")
             sent = True
         except AssertionError as e:
             print(br, f"note: upload failed: {e}", flush=True)
