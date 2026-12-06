@@ -92,6 +92,7 @@ mod shortcuts;
 mod smartfill;
 mod spelling;
 mod spellprefs;
+mod retrying;
 mod store;
 mod tabicon;
 #[cfg(target_arch = "wasm32")]
