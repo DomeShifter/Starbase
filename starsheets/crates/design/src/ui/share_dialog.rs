@@ -11,7 +11,11 @@
 //!
 //! Who may change what is `share_rule` (the server enforces the same rule, #411): menus only offer
 //! roles up to your own, the owner's row has no menu. Roles come from the item's [`Kind`].
-//! Step A of card 159: file kinds only (no public link, no albums yet).
+//! Photos albums ([`Kind::Album`], step D) use the same window with the album roles Viewer,
+//! Editor and Manager (a Manager is [`Role::Owner`] here, the album's owner is named by
+//! [`ShareDialog::owner`]), the same sharing rule as files ([`may_set_person`]: up to your own
+//! role) and, instead of General access, the album's own switch "Anyone signed in with the link
+//! can view" ([`ALBUM_LINK`]) with Copy link while it is on. No public link for albums.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,6 +45,8 @@ pub enum Kind {
     Slides,
     File,
     Folder,
+    /// A Photos album: Viewer, Editor, Manager; the album link switch instead of General access, no public link.
+    Album,
 }
 
 impl Kind {
@@ -52,20 +58,67 @@ impl Kind {
             Kind::Slides => "Untitled presentation",
             Kind::File => "Untitled file",
             Kind::Folder => "Untitled folder",
+            Kind::Album => "Untitled album",
         }
     }
     /// The roles a person can be given, weakest first. "Can comment" only where comments exist.
     pub fn roles(self) -> &'static [Role] {
         match self {
             Kind::Doc | Kind::Slides => &[Role::Viewer, Role::Commenter, Role::Editor],
+            Kind::Album => &[Role::Viewer, Role::Editor, Role::Owner],
             _ => &[Role::Viewer, Role::Editor],
         }
     }
     /// A line under the title, if this kind needs one.
     pub fn hint(self) -> Option<&'static str> {
-        (self == Kind::Folder).then_some("People you add see this folder and everything in it.")
+        match self {
+            Kind::Folder => Some("People you add see this folder and everything in it."),
+            Kind::Album => Some(ALBUM_HINT),
+            _ => None,
+        }
+    }
+    /// Whether the window has General access: not for albums (they have [`ALBUM_LINK`]).
+    pub fn general(self) -> bool {
+        self != Kind::Album
+    }
+    /// A role's words in this kind's menus.
+    pub fn label(self, r: Role) -> &'static str {
+        match (self, r) {
+            (Kind::Album, Role::Viewer | Role::Commenter) => "Viewer",
+            (Kind::Album, Role::Editor) => "Editor",
+            (Kind::Album, Role::Owner) => "Manager",
+            _ => role_label(r),
+        }
+    }
+    /// The grey line under a role in its menu.
+    pub fn role_note(self, r: Role) -> &'static str {
+        match (self, r) {
+            (Kind::Album, Role::Viewer | Role::Commenter) => "See the pictures",
+            (Kind::Album, Role::Editor) => "Also add and remove pictures",
+            (Kind::Album, Role::Owner) => "Also rename the album and share it",
+            _ => role_sub(r),
+        }
+    }
+    /// The server's word for a role ("remove" for none).
+    pub fn word(self, r: Option<Role>) -> &'static str {
+        match (self, r) {
+            (Kind::Album, None) => "remove",
+            (Kind::Album, Some(Role::Viewer | Role::Commenter)) => "viewer",
+            (Kind::Album, Some(Role::Editor)) => "editor",
+            (Kind::Album, Some(Role::Owner)) => "manager",
+            _ => role_word(r),
+        }
     }
 }
+
+/// The line under an album's title.
+pub const ALBUM_HINT: &str = "Viewers see the pictures. Editors also add and remove pictures. Managers also rename the album and share it.";
+/// The album's second note (as before step D).
+pub const ALBUM_FOLDERS: &str = "Your folders are never shown to the people you share with.";
+/// The album's link switch (card 127 step 10), in place of General access.
+pub const ALBUM_LINK: &str = "Anyone signed in with the link can view";
+/// Under the album's link switch while it is on.
+pub const ALBUM_LINK_NOTE: &str = "Anyone you send it to signs in here first. Press Done to switch the link on.";
 
 /// A role's words in the window.
 pub fn role_label(r: Role) -> &'static str {
@@ -222,6 +275,8 @@ pub struct ShareDialog {
     pub public: Option<super::share_public::PublicDraft>,
     /// "Remove location when sharing" as (loaded, now), Drive items only.
     pub location: Option<(bool, bool)>,
+    /// The item's owner when roles alone can't say (albums: a Manager is [`Role::Owner`] too).
+    pub owner: Option<String>,
     /// The list order, fixed when the window opened (people with access first; ticking never moves a row).
     first: BTreeSet<String>,
 }
@@ -251,6 +306,7 @@ impl ShareDialog {
             link_settings_open: false,
             public: None,
             location: None,
+            owner: None,
             first: BTreeSet::new(),
         }
     }
@@ -281,7 +337,10 @@ impl ShareDialog {
     }
 
     fn is_owner(&self, u: &str) -> bool {
-        self.start(u) == Some(Role::Owner)
+        match &self.owner {
+            Some(o) => o == u,
+            None => self.start(u) == Some(Role::Owner),
+        }
     }
 
     /// Ticked in the window now (the owner always counts as ticked).
@@ -429,7 +488,7 @@ impl ShareDialog {
                     Pick::Give(r) => Some(*r),
                     Pick::Remove => None,
                 };
-                (to != self.start(u)).then(|| (u.clone(), role_word(to)))
+                (to != self.start(u)).then(|| (u.clone(), self.kind.word(to)))
             })
             .collect();
         let link = (self.link != self.link_start).then(|| link_word(self.link));
@@ -459,7 +518,7 @@ impl ShareDialog {
                 Pick::Give(r) => Some(*r),
                 Pick::Remove => None,
             };
-            (now != self.start(u)).then(|| (u.clone(), role_word(self.start(u))))
+            (now != self.start(u)).then(|| (u.clone(), self.kind.word(self.start(u))))
         });
         let undo = ShareEvent::Save { people: undo_people.collect(), link: (self.link != self.link_start).then(|| link_word(self.link_start)) };
         self.busy = false;
@@ -491,7 +550,7 @@ impl ShareDialog {
             .collect();
         idx.sort_by_key(|&i| {
             let p = &self.people[i];
-            (p.role != Some(Role::Owner), !self.first.contains(&p.username), p.shown().to_lowercase())
+            (!self.is_owner(&p.username), !self.first.contains(&p.username), p.shown().to_lowercase())
         });
         idx
     }
@@ -558,6 +617,7 @@ impl ShareDialog {
                 }
                 return;
             }
+            let kind = self.kind;
             let many = self.people.len() > SEARCH_FROM;
             if many {
                 let r = search_field_painted(ui, look, &format!("{id}:search"), &mut self.search, "Search people by name", search_icon);
@@ -641,7 +701,7 @@ impl ShareDialog {
                             let (under, ink) = if removed {
                                 ("Will be removed".to_string(), look.danger)
                             } else if start.is_some() && !owner && role != start {
-                                (format!("{} \u{b7} was {}", p.username, role_label(start.unwrap_or_default())), look.dim)
+                                (format!("{} \u{b7} was {}", p.username, kind.label(start.unwrap_or_default())), look.dim)
                             } else {
                                 (p.username.clone(), look.dim)
                             };
@@ -651,11 +711,11 @@ impl ShareDialog {
                             .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.add_space(space::S);
                                 if owner || !editable {
-                                    let w = role_label(start.unwrap_or_default());
+                                    let w = if owner { role_label(Role::Owner) } else { kind.label(start.unwrap_or_default()) };
                                     return ui.label(RichText::new(w).size(text::BODY).color(look.dim)).rect;
                                 }
                                 let ink = if on { look.text } else { look.dim };
-                                let label = role.map_or("Removed", role_label);
+                                let label = role.map_or("Removed", |r| kind.label(r));
                                 let choices = self.choices(u);
                                 let m = house_dropdown(
                                     ui,
@@ -666,12 +726,12 @@ impl ShareDialog {
                                     RichText::new(label).size(text::BODY).color(ink),
                                     |ui| {
                                         for c in choices {
-                                            let words = c.map_or("Remove access", role_label);
+                                            let words = c.map_or("Remove access", |r| kind.label(r));
                                             let o = ui.selectable_label(role == c && on, words);
                                             if let Some(r) = c {
-                                                ui.label(RichText::new(role_sub(r)).size(text::NOTE).color(look.dim));
+                                                ui.label(RichText::new(kind.role_note(r)).size(text::NOTE).color(look.dim));
                                             }
-                                            out.options.push((p.username.clone(), role_word(c), o.rect));
+                                            out.options.push((p.username.clone(), kind.word(c), o.rect));
                                             if o.clicked() {
                                                 set = Some((p.username.clone(), c));
                                             }
@@ -696,8 +756,23 @@ impl ShareDialog {
                 self.set(&u, to);
             }
             ui.separator();
-            // General access (folded into "Link settings" on a short window).
-            let show_general = if fold {
+            if kind == Kind::Album {
+                // The album's own link switch and notes, as before step D (no General access).
+                ui.label(RichText::new(ALBUM_FOLDERS).size(text::NOTE).color(look.dim));
+                let mut on = self.link.is_some();
+                let r = ui.checkbox(&mut on, RichText::new(ALBUM_LINK).size(text::BODY).color(look.text));
+                out.general = Some(r.rect);
+                if r.changed() {
+                    self.link = on.then_some(Role::Viewer);
+                }
+                if on {
+                    ui.label(RichText::new(ALBUM_LINK_NOTE).size(text::NOTE).color(look.dim));
+                }
+            }
+            // General access (folded into "Link settings" on a short window); albums have their switch above.
+            let show_general = if !kind.general() {
+                false
+            } else if fold {
                 let r = drill_row(ui, look, lock_icon, "Link settings", link_label(self.link), self.link_settings_open);
                 out.link_settings = Some(r.rect);
                 if r.clicked() {
@@ -771,7 +846,8 @@ impl ShareDialog {
             }
             // A short window has no room for Copy link next to General access: the footer says
             // where the people added find it instead (mockup 640x480), until Link settings is open.
-            let note = fold && !self.link_settings_open;
+            // An album shows Copy link only while its link is on (as before step D).
+            let note = if kind.general() { fold && !self.link_settings_open } else { self.link.is_none() };
             let (copy, b) = if note {
                 let (r, b) = dialog_footer_note(ui, look, SHARED_NOTE, &["Cancel", "Done"], !self.busy);
                 out.note = Some(r);
