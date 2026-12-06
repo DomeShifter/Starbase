@@ -53,6 +53,7 @@ def check(br, testn):
             s.sign_in("ada")
             root = s.base + "/api/files"
             s.open("drive")
+            assert s.wait_text("New", secs=60), "Drive did not show New"
             s.click_text("New"); s.click_text("New Kanban board"); s.click_text("kanban:board-name")
             s.pg.keyboard.type(name + theme); s.click_text("kanban:create")
             assert s.wait_text("kanban:save:saved")

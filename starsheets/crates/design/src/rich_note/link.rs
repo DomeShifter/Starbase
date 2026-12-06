@@ -302,6 +302,7 @@ pub const FORM_H: f32 = 170.0;
 /// The chip for the link under the caret: address, Open, Edit, then (after a divider) a muted
 /// "Remove link". Returns its rect; target names are `link-chip`, `link-open`, `link-edit`,
 /// `link-remove`.
+#[allow(clippy::too_many_arguments)]
 pub fn chip_ui(
     ctx: &egui::Context,
     look: &Look,

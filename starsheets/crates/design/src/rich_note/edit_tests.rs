@@ -352,7 +352,7 @@ fn typing_at_a_links_edges_is_plain_text_and_inside_it_grows_the_link() {
 fn backspace_at_a_bullet_start_first_drops_the_bullet_then_joins() {
     // Card 171 slice 3 behaviour (as in Google Docs): no text is lost by either press.
     let mut n = note("- one\n- two\n");
-    assert!(crate::rich_note::format::unformat_at_start(&mut n, Pos::new(1, 0)));
+    assert!(crate::rich_note::edit::format::unformat_at_start(&mut n, Pos::new(1, 0)));
     assert_eq!((n.blocks().len(), n.blocks()[1].kind.clone()), (2, Kind::Paragraph));
     let p = backspace(&mut n, Pos::new(1, 0));
     assert_eq!((p, n.to_markdown()), (Pos::new(0, 3), "- onetwo\n".to_string()));
