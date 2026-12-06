@@ -1004,7 +1004,6 @@ mod tests {
         p.pick.dialog = Some(Dialog { ids: vec!["x".into()], ..Default::default() });
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(800.0, 600.0))
-            .with_accessibility_check(false)
             .build_ui_state(move |ui, p: &mut PhotoMode| p.dialog_ui(&ui.ctx().clone(), &store), p);
         crate::fonts::install();
         h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());

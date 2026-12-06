@@ -16,6 +16,8 @@ mod appearance;
 #[cfg(target_arch = "wasm32")]
 mod avatar;
 mod avatarcrop;
+#[cfg(any(target_arch = "wasm32", test))]
+mod avatarretry;
 // The leave-page guard: its rule is tested natively.
 mod altcolours;
 mod autolink;
@@ -81,6 +83,7 @@ mod protectpanel;
 mod refs;
 #[cfg(not(target_arch = "wasm32"))]
 mod remote;
+mod retrying;
 #[cfg(any(target_arch = "wasm32", test))]
 mod server_folders;
 mod settings;

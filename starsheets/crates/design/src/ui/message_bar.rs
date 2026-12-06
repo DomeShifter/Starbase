@@ -194,7 +194,9 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
 /// the tooltip layer (Docs paints tooltip text white) must leave these alone, or the accent actions
 /// lose their colour (card 174 verify).
 pub fn is_bar_layer(id: egui::Id) -> bool {
-    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar", "starbase_moving_bar"].into_iter().any(|n| egui::Id::unique(n) == id)
+    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar", "starbase_reconnecting_bar", "starbase_updated_bar", "starbase_moving_bar"]
+        .into_iter()
+        .any(|n| egui::Id::unique(n) == id)
 }
 
 /// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
@@ -220,17 +222,40 @@ pub fn offline_bar(ctx: &egui::Context, look: &Look, offline: bool) -> MessageBa
     if !offline {
         return MessageBarOut::default();
     }
-    let words = crate::save::OFFLINE_BAR;
+    words_bar(ctx, look, "starbase_offline_bar", crate::save::OFFLINE_BAR, None)
+}
+
+/// The bar while loads wait for the server ("Reconnecting…", card 289): like [`offline_bar`], one
+/// for the whole page however many loads failed, gone once the server answers.
+pub fn reconnecting_bar(ctx: &egui::Context, look: &Look, on: bool) -> MessageBarOut {
+    if !on {
+        return MessageBarOut::default();
+    }
+    words_bar(ctx, look, "starbase_reconnecting_bar", crate::reconnect::RECONNECTING, None)
+}
+
+/// "Starbase was updated   Reload   ×" once the server runs a newer build than the page (card
+/// 289). It doesn't block anything: × hides it, Reload is `action_clicked`.
+pub fn updated_bar(ctx: &egui::Context, look: &Look, on: bool) -> MessageBarOut {
+    if !on {
+        return MessageBarOut::default();
+    }
+    words_bar(ctx, look, "starbase_updated_bar", crate::reconnect::UPDATED, Some(crate::reconnect::RELOAD))
+}
+
+/// A bar only as wide as its words (and its button and ×, with `action`), bottom-centre, no timer.
+fn words_bar(ctx: &egui::Context, look: &Look, id: &str, words: &str, action: Option<&str>) -> MessageBarOut {
     let font = egui::FontId::proportional(text::BODY);
     let text_w = ctx.fonts_mut(|f| f.layout_no_wrap(words.to_string(), font, Color32::WHITE).size().x);
-    let width = (text_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
+    let extra = if action.is_some() { 2.0 * ROW + space::L } else { 0.0 };
+    let width = (text_w + 2.0 * space::L + space::S + extra).min(message_bar_width(ctx.content_rect().width()));
     let mut out = MessageBarOut::default();
-    let area = egui::Area::new(egui::Id::unique("starbase_offline_bar"))
-        .order(egui::Order::Tooltip)
-        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN))
-        .show(ctx, |ui| {
-            out = bar_body(ui, look, width, words, None, None, false);
-        });
+    let area = egui::Area::new(egui::Id::unique(id)).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN)).show(
+        ctx,
+        |ui| {
+            out = bar_body(ui, look, width, words, action, None, action.is_some());
+        },
+    );
     out.bar = Some(area.response.rect);
     out
 }

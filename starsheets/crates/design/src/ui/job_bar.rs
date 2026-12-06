@@ -231,7 +231,16 @@ pub fn big_move_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u
                 BigKind::Back => "Putting back",
             };
             match phase {
-                "waiting" => bar(JobState::Running, title, Some("Waiting for its turn\u{2026}".into()), Some("Cancel"), None, true),
+                // At most 2 big moves run at once on the whole server (James, 6 Dec; mockup picture 4):
+                // the rest wait and start by themselves, in turn.
+                "waiting" => bar(
+                    JobState::Running,
+                    title,
+                    Some("Waiting to move. 2 big moves run at a time, so it starts by itself when one ends.".into()),
+                    Some("Cancel"),
+                    None,
+                    true,
+                ),
                 "counting" => {
                     let d = if kind == BigKind::Back { "Checking there is enough free space\u{2026}" } else { "Counting\u{2026}" };
                     bar(JobState::Running, title, Some(d.into()), Some("Cancel"), None, true)
@@ -482,5 +491,35 @@ mod tests {
         assert_eq!([thousands(0), thousands(999), thousands(1000), thousands(1234567)], ["0", "999", "1,000", "1,234,567"]);
         assert_eq!(job_bar_width(1200.0), JOB_BAR_MAX_WIDTH);
         assert_eq!(job_bar_width(300.0), 300.0 - 2.0 * space::L);
+    }
+
+    /// Card 177 B3 (mockup picture 4): a big move waiting for one of the server's two places says
+    /// "Waiting to move" and why, and can still be cancelled. Found by label, clicked like a person.
+    #[test]
+    fn a_waiting_big_move_says_waiting_to_move_and_can_be_cancelled() {
+        use egui_kittest::kittest::Queryable;
+        let bar = big_move_words(BigKind::Move, "waiting", "Trip notes", "Games", 0, 0);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(520.0, 240.0)).build_ui_state(
+            move |ui, clicked: &mut bool| {
+                if job_bar_in(ui, 480.0, &bar).action_clicked {
+                    *clicked = true;
+                }
+            },
+            false,
+        );
+        h.ctx.set_fonts(egui::FontDefinitions::default());
+        h.run();
+        const WAITING_TO_MOVE: &str = "Waiting to move. 2 big moves run at a time, so it starts by itself when one ends.";
+        h.get_by_label("Moving Trip notes to Games");
+        h.get_by_label(WAITING_TO_MOVE);
+        assert!(!*h.state(), "nothing clicked yet");
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(*h.state(), "Cancel works while it waits");
+        // Counting, copying and done never say it.
+        for phase in ["counting", "copying", "done"] {
+            let b = big_move_words(BigKind::Move, phase, "Trip notes", "Games", 10, 5);
+            assert_ne!(b.detail.as_deref(), Some(WAITING_TO_MOVE), "{phase}");
+        }
     }
 }
