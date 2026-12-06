@@ -240,12 +240,17 @@ struct Box_ {
 }
 
 fn editor(src: &str) -> Harness<'static, Box_> {
-    Harness::builder().with_size(egui::vec2(500.0, 400.0)).build_ui_state(
+    // The house faces (bold/italic families) before the first frame, as the apps install them.
+    let h = Harness::builder().with_size(egui::vec2(500.0, 400.0)).build_ui_state(
         |ui, b: &mut Box_| {
             b.info = rich_note_edit(ui, "t", &mut b.text, &Look::LIGHT, "Add notes…", 300.0);
         },
         Box_ { text: src.to_string(), info: EditInfo::default() },
-    )
+    );
+    crate::fonts::install_shared_faces(&h.ctx);
+    // The test machine has no emoji face: draw a box for 🎉 instead of stopping (the apps ship one).
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h
 }
 
 fn press(h: &mut Harness<'static, Box_>, key: Key, modifiers: egui::Modifiers) {
@@ -302,6 +307,9 @@ fn the_widget_types_selects_deletes_and_undoes() {
     press(&mut h, Key::ArrowRight, egui::Modifiers::NONE);
     press(&mut h, Key::Enter, egui::Modifiers::NONE);
     assert_eq!(h.state().text, "first é🎉\n\n- it\n- em\n");
+    // Slice 3: the first Backspace at an item's start takes the bullet off (as in Docs), the second joins.
+    press(&mut h, Key::Backspace, egui::Modifiers::NONE);
+    assert_eq!(h.state().text, "first é🎉\n\n- it\nem\n");
     press(&mut h, Key::Backspace, egui::Modifiers::NONE);
     assert_eq!(h.state().text, "first é🎉\n\n- item\n");
     // A text change from outside (another card) starts afresh: no undo into it.

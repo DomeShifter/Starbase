@@ -11,8 +11,14 @@ use std::collections::HashMap;
 use egui::{CornerRadius, EventFilter, Id, Key, Pos2, Rect, Sense, Ui, text::CCursor, vec2};
 
 use super::{BODY, Layout, RichNoteOut, lay, paint, render_model};
-use crate::note::{Block, Kind, Note, Run};
+use crate::note::{Block, Kind, Note, Run, Style};
+
+#[path = "format.rs"]
+pub mod format;
+#[path = "toolbar.rs"]
+pub mod toolbar;
 use crate::ui::Look;
+use format::{Cmd, Mark, Para};
 
 /// A caret place: block number and character inside that block's text.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -409,6 +415,10 @@ impl History {
         self.typing = false;
         true
     }
+    /// Forgets the step just recorded (the command changed nothing).
+    pub fn drop_last(&mut self) {
+        self.undo.pop();
+    }
     pub fn counts(&self) -> (usize, usize) {
         (self.undo.len(), self.redo.len())
     }
@@ -428,6 +438,79 @@ pub struct EditInfo {
     pub redo: usize,
     /// The note as plain text (no marks): what the person sees.
     pub plain: String,
+    /// The look the toolbar shows lit (selection or caret, plus a look kept for the next typed text).
+    pub marks: Style,
+    /// The style of the caret's block.
+    pub para: Para,
+    /// Visible ticks: block, done, on-screen box.
+    pub ticks: Vec<(usize, bool, Rect)>,
+}
+
+/// The editor had the keyboard last frame (the browser key guard asks, see
+/// [`crate::browser::install_format_keys`]).
+static KEYS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A Ctrl+Shift+7/8/9 the browser key guard caught (0 = none).
+static WEB_LIST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn wants_format_keys() -> bool {
+    KEYS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Called by the browser key guard for Ctrl+Shift+7 / 8 / 9.
+pub fn web_list_chord(n: u8) {
+    WEB_LIST.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn list_chord(n: u8) -> Option<Cmd> {
+    match n {
+        7 => Some(Cmd::List(Para::Numbered)),
+        8 => Some(Cmd::List(Para::Bullet)),
+        9 => Some(Cmd::List(Para::Tick)),
+        _ => None,
+    }
+}
+
+fn cmd_id(salt: &str) -> Id {
+    state_id(salt).with("cmds")
+}
+
+/// Asks the editor `salt` to run a toolbar command on its selection next frame (it takes the keyboard
+/// back, so typing carries on where it was).
+pub fn request(ctx: &egui::Context, salt: &str, cmd: Cmd) {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<Cmd>>(cmd_id(salt)).push(cmd));
+    ctx.request_repaint();
+}
+
+/// Runs one formatting command on the open note. Returns whether the note changed.
+fn run(st: &mut State, cmd: Cmd) -> bool {
+    let (a, c) = (st.anchor, st.caret);
+    st.history.record(&st.note, c, a, false);
+    let before = st.note.clone();
+    match cmd {
+        Cmd::Mark(m) => {
+            if !format::toggle_mark(&mut st.note, a, c, m) {
+                // Only a caret: the next typed text gets (or loses) the look.
+                let mut p = st.pending.unwrap_or_else(|| format::marks_in(&st.note, a, c));
+                let on = !m.get(&p);
+                m.set(&mut p, on);
+                st.pending = Some(p);
+            }
+        }
+        Cmd::Style(p) => (st.anchor, st.caret) = format::set_para(&mut st.note, a, c, p),
+        Cmd::List(p) => (st.anchor, st.caret) = format::toggle_list(&mut st.note, a, c, p),
+        Cmd::Clear => {
+            (st.anchor, st.caret) = format::clear(&mut st.note, a, c);
+            st.pending = None;
+        }
+        Cmd::Indent(deeper) => _ = format::indent(&mut st.note, a, c, deeper),
+    }
+    let changed = st.note != before;
+    if !changed {
+        // Nothing to undo: drop the step just recorded.
+        st.history.drop_last();
+    }
+    st.history.break_group();
+    changed
 }
 
 thread_local! {
@@ -450,6 +533,8 @@ struct State {
     rev: u64,
     layout: Option<(u64, Layout)>,
     want_x: Option<f32>,
+    /// Bold / italic / strikethrough chosen with only a caret: given to the next typed text.
+    pending: Option<Style>,
 }
 
 impl State {
@@ -457,8 +542,12 @@ impl State {
         let mut note = Note::parse(src);
         ensure_block(&mut note);
         let caret = end(&note);
-        State { src: src.to_string(), note, caret, anchor: caret, history: History::default(), rev: 0, layout: None, want_x: None }
+        State { src: src.to_string(), note, caret, anchor: caret, history: History::default(), rev: 0, layout: None, want_x: None, pending: None }
     }
+}
+
+fn in_list(note: &Note, p: Pos) -> bool {
+    matches!(note.blocks().get(p.block).map(|b| &b.kind), Some(Kind::Bullet { .. } | Kind::Numbered { .. } | Kind::Tick { .. }))
 }
 
 fn state_id(salt: &str) -> Id {
@@ -564,12 +653,44 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
     let mut changed = false;
     let mut moved = false;
     let shift = ui.input(|i| i.modifiers.shift);
+    let mut cmds: Vec<Cmd> = ui.ctx().data_mut(|d| d.remove_temp(cmd_id(salt))).unwrap_or_default();
+    if ui.memory(|m| m.has_focus(id))
+        && let Some(c) = list_chord(WEB_LIST.swap(0, std::sync::atomic::Ordering::Relaxed))
+    {
+        cmds.push(c);
+    }
+    if !cmds.is_empty() {
+        for c in cmds {
+            changed |= run(&mut st, c);
+        }
+        resp.request_focus();
+        moved = true;
+    }
+    let relay = |ui: &Ui, st: &mut State, layout: &mut Layout| {
+        st.rev += 1;
+        *layout = lay(ui, look, &edit_lines(&st.note), width);
+    };
+    if changed {
+        relay(ui, &mut st, &mut layout);
+    }
     if resp.is_pointer_button_down_on()
         && let Some(p) = resp.interact_pointer_pos()
     {
         let at = hit(&layout, &st.note, rect, p);
         let pressed = ui.input(|i| i.pointer.primary_pressed());
-        if pressed {
+        let on_tick = layout.lines.get(at.block).is_some_and(|l| p.x < rect.left() + l.left - 2.0)
+            && matches!(st.note.blocks().get(at.block).map(|b| &b.kind), Some(Kind::Tick { .. }));
+        if pressed && on_tick {
+            // Clicking a tick flips it (saved as `- [x]`); the caret goes to that item's start.
+            st.history.record(&st.note, st.caret, st.anchor, false);
+            format::flip_tick(&mut st.note, at.block);
+            st.history.break_group();
+            resp.request_focus();
+            st.caret = Pos::new(at.block, 0);
+            st.anchor = st.caret;
+            changed = true;
+            relay(ui, &mut st, &mut layout);
+        } else if pressed {
             resp.request_focus();
             st.caret = at;
             if !shift {
@@ -583,8 +704,14 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         moved = true;
     }
     let focused = ui.memory(|m| m.has_focus(id));
+    KEYS.store(focused, std::sync::atomic::Ordering::Relaxed);
     if focused {
-        ui.memory_mut(|m| m.set_focus_lock_filter(id, EventFilter { tab: false, horizontal_arrows: true, vertical_arrows: true, escape: false }));
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                EventFilter { tab: in_list(&st.note, st.caret), horizontal_arrows: true, vertical_arrows: true, escape: false },
+            )
+        });
         let events = ui.input(|i| i.events.clone());
         for ev in events {
             let before = (st.caret, st.anchor);
@@ -597,6 +724,18 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                     st.history.record(&st.note, st.caret, st.anchor, typing);
                     let at = delete_range(&mut st.note, st.anchor, st.caret);
                     st.caret = insert(&mut st.note, at, &t);
+                    if let Some(look) = st.pending {
+                        format::set_marks(&mut st.note, at, st.caret, |s| *s = Style { code: s.code, ..look });
+                    }
+                    if t == " " {
+                        // "- ", "1. ", "[] " at a line's start: one undo step back to the typed characters.
+                        let typed = st.note.clone();
+                        if let Some(c) = format::autoformat(&mut st.note, st.caret) {
+                            st.history.record(&typed, st.caret, st.caret, false);
+                            st.history.break_group();
+                            st.caret = c;
+                        }
+                    }
                     st.anchor = st.caret;
                     changed = true;
                 }
@@ -619,10 +758,26 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                         changed = true;
                     }
                 }
-                egui::Event::Key { key, pressed: true, modifiers, .. } => {
+                egui::Event::Key { key, physical_key, pressed: true, modifiers, .. } => {
                     let cmd = modifiers.command;
                     let sel = st.caret != st.anchor;
+                    let chord = if cfg!(target_arch = "wasm32") { None } else { physical_key.filter(|_| cmd && modifiers.shift) };
+                    let fmt = match key {
+                        Key::B if cmd && !modifiers.shift => Some(Cmd::Mark(Mark::Bold)),
+                        Key::I if cmd && !modifiers.shift => Some(Cmd::Mark(Mark::Italic)),
+                        Key::Tab if in_list(&st.note, st.caret) => Some(Cmd::Indent(!modifiers.shift)),
+                        _ => match chord {
+                            Some(Key::Num7) => list_chord(7),
+                            Some(Key::Num8) => list_chord(8),
+                            Some(Key::Num9) => list_chord(9),
+                            _ => None,
+                        },
+                    };
+                    if let Some(c) = fmt {
+                        changed |= run(&mut st, c);
+                    }
                     match key {
+                        _ if fmt.is_some() => {}
                         Key::Z if cmd && !modifiers.shift => {
                             changed |= st.history.undo(&mut st.note, &mut st.caret, &mut st.anchor);
                         }
@@ -636,7 +791,10 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                         Key::Enter => {
                             st.history.record(&st.note, st.caret, st.anchor, false);
                             let at = delete_range(&mut st.note, st.anchor, st.caret);
-                            st.caret = enter(&mut st.note, at);
+                            st.caret = match format::end_list_item(&mut st.note, at) {
+                                Some(p) => p,
+                                None => enter(&mut st.note, at),
+                            };
                             st.anchor = st.caret;
                             changed = true;
                         }
@@ -644,6 +802,8 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                             st.history.record(&st.note, st.caret, st.anchor, false);
                             st.caret = if sel {
                                 delete_range(&mut st.note, st.anchor, st.caret)
+                            } else if key == Key::Backspace && format::unformat_at_start(&mut st.note, st.caret) {
+                                st.caret
                             } else if key == Key::Backspace {
                                 backspace(&mut st.note, st.caret)
                             } else {
@@ -695,6 +855,9 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
             }
             if (st.caret, st.anchor) != before {
                 moved = true;
+                if !changed {
+                    st.pending = None;
+                }
                 if !changed {
                     st.history.break_group();
                 }
@@ -764,6 +927,17 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         undo,
         redo,
         plain: plain(&st.note),
+        marks: st.pending.unwrap_or_else(|| format::marks_in(&st.note, st.anchor, st.caret)),
+        para: format::para_at(&st.note, st.caret),
+        ticks: out
+            .ticks
+            .iter()
+            .map(|r| {
+                let b = hit(&layout, &st.note, rect, Pos2::new(rect.right(), r.center().y)).block;
+                let done = matches!(st.note.blocks().get(b).map(|x| &x.kind), Some(Kind::Tick { done: true, .. }));
+                (b, done, *r)
+            })
+            .collect(),
     };
     st.layout = Some((Id::unique((st.rev, width.to_bits(), look.text, look.accent, bold_ready)).value(), layout));
     ui.ctx().data_mut(|d| d.insert_temp(id, st));
