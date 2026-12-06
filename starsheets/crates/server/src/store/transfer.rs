@@ -173,16 +173,10 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
     std::thread::spawn(move || {
         let copied = (|| {
             let slot = Slot::take(&r)?;
+            // No store lock here: copying never waits for it (card 233). Until its staging copy
+            // exists nothing was copied, so a restart may start it again; `ran` is recorded under
+            // the lock below, before anything is put in place or undone (see recover_transfers).
             r.set("counting");
-            // It has left the queue: a restart from here on rolls it back instead of starting it
-            // again (only a job that never started is started again, see recover_transfers).
-            {
-                let _g = lock(&LOCK);
-                if let Some(mut rec) = store.load_transfers().remove(&id) {
-                    rec["ran"] = json!(true);
-                    let _ = store.save_transfer(&id, &rec);
-                }
-            }
             let copied = job.prepare(&store, &r).and_then(|()| {
                 r.set("copying");
                 job.copy(&store, &r)
@@ -206,6 +200,8 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
             if let Some(mut rec) = store.load_transfers().remove(&id) {
                 rec["slot_from"] = json!(r.slot_from.load(Relaxed));
                 rec["slot_to"] = json!(r.slot_to.load(Relaxed));
+                // It has left the queue: a restart from here on rolls it back (card 177 B3).
+                rec["ran"] = json!(true);
                 let _ = store.save_transfer(&id, &rec);
             }
             match copied {
