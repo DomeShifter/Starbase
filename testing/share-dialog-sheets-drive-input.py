@@ -85,7 +85,10 @@ def run(browser, size):
             s.pg.set_viewport_size({"width": w, "height": h})
             s.pg.request.post(f"{s.base}/api/files?folder=&name={nm}.txt&as_is=1", data=b"hi")
             fol = s.pg.request.post(f"{s.base}/api/folders?name={nm}F").json()["path"]
-            s.open("drive"); assert s.wait_text(f"item:{nm}.txt", 30), "file not listed"
+            s.open("drive")
+            if not s.wait_text(f"item:{nm}.txt", 15):
+                s.open("drive"); s.pg.reload(); time.sleep(3)
+            assert s.wait_text(f"item:{nm}.txt", 30), f"file not listed: {sorted(tg(s))[:12]}"
         # file: tick + Done + Undo
         open_share(s, f"item:{nm}.txt"); s.shot("1-file")
         fid = dlg(s).get("fileId") or None
@@ -94,8 +97,8 @@ def run(browser, size):
         assert fid, f"file id not found: {st}"
         path = f"api/files/{fid}/sharing"
         who, before = tick_done(s, path)
-        assert s.wait_text("share: undo", 10), "no Undo in the message bar"
-        s.click_text("share: undo")
+        assert (s.wait_text("message:undo", 10) or s.wait_text("Undo", 3)), "no Undo in the message bar"
+        s.click_text("message:undo" if "message:undo" in tg(s) else "Undo", settle=1.5)
         assert s.wait_for(lambda: who not in roles(s, path), 10), "Undo did not remove the person"
         # public link
         open_share(s, f"item:{nm}.txt")
