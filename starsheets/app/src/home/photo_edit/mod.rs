@@ -35,6 +35,7 @@ use starbase_photo_edit::{
 
 mod colour;
 mod crop;
+mod curve;
 mod detail;
 mod filters;
 mod light;
@@ -250,6 +251,14 @@ pub(super) struct Editor {
     pub mix_band: usize,
     /// Colour mix's Pick from photo is on: the next click on the picture picks a band.
     pub picking: bool,
+    /// Light shows the Curve instead of the sliders.
+    pub light_curve: bool,
+    /// The tool panel's content height minus its visible height (> 0 = it needs a scroll).
+    pub panel_overflow: f32,
+    /// The curve shown (All, Red, Green, Blue).
+    pub curve_channel: starbase_photo_edit::Channel,
+    /// The selected curve point (its in/out is shown under the box).
+    pub curve_point: Option<usize>,
     /// The message in the strip offers Undo (a tool was just reset).
     pub undo_link: bool,
     /// Compare clicked on: the original stays on screen until it is clicked again.
@@ -336,6 +345,10 @@ impl Editor {
             red_eye_on: false,
             mix_band: 5,
             picking: false,
+            light_curve: false,
+            panel_overflow: 0.0,
+            curve_channel: starbase_photo_edit::Channel::All,
+            curve_point: None,
             undo_link: false,
             compare_on: false,
             hits: [None; 3],
@@ -1320,7 +1333,22 @@ fn flat(e: &Edits) -> Edits {
 fn slider_row(ui: &mut Ui, label: &str, v: &mut f32, min: f32, max: f32, (default, step): (f32, f64), fmt: impl Fn(f32) -> String) -> (bool, Rect) {
     use starbase_design::ui as dui;
     let slider = dui::Slider::new(label, min, max).step(step).reset(default).fill(dui::Fill::Centre).colours(dui::DARK_RAIL, paint::accent());
-    let r = dui::slider_row(ui, (theme::text(), theme::text_dim()), label, &fmt(*v), slider, v);
+    // A tight row (label 16 px, 2 px gap, slider 18 px; the mockup's 44 px pitch with the panel's
+    // 8 px between rows) so Light and Colour with its mix fit the panel without a scroll at 960x640.
+    let r = ui
+        .scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            ui.spacing_mut().interact_size.y = 16.0;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new(fmt(*v)).size(house::NOTE).color(theme::text_dim()));
+                });
+            });
+            ui.spacing_mut().interact_size.y = 18.0;
+            slider.show(ui, v)
+        })
+        .inner;
     (r.changed(), r.rect)
 }
 
@@ -1467,6 +1495,8 @@ impl Editor {
             "redEyeTool": self.red_eye_on,
             "mixBand": starbase_photo_edit::BANDS[self.mix_band].key,
             "picking": self.picking,
+            "curve": self.curve_snapshot(),
+            "panelOverflow": self.panel_overflow.round(),
             "hits": self.hits.map(|h| h.map(|r| [r.left(), r.top(), r.right(), r.bottom()])),
             "canUndo": self.can_undo(),
             "canRedo": self.can_redo(),
@@ -1541,6 +1571,18 @@ impl Editor {
                 self.add_red_eye(g("x", 0.5), g("y", 0.5), g("r", 0.03));
             }
             "redeye_tool" => self.red_eye_on = params.get("on").and_then(Json::as_bool).unwrap_or(true),
+            "curve_mode" => {
+                self.light_curve = params.get("on").and_then(Json::as_bool).unwrap_or(true);
+                self.curve_point = None;
+            }
+            "curve_channel" => self.curve_channel_set(&s("channel").ok_or("curve_channel needs {channel: all|red|green|blue}")?)?,
+            "curve_add" => {
+                let x = params.get("x").and_then(Json::as_u64).ok_or("curve_add needs {x, y} (0..255)")?;
+                let y = params.get("y").and_then(Json::as_u64).ok_or("curve_add needs {x, y} (0..255)")?;
+                self.curve_put(x.min(255) as u8, y.min(255) as u8)?;
+            }
+            "curve_remove" => self.curve_remove(params.get("i").and_then(Json::as_u64).ok_or("curve_remove needs {i}")? as usize)?,
+            "curve_reset" => self.reset_curve(),
             "mix_pick" => self.picking = params.get("on").and_then(Json::as_bool).unwrap_or(true),
             "mix_band" => {
                 self.mix_band = s("band")
