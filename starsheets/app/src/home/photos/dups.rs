@@ -387,8 +387,8 @@ impl PhotoMode {
 
 #[cfg(test)]
 mod tests {
-    use egui_kittest::kittest::Queryable;
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     fn group(bins: &[bool]) -> Json {
         let photos: Vec<Json> = bins
@@ -438,7 +438,7 @@ mod tests {
         serde_json::json!({
             "copies": [
                 {"id": "p0", "folder": "james/A", "d": {"taken": "2019-06-01T14:03:00"}},
-                {"id": "p1", "folder": "james/B", "d": {"taken": "2019-06-02T10:00:00", "caption": "Bikes"}}
+                {"id": "p1", "folder": "james/B", "d": {"taken": "2019-06-01T14:03:00", "caption": "Bikes"}}
             ],
             "new": {"taken": "2019-06-01T14:03:00", "caption": "Bikes"},
             "added": [{"field": "caption", "from": "james/B", "replaced": false, "count": 1}],
