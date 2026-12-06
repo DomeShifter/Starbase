@@ -368,3 +368,64 @@ async fn a_scan_that_saw_the_moves_placeholder_never_resets_the_moved_picture() 
     assert_eq!(rows_of_x(&app), [to]);
     let _ = std::fs::remove_dir_all(root);
 }
+
+/// Card 275: a named picture moved by a transfer job (as across disks), optionally with a scan
+/// while the job waits after its copy (the claim's empty file is at the new place then).
+async fn moved_by_a_job(name: &str, scan_mid_job: bool) {
+    use crate::store::job_test::*;
+    let (app, root, id) = named_in_trip(name).await;
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    if scan_mid_job {
+        pause_next(&app.store);
+    }
+    // Straight to the store on this thread (the HTTP route runs it on another, where the
+    // test-only "across disks" switch is off).
+    let job = move_as_job(&app.store, &format!("files/{id}/move?folder=ada%2FPics"));
+    if scan_mid_job {
+        wait_job_copying(&app.store, &job);
+        scan(&app);
+        resume_job(&job);
+    }
+    assert_eq!(wait_job(&app.store, &job)["state"], "done");
+    let rows = |app: &Shared| -> Vec<(String, State)> {
+        service(&app.store).unwrap().all_rows().into_iter().filter(|r| r.path.ends_with("/x.jpg")).map(|r| (r.path, r.state)).collect()
+    };
+    assert_eq!(rows(&app), [("ada/Pics/x.jpg".to_string(), State::Ready)], "followed at once, still read");
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "moved by a job: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows(&app), [("ada/Pics/x.jpg".to_string(), State::Ready)], "one picture, still read");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_named_picture_moved_by_a_transfer_job_keeps_its_name() {
+    moved_by_a_job("vis-name-job", false).await;
+}
+
+#[tokio::test]
+async fn a_scan_while_a_transfer_job_moves_a_named_picture_never_resets_it() {
+    moved_by_a_job("vis-name-job-race", true).await;
+}
+
+/// Card 275: a many-file Move (a batch job, same disk) keeps the pictures' names.
+#[tokio::test]
+async fn named_pictures_moved_by_a_batch_job_keep_their_names() {
+    let (app, root, id) = named_in_trip("vis-name-batch").await;
+    scan(&app);
+    let g = post(&app, "/api/files/batch?refused=%7B%7D", "ada", json!({"op": "move", "ids": [id], "folder": "ada/Pics"})).await;
+    assert!(g.status < 300, "{}", g.json);
+    let job = g.json["job"].as_str().expect("a batch job").to_string();
+    let t = std::time::Instant::now();
+    while get(&app, &format!("/api/files/batch/{job}"), Some("ada"), &[]).await.json["state"] == "running" {
+        assert!(t.elapsed() < std::time::Duration::from_secs(120), "batch never ended");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let row = service(&app.store).unwrap().all_rows().into_iter().find(|r| r.path == "ada/Pics/x.jpg").map(|r| r.state);
+    assert_eq!(row, Some(State::Ready), "followed at once, still read");
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "moved by a batch: still named");
+    assert_eq!(rows_of_x(&app), ["ada/Pics/x.jpg"]);
+    let _ = std::fs::remove_dir_all(root);
+}

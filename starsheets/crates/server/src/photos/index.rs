@@ -615,6 +615,12 @@ impl Index {
     pub fn moved_folder(&self, from: &str, to: &str) -> rusqlite::Result<()> {
         let (fp, tp) = (format!("{from}/"), format!("{to}/"));
         let (fnn, tn) = (fp.chars().count() as i64, tp.chars().count() as i64);
+        // Already followed (a transfer redone after a crash): nothing left at `from`, so the rows
+        // now at `to` are the pictures, never dropped.
+        let known: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE substr(path, 1, ?2) = ?1)", params![fp, fnn], |r| r.get(0))?;
+        if !known {
+            return Ok(());
+        }
         self.conn.execute("DELETE FROM photos WHERE substr(path, 1, ?2) = ?1", params![tp, tn])?;
         self.conn.execute(
             "UPDATE photos SET path = ?3 || substr(path, ?2 + 1),

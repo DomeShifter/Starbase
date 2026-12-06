@@ -600,3 +600,23 @@ pub(crate) fn jobs_report() -> String {
     out.sort();
     format!("{} jobs [{}]", out.len(), out.join("; "))
 }
+
+/// Card 275 (Photos tests): the next transfer on `store` waits after its first file until
+/// [`resume_job`]; [`wait_job_copying`] / [`wait_job`] as the tests here use them.
+pub(crate) fn pause_next(store: &Store) {
+    set(store, paused());
+}
+pub(crate) fn resume_job(id: &str) {
+    resume(id);
+}
+pub(crate) fn wait_job_copying(store: &Store, id: &str) {
+    wait_copying(store, id);
+}
+pub(crate) fn wait_job(store: &Store, id: &str) -> Value {
+    wait(store, id)
+}
+
+/// Card 275 (Photos tests): a Move as a transfer job (as across disks); the job id.
+pub(crate) fn move_as_job(store: &Store, url: &str) -> String {
+    begin(store, url).1
+}

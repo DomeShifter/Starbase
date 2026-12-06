@@ -688,6 +688,13 @@ impl Store {
                     folders.retain(|_, p| !inside(p, &target));
                     self.save_folders(&folders)?;
                     self.moved_prefix(&mut index, &old, &target)?;
+                    // A file's Photos row follows too (card 275; a folder's rows followed in
+                    // moved_prefix), still under the store lock: it keeps its faces and People
+                    // names, and a row a scan made for the claim gives way. Before the aside
+                    // rename, so a crash redoes it (idempotent).
+                    if rec["dir"].as_bool() != Some(true) {
+                        crate::photos::file_moved(self, &old, &target);
+                    }
                     let aside = self.full(s(&rec, "aside"));
                     let side = sidecar_of(&src);
                     let carry_side = fs::symlink_metadata(&side).is_ok_and(|m| m.is_file());

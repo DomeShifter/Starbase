@@ -557,6 +557,12 @@ thread_local! {
     static SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Card 275 Photos tests: Moves as transfer jobs (as across disks), paused and waited on.
+#[cfg(test)]
+pub(crate) mod job_test {
+    pub(crate) use super::transfer::tests::{move_as_job, pause_next, resume_job, wait_job, wait_job_copying};
+}
+
 #[cfg(test)]
 fn test_grant() -> bool {
     GRANT_MOUNTS.with(std::cell::Cell::get)
