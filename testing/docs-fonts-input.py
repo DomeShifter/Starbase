@@ -64,9 +64,8 @@ def main():
     dark = "dark" in args[2:]
     width = next((int(a) for a in args[2:] if a.isdigit()), 1280)
     res = {"browser": browser, "dark": dark, "width": width}
-    with Session(browser, testn=testn) as s:
+    with Session(browser, testn=testn, theme=("dark" if dark else "light")) as s:
         s.sign_in("ada")
-        s.ensure_theme(dark)
         s.page.set_viewport_size({"width": width, "height": 800})
         a = upload(s, s.unique("Calibri-test") + ".docx", make_docx("Calibri", "Times New Roman"))
         b = upload(s, s.unique("Carlito-test") + ".docx", make_docx("Carlito", "Tinos"))
@@ -74,6 +73,7 @@ def main():
         s.page.on("request", lambda r: webreq.append(r.url) if "/fonts/web/" in r.url or "/web/" in r.url and r.url.endswith(".ttf") else None)
         open_doc(s, a)
         time.sleep(2)
+        s.ensure_theme(dark)
         res["web_font_requests_at_start"] = list(webreq)
         assert not webreq, f"font files fetched at start: {webreq}"
         # SMOKE: click into the page, type, wheel-scroll the page.

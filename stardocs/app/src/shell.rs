@@ -2179,7 +2179,7 @@ fn font_names(app: &mut WordApp) -> Vec<String> {
     let v = app.run("font.list", json!({ "all": true })).unwrap_or_default();
     // "families" is every font it can draw; "fonts" only the ones the user added.
     let list = v.get("families").or_else(|| v.get("fonts")).unwrap_or(&v);
-    let mut out: Vec<String> = list
+    let out: Vec<String> = list
         .as_array()
         .map(|a| {
             a.iter()
