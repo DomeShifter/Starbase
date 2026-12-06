@@ -605,10 +605,10 @@ pub fn info(salt: &str) -> Option<EditInfo> {
     INFO.with(|m| m.borrow().get(salt).cloned())
 }
 
-#[derive(Clone)]
 /// (block, from, to) of one underlined word.
 type Misspelt = (usize, usize, usize);
 
+#[derive(Clone)]
 struct State {
     /// The stored text this state belongs to: a different text from outside starts afresh.
     src: String,
