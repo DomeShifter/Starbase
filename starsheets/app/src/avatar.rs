@@ -12,6 +12,7 @@ use egui::{Color32, RichText, Sense, Ui, pos2, vec2};
 use serde_json::{Value as Json, json};
 
 use crate::avatarcrop::{Crop, MAX_UPLOAD, MAX_ZOOM};
+use crate::avatarretry::{due, judge, settle};
 use crate::files::{Method, enc, fetch};
 use crate::house;
 
@@ -31,11 +32,29 @@ enum Pic {
 
 /// Answers from the network, the file chooser and the decoder.
 enum Event {
-    Pic(String, Option<egui::ColorImage>),
-    Chosen { name: String, bytes: Vec<u8>, image: Option<egui::ColorImage> },
+    /// An answer about someone's picture; `probe` = it was the retry the queue handed out.
+    Pic {
+        who: String,
+        got: Fetched,
+        probe: bool,
+    },
+    Chosen {
+        name: String,
+        bytes: Vec<u8>,
+        image: Option<egui::ColorImage>,
+    },
     Saved,
     Removed,
     Error(String),
+}
+
+/// What asking the server for someone's picture brought.
+enum Fetched {
+    Image(egui::ColorImage),
+    /// The server said they have none (or the file can't be read): remembered for this page.
+    NoPicture,
+    /// No answer, or an error: asked again through the reconnect queue.
+    Failed,
 }
 
 /// The file being fitted.
@@ -73,6 +92,7 @@ pub fn picture(ctx: &egui::Context, username: &str) -> Option<egui::TextureHandl
     if username.is_empty() || crate::account::me().is_none() {
         return None;
     }
+    retry_due(ctx);
     let known = PICS.with(|p| {
         p.borrow().get(username).map(|p| match p {
             Pic::Have(t) => Some(t.clone()),
@@ -83,15 +103,29 @@ pub fn picture(ctx: &egui::Context, username: &str) -> Option<egui::TextureHandl
         return known;
     }
     PICS.with(|p| p.borrow_mut().insert(username.to_string(), Pic::Asking));
-    let (ctx, name) = (ctx.clone(), username.to_string());
-    wasm_bindgen_futures::spawn_local(async move {
-        let image = match fetch(Method::Get, &format!("api/avatar/{}", enc(&name)), None, None).await {
-            Ok((200, _, bytes)) => crate::home::decode_web(bytes, 256).await,
-            _ => None,
-        };
-        push(&ctx, Event::Pic(name, image));
-    });
+    ask(ctx, username.to_string(), false);
     None
+}
+
+/// Asks the server for `name`'s picture.
+fn ask(ctx: &egui::Context, name: String, probe: bool) {
+    let ctx = ctx.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        let answer = fetch(Method::Get, &format!("api/avatar/{}", enc(&name)), None, None).await;
+        let got = match (judge(&answer.as_ref().map(|a| a.0).map_err(Clone::clone)), answer) {
+            (Some(true), Ok((_, _, bytes))) => crate::home::decode_web(bytes, 256).await.map_or(Fetched::NoPicture, Fetched::Image),
+            (Some(_), _) => Fetched::NoPicture,
+            (None, _) => Fetched::Failed,
+        };
+        push(&ctx, Event::Pic { who: name, got, probe });
+    });
+}
+
+/// Sends a waiting retry once its wait is over (called every frame a picture is drawn).
+fn retry_due(ctx: &egui::Context) {
+    if let Some(name) = due(ctx.input(|i| i.time)) {
+        ask(ctx, name, true);
+    }
 }
 
 /// A person's round icon: their picture, or the first letter of `name` on their colour.
@@ -176,12 +210,20 @@ fn take_events(ctx: &egui::Context, ed: &mut Editor) {
     let me = crate::account::me().map(|m| m.username).unwrap_or_default();
     for e in EVENTS.with(|v| std::mem::take(&mut *v.borrow_mut())) {
         match e {
-            Event::Pic(who, image) => {
-                let pic = match image {
-                    Some(i) => Pic::Have(ctx.load_texture(format!("avatar:{who}"), i, egui::TextureOptions::LINEAR)),
-                    None => Pic::None,
+            Event::Pic { who, got, probe } => {
+                let (wait, again) = settle(&who, matches!(got, Fetched::Failed), probe, ctx.input(|i| i.time));
+                let pic = match got {
+                    Fetched::Image(i) => Pic::Have(ctx.load_texture(format!("avatar:{who}"), i, egui::TextureOptions::LINEAR)),
+                    Fetched::NoPicture => Pic::None,
+                    Fetched::Failed => Pic::Asking,
                 };
                 PICS.with(|p| p.borrow_mut().insert(who, pic));
+                if let Some(wait) = wait {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait + 0.01));
+                }
+                for name in again {
+                    ask(ctx, name, false);
+                }
             }
             Event::Chosen { name, bytes, image } => match image {
                 Some(i) if ed.open => {

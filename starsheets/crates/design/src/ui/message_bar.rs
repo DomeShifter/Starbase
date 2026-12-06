@@ -194,7 +194,9 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
 /// the tooltip layer (Docs paints tooltip text white) must leave these alone, or the accent actions
 /// lose their colour (card 174 verify).
 pub fn is_bar_layer(id: egui::Id) -> bool {
-    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar", "starbase_reconnecting_bar", "starbase_updated_bar"].into_iter().any(|n| egui::Id::unique(n) == id)
+    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar", "starbase_reconnecting_bar", "starbase_updated_bar"]
+        .into_iter()
+        .any(|n| egui::Id::unique(n) == id)
 }
 
 /// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
@@ -248,12 +250,12 @@ fn words_bar(ctx: &egui::Context, look: &Look, id: &str, words: &str, action: Op
     let extra = if action.is_some() { 2.0 * ROW + space::L } else { 0.0 };
     let width = (text_w + 2.0 * space::L + space::S + extra).min(message_bar_width(ctx.content_rect().width()));
     let mut out = MessageBarOut::default();
-    let area = egui::Area::new(egui::Id::unique(id))
-        .order(egui::Order::Tooltip)
-        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN))
-        .show(ctx, |ui| {
+    let area = egui::Area::new(egui::Id::unique(id)).order(egui::Order::Tooltip).anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN)).show(
+        ctx,
+        |ui| {
             out = bar_body(ui, look, width, words, action, None, action.is_some());
-        });
+        },
+    );
     out.bar = Some(area.response.rect);
     out
 }

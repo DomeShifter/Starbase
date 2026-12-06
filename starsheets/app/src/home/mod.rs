@@ -3005,6 +3005,7 @@ mod reconnect_tests {
     use super::*;
     use crate::retrying::Retrying;
     use crate::store::{Done, Store};
+    use egui_kittest::kittest::Queryable;
     use std::cell::{Cell, RefCell};
 
     /// A server that can't be reached for the first `down` loads, then answers; `commit` is what
