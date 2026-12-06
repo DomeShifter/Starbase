@@ -227,7 +227,12 @@ pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vi
     let old = super::vis_cache::get(&key);
     let mut new = Vec::new();
     let mut out: Vis = HashMap::new();
+    let shows = s.shows();
     for (thumb, path) in s.with_db(faces::thumb_paths).unwrap_or_default() {
+        // Moved outside every folder Photos shows: kept, hidden (card 275).
+        if !shows(&path) {
+            continue;
+        }
         let Some(id) = by_path.get(path.as_str()) else { continue };
         let v = match old.as_ref().and_then(|(_, m)| m.get(*id)) {
             Some(v) => v.clone(),

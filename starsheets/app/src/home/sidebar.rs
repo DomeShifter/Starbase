@@ -686,7 +686,7 @@ pub(in crate::home) mod tests {
         home.ftree.expanded.insert("m:me".into());
         home.ftree.expanded.insert("m:me/Docs".into());
         let size = vec2(1280.0, 800.0);
-        let mut h = egui_kittest::Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(
             move |ui, h: &mut Home| {
                 h.left_ui(ui, size.y - 80.0);
                 h.drag_ui(&ui.ctx().clone());
@@ -717,10 +717,7 @@ pub(in crate::home) mod tests {
     }
 
     fn menu_ui(home: Home, size: egui::Vec2) -> egui_kittest::Harness<'static, Home> {
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(size)
-            .with_accessibility_check(false)
-            .build_ui_state(move |ui, h: &mut Home| h.left_ui(ui, size.y - 80.0), home);
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(move |ui, h: &mut Home| h.left_ui(ui, size.y - 80.0), home);
         h.run_steps(3);
         h
     }
@@ -923,8 +920,7 @@ pub(in crate::home) mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn row_ui(home: Home) -> egui_kittest::Harness<'static, Home> {
-        let mut h =
-            egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.scope_row(ui, "a", false), home);
+        let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.scope_row(ui, "a", false), home);
         h.run();
         h
     }
@@ -1017,7 +1013,7 @@ pub(in crate::home) mod tests {
         home.lazy_asked.insert("nas\n".into());
         home.lazy_failed.insert("nas".into());
         home.view = Some(View::Mine("nas".into()));
-        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
+        let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
         assert_eq!(h.state().empty_kind, Some("unreachable"));
         assert!(h.query_by_label("Can\u{2019}t reach this folder").is_some());
@@ -1047,7 +1043,7 @@ pub(in crate::home) mod tests {
         let words: Vec<String> = home.title().into_iter().map(|(l, _)| l).collect();
         assert_eq!(words, ["My files", "nas", "sub"]);
         assert_eq!(home.title()[0].1, Some(View::Mine("ada".into())), "My files opens My files");
-        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
+        let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.empty_page(ui, true), home);
         h.run();
         assert_eq!(h.state().empty_kind, Some("unreachable"));
         assert!(h.state().unreachable_shown().is_some(), "the hook reports unreachable while this page shows");
@@ -1071,7 +1067,7 @@ pub(in crate::home) mod tests {
         }
         // Card 250: the count and Empty bin sit in the page's top section (main_ui).
         home.view = Some(View::Bin);
-        let mut h = egui_kittest::Harness::builder().with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().build_ui_state(
             |ui, h: &mut Home| {
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
                 h.main_ui(ui)
@@ -1094,7 +1090,7 @@ pub(in crate::home) mod tests {
             home.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
         }
         home.view = Some(View::Mine("a/b/c/d/A folder with a really very long name indeed".into()));
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(640.0, 480.0)).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(640.0, 480.0)).build_ui_state(
             |ui, h: &mut Home| {
                 // "▾" is in the app's fonts but not the harness's defaults.
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
@@ -1136,7 +1132,7 @@ pub(in crate::home) mod tests {
             home.folders.push(FolderRow { path: p.into(), role: "owner".into(), ..Default::default() });
         }
         home.view = Some(View::Mine(deep));
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 600.0)).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 600.0)).build_ui_state(
             |ui, h: &mut Home| {
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
                 h.main_ui(ui)

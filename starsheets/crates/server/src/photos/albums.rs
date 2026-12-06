@@ -165,7 +165,9 @@ pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::
 pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>, u64) {
     let Some(svc) = service(&a.store) else { return (Vec::new(), 0) };
     // One read of the index (card 188), not one lookup per picture under the index lock.
-    let mut by_path: HashMap<String, Row> = svc.all_rows().into_iter().map(|r| (r.path.clone(), r)).collect();
+    // Rows the Drive moved outside every folder Photos shows stay hidden (card 275).
+    let shows = svc.shows();
+    let mut by_path: HashMap<String, Row> = svc.all_rows().into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect();
     let mut out: Vec<(String, Row, bool)> = seen.into_iter().filter_map(|(id, path, gps)| by_path.remove(&path).map(|r| (id, r, gps))).collect();
     // Newest first; each key made once (a sort compares each picture ~15 times at 18k).
     out.sort_by_cached_key(|(_, r, _)| {

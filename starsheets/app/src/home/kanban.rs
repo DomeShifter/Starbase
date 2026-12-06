@@ -227,6 +227,9 @@ fn rich_note_json() -> serde_json::Value {
         "on": true, "focused": i.focused, "caret": [i.caret.block, i.caret.ch], "anchor": [i.anchor.block, i.anchor.ch],
         "blocks": i.blocks, "undo": i.undo, "redo": i.redo, "plain": i.plain,
         "caretRect": i.caret_rect.map_or(serde_json::Value::Null, rect_json),
+        "bold": i.marks.bold, "italic": i.marks.italic, "strike": i.marks.strike,
+        "para": format!("{:?}", i.para),
+        "ticks": i.ticks.iter().map(|(b, done, _)| serde_json::json!([b, done])).collect::<Vec<_>>(),
     })
 }
 
@@ -282,6 +285,23 @@ pub(super) fn rich_notes() -> bool {
 
 /// The editor's memory key: one card is open at a time, its state is dropped when the card closes.
 const NOTE_EDIT: &str = "kanban_card_note_edit";
+/// The least room the notes keep under the toolbar.
+const BODY_MIN: f32 = 60.0;
+
+fn toolbar_icons() -> starbase_design::rich_note::edit::toolbar::ToolbarIcons {
+    use crate::icons::icon;
+    starbase_design::browser::install_format_keys();
+    starbase_design::rich_note::edit::toolbar::ToolbarIcons {
+        bold: icon("format_bold"),
+        italic: icon("format_italic"),
+        strike: icon("strikethrough_s"),
+        bullets: icon("format_list_bulleted"),
+        numbers: icon("format_list_numbered"),
+        ticks: icon("checklist"),
+        clear: icon("format_clear"),
+        more: icon("more_vert"),
+    }
+}
 
 /// Writers edit the notes as a page (card 171 slice 2, frames r2-1 and r2-3): same box as the
 /// read view, accent border while typing, "Add notes…" while empty, long notes scroll inside.
@@ -300,6 +320,15 @@ fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
     let inner_h = box_h - 2.0 * house::M;
     let shown = frame.show(ui, |ui| {
         ui.set_min_size(vec2(ui.available_width(), inner_h));
+        // Card 171 slice 3: the formatting toolbar, always shown above the notes (frame r2-4).
+        let top = ui.cursor().top();
+        for (name, r) in starbase_design::rich_note::edit::toolbar::rich_note_toolbar(ui, NOTE_EDIT, look, &toolbar_icons(), "kanban:note-tool:") {
+            house::target(ui.ctx(), &name, r);
+        }
+        let line_y = ui.cursor().top() + 2.0;
+        ui.painter().hline(ui.max_rect().x_range(), line_y, egui::Stroke::new(1.0, look.edge));
+        ui.add_space(6.0);
+        let inner_h = (inner_h - (ui.cursor().top() - top)).max(BODY_MIN);
         egui::ScrollArea::vertical()
             .id_salt("kanban_description_editor")
             .max_height(inner_h)
@@ -308,6 +337,9 @@ fn notes_editor(ui: &mut Ui, f: &mut CardFlow) {
     });
     let out = shown.inner.inner;
     house::target(ui.ctx(), "kanban:card-description", shown.response.rect);
+    for (n, (_, _, r)) in out.ticks.iter().enumerate() {
+        house::target(ui.ctx(), &format!("kanban:note-tick:{n}"), r.intersect(shown.response.rect));
+    }
     if let Some(r) = out.caret_rect.filter(|_| out.focused) {
         house::target(ui.ctx(), "kanban:note-caret", r.intersect(shown.response.rect));
     }

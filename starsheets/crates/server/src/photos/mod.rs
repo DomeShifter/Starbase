@@ -100,6 +100,8 @@ use index::{Index, State};
 pub const MAX_FILE: u64 = 200 * 1024 * 1024;
 /// Index changes made under one hold of its lock.
 const BATCH: usize = 500;
+/// Longest store-lock hold (µs) while a scan applied one batch of index changes, since start (card 275/273).
+pub(crate) static LONGEST_SCAN_HOLD_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The server's own program, when pictures are to be read in child processes (set by main).
 static WORKER_EXE: OnceLock<PathBuf> = OnceLock::new();
@@ -453,6 +455,54 @@ fn running(store: &Store) -> Option<Arc<Photos>> {
     SERVICES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned()
 }
 
+/// A file the Drive moved or renamed (card 275): its index row (and so its faces and names) goes
+/// with it now. Left to the scanner, a picture moved out of the library was dropped as gone when
+/// the scanner looked before it came back, and People missed it until it was read again. Only a
+/// running Photos is told (one that starts later scans anyway). Called under the store lock.
+/// Test hook (card 275): runs once, after a scan's walk and before its changes are applied, so a
+/// test can put a Drive move exactly in that window. Only a scan of that store root, run on the
+/// thread that set the hook, runs it: the store's own background scanner never takes it.
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static SCAN_BEFORE_APPLY: Mutex<Option<(PathBuf, std::thread::ThreadId, Box<dyn FnOnce() + Send>)>> = Mutex::new(None);
+
+#[cfg(test)]
+fn scan_before_apply(root: &Path) {
+    let me = std::thread::current().id();
+    let mut h = SCAN_BEFORE_APPLY.lock().unwrap_or_else(|e| e.into_inner());
+    let hook = if h.as_ref().is_some_and(|(r, t, _)| r == root && *t == me) { h.take() } else { None };
+    drop(h);
+    if let Some((_, _, hook)) = hook {
+        hook();
+    }
+}
+
+pub(crate) fn file_moved(store: &Store, from: &str, to: &str) {
+    if from == to || media_of(from).is_none() && media_of(to).is_none() {
+        return;
+    }
+    if let Some(p) = running(store)
+        && let Err(e) = p.db().moved(from, to)
+    {
+        eprintln!("Photos: couldn't follow a move: {e}");
+    }
+}
+
+/// A folder the Drive moved or renamed (card 275): the rows inside it follow, as [`file_moved`].
+pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
+    if from == to {
+        return;
+    }
+    if let Some(p) = running(store) {
+        if let Err(e) = p.db().moved_folder(from, to) {
+            eprintln!("Photos: couldn't follow a folder move: {e}");
+        }
+        p.folder_renamed(from, to);
+    }
+    // Everyone's Photos picks (Settings > Folders) pointing into it follow too.
+    crate::mounts::folder_moved(store, from, to);
+}
+
 /// The folder Photos keeps its index and thumbnails in for `store` ([`pick_cache`]: a local disk,
 /// normally the volume at /cache), worked out without starting Photos. Other copies the server can
 /// make again (prepared videos) are kept beside it, never in anyone's Drive.
@@ -647,6 +697,27 @@ impl Photos {
     /// Whether Photos is on for `path` (a folder or a file): it, or a folder above it, is on.
     pub fn covers(&self, path: &str) -> bool {
         self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| inside(path, f))
+    }
+
+    /// A folder Photos is switched on for (or one above it) was renamed or moved (card 275):
+    /// the switch follows it, so Photos stays on for it under the new name.
+    fn folder_renamed(&self, from: &str, to: &str) {
+        let followed = match self.db().moved_enabled(from, to) {
+            Ok(n) => n,
+            Err(e) => {
+                eprintln!("Photos: couldn't follow a switched-on folder: {e}");
+                return;
+            }
+        };
+        if followed.is_empty() {
+            return;
+        }
+        if let Ok(list) = self.db().enabled() {
+            *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
+        }
+        for folder in &followed {
+            self.watch_folder(folder);
+        }
     }
 
     /// Turns Photos on for `folder` (by `who`) and starts indexing it.
@@ -1062,6 +1133,16 @@ impl Photos {
             .collect()
     }
 
+    /// Whether Photos shows a picture at a path (card 275): Photos is on for it and it sits in
+    /// some account's library. A row whose file the Drive moved outside is kept (faces and names
+    /// with it) but hidden, and shown again when the file comes back. Built once per listing:
+    /// the folders and libraries are read here, not per picture.
+    pub(crate) fn shows(&self) -> impl Fn(&str) -> bool + use<> {
+        let enabled = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let libraries = self.libraries();
+        move |p: &str| enabled.iter().any(|f| inside(p, f)) && Self::library_ok(&libraries, p)
+    }
+
     fn in_current_library(&self, path: &str) -> bool {
         Self::library_ok(&self.libraries(), path)
     }
@@ -1240,16 +1321,34 @@ impl Photos {
             ops.push(Op::Found(p.clone(), size, mtime));
         }
         let mut wait = edited;
+        let mut longest = Duration::ZERO;
+        #[cfg(test)]
+        scan_before_apply(&self.store.root);
         for chunk in ops.chunks(BATCH) {
+            // Under the store lock (card 275): a Drive move renames the file and then moves its row,
+            // both under this lock. Applied in between, a walk that missed the renamed file removed
+            // the row (faces and names with it) before the move could carry it to its new place.
+            // Only this precomputed batch is applied under it (no walks, reads, hashing or face work),
+            // so a hold stays short however big the library is (card 273).
+            let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let held = Instant::now();
             let r = self.db().batch(|ix| {
                 let mut w = Vec::new();
                 for op in chunk {
                     match op {
                         Op::Moved(from, to) => ix.moved(from, to)?,
+                        // Back on disk since the walk (a Drive move undone meanwhile, card 275): kept.
+                        Op::Removed(p) if self.store.full(p).exists() => {}
                         Op::Removed(p) => ix.remove(p)?,
                         Op::Found(p, size, mtime) => {
                             let Some((media, ok)) = media_of(p) else { continue };
-                            if ix.found(p, *size, *mtime, media, ok)? {
+                            // Looked at again now (card 275): the walk may have seen the empty
+                            // placeholder a Drive move claims its new name with, and the move (under
+                            // this lock) has since put the real picture and its row there. The walk's
+                            // stale size would reset that row and hide its faces and names.
+                            let Ok(m) = std::fs::metadata(self.store.full(p)) else { continue };
+                            let (size, mtime) = if m.is_file() { (m.len(), mtime_ns(&m)) } else { (*size, *mtime) };
+                            if ix.found(p, size, mtime, media, ok)? {
                                 w.push(p.clone());
                             }
                         }
@@ -1257,10 +1356,17 @@ impl Photos {
                 }
                 Ok(w)
             });
+            let h = held.elapsed();
+            longest = longest.max(h);
+            LONGEST_SCAN_HOLD_US.fetch_max(h.as_micros() as u64, Ordering::AcqRel);
+            drop(_g);
             match r {
                 Ok(w) => wait.extend(w),
                 Err(e) => eprintln!("Photos: index update failed: {e}"),
             }
+        }
+        if ops.len() >= BATCH {
+            eprintln!("Photos: scan applied {} index changes, longest store-lock hold {} ms", ops.len(), longest.as_millis());
         }
         self.enqueue(wait, false);
         self.forget_thumbs(removed_hashes);
@@ -1359,6 +1465,16 @@ impl Photos {
         let _ = self.db().found(path, m.len(), mtime_ns(&m), media, true);
         self.enqueue(vec![path.to_string()], true);
         true
+    }
+
+    /// Reads `path` into the index now, on the calling thread (Undo: the copies it put back must
+    /// be listed when it replies). False when it isn't a picture this server reads for Photos.
+    pub fn read_now(&self, path: &str) -> bool {
+        if !matches!(media_of(path), Some((_, true))) || !self.covers(path) {
+            return false;
+        }
+        self.process(path);
+        self.row(path).is_some_and(|r| r.state != State::Pending)
     }
 
     pub fn journal(&self) -> &Arc<library::Journal> {

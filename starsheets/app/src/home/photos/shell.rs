@@ -69,6 +69,8 @@ pub(in crate::home) struct Navigation {
     pub tree_open: bool,
     /// The narrow-window "Menu" drawer (pages, then folders) is open.
     pub drawer_open: bool,
+    /// A page or folder was picked in the drawer: close it after this frame (card 278).
+    pub drawer_pick: bool,
     /// Back / forward history of the Photos tab's places, as (folder, whole library) (card 250).
     pub back: Vec<(String, bool)>,
     pub forward: Vec<(String, bool)>,
@@ -470,7 +472,7 @@ impl Home {
             // Pages, then folders, in one drawer behind a "Menu" button (shared with Drive).
             let mut open = self.photo_nav.drawer_open;
             crate::foldertree::drawer_ui(ui, "photos", &mut open, |ui, room| self.photo_left_ui(ui, room));
-            self.photo_nav.drawer_open = open;
+            self.photo_nav.drawer_open = open && !std::mem::take(&mut self.photo_nav.drawer_pick);
         }
         // The pages and the folder tree are in the left list (mockup A), not beside the pictures.
         if let Some(path) = self.photo_folder() {
@@ -530,6 +532,15 @@ impl Home {
                     house::target(&ctx, "Photos", r);
                 }
             }
+        }
+        // Picking where to go (a page, a folder, Storage) closes the narrow window's drawer.
+        if drawer
+            && matches!(
+                event,
+                Some(foldertree::MenuEvent::View(_) | foldertree::MenuEvent::Storage | foldertree::MenuEvent::Folder(foldertree::Event::Open(_)))
+            )
+        {
+            self.photo_nav.drawer_pick = true;
         }
         match event {
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Open(path))) => {
@@ -1260,10 +1271,8 @@ mod tests {
     }
 
     fn photos_menu(home: Home) -> egui_kittest::Harness<'static, Home> {
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(vec2(1280.0, 800.0))
-            .with_accessibility_check(false)
-            .build_ui_state(|ui, h: &mut Home| h.photo_left_ui(ui, 720.0), home);
+        let mut h =
+            egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.photo_left_ui(ui, 720.0), home);
         h.run_steps(3);
         h
     }

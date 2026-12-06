@@ -72,6 +72,8 @@ pub(crate) struct Run {
     pub slot_to: AtomicU64,
     /// The library (store root) whose copy places it uses.
     root: PathBuf,
+    /// Its place in the queue: a waiting job never takes a place before an earlier one (card 177 B3).
+    ticket: u64,
     /// The disk (st_dev) copied onto: other jobs to it count in the free-space check.
     dev: Mutex<Option<u64>>,
     /// Tests: how often a copy waited for the disk mid-file.
@@ -104,13 +106,17 @@ static RUNS: std::sync::LazyLock<Mutex<HashMap<String, Arc<Run>>>> = std::sync::
 /// other's places while one of them holds the store lock: that cycle hung them (card 233).
 static RUNNING: std::sync::LazyLock<Mutex<HashMap<PathBuf, usize>>> = std::sync::LazyLock::new(Default::default);
 static FREED: Condvar = Condvar::new();
+/// The next queue ticket ([`Run::ticket`]).
+static TICKETS: AtomicU64 = AtomicU64::new(0);
 
 /// One of the library's [`MAX_RUNNING`] copy places, given back when dropped.
 struct Slot(PathBuf);
 impl Slot {
     fn take(run: &Run) -> Result<Slot, String> {
         let mut n = lock(&RUNNING);
-        while n.get(&run.root).copied().unwrap_or(0) >= MAX_RUNNING {
+        // Full, or an earlier job of this library still waits (first come, first served).
+        let earlier = || lock(&RUNS).values().any(|r| r.root == run.root && r.ticket < run.ticket && r.phase() == "waiting" && !r.cancelled());
+        while n.get(&run.root).copied().unwrap_or(0) >= MAX_RUNNING || earlier() {
             if run.cancelled() {
                 return Err(CANCELLED.into());
             }
@@ -156,7 +162,7 @@ pub(crate) trait Job: Send + 'static {
 
 /// Starts `job` on its own thread; answers at once.
 pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
-    let run = Arc::new(Run { root: store.root.clone(), ..Run::default() });
+    let run = Arc::new(Run { root: store.root.clone(), ticket: TICKETS.fetch_add(1, Relaxed), ..Run::default() });
     #[cfg(test)]
     {
         *lock(&run.knobs) = tests::knobs_for(&store.root);
@@ -167,6 +173,9 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
     std::thread::spawn(move || {
         let copied = (|| {
             let slot = Slot::take(&r)?;
+            // No store lock here: copying never waits for it (card 233). Until its staging copy
+            // exists nothing was copied, so a restart may start it again; `ran` is recorded under
+            // the lock below, before anything is put in place or undone (see recover_transfers).
             r.set("counting");
             let copied = job.prepare(&store, &r).and_then(|()| {
                 r.set("copying");
@@ -191,6 +200,8 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
             if let Some(mut rec) = store.load_transfers().remove(&id) {
                 rec["slot_from"] = json!(r.slot_from.load(Relaxed));
                 rec["slot_to"] = json!(r.slot_to.load(Relaxed));
+                // It has left the queue: a restart from here on rolls it back (card 177 B3).
+                rec["ran"] = json!(true);
                 let _ = store.save_transfer(&id, &rec);
             }
             match copied {
@@ -408,7 +419,7 @@ fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: 
         && free < total + MARGIN + others
     {
         let folder = dest_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Err(format!("Not enough space in {} for {} ({} needed).", quoted(&folder), quoted(name), gb(total)));
+        return Err(format!("Not enough space in {} for {} ({} needed, {} free).", quoted(&folder), quoted(name), gb(total), gb(free)));
     }
     Ok(())
 }
@@ -537,6 +548,19 @@ pub(crate) enum Step {
 thread_local! {
     /// Tests: a transfer step stops after its file change, before it records the new state.
     pub(crate) static CRASH_BEFORE_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests (card 275): the "swapped" step dies at point n ([`crash_at`]); 0 = never.
+    pub(crate) static CRASH_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// The points inside a Move's "swapped" step a test can kill it at (card 275): 1 = the target's
+/// stray ids cleared, 2 = the ids saved at the new place (in moved_prefix), 3 = Photos rows and
+/// folder ids followed too, 4 = a file's Photos row followed, just before the source goes aside.
+pub(crate) fn crash_at(_n: u8) -> io::Result<()> {
+    #[cfg(test)]
+    if CRASH_AT.with(std::cell::Cell::get) == _n {
+        return Err(io::Error::other("killed (test)"));
+    }
+    Ok(())
 }
 
 fn crash_point() -> io::Result<()> {
@@ -597,6 +621,11 @@ impl Store {
             }
         }
         Ok(())
+    }
+    /// Card 177 B2: every big move running now, as (what is moving, the folder it is going to).
+    /// Drive lists carry these (main.rs `moving`), so the item shows greyed with "Moving to ...".
+    pub fn moves_running(&self) -> Vec<(String, String)> {
+        self.open_transfers().filter(|r| s(r, "kind") == "move").map(|r| (s(&r, "src").to_string(), parent_of(s(&r, "target")))).collect()
     }
     /// For main.rs (sharing changes): the reason `path` is busy, if it is.
     pub fn being_moved(&self, path: &str) -> Option<String> {
@@ -683,11 +712,29 @@ impl Store {
                 let old = s(&rec, "src").to_string();
                 let mut index = self.load_index();
                 if src.symlink_metadata().is_ok() {
-                    index.retain(|_, p| !inside(p, &target));
+                    // Ids a scan gave the half-made target give way to the ones arriving. Only
+                    // while the ids are still at `old`: on a redo after a crash (card 275) they
+                    // may already have followed to `target`, and clearing it then dropped them
+                    // (shares and links lost, People lost the picture). Each map is saved whole,
+                    // so each one has moved or not.
+                    if index.values().any(|p| inside(p, &old)) {
+                        index.retain(|_, p| !inside(p, &target));
+                    }
                     let mut folders = self.load_folders();
-                    folders.retain(|_, p| !inside(p, &target));
-                    self.save_folders(&folders)?;
+                    if folders.values().any(|p| inside(p, &old)) {
+                        folders.retain(|_, p| !inside(p, &target));
+                        self.save_folders(&folders)?;
+                    }
+                    crash_at(1)?;
                     self.moved_prefix(&mut index, &old, &target)?;
+                    // A file's Photos row follows too (card 275; a folder's rows followed in
+                    // moved_prefix), still under the store lock: it keeps its faces and People
+                    // names, and a row a scan made for the claim gives way. Before the aside
+                    // rename, so a crash redoes it (idempotent).
+                    if rec["dir"].as_bool() != Some(true) {
+                        crate::photos::file_moved(self, &old, &target);
+                    }
+                    crash_at(4)?;
                     let aside = self.full(s(&rec, "aside"));
                     let side = sidecar_of(&src);
                     let carry_side = fs::symlink_metadata(&side).is_ok_and(|m| m.is_file());
@@ -778,8 +825,19 @@ impl Store {
     pub fn recover_transfers(&self) {
         let all = self.load_transfers();
         let running = lock(&RUNS);
+        let mut again = vec![];
         for (id, rec) in &all {
-            if s(rec, "state") != "closed" && !running.contains_key(id) {
+            let stage = self.full(s(rec, "stage"));
+            let never_started = matches!(s(rec, "kind"), "move" | "copy")
+                && s(rec, "state") == "copying"
+                && rec.get("ran").is_none()
+                && stage.symlink_metadata().is_err()
+                && sidecar_of(&stage).symlink_metadata().is_err();
+            if never_started && !running.contains_key(id) {
+                // Still waiting for its turn when the server stopped: nothing was copied, so it
+                // simply goes back in the queue (card 177 B3), in the order it was asked for.
+                again.push((rec["started"].as_i64().unwrap_or(0), id.clone(), rec.clone()));
+            } else if s(rec, "state") != "closed" && !running.contains_key(id) {
                 let why = format!(
                     "The server restarted, so {} wasn't {}. Nothing was changed.",
                     quoted(&base_of(s(rec, "src"))),
@@ -801,6 +859,20 @@ impl Store {
             }
         }
         drop(running);
+        again.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+        for (_, id, rec) in again {
+            let target = s(&rec, "target");
+            let job = Transfer {
+                id: id.clone(),
+                copy: s(&rec, "kind") == "copy",
+                name: base_of(s(&rec, "src")),
+                src: self.full(s(&rec, "src")),
+                stage: self.full(s(&rec, "stage")),
+                dest_dir: self.full(&parent_of(target)),
+                sizes: (0, 0),
+            };
+            start(self, &id, job);
+        }
         let cutoff = now() as i64 - KEEP_CLOSED;
         let mut all = self.load_transfers();
         let before = all.len();

@@ -65,6 +65,9 @@ def png(i):
     return b.getvalue()
 
 
+RELOAD_ONLY = 0
+
+
 def run(browser, width, theme, photos, testn):
     res = []
     tag = f"{browser}-{width}-{'photos' if photos else theme}"
@@ -157,6 +160,23 @@ def run(browser, width, theme, photos, testn):
             ok("Photos: server folder empty", s.wait_for(lambda: not in_folder(d), secs=10), len(in_folder(d)))
             s.shot(f"{tag}-done")
             ok("Photos: done bar stays while hovered", "job-bar:undo" in tg(), [k for k in tg() if "job" in k])
+        elif RELOAD_ONLY:
+            N = 6000
+            for i in range(1, RELOAD_ONLY + 1):
+                step(f"reload-only {i}/{RELOAD_ONLY}: {N} files")
+                d = seed_fast(f"Reload{i}", N); show(d)
+                select_all(N); s.key("Delete", settle=0.2)
+                s.wait_for(lambda: bool(job().get('id')) and job().get('state') == 'running', secs=15, every=0.1)
+                t0 = time.time(); before = job()
+                s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000)
+                t1 = time.time()
+                srv = [{k: r.get(k) for k in ("job", "state", "done", "total")} for r in (req.get(f"{s.base}/api/files/batch").json() or [])]
+                time.sleep(2)
+                came = s.wait_for(lambda: job().get("reloaded") is True, secs=30)
+                log(f"  [{tag}] reload {i}: before {before.get('id')} done {before.get('done')}/{before.get('total')}; page ready after {t1 - t0:.1f}s; server jobs then {srv}; after: {job()}")
+                ok(f"reload {i}: the bar comes back", came, job())
+                s.wait_for(settled, secs=180)
+                call("DELETE", f"api/folders?path={q(d)}", None)
         else:
             step("bin 40")
             d = seed("Bin", 40); show(d)
@@ -193,13 +213,22 @@ def run(browser, width, theme, photos, testn):
                       s.click_xy(cr[0], cr[1], settle=0.0)  # targets are centres: click the moment it shows
                       log(f"  [{tag}] attempt {attempt}: cancel target {cr} job {job()}")
                   s.shot(f"{tag}-cancel-clicked")
-                  took = s.wait_for(lambda: job().get("cancelling") is True or job().get("state") == "cancelled", secs=5, every=0.05)
-                  log(f"  [{tag}] after Cancel click: cancelling={job().get('cancelling')} job {job()} target now {tg().get('job-bar:cancel')}")
-                  if attempt == 5 or job().get("state") != "done" or (job().get("done") or 0) < N:
+                  # Stop at the first sign of the click (cancelling) or of an end: a finished job's bar goes after 8 s, so hold it at once and read the job ONCE (m271: a second read found the bar gone and the attempt was not repeated).
+                  took = s.wait_for(lambda: job().get("cancelling") is True or job().get("state") in ("cancelled", "done"), secs=5, every=0.05)
+                  hold_bar()
+                  j = job()
+                  took = took and (j.get("cancelling") is True or j.get("state") == "cancelled")
+                  log(f"  [{tag}] after Cancel click: cancelling={j.get('cancelling')} job {j} target now {tg().get('job-bar:cancel')}")
+                  if attempt == 5 or j.get("state") != "done" or (j.get("done") or 0) < N:
                       break
                   log(f"  [{tag}] attempt {attempt}: the job finished all {N} before the click: Undo, then again")
                   ok("raced attempt: Undo offered", s.wait_for(lambda: "job-bar:undo" in tg(), secs=10), [k for k in tg() if "job" in k])
+                  hs = lambda: {k: (s.snapshot("home") or {}).get(k) for k in ("note", "undo", "undoWaiting", "undoing", "undoDone", "error", "batch")}  # noqa: E731
+                  log(f"  [{tag}] raced: before Undo click {hs()} target {tg().get('job-bar:undo')}")
                   s.click_text("job-bar:undo")
+                  time.sleep(0.5)
+                  log(f"  [{tag}] raced: after Undo click {hs()}")
+                  s.shot(f"{tag}-raced-undo-clicked")
                   ok(f"raced attempt: Undo puts all {N} back", s.wait_for(lambda: len(in_folder(d)) == N, secs=180) and s.wait_for(settled, secs=60), len(in_folder(d)))
                   step(f"cancel {N} attempt {attempt + 1}")
                   show(d)
@@ -215,11 +244,23 @@ def run(browser, width, theme, photos, testn):
                   ok(f"cancel: Undo puts all {N} back", s.wait_for(lambda: len(in_folder(d)) == N, secs=180), len(in_folder(d)))
 
               step("reload 1500")
+              # r8: the Undo restore of the Cancel case was still a running job here, so the wait below matched IT
+              # and the page reloaded before the new bin job existed. Let it settle and wait for a NEW job id.
+              s.wait_for(settled, secs=180); prev = job().get("id")
               d = seed_fast("Reload", N); show(d)  # 1500 ended before the reloaded page asked (r3): only a running job comes back
               select_all(N); s.key("Delete", settle=0.2)
-              s.wait_for(lambda: bool(job().get('id')) and job().get('state') == 'running', secs=15, every=0.1)  # the server must have named the job before the page goes
-              s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000); time.sleep(2)
-              ok("reload: the bar comes back", s.wait_for(lambda: job().get("reloaded") is True, secs=30), job())
+              # r9: waiting for the TAB to show the job lost ~3,600 of 6,000 items (poll interval), and the rest finished
+              # while the page reloaded (1.1 s). Ask the server directly and reload the moment its new bin job runs.
+              seen = {r.get("job") for r in (req.get(f"{s.base}/api/files/batch").json() or [])}
+              s.wait_for(lambda: any(r.get("job") not in seen and r.get("state") == "running" for r in (req.get(f"{s.base}/api/files/batch").json() or [])), secs=15, every=0.05)  # the server must have named the job before the page goes
+              t0 = time.time(); before = job()
+              s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000)
+              t1 = time.time()
+              srv = [{k: r.get(k) for k in ("job", "state", "done", "total")} for r in (req.get(f"{s.base}/api/files/batch").json() or [])]
+              time.sleep(2)
+              came = s.wait_for(lambda: job().get("reloaded") is True, secs=30)
+              log(f"  [{tag}] reload: before {before.get('id')} {before.get('op')} {before.get('state')} {before.get('done')}/{before.get('total')} (prev {prev}); page ready after {t1 - t0:.1f}s; server jobs then {srv}; after: {job()}")
+              ok("reload: the bar comes back", came, job())
               s.shot(f"{tag}-reloaded")
               s.wait_for(settled, secs=120)
 
@@ -253,7 +294,25 @@ def run(browser, width, theme, photos, testn):
             click_row(1, button=3)
             menu = lambda: s.snapshot("home.menu") or []  # noqa: E731
             ok("menu has Move to…", s.wait_for(lambda: any(m["label"] == "Move to…" for m in menu()), secs=6), [m.get("label") for m in menu()])
-            r = next((m["rect"] for m in menu() if m["label"] == "Move to…"), None)
+            # r8 (after card 270's scroll-wrapped menus): the first rect read was stale, the menu moved up to fit the
+            # 720 tall window and the click hit the selection bar's Share. Click only once the rect holds still.
+            rect_of = lambda: next((m["rect"] for m in menu() if m["label"] == "Move to…"), None)  # noqa: E731
+            r, last = None, None
+            for _ in range(20):
+                time.sleep(0.25); r = rect_of()
+                if r and r == last: break
+                last = r
+            # r9: the row sat at the bottom edge of the menu's visible area (rect y 694-726, window 720): wheel it into
+            # view inside the menu first, as testing/card270_menu_fits_input.py does.
+            for _ in range(12):
+                r = rect_of(); ar = tg().get("menu:area"); az = (s.snapshot("target_sizes") or {}).get("menu:area")
+                if not (r and ar and az):
+                    break
+                y0, y1, cy = ar[1] - az[1] / 2, ar[1] + az[1] / 2, (r[1] + r[3]) / 2
+                if y0 + 2 <= r[1] and r[3] <= y1 - 2 and cy <= s.pg.viewport_size["height"]:
+                    break
+                s.pg.mouse.move(ar[0], ar[1]); s.pg.mouse.wheel(0, 150 if cy > y1 - 2 else -150); time.sleep(0.5)
+            log(f"  [{tag}] move: menu row rect {r}, menu:area {tg().get('menu:area')} size {(s.snapshot('target_sizes') or {}).get('menu:area')}")
             if r:
                 s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
             mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
@@ -299,7 +358,9 @@ if __name__ == "__main__":
     ap.add_argument("--testn", type=int, required=True)
     ap.add_argument("--runs", default="chromium:1280:dark,chromium:960:dark,chromium:1280:light,firefox:1280:dark,photos:1280,photos:960")
     ap.add_argument("--remote", action="store_true")
+    ap.add_argument("--reload-only", type=int, default=0, help="only the reload case, N times (m271 regression check)")
     args = ap.parse_args()
+    RELOAD_ONLY = args.reload_only
     if not args.remote:
         shots = str(Path.home() / ".cache/starbase-shots/b189e")
         sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/starbase-c189", env="set -o pipefail &&", shots_to=shots))

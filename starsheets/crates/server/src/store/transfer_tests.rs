@@ -310,7 +310,7 @@ fn t20_not_enough_space_refused_before_copying() {
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     let v = wait(&store, &id);
     assert_eq!(v["state"], "failed");
-    assert_eq!(v["message"], "Not enough space in \u{201c}B\u{201d} for \u{201c}Big\u{201d} (11 KB needed).", "{v}");
+    assert_eq!(v["message"], "Not enough space in \u{201c}B\u{201d} for \u{201c}Big\u{201d} (11 KB needed, 5 KB free).", "{v}");
     assert!(count(&dir.join("B")) == 0, "nothing written");
     assert_eq!(count(&dir.join("A/Big/sub")), 10);
     // Other running jobs to the same disk count too: alone it fits, beside a slow one it doesn't.
@@ -404,6 +404,34 @@ fn t23_the_item_is_read_only_while_it_moves() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Card 177 B2: while a big move runs, the list says what is moving and where to, and the server
+/// (not only the screen) refuses every write inside it: saving a file, uploading, a new folder.
+#[test]
+fn t23b_writes_inside_a_moving_folder_are_refused_and_the_list_says_where_it_goes() {
+    let (dir, store) = fixture(20);
+    let plan = id_of(&store, "A/Big/Plan.xlsx");
+    let list = call(&store, "GET", "files").1;
+    let version = list["files"].as_array().unwrap().iter().find(|f| f["id"] == plan.as_str()).unwrap()["version"].as_str().unwrap().to_string();
+    assert_eq!(store.moves_running(), vec![], "nothing moving yet");
+    set(&store, paused());
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    assert_eq!(store.moves_running(), vec![("A/Big".to_string(), "B".to_string())]);
+    let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
+    let (code, v) = call_if(&store, "PUT", &format!("files/{plan}"), b"changed", Some(&version));
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "save into a moving folder");
+    let (code, v) = call_body(&store, "POST", "files?folder=A/Big&name=Up.txt&as_is=1", b"up");
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "upload into a moving folder");
+    let (code, v) = call(&store, "POST", "folders?path=A/Big/sub&name=New");
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "new folder inside a moving folder");
+    assert_eq!(fs::read(dir.join("A/Big/Plan.xlsx")).unwrap(), b"plan", "nothing changed");
+    let (code, v) = call(&store, "GET", &format!("files/{plan}"));
+    assert_eq!(code, 200, "reading still works: {v}");
+    let _ = call(&store, "POST", &format!("transfers/{id}/cancel"));
+    wait(&store, &id);
+    assert_eq!(store.moves_running(), vec![], "gone from the list when it ends");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn t25_a_file_move_across_disks_uses_the_same_job() {
     let (dir, store) = fixture(0);
@@ -469,6 +497,31 @@ fn t26_killed_in_every_finishing_state_leaves_one_copy() {
         assert_eq!(store.load_index()[&plan], "A/Big/Plan.xlsx");
         assert!(hidden_left(&dir.join("B")).is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// Card 275: killed at any point of a Move (folder or file), the restart keeps every Drive id (a
+/// redo used to clear the target after the ids had already followed there).
+#[test]
+fn t26b_killed_at_every_point_keeps_the_ids() {
+    for point in MOVE_KILL_POINTS {
+        for folder in [true, false] {
+            let (dir, store) = fixture(3);
+            let plan = id_of(&store, "A/Big/Plan.xlsx");
+            let f1 = id_of(&store, "A/Big/sub/f1.txt");
+            let url = if folder { "folders/move?path=A/Big&to=B".to_string() } else { format!("files/{plan}/move?folder=B") };
+            move_killed_at(&store, &url, point);
+            let at = format!("{point:?} folder {folder}");
+            let (from, to) = if folder { ("A/Big", "B/Big") } else { ("A/Big/Plan.xlsx", "B/Plan.xlsx") };
+            assert_eq!((dir.join(from).exists(), dir.join(to).exists()), (!point.2, point.2), "exactly one place: {at}");
+            let path = store.load_index().get(&plan).cloned();
+            let want = if point.2 { if folder { "B/Big/Plan.xlsx" } else { "B/Plan.xlsx" } } else { "A/Big/Plan.xlsx" };
+            assert_eq!(path.as_deref(), Some(want), "the id resolves: {at}");
+            let sub = if folder && point.2 { "B/Big/sub/f1.txt" } else { "A/Big/sub/f1.txt" };
+            assert_eq!(store.load_index().get(&f1).map(String::as_str), Some(sub), "{at}");
+            assert!(hidden_left(&dir.join("A")).is_empty() && hidden_left(&dir.join("B")).is_empty(), "{at}");
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
 
@@ -599,4 +652,181 @@ pub(crate) fn jobs_report() -> String {
         runs.iter().map(|(id, r)| format!("{id}: {} files {} paused {}", r.phase(), r.files_done.load(Relaxed), lock(&r.knobs).paused)).collect();
     out.sort();
     format!("{} jobs [{}]", out.len(), out.join("; "))
+}
+
+/// Card 275 (Photos tests): the next transfer on `store` waits after its first file until
+/// [`resume_job`]; [`wait_job_copying`] / [`wait_job`] as the tests here use them.
+pub(crate) fn pause_next(store: &Store) {
+    set(store, paused());
+}
+pub(crate) fn resume_job(id: &str) {
+    resume(id);
+}
+pub(crate) fn wait_job_copying(store: &Store, id: &str) {
+    wait_copying(store, id);
+}
+pub(crate) fn wait_job(store: &Store, id: &str) -> Value {
+    wait(store, id)
+}
+
+/// Card 275 (Photos tests): a Move as a transfer job (as across disks); the job id.
+pub(crate) fn move_as_job(store: &Store, url: &str) -> String {
+    begin(store, url).1
+}
+
+/// Every point a Move job can be killed at once its copy is done (card 275), as (finishing steps
+/// done, killed inside the next one at): `None` = between steps, `Some(0)` = after the step's
+/// file change before its state is saved, `Some(n)` = inside "swapped" at [`crash_at`] n. With
+/// whether the Move ends up done.
+pub(crate) const MOVE_KILL_POINTS: [(usize, Option<u8>, bool); 10] = [
+    (0, None, false),   // copying (the copy done, nothing renamed): rolled back
+    (1, None, false),   // finishing recorded, before the rename: rolled back
+    (1, Some(0), true), // renamed into place, "swapped" not saved yet
+    (2, None, true),    // swapped recorded, nothing followed yet
+    (2, Some(1), true), // the target's stray ids cleared
+    (2, Some(2), true), // ids saved at the new place, Photos rows and folder ids not yet
+    (2, Some(3), true), // ids, Photos rows and folder ids followed
+    (2, Some(4), true), // a file's Photos row followed too, source not aside yet
+    (2, Some(0), true), // source aside, "aside" not saved
+    (3, None, true),    // aside recorded, not closed
+];
+
+/// Card 275 (Photos tests): a Move as a transfer job killed at `point` (one of
+/// [`MOVE_KILL_POINTS`]), then a restart finishes or rolls it back.
+pub(crate) fn move_killed_at(store: &Store, url: &str, (steps, mid, _): (usize, Option<u8>, bool)) {
+    set(store, Knobs { hold: true, ..Default::default() });
+    let (_, id) = begin(store, url);
+    wait_gone(&id);
+    let _g = lock(&LOCK);
+    for _ in 0..steps {
+        assert!(matches!(store.transfer_step(&id), Ok(Step::More)), "{}", store.load_transfers()[&id]);
+    }
+    match mid {
+        Some(0) => CRASH_BEFORE_SAVE.with(|c| c.set(true)),
+        Some(n) => CRASH_AT.with(|c| c.set(n)),
+        None => {}
+    }
+    let killed = mid.is_some().then(|| store.transfer_step(&id));
+    CRASH_BEFORE_SAVE.with(|c| c.set(false));
+    CRASH_AT.with(|c| c.set(0));
+    assert!(killed.is_none_or(|r| r.is_err()), "killed at {steps} {mid:?}");
+    store.recover_transfers();
+    assert_eq!(store.load_transfers()[&id]["state"], "closed");
+}
+
+/// Big2 and Big3 next to the fixture's A/Big, 30 small files each.
+fn three_big(dir: &Path, s: &Store) {
+    for n in 2..=4 {
+        fs::create_dir_all(dir.join(format!("A/Big{n}/sub"))).unwrap();
+        for i in 0..30 {
+            fs::write(dir.join(format!("A/Big{n}/sub/f{i}.txt")), vec![b'x'; 1000]).unwrap();
+        }
+    }
+    s.synced_index().unwrap();
+}
+
+/// Card 177 B3: the limit is for the whole server, not per person. Two people's moves hold the
+/// two places, so a third person's move waits ("waiting", and its job list says so) and starts
+/// by itself when one ends, before a fourth that came later.
+#[test]
+fn b3_a_third_move_waits_for_anyone_and_starts_by_itself_in_turn() {
+    let (dir, s) = fixture(30);
+    let s = &s;
+    three_big(&dir, s);
+    // The test's own calls are the default person; bob is someone else.
+    let go = |from: &str, who: &str| {
+        set(s, paused());
+        begin(s, &format!("folders/move?path=A/{from}&to=B&who={who}")).1
+    };
+    let bobs = |id: &str| call(s, "GET", &format!("transfers/{id}?who=bob")).1["state"].as_str().unwrap_or("").to_string();
+    let until = |id: &str, want: &str| {
+        let t = Instant::now();
+        while bobs(id) != want {
+            assert!(t.elapsed() < Duration::from_secs(60), "bob's move never got to {want}: {}", bobs(id));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let (a, b) = (go("Big", ""), go("Big2", "bob"));
+    wait_copying(s, &a);
+    until(&b, "copying");
+    let c = go("Big3", "");
+    std::thread::sleep(Duration::from_millis(300));
+    let d = go("Big4", "");
+    std::thread::sleep(Duration::from_millis(300));
+    let mine = call(s, "GET", "transfers").1;
+    let state = |id: &str| mine.as_array().unwrap().iter().find(|v| v["job"] == id).map(|v| v["state"].clone());
+    assert_eq!((state(&c), state(&d)), (Some(json!("waiting")), Some(json!("waiting"))), "mine wait while bob's runs: {mine}");
+    resume(&a);
+    assert_eq!(wait(s, &a)["state"], "done");
+    wait_copying(s, &c);
+    assert_eq!(status(s, &d)["state"], "waiting", "the earlier waiting move goes first");
+    for id in [&b, &c] {
+        resume(id);
+    }
+    wait_copying(s, &d);
+    resume(&d);
+    until(&b, "done");
+    for id in [&c, &d] {
+        assert_eq!(wait(s, id)["state"], "done");
+    }
+    assert!(dir.join("B/Big4/sub/f29.txt").exists() && !dir.join("A/Big4").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 177 B3: a move still waiting for its turn when the server stops is started again at the
+/// restart (nothing of it had been copied), instead of failing with "The server restarted".
+#[test]
+fn b3_a_waiting_move_starts_again_after_a_restart() {
+    let (dir, s) = fixture(30);
+    let s = &s;
+    three_big(&dir, s);
+    let go = |from: &str| {
+        set(s, paused());
+        begin(s, &format!("folders/move?path=A/{from}&to=B")).1
+    };
+    let (a, b) = (go("Big"), go("Big2"));
+    wait_copying(s, &a);
+    wait_copying(s, &b);
+    let c = go("Big3");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(status(s, &c)["state"], "waiting");
+    // The process "dies" while c waits: its thread just stops, its record stays as it was.
+    {
+        let runs = lock(&RUNS);
+        let run = runs.get(&c).unwrap();
+        lock(&run.knobs).killed = true;
+        run.cancel.store(true, Relaxed);
+    }
+    wait_gone(&c);
+    for id in [&a, &b] {
+        resume(id);
+        assert_eq!(wait(s, id)["state"], "done");
+    }
+    {
+        let _g = lock(&LOCK);
+        s.recover_transfers();
+    }
+    let v = wait(s, &c);
+    assert_eq!(v["state"], "done", "started again after the restart: {v}");
+    assert!(dir.join("B/Big3/sub/f29.txt").exists() && !dir.join("A/Big3").exists());
+    assert!(hidden_left(&dir.join("B")).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 177 B3: a move that had started copying when the server stopped is still rolled back
+/// (only a move that never started is started again).
+#[test]
+fn b3_a_move_cut_off_mid_copy_is_not_started_again() {
+    let (dir, store) = fixture(40);
+    set(&store, Knobs { kill_at_file: Some(10), ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    wait_gone(&id);
+    {
+        let _g = lock(&LOCK);
+        store.recover_transfers();
+    }
+    let v = status(&store, &id);
+    assert_eq!(v["state"], "failed", "{v}");
+    assert!(dir.join("A/Big/sub/f39.txt").exists() && !dir.join("B/Big").exists());
+    let _ = fs::remove_dir_all(&dir);
 }
