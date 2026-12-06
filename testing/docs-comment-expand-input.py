@@ -23,14 +23,14 @@ def hit(a, b):  # [x, y, w, h] rects intersect (more than a hairline)
 with U.Session(br, base=base, outdir="shots") as s:
     s.sign_in("ada"); s.pg.emulate_media(color_scheme=theme); s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
     call = lambda e: s._call("stardocs." + e)
-    call('type("Budget notes for the made-up trip. Second line of body text.")')
+    call('type("Budget notes for the made-up trip.")'); s.key("Enter"); s.key("Enter"); call('type("Second paragraph of plain body text, with no comment.")')
     s.hook("caret.docStart"); s.key("shift+End")
     long = " ".join(f"Sentence {i} of a deliberately long made-up comment about the picnic plan." for i in range(1, 9))
     s.hook("review.newComment", text=long); time.sleep(1)
     s.key("Escape"); time.sleep(0.5)
     # Click the page body away from the comment so no card is selected.
     st = s.snapshot(); pages = st.get("pages") or []
-    s.click_xy(pages[0][0] + pages[0][2] / 2, min(pages[0][1] + pages[0][3] - 80, H - 60)); time.sleep(1)
+    s.click_xy(pages[0][0] + 110 + 60, pages[0][1] + 96 + 44); time.sleep(1)
     st = s.snapshot(); cards = st.get("balloons") or []
     check("a card shows", bool(cards), cards)
     if cards:
@@ -44,7 +44,7 @@ with U.Session(br, base=base, outdir="shots") as s:
         check("the selected card is taller than the cut one", bool(after) and after[0]["rect"][3] > r[3] + 20, (r, after))
         s.shot(f"full-{br}-{W}")
         # B: deselect, then click the commented words in the page: the card shows in full.
-        s.click_xy(pages[0][0] + pages[0][2] / 2, min(pages[0][1] + pages[0][3] - 80, H - 60)); time.sleep(1)
+        s.click_xy(pages[0][0] + 110 + 60, pages[0][1] + 96 + 44); time.sleep(1)
         st = s.snapshot(); cut = [c for c in (st.get("balloons") or []) if c["id"] == cid]
         check("B: card is cut again after clicking away", bool(cut) and cut[0]["rect"][3] < after[0]["rect"][3] - 20, (cut, after))
         s.click_xy(pages[0][0] + 110, pages[0][1] + 96); time.sleep(1.2)
