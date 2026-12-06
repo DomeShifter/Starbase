@@ -1524,22 +1524,21 @@ mod tests {
         };
         for (window, content) in [(1280.0, 960.0), (960.0, 640.0)] {
             let draw = |which: u8| {
-                let mut h =
-                    egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).build_ui(move |ui| {
-                        ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-                        let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| match which {
-                            0 => {
-                                super::head_ui(ui, "photos", head(true, "All photos"));
-                            }
-                            1 => {
-                                crate::house::page_title_row(ui, "people", "People", |_| {});
-                            }
-                            _ => {
-                                super::head_ui(ui, "photos", head(false, "Cornwall"));
-                            }
-                        });
+                let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(window, 300.0)).build_ui(move |ui| {
+                    ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                    let rect = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(content, 280.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| match which {
+                        0 => {
+                            super::head_ui(ui, "photos", head(true, "All photos"));
+                        }
+                        1 => {
+                            crate::house::page_title_row(ui, "people", "People", |_| {});
+                        }
+                        _ => {
+                            super::head_ui(ui, "photos", head(false, "Cornwall"));
+                        }
                     });
+                });
                 h.run();
                 h.run();
                 (crate::house::targets(&h.ctx), crate::house::target_sizes(&h.ctx))
@@ -1674,10 +1673,8 @@ mod tests {
         let long = "A very long folder name that would wrap onto three lines in the tree";
         let mut t = sample();
         t.nodes[2].name = long.into();
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(egui::vec2(260.0, 400.0))
-            
-            .build_ui_state(|ui, t: &mut Tree| _ = tree_ui(ui, "t", t), t);
+        let mut h =
+            egui_kittest::Harness::builder().with_size(egui::vec2(260.0, 400.0)).build_ui_state(|ui, t: &mut Tree| _ = tree_ui(ui, "t", t), t);
         h.run();
         let sizes = house::target_sizes(&h.ctx);
         assert!(sizes.get("t:tree:cut:me/Tax").is_some(), "long name not cut: {sizes}");
@@ -1869,7 +1866,6 @@ mod tests {
     fn tall_harness(t: Tree) -> egui_kittest::Harness<'static, Tree> {
         egui_kittest::Harness::builder()
             .with_size(egui::vec2(260.0, 400.0))
-            
             // The scroll to the open row is animated over a few frames.
             .with_max_steps(30)
             .build_ui_state(|ui, t: &mut Tree| _ = tree_list_ui(ui, "t", t, 300.0), t)

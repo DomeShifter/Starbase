@@ -717,10 +717,7 @@ pub(in crate::home) mod tests {
     }
 
     fn menu_ui(home: Home, size: egui::Vec2) -> egui_kittest::Harness<'static, Home> {
-        let mut h = egui_kittest::Harness::builder()
-            .with_size(size)
-            
-            .build_ui_state(move |ui, h: &mut Home| h.left_ui(ui, size.y - 80.0), home);
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(move |ui, h: &mut Home| h.left_ui(ui, size.y - 80.0), home);
         h.run_steps(3);
         h
     }
@@ -923,8 +920,7 @@ pub(in crate::home) mod tests {
     use egui_kittest::kittest::Queryable;
 
     fn row_ui(home: Home) -> egui_kittest::Harness<'static, Home> {
-        let mut h =
-            egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.scope_row(ui, "a", false), home);
+        let mut h = egui_kittest::Harness::builder().build_ui_state(|ui, h: &mut Home| h.scope_row(ui, "a", false), home);
         h.run();
         h
     }
