@@ -1505,8 +1505,9 @@ impl Kanban {
                 if self.board.is_some() {
                     ui.horizontal(|ui| {
                         ui.heading(self.name.strip_suffix(".kanban").unwrap_or(&self.name));
+                        let editable = self.editable();
                         let board = self.board.as_mut().unwrap();
-                        if !self.pending && self.editable() {
+                        if !self.pending && editable {
                             // "Number cards" is a choice for this board: a ticked row in the board's "..." menu.
                             let look = theme::look();
                             let more = match crate::icons::icon("more_vert") {
