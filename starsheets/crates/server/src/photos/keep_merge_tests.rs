@@ -285,6 +285,8 @@ async fn keep_and_undo_through_the_route() {
     let side = std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap();
     assert_eq!(sidecar_meta::read(&side).taken.as_deref(), Some("2019-07-14T18:30:05+01:00"), "the earlier, real taken date");
     assert_eq!(sidecar::read_info(&side).caption, "At the pier");
+    // James 6 Dec: a copy with labels is binned like any other, its labels merged into the kept photo first.
+    assert_eq!(sidecar::read_info(&side).labels, ["sea"], "the labelled copy's labels are on the kept photo");
     assert_eq!(std::fs::read(root.join("ann/Trip/a.jpg")).unwrap(), pic, "the picture itself is never written");
     // Keep binned exactly the other copies (sidecars go with them), never the kept one.
     let binned = g.json["binned"].as_array().unwrap();
@@ -309,6 +311,8 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!((u.json["unbinned"].as_array().map(Vec::len), &u.json["not_unbinned"]), (Some(2), &json!([])), "{}", u.json);
     assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists(), "the copies are back where they were");
     assert!(root.join("ann/Old/a.jpg.xmp").exists(), "with their own sidecars");
+    let old_side = std::fs::read(root.join("ann/Old/a.jpg.xmp")).unwrap();
+    assert_eq!(sidecar::read_info(&old_side).labels, ["sea"], "the restored labelled copy has its labels again");
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "nothing of ours left: the sidecar goes");
 }
 

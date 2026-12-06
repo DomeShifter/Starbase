@@ -180,15 +180,12 @@ def run(s, b, w, tag, seedno):
         return
     names = [p["name"] for p in g["photos"]]
     check(names[0].endswith("-kept.jpg"), f"{pre}: the biggest copy (Kept) is the best copy {names}")
-    # A copy with labels is left unticked on purpose ("Left: has labels", lookalike_route::why_not);
-    # the person ticks it, as the design's "moved 2 to the bin" assumes.
+    # James (6 Dec): a copy with labels is ticked like any other; Keep merges its labels first.
     ci = next((i for i, p in enumerate(g["photos"]) if p["name"].endswith("-caption.jpg")), None)
     cp = g["photos"][ci] if ci is not None else {}
-    check(not cp.get("ticked") and cp.get("why_not") == "Left: has labels", f"{pre}: the labelled copy says 'Left: has labels' ({cp.get('why_not')})")
-    if ci is not None and not cp.get("ticked"):
-        reveal(s, f"look:tick:{gi}:{ci}"); s.click_text(f"look:tick:{gi}:{ci}"); time.sleep(1)
+    check(cp.get("ticked") and not cp.get("why_not"), f"{pre}: the labelled copy is ticked by default ({cp.get('ticked')}, {cp.get('why_not')})")
     gi2, g2 = mine(s, tag)
-    check(g2 is not None and all(p["ticked"] for p in g2["photos"][1:]), f"{pre}: ticking it puts both other copies in the bin list")
+    check(g2 is not None and all(p["ticked"] for p in g2["photos"][1:]), f"{pre}: both other copies are in the bin list")
     time.sleep(2)
     gi, g = mine(s, tag)
     reveal(s, f"look:summary:{gi}")
@@ -242,13 +239,11 @@ def run(s, b, w, tag, seedno):
     st, j = api(s, "GET", f"/api/photos/info/{ids[out['Kept'][1]]}")
     info = j.get("info") or {}
     check(not info.get("caption") and not j.get("details_added"), f"{pre}: Undo: kept copy has no added details ({info.get('caption')!r}, {j.get('details_added')})")
-    # Keep again, then Info of the kept copy (the labelled copy is unticked again after Undo: tick it)
+    # Keep again, then Info of the kept copy (the labelled copy is ticked again after Undo)
     gi, g = mine(s, tag)
     if not check(g is not None, f"{pre}: group listed again for the second Keep"):
         return
     ci = next((i for i, p in enumerate(g["photos"]) if p["name"].endswith("-caption.jpg")), None)
-    if ci is not None and not g["photos"][ci]["ticked"]:
-        reveal(s, f"look:tick:{gi}:{ci}"); s.click_text(f"look:tick:{gi}:{ci}"); time.sleep(1)
     gi, g = mine(s, tag)
     check(all(p["ticked"] for p in g["photos"][1:]), f"{pre}: both other copies ticked for the second Keep")
     reveal(s, f"look:keep:{gi}")

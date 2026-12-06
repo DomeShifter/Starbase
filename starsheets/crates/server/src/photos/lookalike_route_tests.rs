@@ -77,7 +77,7 @@ fn ticks_and_labels() {
     assert_eq!(why_not(false, false, false, false, false, false), Some("Stays: shared with you"));
     assert!(why_not(true, true, false, false, false, false).unwrap().contains("album"));
     assert!(why_not(true, false, true, false, false, false).unwrap().contains("starred"));
-    assert!(why_not(true, false, false, true, false, false).unwrap().contains("labels"));
+    assert_eq!(why_not(true, false, false, true, false, false), None, "labels no longer keep a copy out of the Bin");
     assert!(why_not(true, false, false, false, true, false).unwrap().contains("edited"));
     assert!(why_not(true, false, false, false, false, true).unwrap().contains("shared"));
     assert_eq!(label("smaller", 0), "Smaller copy");
