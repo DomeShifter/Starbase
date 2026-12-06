@@ -182,3 +182,152 @@ fn a_file_from_main_loads_unchanged_and_upgrades() {
     assert_eq!(store.load_json(&path).len(), 3);
     let _ = fs::remove_dir_all(dir);
 }
+
+fn fresh(tag: &str) -> (PathBuf, Store, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("starsheets-up{tag}-{}", random_hex(6)));
+    let store = Store { root: dir.join("a"), keep: 3, spaces: true };
+    let path = store.meta().join("changed.json");
+    (dir, store, path)
+}
+
+/// Journal files beside `path` (any generation) and its `.gen`.
+fn journal_files(path: &Path) -> Vec<String> {
+    let name = path.file_name().unwrap().to_str().unwrap().to_string();
+    let mut v: Vec<String> = fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str().map(str::to_string))
+        .filter(|f| f.starts_with(&format!("{name}.add")) || *f == format!("{name}.gen"))
+        .collect();
+    v.sort();
+    v
+}
+
+/// A line a crash cut off as the very last thing written is skipped; later lines still read.
+#[test]
+fn a_cut_off_last_line_is_skipped() {
+    let (dir, store, path) = fresh("cut");
+    store.append_json(&path, "a", &json!(1)).unwrap();
+    store.append_json(&path, "b", &json!(2)).unwrap();
+    let j = journal_of(&path);
+    let mut bytes = fs::read(&j).unwrap();
+    bytes.extend_from_slice(b"\n[\"c\",{\"by\":\"an");
+    fs::write(&j, bytes).unwrap();
+    let m = store.load_json(&path);
+    assert_eq!(m.len(), 2, "the cut line must not count: {m:?}");
+    assert_eq!((m["a"].clone(), m["b"].clone()), (json!(1), json!(2)));
+    store.append_json(&path, "d", &json!(4)).unwrap();
+    assert_eq!(store.load_json(&path).len(), 3);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Replaying the journal gives the same map as saving the whole file after every change, also
+/// across whole writes the journal's size starts, overwrites of a key, and a fold.
+#[test]
+fn replay_gives_the_same_map_as_a_whole_file_save() {
+    let (d1, journaled, p1) = fresh("rj");
+    let (d2, whole, p2) = fresh("rw");
+    let mut expect = Map::new();
+    for i in 0..4_000u32 {
+        // Every third change overwrites an earlier key.
+        let k = if i % 3 == 2 { format!("k{}", i / 7) } else { format!("k{i}") };
+        let v = json!({"by": format!("u{}", i % 5), "at": i});
+        expect.insert(k.clone(), v.clone());
+        if journaled.append_json(&p1, &k, &v).unwrap() {
+            journaled.save_json_unrelated(&p1, &Value::Object(journaled.load_json(&p1))).unwrap();
+        }
+    }
+    whole.save_json_unrelated(&p2, &Value::Object(expect.clone())).unwrap();
+    assert!(side_gen(&p1).unwrap() >= 1, "the journal was folded at least once");
+    assert_eq!(journaled.load_json(&p1), expect);
+    assert_eq!(whole.load_json(&p2), expect);
+    assert_eq!(journaled.fold_journals().unwrap(), 1);
+    assert_eq!(journaled.load_json(&p1), expect);
+    let _ = (fs::remove_dir_all(d1), fs::remove_dir_all(d2));
+}
+
+/// Start and a clean stop fold every journal in: the file is then exactly what a server without
+/// journals reads (no generation key, no `.gen`, no `.add.*`), through tmp + rename.
+#[test]
+fn folding_leaves_the_plain_format_an_older_version_reads() {
+    let (dir, store) = big(1_000);
+    let ids: Vec<String> = (0..300).map(|i| upload(&store, &format!("f{i}.txt"))).collect();
+    // One whole write too, so the file carries a generation inside.
+    store.save_index(&store.index()).unwrap();
+    let more: Vec<String> = (0..20).map(|i| upload(&store, &format!("m{i}.txt"))).collect();
+    let before = store.load_json(&store.index_path());
+    assert!(!journal_files(&store.index_path()).is_empty());
+    let folded = store.fold_journals().unwrap();
+    eprintln!("card 276: folded {folded} file(s)");
+    assert!(folded >= 1);
+    for path in [store.index_path(), store.meta().join("changed.json")] {
+        assert_eq!(journal_files(&path), Vec::<String>::new(), "{path:?}");
+        assert!(!beside(&path, ".tmp").exists());
+        // An older version reads the file alone.
+        let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert!(raw.get(GEN_KEY).is_none());
+        assert_eq!(raw.as_object().unwrap(), &store.load_json(&path));
+    }
+    let raw: Map<String, Value> = serde_json::from_slice(&fs::read(store.index_path()).unwrap()).unwrap();
+    assert_eq!(raw, before);
+    assert_eq!(raw.len(), 1_320);
+    assert!(ids.iter().chain(&more).all(|id| raw.contains_key(id)));
+    // Nothing left to do on the next start; uploads go on in a fresh generation 0.
+    assert_eq!(store.fold_journals().unwrap(), 0);
+    snap::forget(&store.index_path());
+    let last = upload(&store, "after.txt");
+    assert_eq!(side_gen(&store.index_path()), Some(0));
+    assert_eq!(store.index().len(), 1_321);
+    assert!(store.index().contains_key(&last));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A fold cut off between its rename and removing the journals: the file already holds every
+/// line, the journals are older than it (unread), and the next upload never reuses them.
+#[test]
+fn a_crash_mid_fold_loses_nothing_and_replays_nothing_stale() {
+    let (dir, store, path) = fresh("fold");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    store.append_json(&path, "Y", &json!("B")).unwrap();
+    CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.set(true));
+    store.fold_journals().unwrap();
+    CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.set(false));
+    assert!(journal_at(&path, 0).exists(), "the simulated crash left the journal");
+    assert_eq!(store.load_json(&path).len(), 2);
+    // Someone changes X with a whole write (as a move does), then X's old line must not return.
+    let mut m = store.load_json(&path);
+    m.insert("X".into(), json!("C"));
+    store.save_json_unrelated(&path, &Value::Object(m)).unwrap();
+    store.fold_journals().unwrap();
+    store.append_json(&path, "Z", &json!("D")).unwrap();
+    let m = store.load_json(&path);
+    assert_eq!((m["X"].clone(), m["Y"].clone(), m["Z"].clone()), (json!("C"), json!("B"), json!("D")));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// James rolls back after a crash (no clean stop): the older version reads the file alone, so it
+/// misses the journal's lines and writes the file whole later. Upgrading again, its newer file
+/// wins: no old line is replayed over what the older version changed.
+#[test]
+fn a_rollback_after_a_crash_then_upgrade_replays_nothing_stale() {
+    let (dir, store, path) = fresh("roll");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    store.save_json_unrelated(&path, &Value::Object(store.load_json(&path))).unwrap();
+    store.append_json(&path, "Y", &json!("B")).unwrap();
+    // The older version: plain parse (the generation key is a number, which its readers skip),
+    // one change, whole write (no journal handling), a moment later than the last line.
+    let mut old: Map<String, Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(!old.contains_key("Y"), "documented loss: the older version never sees a journal line");
+    old.remove(GEN_KEY);
+    old.insert("X".into(), json!("C"));
+    fs::write(&path, serde_json::to_vec_pretty(&Value::Object(old)).unwrap()).unwrap();
+    let later = fs::metadata(journal_at(&path, 1)).unwrap().modified().unwrap() + std::time::Duration::from_secs(2);
+    fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+    // Upgraded again: start folds; the older version's file wins.
+    store.fold_journals().unwrap();
+    let m = store.load_json(&path);
+    assert_eq!(m["X"], json!("C"));
+    assert!(!m.contains_key("Y"));
+    assert_eq!(journal_files(&path), Vec::<String>::new());
+    let _ = fs::remove_dir_all(dir);
+}

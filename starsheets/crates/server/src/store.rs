@@ -886,8 +886,18 @@ impl Store {
         if let Some(s) = side_gen(path).filter(|s| *s > file_gen + 1) {
             gens.push(s);
         }
+        // A journal older than the file was written before it, by a server that folded it in or
+        // by one that never read it (an older version after a rollback, a copy put back by hand):
+        // the file wins, so a line is never replayed over a value someone changed since.
+        let file_time = fs::metadata(path).and_then(|m| m.modified()).ok();
         for g in gens {
-            let Ok(j) = fs::read(journal_at(path, g)) else { continue };
+            let jpath = journal_at(path, g);
+            if let (Some(f), Ok(t)) = (file_time, fs::metadata(&jpath).and_then(|m| m.modified()))
+                && t < f
+            {
+                continue;
+            }
+            let Ok(j) = fs::read(&jpath) else { continue };
             for line in j.split(|b| *b == b'\n') {
                 // A line cut short by a crash mid-write is skipped; the next line starts clean.
                 if let Ok(Value::Array(kv)) = serde_json::from_slice::<Value>(line)
@@ -917,6 +927,8 @@ impl Store {
         let generation = match side_gen(path) {
             Some(g) => g,
             None => {
+                // A journal left without its `.gen` (a fold cut off by a crash) is never reused.
+                self.remove_old_journals(path, u64::MAX);
                 set_side_gen(path, 0)?;
                 0
             }
@@ -980,6 +992,36 @@ impl Store {
             self.remove_old_journals(path, n + 1);
         }
         Ok(())
+    }
+
+    /// Folds every journal into its file and leaves the file exactly as a server without
+    /// journals writes it (no generation inside, no `.gen`, no `.add.*`). Run at start and on a
+    /// clean stop (card 276), so an older version put back after a stop reads every entry.
+    /// Callers hold [`LOCK`] and [`crate::spaces::CHANGED_LOCK`] (or nothing else runs yet).
+    /// Atomic: the whole map goes to `<file>.tmp` and is renamed over the file; the journals go
+    /// after the rename (a crash in between leaves them older than the file, so unread).
+    pub fn fold_journals(&self) -> io::Result<usize> {
+        let mut folded = 0;
+        let Ok(dir) = fs::read_dir(self.meta()) else { return Ok(0) };
+        let bases: Vec<PathBuf> = dir
+            .flatten()
+            .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".gen")).map(|b| self.meta().join(b)))
+            .collect();
+        for path in bases {
+            let m = self.load_json(&path);
+            let tmp = beside(&path, ".tmp");
+            fs::write(&tmp, serde_json::to_vec_pretty(&Value::Object(m))?)?;
+            snap::forget(&path);
+            fs::rename(&tmp, &path)?;
+            #[cfg(test)]
+            if CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.get()) {
+                continue;
+            }
+            self.remove_old_journals(&path, u64::MAX);
+            remove_any(&beside(&path, ".gen"));
+            folded += 1;
+        }
+        Ok(folded)
     }
 
     /// Removes the journals of generations before `current` (one normally; more after a crash).

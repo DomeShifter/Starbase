@@ -190,10 +190,12 @@ fn changed_path(store: &Store) -> std::path::PathBuf {
 /// One journal line per change (card 276: it read, parsed and rewrote the whole file, 3 MB in a
 /// big library, on every upload); the whole file is written only when the journal has grown.
 /// Who changed a file decides nobody's access, so the kept permission views stay valid.
+/// Held by every write of changed.json (lines and whole) and by [`Store::fold_journals`].
+pub(crate) static CHANGED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn note_changed(store: &Store, file: &str, username: &str) -> io::Result<()> {
     // Callers need not hold the store lock: a whole write must not drop a line added meanwhile.
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _g = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = changed_path(store);
     if store.append_json(&path, file, &json!({ "by": username, "at": now() as i64 }))? {
         store.save_json_unrelated(&path, &Value::Object(store.load_json(&path)))?;
