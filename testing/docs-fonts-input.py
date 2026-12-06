@@ -101,6 +101,15 @@ def main():
         open_doc(s, b)
         res["pages_carlito"] = pages(s)
         assert res["pages_calibri"] == res["pages_carlito"] and res["pages_calibri"], res
+        # A document whose font Starbase does not have: the box still names it, and the menu says so.
+        c = upload(s, s.unique("Unknown-font") + ".docx", make_docx("Zephyr Quill", "Zephyr Quill"))
+        open_doc(s, c)
+        s.key("ctrl+Home")
+        time.sleep(1)
+        res["box_unknown"] = toolbar(s).get("font")
+        assert res["box_unknown"] == "Zephyr Quill", f"box shows {res['box_unknown']!r}, not the document's font"
+        s.click_xy(*font_box_xy(s))
+        s.need_text("font:document", 10)
         print("RESULT " + json.dumps(res), flush=True)
 
 

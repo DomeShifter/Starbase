@@ -36,3 +36,11 @@ breaks. The desktop program carries them inside it. The web app fetches them fro
 Noto Emoji (monochrome), Copyright The Noto Project Authors, SIL Open Font License 1.1
 (https://github.com/google/fonts, `ofl/notoemoji`), unmodified (the copy egui bundles). Added by
 `bundled_fonts.rs` as the page's emoji fallback.
+
+## web/ (card 283: fetched on demand, never at start)
+
+Word and Google Docs stand-ins, built by `build_web_fonts.py` from google/fonts at one pinned commit
+(each file's sha256 in `web-sources.sha256`). Licence files are the upstream ones, byte for byte:
+Tinos and Cousine (googlefonts/tinos, googlefonts/cousine), Lato, Open Sans, Merriweather, Montserrat,
+Playfair Display, Noto Serif and Gelasio are SIL OFL 1.1 (`web/LICENSE-OFL-*.txt`; Tinos is OFL at
+the pinned commit, not Apache); Roboto Slab is Apache 2.0 (`web/LICENSE-APACHE-RobotoSlab.txt`).
