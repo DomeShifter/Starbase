@@ -8,10 +8,7 @@ element is paused, press again -> it plays; the "viewer:slideshow" target never 
 Run: sb-run-script testing/card287-space-video-input.py --testn <n> --up   (SLOT=<slot>)
 """
 import argparse
-import shutil
-import subprocess
 import sys
-import tempfile
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -24,22 +21,13 @@ NEEDS = {"binds": [], "seed": None, "features": [], "users": ["ada"]}
 PROBE = "() => { const e = document.querySelector('video'); return e ? {paused: e.paused, t: e.currentTime, err: e.error ? e.error.code : 0} : null; }"
 
 
-def make(out: Path) -> dict:
-    with U.setup_phase("make video"):
-        assert shutil.which("ffmpeg"), "no ffmpeg on this box"
-        p = out / "tmp.webm"
-        r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=duration=120:size=320x240:rate=15", "-c:v", "libvpx", "-b:v", "150k", str(p)], capture_output=True)
-        assert r.returncode == 0, r.stderr[-300:]
-        return {"c287.webm": p.read_bytes()}
-
-
 def run(browser, testn, here):
     wrong = []
     with Session(browser, testn=testn, outdir="shots", theme="dark") as s:
         with U.setup_phase("seed and open"):
             s.sign_in("ada")
             folder = s.pg.request.post(f"{s.base}/api/folders?name=C287%20{browser}%20{int(time.time())}").json()["path"]
-            s.pg.request.post(f"{s.base}/api/files?folder={quote(folder)}&name=c287.webm&as_is=1", data=(here / "c287.webm").read_bytes())
+            s.pg.request.post(f"{s.base}/api/files?folder={quote(folder)}&name=c287.webm&as_is=1", data=(here / "fixtures" / "test-pattern-6s.webm").read_bytes())
             s.open("drive", path=f"/?test&dir={quote(folder)}")
             s.hook("home:photos", on=True); time.sleep(2); s.hook("home:photos:enable"); time.sleep(5)
             assert s.wait_for(lambda: (s.snapshot("home.photos.count") or 0) >= 1, secs=120), "not indexed"
@@ -73,12 +61,10 @@ if __name__ == "__main__":
     ap.add_argument("--browser", choices=["chromium", "firefox"], action="append")
     args = ap.parse_args()
     if not args.remote:
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/c287", extra=None, shots_to=str(Path.home() / ".cache/starbase-shots/c287")))
+        fx = Path(__file__).resolve().parent / "fixtures" / "test-pattern-6s.webm"
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/c287", extra={"fixtures/test-pattern-6s.webm": fx.read_bytes()}, shots_to=str(Path.home() / ".cache/starbase-shots/c287")))
     wrong = []
     here = Path(__file__).resolve().parent
-    if not (here / "c287.webm").exists():  # made on the browser box, which has ffmpeg
-        for k, v in make(here).items():
-            (here / k).write_bytes(v)
     for b in args.browser or ["chromium", "firefox"]:
         wrong += run(b, args.testn, Path(__file__).resolve().parent)
     if wrong:
