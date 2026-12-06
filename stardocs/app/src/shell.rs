@@ -621,6 +621,8 @@ pub struct Shell {
     /// Synonyms on double-click (card 239, synonyms.rs).
     pub(crate) synonyms: crate::synonyms::Synonyms,
     fonts: Option<Vec<String>>,
+    /// Fonts the document uses that this app maps to stand-ins, with the revision they were read at (card 283).
+    pub(crate) used_fonts: Option<(u64, Vec<String>)>,
     /// The title being typed over (server documents: the file's name).
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
@@ -1350,6 +1352,7 @@ impl Shell {
                 "rightEndWidth": self.right_end,
             },
             "fontsListed": self.fonts.as_ref().map_or(0, Vec::len),
+            "fontMenu": self.fonts.clone().unwrap_or_default(),
             "versions": {
                 "listed": self.history.list.as_ref().map(Vec::len),
                 "selected": self.history.open.then(|| self.history.selected.clone()),
@@ -1705,7 +1708,16 @@ impl Shell {
         let in_more = &mut self.in_more;
         let right_end = &mut self.right_end;
         let room_seen = &mut self.room;
-        let tools = std::cell::RefCell::new(Tools { app, cur: &cur, fonts: &fonts, custom: &mut self.custom });
+        // The document's other fonts: asked of the engine only when the document changed (its revision), not every frame.
+        let rev = app.session.rev();
+        if self.used_fonts.as_ref().map(|(r, _)| *r) != Some(rev) {
+            let used = app.run("font.missing", json!({})).ok().and_then(|v| v.get("missing").and_then(Value::as_array).cloned()).unwrap_or_default();
+            let names = used.iter().filter_map(|m| m.get("font").and_then(Value::as_str).map(str::to_string)).collect();
+            // The revision is read again after the call: a read that bumped it would otherwise be repeated (and repainted) every frame.
+            self.used_fonts = Some((app.session.rev(), names));
+        }
+        let used: Vec<String> = self.used_fonts.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
+        let tools = std::cell::RefCell::new(Tools { app, cur: &cur, fonts: &fonts, used: &used, custom: &mut self.custom });
         let framed =
             egui::Frame::NONE.fill(chrome_palette().toolbar).corner_radius(24.0).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1941,6 +1953,8 @@ struct Tools<'a> {
     app: &'a mut WordApp,
     cur: &'a Current,
     fonts: &'a [String],
+    /// The document's fonts that this app draws with stand-ins (cached per revision).
+    used: &'a [String],
     custom: &'a mut Option<Color32>,
 }
 
@@ -1994,19 +2008,44 @@ impl Tools<'_> {
             }
             Group::Font => {
                 let fonts = self.fonts;
+                let ctx = ui.ctx().clone();
+                // The fonts the document uses are fetched when they are first needed (card 283).
+                crate::bundled_fonts::ensure(&ctx, &cur.font);
+                for f in self.used {
+                    crate::bundled_fonts::ensure(&ctx, f);
+                }
                 let font = drop_menu(ui, &cur.font, 96.0, |ui| {
                     ui.set_min_width(200.0);
                     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                        // The document's own font, when this app has none by that name.
+                        if let Some(face) =
+                            cur.shown_as.as_deref().filter(|_| !cur.font.is_empty() && crate::bundled_fonts::stand_in(&cur.font).is_none())
+                        {
+                            let line = crate::bundled_fonts::missing_line(&cur.font, face);
+                            let r = ui.add(egui::Button::new(RichText::new(&line).size(14.0).italics()));
+                            target(ui.ctx(), "font:document", r.rect);
+                            if r.clicked() {
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
                         for f in fonts {
-                            if ui.button(RichText::new(f).size(14.0)).clicked() {
+                            let mut r = ui.button(RichText::new(f).size(14.0));
+                            if let Some(tip) = crate::bundled_fonts::tip(f) {
+                                r = r.on_hover_text(tip);
+                            }
+                            target(ui.ctx(), &format!("font:{f}"), r.rect);
+                            if r.clicked() {
+                                crate::bundled_fonts::ensure(&ctx, f);
                                 run(app, "format.font", json!({ "name": f }));
                                 ui.close();
                             }
                         }
                     });
                 });
+                target(ui.ctx(), "toolbar:font", font.rect);
                 match &cur.shown_as {
-                    Some(face) => font.on_hover_text(format!("Font: {} (not installed, shown as {face})", cur.font)),
+                    Some(face) => font.on_hover_text(format!("Font: {} (not available, shown as {face})", cur.font)),
                     None => font.on_hover_text("Font"),
                 };
             }
@@ -2141,7 +2180,7 @@ fn font_names(app: &mut WordApp) -> Vec<String> {
     let v = app.run("font.list", json!({ "all": true })).unwrap_or_default();
     // "families" is every font it can draw; "fonts" only the ones the user added.
     let list = v.get("families").or_else(|| v.get("fonts")).unwrap_or(&v);
-    let mut out: Vec<String> = list
+    let out: Vec<String> = list
         .as_array()
         .map(|a| {
             a.iter()
@@ -2151,9 +2190,8 @@ fn font_names(app: &mut WordApp) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    out.sort_by_key(|s| s.to_lowercase());
-    out.dedup();
-    out
+    // Word and Google Docs fonts by name, weights folded into their family (card 283).
+    crate::bundled_fonts::font_menu(&out, cfg!(target_arch = "wasm32"))
 }
 
 impl Shell {
