@@ -2075,10 +2075,32 @@ impl Home {
 
     // ------------------------------------------------------------ drawing
 
+    /// Card 289: one quiet "Reconnecting…" while loads wait for the server (crate::retrying), and
+    /// "Starbase was updated   Reload" once the server runs a newer build than this page.
+    fn connection_bars(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::message_bar::{reconnecting_bar, updated_bar};
+        let look = crate::theme::look();
+        if self.store.reconnecting() {
+            reconnecting_bar(ctx, look, true);
+            return;
+        }
+        let out = updated_bar(ctx, look, self.store.updated());
+        if out.closed {
+            self.store.dismiss_update();
+        }
+        if out.action_clicked {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().reload();
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         // Photos' folder grid switches the paste catcher on again below; everywhere else it is off.
         self.store.paste_catch(false);
+        self.connection_bars(&ctx);
         #[cfg(target_arch = "wasm32")]
         if self.kanban.is_some() {
             self.kanban_ui(ui);
@@ -2977,5 +2999,136 @@ mod dark_picture_tests {
         assert_eq!(img.pixels[0], crate::theme::card(), "white paper becomes the card colour");
         assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
         assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    //! Card 289: a page open while the server restarts gets its list by itself once the server
+    //! answers again, with one "Reconnecting…" bar meanwhile, and offers a reload after an update.
+    use super::*;
+    use crate::retrying::Retrying;
+    use crate::store::{Done, Store};
+    use egui_kittest::kittest::Queryable;
+    use std::cell::{Cell, RefCell};
+
+    /// A server that can't be reached for the first `down` loads, then answers; `commit` is what
+    /// its build.json says.
+    struct Flaky {
+        down: Cell<u32>,
+        failed: Cell<u32>,
+        commit: RefCell<String>,
+        writes: RefCell<Vec<String>>,
+    }
+
+    impl Store for Flaky {
+        fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
+            self.call_if(ctx, method, url, body, None, done);
+        }
+        fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
+            if method != Method::Get {
+                self.writes.borrow_mut().push(url.to_string());
+            }
+            if url == "build.json" {
+                return done(Ok((200, format!(r#"{{"commit":"{}"}}"#, self.commit.borrow()).into_bytes())));
+            }
+            if self.down.get() > 0 {
+                self.down.set(self.down.get() - 1);
+                self.failed.set(self.failed.get() + 1);
+                return done(Err("the file server can't be reached".into()));
+            }
+            let a = if url == "api/files" {
+                br#"{"files":[{"id":"f1","name":"Budget.xlsx","folder":"","size":10,"modified":1}],"folders":[]}"#.to_vec()
+            } else {
+                b"{}".to_vec()
+            };
+            done(Ok((200, a)))
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+    }
+
+    fn harness(down: u32) -> (egui_kittest::Harness<'static, Home>, Rc<Flaky>, Rc<Cell<f64>>) {
+        let fake = Rc::new(Flaky { down: Cell::new(down), failed: Cell::new(0), commit: RefCell::new("aaa".into()), writes: RefCell::default() });
+        let now = Rc::new(Cell::new(0.0));
+        let clock = now.clone();
+        let store = Retrying::with_clock(fake.clone(), Rc::new(move || clock.get()));
+        let home = Home::with_store(Backend(Rc::new(store)));
+        let h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, home: &mut Home| {
+                home.logic(ui.ctx());
+                home.ui(ui);
+            },
+            home,
+        );
+        (h, fake, now)
+    }
+
+    fn frames(h: &mut egui_kittest::Harness<'static, Home>, n: usize) {
+        for _ in 0..n {
+            h.run();
+        }
+    }
+
+    #[test]
+    fn a_list_that_failed_while_the_server_was_down_comes_by_itself() {
+        let (mut h, fake, now) = harness(4);
+        frames(&mut h, 3);
+        assert!(fake.failed.get() >= 1, "the server was down");
+        assert!(h.state().files.is_empty(), "no list yet");
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 1, "one Reconnecting… bar, however many loads failed");
+        assert!(h.state().error.is_none(), "no red error for a load that is being retried: {:?}", h.state().error);
+        // 1, 2, 4 s… until the server answers.
+        for t in [1.0, 3.0, 7.0, 15.0, 30.0, 45.0] {
+            now.set(t);
+            frames(&mut h, 3);
+        }
+        assert_eq!(fake.down.get(), 0, "every failure was retried");
+        assert!(h.state().files.iter().any(|f| f.name == "Budget.xlsx"), "the list came once the server answered");
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 0, "the bar is gone");
+        assert!(h.state().error.is_none(), "{:?}", h.state().error);
+        assert!(fake.writes.borrow().is_empty(), "loads only: nothing was written");
+    }
+
+    #[test]
+    fn retries_wait_1_2_4_seconds_one_probe_at_a_time() {
+        let (mut h, fake, now) = harness(100);
+        frames(&mut h, 3);
+        let first = fake.failed.get();
+        frames(&mut h, 5);
+        assert_eq!(fake.failed.get(), first, "nothing asked again before 1 s");
+        now.set(1.0);
+        frames(&mut h, 3);
+        assert_eq!(fake.failed.get(), first + 1, "one probe after 1 s");
+        now.set(2.5);
+        frames(&mut h, 3);
+        assert_eq!(fake.failed.get(), first + 1, "then it waits 2 s");
+        now.set(3.0);
+        frames(&mut h, 3);
+        assert_eq!(fake.failed.get(), first + 2);
+    }
+
+    #[test]
+    fn a_newer_build_on_the_server_offers_a_reload() {
+        let (mut h, fake, now) = harness(0);
+        frames(&mut h, 3);
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::UPDATED).count(), 0, "same build: no offer");
+        *fake.commit.borrow_mut() = "bbb".into();
+        now.set(starbase_design::reconnect::VERSION_EVERY + 1.0);
+        frames(&mut h, 3);
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::UPDATED).count(), 1, "the server was updated");
+        h.get_by_label(starbase_design::reconnect::RELOAD);
     }
 }
