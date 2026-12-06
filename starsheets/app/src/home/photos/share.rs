@@ -1,18 +1,18 @@
 //! An album's Share window (shared albums, card #69): the ONE Share window of every app
-//! (`starbase_design::ui::share_dialog`, card 159 step D) with [`Kind::Album`]: the roles Viewer,
-//! Editor and Manager, no General access or public link, and only Managers may change who is in
-//! it (`share_rule::may_set_album_member`, which the server enforces too). Only named people with
-//! an account on this server. The server side is `crates/server/src/photos/shared_albums.rs`
-//! (`POST albums/OWNER/ID/members` with `{"people": {username: role | "remove"}}`: only the
-//! people changed). Photos is always dark, so the window is too.
+//! (`starbase_design::ui::share_dialog`, card 159 step D) with [`Kind::Album`]. A move only: the
+//! roles Viewer, Editor and Manager, the same rule as files (up to your own role, #411), the
+//! album's "Anyone signed in with the link can view" switch with Copy link, and the same two
+//! requests on Done as before (`settings` with the link, `members` with the whole list). Only
+//! named people with an account on this server. The server side is
+//! `crates/server/src/photos/shared_albums.rs`. Photos is always dark, so the window is too.
 
-use serde_json::{Map, Value as Json, json};
+use serde_json::{Value as Json, json};
 use starbase_design::Role;
 use starbase_design::ui::Look;
 use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
 
 use super::Got;
-use super::albums::{Card, Inbox, album_path, get, post_get};
+use super::albums::{Card, Inbox, album_path, get, post, post_get};
 use crate::house;
 use crate::store::Backend;
 
@@ -39,6 +39,18 @@ pub(super) fn my_username() -> String {
     String::new()
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+/// The album's link, `…?app=photos&album=OWNER/ID` (my own album's key is just its id).
+fn album_link(key: &str) -> String {
+    let key = if key.contains('/') { key.to_string() } else { format!("{}/{key}", my_username()) };
+    #[cfg(target_arch = "wasm32")]
+    let base = web_sys::window().and_then(|w| w.location().href().ok()).unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let base = String::new();
+    let base = base.split(['?', '#']).next().unwrap_or("").to_string();
+    format!("{base}?app=photos&album={}", crate::store::enc(&key))
+}
+
 /// The album's answer and the accounts as the window's people: (with access, owner first;
 /// everyone; the owner; my role). An album Manager is [`Role::Owner`] in the shared rules.
 fn people(album: &Json, users: &Json, me: &str) -> (Vec<SharePerson>, Vec<SharePerson>, String, Role) {
@@ -60,10 +72,22 @@ fn people(album: &Json, users: &Json, me: &str) -> (Vec<SharePerson>, Vec<ShareP
     (with, everyone, owner, Role::or_viewer(album["role"].as_str()))
 }
 
-/// The request body for Done: only the people changed.
-fn body(people: &[(String, &'static str)]) -> Json {
-    let map: Map<String, Json> = people.iter().map(|(u, w)| (u.clone(), json!(w))).collect();
-    json!({ "people": map })
+/// The member list Done sends (as before step D): everyone ticked but the owner, the album's
+/// members first in their order, then the people added, in the server's album words.
+fn to_send(d: &ShareDialog, album: &Json) -> Json {
+    let owner = d.owner.clone().unwrap_or_default();
+    let mut names: Vec<String> = album["members"].as_array().into_iter().flatten().filter_map(|m| m["username"].as_str().map(String::from)).collect();
+    for p in &d.people {
+        if !names.contains(&p.username) {
+            names.push(p.username.clone());
+        }
+    }
+    let list: Vec<Json> = names
+        .iter()
+        .filter(|u| **u != owner && d.ticked(u))
+        .filter_map(|u| d.shown_role(u).map(|r| json!([u, Kind::Album.word(Some(r))])))
+        .collect();
+    json!({ "members": list })
 }
 
 impl AlbumShare {
@@ -111,7 +135,8 @@ impl AlbumShare {
         }
         let (with, everyone, owner, you) = people(a, u, &my_username());
         d.owner = Some(owner);
-        d.load(with, everyone, None, you);
+        let link = a["link"].as_bool().unwrap_or(false).then_some(Role::Viewer);
+        d.load(with, everyone, link, you);
     }
 
     /// The server took the changes: say so and close.
@@ -162,15 +187,25 @@ impl AlbumShare {
         starbase_design::typing::consume_escape(ctx);
         match self.out.event.clone() {
             Some(ShareEvent::Close) => self.dialog = None,
-            Some(ShareEvent::Save { people, .. }) => {
+            Some(ShareEvent::Save { .. }) => {
                 let key = self.key.clone();
-                post_get(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&key)), body(&people), move |_| Got::AlbumShared(key));
+                let members = to_send(d, self.album.as_ref().unwrap_or(&Json::Null));
+                post(ctx, store, inbox, &format!("api/photos/albums/{}/settings", album_path(&key)), json!({ "link": d.link.is_some() }));
+                post_get(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&key)), members, move |_| Got::AlbumShared(key));
             }
             Some(ShareEvent::Retry) => {
                 *self = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &d_name(&self.dialog))), key: self.key.clone(), ..AlbumShare::default() };
                 self.fetch(ctx, store, inbox);
             }
-            Some(ShareEvent::CopyLink) | None => {}
+            Some(ShareEvent::CopyLink) => {
+                // The album's address (as before): Photos opens it by OWNER/ID.
+                #[cfg(target_arch = "wasm32")]
+                if let Some(w) = web_sys::window() {
+                    let _ = w.navigator().clipboard().write_text(&album_link(&self.key));
+                }
+                house::toast(ctx, "Link copied");
+            }
+            None => {}
         }
     }
 }
@@ -206,19 +241,23 @@ mod tests {
         assert!(all.iter().any(|p| p.username == "cat" && p.you));
     }
 
-    /// Done sends only the people changed, in the server's album words.
+    /// Done sends the whole member list as before step D: never the owner, nobody removed,
+    /// the album's order kept, the people added after; and the album link as it was loaded.
     #[test]
-    fn done_sends_only_the_people_changed() {
+    fn done_sends_the_whole_member_list_as_before() {
         let mut d = ShareDialog::new(Kind::Album, "Summer");
-        let (with, all, owner, you) = people(&album(), &users(), "ann");
+        let mut a = album();
+        a["link"] = json!(true);
+        let (with, all, owner, you) = people(&a, &users(), "ann");
         d.owner = Some(owner);
-        d.load(with, all, None, you);
+        d.load(with, all, a["link"].as_bool().unwrap().then_some(Role::Viewer), you);
+        assert_eq!(d.link, Some(Role::Viewer), "the link switch loads on");
         d.set("bob", Some(Role::Owner));
         d.set("cat", None);
         d.toggle("dan");
-        let Some(ShareEvent::Save { people, link }) = d.changes() else { panic!("no save") };
-        assert_eq!(link, None);
-        assert_eq!(body(&people), json!({"people": {"bob": "manager", "cat": "remove", "dan": "editor"}}));
+        assert!(matches!(d.changes(), Some(ShareEvent::Save { link: None, .. })));
+        assert_eq!(to_send(&d, &a), json!({"members": [["bob", "manager"], ["dan", "editor"]]}));
+        assert!(album_link("ann/1").starts_with("?app=photos&album=ann"), "{}", album_link("ann/1"));
     }
 
     /// Esc closes the Share window (always a way back) and uses the key up, so the album page
