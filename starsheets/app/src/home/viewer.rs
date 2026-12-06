@@ -2438,7 +2438,7 @@ mod tests {
         let mut pm = PhotoMode::default();
         pm.pics.push(super::super::photos::Pic { id: "p1".into(), name: "one".into(), media: media.into(), ..Default::default() });
         pm.viewer = Some(Viewer::new(0, 1));
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
             |u, (pm, store): &mut (PhotoMode, Backend)| {
                 ui(pm, &u.ctx().clone(), store);
             },

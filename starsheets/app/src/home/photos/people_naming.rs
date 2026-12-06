@@ -304,7 +304,7 @@ mod tests {
         p.alb.ppl.named = vec![me.clone(), card("p2", "Sam", 9)];
         p.alb.ppl.text = "Pp".into();
         p.alb.ppl.focus = true;
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(
             move |ui, p: &mut PhotoMode| {
                 let ctx = ui.ctx().clone();
                 p.name_box(ui, &ctx, &store, &me, None, &["name field"]);
