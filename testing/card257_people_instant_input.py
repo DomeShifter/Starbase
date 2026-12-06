@@ -99,7 +99,7 @@ def main():
             gone = 0
             for _ in range(15):  # watch 1.5 s: the name must never blink away when the reply lands
                 gone += name not in [c["name"] for c in cards().values()]; time.sleep(0.1)
-            rec(f"{tag} N: name kept after the reply", gone == 0 and any(c.get("name") == name for c in api().values()), (ins(), "missing samples", gone))
+            rec(f"{tag} N: name kept after the reply", gone == 0 and any(c.get("name") == name for c in api().values()), (ins(), "missing samples", gone, "stale reads dropped", ins().get("stale")))
             # M. merge two (the first two not-named)
             open_unnamed(0)
             c0 = {i: dict(c) for i, c in cards().items()}
@@ -128,7 +128,9 @@ def main():
             release(); s.wait_for(lambda: ins().get("pending") == 0, 20); time.sleep(1)
             # F. a refused merge is undone
             s.pg.unroute("**/api/photos/people/**"); s.pg.route("**/api/photos/people/**", hold(0, fail="Face recognition is busy"))
-            open_unnamed(0); before = {i: c["count"] for i, c in cards().items()}; srv0 = {i: c["count"] for i, c in api().items()}
+            srv0 = {i: c["count"] for i, c in api().items()}
+            s.wait_for(lambda: {i: c["count"] for i, c in cards().items()} == srv0, 20)  # the read after R's answer has landed
+            open_unnamed(0); before = {i: c["count"] for i, c in cards().items()}
             click("people:also"); s.wait_for(lambda: mg().get("open") and not mg().get("loading"), 20)
             tiles = mg().get("tiles") or []; pick = next((i for i, t in enumerate(tiles) if not t.get("name")), None)
             click(f"people:pick:{pick}"); click("people:merge-go", settle=0.2)
@@ -148,12 +150,16 @@ def main():
             if "person:0" not in tg():
                 if "photos:menu:view:people" not in tg() and "photos:menu" in tg(): click("photos:menu"); time.sleep(1)  # narrow window: the pages sit in the Menu drawer
                 click("People") if "People" in tg() else click("photos:menu:view:people")
-            s.wait_for(lambda: "person:0" in tg(), 30); time.sleep(2)
+            s.wait_for(lambda: "person:0" in tg(), 30)
+            if "photos:menu:view:people" in tg():  # narrow window: the Menu drawer stays open over the list; a click beside it only closes it
+                s.pg.keyboard.press("Escape"); s.wait_for(lambda: "photos:menu:view:people" not in tg(), 10)
+            s.wait_for(lambda: {i: c["count"] for i, c in cards().items()} == {i: c["count"] for i, c in api().items()}, 20)
             rec(f"{tag} reload matches the server", {i: c["count"] for i, c in cards().items()} == {i: c["count"] for i, c in api().items()}, (len(cards()), len(api())))
             # smoke: wheel, click into a card
             r = tg().get("person:0")
-            if r: s.pg.mouse.move(r[0], r[1]); s.pg.mouse.wheel(0, 300); time.sleep(0.5)
-            time.sleep(1); click("person:0"); rec(f"{tag} smoke: a card opens", s.wait_for(lambda: "people:back" in tg(), 10), "")
+            if r: s.pg.mouse.move(r[0], r[1]); s.pg.mouse.wheel(0, 300)
+            s.wait_for(lambda: "person:0" in tg() and "photos:menu:view:people" not in tg(), 10)
+            click("person:0"); rec(f"{tag} smoke: a card opens", s.wait_for(lambda: "people:back" in tg(), 10), ("person:0 at", tg().get("person:0"), "drawer open", "photos:menu:view:people" in tg(), "open", (pp().get("page") or {}).get("tab")))
             click("people:back"); time.sleep(1)
     print(f"{sum(res)}/{len(res)} PASS", flush=True)
     sys.exit(0 if res and all(res) else 1)

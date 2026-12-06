@@ -304,6 +304,9 @@ pub(super) enum Got {
     Error(String),
     /// The album or place list (albums.rs), and one opened.
     Cards(albums::Tab, Json),
+    /// A People read tagged with the change count when it was sent (people_instant.rs): dropped
+    /// if a change came after it.
+    PeopleRead(u32, Box<Got>),
     /// Every picture with a position, for the Places map (map.rs).
     Map(Json),
     /// A person's pictures, for their search chip (search.rs).
@@ -1031,8 +1034,14 @@ impl PhotoMode {
         let mut got = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
         got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for g in got {
+            let g = match g {
+                Got::PeopleRead(sent, _) if self.alb.ppl.instant.is_stale(sent) => continue,
+                Got::PeopleRead(_, inner) => *inner,
+                g => g,
+            };
             match g {
                 Got::Background(v) => self.bg = v,
+                Got::PeopleRead(..) => {} // unwrapped above
                 Got::Cards(albums::Tab::People, _) if self.alb.ppl.instant.busy() => {}
                 Got::Cards(t, v) => {
                     self.alb.take_cards(t, &v);

@@ -323,7 +323,8 @@ impl PhotoMode {
                 args.push(format!("questions={qwant}"));
             }
             let url = if args.is_empty() { "api/photos/people".to_string() } else { format!("api/photos/people?{}", args.join("&")) };
-            super::albums::get(ctx, store, &self.library_inbox, &url, |v| Got::Cards(Tab::People, v));
+            let sent = self.alb.ppl.instant.era();
+            super::albums::get(ctx, store, &self.library_inbox, &url, move |v| Got::PeopleRead(sent, Box::new(Got::Cards(Tab::People, v))));
         }
     }
 
@@ -333,7 +334,10 @@ impl PhotoMode {
         self.people_boot(ctx, store);
         if let (Some(id), Some(c)) = (id, self.alb.open.as_mut()) {
             c.id = id.clone();
-            super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}"), move |v| Got::Opened(Tab::People, id, v));
+            let sent = self.alb.ppl.instant.era();
+            super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}"), move |v| {
+                Got::PeopleRead(sent, Box::new(Got::Opened(Tab::People, id, v)))
+            });
         }
     }
 

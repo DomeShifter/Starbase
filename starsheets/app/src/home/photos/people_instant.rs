@@ -26,12 +26,16 @@ pub enum Settled {
 #[derive(Default)]
 pub struct Instant {
     pending: u32,
+    /// Bumped by every change: a People read started before the latest change is stale.
+    era: u32,
     snap: Option<Snap>,
     failed: Option<String>,
     /// Test hook: how many changes were shown before their answer, and refused ones.
     pub shown: u32,
     pub undone: u32,
     pub last_failed: String,
+    /// Test hook: People reads dropped because a change came after they were sent.
+    pub stale: u32,
 }
 
 impl Instant {
@@ -47,7 +51,23 @@ impl Instant {
             self.failed = None;
         }
         self.pending += 1;
+        self.era += 1;
         self.shown += 1;
+    }
+
+    /// Tag for a People read going out now.
+    pub fn era(&self) -> u32 {
+        self.era
+    }
+
+    /// Whether a People read sent at `sent` must be dropped: a change is still out, or one came
+    /// after it was sent (its answer would put back the screen from before that change).
+    pub fn is_stale(&mut self, sent: u32) -> bool {
+        let stale = self.pending > 0 || sent < self.era;
+        if stale {
+            self.stale += 1;
+        }
+        stale
     }
 
     /// A call answered (`err`: why it was refused). Replies may come in any order.
@@ -80,7 +100,7 @@ impl Instant {
 
     #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
     pub fn test_state(&self) -> Json {
-        json!({"pending": self.pending, "shown": self.shown, "undone": self.undone, "last_failed": self.last_failed})
+        json!({"pending": self.pending, "shown": self.shown, "undone": self.undone, "last_failed": self.last_failed, "stale": self.stale})
     }
 }
 
@@ -157,6 +177,18 @@ mod tests {
     fn an_answer_with_nothing_out_just_reads_the_server() {
         let mut i = Instant::default();
         assert_eq!(i.answer(None).unwrap().0, Settled::Done(None));
+    }
+
+    #[test]
+    fn a_read_sent_before_a_change_is_dropped_even_after_it_settles() {
+        let mut i = Instant::default();
+        let old = i.era();
+        i.begin(Snap::default);
+        assert!(i.is_stale(old), "busy");
+        i.answer(None).unwrap();
+        assert!(i.is_stale(old), "answered after the change settled: still the old list");
+        assert!(!i.is_stale(i.era()), "the read sent after the answer counts");
+        assert_eq!(i.stale, 2);
     }
 
     #[test]
