@@ -1003,10 +1003,8 @@ impl Store {
     pub fn fold_journals(&self) -> io::Result<usize> {
         let mut folded = 0;
         let Ok(dir) = fs::read_dir(self.meta()) else { return Ok(0) };
-        let bases: Vec<PathBuf> = dir
-            .flatten()
-            .filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".gen")).map(|b| self.meta().join(b)))
-            .collect();
+        let bases: Vec<PathBuf> =
+            dir.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".gen")).map(|b| self.meta().join(b))).collect();
         for path in bases {
             let m = self.load_json(&path);
             let tmp = beside(&path, ".tmp");
