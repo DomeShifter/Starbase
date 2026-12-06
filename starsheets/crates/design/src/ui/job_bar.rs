@@ -119,7 +119,16 @@ pub fn job_words(
                 format!("You can keep using {app}. The list updates at the end.")
             };
             let progress = if total == 0 { 0.0 } else { done as f32 / total as f32 };
-            JobBar { state, title, detail: Some(detail), warn: false, action: Some("Cancel".into()), progress: Some(progress), refused: vec![], sweep: false }
+            JobBar {
+                state,
+                title,
+                detail: Some(detail),
+                warn: false,
+                action: Some("Cancel".into()),
+                progress: Some(progress),
+                refused: vec![],
+                sweep: false,
+            }
         }
         JobState::Cancelled => {
             let stayed = total.saturating_sub(moved);
@@ -129,7 +138,16 @@ pub fn job_words(
                 JobKind::Restore => format!("{} {noun} are back. {} are still in the Bin.", thousands(moved), thousands(stayed)),
             };
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
-            JobBar { state, title: "Cancelled".into(), detail: Some(detail), warn: false, action: undo, progress: None, refused: vec![], sweep: false }
+            JobBar {
+                state,
+                title: "Cancelled".into(),
+                detail: Some(detail),
+                warn: false,
+                action: undo,
+                progress: None,
+                refused: vec![],
+                sweep: false,
+            }
         }
         JobState::Finished => {
             let title = match kind {
@@ -193,7 +211,14 @@ pub fn big_move_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u
             BigKind::Copy => bar(JobState::Finished, format!("{name} copied to {to}"), None, None, None, false),
             BigKind::Back => bar(JobState::Finished, format!("{name} is back in {to}"), None, None, None, false),
         },
-        "cancelled" => bar(JobState::Cancelled, "Cancelled".into(), Some(format!("Nothing was {}.", if kind == BigKind::Copy { "copied" } else { "moved" })), None, None, false),
+        "cancelled" => bar(
+            JobState::Cancelled,
+            "Cancelled".into(),
+            Some(format!("Nothing was {}.", if kind == BigKind::Copy { "copied" } else { "moved" })),
+            None,
+            None,
+            false,
+        ),
         _ => {
             let title = match kind {
                 BigKind::Move => format!("Moving {name} to {to}"),
@@ -238,11 +263,19 @@ pub fn big_move_failure(kind: BigKind, name: &str, to: &str, message: &str, byte
         (format!("Couldn't {} {name}: ", if kind == BigKind::Copy { "copy" } else { "move" }), " Nothing was moved.".to_string())
     };
     if message.starts_with("Not enough space") {
-        let t = if back { format!("there isn't enough free space to put {name} back. It needs {}.{stays}", gb_words(bytes)) } else { format!("there isn't enough free space. It needs {}.{stays}", gb_words(bytes)) };
+        let t = if back {
+            format!("there isn't enough free space to put {name} back. It needs {}.{stays}", gb_words(bytes))
+        } else {
+            format!("there isn't enough free space. It needs {}.{stays}", gb_words(bytes))
+        };
         return (format!("{lead}{t}"), false);
     }
     if message.contains("keeps changing") {
-        let t = if back { format!("files in it kept changing while it was put back.{stays}") } else { format!("files in it kept changing during the move.{stays}") };
+        let t = if back {
+            format!("files in it kept changing while it was put back.{stays}")
+        } else {
+            format!("files in it kept changing during the move.{stays}")
+        };
         return (format!("{lead}{t}"), !back);
     }
     (if message.is_empty() { format!("{lead}something went wrong.{stays}") } else { message.to_string() }, !back)

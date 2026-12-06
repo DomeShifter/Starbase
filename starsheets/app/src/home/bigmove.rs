@@ -158,7 +158,10 @@ impl Home {
             if job.phase == "failed" {
                 let (text, retry) = starbase_design::ui::big_move_failure(s.kind, &s.name, &s.to, &job.message, job.bytes);
                 let until = starbase_design::ui::Message::new(now, "big-move", &text, retry.then_some("Try again")).until;
-                self.big_message = Some((starbase_design::ui::Message { text, action: retry.then(|| "Try again".to_string()), owner: "drive".into(), until }, s.clone()));
+                self.big_message = Some((
+                    starbase_design::ui::Message { text, action: retry.then(|| "Try again".to_string()), owner: "drive".into(), until },
+                    s.clone(),
+                ));
                 self.big = None;
                 self.refresh(ctx);
                 return;
@@ -234,7 +237,11 @@ mod tests {
 
     #[test]
     fn a_status_answer_drives_the_bar_and_a_reload_is_still_running() {
-        let mut j = BigJob { start: BigStart { name: "Big".into(), to: "Games".into(), ..Default::default() }, phase: "waiting".into(), ..Default::default() };
+        let mut j = BigJob {
+            start: BigStart { name: "Big".into(), to: "Games".into(), ..Default::default() },
+            phase: "waiting".into(),
+            ..Default::default()
+        };
         j.update(&serde_json::json!({"job": "a1", "state": "counting", "bytes": 0, "done": 0}));
         assert!(j.running());
         assert_eq!(j.bar().detail.as_deref(), Some("Counting\u{2026}"));

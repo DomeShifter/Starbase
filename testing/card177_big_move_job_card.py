@@ -48,9 +48,9 @@ def run(browser, width, theme, testn):
             time.sleep(1.5)
 
         show(WORK)
-        row = s.wait_for(lambda: next((f for f in files() if f.get("name") == name and f.get("rect")), None) or next((k for k in tg() if name in k), None), secs=15)
-        ok("the folder row is listed", row, [k for k in tg()][:10])
-        key = next((k for k in tg() if k.startswith("row:") and name in k), None)
+        row = s.wait_for(lambda: f"item:{name}" in tg(), secs=15)
+        ok("the folder row is listed", row, list(tg())[:10])
+        key = f"item:{name}" if row else None
         if key:
             s.click_text(key)
         else:
