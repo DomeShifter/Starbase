@@ -685,3 +685,120 @@ pub(crate) fn move_killed_at(store: &Store, url: &str, (steps, mid, _): (usize, 
     store.recover_transfers();
     assert_eq!(store.load_transfers()[&id]["state"], "closed");
 }
+
+/// Big2 and Big3 next to the fixture's A/Big, 30 small files each.
+fn three_big(dir: &Path, s: &Store) {
+    for n in 2..=4 {
+        fs::create_dir_all(dir.join(format!("A/Big{n}/sub"))).unwrap();
+        for i in 0..30 {
+            fs::write(dir.join(format!("A/Big{n}/sub/f{i}.txt")), vec![b'x'; 1000]).unwrap();
+        }
+    }
+    s.synced_index().unwrap();
+}
+
+/// Card 177 B3: the limit is for the whole server, not per person. Two people's moves hold the
+/// two places, so a third person's move waits ("waiting", and its job list says so) and starts
+/// by itself when one ends, before a fourth that came later.
+#[test]
+fn b3_a_third_move_waits_for_anyone_and_starts_by_itself_in_turn() {
+    let (dir, s) = fixture(30);
+    let s = &s;
+    three_big(&dir, s);
+    // The test's own calls are the default person; bob is someone else.
+    let go = |from: &str, who: &str| {
+        set(s, paused());
+        begin(s, &format!("folders/move?path=A/{from}&to=B&who={who}")).1
+    };
+    let bobs = |id: &str| call(s, "GET", &format!("transfers/{id}?who=bob")).1["state"].as_str().unwrap_or("").to_string();
+    let until = |id: &str, want: &str| {
+        let t = Instant::now();
+        while bobs(id) != want {
+            assert!(t.elapsed() < Duration::from_secs(60), "bob's move never got to {want}: {}", bobs(id));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    let (a, b) = (go("Big", ""), go("Big2", "bob"));
+    wait_copying(s, &a);
+    until(&b, "copying");
+    let c = go("Big3", "");
+    std::thread::sleep(Duration::from_millis(300));
+    let d = go("Big4", "");
+    std::thread::sleep(Duration::from_millis(300));
+    let mine = call(s, "GET", "transfers").1;
+    let state = |id: &str| mine.as_array().unwrap().iter().find(|v| v["job"] == id).map(|v| v["state"].clone());
+    assert_eq!((state(&c), state(&d)), (Some(json!("waiting")), Some(json!("waiting"))), "mine wait while bob's runs: {mine}");
+    resume(&a);
+    assert_eq!(wait(s, &a)["state"], "done");
+    wait_copying(s, &c);
+    assert_eq!(status(s, &d)["state"], "waiting", "the earlier waiting move goes first");
+    for id in [&b, &c] {
+        resume(id);
+    }
+    wait_copying(s, &d);
+    resume(&d);
+    until(&b, "done");
+    for id in [&c, &d] {
+        assert_eq!(wait(s, id)["state"], "done");
+    }
+    assert!(dir.join("B/Big4/sub/f29.txt").exists() && !dir.join("A/Big4").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 177 B3: a move still waiting for its turn when the server stops is started again at the
+/// restart (nothing of it had been copied), instead of failing with "The server restarted".
+#[test]
+fn b3_a_waiting_move_starts_again_after_a_restart() {
+    let (dir, s) = fixture(30);
+    let s = &s;
+    three_big(&dir, s);
+    let go = |from: &str| {
+        set(s, paused());
+        begin(s, &format!("folders/move?path=A/{from}&to=B")).1
+    };
+    let (a, b) = (go("Big"), go("Big2"));
+    wait_copying(s, &a);
+    wait_copying(s, &b);
+    let c = go("Big3");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(status(s, &c)["state"], "waiting");
+    // The process "dies" while c waits: its thread just stops, its record stays as it was.
+    {
+        let runs = lock(&RUNS);
+        let run = runs.get(&c).unwrap();
+        lock(&run.knobs).killed = true;
+        run.cancel.store(true, Relaxed);
+    }
+    wait_gone(&c);
+    for id in [&a, &b] {
+        resume(id);
+        assert_eq!(wait(s, id)["state"], "done");
+    }
+    {
+        let _g = lock(&LOCK);
+        s.recover_transfers();
+    }
+    let v = wait(s, &c);
+    assert_eq!(v["state"], "done", "started again after the restart: {v}");
+    assert!(dir.join("B/Big3/sub/f29.txt").exists() && !dir.join("A/Big3").exists());
+    assert!(hidden_left(&dir.join("B")).is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Card 177 B3: a move that had started copying when the server stopped is still rolled back
+/// (only a move that never started is started again).
+#[test]
+fn b3_a_move_cut_off_mid_copy_is_not_started_again() {
+    let (dir, store) = fixture(40);
+    set(&store, Knobs { kill_at_file: Some(10), ..Default::default() });
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    wait_gone(&id);
+    {
+        let _g = lock(&LOCK);
+        store.recover_transfers();
+    }
+    let v = status(&store, &id);
+    assert_eq!(v["state"], "failed", "{v}");
+    assert!(dir.join("A/Big/sub/f39.txt").exists() && !dir.join("B/Big").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
