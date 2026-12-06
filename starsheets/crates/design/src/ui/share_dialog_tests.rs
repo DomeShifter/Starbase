@@ -320,3 +320,85 @@ fn password_expiry_and_remove_password_are_sent_only_when_set() {
     d.public.as_mut().unwrap().remove_password = true;
     assert_eq!(d.public_change().unwrap().password.as_deref(), Some(""), "removing a password sends an empty one");
 }
+
+// Card 159 step D: Photos albums use this one window with the album roles and no General access.
+/// Ann owns the album; Bob is a Manager, Cat an Editor, Dan a Viewer; Eve has no access.
+fn album(you: Role, me: &str) -> ShareDialog {
+    let mut d = ShareDialog::new(Kind::Album, "Summer 2026");
+    d.owner = Some("ann".into());
+    let with = vec![p("ann", Some(Role::Owner)), p("bob", Some(Role::Owner)), p("cat", Some(Role::Editor)), p("dan", Some(Role::Viewer))];
+    let all = ["ann", "bob", "cat", "dan", "eve"]
+        .iter()
+        .map(|u| {
+            let mut x = p(u, None);
+            x.you = *u == me;
+            x
+        })
+        .collect();
+    d.load(with, all, None, you);
+    d
+}
+
+#[test]
+fn album_offers_viewer_editor_manager_and_no_general_access() {
+    for look in [&Look::DARK, &Look::LIGHT] {
+        for size in [vec2(1280.0, 800.0), vec2(640.0, 480.0)] {
+            let mut h = harness(album(Role::Owner, "ann"), size, look);
+            assert!(h.query_by_label("General access").is_none(), "no General access for albums at {size:?}");
+            assert!(h.query_by_label("Link settings").is_none(), "no Link settings for albums");
+            assert!(h.query_by_label("Copy link").is_none(), "no Copy link for albums");
+            assert!(h.query_by_label("Public link").is_none(), "no public link for albums");
+            assert!(h.query_by_label(ALBUM_HINT).is_some(), "the album roles explained under the title");
+            assert!(h.query_by_label("Owner (always has access)").is_some(), "the album's owner has the lock");
+            assert!(h.query_by_label("Share with Bob").is_some(), "a Manager member is not the owner: has a tick");
+            let out = &h.state().1;
+            assert!(out.general.is_none() && out.link_settings.is_none() && out.copy.is_none());
+            assert_eq!(out.rows[0].0, "ann", "owner on top");
+            // Open Eve's role menu: Viewer, Editor, Manager.
+            let eve = out.rows.iter().find(|r| r.0 == "eve").unwrap().2.center();
+            click(&mut h, eve);
+            let words: Vec<&str> = h.state().1.options.iter().filter(|o| o.0 == "eve").map(|o| o.1).collect();
+            assert_eq!(words, ["viewer", "editor", "manager"], "album roles in Eve's menu");
+            for w in ["Viewer", "Editor", "Manager"] {
+                assert!(h.query_by_label(w).is_some(), "{w} offered");
+            }
+            assert!(h.query_by_label("Can change").is_none() && h.query_by_label("Can comment").is_none(), "no file roles");
+        }
+    }
+}
+
+#[test]
+fn album_manager_saves_album_words_and_never_the_owner() {
+    let mut d = album(Role::Owner, "bob");
+    d.toggle("eve");
+    d.set("eve", Some(Role::Owner));
+    d.set("dan", Some(Role::Editor));
+    d.set("cat", None);
+    d.set("ann", None);
+    assert!(!d.may_edit("ann"), "nobody changes the album's owner");
+    assert!(d.may_edit("bob"), "a Manager may change another Manager");
+    let (people, link) = save(d.changes());
+    assert_eq!(people, [("cat".to_string(), "remove"), ("dan".to_string(), "editor"), ("eve".to_string(), "manager")]);
+    assert_eq!(link, None, "albums never send General access");
+    let (_, undo) = d.saved();
+    assert_eq!(save(Some(undo)).0, [("cat".to_string(), "editor"), ("dan".to_string(), "viewer"), ("eve".to_string(), "remove")]);
+}
+
+#[test]
+fn album_viewer_and_editor_see_no_share_controls() {
+    for (you, me) in [(Role::Viewer, "dan"), (Role::Editor, "cat")] {
+        let mut d = album(you, me);
+        d.toggle("eve");
+        d.set("dan", Some(Role::Editor));
+        assert!(d.changes().is_none(), "{you:?} changes nothing");
+        let h = harness(album(you, me), vec2(1280.0, 800.0), &Look::DARK);
+        assert!(h.query_by_label(ALBUM_NOT_YOURS).is_some(), "{you:?} told only Managers share");
+        for u in ["Bob", "Cat", "Dan", "Eve"] {
+            assert!(h.query_by_label(&format!("Share with {u}")).is_none(), "{you:?}: no tick for {u}");
+            assert!(h.query_by_label(&format!("Access for {u}")).is_none(), "{you:?}: no role menu for {u}");
+        }
+        assert!(h.query_by_label("Done").is_none(), "{you:?}: no Done");
+        assert!(h.query_by_label("Close").is_some(), "{you:?}: a way out");
+        assert!(h.state().1.rows.is_empty(), "{you:?} doesn't see who else is in the album");
+    }
+}

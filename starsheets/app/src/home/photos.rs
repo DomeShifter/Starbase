@@ -334,6 +334,8 @@ pub(super) enum Got {
     /// accounts on this server.
     AlbumMembers(String, Json),
     AlbumUsers(Json),
+    /// The album's sharing was saved (album OWNER/ID).
+    AlbumShared(String),
     /// The album made to share several pictures (card 127 step 10).
     ShareNew(Json),
     /// An album changed: ask again.
@@ -1060,6 +1062,10 @@ impl PhotoMode {
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
                 Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
+                Got::AlbumShared(key) => {
+                    self.alb.share.saved(ctx, &key);
+                    self.alb.changed(ctx, store, &self.library_inbox);
+                }
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Looks(f, v) => self.dups.look.take(&f, &v),

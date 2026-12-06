@@ -4,7 +4,8 @@
 //! a few seconds after a click or tap. Sheets, Docs, Slides, Drive and Photos albums all use this.
 //!
 //! Photos albums are the one exception: only an album's Managers may share it, because the
-//! server refuses `members` changes from anyone else (server photos/shared_albums.rs, `change`).
+//! server refuses `members` changes from anyone else (server photos/shared_albums.rs, `change`,
+//! with [`may_set_album_member`]).
 //!
 //! Who may change WHAT in sharing (card 159 step A0, with card 164, James 2026-12-01) is decided
 //! here too, with no egui, so the server enforces the same rule the apps show: [`may_share`],
@@ -51,8 +52,8 @@ pub fn button(you: Role, available: bool) -> crate::header::Share {
     crate::header::Share { enabled: can_share(you.word()) && available, shared_with: None }
 }
 
-/// Anyone who can change an item may share it (files and folders: "Can change"; albums:
-/// "Can add photos" and "Can manage"). Viewers and commenters may not.
+/// Anyone who can change a file or folder ("Can change") may share it. Viewers and commenters
+/// may not. Albums are stricter: [`may_set_album_member`].
 pub fn may_share(you: Role) -> bool {
     you >= Role::Editor
 }
@@ -107,6 +108,19 @@ pub fn may_set_person(you: Role, from: Option<Role>, to: Option<Role>) -> Result
         return Err(ABOVE_YOU);
     }
     Ok(())
+}
+
+/// An album's member list (card 159 step D): only its Managers (an owner here, [`Role::Owner`])
+/// share; Editors add and remove pictures but never change who is in the album. A Manager gives
+/// people up to Manager and never changes the album's owner (checked by the caller).
+pub fn may_set_album_member(you: Role, from: Option<Role>, to: Option<Role>) -> Result<(), &'static str> {
+    if from == to {
+        return Ok(());
+    }
+    if you < Role::Owner {
+        return Err(NOT_YOURS);
+    }
+    may_set_person(you, from, to)
 }
 
 /// May `you` change General access ("anyone with an account here") from `from` to `to`
@@ -177,5 +191,17 @@ mod tests {
         assert_eq!(may_set_general(Editor, None, Some(Editor)), Ok(()));
         assert_eq!(may_set_general(Viewer, None, Some(Viewer)), Err(NOT_YOURS));
         assert!(may_share(Editor) && may_share(Owner) && !may_share(Commenter));
+    }
+
+    #[test]
+    fn only_album_managers_change_the_member_list() {
+        use Role::*;
+        for you in [Viewer, Editor] {
+            assert_eq!(may_set_album_member(you, None, Some(Viewer)), Err(NOT_YOURS), "{you:?}");
+            assert_eq!(may_set_album_member(you, Some(Viewer), None), Err(NOT_YOURS), "{you:?}");
+            assert_eq!(may_set_album_member(you, Some(Editor), Some(Editor)), Ok(()), "unchanged is fine");
+        }
+        assert_eq!(may_set_album_member(Owner, None, Some(Owner)), Ok(()));
+        assert_eq!(may_set_album_member(Owner, Some(Editor), None), Ok(()));
     }
 }

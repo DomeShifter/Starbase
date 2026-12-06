@@ -1,0 +1,1 @@
+Photos albums now use the same Share window as Docs, Sheets and Drive, with the album roles Viewer, Editor and Manager and no General access. Only Managers can change who is in an album (the server now refuses Editors too).

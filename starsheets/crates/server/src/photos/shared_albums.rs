@@ -240,8 +240,8 @@ fn set_added(al: &mut Value, file: &str, who: Option<&str>) {
 /// own it). Either a per-person diff `{"people": {username: "viewer" | "editor" | "manager" |
 /// "remove"}}` (card 159: only the people named change) or the whole list `{"members":
 /// [[username, role]]}` (the apps' old request: everyone left out is removed). Same rules as
-/// files (`starbase_design::share_rule`): "Can add photos" (editor) and up may share, up to
-/// their own role, never the owner, never someone above them. A deleted account never blocks a
+/// files, but only Managers share (`starbase_design::share_rule::may_set_album_member`, card 159
+/// step D): never the owner, never someone above them. A deleted account never blocks a
 /// save: it is left as it was and named in the second list.
 fn new_members(a: &App, owner: &str, you: Role, mine: bool, al: &Value, b: &Value) -> Result<(Vec<Value>, Vec<String>), Response<Body>> {
     use starbase_design::share_rule;
@@ -280,7 +280,7 @@ fn new_members(a: &App, owner: &str, you: Role, mine: bool, al: &Value, b: &Valu
         // removes everyone left out (an Editor's old-style save must not 403 on a ghost Manager).
         let ghost_out = to.is_none() && !users.contains(&u);
         if !ghost_out {
-            share_rule::may_set_person(you.shared(), from.map(Role::shared), to.map(Role::shared)).map_err(|e| error(403, e))?;
+            share_rule::may_set_album_member(you.shared(), from.map(Role::shared), to.map(Role::shared)).map_err(|e| error(403, e))?;
         }
         match (from, to) {
             (Some(x), Some(y)) if x == y => {}
@@ -301,9 +301,9 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
         let Some(me) = me else { return Err(not_found()) };
         let need = match act.as_str() {
             "star" => Role::Viewer,
-            // Sharing: "Can add photos" and up, up to their own role (card 159, new_members).
-            "add" | "remove" | "members" => Role::Editor,
-            "rename" | "delete" | "settings" => Role::Manager,
+            "add" | "remove" => Role::Editor,
+            // Sharing: Managers only (card 159 step D, new_members).
+            "members" | "rename" | "delete" | "settings" => Role::Manager,
             _ => return Err(error(404, "not found")),
         };
         if role < need {

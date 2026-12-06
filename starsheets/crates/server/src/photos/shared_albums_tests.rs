@@ -172,15 +172,13 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     for act in ["rename", "settings", "delete"] {
         assert_eq!(post(&app, &format!("{url}/{act}"), "cat", json!({"name": "x", "members": []})).await.status, 403, "editor {act}");
     }
-    // She may share, up to her own role (card 159): never "Can manage", never the owner.
-    let g = post(&app, &format!("{url}/members"), "cat", json!({"people": {"bob": "manager"}})).await;
-    assert_eq!((g.status, g.json["error"].clone()), (403, json!(starbase_design::share_rule::ABOVE_YOU)), "{}", g.json);
+    // She can't share (card 159 step D: only Managers change who is in an album), not even down.
+    for body in [json!({"people": {"bob": "manager"}}), json!({"people": {"bob": "editor"}}), json!({"people": {"bob": "viewer"}}), json!({"people": {"dan": "viewer"}}), json!({"people": {"bob": "remove"}}), json!({"members": [["bob", "viewer"]]})] {
+        let g = post(&app, &format!("{url}/members"), "cat", body.clone()).await;
+        assert_eq!((g.status, g.json["error"].clone()), (403, json!(starbase_design::share_rule::NOT_YOURS)), "editor shares {body}: {}", g.json);
+    }
     assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"people": {"ann": "remove"}})).await.status, 403, "the owner");
-    let g = post(&app, &format!("{url}/members"), "cat", json!({"people": {"bob": "editor"}})).await;
-    assert_eq!(g.status, 200, "{}", g.json);
-    assert_eq!(g.json["members"], json!([["bob", "editor"], ["cat", "editor"]]), "only Bob changed, in his place");
-    assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"people": {"bob": "viewer"}})).await.status, 200);
-    assert_eq!(post(&app, &format!("{url}/members"), "cat", json!({"people": {"nobody": "viewer"}})).await.status, 400, "no such account");
+    assert_eq!(get(&app, &url, Some("ann"), &[]).await.json["members"].as_array().unwrap().len(), 3, "nothing changed: {}", get(&app, &url, Some("ann"), &[]).await.json);
     // A view-only picture from a third person is refused (rule 3); once it is hers to edit it goes in.
     let private_id = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Private").unwrap().0;
     let share = |role| sharing::Share { people: vec![("cat".into(), role)], link: sharing::Role::None, ..Default::default() };
@@ -204,10 +202,10 @@ async fn shared_albums_open_only_the_album_through_the_album_routes() {
     let at = all.iter().position(|al| url.ends_with(al["id"].as_str().unwrap())).unwrap();
     all[at]["members"] = json!([["bob", "manager"], ["cat", "editor"], ["ghost", "manager"]]);
     assert!(super::albums::save_for(&app, "ann", all).is_ok());
-    let g = post(&app, &format!("{url}/members"), "cat", json!({"members": [["bob", "manager"], ["cat", "editor"], ["ghost", "manager"]]})).await;
+    let g = post(&app, &format!("{url}/members"), "bob", json!({"members": [["bob", "manager"], ["cat", "editor"], ["ghost", "manager"]]})).await;
     assert_eq!((g.status, g.json["skipped"].clone()), (200, json!(["ghost"])), "{}", g.json);
-    // An Editor's old whole-list save that leaves out a deleted Manager takes it off: no rank needed.
-    let g = post(&app, &format!("{url}/members"), "cat", json!({"members": [["bob", "manager"], ["cat", "editor"]]})).await;
+    // A Manager's old whole-list save that leaves out a deleted Manager takes it off.
+    let g = post(&app, &format!("{url}/members"), "bob", json!({"members": [["bob", "manager"], ["cat", "editor"]]})).await;
     assert_eq!((g.status, g.json["members"].clone()), (200, json!([["bob", "manager"], ["cat", "editor"]])), "{}", g.json);
     assert_eq!(post(&app, &format!("{url}/members"), "bob", json!({"members": [["bob", "manager"]]})).await.status, 200);
     assert_eq!(get(&app, &url, Some("ann"), &[]).await.json["role"], "manager");
