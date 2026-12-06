@@ -404,6 +404,34 @@ fn t23_the_item_is_read_only_while_it_moves() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Card 177 B2: while a big move runs, the list says what is moving and where to, and the server
+/// (not only the screen) refuses every write inside it: saving a file, uploading, a new folder.
+#[test]
+fn t23b_writes_inside_a_moving_folder_are_refused_and_the_list_says_where_it_goes() {
+    let (dir, store) = fixture(20);
+    let plan = id_of(&store, "A/Big/Plan.xlsx");
+    let list = call(&store, "GET", "files").1;
+    let version = list["files"].as_array().unwrap().iter().find(|f| f["id"] == plan.as_str()).unwrap()["version"].as_str().unwrap().to_string();
+    assert_eq!(store.moves_running(), vec![], "nothing moving yet");
+    set(&store, paused());
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    assert_eq!(store.moves_running(), vec![("A/Big".to_string(), "B".to_string())]);
+    let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
+    let (code, v) = call_if(&store, "PUT", &format!("files/{plan}"), b"changed", Some(&version));
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "save into a moving folder");
+    let (code, v) = call_body(&store, "POST", "files?folder=A/Big&name=Up.txt&as_is=1", b"up");
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "upload into a moving folder");
+    let (code, v) = call(&store, "POST", "folders?path=A/Big/sub&name=New");
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "new folder inside a moving folder");
+    assert_eq!(fs::read(dir.join("A/Big/Plan.xlsx")).unwrap(), b"plan", "nothing changed");
+    let (code, v) = call(&store, "GET", &format!("files/{plan}"));
+    assert_eq!(code, 200, "reading still works: {v}");
+    let _ = call(&store, "POST", &format!("transfers/{id}/cancel"));
+    wait(&store, &id);
+    assert_eq!(store.moves_running(), vec![], "gone from the list when it ends");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn t25_a_file_move_across_disks_uses_the_same_job() {
     let (dir, store) = fixture(0);
