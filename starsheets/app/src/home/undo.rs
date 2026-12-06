@@ -164,6 +164,18 @@ pub(super) struct Undo {
     pub(super) undoing: Option<(usize, Vec<String>, String)>,
     pub(super) note: Option<Note>,
     next: u64,
+    /// Card 271: Undo was asked while the last change was still being answered; it runs once
+    /// that is done (never dropped silently).
+    pub(super) queued: bool,
+}
+
+/// What an Undo request can do right now.
+#[derive(Debug)]
+pub(super) enum Ask {
+    /// Still working on the last change: Undo is queued and the note says so.
+    Queued,
+    Nothing,
+    Take(Action),
 }
 
 impl Undo {
@@ -233,6 +245,36 @@ impl Undo {
         self.done.push(Action { steps: vec![Step::Made { path }], label: "New folder".into(), serial: self.next });
     }
 
+    /// Ctrl+Z or an Undo button: the action to undo now, or queue it while the last change is
+    /// still being answered (the note says it follows), or nothing to undo.
+    pub(super) fn ask(&mut self, now: f64) -> Ask {
+        if self.undoing.is_some() || !self.waiting.is_empty() {
+            self.queued = true;
+            self.say("Undo follows as soon as the last change is done\u{2026}".into(), now);
+            return Ask::Queued;
+        }
+        self.queued = false;
+        match self.done.pop() {
+            Some(a) => {
+                self.note = None;
+                Ask::Take(a)
+            }
+            None => {
+                self.say("Nothing to undo.".into(), now);
+                Ask::Nothing
+            }
+        }
+    }
+
+    /// A queued Undo whose wait is over: true once, then it runs.
+    pub(super) fn due(&mut self) -> bool {
+        if self.queued && self.undoing.is_none() && self.waiting.is_empty() {
+            self.queued = false;
+            return true;
+        }
+        false
+    }
+
     fn say(&mut self, text: String, now: f64) {
         self.note = Some(Note { text, serial: None, until: bar_until(now, false) });
     }
@@ -242,15 +284,7 @@ impl Home {
     /// Ctrl+Z, or Undo in the note: undoes the last action (all of its items), newest step first.
     pub(super) fn undo(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
-        if self.undo.undoing.is_some() || !self.undo.waiting.is_empty() {
-            self.undo.say("Still working on the last change\u{2026}".into(), now);
-            return;
-        }
-        let Some(action) = self.undo.done.pop() else {
-            self.undo.say("Nothing to undo.".into(), now);
-            return;
-        };
-        self.undo.note = None;
+        let Ask::Take(action) = self.undo.ask(now) else { return };
         // A big Bin (card 189): one restore job, followed on the job bar.
         if let [Step::Batch { items }] = action.steps.as_slice() {
             return self.restore_as_job(ctx, items.clone());
@@ -341,6 +375,24 @@ impl Home {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_undo_asked_while_busy_is_queued_visibly_and_runs_once_free() {
+        // Card 271: Undo clicked while the last change is still being answered used to say
+        // "Still working" under a bar that had just closed, and then did nothing.
+        let mut u = Undo::default();
+        u.made("me/N".into());
+        let g = u.start("Move".into(), 1, true);
+        assert!(matches!(u.ask(1.0), Ask::Queued));
+        assert!(u.queued);
+        assert!(u.note.as_ref().is_some_and(|n| n.text.starts_with("Undo follows")));
+        assert!(!u.due(), "not while the change is still out");
+        u.waiting.remove(&g);
+        assert!(u.due(), "runs once the change is done");
+        assert!(!u.due(), "and only once");
+        assert!(matches!(u.ask(2.0), Ask::Take(a) if a.label == "New folder"));
+        assert!(matches!(u.ask(3.0), Ask::Nothing));
+    }
 
     #[test]
     fn each_step_is_undone_by_a_checked_request() {
