@@ -560,7 +560,7 @@ thread_local! {
 /// Card 275 Photos tests: Moves as transfer jobs (as across disks), paused and waited on.
 #[cfg(test)]
 pub(crate) mod job_test {
-    pub(crate) use super::transfer::tests::{move_as_job, move_killed_before_aside, pause_next, resume_job, wait_job, wait_job_copying};
+    pub(crate) use super::transfer::tests::{MOVE_KILL_POINTS, move_as_job, move_killed_at, pause_next, resume_job, wait_job, wait_job_copying};
 }
 
 #[cfg(test)]
@@ -876,6 +876,13 @@ impl Store {
         (*self.index()).clone()
     }
 
+    /// Tests: where the saved index puts `id`, without the re-listing [`Self::path_of`] falls
+    /// back on.
+    #[cfg(test)]
+    pub(crate) fn indexed(&self, id: &str) -> Option<String> {
+        self.load_index().get(id).cloned()
+    }
+
     fn save_index(&self, index: &Index) -> io::Result<()> {
         let path = self.index_path();
         self.save_json(&path, &json!(index))?;
@@ -996,10 +1003,12 @@ impl Store {
         };
         index.values_mut().for_each(follow);
         self.save_index(index)?;
+        transfer::crash_at(2)?;
         crate::photos::folder_moved(self, old, new);
         let mut folders = self.load_folders();
         folders.values_mut().for_each(follow);
-        self.save_folders(&folders)
+        self.save_folders(&folders)?;
+        transfer::crash_at(3)
     }
 
     /// One file's row as the full list gives it (card 246: a file shared from someone's linked

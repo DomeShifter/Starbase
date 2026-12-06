@@ -409,40 +409,45 @@ async fn a_scan_while_a_transfer_job_moves_a_named_picture_never_resets_it() {
     moved_by_a_job("vis-name-job-race", true).await;
 }
 
-/// Card 275: a transfer job killed after the picture's row followed but before the source went
-/// aside is redone at restart; the redo must not drop the rows that already followed (a folder's
-/// rows: index moved_folder finds nothing left at the old place).
+/// Card 275: a transfer job killed at any point (store::job_test::MOVE_KILL_POINTS) is finished
+/// or rolled back at restart; either way the picture keeps its Drive id, its one row and its
+/// People name, and the redo never drops rows that had already followed.
 async fn killed_job_redone(name: &str, folder: bool) {
     use crate::store::job_test::*;
-    let (app, root, id) = named_in_trip(name).await;
-    assert!(send(&app, "POST", "/api/folders?path=ada%2FPics&name=Sub", Some("ada"), &[], "").await.status < 300);
-    scan(&app);
-    assert_eq!(names(&app, "ada").await, ["Sally"]);
-    let (url, to) = if folder {
-        ("folders/move?path=ada/Pics/Trip&to=ada/Pics/Sub".to_string(), "ada/Pics/Sub/Trip/x.jpg")
-    } else {
-        (format!("files/{id}/move?folder=ada/Pics/Sub"), "ada/Pics/Sub/x.jpg")
-    };
-    move_killed_before_aside(&app.store, &url);
-    let rows = |app: &Shared| -> Vec<(String, State)> {
-        service(&app.store).unwrap().all_rows().into_iter().filter(|r| r.path.ends_with("/x.jpg")).map(|r| (r.path, r.state)).collect()
-    };
-    assert!(root.join(to).is_file(), "moved on disk");
-    assert_eq!(app.store.load_index().get(&id).map(String::as_str), Some(to), "the Drive id still resolves");
-    assert_eq!(rows(&app), [(to.to_string(), State::Ready)], "the redo kept the row that followed");
-    scan(&app);
-    assert_eq!(rows(&app), [(to.to_string(), State::Ready)], "one picture, still read");
-    assert_eq!(names(&app, "ada").await, ["Sally"], "redone after a crash: still named");
-    let _ = std::fs::remove_dir_all(root);
+    for (k, point) in MOVE_KILL_POINTS.into_iter().enumerate() {
+        let (app, root, id) = named_in_trip(&format!("{name}-{k}")).await;
+        assert!(send(&app, "POST", "/api/folders?path=ada%2FPics&name=Sub", Some("ada"), &[], "").await.status < 300);
+        scan(&app);
+        assert_eq!(names(&app, "ada").await, ["Sally"]);
+        let (url, moved_to) = if folder {
+            ("folders/move?path=ada/Pics/Trip&to=ada/Pics/Sub".to_string(), "ada/Pics/Sub/Trip/x.jpg")
+        } else {
+            (format!("files/{id}/move?folder=ada/Pics/Sub"), "ada/Pics/Sub/x.jpg")
+        };
+        move_killed_at(&app.store, &url, point);
+        let to = if point.2 { moved_to } else { "ada/Pics/Trip/x.jpg" };
+        let at = format!("killed at {point:?}");
+        let rows = |app: &Shared| -> Vec<(String, State)> {
+            service(&app.store).unwrap().all_rows().into_iter().filter(|r| r.path.ends_with("/x.jpg")).map(|r| (r.path, r.state)).collect()
+        };
+        assert!(root.join(to).is_file(), "on disk: {at}");
+        assert_eq!(app.store.indexed(&id).as_deref(), Some(to), "the Drive id still resolves: {at}");
+        assert_eq!(rows(&app), [(to.to_string(), State::Ready)], "the row followed: {at}");
+        scan(&app);
+        assert_eq!(rows(&app), [(to.to_string(), State::Ready)], "one picture, still read: {at}");
+        assert_eq!(names(&app, "ada").await, ["Sally"], "still named: {at}");
+        assert_eq!(shown(&app, "ada").await, 1, "{at}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 }
 
 #[tokio::test]
-async fn a_folder_move_job_redone_after_a_crash_keeps_the_names() {
+async fn a_folder_move_job_killed_at_any_point_keeps_the_names() {
     killed_job_redone("vis-name-redo-dir", true).await;
 }
 
 #[tokio::test]
-async fn a_file_move_job_redone_after_a_crash_keeps_the_name() {
+async fn a_file_move_job_killed_at_any_point_keeps_the_name() {
     killed_job_redone("vis-name-redo-file", false).await;
 }
 
