@@ -104,6 +104,9 @@ def main():
         for w in (1280, 960):
             s.pg.set_viewport_size({"width": w, "height": 800})
             time.sleep(1.5)
+            if w != 1280:
+                s.pg.reload()  # the page left by the 1280 smoke run is on a person/search state: start the width fresh
+                time.sleep(6)
             tag = f"{br}-{w}"
             try:
                 # A. select all shown in the to-check view, Yes this is
@@ -131,6 +134,7 @@ def main():
                 click("people:confirm-all", settle=0.1)
                 q, t = gone(2.0)
                 rec(f"{tag}: B Confirm all: count gone within 2 s", q.get("to_check") == 0, (t, pg()))
+                s.wait_for(lambda: api(f"/api/photos/people/{who_id}").get("to_check") == 0, 10)  # the confirm reached the server (a reload would cancel it in flight)
                 s.pg.reload()
                 time.sleep(6)
                 q = open_person()
