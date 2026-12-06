@@ -1160,7 +1160,7 @@ impl Home {
         let g = one_line(p, words.clone(), 12.0, theme::text_dim(), (r.width() / 2.0).max(60.0));
         p.galley(egui::pos2(r.right() - 12.0 - g.size().x, r.bottom() - 6.0 - g.size().y), g, theme::text_dim());
         let label = format!("{}, moving to {}", name_of(&path), self.folder_label(to));
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &label));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     }
 
     pub(super) fn activate(&mut self, ctx: &egui::Context, item: &Item) {

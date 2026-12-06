@@ -614,10 +614,7 @@ impl Store {
     /// Card 177 B2: every big move running now, as (what is moving, the folder it is going to).
     /// Drive lists carry these (main.rs `moving`), so the item shows greyed with "Moving to ...".
     pub fn moves_running(&self) -> Vec<(String, String)> {
-        self.open_transfers()
-            .filter(|r| s(r, "kind") == "move")
-            .map(|r| (s(&r, "src").to_string(), parent_of(s(&r, "target"))))
-            .collect()
+        self.open_transfers().filter(|r| s(r, "kind") == "move").map(|r| (s(&r, "src").to_string(), parent_of(s(&r, "target")))).collect()
     }
     /// For main.rs (sharing changes): the reason `path` is busy, if it is.
     pub fn being_moved(&self, path: &str) -> Option<String> {
