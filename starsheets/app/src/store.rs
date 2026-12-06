@@ -125,6 +125,16 @@ pub(crate) trait Store {
     fn server(&self) -> Option<starbase_connect::Server> {
         None
     }
+    /// Whether loads are waiting for the server to answer again (crate::retrying, card 289).
+    fn reconnecting(&self) -> bool {
+        false
+    }
+    /// Whether the server now runs a newer Starbase than this page (card 289).
+    fn updated(&self) -> bool {
+        false
+    }
+    /// The × on "Starbase was updated".
+    fn dismiss_update(&self) {}
 }
 
 /// The store the home screen uses (cheap to clone).
@@ -135,7 +145,7 @@ impl Default for Backend {
     fn default() -> Backend {
         #[cfg(target_arch = "wasm32")]
         {
-            Backend(Rc::new(ServerStore))
+            Backend(Rc::new(crate::retrying::Retrying::new(Rc::new(ServerStore))))
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
