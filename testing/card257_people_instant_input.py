@@ -138,7 +138,7 @@ def main():
             tiles = mg().get("tiles") or []; pick = next((i for i, t in enumerate(tiles) if not t.get("name")), None)
             click(f"people:pick:{pick}"); click("people:merge-go", settle=0.2)
             rec(f"{tag} F: shown at once", len(cards()) == len(before) - 1 or ins().get("pending") == 1, (len(before), len(cards()), ins()))
-            release(); s.wait_for(lambda: ins().get("undone"), 20); time.sleep(1.5)
+            release(); s.wait_for(lambda: ins().get("undone") and ins().get("pending") == 0, 20); time.sleep(1.5)
             rec(f"{tag} F: undone with the message", ins().get("last_failed") == "Couldn't merge: Face recognition is busy. Nothing changed." and {i: c["count"] for i, c in cards().items()} == before, (ins().get("last_failed"), "missing", sorted(set(before) - set(cards())), "counts", {i: (before[i], cards().get(i, {}).get("count")) for i in before if i not in cards() or cards()[i]["count"] != before[i]}, "pending", ins().get("pending"), len(cards()), len(before), "server before", len(srv0), "only-client", sorted(set(before) - set(srv0)), "only-server", sorted(set(srv0) - set(before)), "changed", [i for i in before if i in cards() and cards()[i]["count"] != before[i]]))
             s.shot(f"{tag}-refused")
             # G. a temporary refusal offers Retry; the retry (server fine now) goes through
