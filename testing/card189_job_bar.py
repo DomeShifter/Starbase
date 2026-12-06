@@ -244,11 +244,20 @@ def run(browser, width, theme, photos, testn):
                   ok(f"cancel: Undo puts all {N} back", s.wait_for(lambda: len(in_folder(d)) == N, secs=180), len(in_folder(d)))
 
               step("reload 1500")
+              # r8: the Undo restore of the Cancel case was still a running job here, so the wait below matched IT
+              # and the page reloaded before the new bin job existed. Let it settle and wait for a NEW job id.
+              s.wait_for(settled, secs=180); prev = job().get("id")
               d = seed_fast("Reload", N); show(d)  # 1500 ended before the reloaded page asked (r3): only a running job comes back
               select_all(N); s.key("Delete", settle=0.2)
-              s.wait_for(lambda: bool(job().get('id')) and job().get('state') == 'running', secs=15, every=0.1)  # the server must have named the job before the page goes
-              s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000); time.sleep(2)
-              ok("reload: the bar comes back", s.wait_for(lambda: job().get("reloaded") is True, secs=30), job())
+              s.wait_for(lambda: bool(job().get('id')) and job().get('id') != prev and job().get('op') == 'bin' and job().get('state') == 'running', secs=15, every=0.1)  # the server must have named the job before the page goes
+              t0 = time.time(); before = job()
+              s.pg.reload(wait_until="commit"); s.pg.wait_for_function("window.starsheets", timeout=120000)
+              t1 = time.time()
+              srv = [{k: r.get(k) for k in ("job", "state", "done", "total")} for r in (req.get(f"{s.base}/api/files/batch").json() or [])]
+              time.sleep(2)
+              came = s.wait_for(lambda: job().get("reloaded") is True, secs=30)
+              log(f"  [{tag}] reload: before {before.get('id')} {before.get('op')} {before.get('state')} {before.get('done')}/{before.get('total')} (prev {prev}); page ready after {t1 - t0:.1f}s; server jobs then {srv}; after: {job()}")
+              ok("reload: the bar comes back", came, job())
               s.shot(f"{tag}-reloaded")
               s.wait_for(settled, secs=120)
 
@@ -282,7 +291,15 @@ def run(browser, width, theme, photos, testn):
             click_row(1, button=3)
             menu = lambda: s.snapshot("home.menu") or []  # noqa: E731
             ok("menu has Move to…", s.wait_for(lambda: any(m["label"] == "Move to…" for m in menu()), secs=6), [m.get("label") for m in menu()])
-            r = next((m["rect"] for m in menu() if m["label"] == "Move to…"), None)
+            # r8 (after card 270's scroll-wrapped menus): the first rect read was stale, the menu moved up to fit the
+            # 720 tall window and the click hit the selection bar's Share. Click only once the rect holds still.
+            rect_of = lambda: next((m["rect"] for m in menu() if m["label"] == "Move to…"), None)  # noqa: E731
+            r, last = None, None
+            for _ in range(20):
+                time.sleep(0.25); r = rect_of()
+                if r and r == last: break
+                last = r
+            log(f"  [{tag}] move: menu row rect {r}, menu:area {tg().get('menu:area')}")
             if r:
                 s.click_xy((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
             mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
