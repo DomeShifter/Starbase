@@ -459,6 +459,22 @@ fn running(store: &Store) -> Option<Arc<Photos>> {
 /// with it now. Left to the scanner, a picture moved out of the library was dropped as gone when
 /// the scanner looked before it came back, and People missed it until it was read again. Only a
 /// running Photos is told (one that starts later scans anyway). Called under the store lock.
+/// Test hook (card 275): runs once, after a scan's walk and before its changes are applied, so a
+/// test can put a Drive move exactly in that window. Only a scan of that store root runs it.
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) static SCAN_BEFORE_APPLY: Mutex<Option<(PathBuf, Box<dyn FnOnce() + Send>)>> = Mutex::new(None);
+
+#[cfg(test)]
+fn scan_before_apply(root: &Path) {
+    let mut h = SCAN_BEFORE_APPLY.lock().unwrap_or_else(|e| e.into_inner());
+    let hook = if h.as_ref().is_some_and(|(r, _)| r == root) { h.take() } else { None };
+    drop(h);
+    if let Some((_, hook)) = hook {
+        hook();
+    }
+}
+
 pub(crate) fn file_moved(store: &Store, from: &str, to: &str) {
     if from == to || media_of(from).is_none() && media_of(to).is_none() {
         return;
@@ -1304,6 +1320,8 @@ impl Photos {
         }
         let mut wait = edited;
         let mut longest = Duration::ZERO;
+        #[cfg(test)]
+        scan_before_apply(&self.store.root);
         for chunk in ops.chunks(BATCH) {
             // Under the store lock (card 275): a Drive move renames the file and then moves its row,
             // both under this lock. Applied in between, a walk that missed the renamed file removed
@@ -1322,7 +1340,13 @@ impl Photos {
                         Op::Removed(p) => ix.remove(p)?,
                         Op::Found(p, size, mtime) => {
                             let Some((media, ok)) = media_of(p) else { continue };
-                            if ix.found(p, *size, *mtime, media, ok)? {
+                            // Looked at again now (card 275): the walk may have seen the empty
+                            // placeholder a Drive move claims its new name with, and the move (under
+                            // this lock) has since put the real picture and its row there. The walk's
+                            // stale size would reset that row and hide its faces and names.
+                            let Ok(m) = std::fs::metadata(self.store.full(p)) else { continue };
+                            let (size, mtime) = if m.is_file() { (m.len(), mtime_ns(&m)) } else { (*size, *mtime) };
+                            if ix.found(p, size, mtime, media, ok)? {
                                 w.push(p.clone());
                             }
                         }

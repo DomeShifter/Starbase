@@ -337,3 +337,30 @@ async fn a_big_scan_holds_the_store_lock_only_briefly() {
     eprintln!("LOCKHOLD275 3000 new + 3000 gone: longest hold {} ms (whole add scan {} ms)", us / 1000, added.as_millis());
     assert!(us < 2_000_000, "a batch held the store lock {us} µs");
 }
+
+/// Card 275, forced order: the scanner's walk sees the empty placeholder a Drive move claims the
+/// new name with, the move then lands (file and row, under the store lock), and only then does the
+/// scan apply what it saw. The moved picture keeps its read state, faces and name.
+#[tokio::test]
+async fn a_scan_that_saw_the_moves_placeholder_never_resets_the_moved_picture() {
+    let (app, root, _) = named_in_trip("vis-placeholder").await;
+    assert!(send(&app, "POST", "/api/folders?path=ada&name=Other", Some("ada"), &[], "").await.status < 300);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada%2FOther", Some("ada"), &[], "").await.status, 200);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    let (from, to) = ("ada/Pics/Trip/x.jpg", "ada/Other/x.jpg");
+    std::fs::write(app.store.full(to), b"").unwrap(); // the move's claim on the name
+    let store = crate::store::Store { root: app.store.root.clone(), keep: 3, spaces: true };
+    let hook = move || {
+        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::rename(store.full(from), store.full(to)).unwrap();
+        file_moved(&store, from, to);
+    };
+    *SCAN_BEFORE_APPLY.lock().unwrap() = Some((app.store.root.clone(), Box::new(hook)));
+    service(&app.store).unwrap().scan(&[("ada/Other".to_string(), true)]);
+    assert!(SCAN_BEFORE_APPLY.lock().unwrap().is_none(), "the hook ran inside that scan");
+    let row = service(&app.store).unwrap().all_rows().into_iter().find(|r| r.path == to).expect("row followed the move");
+    assert_eq!(row.state, State::Ready, "the moved picture was not reset to be read again");
+    assert_eq!(names(&app, "ada").await, ["Sally"], "still named right after the scan");
+    assert_eq!(rows_of_x(&app), [to]);
+    let _ = std::fs::remove_dir_all(root);
+}
