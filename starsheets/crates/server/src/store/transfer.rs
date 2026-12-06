@@ -537,6 +537,19 @@ pub(crate) enum Step {
 thread_local! {
     /// Tests: a transfer step stops after its file change, before it records the new state.
     pub(crate) static CRASH_BEFORE_SAVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests (card 275): the "swapped" step dies at point n ([`crash_at`]); 0 = never.
+    pub(crate) static CRASH_AT: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// The points inside a Move's "swapped" step a test can kill it at (card 275): 1 = the target's
+/// stray ids cleared, 2 = the ids saved at the new place (in moved_prefix), 3 = Photos rows and
+/// folder ids followed too, 4 = a file's Photos row followed, just before the source goes aside.
+pub(crate) fn crash_at(_n: u8) -> io::Result<()> {
+    #[cfg(test)]
+    if CRASH_AT.with(std::cell::Cell::get) == _n {
+        return Err(io::Error::other("killed (test)"));
+    }
+    Ok(())
 }
 
 fn crash_point() -> io::Result<()> {
@@ -683,11 +696,29 @@ impl Store {
                 let old = s(&rec, "src").to_string();
                 let mut index = self.load_index();
                 if src.symlink_metadata().is_ok() {
-                    index.retain(|_, p| !inside(p, &target));
+                    // Ids a scan gave the half-made target give way to the ones arriving. Only
+                    // while the ids are still at `old`: on a redo after a crash (card 275) they
+                    // may already have followed to `target`, and clearing it then dropped them
+                    // (shares and links lost, People lost the picture). Each map is saved whole,
+                    // so each one has moved or not.
+                    if index.values().any(|p| inside(p, &old)) {
+                        index.retain(|_, p| !inside(p, &target));
+                    }
                     let mut folders = self.load_folders();
-                    folders.retain(|_, p| !inside(p, &target));
-                    self.save_folders(&folders)?;
+                    if folders.values().any(|p| inside(p, &old)) {
+                        folders.retain(|_, p| !inside(p, &target));
+                        self.save_folders(&folders)?;
+                    }
+                    crash_at(1)?;
                     self.moved_prefix(&mut index, &old, &target)?;
+                    // A file's Photos row follows too (card 275; a folder's rows followed in
+                    // moved_prefix), still under the store lock: it keeps its faces and People
+                    // names, and a row a scan made for the claim gives way. Before the aside
+                    // rename, so a crash redoes it (idempotent).
+                    if rec["dir"].as_bool() != Some(true) {
+                        crate::photos::file_moved(self, &old, &target);
+                    }
+                    crash_at(4)?;
                     let aside = self.full(s(&rec, "aside"));
                     let side = sidecar_of(&src);
                     let carry_side = fs::symlink_metadata(&side).is_ok_and(|m| m.is_file());
