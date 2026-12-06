@@ -63,7 +63,7 @@ def main():
         # 2 rename the Photos folder in Drive
         s.open("drive", path="/?test"); time.sleep(4)
         row = f"drive:tree:row:m:{src}"
-        assert s.wait_for(lambda: f"m:{src}" in (s.snapshot("home.tree") or {}).get("rows", []), secs=20), "tree row"
+        assert s.wait_for(lambda: f"m:{src}" in ((s.snapshot("home") or {}).get("tree") or {}).get("rows", []), secs=20), "tree row"
         s.click_text(row, button=3)
         m = [x for x in (s.snapshot("home") or {}).get("menu") or [] if x["label"] == "Rename"]
         assert m, "no Rename in menu"

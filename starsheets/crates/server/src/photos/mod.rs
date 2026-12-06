@@ -1302,6 +1302,10 @@ impl Photos {
         }
         let mut wait = edited;
         for chunk in ops.chunks(BATCH) {
+            // Under the store lock (card 275): a Drive move renames the file and then moves its row,
+            // both under this lock. Applied in between, a walk that missed the renamed file removed
+            // the row (faces and names with it) before the move could carry it to its new place.
+            let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let r = self.db().batch(|ix| {
                 let mut w = Vec::new();
                 for op in chunk {
