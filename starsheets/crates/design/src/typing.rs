@@ -55,6 +55,12 @@ pub fn consume_escape(ctx: &egui::Context) -> bool {
     !is_typing(ctx) && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
 }
 
+/// Escape for something that sits above the text box that has the focus (a right-click menu): the key
+/// is used up even while typing, so the first Escape closes the menu and the box keeps its focus.
+pub fn consume_escape_over_text(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +130,30 @@ mod tests {
         h.key_press(egui::Key::Escape);
         h.run();
         assert!(!open.get(), "the second Escape was used to close the panel");
+    }
+
+    #[test]
+    fn consume_escape_over_text_works_while_a_box_has_the_focus() {
+        let ctx = egui::Context::default();
+        let mut text = String::from("name");
+        let key = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+        let mut got = (false, false);
+        // Pass 1 gives the box the focus; pass 2 presses Escape.
+        for (n, events) in [vec![], vec![key]].into_iter().enumerate() {
+            let input = egui::RawInput { events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let r = ui.text_edit_singleline(&mut text);
+                    if n == 0 {
+                        r.request_focus();
+                    }
+                });
+                if n == 1 {
+                    got = (is_typing(ctx), consume_escape_over_text(ctx));
+                }
+            });
+        }
+        assert!(got.0, "the box had the focus");
+        assert!(got.1, "Escape was still used up for the menu");
     }
 }

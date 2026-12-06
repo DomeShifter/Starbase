@@ -606,6 +606,9 @@ pub fn info(salt: &str) -> Option<EditInfo> {
 }
 
 #[derive(Clone)]
+/// (block, from, to) of one underlined word.
+type Misspelt = (usize, usize, usize);
+
 struct State {
     /// The stored text this state belongs to: a different text from outside starts afresh.
     src: String,
@@ -621,7 +624,7 @@ struct State {
     /// The link chip shows for this link (kept while the pointer is on the chip itself).
     chip: Option<link::LinkSpan>,
     form: Option<link::Form>,
-    spell: Option<(u64, Vec<(usize, usize, usize)>)>,
+    spell: Option<(u64, Vec<Misspelt>)>,
     chip_rect: Option<Rect>,
     menu: Option<link::SpellMenu>,
 }
@@ -1056,7 +1059,7 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         if let Some(m) = st.menu.as_mut() {
             m.rect = Some(r);
         }
-        if crate::typing::consume_escape(ui.ctx())
+        if crate::typing::consume_escape_over_text(ui.ctx())
             || (ui.input(|i| i.pointer.any_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !r.contains(p)))
         {
             st.menu = None;
