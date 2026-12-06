@@ -9,7 +9,7 @@
 
 use std::{cell::RefCell, collections::HashMap, ops::Range};
 
-use egui::{Color32, Pos2, Rect, Stroke, Ui, text::CCursor, vec2};
+use egui::{Pos2, Rect, Ui, text::CCursor, vec2};
 
 use crate::{house, spelling};
 
@@ -54,6 +54,7 @@ pub enum Kind {
     /// One line in the title size (the card window's header, card 171).
     Title,
     /// A multi-line box at least this tall (points): it fills the room it is given.
+    #[cfg_attr(not(test), allow(dead_code))]
     Fill(f32),
 }
 
@@ -88,6 +89,14 @@ fn ranges(name: &str, text: &str) -> Vec<Range<usize>> {
     let found = spelling::check_ranges(text);
     with(|s| s.cache.insert(name.to_string(), (generation, text.to_string(), found.clone())));
     found
+}
+
+/// The notes editor's underlined words, kept like the plain boxes' marks (test hook).
+pub fn set_marks(field: &str, words: &[(String, Rect)]) {
+    with(|s| {
+        s.marks.retain(|m| m.field != field);
+        s.marks.extend(words.iter().map(|(w, r)| Mark { field: field.to_string(), word: w.clone(), rect: *r }));
+    });
 }
 
 /// Call when the card dialog is not open: forgets marks and the menu.
@@ -179,7 +188,7 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
         if visible.width() <= 0.0 || visible.height() <= 0.0 {
             continue;
         }
-        wavy(&ui.painter_at(clip), rect);
+        starbase_design::ui::wavy_underline(&ui.painter_at(clip), rect);
         seen.push(Mark { field: name.to_string(), word: text[r.clone()].to_string(), rect: visible });
         house::target(ui.ctx(), &format!("kanban:spell:{name}:{}", seen.len() - 1), visible);
     }
@@ -202,24 +211,6 @@ pub fn edit(ui: &mut Ui, name: &str, text: &mut String, kind: Kind) -> egui::Res
     response
 }
 
-/// A red wavy line under `rect` (the same red as Sheets' underline).
-fn wavy(painter: &egui::Painter, rect: Rect) {
-    let y = rect.max.y - 1.0;
-    let step = 2.5;
-    let mut points = Vec::new();
-    let mut x = rect.min.x;
-    let mut up = false;
-    while x < rect.max.x {
-        points.push(Pos2::new(x, if up { y - 1.5 } else { y }));
-        x += step;
-        up = !up;
-    }
-    points.push(Pos2::new(rect.max.x, if up { y - 1.5 } else { y }));
-    if points.len() >= 2 {
-        painter.add(egui::Shape::line(points, Stroke::new(1.2, Color32::from_rgb(217, 48, 37))));
-    }
-}
-
 /// One menu row that is also a test target.
 fn row(ui: &mut Ui, target: &str, label: &str) -> bool {
     let top = ui.next_widget_position();
@@ -236,7 +227,7 @@ fn menu(ctx: &egui::Context, name: &str, text: &mut String) {
     };
     let (pos, a, b, word, list, last) = open;
     // Esc closes the menu only (not the card); a click outside closes it too.
-    let esc = starbase_design::typing::consume_escape(ctx);
+    let esc = starbase_design::typing::consume_escape_over_text(ctx);
     let outside = ctx.input(|i| i.pointer.any_pressed()) && ctx.input(|i| i.pointer.interact_pos()).zip(last).is_some_and(|(p, r)| !r.contains(p));
     let mut pick: Option<String> = None;
     let mut ignore = false;

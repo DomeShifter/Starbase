@@ -2212,6 +2212,25 @@ pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: 
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// A red wavy line along the bottom edge of `rect`: a misspelt word (the same in Sheets, Docs, the
+/// Kanban card fields and the notes editor).
+pub fn wavy_underline(painter: &egui::Painter, rect: Rect) {
+    let y = rect.max.y - 1.0;
+    let step = 2.5;
+    let mut points = Vec::new();
+    let mut x = rect.min.x;
+    let mut up = false;
+    while x < rect.max.x {
+        points.push(egui::Pos2::new(x, if up { y - 1.5 } else { y }));
+        x += step;
+        up = !up;
+    }
+    points.push(egui::Pos2::new(rect.max.x, if up { y - 1.5 } else { y }));
+    if points.len() >= 2 {
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.2, Color32::from_rgb(217, 48, 37))));
+    }
+}
+
 #[cfg(test)]
 #[path = "ui/field_name_tests.rs"]
 mod field_name_tests;
