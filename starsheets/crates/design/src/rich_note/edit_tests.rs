@@ -333,3 +333,27 @@ fn an_empty_note_shows_the_hint_and_takes_text() {
     assert_eq!(h.state().text, "Hello\nWorld");
     assert_eq!(h.state().info.plain, "Hello\nWorld");
 }
+
+#[test]
+fn typing_at_a_links_edges_is_plain_text_and_inside_it_grows_the_link() {
+    let mut n = note("See [now](https://example.org/now)\n");
+    let p = insert(&mut n, Pos::new(0, 7), " wrngg");
+    assert_eq!((p, n.to_markdown()), (Pos::new(0, 13), "See [now](https://example.org/now) wrngg\n".to_string()));
+    let mut n = note("[now](https://example.org/now) end\n");
+    insert(&mut n, Pos::new(0, 0), "x");
+    insert(&mut n, Pos::new(0, 4), "y");
+    assert_eq!(n.to_markdown(), "x[now](https://example.org/now)y end\n");
+    let mut n = note("a [now](https://example.org/now)\n");
+    insert(&mut n, Pos::new(0, 3), "k");
+    assert_eq!(n.to_markdown(), "a [nkow](https://example.org/now)\n");
+}
+
+#[test]
+fn backspace_at_a_bullet_start_first_drops_the_bullet_then_joins() {
+    // Card 171 slice 3 behaviour (as in Google Docs): no text is lost by either press.
+    let mut n = note("- one\n- two\n");
+    assert!(crate::rich_note::format::unformat_at_start(&mut n, Pos::new(1, 0)));
+    assert_eq!((n.blocks().len(), n.blocks()[1].kind.clone()), (2, Kind::Paragraph));
+    let p = backspace(&mut n, Pos::new(1, 0));
+    assert_eq!((p, n.to_markdown()), (Pos::new(0, 3), "- onetwo\n".to_string()));
+}

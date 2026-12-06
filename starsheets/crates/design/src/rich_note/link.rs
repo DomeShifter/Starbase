@@ -243,7 +243,7 @@ pub struct SpellMenu {
 }
 
 fn area(ctx: &egui::Context, id: (&str, &str), pos: Pos2, add: impl FnOnce(&mut Ui)) -> Rect {
-    egui::Area::new(egui::Id::new(id)).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| add(ui)).response.rect
+    egui::Area::new(egui::Id::unique(id)).fixed_pos(pos).order(egui::Order::Foreground).show(ctx, |ui| add(ui)).response.rect
 }
 
 /// Draws the spell menu. Returns its rect and what was picked (text to put in, or a word list change).

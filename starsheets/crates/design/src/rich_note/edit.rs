@@ -103,16 +103,26 @@ fn insert_runs(runs: &mut Vec<Run>, at: usize, s: &str) {
     }
     let mut start = 0;
     let last = runs.len() - 1;
-    for (i, r) in runs.iter_mut().enumerate() {
-        let n = chars(&r.text);
-        // Typing at a run's end continues that run (the one on the left), as in every editor.
-        if at <= start + n || i == last {
-            let b = byte_at(&r.text, at.saturating_sub(start));
-            r.text.insert_str(b, s);
-            return;
-        }
-        start += n;
+    let mut i = 0;
+    // Typing at a run's end continues that run (the one on the left), as in every editor.
+    while i < last && at > start + chars(&runs[i].text) {
+        start += chars(&runs[i].text);
+        i += 1;
     }
+    let n = chars(&runs[i].text);
+    // A link never grows at its edges: typing just before or after it is plain text.
+    if runs[i].link.is_some() && (at >= start + n || at == 0) {
+        let style = runs[i].style;
+        let j = if at >= start + n { i + 1 } else { i };
+        match runs.get_mut(j).filter(|_| j > i) {
+            Some(nx) if nx.link.is_none() && nx.style == style => nx.text.insert_str(0, s),
+            _ => runs.insert(j, Run { text: s.to_string(), style, link: None }),
+        }
+        return;
+    }
+    let r = &mut runs[i];
+    let b = byte_at(&r.text, at.saturating_sub(start));
+    r.text.insert_str(b, s);
 }
 
 fn delete_runs(runs: &mut Vec<Run>, a: usize, b: usize) {
@@ -1106,7 +1116,7 @@ fn spell_ui(
     let seen = |l: &super::Laid| rect.top() + l.top + l.height >= clip.top() && rect.top() + l.top <= clip.bottom();
     let first = layout.lines.iter().position(seen).unwrap_or(0);
     let last = layout.lines.iter().rposition(seen).map_or(0, |i| (i + 1).min(n));
-    let key = Id::new(((h.generation)(), st.rev, first, last)).value();
+    let key = Id::unique(((h.generation)(), st.rev, first, last)).value();
     if st.spell.as_ref().is_none_or(|(k, _)| *k != key) {
         st.spell = Some((key, link::misspelt(&st.note, h, first..last)));
     }

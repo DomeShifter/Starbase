@@ -88,6 +88,11 @@ def check(br, testn):
                 s.pg.wait_for_timeout(300)
                 r3 = rich(s)
                 rec(f"{tag}: Enter makes a new item", r3.get("blocks") == r2.get("blocks", 0) + 1 and r3.get("caret") == [4, 0], (r3.get("blocks"), r3.get("caret")))
+                # Slice 3: the first Backspace at an item's start drops its bullet (as in Google Docs), the second joins.
+                s.pg.keyboard.press("Backspace")
+                s.pg.wait_for_timeout(300)
+                r3b = rich(s)
+                rec(f"{tag}: first Backspace drops the bullet, text kept", r3b.get("blocks") == r3.get("blocks") and r3b.get("caret") == [4, 0] and (r3b.get("plain") or "").replace("\n", "") == want.replace("\n", ""), (r3b.get("blocks"), r3b.get("caret")))
                 s.pg.keyboard.press("Backspace")
                 s.pg.wait_for_timeout(300)
                 r4 = rich(s)
