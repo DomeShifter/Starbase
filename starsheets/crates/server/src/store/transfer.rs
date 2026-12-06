@@ -408,7 +408,7 @@ fn count_and_check(store: &Store, run: &Run, src: &Path, dest_dir: &Path, name: 
         && free < total + MARGIN + others
     {
         let folder = dest_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        return Err(format!("Not enough space in {} for {} ({} needed).", quoted(&folder), quoted(name), gb(total)));
+        return Err(format!("Not enough space in {} for {} ({} needed, {} free).", quoted(&folder), quoted(name), gb(total), gb(free)));
     }
     Ok(())
 }

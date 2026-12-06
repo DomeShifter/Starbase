@@ -310,7 +310,7 @@ fn t20_not_enough_space_refused_before_copying() {
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     let v = wait(&store, &id);
     assert_eq!(v["state"], "failed");
-    assert_eq!(v["message"], "Not enough space in \u{201c}B\u{201d} for \u{201c}Big\u{201d} (11 KB needed).", "{v}");
+    assert_eq!(v["message"], "Not enough space in \u{201c}B\u{201d} for \u{201c}Big\u{201d} (11 KB needed, 5 KB free).", "{v}");
     assert!(count(&dir.join("B")) == 0, "nothing written");
     assert_eq!(count(&dir.join("A/Big/sub")), 10);
     // Other running jobs to the same disk count too: alone it fits, beside a slow one it doesn't.

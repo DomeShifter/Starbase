@@ -253,8 +253,7 @@ pub fn big_move_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u
 }
 
 /// What a failed big move says (mockup frames 5, 6, 9) and whether it offers "Try again".
-/// `message` is the server's reason, `bytes` what the move needs. TODO(card 177 slice 2): the
-/// mockup also says how much is free; the server reports only what is needed.
+/// `message` is the server's reason (it carries the free figure), `bytes` what the move needs.
 pub fn big_move_failure(kind: BigKind, name: &str, to: &str, message: &str, bytes: u64) -> (String, bool) {
     let back = kind == BigKind::Back;
     let (lead, stays) = if back {
@@ -263,10 +262,12 @@ pub fn big_move_failure(kind: BigKind, name: &str, to: &str, message: &str, byte
         (format!("Couldn't {} {name}: ", if kind == BigKind::Copy { "copy" } else { "move" }), " Nothing was moved.".to_string())
     };
     if message.starts_with("Not enough space") {
+        // The server says "(5.2 GB needed, 1.1 GB free)": the free figure is part of the text.
+        let free = message.split(", ").nth_back(0).and_then(|t| t.strip_suffix(" free).")).map(|f| format!(" and {f} is free")).unwrap_or_default();
         let t = if back {
-            format!("there isn't enough free space to put {name} back. It needs {}.{stays}", gb_words(bytes))
+            format!("there isn't enough free space to put {name} back. It needs {}{free}.{stays}", gb_words(bytes))
         } else {
-            format!("there isn't enough free space. It needs {}.{stays}", gb_words(bytes))
+            format!("there isn't enough free space. It needs {}{free}.{stays}", gb_words(bytes))
         };
         return (format!("{lead}{t}"), false);
     }
@@ -469,8 +470,8 @@ mod tests {
         assert_eq!((b.title.as_str(), b.detail.as_deref()), ("Putting Big back", Some("Checking there is enough free space\u{2026}")));
         let (t, retry) = big_move_failure(BigKind::Move, "Big", "Games", "Big keeps changing, so it wasn't moved.", 0);
         assert_eq!((t.as_str(), retry), ("Couldn't move Big: files in it kept changing during the move. Nothing was moved.", true));
-        let (t, retry) = big_move_failure(BigKind::Back, "Big", "Games", "Not enough space in x for y (5.2 GB needed).", 5_200_000_000);
-        assert_eq!((t.as_str(), retry), ("Can't undo: there isn't enough free space to put Big back. It needs 5.2 GB. Big stays in Games.", false));
+        let (t, retry) = big_move_failure(BigKind::Back, "Big", "Games", "Not enough space in x for y (5.2 GB needed, 1.1 GB free).", 5_200_000_000);
+        assert_eq!((t.as_str(), retry), ("Can't undo: there isn't enough free space to put Big back. It needs 5.2 GB and 1.1 GB is free. Big stays in Games.", false));
     }
 
     #[test]
