@@ -255,8 +255,10 @@ pub fn set_para(note: &mut Note, a: Pos, b: Pos, p: Para) -> (Pos, Pos) {
             block.kind = kind;
             if matches!(p, Para::Heading(_)) {
                 // A heading is one line.
+                // Headings already look bold: a bold mark inside one would only add `**` to the stored text.
                 for r in &mut block.runs {
                     r.text = r.text.replace('\n', " ");
+                    r.style.bold = false;
                 }
             }
         }

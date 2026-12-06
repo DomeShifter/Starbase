@@ -143,3 +143,8 @@ fn untouched_blocks_keep_their_bytes() {
     });
     assert_eq!(out, "Intro  with  spaces\n\n*  odd   bullet\n\n**last**  line\n");
 }
+
+#[test]
+fn heading_drops_bold_marks() {
+    assert_eq!(md("**Plan**\n", |n| _ = set_para(n, p(0, 2), p(0, 2), Para::Heading(2))), "## Plan\n");
+}
