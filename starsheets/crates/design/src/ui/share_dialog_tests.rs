@@ -1,4 +1,5 @@
 use super::*;
+use super::share_public::PublicLink;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
