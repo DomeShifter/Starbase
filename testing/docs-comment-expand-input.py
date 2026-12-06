@@ -12,7 +12,8 @@ if "--remote" not in args:
     sys.exit(U.ship_and_run(__file__, args, rd="/tmp/dce-in", pyname="p.py", shots_to=(args[args.index("--shots") + 1] if "--shots" in args else None)))
 base = next(a for a in args if a.startswith("http")); br = args[args.index("--browser") + 1] if "--browser" in args else "chromium"
 W, H = map(int, (args[args.index("--size") + 1] if "--size" in args else "1280x800").split("x"))
-tag = f"{br} {W}x{H}"
+theme = args[args.index("--theme") + 1] if "--theme" in args else "light"
+tag = f"{br} {W}x{H} {theme}"
 fails = []
 def check(n, ok, d=""):
     print(("PASS " if ok else "FAIL ") + f"[{tag}] {n}" + ("" if ok else f" ({str(d)[:400]})"), flush=True)
@@ -20,7 +21,7 @@ def check(n, ok, d=""):
 def hit(a, b):  # [x, y, w, h] rects intersect (more than a hairline)
     return a[0] < b[0] + b[2] - 1 and b[0] < a[0] + a[2] - 1 and a[1] < b[1] + b[3] - 1 and b[1] < a[1] + a[3] - 1
 with U.Session(br, base=base, outdir="shots") as s:
-    s.sign_in("ada"); s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
+    s.sign_in("ada"); s.pg.emulate_media(color_scheme=theme); s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
     call = lambda e: s._call("stardocs." + e)
     call('type("Budget notes for the made-up trip. Second line of body text.")')
     s.hook("caret.docStart"); s.key("shift+End")
@@ -29,7 +30,7 @@ with U.Session(br, base=base, outdir="shots") as s:
     s.key("Escape"); time.sleep(0.5)
     # Click the page body away from the comment so no card is selected.
     st = s.snapshot(); pages = st.get("pages") or []
-    s.click_xy(pages[0][0] + pages[0][2] / 2, pages[0][1] + pages[0][3] - 80); time.sleep(1)
+    s.click_xy(pages[0][0] + pages[0][2] / 2, min(pages[0][1] + pages[0][3] - 80, H - 60)); time.sleep(1)
     st = s.snapshot(); cards = st.get("balloons") or []
     check("a card shows", bool(cards), cards)
     if cards:
@@ -43,7 +44,7 @@ with U.Session(br, base=base, outdir="shots") as s:
         check("the selected card is taller than the cut one", bool(after) and after[0]["rect"][3] > r[3] + 20, (r, after))
         s.shot(f"full-{br}-{W}")
         # B: deselect, then click the commented words in the page: the card shows in full.
-        s.click_xy(pages[0][0] + pages[0][2] / 2, pages[0][1] + pages[0][3] - 80); time.sleep(1)
+        s.click_xy(pages[0][0] + pages[0][2] / 2, min(pages[0][1] + pages[0][3] - 80, H - 60)); time.sleep(1)
         st = s.snapshot(); cut = [c for c in (st.get("balloons") or []) if c["id"] == cid]
         check("B: card is cut again after clicking away", bool(cut) and cut[0]["rect"][3] < after[0]["rect"][3] - 20, (cut, after))
         s.click_xy(pages[0][0] + 110, pages[0][1] + 96); time.sleep(1.2)
