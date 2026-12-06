@@ -25,6 +25,7 @@ mod actions;
 mod activity;
 mod audioface;
 mod batch;
+mod bigmove;
 mod bin;
 mod filepreview;
 mod filters;
@@ -180,6 +181,9 @@ enum Reply {
     Did(u64, Result<Option<undo::Step>, String>),
     /// A many-file job answer (batch.rs).
     Batch(batch::BatchAsk, Result<Json, String>),
+    /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
+    Big(bigmove::BigAsk, Result<Json, String>),
+    Moving(bigmove::BigStart, Json),
     /// One request of an undo answered.
     Undone(Result<Option<(String, Option<String>)>, String>),
     /// The files whose text matches a search: (the search, [(file id, snippet)]).
@@ -374,6 +378,13 @@ pub struct Home {
     batch: Option<batch::Job>,
     /// Asked the server for a job left running (page reload) once.
     batch_checked: bool,
+    /// The big move on the job bar (card 177, bigmove.rs) and its failure note.
+    big: Option<bigmove::BigJob>,
+    big_checked: bool,
+    big_message: Option<(starbase_design::ui::Message, bigmove::BigStart)>,
+    /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.
+    /// Those items (and all inside) show greyed, "Moving to ...", read-only for everyone.
+    moving: HashMap<String, String>,
     error: Option<String>,
     /// Why the file list could not be read (the error page, until it loads or Try again).
     load_failed: Option<String>,
@@ -752,6 +763,29 @@ impl Home {
     }
 
     /// Reads one folder of an extra folder (or searches below it), once per folder and search.
+    /// Card 177 B2: the big moves running now, from a list reply.
+    fn take_moving(&mut self, v: &Json) {
+        if let Some(m) = v["moving"].as_object() {
+            self.moving = m.iter().map(|(k, to)| (k.clone(), to.as_str().unwrap_or("").to_string())).collect();
+        }
+    }
+
+    /// Card 177 B2: the folder `path` is being moved to, if it (or a folder around it) is moving.
+    pub(super) fn moving_to(&self, path: &str) -> Option<&str> {
+        self.moving.iter().find(|(src, _)| path == src.as_str() || path.starts_with(&format!("{src}/"))).map(|(_, to)| to.as_str())
+    }
+
+    /// Card 177 B2: what clicking an item inside a big move explains.
+    pub(super) fn moving_why(&self, path: &str) -> Option<String> {
+        let to = self.moving_to(path)?;
+        let (top, _) = self.moving.iter().find(|(src, _)| path == src.as_str() || path.starts_with(&format!("{src}/")))?;
+        Some(format!(
+            "\u{201c}{}\u{201d} is being moved to {}. You can open it and read what is in it, but nothing in it can be changed, renamed or deleted until the move ends.",
+            name_of(top),
+            self.folder_label(to)
+        ))
+    }
+
     fn ask_lazy(&mut self, ctx: &egui::Context, folder: &str, q: &str) {
         if !self.lazy_asked.insert(format!("{folder}\n{q}")) {
             return;
@@ -780,6 +814,7 @@ impl Home {
     }
 
     fn take_lazy(&mut self, v: Json) {
+        self.take_moving(&v);
         if let Some(f) = v["lazy_failed"].as_str() {
             self.lazy_failed.insert(f.to_string());
             return;
@@ -878,6 +913,7 @@ impl Home {
     }
 
     fn take_list(&mut self, v: Json) {
+        self.take_moving(&v);
         self.load_failed = None;
         self.loading = false;
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
@@ -1900,6 +1936,16 @@ impl Home {
                     }
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
+                Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
+                Reply::Moving(start, v) => {
+                    // Counts as the answer of the move (or the Undo) that started it.
+                    if let Some(g) = start.group {
+                        self.undo.answered(g, None, ctx.input(|i| i.time));
+                    } else {
+                        self.undo.undoing = None;
+                    }
+                    self.big_started(ctx, start, &v);
+                }
                 Reply::Undone(r) => {
                     self.undone(ctx, r);
                     self.reload_access(ctx);
@@ -2029,10 +2075,32 @@ impl Home {
 
     // ------------------------------------------------------------ drawing
 
+    /// Card 289: one quiet "Reconnecting…" while loads wait for the server (crate::retrying), and
+    /// "Starbase was updated   Reload" once the server runs a newer build than this page.
+    fn connection_bars(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::message_bar::{reconnecting_bar, updated_bar};
+        let look = crate::theme::look();
+        if self.store.reconnecting() {
+            reconnecting_bar(ctx, look, true);
+            return;
+        }
+        let out = updated_bar(ctx, look, self.store.updated());
+        if out.closed {
+            self.store.dismiss_update();
+        }
+        if out.action_clicked {
+            #[cfg(target_arch = "wasm32")]
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().reload();
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         // Photos' folder grid switches the paste catcher on again below; everywhere else it is off.
         self.store.paste_catch(false);
+        self.connection_bars(&ctx);
         #[cfg(target_arch = "wasm32")]
         if self.kanban.is_some() {
             self.kanban_ui(ui);
@@ -2095,6 +2163,7 @@ impl Home {
             self.undo(&ctx);
         }
         self.job_ui(&ctx, page);
+        self.big_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
         let dialog = self.photos.pick_busy();
         let editing = self.photos.editor.is_some();
@@ -2340,30 +2409,6 @@ mod view_only_tests {
         // My own folders stay writable.
         assert!(!view_only_at(&folders, &[], "bob/Work"));
         assert!(!view_only_at(&[("ada/starbase-mounts/NAS", "edit")], &[], "ada/starbase-mounts/NAS/a"));
-    }
-}
-
-/// The heading over the ordinary (sign-in) link, so it is never taken for the public one.
-// Used by share.rs, which is built for the browser only.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) const SIGN_IN_LINK: &str = "Link for people with access (they sign in first)";
-
-/// What to say under "Anyone on the internet…": while it is off there is no public address to show.
-// Used by share.rs, which is built for the browser only.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn public_note(on: bool) -> Option<&'static str> {
-    (!on).then_some("Turn this on to get a public link.")
-}
-
-#[cfg(test)]
-mod public_link_tests {
-    use super::*;
-
-    #[test]
-    fn no_public_address_while_off() {
-        assert_eq!(public_note(false), Some("Turn this on to get a public link."));
-        assert_eq!(public_note(true), None);
-        assert!(!SIGN_IN_LINK.contains("public"));
     }
 }
 
@@ -2844,7 +2889,7 @@ mod card200_top_bar_tests {
 
     fn top(photos: bool, width: f32) -> (super::header::TopShown, serde_json::Value) {
         let size = egui::vec2(width, super::TOP);
-        let mut h = egui_kittest::Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(
             move |ui, home: &mut Home| {
                 egui::Frame::NONE
                     .inner_margin(egui::Margin::symmetric(16, 0))
@@ -2954,5 +2999,136 @@ mod dark_picture_tests {
         assert_eq!(img.pixels[0], crate::theme::card(), "white paper becomes the card colour");
         assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
         assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    //! Card 289: a page open while the server restarts gets its list by itself once the server
+    //! answers again, with one "Reconnecting…" bar meanwhile, and offers a reload after an update.
+    use super::*;
+    use crate::retrying::Retrying;
+    use crate::store::{Done, Store};
+    use egui_kittest::kittest::Queryable;
+    use std::cell::{Cell, RefCell};
+
+    /// A server that can't be reached for the first `down` loads, then answers; `commit` is what
+    /// its build.json says.
+    struct Flaky {
+        down: Cell<u32>,
+        failed: Cell<u32>,
+        commit: RefCell<String>,
+        writes: RefCell<Vec<String>>,
+    }
+
+    impl Store for Flaky {
+        fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
+            self.call_if(ctx, method, url, body, None, done);
+        }
+        fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
+            if method != Method::Get {
+                self.writes.borrow_mut().push(url.to_string());
+            }
+            if url == "build.json" {
+                return done(Ok((200, format!(r#"{{"commit":"{}"}}"#, self.commit.borrow()).into_bytes())));
+            }
+            if self.down.get() > 0 {
+                self.down.set(self.down.get() - 1);
+                self.failed.set(self.failed.get() + 1);
+                return done(Err("the file server can't be reached".into()));
+            }
+            let a = if url == "api/files" {
+                br#"{"files":[{"id":"f1","name":"Budget.xlsx","folder":"","size":10,"modified":1}],"folders":[]}"#.to_vec()
+            } else {
+                b"{}".to_vec()
+            };
+            done(Ok((200, a)))
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+    }
+
+    fn harness(down: u32) -> (egui_kittest::Harness<'static, Home>, Rc<Flaky>, Rc<Cell<f64>>) {
+        let fake = Rc::new(Flaky { down: Cell::new(down), failed: Cell::new(0), commit: RefCell::new("aaa".into()), writes: RefCell::default() });
+        let now = Rc::new(Cell::new(0.0));
+        let clock = now.clone();
+        let store = Retrying::with_clock(fake.clone(), Rc::new(move || clock.get()));
+        let home = Home::with_store(Backend(Rc::new(store)));
+        let h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, home: &mut Home| {
+                home.logic(ui.ctx());
+                home.ui(ui);
+            },
+            home,
+        );
+        (h, fake, now)
+    }
+
+    fn frames(h: &mut egui_kittest::Harness<'static, Home>, n: usize) {
+        for _ in 0..n {
+            h.run();
+        }
+    }
+
+    #[test]
+    fn a_list_that_failed_while_the_server_was_down_comes_by_itself() {
+        let (mut h, fake, now) = harness(4);
+        frames(&mut h, 3);
+        assert!(fake.failed.get() >= 1, "the server was down");
+        assert!(h.state().files.is_empty(), "no list yet");
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 1, "one Reconnecting… bar, however many loads failed");
+        assert!(h.state().error.is_none(), "no red error for a load that is being retried: {:?}", h.state().error);
+        // 1, 2, 4 s… until the server answers.
+        for t in [1.0, 3.0, 7.0, 15.0, 30.0, 45.0] {
+            now.set(t);
+            frames(&mut h, 3);
+        }
+        assert_eq!(fake.down.get(), 0, "every failure was retried");
+        assert!(h.state().files.iter().any(|f| f.name == "Budget.xlsx"), "the list came once the server answered");
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 0, "the bar is gone");
+        assert!(h.state().error.is_none(), "{:?}", h.state().error);
+        assert!(fake.writes.borrow().is_empty(), "loads only: nothing was written");
+    }
+
+    #[test]
+    fn retries_wait_1_2_4_seconds_one_probe_at_a_time() {
+        let (mut h, fake, now) = harness(100);
+        frames(&mut h, 3);
+        let first = fake.failed.get();
+        frames(&mut h, 5);
+        assert_eq!(fake.failed.get(), first, "nothing asked again before 1 s");
+        now.set(1.0);
+        frames(&mut h, 3);
+        assert_eq!(fake.failed.get(), first + 1, "one probe after 1 s");
+        now.set(2.5);
+        frames(&mut h, 3);
+        assert_eq!(fake.failed.get(), first + 1, "then it waits 2 s");
+        now.set(3.0);
+        frames(&mut h, 3);
+        assert_eq!(fake.failed.get(), first + 2);
+    }
+
+    #[test]
+    fn a_newer_build_on_the_server_offers_a_reload() {
+        let (mut h, fake, now) = harness(0);
+        frames(&mut h, 3);
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::UPDATED).count(), 0, "same build: no offer");
+        *fake.commit.borrow_mut() = "bbb".into();
+        now.set(starbase_design::reconnect::VERSION_EVERY + 1.0);
+        frames(&mut h, 3);
+        assert_eq!(h.query_all_by_label(starbase_design::reconnect::UPDATED).count(), 1, "the server was updated");
+        h.get_by_label(starbase_design::reconnect::RELOAD);
     }
 }

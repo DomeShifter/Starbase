@@ -320,7 +320,7 @@ impl PhotoMode {
             op.name = name;
         }
         let open = self.alb.open.is_some();
-        self.people_changed(ctx, store, if open { person } else { None });
+        self.people_settled(ctx, store, None, if open { person } else { None }, None);
     }
 
     pub(in crate::home) fn unmerged(&mut self, ctx: &egui::Context, store: &Backend) {
@@ -332,8 +332,19 @@ impl PhotoMode {
         self.people_changed(ctx, store, id);
     }
 
-    pub(super) fn merge_call(&mut self, ctx: &egui::Context, store: &Backend, url: String, body: Json, done: impl FnOnce(Json) -> Got + 'static) {
-        let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
+    pub(super) fn merge_call(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Backend,
+        url: String,
+        body: Json,
+        what: Option<&'static str>,
+        done: impl FnOnce(Json) -> Got + 'static,
+    ) {
+        if what.is_some() {
+            self.instant_begin();
+        }
+        let (inbox, ctx2, url2, body2) = (self.library_inbox.clone(), ctx.clone(), url.clone(), body.clone());
         store.call(
             ctx,
             Method::Post,
@@ -344,9 +355,13 @@ impl PhotoMode {
                     Ok((200, b)) => done(serde_json::from_slice(&b).unwrap_or_default()),
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Got::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                        PhotoMode::refused(
+                            what,
+                            v["error"].as_str().map_or(format!("The server said {s}."), str::to_string),
+                            (s >= 500).then_some((url2.as_str(), &body2)),
+                        )
                     }
-                    Err(e) => Got::Error(e),
+                    Err(e) => PhotoMode::refused(what, e, Some((url2.as_str(), &body2))),
                 };
                 PhotoMode::push(&inbox, &ctx2, g);
             }),
@@ -622,18 +637,36 @@ impl PhotoMode {
         let words = merged_words(moved, kept);
         let name = kept.name.clone();
         let body = json!({"ids": [moved.id], "into": kept.id});
-        self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| Got::Merged(v, words, name));
+        self.merge_call(ctx, store, "api/photos/people/merge".into(), body, Some("merge"), move |v| Got::Merged(v, words, name));
+        self.merge_now(std::slice::from_ref(&moved.id), kept);
+    }
+
+    /// Shown at once: the joined groups leave the lists, the kept one takes their pictures (and
+    /// the open page becomes the kept person's).
+    pub(super) fn merge_now(&mut self, ids: &[String], kept: &Card) {
+        let ppl = &mut self.alb.ppl;
+        let sum: u64 = ppl.named.iter().chain(ppl.groups.iter()).filter(|c| ids.contains(&c.id) && c.id != kept.id).map(|c| c.count).sum();
+        super::instant::merge_cards(&mut ppl.named, &mut ppl.groups, ids, &kept.id);
+        if let Some(o) = self.alb.open.as_mut().filter(|o| ids.contains(&o.id)) {
+            o.id = kept.id.clone();
+            if !kept.name.is_empty() {
+                o.name = kept.name.clone();
+            }
+            o.count = kept.count + sum.max(o.count);
+        }
     }
 
     /// Join every one of `ids` into `kept` in one call (all or nothing on the server, one Undo).
     /// `guess` (the tiles' sum) words the bar only if the answer lacks the exact count.
     fn join_many(&mut self, ctx: &egui::Context, store: &Backend, ids: Vec<String>, kept: &Card, guess: u64) {
         let (name, joined) = (kept.name.clone(), ids.len());
+        let moved = ids.clone();
         let body = json!({"ids": ids, "into": kept.id});
-        self.merge_call(ctx, store, "api/photos/people/merge".into(), body, move |v| {
+        self.merge_call(ctx, store, "api/photos/people/merge".into(), body, Some("merge"), move |v| {
             let words = many_merged_words(v["pictures"].as_u64().unwrap_or(guess), joined, &name);
             Got::Merged(v, words, name)
         });
+        self.merge_now(&moved, kept);
     }
 
     /// The shared message bar: "Merged 14 pictures into Sam · Undo", then "Merge undone".
@@ -652,7 +685,7 @@ impl PhotoMode {
             && let Some(m) = undo
         {
             self.alb.ppl.merge.note = None;
-            self.merge_call(ctx, store, format!("api/photos/people/merges/{m}/undo"), json!({}), |_| Got::Unmerged);
+            self.merge_call(ctx, store, format!("api/photos/people/merges/{m}/undo"), json!({}), None, |_| Got::Unmerged);
         } else if out.closed || msg.is_none() {
             self.alb.ppl.merge.note = None;
         } else if let (Some(n), Some(m)) = (self.alb.ppl.merge.note.as_mut(), msg) {
@@ -810,7 +843,6 @@ mod tests {
         p.alb.ppl.merge.alike = Some(vec![card("p2", "Mae", 1), card("p3", "Sam", 214), card("g2", "", 14)]);
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(1280.0, 800.0))
-            .with_accessibility_check(false)
             .build_ui_state(move |ui, p: &mut PhotoMode| p.merge_ui(ui.ctx(), &store), p);
         // Fonts and the house theme before the first frame (as web.rs does).
         crate::fonts::install();

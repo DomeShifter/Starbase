@@ -1123,7 +1123,7 @@ impl PhotoMode {
                 if self.dups.groups.get(g).and_then(|x| x.pics.get(i)).is_none() {
                     return Err("no such duplicate".into());
                 }
-                self.keep_dup(g, i);
+                self.keep_dup(ctx, store, g, i);
             }
             "home:photos:album:new" => {
                 let n = s("name");

@@ -65,6 +65,8 @@ def main():
     br = arg(a, "--browser", "chromium")
     testn = arg(a, "--testn")
     size = arg(a, "--size", "1280x720")
+    folder = arg(a, "--folder", "ada/seed-sky")  # the chain seeds a fresh folder per run
+    print("FOLDER", folder, flush=True)
     p = f"{br}-{size}-c97"
     res = []
 
@@ -91,12 +93,12 @@ def main():
         return (ed().get("edits") or {}).get("mix") or {}
 
     S.open("drive")
-    S.hook("home:folder", path="ada/seed-sky"); time.sleep(2)
+    S.hook("home:folder", path=folder); time.sleep(2)
     S.hook("home:photos", on=True); time.sleep(2.5)
     S.hook("home:photos:enable"); time.sleep(5)
     S.hook("home:photos:tab", tab="photos"); time.sleep(3)
     # Since card 250 the Photos tab shows the whole library: go into the seeded folder first.
-    S.hook("home:photos:folder", path="ada/seed-sky"); time.sleep(2.5)
+    S.hook("home:photos:folder", path=folder); time.sleep(2.5)
     # wait until the grid shows the folder (header names it) and lists its pictures, then open the first
     rec("seed-sky grid lists pictures", bool(S.wait_for(lambda: "photos:tile:0" in ((S.snapshot() or {}).get("targets") or {}), secs=40)), "")
     time.sleep(3)  # let the folder's own list replace any library list
@@ -179,11 +181,22 @@ def main():
 
     # Save, close, reopen: the mix is still there.
     kept = mix()
+    def _diag(tag):
+        e = ed(); print("DIAG", tag, {k: e.get(k) for k in ("id","unsaved","saving","ask","error","message","writable","whyNot","foreign","loaded")}, flush=True)
+        pid = e.get("id")
+        if pid is not None:  # what the server holds for this photo, read straight from the API
+            r = S.pg.evaluate("""async id => { const r = await fetch(location.origin + '/api/photos/edits/' + id, {credentials: 'same-origin'});
+                const t = await r.text(); let e = null; try { e = JSON.parse(t).edits } catch (x) {}
+                return [r.status, t.length, JSON.stringify(e)] }""", pid)
+            print("DIAG", tag, "API GET edits", pid, "status", r[0], "len", r[1], "edits", (r[2] or "")[:160], flush=True)
+    _diag("before save")
     S.click_text("photo_edit:save"); time.sleep(2.5)
     rec("saved (nothing unsaved)", not ed().get("unsaved"), str(ed().get("unsaved")))
+    _diag("after save")
     if tgt("photo_edit:close"):  # Save may leave the editor open
         S.click_text("photo_edit:close"); time.sleep(1.5)
     S.hook("home:photos:edit", open=True); time.sleep(4)
+    _diag("after reopen")
     rec("reopen keeps the Colour mix", bool(kept) and mix() == kept, f"{kept} -> {mix()}")
     S.shot(f"{p}-4-end")
     ok = all(res) and res

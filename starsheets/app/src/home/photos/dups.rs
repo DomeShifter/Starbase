@@ -8,8 +8,9 @@ use std::rc::Rc;
 use egui::{Color32, RichText, Sense, Ui, vec2};
 use serde_json::Value as Json;
 
-use super::albums::get;
-use super::{Got, Out, PhotoMode, Pic, SMALL, cover_uv, date_label};
+use super::albums::{get, post_get};
+use super::keepdetails as kd;
+use super::{Got, PhotoMode, Pic, SMALL, cover_uv, date_label};
 use crate::house;
 use crate::store::Backend;
 use crate::theme;
@@ -19,6 +20,7 @@ use crate::theme;
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct Group {
     pub pics: Vec<(Pic, String, bool)>,
+    #[cfg_attr(not(test), allow(dead_code))] // read by the unit-test Keep
     pub wasted: u64,
 }
 
@@ -72,6 +74,9 @@ pub(in crate::home) struct Dups {
     pub wasted: u64,
     /// Held behind an Rc: drawing takes a cheap handle, not a copy of every group each frame.
     pub groups: Rc<Vec<Group>>,
+    /// The same groups as Look-alike-style groups (first copy = the one kept), so Exact copies
+    /// share the Keep details screens (keepui.rs) with Look-alikes. Index-for-index with `groups`.
+    pub exact: Rc<Vec<super::lookalikes::LGroup>>,
     pub page: Paging,
     /// The grid's own list while the viewer shows a group from elsewhere: back on close.
     pub saved_pics: Option<super::PicList>,
@@ -117,8 +122,24 @@ impl Dups {
         if v["offset"].as_u64().unwrap_or(0) == 0 {
             groups.clear();
         }
+        let exact = Rc::make_mut(&mut self.exact);
+        if v["offset"].as_u64().unwrap_or(0) == 0 {
+            exact.clear();
+        }
+        exact.extend(page.iter().map(super::lookalikes::LGroup::from_exact));
         groups.extend(page);
         self.page.take(v, n);
+    }
+
+    /// The server's preview for a group of either tab (Exact copies' keys start "x:").
+    pub fn take_preview(&mut self, key: &str, sig: &str, v: &Json) {
+        if key.starts_with("x:") {
+            if let Some(g) = Rc::make_mut(&mut self.exact).iter_mut().find(|g| g.key == key && g.preview_for == sig) {
+                g.preview = Some(super::keepdetails::Preview::parse(v));
+            }
+        } else {
+            self.look.take_preview(key, sig, v);
+        }
     }
 
     pub fn reset(&mut self) {
@@ -127,6 +148,7 @@ impl Dups {
     }
 
     /// Keeps picture `index` of group `group`: the others are returned (to be binned) and the group goes.
+    #[cfg(test)]
     pub fn keep(&mut self, group: usize, index: usize) -> Option<Vec<String>> {
         let g = self.groups.get(group)?;
         g.pics.get(index)?;
@@ -229,6 +251,7 @@ impl PhotoMode {
             ui.label(dim("No duplicates found.".into()));
             return;
         }
+        self.ask_previews(&ctx, store);
         let n = self.dups.page.total;
         ui.label(
             RichText::new(format!(
@@ -242,10 +265,19 @@ impl PhotoMode {
         ui.add_space(house::S);
         let (mut keep, mut open, mut more) = (None, None, false);
         let groups = Rc::clone(&self.dups.groups);
+        let exact = Rc::clone(&self.dups.exact);
+        let mut compare = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for (gi, g) in groups.iter().enumerate() {
                 let frame = house::card_outlined_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    // The same filled box as Look-alikes (keepui.rs): what Keep adds, what differs, Compare details.
+                    if let Some(pv) = exact.get(gi).and_then(|x| x.preview.as_ref()) {
+                        if self.summary_box(ui, (true, gi), pv) {
+                            compare = Some(gi);
+                        }
+                        ui.add_space(house::S);
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(house::L, house::L);
                         for (pi, (p, folder, _)) in g.pics.iter().enumerate() {
@@ -273,6 +305,11 @@ impl PhotoMode {
                                         .size(house::NOTE)
                                         .color(theme::text_dim()),
                                 );
+                                if let Some(lp) = exact.get(gi).and_then(|x| x.pics.get(pi)) {
+                                    let n = kd::rows(exact[gi].preview.as_ref()).len();
+                                    let (r, _) = ui.allocate_exact_size(vec2(side, 16.0 * n as f32), Sense::hover());
+                                    self.detail_lines(ui, &ui.painter_at(r), (true, gi, pi), lp, (r.left(), r.top()));
+                                }
                                 let other = g.view_only_other(pi);
                                 let r = ui.add_enabled(other.is_none(), house::link("Keep this one"));
                                 house::target(&ctx, &format!("dups:keep:{gi}:{pi}"), r.rect);
@@ -299,12 +336,18 @@ impl PhotoMode {
         if more {
             self.ask_dups(&ctx, store, 0, self.dups.page.sent);
         }
+        if let Some(g) = compare {
+            self.dups.look.compare_exact = true;
+            self.dups.look.compare = Some((g, exact[g].choose.clone()));
+        }
+        self.compare_ui(&ctx);
+        self.kept_note(&ctx, store);
         if let Some((g, i)) = open {
             let pics: Vec<Pic> = groups[g].pics.iter().map(|(p, _, _)| p.clone()).collect();
             self.open_from_dups(pics, i);
         }
         if let Some((g, i)) = keep {
-            self.keep_dup(g, i);
+            self.keep_dup(&ctx, store, g, i);
         }
     }
 
@@ -322,11 +365,22 @@ impl PhotoMode {
         self.info_detail = None;
     }
 
-    /// Keeps one picture of a group: the others go to the bin (with the Drive's Undo note).
-    pub(super) fn keep_dup(&mut self, group: usize, index: usize) {
-        if let Some(ids) = self.dups.keep(group, index) {
-            let n = ids.len();
-            self.out.push(Out::Delete(ids, n));
+    /// Keeps one picture of a group through the same Keep call as Look-alikes (card 288): the
+    /// details go into the kept copy, the others go to the bin, and the toast offers Undo.
+    pub(super) fn keep_dup(&mut self, ctx: &egui::Context, store: &Backend, group: usize, index: usize) {
+        if self.dups.groups.get(group).is_none_or(|g| g.view_only_other(index).is_some()) {
+            return;
+        }
+        let Some(g) = Rc::make_mut(&mut self.dups.exact).get_mut(group) else { return };
+        // The preview's etag only counts while the preview is for this very copy.
+        let fresh = g.pics.get(index).is_some_and(|p| p.best);
+        g.make_best(index);
+        let etag = g.preview.as_ref().filter(|_| fresh).map_or("", |p| p.etag.as_str()).to_string();
+        for p in g.pics.iter_mut().filter(|p| !p.best) {
+            p.ticked = p.can_bin;
+        }
+        if let (Some(body), Some(keep)) = (g.keep_body(&etag), g.best_id()) {
+            post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/keep", body, move |v| Got::DupKept(keep, v));
         }
     }
 }
@@ -334,6 +388,7 @@ impl PhotoMode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     fn group(bins: &[bool]) -> Json {
         let photos: Vec<Json> = bins
@@ -375,5 +430,86 @@ mod tests {
         assert_eq!(where_line("ann/Trip"), "ann/Trip");
         let w = where_line("Media/Photos/2019/Summer holiday in Wales/Day 2");
         assert!(w.contains('…') && w.starts_with("Media/") && w.ends_with("Day 2") && w.chars().count() <= 26, "{w}");
+    }
+
+    // ---- card 288: both tabs show what Keep keeps, from the same shared code (keepui.rs) ----
+
+    fn preview_json() -> Json {
+        serde_json::json!({
+            "copies": [
+                {"id": "p0", "folder": "james/A", "d": {"taken": "2019-06-01T14:03:00"}},
+                {"id": "p1", "folder": "james/B", "d": {"taken": "2019-06-01T14:03:00", "caption": "Bikes"}}
+            ],
+            "new": {"taken": "2019-06-01T14:03:00", "caption": "Bikes"},
+            "added": [{"field": "caption", "from": "james/B", "replaced": false, "count": 1}],
+            "say": "Added caption", "etag": "t1", "writable": true
+        })
+    }
+
+    fn harness(p: PhotoMode) -> egui_kittest::Harness<'static, PhotoMode> {
+        let store = Backend::default();
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(900.0, 700.0))
+            .with_accessibility_check(false)
+            .build_ui_state(move |ui, p: &mut PhotoMode| p.dups_ui(ui, &store, ""), p);
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        theme::install(&h.ctx);
+        h
+    }
+
+    fn base(tab: usize) -> PhotoMode {
+        let mut p = PhotoMode::default();
+        p.dups.tab = tab;
+        p.dups.asked = Some(ALL.into());
+        p.dups.look.asked = Some(ALL.into());
+        p
+    }
+
+    #[test]
+    fn kittest_exact_copies_show_the_keep_details_box() {
+        let mut p = base(0);
+        p.dups.take(ALL, &serde_json::json!({"enabled": true, "wasted": 10, "offset": 0, "total": 1, "groups": [group(&[true, true])]}));
+        let sig = p.dups.exact[0].keep_body("").unwrap().to_string();
+        let g = &mut Rc::make_mut(&mut p.dups.exact)[0];
+        g.preview_for = sig;
+        g.preview = Some(super::super::keepdetails::Preview::parse(&preview_json()));
+        let mut h = harness(p);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Compare details").is_some(), "Exact copies: Compare details link");
+        assert!(h.query_by_label_contains("Keeping adds").is_some(), "Exact copies: what Keep adds");
+    }
+
+    #[test]
+    fn kittest_look_alikes_show_the_keep_details_box() {
+        let mut p = base(1);
+        let photos = serde_json::json!([
+            {"id": "p0", "name": "a.jpg", "size": 10, "where": "A", "can_bin": true, "best": true},
+            {"id": "p1", "name": "b.jpg", "size": 10, "where": "B", "can_bin": true, "ticked": true}
+        ]);
+        p.dups
+            .look
+            .take(ALL, &serde_json::json!({"enabled": true, "offset": 0, "total": 1, "groups": [{"key": "k", "kind": "x", "photos": photos}]}));
+        let g = &mut Rc::make_mut(&mut p.dups.look.groups)[0];
+        g.preview_for = g.keep_body("").unwrap().to_string();
+        g.preview = Some(super::super::keepdetails::Preview::parse(&preview_json()));
+        let mut h = harness(p);
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Compare details").is_some(), "Look-alikes: Compare details link");
+        assert!(h.query_by_label_contains("Keeping adds").is_some(), "Look-alikes: what Keep adds");
+    }
+
+    #[test]
+    fn a_detail_row_no_copy_has_is_left_out() {
+        use super::super::keepdetails::{Preview, rows};
+        // Only a date and a caption anywhere: place and camera rows (empty for every copy) are left out.
+        let p = Preview::parse(&preview_json());
+        assert_eq!(rows(Some(&p)), vec!["date"]);
+        assert!(rows(None).is_empty());
+        // A place on just one copy keeps the place row for all (rows line up across tiles).
+        let mut j = preview_json();
+        j["copies"][1]["d"]["lat"] = 51.885.into();
+        j["copies"][1]["d"]["lon"] = (-1.758).into();
+        assert_eq!(rows(Some(&Preview::parse(&j))), vec!["date", "place"]);
     }
 }

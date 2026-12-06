@@ -205,12 +205,16 @@ pub(crate) fn apply(img: &mut RgbaImage, e: &Edits) {
     let colour = sat != 0.0 || vib != 0.0;
     let filt = e.filter.filter(|f| f.amount > 0.0);
     let mix = (!e.mix.is_identity()).then_some(&e.mix);
+    let curve = crate::curve::Luts::new(&e.curve);
 
     for p in img.as_mut().as_chunks_mut::<4>().0 {
         let (mut r, mut g, mut b) = (lut[p[0] as usize], lut[p[1] as usize], lut[p[2] as usize]);
         if hs {
             let d = highlights_shadows(luma(r, g, b).clamp(0.0, 1.0), hl, sh);
             (r, g, b) = (r + d, g + d, b + d);
+        }
+        if let Some(c) = &curve {
+            (r, g, b) = c.apply(r, g, b);
         }
         if let Some((gr, gg, gb)) = gains {
             (r, g, b) = (r * gr, g * gg, b * gb);

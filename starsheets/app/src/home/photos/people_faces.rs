@@ -21,6 +21,8 @@ use crate::theme;
 pub const PAGE: usize = 200;
 /// Asks in flight at once.
 const IN_FLIGHT: usize = 3;
+/// Restarts in a row (the faces changed while paging) before asking stops until "Try again" (card 280).
+const MAX_RESTARTS: u32 = 3;
 /// Spec 3: a face is 96 px, 12 px apart.
 const FACE: f32 = 96.0;
 const GAP: f32 = 12.0;
@@ -88,6 +90,8 @@ pub struct Pages {
     /// The server's `version` of this person's faces (slice 1 PR #525, ADD-only field):
     /// when a later page carries another one, everything held is dropped and asked again from the top.
     version: Option<String>,
+    /// Page restarts in a row because the server's `version` changed (card 280: at most [`MAX_RESTARTS`]).
+    restarts: u32,
     /// Test hook: rows drawn, faces drawn and faces on screen last frame.
     drawn: (usize, usize),
     seen: (usize, usize),
@@ -105,6 +109,7 @@ impl Pages {
 
     /// The person's own answer (`GET people/ID`): the counts; held faces are asked for again.
     pub fn take_person(&mut self, v: &Json) {
+        self.restarts = 0;
         let len = |k: &str| v[k].as_array().map_or(0, Vec::len);
         let n = |k: &str, d: usize| v[k].as_u64().map_or(d, |n| n as usize);
         self.faces_total = n("faces_total", len("faces"));
@@ -161,6 +166,26 @@ impl Pages {
         self.jump = Some(0.0);
     }
 
+    /// Card 280: faces `ids` were confirmed here: the ones held under the sure line leave the count at
+    /// once (sure now), and with none left to check the "to check" view ends. The person's answer follows.
+    pub fn confirmed(&mut self, ids: &[i64]) {
+        let line = self.sure_line;
+        let mut n = 0;
+        for f in self.pages.values_mut().flatten().filter(|f| ids.contains(&f.face)) {
+            if f.sure.is_some_and(|s| s < line) {
+                n += 1;
+            }
+            f.sure = Some(100);
+        }
+        self.to_check = self.to_check.saturating_sub(n);
+        if self.check {
+            self.total = self.total.saturating_sub(n);
+            if self.to_check == 0 {
+                self.confirmed_all();
+            }
+        }
+    }
+
     /// Faces held that carry the warning mark (test hook).
     fn marked(&self) -> usize {
         self.pages.values().flatten().filter(|f| self.is_check(f)).count()
@@ -178,10 +203,21 @@ impl Pages {
         }
         self.asked.remove(&page);
         match v {
+            Some(_) if self.failed => {} // an answer still in flight after a failure must not restart the asking
             Some(v) => {
                 let ver = v["version"].as_str().map(str::to_owned);
                 if ver.is_some() && self.version.is_some() && ver != self.version {
+                    // Card 280: the faces keep changing under us (a scan, someone fixing them): after a few
+                    // restarts in a row stop asking until "Try again", so the grid can never ask forever.
+                    self.restarts += 1;
+                    if self.restarts > MAX_RESTARTS {
+                        self.restarts = 0;
+                        self.failed = true;
+                        return;
+                    }
+                    let restarts = self.restarts;
                     self.forget();
+                    self.restarts = restarts;
                     self.version = ver;
                     self.jump = Some(0.0);
                     return;
@@ -189,7 +225,17 @@ impl Pages {
                 if ver.is_some() {
                     self.version = ver;
                 }
+                self.restarts = 0;
                 self.total = v["total"].as_u64().map_or(self.total, |n| n as usize);
+                if self.check && v["total"].is_u64() && self.total < self.to_check {
+                    // Card 280: the server has fewer to check than the count said (they were confirmed
+                    // meanwhile): the count follows it, and with none left the view ends.
+                    self.to_check = self.total;
+                    if self.to_check == 0 {
+                        self.confirmed_all();
+                        return;
+                    }
+                }
                 self.pages.insert(page, v["faces"].as_array().into_iter().flatten().filter_map(face_card).collect());
             }
             None => self.failed = true,
@@ -230,6 +276,12 @@ impl Pages {
         }
     }
 
+    /// `n` faces were taken out and shown so at once: the totals follow (the answer puts the true ones).
+    pub fn lessen(&mut self, n: usize) {
+        self.faces_total = self.faces_total.saturating_sub(n);
+        self.total = self.total.saturating_sub(n);
+    }
+
     fn url(&self, page: usize) -> String {
         format!(
             "api/photos/people/{}/faces?from={}&limit={PAGE}&sort={}{}",
@@ -246,7 +298,7 @@ impl Pages {
             "photos_total": self.photos_total, "to_check": self.to_check, "total": self.total, "held": self.held(),
             "pages": self.pages.keys().collect::<Vec<_>>(), "asking": self.asked.len(), "failed": self.failed,
             "rows_drawn": self.drawn.0, "faces_drawn": self.drawn.1, "seen_from": self.seen.0, "seen_to": self.seen.1,
-            "offset": self.offset, "check": self.check, "marked": self.marked(), "bubble": self.bubble.as_ref().map(|b| &b.0)})
+            "offset": self.offset, "check": self.check, "restarts": self.restarts, "marked": self.marked(), "bubble": self.bubble.as_ref().map(|b| &b.0)})
     }
 }
 
@@ -513,8 +565,15 @@ impl PhotoMode {
                     if shown.height() >= FACE / 2.0 {
                         house::target(ctx, &format!("face:{i}"), shown);
                     }
+                    let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
+                    house::target(ctx, &format!("people:face-select:{i}"), dot);
+                    self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), FACE / 2.0);
+                    let on = self.alb.ppl.selected.contains(&f.face);
+                    if on {
+                        p.circle_stroke(rect.center(), FACE / 2.0 - 1.5, egui::Stroke::new(3.0, super::super::super::ACCENT));
+                    }
                     if self.alb.ppl.pages.is_check(&f) {
-                        // The warning mark (card 255): a small amber disc with a "!" at the lower left.
+                        // The warning mark (card 255; card 279: painted after the picture so it sits on top): a small amber disc with a "!" at the lower left.
                         let at = rect.left_bottom() + vec2(14.0, -14.0);
                         p.circle_filled(at, 11.0, starbase_design::ui::inline_message::warning_colour(true));
                         p.text(
@@ -525,13 +584,6 @@ impl PhotoMode {
                             egui::Color32::BLACK,
                         );
                         house::target(ctx, &format!("people:face-warn:{i}"), Rect::from_center_size(at, vec2(22.0, 22.0)));
-                    }
-                    let dot = Rect::from_center_size(rect.right_top() + vec2(-12.0, 12.0), vec2(24.0, 24.0));
-                    house::target(ctx, &format!("people:face-select:{i}"), dot);
-                    self.face_ui(ctx, store, &p, (&f.id, &f.v, f.bx), Some(f.face), rect.center(), FACE / 2.0);
-                    let on = self.alb.ppl.selected.contains(&f.face);
-                    if on {
-                        p.circle_stroke(rect.center(), FACE / 2.0 - 1.5, egui::Stroke::new(3.0, super::super::super::ACCENT));
                     }
                     if on || any || resp.hovered() {
                         starbase_design::ui::tick_mark(&p, theme::look(), dot.center(), 10.0, on);
@@ -789,5 +841,86 @@ mod tests {
         assert_eq!(count_line(1, 1), "1 face in 1 picture");
         assert_eq!(count_line(300_000, 301_850), "300,000 faces in 301,850 pictures");
         assert_eq!(to_check_tip(12, "Mira"), "12 faces the computer is less sure are Mira. Open Faces to check them.");
+    }
+
+    /// A check page as the server answers it: `n` faces under the line from `from`, `total` in all.
+    fn check_page(from: usize, n: usize, total: usize, ver: &str) -> Json {
+        let faces: Vec<Json> =
+            (from..from + n).map(|i| json!({"face": i, "id": format!("p{i}"), "v": "t", "box": [0.1, 0.1, 0.2, 0.2], "sure": 10})).collect();
+        json!({"total": total, "from": from, "faces": faces, "version": ver})
+    }
+
+    /// Asks and answers like the grid does each frame, `frames` times; gives the number of asks.
+    fn run(p: &mut Pages, frames: usize, answer: impl Fn(usize, usize) -> Json) -> usize {
+        let mut asks = 0;
+        for f in 0..frames {
+            let want = 0..p.total.min(400);
+            let g = p.generation;
+            for page in p.plan(want) {
+                asks += 1;
+                p.take_page(g, page, Some(&answer(f, page)));
+            }
+        }
+        asks
+    }
+
+    #[test]
+    fn a_stale_to_check_count_ends_the_view_when_the_server_has_none_left() {
+        // Card 280 (live 6 Dec): the count said 69 but all 69 were confirmed: the check pages come back empty.
+        let mut p = Pages::default();
+        p.open("p1");
+        p.take_person(&json!({"faces_total": 300, "photos_total": 120, "to_check": 69}));
+        p.open_to_check();
+        assert!(p.check && p.total == 69);
+        let asks = run(&mut p, 1, |_, page| check_page(page * PAGE, 0, 0, "v2"));
+        assert!(asks <= 2, "asks stop: {asks}");
+        assert_eq!((p.to_check, p.check, p.total), (0, false, 300), "the count is gone and the view is all faces again");
+        // Fewer than the count said: the count follows the server, the view stays.
+        p.take_person(&json!({"faces_total": 300, "photos_total": 120, "to_check": 69}));
+        p.open_to_check();
+        run(&mut p, 5, |_, page| check_page(page * PAGE, 4, 4, "v3"));
+        assert_eq!((p.to_check, p.check, p.total, p.held()), (4, true, 4, 4));
+    }
+
+    #[test]
+    fn faces_that_keep_changing_never_make_the_grid_ask_forever() {
+        // Every answer carries a new version (faces changing under us): asking stops after a few restarts.
+        let mut p = Pages::default();
+        p.open("p1");
+        p.take_person(&json!({"faces_total": 300, "photos_total": 120, "to_check": 600}));
+        p.open_to_check();
+        let asks = run(&mut p, 1000, |f, page| check_page(page * PAGE, PAGE, 600, &format!("v{f}-{page}")));
+        assert!(asks <= 3 * (MAX_RESTARTS as usize + 2), "bounded: {asks}");
+        assert!(p.failed, "Try again is offered");
+        // A steady answer after Try again: the faces come.
+        p.failed = false;
+        run(&mut p, 5, |_, page| check_page(page * PAGE, PAGE, 600, "steady"));
+        assert_eq!((p.held(), p.restarts, p.failed), (400, 0, false));
+    }
+
+    #[test]
+    fn confirming_selected_faces_drops_the_count_at_once_and_ends_the_view_at_zero() {
+        let mut p = Pages::default();
+        p.open("p1");
+        p.take_person(&json!({"faces_total": 100, "photos_total": 50, "to_check": 69, "sure_line": 60}));
+        p.open_to_check();
+        run(&mut p, 2, |_, page| check_page(page * PAGE, 69, 69, "v1"));
+        assert_eq!(p.marked(), 69);
+        p.confirmed(&(0..10).collect::<Vec<i64>>());
+        assert_eq!((p.to_check, p.total, p.check), (59, 59, true));
+        p.confirmed(&(0..69).collect::<Vec<i64>>());
+        assert_eq!((p.to_check, p.check, p.total), (0, false, 100));
+        // Out of the check view: confirming faces above the line changes nothing.
+        p.take_person(&json!({"faces_total": 100, "photos_total": 50, "to_check": 5, "sure_line": 60}));
+        run(&mut p, 2, |_, page| page_with_sure(page * PAGE, 100));
+        p.confirmed(&[90, 91]);
+        assert_eq!((p.to_check, p.check, p.total), (5, false, 100));
+    }
+
+    fn page_with_sure(from: usize, total: usize) -> Json {
+        let faces: Vec<Json> = (from..total.min(from + PAGE))
+            .map(|i| json!({"face": i, "id": format!("p{i}"), "v": "t", "box": [0.1, 0.1, 0.2, 0.2], "sure": if i < 5 { 10 } else { 90 }}))
+            .collect();
+        json!({"total": total, "from": from, "faces": faces, "version": "a"})
     }
 }

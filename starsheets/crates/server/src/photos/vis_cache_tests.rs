@@ -68,6 +68,33 @@ async fn a_picture_moved_out_of_the_library_or_binned_leaves_people_on_the_next_
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// Card 275: the scanner (inotify settles every 2 s, on its own thread) looking at the library
+/// between the move out and the move back used to drop the picture's index row, so People showed
+/// nothing until the picture was read again. The row now follows the Drive's move at once.
+#[tokio::test]
+async fn a_picture_moved_out_and_back_in_stays_in_people_whenever_the_scanner_looks() {
+    let (app, root, _) = one_picture("vis-move-scan", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let ph = service(&app.store).unwrap();
+    let id = picture_id(&app);
+    assert_eq!(shown(&app, "ada").await, 1);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    // The scanner looks at the library now (what the 2 s inotify settle does on a slow runner).
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    assert_eq!(shown(&app, "ada").await, 0);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada/Pics"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(shown(&app, "ada").await, 1, "moved back in: shown on the very next request");
+    // And the scanner looking again changes nothing.
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    assert_eq!(shown(&app, "ada").await, 1);
+    // Renamed in place: still shown at once.
+    let g = send(&app, "POST", &format!("/api/files/{id}/rename?name=y.jpg"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!(shown(&app, "ada").await, 1, "renamed: shown on the very next request");
+    let _ = std::fs::remove_dir_all(root);
+}
+
 #[test]
 fn only_peoples_own_saves_keep_the_visibility_memory() {
     let p = |s: &str| s.split('/').map(str::to_string).collect::<Vec<_>>();
@@ -123,5 +150,324 @@ async fn removing_many_reads_the_entry_once_and_matches_one_by_one() {
     let left: Vec<i64> = ph.with_db(|ix| faces::faces_of(ix, &model, w)).unwrap().iter().map(|f| f.id).collect();
     assert_eq!(left, vec![all[2].id]);
     assert!(!ph.with_db(|ix| faces::remove(ix, w, all[1].id)).unwrap(), "already out");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 275 name safety: the People names `who` is shown, sorted.
+async fn names(app: &Shared, who: &str) -> Vec<String> {
+    let l = get(app, "/api/photos/people", Some(who), &[]).await;
+    assert_eq!(l.status, 200, "{}", l.json);
+    let mut v: Vec<String> = l.json["people"].as_array().into_iter().flatten().filter_map(|p| p["name"].as_str().map(str::to_string)).collect();
+    v.sort();
+    v
+}
+
+/// The one picture's face named Sally, and the picture moved into ada/Pics/Trip.
+async fn named_in_trip(name: &str) -> (Shared, std::path::PathBuf, String) {
+    let (app, root, _) = one_picture(name, &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let id = picture_id(&app);
+    let l = get(&app, "/api/photos/people", Some("ada"), &[]).await.json;
+    let entry = l["groups"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(post(&app, &format!("/api/photos/people/{entry}/name"), "ada", json!({"name": "Sally"})).await.status, 200);
+    assert!(send(&app, "POST", "/api/folders?path=ada%2FPics&name=Trip", Some("ada"), &[], "").await.status < 300);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada%2FPics%2FTrip"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    (app, root, id)
+}
+
+fn scan(app: &Shared) {
+    service(&app.store).unwrap().scan(&[("ada/Pics".to_string(), true)]);
+}
+
+/// Every index row for x.jpg wherever it is (never two: a returning file is one picture).
+fn rows_of_x(app: &Shared) -> Vec<String> {
+    service(&app.store).unwrap().all_rows().into_iter().map(|r| r.path).filter(|p| p.ends_with("/x.jpg")).collect()
+}
+
+#[tokio::test]
+async fn renaming_a_folder_of_named_pictures_keeps_their_names() {
+    let (app, root, _) = named_in_trip("vis-name-rename").await;
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    let g = send(&app, "POST", "/api/folders/rename?path=ada%2FPics%2FTrip&name=Holiday", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "renamed folder: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows_of_x(&app), ["ada/Pics/Holiday/x.jpg"]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_folder_of_named_pictures_moved_out_of_the_library_and_back_keeps_their_names() {
+    let (app, root, _) = named_in_trip("vis-name-outback").await;
+    let g = send(&app, "POST", "/api/folders/move?path=ada%2FPics%2FTrip&to=ada", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    scan(&app);
+    assert_eq!(shown(&app, "ada").await, 0, "outside the library: hidden");
+    assert_eq!(rows_of_x(&app), ["ada/Trip/x.jpg"], "kept while outside");
+    scan(&app);
+    let g = send(&app, "POST", "/api/folders/move?path=ada%2FTrip&to=ada%2FPics", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "back in: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    scan(&app);
+    assert_eq!(rows_of_x(&app), ["ada/Pics/Trip/x.jpg"], "one picture, no duplicate");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_named_picture_moved_between_two_library_folders_keeps_its_name() {
+    let (app, root, id) = named_in_trip("vis-name-between").await;
+    assert!(send(&app, "POST", "/api/folders?path=ada&name=Other", Some("ada"), &[], "").await.status < 300);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada%2FOther", Some("ada"), &[], "").await.status, 200);
+    scan(&app);
+    let g = send(&app, "POST", &format!("/api/files/{id}/move?folder=ada%2FOther"), Some("ada"), &[], "").await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    scan(&app);
+    service(&app.store).unwrap().scan(&[("ada/Other".to_string(), true)]);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "other library folder: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows_of_x(&app), ["ada/Other/x.jpg"]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 275: ada keeps only `pick` in Photos (Settings > Folders), and bob has ada/Pics listed
+/// as a Photos folder of his (as when it is shared with him).
+async fn pick_only(app: &Shared, pick: &str) {
+    assert_eq!(post(app, "/api/library-paths/photos-mode", "ada", json!({"mode": "only"})).await.status, 200);
+    let g = post(app, "/api/library-paths/photos-only", "ada", json!({"path": pick})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let mut prefs = crate::spaces::prefs(&app.store, "bob");
+    prefs.insert(
+        "library_paths".into(),
+        json!({"version": 2, "drive": [], "photos": [{"id": "b1", "path": "ada/Pics", "label": ""}], "face_scope": "x"}),
+    );
+    crate::spaces::save_prefs(&app.store, "bob", &prefs).unwrap();
+}
+
+/// The Photos folders `who` has listed, and the folders Photos is switched on for.
+async fn picks(app: &Shared, who: &str) -> (Vec<String>, Vec<String>) {
+    let l = get(app, "/api/library-paths", Some(who), &[]).await.json;
+    let mut listed: Vec<String> = ["photos", "photos_only"]
+        .iter()
+        .flat_map(|k| l[*k].as_array().cloned().unwrap_or_default())
+        .filter_map(|e| e["path"].as_str().map(str::to_string))
+        .collect();
+    listed.sort();
+    let mut on: Vec<String> = service(&app.store).unwrap().with_db(|ix| ix.enabled()).unwrap();
+    on.retain(|p| p.starts_with("ada/")); // the fixture also switches on bob's own folder
+    (listed, on)
+}
+
+#[tokio::test]
+async fn renaming_the_photos_folder_keeps_it_in_photos_with_its_names() {
+    let (app, root, _) = named_in_trip("vis-root-rename").await;
+    pick_only(&app, "ada/Pics").await;
+    scan(&app);
+    assert_eq!((names(&app, "ada").await, shown(&app, "ada").await), (vec!["Sally".to_string()], 1), "picked");
+    let g = send(&app, "POST", "/api/folders/rename?path=ada%2FPics&name=Photos", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    service(&app.store).unwrap().scan(&[("ada/Photos".to_string(), true)]);
+    assert_eq!(picks(&app, "ada").await, (vec!["ada/Photos".to_string()], vec!["ada/Photos".to_string()]), "the pick and the switch follow");
+    assert_eq!(picks(&app, "bob").await.0, ["ada/Photos"], "bob's listing of it follows too");
+    assert_eq!(names(&app, "ada").await, ["Sally"], "renamed library folder: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows_of_x(&app), ["ada/Photos/Trip/x.jpg"]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn renaming_a_folder_above_the_photos_folder_keeps_it_in_photos_with_its_names() {
+    let (app, root, _) = named_in_trip("vis-parent-rename").await;
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada%2FPics%2FTrip", Some("ada"), &[], "").await.status, 200);
+    pick_only(&app, "ada/Pics/Trip").await;
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    let g = send(&app, "POST", "/api/folders/rename?path=ada%2FPics&name=Albums", Some("ada"), &[], "").await;
+    assert!(g.status < 300, "{}", g.json);
+    service(&app.store).unwrap().scan(&[("ada/Albums".to_string(), true)]);
+    let (listed, on) = picks(&app, "ada").await;
+    assert_eq!(listed, ["ada/Albums/Trip"], "the pick inside it follows");
+    assert!(on.contains(&"ada/Albums/Trip".to_string()) && !on.iter().any(|f| f.starts_with("ada/Pics")), "{on:?}");
+    assert_eq!(names(&app, "ada").await, ["Sally"], "parent renamed: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn binning_the_photos_folder_drops_it_and_restoring_brings_it_back() {
+    let (app, root, _) = named_in_trip("vis-root-bin").await;
+    pick_only(&app, "ada/Pics").await;
+    scan(&app);
+    assert_eq!(send(&app, "DELETE", "/api/folders?path=ada%2FPics", Some("ada"), &[], "").await.status, 200);
+    scan(&app);
+    assert_eq!(shown(&app, "ada").await, 0, "binned: gone from Photos");
+    assert_eq!(picks(&app, "ada").await.0, ["ada/Pics"], "the pick isn't moved into the Bin");
+    assert_eq!(send(&app, "POST", "/api/bin/restore?space=ada&name=Pics", Some("ada"), &[], "").await.status, 200);
+    scan(&app);
+    let t = Instant::now();
+    while shown(&app, "ada").await == 0 && t.elapsed() < Duration::from_secs(60) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(shown(&app, "ada").await, 1, "restored: back in Photos");
+    println!("restore names: {:?}", names(&app, "ada").await);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 275/273: the scanner holds the store lock only while it applies one precomputed batch
+/// of index changes, so even thousands of new or vanished pictures keep each hold short.
+#[tokio::test]
+async fn a_big_scan_holds_the_store_lock_only_briefly() {
+    let (app, root, _) = one_picture("vis-lock-hold", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let _ = root;
+    let ph = service(&app.store).unwrap();
+    let dir = app.store.full("ada/Pics/Many");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3000 {
+        std::fs::write(dir.join(format!("p{i:05}.jpg")), [i as u8; 64]).unwrap();
+    }
+    let t = Instant::now();
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    let added = t.elapsed();
+    std::fs::remove_dir_all(&dir).unwrap();
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    let us = LONGEST_SCAN_HOLD_US.load(Ordering::Acquire);
+    eprintln!("LOCKHOLD275 3000 new + 3000 gone: longest hold {} ms (whole add scan {} ms)", us / 1000, added.as_millis());
+    assert!(us < 2_000_000, "a batch held the store lock {us} µs");
+}
+
+/// Card 275, forced order: the scanner's walk sees the empty placeholder a Drive move claims the
+/// new name with, the move then lands (file and row, under the store lock), and only then does the
+/// scan apply what it saw. The moved picture keeps its read state, faces and name.
+#[tokio::test]
+async fn a_scan_that_saw_the_moves_placeholder_never_resets_the_moved_picture() {
+    let (app, root, _) = named_in_trip("vis-placeholder").await;
+    assert!(send(&app, "POST", "/api/folders?path=ada&name=Other", Some("ada"), &[], "").await.status < 300);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ada%2FOther", Some("ada"), &[], "").await.status, 200);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    let (from, to) = ("ada/Pics/Trip/x.jpg", "ada/Other/x.jpg");
+    std::fs::write(app.store.full(to), b"").unwrap(); // the move's claim on the name
+    let store = crate::store::Store { root: app.store.root.clone(), keep: 3, spaces: true };
+    let hook = move || {
+        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        std::fs::rename(store.full(from), store.full(to)).unwrap();
+        file_moved(&store, from, to);
+    };
+    // Only this thread's scan takes the hook: when Photos' own background scanner took it, this
+    // scan could apply the placeholder before the move ran and look before the move landed. In
+    // the app a scan that indexes a placeholder first is fine: the move's file_moved replaces
+    // that row with the moved picture's own.
+    *SCAN_BEFORE_APPLY.lock().unwrap() = Some((app.store.root.clone(), std::thread::current().id(), Box::new(hook)));
+    service(&app.store).unwrap().scan(&[("ada/Other".to_string(), true)]);
+    assert!(SCAN_BEFORE_APPLY.lock().unwrap().is_none(), "the hook ran inside this scan");
+    let row = service(&app.store).unwrap().all_rows().into_iter().find(|r| r.path == to).expect("row followed the move");
+    assert_eq!(row.state, State::Ready, "the moved picture was not reset to be read again");
+    assert_eq!(names(&app, "ada").await, ["Sally"], "still named right after the scan");
+    assert_eq!(rows_of_x(&app), [to]);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 275: a named picture moved by a transfer job (as across disks), optionally with a scan
+/// while the job waits after its copy (the claim's empty file is at the new place then).
+async fn moved_by_a_job(name: &str, scan_mid_job: bool) {
+    use crate::store::job_test::*;
+    let (app, root, id) = named_in_trip(name).await;
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"]);
+    if scan_mid_job {
+        pause_next(&app.store);
+    }
+    // Straight to the store on this thread (the HTTP route runs it on another, where the
+    // test-only "across disks" switch is off).
+    let job = move_as_job(&app.store, &format!("files/{id}/move?folder=ada/Pics"));
+    if scan_mid_job {
+        wait_job_copying(&app.store, &job);
+        scan(&app);
+        resume_job(&job);
+    }
+    assert_eq!(wait_job(&app.store, &job)["state"], "done");
+    let rows = |app: &Shared| -> Vec<(String, State)> {
+        service(&app.store).unwrap().all_rows().into_iter().filter(|r| r.path.ends_with("/x.jpg")).map(|r| (r.path, r.state)).collect()
+    };
+    assert_eq!(rows(&app), [("ada/Pics/x.jpg".to_string(), State::Ready)], "followed at once, still read");
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "moved by a job: still named");
+    assert_eq!(shown(&app, "ada").await, 1);
+    assert_eq!(rows(&app), [("ada/Pics/x.jpg".to_string(), State::Ready)], "one picture, still read");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn a_named_picture_moved_by_a_transfer_job_keeps_its_name() {
+    moved_by_a_job("vis-name-job", false).await;
+}
+
+#[tokio::test]
+async fn a_scan_while_a_transfer_job_moves_a_named_picture_never_resets_it() {
+    moved_by_a_job("vis-name-job-race", true).await;
+}
+
+/// Card 275: a transfer job killed at any point (store::job_test::MOVE_KILL_POINTS) is finished
+/// or rolled back at restart; either way the picture keeps its Drive id, its one row and its
+/// People name, and the redo never drops rows that had already followed.
+async fn killed_job_redone(name: &str, folder: bool) {
+    use crate::store::job_test::*;
+    for (k, point) in MOVE_KILL_POINTS.into_iter().enumerate() {
+        let (app, root, id) = named_in_trip(&format!("{name}-{k}")).await;
+        assert!(send(&app, "POST", "/api/folders?path=ada%2FPics&name=Sub", Some("ada"), &[], "").await.status < 300);
+        scan(&app);
+        assert_eq!(names(&app, "ada").await, ["Sally"]);
+        let (url, moved_to) = if folder {
+            ("folders/move?path=ada/Pics/Trip&to=ada/Pics/Sub".to_string(), "ada/Pics/Sub/Trip/x.jpg")
+        } else {
+            (format!("files/{id}/move?folder=ada/Pics/Sub"), "ada/Pics/Sub/x.jpg")
+        };
+        move_killed_at(&app.store, &url, point);
+        let to = if point.2 { moved_to } else { "ada/Pics/Trip/x.jpg" };
+        let at = format!("killed at {point:?}");
+        let rows = |app: &Shared| -> Vec<(String, State)> {
+            service(&app.store).unwrap().all_rows().into_iter().filter(|r| r.path.ends_with("/x.jpg")).map(|r| (r.path, r.state)).collect()
+        };
+        assert!(root.join(to).is_file(), "on disk: {at}");
+        assert_eq!(app.store.indexed(&id).as_deref(), Some(to), "the Drive id still resolves: {at}");
+        assert_eq!(rows(&app), [(to.to_string(), State::Ready)], "the row followed: {at}");
+        scan(&app);
+        assert_eq!(rows(&app), [(to.to_string(), State::Ready)], "one picture, still read: {at}");
+        assert_eq!(names(&app, "ada").await, ["Sally"], "still named: {at}");
+        assert_eq!(shown(&app, "ada").await, 1, "{at}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+#[tokio::test]
+async fn a_folder_move_job_killed_at_any_point_keeps_the_names() {
+    killed_job_redone("vis-name-redo-dir", true).await;
+}
+
+#[tokio::test]
+async fn a_file_move_job_killed_at_any_point_keeps_the_name() {
+    killed_job_redone("vis-name-redo-file", false).await;
+}
+
+/// Card 275: a many-file Move (a batch job, same disk) keeps the pictures' names.
+#[tokio::test]
+async fn named_pictures_moved_by_a_batch_job_keep_their_names() {
+    let (app, root, id) = named_in_trip("vis-name-batch").await;
+    scan(&app);
+    let g = post(&app, "/api/files/batch?refused=%7B%7D", "ada", json!({"op": "move", "ids": [id], "folder": "ada/Pics"})).await;
+    assert!(g.status < 300, "{}", g.json);
+    let job = g.json["job"].as_str().expect("a batch job").to_string();
+    let t = std::time::Instant::now();
+    while get(&app, &format!("/api/files/batch/{job}"), Some("ada"), &[]).await.json["state"] == "running" {
+        assert!(t.elapsed() < std::time::Duration::from_secs(120), "batch never ended");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let row = service(&app.store).unwrap().all_rows().into_iter().find(|r| r.path == "ada/Pics/x.jpg").map(|r| r.state);
+    assert_eq!(row, Some(State::Ready), "followed at once, still read");
+    scan(&app);
+    assert_eq!(names(&app, "ada").await, ["Sally"], "moved by a batch: still named");
+    assert_eq!(rows_of_x(&app), ["ada/Pics/x.jpg"]);
     let _ = std::fs::remove_dir_all(root);
 }
