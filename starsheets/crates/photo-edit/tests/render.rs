@@ -59,6 +59,7 @@ fn serde_round_trip() {
             m.0[5].hue = 25;
             m
         },
+        curve: Default::default(),
         sharpen: 30,
         sharpen_radius: 1.3,
         noise: 20,

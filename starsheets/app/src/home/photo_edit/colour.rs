@@ -7,7 +7,7 @@ impl Editor {
     /// band's Reset and its Hue / Saturation / Brightness).
     pub(super) fn colour_panel(&mut self, ui: &mut Ui) {
         self.group_panel(ui, 1);
-        house::gap(ui);
+        ui.add_space(house::S);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Colour mix").size(house::BODY).color(theme::text()).strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -63,7 +63,6 @@ impl Editor {
             if changed {
                 *field(&mut self.edits.mix.0[i]) = v.round() as i32;
             }
-            ui.add_space(house::XS);
         }
         if self.picking {
             house::note(ui, "Press Esc to stop picking.");

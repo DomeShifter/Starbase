@@ -5,7 +5,14 @@ impl Editor {
     pub(super) fn group_panel(&mut self, ui: &mut Ui, g: usize) {
         if g == 0 {
             self.histogram_chart(ui);
+            self.light_mode_switch(ui);
+            if self.light_curve {
+                self.curve_panel(ui);
+                return;
+            }
         }
+        // Colour holds the mix under its sliders: rows sit closer so it fits without a scroll.
+        let between = if g == 1 { 0.0 } else { house::XS };
         for k in knobs().iter().filter(|k| GROUPS[g].2.contains(&k.key)) {
             let mut v = (k.get)(&self.edits);
             let exposure = k.key == "exposure";
@@ -16,7 +23,7 @@ impl Editor {
             if changed {
                 (k.set)(&mut self.edits, v);
             }
-            ui.add_space(house::XS);
+            ui.add_space(between);
         }
     }
 

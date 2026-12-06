@@ -780,7 +780,11 @@ pub fn name_box(ui: &mut Ui, name: &str, draft: &mut Option<String>, room: f32, 
     // It ends on Enter, Tab, Escape or a click elsewhere, never because something else asked
     // for the keyboard (Docs' page does after a click): then it takes the keyboard straight back,
     // or the letters would land in the page.
-    let ended = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab) || i.pointer.any_pressed());
+    // A press anywhere outside the box ends it too, even when the page grabs the keyboard in the
+    // same frame (then the box never sees `lost_focus` together with the press).
+    let pressed_elsewhere = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.rect.contains(p)));
+    let ended = (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Tab) || i.pointer.any_pressed()))
+        || pressed_elsewhere;
     if !r.has_focus() && !ended {
         r.request_focus();
     }
@@ -1083,7 +1087,7 @@ mod tests {
         let mut draft = Some("Report".to_string());
         let mut page = String::new();
         let mut renamed = None;
-        let mut frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
+        let frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
             let mut got = None;
             let mut out = ctx.run_ui(input, |ui| {
@@ -1114,6 +1118,44 @@ mod tests {
         }
         assert_eq!(renamed.as_deref(), Some("New"));
         assert!(draft.is_none(), "Enter closes the box");
+    }
+
+    /// Card 284: a press on the page (which grabs the keyboard in the same frame) saves the new
+    /// name and closes the box.
+    #[test]
+    fn clicking_the_page_saves_the_name() {
+        let ctx = egui::Context::default();
+        let mut draft = Some("Report".to_string());
+        let mut page = String::new();
+        let mut renamed = None;
+        let frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
+            let mut got = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                got = name_box(ui, "Report", draft, 300.0, true, Color32::BLACK);
+                let r = ui.add(egui::TextEdit::multiline(page));
+                if page_asks {
+                    r.request_focus();
+                }
+            });
+            out.textures_delta.clear();
+            got
+        };
+        for _ in 0..3 {
+            frame(Vec::new(), false, &mut draft, &mut page);
+        }
+        for c in ["N", "e", "w"] {
+            frame(vec![egui::Event::Text(c.into())], false, &mut draft, &mut page);
+        }
+        let at = Pos2::new(400.0, 300.0);
+        let press = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Default::default() };
+        for evs in [vec![egui::Event::PointerMoved(at), press], vec![], vec![]] {
+            if let Some(n) = frame(evs, true, &mut draft, &mut page) {
+                renamed = Some(n);
+            }
+        }
+        assert_eq!(renamed.as_deref(), Some("New"), "the click saved the name");
+        assert!(draft.is_none(), "the click closed the box");
     }
 
     /// The shown name is a plain label: its text starts at the name's left edge in every app.

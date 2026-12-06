@@ -134,7 +134,17 @@ async fn whole_library_and_only_mine() {
     // Cat: one copy of her own, so no group, and no count of other people's copies.
     let cat = get(&app, "/api/photos/duplicates", Some("cat"), &[]).await.json;
     assert_eq!((cat["total"].clone(), cat["wasted"].clone()), (json!(0), json!(0)), "{cat}");
-    let looks = get(&app, "/api/photos/lookalikes?folder=cat/Mine", Some("cat"), &[]).await.json;
+    // Cat's own index job may not have listed her folder yet: until it has, the route answers
+    // `enabled: false` with no `checking` block (the flaky failure here). Wait for the real answer.
+    let t = Instant::now();
+    let looks = loop {
+        let l = get(&app, "/api/photos/lookalikes?folder=cat/Mine", Some("cat"), &[]).await.json;
+        if l["enabled"] == true {
+            break l;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "cat never enabled: {l}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
     assert!(looks["checking"]["total"].as_u64().unwrap() <= 1, "{looks}");
     // Paging: past the end is an empty page with the same total.
     let past = get(&app, "/api/photos/duplicates?offset=100", Some("ann"), &[]).await.json;
