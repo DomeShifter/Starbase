@@ -1350,6 +1350,7 @@ impl Shell {
                 "rightEndWidth": self.right_end,
             },
             "fontsListed": self.fonts.as_ref().map_or(0, Vec::len),
+            "fontMenu": self.fonts.clone().unwrap_or_default(),
             "versions": {
                 "listed": self.history.list.as_ref().map(Vec::len),
                 "selected": self.history.open.then(|| self.history.selected.clone()),
@@ -1994,11 +1995,36 @@ impl Tools<'_> {
             }
             Group::Font => {
                 let fonts = self.fonts;
+                let ctx = ui.ctx().clone();
+                // The fonts the document uses are fetched when they are first needed (card 283).
+                crate::bundled_fonts::ensure(&ctx, &cur.font);
+                let used = app.run("font.missing", json!({})).ok().and_then(|v| v.get("missing").and_then(Value::as_array).cloned()).unwrap_or_default();
+                for m in &used {
+                    if let Some(f) = m.get("font").and_then(Value::as_str) {
+                        crate::bundled_fonts::ensure(&ctx, f);
+                    }
+                }
                 let font = drop_menu(ui, &cur.font, 96.0, |ui| {
                     ui.set_min_width(200.0);
                     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                        // The document's own font, when this app has none by that name.
+                        if let Some(face) = cur.shown_as.as_deref().filter(|_| !cur.font.is_empty() && crate::bundled_fonts::stand_in(&cur.font).is_none()) {
+                            let line = crate::bundled_fonts::missing_line(&cur.font, face);
+                            let r = ui.add(egui::Button::new(RichText::new(&line).size(14.0).italics()));
+                            target(ui.ctx(), "font:document", r.rect);
+                            if r.clicked() {
+                                ui.close();
+                            }
+                            ui.separator();
+                        }
                         for f in fonts {
-                            if ui.button(RichText::new(f).size(14.0)).clicked() {
+                            let mut r = ui.button(RichText::new(f).size(14.0));
+                            if let Some(tip) = crate::bundled_fonts::tip(f) {
+                                r = r.on_hover_text(tip);
+                            }
+                            target(ui.ctx(), &format!("font:{f}"), r.rect);
+                            if r.clicked() {
+                                crate::bundled_fonts::ensure(&ctx, f);
                                 run(app, "format.font", json!({ "name": f }));
                                 ui.close();
                             }
@@ -2006,7 +2032,7 @@ impl Tools<'_> {
                     });
                 });
                 match &cur.shown_as {
-                    Some(face) => font.on_hover_text(format!("Font: {} (not installed, shown as {face})", cur.font)),
+                    Some(face) => font.on_hover_text(format!("Font: {} (not available, shown as {face})", cur.font)),
                     None => font.on_hover_text("Font"),
                 };
             }
@@ -2151,9 +2177,8 @@ fn font_names(app: &mut WordApp) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    out.sort_by_key(|s| s.to_lowercase());
-    out.dedup();
-    out
+    // Word and Google Docs fonts by name, weights folded into their family (card 283).
+    crate::bundled_fonts::font_menu(&out, cfg!(target_arch = "wasm32"))
 }
 
 impl Shell {

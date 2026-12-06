@@ -114,3 +114,150 @@ fn fetch_batch(ctx: egui::Context, files: Vec<(String, &'static str)>, what: &'s
         });
     }
 }
+
+/// Card 283: the font menu. Word's fonts under Word's names, each drawn in a free font made to the
+/// same letter widths (so a Word file keeps its line and page breaks): Word name, stand-in.
+pub const WORD_FONTS: [(&str, &str); 6] = [
+    ("Arial", "Arimo"),
+    ("Calibri", "Carlito"),
+    ("Cambria", "Caladea"),
+    ("Courier New", "Cousine"),
+    ("Georgia", "Gelasio"),
+    ("Times New Roman", "Tinos"),
+];
+
+/// Popular Google Docs fonts, built in (fetched when a document or the menu choice needs them).
+pub const GOOGLE_FONTS: [&str; 7] = ["Lato", "Merriweather", "Montserrat", "Noto Serif", "Open Sans", "Playfair Display", "Roboto Slab"];
+
+/// The stand-in a Word font name is drawn in, if it is one of [`WORD_FONTS`].
+pub fn stand_in(font: &str) -> Option<&'static str> {
+    WORD_FONTS.iter().find(|(w, _)| w.eq_ignore_ascii_case(font.trim())).map(|(_, s)| *s)
+}
+
+/// Fonts that are only a stand-in or a fallback: shown by the Word name (or not at all), never as a choice.
+const NOT_A_CHOICE: [&str; 7] = ["Arimo", "Carlito", "Caladea", "Cousine", "Gelasio", "Tinos", "Noto Emoji"];
+
+/// Weight words at the end of a family name: "Inter SemiBold" is Inter at one weight, not a font.
+const WEIGHTS: [&str; 10] = ["Thin", "ExtraLight", "Light", "Medium", "SemiBold", "Semibold", "ExtraBold", "Black", "Heavy", "Demi"];
+
+/// The family a face name belongs to: "Inter SemiBold" is "Inter".
+pub fn family_of(name: &str) -> &str {
+    for w in WEIGHTS {
+        if let Some(rest) = name.strip_suffix(w)
+            && let Some(base) = rest.strip_suffix(' ')
+            && !base.is_empty()
+        {
+            return base;
+        }
+    }
+    name
+}
+
+/// The font menu: what the engine can draw, weights folded into their family, stand-ins and the
+/// emoji fallback left out, plus the Word and Google fonts by name (`built_in`: this build can fetch
+/// them; the desktop program only draws the engine's own). Sorted, no repeats.
+pub fn font_menu(engine: &[String], built_in: bool) -> Vec<String> {
+    let mut out: Vec<String> =
+        engine.iter().map(|f| family_of(f).to_string()).filter(|f| !NOT_A_CHOICE.iter().any(|n| n.eq_ignore_ascii_case(f))).collect();
+    if built_in {
+        out.extend(WORD_FONTS.iter().map(|(w, _)| w.to_string()));
+        out.extend(GOOGLE_FONTS.iter().map(|g| g.to_string()));
+    }
+    out.sort_by_key(|s| s.to_lowercase());
+    out.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    out
+}
+
+/// The menu's top line when the document's font is not installed: its name and what draws it.
+pub fn missing_line(font: &str, shown_as: &str) -> String {
+    format!("{font} (not available, shown as {shown_as})")
+}
+
+/// The hover tip of a Word font in the menu: what draws it, when that is a look-alike.
+pub fn tip(font: &str) -> Option<String> {
+    stand_in(font).map(|s| format!("Shown with {s}, which has the same letter widths"))
+}
+
+/// The files of a font fetched on demand (`web/`): (file, family it is added as), none for a font
+/// that is already in the program or fetched at start (Arial's Arimo, Calibri's Carlito, Cambria's Caladea).
+pub fn web_files(font: &str) -> Vec<(String, &'static str)> {
+    let (stem, family, faces): (String, &'static str, &[&str]) = if let Some(s) = stand_in(font) {
+        match s {
+            "Arimo" | "Carlito" | "Caladea" => return Vec::new(),
+            // Georgia is drawn in Gelasio's files added as "Georgia": the engine has no twin for it.
+            "Gelasio" => ("Gelasio".into(), "Georgia", &["Regular", "Bold", "Italic", "BoldItalic"]),
+            "Tinos" => ("Tinos".into(), "Tinos", &["Regular", "Bold", "Italic", "BoldItalic"]),
+            _ => ("Cousine".into(), "Cousine", &["Regular", "Bold", "Italic", "BoldItalic"]),
+        }
+    } else if let Some(g) = GOOGLE_FONTS.iter().find(|g| g.eq_ignore_ascii_case(font.trim())) {
+        let faces: &[&str] = if *g == "Roboto Slab" { &["Regular", "Bold"] } else { &["Regular", "Bold", "Italic", "BoldItalic"] };
+        (g.replace(' ', ""), g, faces)
+    } else {
+        return Vec::new();
+    };
+    faces.iter().map(|f| (format!("web/{stem}-{f}.ttf"), family)).collect()
+}
+
+/// The browser: starts fetching the files of `font` once (a menu choice, or a document that uses it);
+/// they are added together when all have arrived, and the document is laid out again in them.
+#[cfg(target_arch = "wasm32")]
+pub fn ensure(ctx: &egui::Context, font: &str) {
+    use std::cell::RefCell;
+    use std::collections::HashSet;
+    thread_local! { static ASKED: RefCell<HashSet<String>> = RefCell::default(); }
+    let files = web_files(font);
+    if files.is_empty() || !ASKED.with(|a| a.borrow_mut().insert(files[0].1.to_string())) {
+        return;
+    }
+    let what: &'static str = "a bundled font fetched on demand";
+    fetch_batch(ctx.clone(), files, what);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn ensure(_ctx: &egui::Context, _font: &str) {}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_menu_has_word_and_google_fonts_and_no_weights() {
+        let engine = names(&["Arimo", "Inter", "Inter Medium", "Inter SemiBold", "JetBrains Mono", "Noto Emoji", "Roboto", "Source Serif 4", "Source Serif 4 Semibold", "Carlito"]);
+        let m = font_menu(&engine, true);
+        for want in ["Calibri", "Times New Roman", "Arial", "Cambria", "Courier New", "Georgia", "Lato", "Open Sans", "Merriweather", "Montserrat", "Roboto Slab", "Playfair Display", "Noto Serif", "Inter", "Roboto"] {
+            assert!(m.iter().any(|f| f == want), "{want} missing from {m:?}");
+        }
+        for gone in ["Noto Emoji", "Inter Medium", "Inter SemiBold", "Source Serif 4 Semibold", "Carlito", "Arimo"] {
+            assert!(!m.iter().any(|f| f == gone), "{gone} should not be a choice: {m:?}");
+        }
+        assert_eq!(m.iter().filter(|f| *f == "Inter").count(), 1);
+        assert_eq!(font_menu(&engine, false).iter().filter(|f| *f == "Calibri").count(), 0, "the desktop lists only the engine's own");
+    }
+
+    #[test]
+    fn word_fonts_name_their_look_alike() {
+        assert_eq!(tip("Calibri").unwrap(), "Shown with Carlito, which has the same letter widths");
+        assert_eq!(stand_in("times new roman"), Some("Tinos"));
+        assert!(tip("Lato").is_none());
+        assert_eq!(missing_line("Zapf", "Roboto"), "Zapf (not available, shown as Roboto)");
+        assert_eq!(family_of("Medium"), "Medium");
+        assert_eq!(family_of("Inter SemiBold"), "Inter");
+    }
+
+    #[test]
+    fn every_font_file_exists_and_carries_a_licence() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fonts");
+        for f in WORD_FONTS.iter().map(|(w, _)| *w).chain(GOOGLE_FONTS) {
+            for (file, _) in web_files(f) {
+                let len = std::fs::metadata(dir.join(&file)).unwrap_or_else(|e| panic!("{file}: {e}")).len();
+                assert!(len > 10_000, "{file} is {len} bytes");
+            }
+        }
+        let n = std::fs::read_dir(dir.join("web")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("LICENSE")).count();
+        assert!(n >= 9, "licences shipped: {n}");
+    }
+}
