@@ -777,8 +777,8 @@ impl Kanban {
     }
 
     fn draw_board(&mut self, ui: &mut Ui) {
-        let Some(board) = self.board.as_mut() else { return };
         let writable = self.editable() && !self.pending;
+        let Some(board) = self.board.as_mut() else { return };
         let query = self.filter.trim().to_lowercase();
         let pointer = ui.input(|input| input.pointer.interact_pos());
         let released = ui.input(|input| input.pointer.primary_released());
@@ -1370,6 +1370,7 @@ impl Kanban {
     }
 
     fn archive_ui(&mut self, ui: &mut Ui) {
+        let can_edit = self.editable() && !self.pending;
         let Some(board) = &mut self.board else { return };
         let look = theme::look();
         if board.archive.is_empty() {
@@ -1379,7 +1380,6 @@ impl Kanban {
             return;
         }
         let mut restore = None;
-        let can_edit = self.editable() && !self.pending;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (index, card) in board.archive.iter().enumerate() {
