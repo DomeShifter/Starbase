@@ -76,9 +76,10 @@ fn an_upload_writes_a_line_not_the_whole_lists() {
 #[test]
 fn the_journal_is_folded_in_once_it_grows() {
     let (dir, store) = big(100);
-    // 64 KiB of lines at most, then one whole write that removes the journal.
+    // FOLD_LINES lines at most, then one whole write that removes the journal.
     let ids: Vec<String> = (0..2_000).map(|i| upload(&store, &format!("g{i}.txt"))).collect();
-    assert!(fs::metadata(journal_of(&store.index_path())).map_or(0, |m| m.len()) <= 64 * 1024 + 100);
+    let lines = fs::read(journal_of(&store.index_path())).map_or(0, |b| b.iter().filter(|c| **c == b'\n').count());
+    assert!(lines < FOLD_LINES, "{lines} lines in the journal");
     snap::forget(&store.index_path());
     let index = store.index();
     assert_eq!(index.len(), 2_100);
@@ -329,5 +330,43 @@ fn a_rollback_after_a_crash_then_upgrade_replays_nothing_stale() {
     assert_eq!(m["X"], json!("C"));
     assert!(!m.contains_key("Y"));
     assert_eq!(journal_files(&path), Vec::<String>::new());
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Count trigger: the 500th line folds the journal into the whole file (temp + rename), so a
+/// rollback after a crash could miss at most 499 uploads.
+#[test]
+fn the_500th_line_folds_the_journal() {
+    let (dir, store) = big(1_000);
+    let path = store.index_path();
+    let ids: Vec<String> = (0..FOLD_LINES - 1).map(|i| upload(&store, &format!("c{i}.txt"))).collect();
+    assert_eq!(side_gen(&path), Some(0));
+    assert!(journal_at(&path, 0).exists());
+    let last = upload(&store, "c-last.txt");
+    assert_eq!(side_gen(&path), Some(1), "the 500th line wrote the whole file");
+    assert!(!journal_at(&path, 0).exists() && !journal_at(&path, 1).exists());
+    assert!(!beside(&path, ".tmp").exists());
+    // The file alone (as an older version reads it) holds every id.
+    let raw: Map<String, Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(ids.iter().chain([&last]).all(|id| raw.contains_key(id)));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Time trigger: a line waits no longer than FOLD_AGE; the server's timer calls fold_if_due.
+#[test]
+fn a_line_older_than_the_fold_age_is_folded_by_the_timer() {
+    let (dir, store) = big(1_000);
+    let path = store.index_path();
+    let id = upload(&store, "t.txt");
+    assert_eq!(FOLD_AGE, std::time::Duration::from_secs(60));
+    assert_eq!(store.fold_if_due(FOLD_AGE).unwrap(), 0, "a fresh line waits");
+    assert!(journal_at(&path, 0).exists());
+    // As the timer sees it once the line is FOLD_AGE old.
+    assert!(store.fold_if_due(std::time::Duration::ZERO).unwrap() >= 1);
+    assert_eq!(journal_files(&path), Vec::<String>::new());
+    let raw: Map<String, Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(raw.contains_key(&id) && raw.get(GEN_KEY).is_none());
+    // Nothing pending: the timer does nothing.
+    assert_eq!(store.fold_if_due(std::time::Duration::ZERO).unwrap(), 0);
     let _ = fs::remove_dir_all(dir);
 }

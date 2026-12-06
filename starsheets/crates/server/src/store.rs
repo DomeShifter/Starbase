@@ -469,6 +469,13 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
 /// finish ([`Store::finish_restore_copy`]).
 pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// A journal is folded into its file once it holds this many lines ([`Store::append_json`]) ...
+pub const FOLD_LINES: usize = 500;
+/// ... or once its oldest line is this old ([`Store::fold_if_due`]).
+pub const FOLD_AGE: std::time::Duration = std::time::Duration::from_secs(60);
+/// Lines in each journal since its last fold, and when the first of them was written.
+static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std::time::Instant)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
 mod batch;
 mod snap;
 mod transfer;
@@ -915,8 +922,8 @@ impl Store {
     /// file (card 276: every upload rewrote the 2 MB id list and the 3 MB changed.json in a big
     /// library). [`Self::load_json`] reads the journal back; the next whole write folds it in,
     /// starts the next generation and removes it.
-    /// Returns true once the journal has grown to a quarter of the file (at least 64 KiB): the
-    /// caller then writes the whole map, so each entry still costs the same on average.
+    /// Returns true once the journal holds [`FOLD_LINES`] lines: the caller then writes the whole
+    /// map. Lines older than [`FOLD_AGE`] are folded in by [`Self::fold_if_due`] (a timer).
     pub(crate) fn append_json(&self, path: &Path, key: &str, value: &Value) -> io::Result<bool> {
         use std::io::Write;
         fs::create_dir_all(self.meta())?;
@@ -935,9 +942,12 @@ impl Store {
         };
         let mut f = fs::OpenOptions::new().create(true).append(true).open(journal_at(path, generation))?;
         f.write_all(&line)?;
-        let journal = f.metadata()?.len();
-        let whole = fs::metadata(path).map_or(0, |m| m.len());
-        Ok(journal > (whole / 4).max(64 * 1024))
+        // Bounded window (card 276 review): a crash then a rollback to an older version, which
+        // reads the file alone, misses at most FOLD_LINES lines or FOLD_AGE of them.
+        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+        let p = pending.entry(path.to_path_buf()).or_insert((0, std::time::Instant::now()));
+        p.0 += 1;
+        Ok(p.0 >= FOLD_LINES)
     }
 
     pub fn save_json(&self, path: &Path, data: &Value) -> io::Result<()> {
@@ -990,6 +1000,7 @@ impl Store {
                 return Ok(());
             }
             self.remove_old_journals(path, n + 1);
+            PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
         }
         Ok(())
     }
@@ -1017,9 +1028,24 @@ impl Store {
             }
             self.remove_old_journals(&path, u64::MAX);
             remove_any(&beside(&path, ".gen"));
+            PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
             folded += 1;
         }
         Ok(folded)
+    }
+
+    /// The timer half of the bounded window: when any of this store's journals has held a line
+    /// for `age`, takes both write locks and folds every journal in ([`Self::fold_journals`]).
+    /// The server calls it every few seconds with [`FOLD_AGE`]. Returns the files folded.
+    pub fn fold_if_due(&self, age: std::time::Duration) -> io::Result<usize> {
+        let meta = self.meta();
+        let due = PENDING.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(p, (_, t))| p.starts_with(&meta) && t.elapsed() >= age);
+        if !due {
+            return Ok(0);
+        }
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _c = crate::spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        self.fold_journals()
     }
 
     /// Removes the journals of generations before `current` (one normally; more after a crash).

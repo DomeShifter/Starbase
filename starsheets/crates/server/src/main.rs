@@ -3247,6 +3247,20 @@ async fn serve() {
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
     }
     tokio::spawn(backup_schedule(app.clone()));
+    // Card 276: journal lines older than a minute go into their files (bounds what an older
+    // version put back after a crash could miss).
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let a = app.clone();
+                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || a.store.fold_if_due(store::FOLD_AGE)).await {
+                    eprintln!("Could not fold the journals: {e}");
+                }
+            }
+        });
+    }
     let at_stop = app.clone();
     let router = router(app);
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
