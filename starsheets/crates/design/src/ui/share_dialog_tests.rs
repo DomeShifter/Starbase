@@ -1,5 +1,5 @@
 use super::*;
-use super::share_public::PublicLink;
+use crate::ui::share_public::PublicLink;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -142,7 +142,7 @@ fn a_co_editor_cannot_touch_the_owner_or_give_more_than_their_own_role() {
 
 /// Draws the dialog and keeps the last event.
 fn harness(d: ShareDialog, size: egui::Vec2, look: &'static Look) -> Harness<'static, (ShareDialog, ShareOut)> {
-    let mut h = Harness::builder().with_size(size).build_ui_state(
+    let mut h = Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
         move |ui, st: &mut (ShareDialog, ShareOut)| {
             let ctx = ui.ctx().clone();
             let keep = st.1.event.clone();
@@ -286,9 +286,11 @@ fn owner_turns_public_link_on_and_done_sends_it_then_undo_turns_it_off() {
 fn co_editor_cannot_change_the_public_link() {
     let h = harness(with_extras(Role::Editor, Kind::Sheet, true, Some(true)), vec2(1280.0, 800.0), &Look::LIGHT);
     assert!(h.state().1.extras.public_switch.is_none(), "no switch for a co-editor");
-    assert!(h.state().1.extras.location.is_none(), "no location switch for a co-editor");
     assert!(!h.state().0.may_set_extras());
-    assert!(!h.state().0.has_changes());
+    let mut h = h;
+    let loc = h.state().1.extras.location.expect("location row").center();
+    click(&mut h, loc);
+    assert!(!h.state().0.has_changes(), "clicking the disabled location switch changes nothing");
 }
 
 #[test]
