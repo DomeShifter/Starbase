@@ -382,6 +382,9 @@ pub struct Home {
     big: Option<bigmove::BigJob>,
     big_checked: bool,
     big_message: Option<(starbase_design::ui::Message, bigmove::BigStart)>,
+    /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.
+    /// Those items (and all inside) show greyed, "Moving to ...", read-only for everyone.
+    moving: HashMap<String, String>,
     error: Option<String>,
     /// Why the file list could not be read (the error page, until it loads or Try again).
     load_failed: Option<String>,
@@ -760,6 +763,29 @@ impl Home {
     }
 
     /// Reads one folder of an extra folder (or searches below it), once per folder and search.
+    /// Card 177 B2: the big moves running now, from a list reply.
+    fn take_moving(&mut self, v: &Json) {
+        if let Some(m) = v["moving"].as_object() {
+            self.moving = m.iter().map(|(k, to)| (k.clone(), to.as_str().unwrap_or("").to_string())).collect();
+        }
+    }
+
+    /// Card 177 B2: the folder `path` is being moved to, if it (or a folder around it) is moving.
+    pub(super) fn moving_to(&self, path: &str) -> Option<&str> {
+        self.moving.iter().find(|(src, _)| path == src.as_str() || path.starts_with(&format!("{src}/"))).map(|(_, to)| to.as_str())
+    }
+
+    /// Card 177 B2: what clicking an item inside a big move explains.
+    pub(super) fn moving_why(&self, path: &str) -> Option<String> {
+        let to = self.moving_to(path)?;
+        let (top, _) = self.moving.iter().find(|(src, _)| path == src.as_str() || path.starts_with(&format!("{src}/")))?;
+        Some(format!(
+            "\u{201c}{}\u{201d} is being moved to {}. You can open it and read what is in it, but nothing in it can be changed, renamed or deleted until the move ends.",
+            name_of(top),
+            self.folder_label(to)
+        ))
+    }
+
     fn ask_lazy(&mut self, ctx: &egui::Context, folder: &str, q: &str) {
         if !self.lazy_asked.insert(format!("{folder}\n{q}")) {
             return;
@@ -788,6 +814,7 @@ impl Home {
     }
 
     fn take_lazy(&mut self, v: Json) {
+        self.take_moving(&v);
         if let Some(f) = v["lazy_failed"].as_str() {
             self.lazy_failed.insert(f.to_string());
             return;
@@ -886,6 +913,7 @@ impl Home {
     }
 
     fn take_list(&mut self, v: Json) {
+        self.take_moving(&v);
         self.load_failed = None;
         self.loading = false;
         let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
