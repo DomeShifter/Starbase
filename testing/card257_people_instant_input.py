@@ -84,7 +84,7 @@ def main():
             to_list(); n = len(pp().get("named") or [])
             click(f"person:{n + skip}"); s.wait_for(lambda: "people:also" in tg(), 15)
 
-        for w in (1280, 640):
+        for w in [int(x) for x in os.environ.get('WIDTHS', '1280,640').split(',')]:
             s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
             tag = f"{br}-{w}"
             s.pg.route("**/api/photos/people/**", hold(2.5))
@@ -139,7 +139,7 @@ def main():
             click(f"people:pick:{pick}"); click("people:merge-go", settle=0.2)
             rec(f"{tag} F: shown at once", len(cards()) == len(before) - 1 or ins().get("pending") == 1, (len(before), len(cards()), ins()))
             release(); s.wait_for(lambda: ins().get("undone"), 20); time.sleep(1.5)
-            rec(f"{tag} F: undone with the message", ins().get("last_failed") == "Couldn't merge: Face recognition is busy. Nothing changed." and {i: c["count"] for i, c in cards().items()} == before, (ins().get("last_failed"), len(cards()), len(before), "server before", len(srv0), "only-client", sorted(set(before) - set(srv0)), "only-server", sorted(set(srv0) - set(before)), "changed", [i for i in before if i in cards() and cards()[i]["count"] != before[i]]))
+            rec(f"{tag} F: undone with the message", ins().get("last_failed") == "Couldn't merge: Face recognition is busy. Nothing changed." and {i: c["count"] for i, c in cards().items()} == before, (ins().get("last_failed"), "missing", sorted(set(before) - set(cards())), "counts", {i: (before[i], cards().get(i, {}).get("count")) for i in before if i not in cards() or cards()[i]["count"] != before[i]}, "pending", ins().get("pending"), len(cards()), len(before), "server before", len(srv0), "only-client", sorted(set(before) - set(srv0)), "only-server", sorted(set(srv0) - set(before)), "changed", [i for i in before if i in cards() and cards()[i]["count"] != before[i]]))
             s.shot(f"{tag}-refused")
             # G. a temporary refusal offers Retry; the retry (server fine now) goes through
             rec(f"{tag} G: Retry offered after a server error", "people:retry" in tg(), sorted(tg())[:20])
