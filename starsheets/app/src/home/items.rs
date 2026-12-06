@@ -279,6 +279,13 @@ impl Home {
             *clicked_item = true;
         }
         house::target(ui.ctx(), &format!("item:{}", self.label_of(item)), resp.rect);
+        self.moving_mark(ui, item, resp);
+        // Card 177 B2: a click on anything inside a big move says why it can't be changed.
+        if resp.clicked()
+            && let Some(why) = self.item_path(item).and_then(|p| self.moving_why(&p))
+        {
+            self.error = Some(why);
+        }
         if let Item::File(id) = item {
             // Kanban's old board list named its rows this way; browser tests still find boards by it.
             if self.view == Some(View::Kind("board")) {
@@ -1120,10 +1127,40 @@ impl Home {
     }
 
     pub(super) fn role_of(&self, item: &Item) -> &str {
+        // Card 177 B2: nothing inside a big move can change until it ends (the server refuses too).
+        if self.item_path(item).is_some_and(|p| self.moving_to(&p).is_some()) {
+            return "view";
+        }
         match item {
             Item::Folder(f) => self.folder(f).map_or("owner", |f| f.role.as_str()),
             Item::File(id) => self.file(id).map_or("owner", |f| f.role.as_str()),
         }
+    }
+
+    /// Where an item is: a folder's path, or a file's folder/name.
+    pub(super) fn item_path(&self, item: &Item) -> Option<String> {
+        match item {
+            Item::Folder(f) => Some(f.clone()),
+            Item::File(id) => self.file(id).map(|f| join(&f.folder, &f.name)),
+        }
+    }
+
+    /// Card 177 B2: the item that is itself being moved shows greyed with "Moving to <folder>"
+    /// (where it was, until the move ends), and says so to screen readers and tests.
+    fn moving_mark(&self, ui: &Ui, item: &Item, resp: &egui::Response) {
+        let Some(path) = self.item_path(item) else { return };
+        if !self.moving.contains_key(&path) {
+            return;
+        }
+        let Some(to) = self.moving_to(&path) else { return };
+        let words = format!("Moving to {}", self.folder_label(to));
+        let r = resp.rect;
+        let p = ui.painter();
+        p.rect_filled(r, 12, theme::drive_surface().gamma_multiply(0.55));
+        let g = one_line(p, words.clone(), 12.0, theme::text_dim(), (r.width() / 2.0).max(60.0));
+        p.galley(egui::pos2(r.right() - 12.0 - g.size().x, r.bottom() - 6.0 - g.size().y), g, theme::text_dim());
+        let label = format!("{}, moving to {}", name_of(&path), self.folder_label(to));
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     }
 
     pub(super) fn activate(&mut self, ctx: &egui::Context, item: &Item) {
@@ -1518,6 +1555,32 @@ mod card234_steady_grid {
             })
             .collect();
         home
+    }
+
+    /// Card 177 B2 (Done when: greyed "Moving to <dest>" row; read-only; a click explains why).
+    #[test]
+    fn kittest_a_folder_being_moved_is_greyed_read_only_and_a_click_explains_why() {
+        use egui_kittest::kittest::Queryable;
+        let mut home = drive();
+        home.moving.insert("ada/d0".into(), "ada/Games".into());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1400.0, 900.0))
+            .with_accessibility_check(false)
+            .build_ui_state(|ui, home: &mut Home| home.ui(ui), home);
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        crate::theme::install(&h.ctx);
+        h.run();
+        assert!(h.query_by_label_contains("d1, moving to").is_none(), "only the moving folder is marked");
+        h.get_by_label_contains("d0, moving to").click();
+        h.run();
+        let why = h.state().error.clone().unwrap_or_default();
+        assert!(why.contains("\u{201c}d0\u{201d} is being moved to") && why.contains("nothing in it can be changed"), "{why}");
+        assert!(h.query_by_label_contains("is being moved to").is_some(), "the explanation is on screen");
+        let st = h.state();
+        assert_eq!(st.role_of(&super::super::Item::Folder("ada/d0".into())), "view", "read-only while it moves");
+        assert_eq!(st.role_of(&super::super::Item::Folder("ada/d0/inner".into())), "view", "and all inside it");
+        assert_eq!(st.role_of(&super::super::Item::Folder("ada/d1".into())), "owner", "other folders as usual");
     }
 
     /// Several frames at each window size, at three screen scales: every frame fits the folder
