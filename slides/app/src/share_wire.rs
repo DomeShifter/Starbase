@@ -106,8 +106,7 @@ mod tests {
         d.set("claude", Some(Role::Commenter));
         d.toggle("sam");
         d.link = Some(Role::Editor);
-        let e = d.changes().expect("changes");
-        let b = body(&e).expect("a save body");
+        let b = d.changes().and_then(|e| body(&e)).unwrap_or_else(|| json!(null));
         assert_eq!(b["people"]["claude"], "comment");
         assert_eq!(b["people"]["sam"], "edit");
         assert_eq!(b["link"], "edit");

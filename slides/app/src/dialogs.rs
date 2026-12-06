@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use egui::{RichText, Ui, vec2};
-use serde_json::{Value as Json, json};
+use serde_json::Value as Json;
 
 use starbase_design::current::{radius, space, text};
 
