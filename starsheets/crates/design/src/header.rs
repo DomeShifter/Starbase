@@ -1087,7 +1087,7 @@ mod tests {
         let mut draft = Some("Report".to_string());
         let mut page = String::new();
         let mut renamed = None;
-        let mut frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
+        let frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
             let mut got = None;
             let mut out = ctx.run_ui(input, |ui| {
@@ -1128,7 +1128,7 @@ mod tests {
         let mut draft = Some("Report".to_string());
         let mut page = String::new();
         let mut renamed = None;
-        let mut frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
+        let frame = |events: Vec<egui::Event>, page_asks: bool, draft: &mut Option<String>, page: &mut String| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 400.0))), events, ..Default::default() };
             let mut got = None;
             let mut out = ctx.run_ui(input, |ui| {
