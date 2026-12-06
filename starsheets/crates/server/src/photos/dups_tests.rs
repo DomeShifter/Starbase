@@ -132,6 +132,15 @@ async fn whole_library_and_only_mine() {
         assert!(mine || p.get("gps").is_none_or(|g| g.is_null()), "{bob}");
     }
     // Cat: one copy of her own, so no group, and no count of other people's copies.
+    // Her picture is read by her own job, which can still be running here on a loaded box: until
+    // it is, Lookalikes answers "not set up" without a `checking` count (lookalike_route.rs, the
+    // `enabled: false` reply). Wait for her picture to be read, as for Bob above.
+    let svc = service(&app.store).unwrap();
+    let t = Instant::now();
+    while svc.row("cat/Mine/z.jpg").is_none_or(|r| r.state != State::Ready) {
+        assert!(t.elapsed() < Duration::from_secs(60), "cat's picture never read");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let cat = get(&app, "/api/photos/duplicates", Some("cat"), &[]).await.json;
     assert_eq!((cat["total"].clone(), cat["wasted"].clone()), (json!(0), json!(0)), "{cat}");
     // Cat's own index job may not have listed her folder yet: until it has, the route answers

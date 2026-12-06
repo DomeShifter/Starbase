@@ -472,6 +472,31 @@ fn t26_killed_in_every_finishing_state_leaves_one_copy() {
     }
 }
 
+/// Card 275: killed at any point of a Move (folder or file), the restart keeps every Drive id (a
+/// redo used to clear the target after the ids had already followed there).
+#[test]
+fn t26b_killed_at_every_point_keeps_the_ids() {
+    for point in MOVE_KILL_POINTS {
+        for folder in [true, false] {
+            let (dir, store) = fixture(3);
+            let plan = id_of(&store, "A/Big/Plan.xlsx");
+            let f1 = id_of(&store, "A/Big/sub/f1.txt");
+            let url = if folder { "folders/move?path=A/Big&to=B".to_string() } else { format!("files/{plan}/move?folder=B") };
+            move_killed_at(&store, &url, point);
+            let at = format!("{point:?} folder {folder}");
+            let (from, to) = if folder { ("A/Big", "B/Big") } else { ("A/Big/Plan.xlsx", "B/Plan.xlsx") };
+            assert_eq!((dir.join(from).exists(), dir.join(to).exists()), (!point.2, point.2), "exactly one place: {at}");
+            let path = store.load_index().get(&plan).cloned();
+            let want = if point.2 { if folder { "B/Big/Plan.xlsx" } else { "B/Plan.xlsx" } } else { "A/Big/Plan.xlsx" };
+            assert_eq!(path.as_deref(), Some(want), "the id resolves: {at}");
+            let sub = if folder && point.2 { "B/Big/sub/f1.txt" } else { "A/Big/sub/f1.txt" };
+            assert_eq!(store.load_index().get(&f1).map(String::as_str), Some(sub), "{at}");
+            assert!(hidden_left(&dir.join("A")).is_empty() && hidden_left(&dir.join("B")).is_empty(), "{at}");
+            let _ = fs::remove_dir_all(&dir);
+        }
+    }
+}
+
 #[test]
 fn t31_a_folder_that_keeps_changing_is_not_moved() {
     let (dir, store) = fixture(5);
@@ -599,4 +624,64 @@ pub(crate) fn jobs_report() -> String {
         runs.iter().map(|(id, r)| format!("{id}: {} files {} paused {}", r.phase(), r.files_done.load(Relaxed), lock(&r.knobs).paused)).collect();
     out.sort();
     format!("{} jobs [{}]", out.len(), out.join("; "))
+}
+
+/// Card 275 (Photos tests): the next transfer on `store` waits after its first file until
+/// [`resume_job`]; [`wait_job_copying`] / [`wait_job`] as the tests here use them.
+pub(crate) fn pause_next(store: &Store) {
+    set(store, paused());
+}
+pub(crate) fn resume_job(id: &str) {
+    resume(id);
+}
+pub(crate) fn wait_job_copying(store: &Store, id: &str) {
+    wait_copying(store, id);
+}
+pub(crate) fn wait_job(store: &Store, id: &str) -> Value {
+    wait(store, id)
+}
+
+/// Card 275 (Photos tests): a Move as a transfer job (as across disks); the job id.
+pub(crate) fn move_as_job(store: &Store, url: &str) -> String {
+    begin(store, url).1
+}
+
+/// Every point a Move job can be killed at once its copy is done (card 275), as (finishing steps
+/// done, killed inside the next one at): `None` = between steps, `Some(0)` = after the step's
+/// file change before its state is saved, `Some(n)` = inside "swapped" at [`crash_at`] n. With
+/// whether the Move ends up done.
+pub(crate) const MOVE_KILL_POINTS: [(usize, Option<u8>, bool); 10] = [
+    (0, None, false),   // copying (the copy done, nothing renamed): rolled back
+    (1, None, false),   // finishing recorded, before the rename: rolled back
+    (1, Some(0), true), // renamed into place, "swapped" not saved yet
+    (2, None, true),    // swapped recorded, nothing followed yet
+    (2, Some(1), true), // the target's stray ids cleared
+    (2, Some(2), true), // ids saved at the new place, Photos rows and folder ids not yet
+    (2, Some(3), true), // ids, Photos rows and folder ids followed
+    (2, Some(4), true), // a file's Photos row followed too, source not aside yet
+    (2, Some(0), true), // source aside, "aside" not saved
+    (3, None, true),    // aside recorded, not closed
+];
+
+/// Card 275 (Photos tests): a Move as a transfer job killed at `point` (one of
+/// [`MOVE_KILL_POINTS`]), then a restart finishes or rolls it back.
+pub(crate) fn move_killed_at(store: &Store, url: &str, (steps, mid, _): (usize, Option<u8>, bool)) {
+    set(store, Knobs { hold: true, ..Default::default() });
+    let (_, id) = begin(store, url);
+    wait_gone(&id);
+    let _g = lock(&LOCK);
+    for _ in 0..steps {
+        assert!(matches!(store.transfer_step(&id), Ok(Step::More)), "{}", store.load_transfers()[&id]);
+    }
+    match mid {
+        Some(0) => CRASH_BEFORE_SAVE.with(|c| c.set(true)),
+        Some(n) => CRASH_AT.with(|c| c.set(n)),
+        None => {}
+    }
+    let killed = mid.is_some().then(|| store.transfer_step(&id));
+    CRASH_BEFORE_SAVE.with(|c| c.set(false));
+    CRASH_AT.with(|c| c.set(0));
+    assert!(killed.is_none_or(|r| r.is_err()), "killed at {steps} {mid:?}");
+    store.recover_transfers();
+    assert_eq!(store.load_transfers()[&id]["state"], "closed");
 }
