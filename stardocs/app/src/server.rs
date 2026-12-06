@@ -44,7 +44,12 @@ const NOTICE_MS: f64 = 20_000.0;
 /// How long the document must sit unchanged before it saves by itself (milliseconds).
 const QUIET_MS: f64 = 2000.0;
 
+use crate::versions::Req;
 use starbase_design::save::{After, Reply, SaveLoop, Unsent};
+use starbase_design::ui::version_client as vc;
+
+/// The server's files API, under which a document's history and versions live.
+const API: &str = "api/files";
 
 /// The home screen's preview picture: the top of page 1, the size of a spreadsheet's (the
 /// server's `thumbs::WIDTH`/`HEIGHT`), drawn here because the server can't lay out documents.
@@ -140,7 +145,7 @@ struct State {
     preview: Preview,
     preview_applied: bool,
     /// The server's version history reply, for the panel ([`Link::take_history`]).
-    history: Option<Result<crate::versions::Listing, String>>,
+    history: Option<(Result<crate::versions::Listing, String>, bool)>,
 }
 
 #[derive(Default, Clone, PartialEq)]
@@ -619,18 +624,28 @@ impl Link {
         let layout = app.session.export_layout();
         let Some(page) = layout.pages.first() else { return };
         let scale = f64::from(THUMB_W) / f64::from(page.w.max(1.0));
-        let picture = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, kurbo::Affine::scale(scale), &Default::default());
-        let png = picture.to_png();
-        if png.is_empty() {
+        // Two pictures: the light page, and the dark-mode page Drive shows in dark mode (dark paper,
+        // light text, the document's own pictures in their real colours: card 258).
+        let view = kurbo::Affine::scale(scale);
+        let light = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &Default::default()).to_png();
+        let dark_opts = wordcraft_render::RenderOptions { dark: true, ..Default::default() };
+        let dark = wordcraft_render::render_region(&app.session.doc, page, THUMB_W, THUMB_H, view, &dark_opts).to_png();
+        if light.is_empty() {
             return;
         }
         let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
         wasm_bindgen_futures::spawn_local(async move {
-            // 409: a newer save got there first; its own picture follows.
-            match fetch("PUT", &url, None, Some(&png)).await {
-                Ok((200 | 409, ..)) => {}
-                Ok((code, _, body)) => log::warn!("preview picture not kept: {}", reason(code, &body)),
-                Err(e) => log::warn!("preview picture not sent: {e}"),
+            for (url, png) in [(url.clone(), light), (format!("{url}&dark=1"), dark)] {
+                if png.is_empty() {
+                    continue;
+                }
+                // 409: a newer save got there first; its own pictures follow.
+                match fetch("PUT", &url, None, Some(&png)).await {
+                    Ok((200, ..)) => {}
+                    Ok((409, ..)) => return,
+                    Ok((code, _, body)) => log::warn!("preview picture not kept: {}", reason(code, &body)),
+                    Err(e) => log::warn!("preview picture not sent: {e}"),
+                }
             }
         });
     }
@@ -681,26 +696,29 @@ impl Link {
     }
 
     /// Asks the server for the version history; the answer comes through [`Self::take_history`].
-    /// `all`: after "Load more", up to 500 versions instead of the first 100.
-    pub fn load_history(&self, all: bool) {
+    /// `before`: after "Load more", the versions older than this one (the shared client's paging).
+    pub fn load_history(&self, before: Option<String>) {
+        let more = before.is_some();
         let Some(id) = self.id() else {
-            self.state.borrow_mut().history = Some(Ok(crate::versions::Listing::default()));
+            self.state.borrow_mut().history = Some((Ok(crate::versions::Listing::default()), more));
             return;
         };
+        let req = before.map_or(Req::Load, Req::More);
+        let Some((_, url)) = vc::request(API, &id, &req) else { return };
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let r = match fetch("GET", &api(&format!("api/files/{id}/history{}", if all { "?limit=500" } else { "" })), None, None).await {
-                Ok((200, _, body)) => Ok(crate::versions::parse(&serde_json::from_slice(&body).unwrap_or_default())),
+            let r = match fetch("GET", &api(&url), None, None).await {
+                Ok((200, _, body)) => Ok(crate::versions::Listing::parse_bytes(&body)),
                 Ok((403, ..)) => Err("Only people who can edit this document can see its version history.".to_string()),
                 Ok((code, _, body)) => Err(format!("Couldn't load the version history ({}).", reason(code, &body))),
                 Err(e) => Err(format!("Couldn't reach the server: {e}")),
             };
-            link.state.borrow_mut().history = Some(r);
+            link.state.borrow_mut().history = Some((r, more));
             link.ctx.request_repaint();
         });
     }
 
-    pub fn take_history(&self) -> Option<Result<crate::versions::Listing, String>> {
+    pub fn take_history(&self) -> Option<(Result<crate::versions::Listing, String>, bool)> {
         self.state.borrow_mut().history.take()
     }
 
@@ -712,11 +730,12 @@ impl Link {
     /// Shows an earlier version, read-only: nothing is saved while it is shown.
     pub fn show_version(&self, v: &str) {
         let (Some(id), Some(inbox)) = (self.id(), self.state.borrow().inbox.clone()) else { return };
+        let Some((_, url)) = vc::request(API, &id, &Req::Show(v.to_string())) else { return };
         self.state.borrow_mut().preview = Preview::Showing(v.to_string());
         let link = self.clone();
         let v = v.to_string();
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch("GET", &api(&format!("api/files/{id}/versions/{}", enc(&v))), None, None).await {
+            match fetch("GET", &api(&url), None, None).await {
                 // Only if it is still the one asked for (another may have been picked since).
                 Ok((200, _, bytes)) if link.state.borrow().preview == Preview::Showing(v.clone()) => {
                     let name = link.name();
@@ -746,20 +765,19 @@ impl Link {
 
     /// Puts version `v` back. The server keeps the document as it was as a version first, so the
     /// restore makes a new version and deletes nothing.
-    pub fn restore_version(&self, v: &str, label: &str) {
+    pub fn restore_version(&self, v: &str) {
         let Some(id) = self.id() else { return };
+        let Some((_, url)) = vc::request(API, &id, &Req::Restore(v.to_string())) else { return };
         let link = self.clone();
-        let v = v.to_string();
-        let _ = label;
         wasm_bindgen_futures::spawn_local(async move {
-            match fetch("POST", &api(&format!("api/files/{id}/versions/{}/restore", enc(&v))), None, None).await {
+            match fetch("POST", &api(&url), None, None).await {
                 Ok((200, ..)) => {
                     link.state.borrow_mut().preview = Preview::Returning;
                     let inbox = link.state.borrow().inbox.clone();
                     if let Some(inbox) = inbox {
                         link.open(inbox);
                     }
-                    link.load_history(false);
+                    link.load_history(None);
                 }
                 // The history is already closed: the document comes back as it is now.
                 Ok((code, _, body)) => {
@@ -782,7 +800,7 @@ impl Link {
         let link = self.clone();
         let v = v.to_string();
         wasm_bindgen_futures::spawn_local(async move {
-            let url = if v == crate::versions::CURRENT { format!("api/files/{id}") } else { format!("api/files/{id}/versions/{}", enc(&v)) };
+            let url = vc::request(API, &id, &Req::Copy(v)).map_or_else(|| format!("{API}/{id}"), |(_, url)| url);
             let bytes = match fetch("GET", &api(&url), None, None).await {
                 Ok((200, _, bytes)) => bytes,
                 Ok((code, _, body)) => return link.news(format!("Couldn't copy that version ({})", reason(code, &body))),
@@ -814,10 +832,11 @@ impl Link {
     pub fn name_version(&self, v: &str, name: &str) {
         let Some(id) = self.id() else { return };
         let link = self.clone();
-        let url = api(&format!("api/files/{id}/versions/{}/name?name={}", enc(v), enc(name)));
+        let Some((_, url)) = vc::request(API, &id, &Req::Name(v.to_string(), name.to_string())) else { return };
+        let url = api(&url);
         wasm_bindgen_futures::spawn_local(async move {
             match fetch("POST", &url, None, None).await {
-                Ok((200, ..)) => link.load_history(false),
+                Ok((200, ..)) => link.load_history(None),
                 Ok((code, _, body)) => link.news(format!("Couldn't name the version ({})", reason(code, &body))),
                 Err(e) => link.news(format!("Couldn't reach the server: {e}")),
             }

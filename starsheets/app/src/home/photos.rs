@@ -466,6 +466,9 @@ pub(super) struct PhotoMode {
     pub folder: Option<String>,
     /// What the subfolders of the (empty) folder hold, for the empty state's offers.
     below: empty::Below,
+    /// Card 261: the account's own space and the folders it picked for Photos ("Only these
+    /// folders"). None = no pick: Photos may read anywhere in its space.
+    pub picks: Option<(String, Vec<String>)>,
     pub sub: bool,
     pub newest_first: bool,
     pub pics: PicList,
@@ -603,6 +606,7 @@ impl Default for PhotoMode {
             shell: Default::default(),
             inbox: Arc::default(),
             below: empty::Below::default(),
+            picks: None,
             library_inbox: Arc::default(),
             tex: Textures { budget: BUDGET, ..Default::default() },
             asking: HashSet::new(),
@@ -810,6 +814,15 @@ impl PhotoMode {
             );
         }
         let (inbox, ctx2, request) = (self.inbox.clone(), ctx.clone(), self.list_request);
+        // Card 261: with a Photos pick, the server refuses the rest of the own space (by design),
+        // so a folder above the picked ones asks for each picked folder below it and merges them.
+        let only = (self.shell.scope != shell::Scope::All && self.alb.tab != albums::Tab::Favourites)
+            .then(|| picked_below(folder, self.picks.as_ref()))
+            .flatten();
+        if let Some(folders) = only {
+            self.list_picked(ctx, store, request, folders, order);
+            return;
+        }
         store.call(
             ctx,
             Method::Get,
@@ -827,6 +840,39 @@ impl PhotoMode {
                 Self::push(&inbox, &ctx2, Got::Listed(request, result));
             }),
         );
+    }
+
+    /// Lists the picked folders below a folder the pick doesn't cover, as one listing (card 261).
+    /// A folder that can't be read counts as empty: the own library never shows "no access".
+    fn list_picked(&mut self, ctx: &egui::Context, store: &Backend, request: u64, folders: Vec<String>, order: &str) {
+        if folders.is_empty() {
+            let empty = serde_json::json!({"photos": [], "enabled": true});
+            Self::push(&self.inbox, ctx, Got::Listed(request, Ok(empty)));
+            return;
+        }
+        let parts: Arc<Mutex<Vec<Option<Json>>>> = Arc::new(Mutex::new(vec![None; folders.len()]));
+        let (newest_first, n) = (self.newest_first, folders.len());
+        for (i, f) in folders.iter().enumerate() {
+            let (inbox, ctx2, parts) = (self.inbox.clone(), ctx.clone(), parts.clone());
+            store.call(
+                ctx,
+                Method::Get,
+                &format!("api/photos?folder={}&sort=taken{order}&sub=1", enc(f)),
+                None,
+                Box::new(move |a| {
+                    let v = match a {
+                        Ok((200, b)) => serde_json::from_slice(&b).unwrap_or_default(),
+                        _ => serde_json::json!({"photos": []}),
+                    };
+                    let mut parts = parts.lock().unwrap_or_else(|e| e.into_inner());
+                    parts[i] = Some(v);
+                    if parts.iter().filter(|p| p.is_some()).count() == n {
+                        let all: Vec<Json> = parts.iter_mut().filter_map(Option::take).collect();
+                        Self::push(&inbox, &ctx2, Got::Listed(request, Ok(merge_listings(all, newest_first))));
+                    }
+                }),
+            );
+        }
     }
 
     /// Turns Photos on (or off) for `folder` on the server.
@@ -1507,7 +1553,8 @@ impl PhotoMode {
             }
             Some(true) => {}
         }
-        if self.alb.selected.is_empty() {
+        // In a folder the head's row 2 is the selection bar (card 250); elsewhere Photos' own.
+        if self.alb.selected.is_empty() || self.header_count.is_some() {
             self.bar_ui(ui);
             if super::LOCKED_PHOTOS_VISIBLE && self.in_library() {
                 self.locked_hint_ui(ui, store);
@@ -1557,7 +1604,7 @@ impl PhotoMode {
             self.clear_selection();
         }
         let mut chosen = None;
-        resp.context_menu(|ui| {
+        crate::house::context_menu(&resp, |ui| {
             house::menu(ui, 240.0);
             if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
                 chosen = Some(Out::NewFolder);
@@ -1762,7 +1809,7 @@ impl PhotoMode {
         house::target(ui.ctx(), &format!("photos:tile:{i}"), rect);
         self.tile_heights.insert(i, rect.height());
         let mut chosen = None;
-        resp.context_menu(|ui| {
+        crate::house::context_menu(&resp, |ui| {
             house::menu(ui, 240.0);
             for (act, icon, label) in pick::menu_rows(in_album, self.locked_tab()) {
                 if !self.in_library() && matches!(act, Act::AddTo | Act::Lock) {
@@ -2451,5 +2498,63 @@ mod progress_tests {
         assert_eq!(w(json!({"phase": "model"})).unwrap(), "AI tags: waiting for the picture model to download");
         assert_eq!(w(json!({"phase": null, "left": 0})), None);
         assert_eq!(w(json!(null)), None);
+    }
+}
+
+/// Card 261: the picked Photos folders to ask for instead of `folder`, when the account picked
+/// folders and `folder` is in its own space but not inside any of them (e.g. My files itself).
+/// None: ask for `folder` as usual (no pick, inside a pick, or someone else's shared folder).
+pub(crate) fn picked_below(folder: &str, picks: Option<&(String, Vec<String>)>) -> Option<Vec<String>> {
+    let (space, picks) = picks?;
+    let inside = |path: &str, top: &str| path == top || path.strip_prefix(top).is_some_and(|rest| rest.starts_with('/'));
+    if space.is_empty() || !inside(folder, space) || picks.iter().any(|p| inside(folder, p)) {
+        return None;
+    }
+    Some(picks.iter().filter(|p| inside(p, folder)).cloned().collect())
+}
+
+/// Several folder listings as one: their pictures together (each once), by date taken.
+pub(crate) fn merge_listings(parts: Vec<Json>, newest_first: bool) -> Json {
+    let mut seen = HashSet::new();
+    let mut photos: Vec<Json> = parts
+        .iter()
+        .flat_map(|v| v["photos"].as_array().cloned().unwrap_or_default())
+        .filter(|p| seen.insert(p["id"].as_str().unwrap_or("").to_string()))
+        .collect();
+    let key = |p: &Json| (p["taken"].as_str().unwrap_or("").to_string(), p["modified"].as_i64().unwrap_or(0));
+    photos.sort_by(|a, b| if newest_first { key(b).cmp(&key(a)) } else { key(a).cmp(&key(b)) });
+    serde_json::json!({"photos": photos, "enabled": true})
+}
+
+#[cfg(test)]
+mod picked_tests {
+    use super::{merge_listings, picked_below};
+    use serde_json::json;
+
+    #[test]
+    fn a_picked_account_asks_only_for_its_picked_folders() {
+        let picks = ("ann".to_string(), vec!["ann/Pics".to_string(), "ann/Trips/2026".to_string(), "boss/Shared".to_string()]);
+        // My files itself: only the picked folders inside it.
+        assert_eq!(picked_below("ann", Some(&picks)), Some(vec!["ann/Pics".into(), "ann/Trips/2026".into()]));
+        assert_eq!(picked_below("ann/Trips", Some(&picks)), Some(vec!["ann/Trips/2026".into()]));
+        // A folder outside every pick, with none below: nothing to ask, an empty page.
+        assert_eq!(picked_below("ann/Other", Some(&picks)), Some(vec![]));
+        assert_eq!(picked_below("ann/Pics Old", Some(&picks)), Some(vec![]));
+        // Inside a pick, someone else's folder, or no pick at all: asked for as before.
+        assert_eq!(picked_below("ann/Pics", Some(&picks)), None);
+        assert_eq!(picked_below("ann/Pics/Beach", Some(&picks)), None);
+        assert_eq!(picked_below("bob/Shared", Some(&picks)), None);
+        assert_eq!(picked_below("annie", Some(&picks)), None);
+        assert_eq!(picked_below("ann", None), None);
+    }
+
+    #[test]
+    fn merged_listings_keep_each_picture_once_by_date() {
+        let a = json!({"photos": [{"id": "1", "taken": "2026-01-02"}, {"id": "2", "taken": "2025-05-05"}]});
+        let b = json!({"photos": [{"id": "3", "taken": "2026-03-01"}, {"id": "1", "taken": "2026-01-02"}]});
+        let ids = |v: &serde_json::Value| v["photos"].as_array().unwrap().iter().map(|p| p["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(ids(&merge_listings(vec![a.clone(), b.clone()], true)), ["3", "1", "2"]);
+        assert_eq!(ids(&merge_listings(vec![a, b], false)), ["2", "1", "3"]);
+        assert_eq!(merge_listings(vec![], true)["enabled"], json!(true));
     }
 }

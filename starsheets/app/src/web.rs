@@ -88,6 +88,11 @@ pub fn start() {
                     let prefs = crate::prefs::PrefsSync::new(stored_ui, stored_prefs);
                     SheetApp::setup_context_for_language(&cc.egui_ctx, false, app.ui.language);
                     crate::theme::install(&cc.egui_ctx);
+                    // Start in the loading screen's look (dark when it was dark), so the first frame does not
+                    // flash light before the Drive or Photos decides (card 256).
+                    if starbase_design::scheme::page_starts_dark() {
+                        crate::theme::sync_dark(&cc.egui_ctx, true);
+                    }
                     egui_extras::install_image_loaders(&cc.egui_ctx);
                     install_wake(&cc.egui_ctx);
                     starbase_clipboard::watch_focus();
@@ -100,7 +105,8 @@ pub fn start() {
             .await;
         if let Some(el) = document.get_element_by_id(LOADING_ID) {
             match result {
-                Ok(()) => el.remove(),
+                // After the first frame is on screen, so the bare page never shows between the two (card 256).
+                Ok(()) => starbase_design::scheme::remove_after_first_paint(el),
                 Err(e) => el.set_inner_html(&format!("<p>Starbase failed to start: {e:?}</p><p>A browser with WebGPU or WebGL2 is required.</p>")),
             }
         }
@@ -248,7 +254,7 @@ impl eframe::App for WebShell {
             // The home screen: no spreadsheet runs; dropped files are uploaded where you are.
             self.home.logic(ctx);
             crate::account::set_typing(false);
-            crate::unload_guard::set(false);
+            crate::unload_guard::set(self.home.unsaved_work());
             self.share.logic(&self.app, ctx, &self.files);
             let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
             for (name, bytes) in dropped {
@@ -350,9 +356,10 @@ impl eframe::App for WebShell {
         }
         // Signed out, or not yet known: the sign-in page (index.html) or first-time setup and
         // sign-up (account.rs dialogs) on a plain page, with nothing of Drive or a file behind.
+        // The page follows the dark look: a fixed light page flashed white on every dark load (card 256).
         if !crate::account::app_shown() {
             let ctx = ui.ctx().clone();
-            ui.painter().rect_filled(ui.max_rect(), 0.0, crate::theme::PAGE);
+            ui.painter().rect_filled(ui.max_rect(), 0.0, crate::theme::page());
             self.account.ui(&ctx);
             return;
         }

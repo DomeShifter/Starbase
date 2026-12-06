@@ -3,6 +3,7 @@
 
 use super::*;
 use starbase_clipboard::PasteRoute;
+use starbase_design::ui::version_client as vc;
 
 /// What the Details tab shows: (title, the label/value rows, the who-has-access lines).
 pub(super) type DetailRows = (String, Vec<(&'static str, String)>, Vec<String>);
@@ -276,6 +277,11 @@ impl Home {
 
     /// [`Self::delete`] with the caller's words for the note (Photos: "12 pictures moved to the Bin").
     pub(super) fn delete_saying(&mut self, ctx: &egui::Context, items: Vec<Item>, label: String) {
+        // Many files: one job on the server, followed on the job bar (card 189, batch.rs).
+        let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+            return self.bin_as_job(ctx, files);
+        }
         let group = self.undo.start(label, items.len(), true);
         let mine = if self.accounts { self.space.clone() } else { String::new() };
         for item in items {
@@ -413,6 +419,10 @@ impl Home {
 
     /// Moves items into `folder` as one action that Ctrl+Z or the note's Undo can undo (undo.rs).
     fn move_items(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str) {
+        let files: Vec<String> = items.iter().filter_map(|i| if let Item::File(id) = i { Some(id.clone()) } else { None }).collect();
+        if files.len() > batch::BATCH_FROM && files.len() == items.len() && self.batch.as_ref().is_none_or(|j| j.settled) {
+            return self.move_as_job(ctx, files, folder);
+        }
         let place = self.folder_label(folder);
         let label = if items.len() == 1 { format!("Moved to {place}") } else { format!("{} items moved to {place}", items.len()) };
         let group = self.undo.start(label, items.len(), true);
@@ -451,7 +461,7 @@ impl Home {
 
     /// Opens the shared folder picker (card #71) for Move to… (`cut`) or Copy to…, looking at
     /// the folder `item` is in now.
-    fn open_move_to(&mut self, ctx: &egui::Context, item: &Item, items: Vec<Item>, cut: bool) {
+    pub(super) fn open_move_to(&mut self, ctx: &egui::Context, item: &Item, items: Vec<Item>, cut: bool) {
         use crate::folderpick::{FolderPick, Place};
         let here = match item {
             Item::File(id) => self.file(id).map(|f| f.folder.clone()).unwrap_or_default(),
@@ -601,7 +611,6 @@ impl Home {
         self.details_tab = super::panel::TAB_DETAILS;
         self.activity = None;
         self.versions = None;
-        self.version_st = Some(history::new_state());
         // Everyone who can see the file sees its versions (card 151); the server says who may restore.
         if let Item::File(id) = &item {
             reload_history(&self.store, &self.inbox, ctx, id, None);
@@ -627,28 +636,22 @@ impl Home {
         let name = self.label_of(&Item::File(id.to_string()));
         match act {
             history::Act::Download(v) => {
-                call(&self.store, &self.inbox, ctx, Method::Get, format!("api/files/{id}/versions/{}", enc(&v)), None, move |b| {
-                    Reply::Download(name, b)
-                });
+                if let Some((_, url)) = vc::request("api/files", id, &vc::Req::Show(v)) {
+                    call(&self.store, &self.inbox, ctx, Method::Get, url, None, move |b| Reply::Download(name, b));
+                }
             }
-            history::Act::Restore(v) => {
+            // Restore and Name: a new version / a name, then the list is asked for again.
+            history::Act::Ask(req @ (vc::Req::Restore(_) | vc::Req::Name(..))) => {
+                let Some((_, url)) = vc::request("api/files", id, &req) else { return };
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                call(&self.store, &self.inbox, ctx, Method::Post, format!("api/files/{id}/versions/{}/restore", enc(&v)), None, move |_| {
-                    reload_history(&store, &inbox, &ctx2, &id2, None);
-                    refresh_after(Vec::new())
-                });
-            }
-            history::Act::Name(v, n) => {
-                let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                let url = format!("api/files/{id}/versions/{}/name?name={}", enc(&v), enc(&n));
                 call(&self.store, &self.inbox, ctx, Method::Post, url, None, move |_| {
                     reload_history(&store, &inbox, &ctx2, &id2, None);
                     refresh_after(Vec::new())
                 });
             }
-            history::Act::LoadMore(last) => reload_history(&self.store, &self.inbox, ctx, id, Some(&last)),
-            history::Act::Retry => {
-                self.versions = None;
+            history::Act::Ask(vc::Req::More(last)) => reload_history(&self.store, &self.inbox, ctx, id, Some(&last)),
+            history::Act::Ask(_) => {
+                // Retry (Load) or Undo: the list again from the top.
                 reload_history(&self.store, &self.inbox, ctx, id, None);
             }
             history::Act::Upload => {
@@ -838,9 +841,11 @@ fn reload_history(store: &Backend, inbox: &Rc<RefCell<Vec<Reply>>>, ctx: &egui::
     let id = id.to_string();
     let more = before.is_some();
     let url = match before {
-        Some(v) => format!("api/files/{id}/history?before={}&limit=100", enc(v)),
-        None => format!("api/files/{id}/history"),
-    };
+        Some(v) => vc::request("api/files", &id, &vc::Req::More(v.to_string())),
+        None => vc::request("api/files", &id, &vc::Req::Load),
+    }
+    .map(|(_, url)| url)
+    .unwrap_or_default();
     call_any_if(store, inbox, ctx, Method::Get, url, None, None, move |r| {
         let mut j: Json = match r {
             Ok(b) => serde_json::from_slice(&b).unwrap_or_else(|_| serde_json::json!({ "error": "bad answer" })),

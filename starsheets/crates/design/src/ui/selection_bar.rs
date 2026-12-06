@@ -2,7 +2,7 @@
 //! each item ([`tick_mark`]) and the pill that replaces a page's count line while something is
 //! ticked ([`selection_bar`]: "3 selected · Merge into one · Hide · Cancel").
 
-use super::{Look, primary_button, secondary_button};
+use super::{Look, primary_button, secondary_button, text_button};
 use crate::current::text;
 use egui::{Color32, CornerRadius, Frame, Margin, Painter, Pos2, Response, RichText, Stroke, Ui, vec2};
 
@@ -18,17 +18,44 @@ pub struct SelectionAction<'a> {
     pub label: &'a str,
     pub main: bool,
     pub enabled: bool,
+    /// The shorter words used when the full ones do not fit the window (None: no shorter form).
+    pub short: Option<&'a str>,
 }
 
 impl<'a> SelectionAction<'a> {
     /// The filled main action.
     pub fn main(label: &'a str, enabled: bool) -> Self {
-        Self { label, main: true, enabled }
+        Self { label, main: true, enabled, short: None }
     }
 
     /// An outlined action (Hide, Cancel).
     pub fn plain(label: &'a str, enabled: bool) -> Self {
-        Self { label, main: false, enabled }
+        Self { label, main: false, enabled, short: None }
+    }
+
+    /// The shorter words for a narrow window (level 1 of the rule in [`selection_bar`]).
+    pub fn short(mut self, short: &'a str) -> Self {
+        self.short = Some(short);
+        self
+    }
+}
+
+/// Room a button takes beyond its words (padding both sides), a safe over-estimate.
+const BUTTON_PAD: f32 = 34.0;
+/// Space between buttons.
+const BUTTON_GAP: f32 = 10.0;
+/// Side margins of the bar (16 left + 8 right) plus a little slack.
+const BAR_SIDES: f32 = 28.0;
+
+/// How a [`selection_bar`] lays out in `room` px: `(level, wrap)`. Level 0 = every button in full,
+/// level 1 = the shorter words; when even those do not fit beside the count, `wrap` puts the
+/// buttons on a second line (shorter words). The count words are a state and never shorten.
+/// `full`/`short` are the words' widths (a button with no shorter form repeats its full width).
+pub fn bar_layout(room: f32, count_w: f32, full: &[f32], short: &[f32]) -> (usize, bool) {
+    let row = |w: &[f32]| count_w + 12.0 + w.iter().map(|x| x + BUTTON_PAD).sum::<f32>() + BUTTON_GAP * w.len().saturating_sub(1) as f32;
+    match [row(full), row(short)].iter().position(|w| *w <= room) {
+        Some(i) => (i, false),
+        None => (1, true),
     }
 }
 
@@ -43,9 +70,31 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
         top: 4,
         bottom: 4,
     });
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = |ui: &Ui, t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x;
+    let full: Vec<f32> = actions.iter().map(|a| width(ui, a.label)).collect();
+    let short: Vec<f32> = actions.iter().map(|a| width(ui, a.short.unwrap_or(a.label))).collect();
+    let count_w = width(ui, count) * 1.1;
+    let (level, wrap) = bar_layout(ui.available_width() - BAR_SIDES, count_w, &full, &short);
+    let pill = |a: &SelectionAction<'_>| {
+        let t = if level == 0 { a.label } else { a.short.unwrap_or(a.label) };
+        if a.main { primary_button(look, t) } else { secondary_button(look, t) }
+    };
     let r = frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let count_label = |ui: &mut Ui| ui.label(RichText::new(count).font(crate::header::bold(ui.ctx(), text::BODY)).color(look.text));
+            if wrap {
+                // Too narrow for one line: the count on the first line, the buttons below it.
+                count_label(ui);
+                ui.spacing_mut().item_spacing = vec2(BUTTON_GAP, 6.0);
+                ui.horizontal_wrapped(|ui| {
+                    for a in actions {
+                        out.push(ui.add_enabled(a.enabled, pill(a)));
+                    }
+                });
+                return;
+            }
             // A fixed-height row: `horizontal_centered` and a centred right-to-left layout take
             // all the height left in the page, so the bar used to swallow the cards below it.
             let inner = SELECTION_BAR_H - 8.0;
@@ -54,18 +103,11 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
             let row = vec2(ui.available_width(), inner);
             ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_max_height(inner);
-                ui.label(RichText::new(count).font(crate::header::bold(ui.ctx(), text::BODY)).color(look.text));
+                count_label(ui);
                 let rest = vec2(ui.available_width(), inner);
                 ui.allocate_ui_with_layout(rest, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    let mut rev: Vec<Response> = actions
-                        .iter()
-                        .rev()
-                        .map(|a| {
-                            let pill = if a.main { primary_button(look, a.label) } else { secondary_button(look, a.label) };
-                            ui.add_enabled(a.enabled, pill)
-                        })
-                        .collect();
+                    ui.spacing_mut().item_spacing.x = BUTTON_GAP;
+                    let mut rev: Vec<Response> = actions.iter().rev().map(|a| ui.add_enabled(a.enabled, pill(a))).collect();
                     rev.reverse();
                     out = rev;
                 });
@@ -73,6 +115,56 @@ pub fn selection_bar(ui: &mut Ui, look: &Look, count: &str, actions: &[Selection
         })
         .response;
     (r, out)
+}
+
+/// One quiet action in a [`selection_row`]: its icon, label and whether it can be pressed now
+/// (with the reason on hover when it cannot).
+pub struct RowAction {
+    pub icon: Option<egui::Image<'static>>,
+    pub label: String,
+    pub enabled: bool,
+    pub tip: Option<String>,
+}
+
+/// The selection bar that takes a page head's row 2 while things are ticked (card 250):
+/// ✕ · "3 selected" · the actions as quiet accent buttons with icons, left to right, on the
+/// [`Look::selected`] pill. `height` is the row it replaces, so the page never jumps. Returns
+/// (✕, one response per action in order).
+pub fn selection_row(
+    ui: &mut Ui,
+    look: &Look,
+    height: f32,
+    clear: Option<egui::Image<'static>>,
+    count: &str,
+    actions: &[RowAction],
+) -> (Response, Vec<Response>) {
+    let rect = egui::Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), height));
+    ui.painter().rect_filled(rect, CornerRadius::same(SELECTION_BAR_RADIUS), look.selected);
+    let mut out = Vec::with_capacity(actions.len());
+    let inner = rect.shrink2(vec2(8.0, 0.0));
+    let clear_r;
+    {
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let b = match clear {
+            Some(i) => egui::Button::image(i.fit_to_exact_size(vec2(20.0, 20.0)).tint(look.accent)),
+            None => egui::Button::new(RichText::new("✕").color(look.accent)),
+        };
+        let r = ui.add(b.frame(false).min_size(vec2(height - 4.0, height - 4.0)).corner_radius(18)).on_hover_text("Clear the selection (Esc)");
+        clear_r = r;
+        ui.label(RichText::new(count).font(crate::header::bold(ui.ctx(), text::BODY)).color(look.accent));
+        ui.add_space(8.0);
+        for a in actions {
+            let pill = text_button(look, &a.label).icon(a.icon.clone());
+            let mut r = ui.add_enabled(a.enabled, pill);
+            if let Some(t) = &a.tip {
+                r = r.on_disabled_hover_text(t);
+            }
+            out.push(r);
+        }
+    }
+    ui.allocate_rect(rect, egui::Sense::hover());
+    (clear_r, out)
 }
 
 /// The round tick on a selectable item, drawn (no glyph, so no font can lack it): ticked = an
@@ -171,5 +263,42 @@ mod tests {
         assert!(height <= 48.0, "bar is {height} px high, want one row (<= 48)");
         assert!(height >= SELECTION_BAR_H - 1.0, "bar is {height} px high, want about {SELECTION_BAR_H}");
         assert!(below - bottom < 20.0, "the next item starts right under the bar ({bottom} -> {below})");
+    }
+
+    #[test]
+    fn layout_fits_then_shortens_then_wraps() {
+        let (full, short) = ([100.0, 90.0, 80.0], [40.0, 40.0, 40.0]);
+        assert_eq!(bar_layout(900.0, 80.0, &full, &short), (0, false));
+        assert_eq!(bar_layout(450.0, 80.0, &full, &short), (1, false));
+        assert_eq!(bar_layout(200.0, 80.0, &full, &short), (1, true));
+    }
+
+    /// Seven buttons in a 600 px window: the bar and every button stay inside the window.
+    #[test]
+    fn seven_buttons_fit_a_narrow_window() {
+        for w in [420.0_f32, 600.0, 1200.0] {
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(w, 300.0)).build_ui_state(
+                |ui, got: &mut (f32, f32)| {
+                    let acts = [
+                        SelectionAction::main("Not Sam\u{2026}", true).short("Not Sam\u{2026}"),
+                        SelectionAction::plain("Yes, this is Sam", true).short("Yes"),
+                        SelectionAction::plain("Not a face", true),
+                        SelectionAction::plain("Hide", true),
+                        SelectionAction::plain("Select all shown", true).short("All shown"),
+                        SelectionAction::plain("Next 100", true),
+                        SelectionAction::plain("Cancel", true),
+                    ];
+                    let (bar, b) = selection_bar(ui, &Look::DARK, "12 faces selected", &acts);
+                    let right = b.iter().map(|r| r.rect.right()).fold(0.0, f32::max);
+                    let left = b.iter().map(|r| r.rect.left()).fold(f32::MAX, f32::min);
+                    *got = (right - bar.rect.right(), bar.rect.left() - left);
+                },
+                (0.0, 0.0),
+            );
+            h.ctx.set_fonts(egui::FontDefinitions::default());
+            h.run();
+            let (over, under) = *h.state();
+            assert!(over <= 0.5 && under <= 0.5, "at {w} px a button sticks out of the bar ({over}, {under})");
+        }
     }
 }

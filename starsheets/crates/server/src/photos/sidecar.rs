@@ -953,6 +953,15 @@ pub fn labels_of(bytes: &[u8]) -> Option<String> {
     (!l.is_empty()).then(|| l.join("\n"))
 }
 
+/// Every simple property in a sidecar's descriptions, as (namespace, name, value), for readers
+/// of other apps' fields (`sidecar_meta.rs`). Err when it isn't a readable sidecar.
+pub(super) fn simple_values(bytes: &[u8]) -> Result<Vec<(String, String, String)>, String> {
+    let (_, text) = text_of(bytes)?;
+    let doc = parse(text)?;
+    let rdf = rdf_root(&doc).ok_or("it has no rdf:RDF")?;
+    Ok(descriptions(rdf).flat_map(props).filter_map(|p| Some((p.ns?.to_string(), p.name.to_string(), p.value?))).collect())
+}
+
 pub fn read_info(bytes: &[u8]) -> Info {
     let Ok((_, text)) = text_of(bytes) else { return Info::default() };
     let Ok(doc) = parse(text) else { return Info::default() };
@@ -1049,4 +1058,119 @@ fn checked_info(bytes: Vec<u8>, info: &Info) -> Result<Vec<u8>, String> {
         return Err("the merged sidecar didn't read back as written".into());
     }
     Ok(bytes)
+}
+
+// ---------------------------------------------------------------- simple fields of other apps
+
+/// One simple property to set (Some) or take out (None): namespace, the prefix to write it
+/// with, its name.
+pub struct SetProp {
+    pub ns: &'static str,
+    pub prefix: &'static str,
+    pub name: &'static str,
+    pub value: Option<String>,
+}
+
+/// Sets simple properties (Duplicates Keep, card 260): every copy of each named property,
+/// wherever it is, is taken out, and the ones with a value are written in one new description
+/// at the end. Everything else is kept byte for byte (merge, never replace). The result must
+/// read back with exactly these values.
+pub fn set_simple(existing: Option<&[u8]>, set: &[SetProp]) -> Result<Merged, String> {
+    let mut ns_seen: Vec<(&str, &str)> = Vec::new();
+    let mut attrs = String::new();
+    for s in set {
+        if let Some(v) = &s.value {
+            if !ns_seen.iter().any(|(p, _)| *p == s.prefix) {
+                ns_seen.push((s.prefix, s.ns));
+            }
+            attrs.push_str(&format!("\n   {}:{}=\"{}\"", s.prefix, s.name, escape(v)));
+        }
+    }
+    let desc = if attrs.is_empty() {
+        String::new()
+    } else {
+        let xmlns: String = ns_seen.iter().map(|(p, n)| format!("\n    xmlns:{p}=\"{n}\"")).collect();
+        format!("\n  <rdf:Description rdf:about=\"\"\n    xmlns:rdf=\"{RDF}\"{xmlns}{attrs}/>")
+    };
+    let Some(existing) = existing else {
+        if desc.is_empty() {
+            return Ok(Merged::Same);
+        }
+        let text = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Starbase\">\n <rdf:RDF xmlns:rdf=\"{RDF}\">{desc}\n </rdf:RDF>\n</x:xmpmeta>\n"
+        );
+        return Ok(Merged::Write(checked_simple(text.into_bytes(), set)?));
+    };
+    let (bom, text) = text_of(existing)?;
+    let doc = parse(text)?;
+    let rdf = rdf_root(&doc).ok_or("it has no rdf:RDF")?;
+    let named = |p: &Prop| set.iter().any(|s| p.ns == Some(s.ns) && p.name == s.name);
+    let mut cuts: Vec<(usize, usize, String)> = Vec::new();
+    for d in descriptions(rdf) {
+        let ps = props(d);
+        let hit: Vec<&Prop> = ps.iter().filter(|p| named(p)).collect();
+        if hit.is_empty() {
+            continue;
+        }
+        if hit.len() == ps.len() {
+            let r = d.range();
+            cuts.push((back_over_space(text, r.start), r.end, String::new()));
+        } else {
+            for p in hit {
+                cuts.push((back_over_space(text, p.range.start), p.range.end, String::new()));
+            }
+        }
+    }
+    if cuts.is_empty() && desc.is_empty() {
+        return Ok(Merged::Same);
+    }
+    if !desc.is_empty() {
+        let r = rdf.range();
+        if text[r.clone()].ends_with("/>") {
+            let qname: String = text[r.start + 1..].chars().take_while(|c| !c.is_whitespace() && *c != '/' && *c != '>').collect();
+            cuts.push((r.end - 2, r.end, format!(">{desc}\n </{qname}>")));
+        } else {
+            let close = text[..r.end].rfind("</").ok_or("its rdf:RDF has no end")?;
+            let at = back_over_space(text, close).max(r.start);
+            cuts.push((at, at, desc));
+        }
+    }
+    cuts.sort_by_key(|c| (c.0, c.1));
+    let mut out = String::with_capacity(text.len() + 1024);
+    out.push_str(bom);
+    let mut at = 0;
+    for (start, end, with) in &cuts {
+        if *start < at {
+            return Err("overlapping changes".into());
+        }
+        out.push_str(&text[at..*start]);
+        out.push_str(with);
+        at = *end;
+    }
+    out.push_str(&text[at..]);
+    if empty(&out)? {
+        return Ok(Merged::Delete);
+    }
+    Ok(Merged::Write(checked_simple(out.into_bytes(), set)?))
+}
+
+/// The merged sidecar must parse and read back with exactly the values set.
+fn checked_simple(bytes: Vec<u8>, set: &[SetProp]) -> Result<Vec<u8>, String> {
+    if bytes.len() as u64 > MAX_SIDECAR {
+        return Err("the sidecar would be too big".into());
+    }
+    let values = simple_values(&bytes)?;
+    for s in set {
+        let got: Vec<&str> = values.iter().filter(|v| v.0 == s.ns && v.1 == s.name).map(|v| v.2.as_str()).collect();
+        let want: Vec<&str> = s.value.as_deref().into_iter().collect();
+        if got != want {
+            return Err("the merged sidecar didn't read back as written".into());
+        }
+    }
+    Ok(bytes)
+}
+
+/// The raw value of one simple property (the first, if there are several).
+pub fn simple_value(bytes: &[u8], ns: &str, name: &str) -> Option<String> {
+    simple_values(bytes).ok()?.into_iter().find(|v| v.0 == ns && v.1 == name).map(|v| v.2)
 }

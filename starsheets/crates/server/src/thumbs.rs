@@ -62,22 +62,40 @@ fn dir(store: &Store) -> PathBuf {
     store.meta().join("thumbs")
 }
 
+/// File names of a kept picture and of its version note: a document's dark picture (drawn by
+/// StarDocs with dark paper and light text, its pictures untouched: card 258) is kept beside the
+/// light one.
+fn names(file: &str, dark: bool) -> (String, String) {
+    let look = if dark { ".dark" } else { "" };
+    (format!("{file}{look}.png"), format!("{file}{look}.ver"))
+}
+
 /// The kept picture of `file` if it shows `version`.
 pub fn cached(store: &Store, file: &str, version: &str) -> Option<Vec<u8>> {
+    cached_look(store, file, version, false)
+}
+
+/// The kept light or dark picture of `file` if it shows `version`.
+pub fn cached_look(store: &Store, file: &str, version: &str, dark: bool) -> Option<Vec<u8>> {
     let d = dir(store);
-    (std::fs::read_to_string(d.join(format!("{file}.ver"))).ok()?.trim() == format!("{DRAW_TAG}/{version}"))
-        .then(|| std::fs::read(d.join(format!("{file}.png"))).ok())
-        .flatten()
+    let (png, ver) = names(file, dark);
+    (std::fs::read_to_string(d.join(ver)).ok()?.trim() == format!("{DRAW_TAG}/{version}")).then(|| std::fs::read(d.join(png)).ok()).flatten()
 }
 
 /// Keeps a picture of `file` at `version`.
 pub fn keep(store: &Store, file: &str, version: &str, png: &[u8]) -> std::io::Result<()> {
+    keep_look(store, file, version, png, false)
+}
+
+/// Keeps a light or dark picture of `file` at `version`.
+fn keep_look(store: &Store, file: &str, version: &str, png: &[u8], dark: bool) -> std::io::Result<()> {
     let d = dir(store);
     std::fs::create_dir_all(&d)?;
-    let tmp = d.join(format!(".{file}.tmp"));
+    let (name, ver) = names(file, dark);
+    let tmp = d.join(format!(".{name}.tmp"));
     std::fs::write(&tmp, png)?;
-    std::fs::rename(&tmp, d.join(format!("{file}.png")))?;
-    std::fs::write(d.join(format!("{file}.ver")), format!("{DRAW_TAG}/{version}"))
+    std::fs::rename(&tmp, d.join(name))?;
+    std::fs::write(d.join(ver), format!("{DRAW_TAG}/{version}"))
 }
 
 /// Biggest picture StarDocs may send, in bytes and pixels (twice the size we show).
@@ -96,8 +114,9 @@ pub fn png_size(png: &[u8]) -> Result<(u32, u32), &'static str> {
 }
 
 /// A picture of document `file` (at `path`) sent by StarDocs after saving `version`; `role` is
-/// what the sender may do with the file. Kept only if it still shows the file on disk.
-pub fn take(store: &Store, role: Role, file: &str, path: &str, version: &str, png: &[u8]) -> Result<(), Bad> {
+/// what the sender may do with the file, `dark` whether it is the dark-mode picture. Kept only if it
+/// still shows the file on disk.
+pub fn take(store: &Store, role: Role, file: &str, path: &str, version: &str, png: &[u8], dark: bool) -> Result<(), Bad> {
     if role == Role::None {
         return Err(Bad::new(403, "You don't have access to that."));
     }
@@ -118,13 +137,16 @@ pub fn take(store: &Store, role: Role, file: &str, path: &str, version: &str, pn
     if now != version {
         return Err(Bad::new(409, "The document changed since; this picture is out of date."));
     }
-    keep(store, file, version, png).map_err(|_| Bad::new(500, "couldn't keep the picture"))
+    keep_look(store, file, version, png, dark).map_err(|_| Bad::new(500, "couldn't keep the picture"))
 }
 
 pub fn forget(store: &Store, file: &str) {
     let d = dir(store);
-    let _ = std::fs::remove_file(d.join(format!("{file}.png")));
-    let _ = std::fs::remove_file(d.join(format!("{file}.ver")));
+    for dark in [false, true] {
+        let (png, ver) = names(file, dark);
+        let _ = std::fs::remove_file(d.join(png));
+        let _ = std::fs::remove_file(d.join(ver));
+    }
 }
 
 /// Opens a spreadsheet file's bytes (xlsx, csv, ods…) or a Kanban board's and draws it.
@@ -314,7 +336,7 @@ mod tests {
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let v = store.version_of(&store.full("Letter.docx")).unwrap();
         let pic = png(super::WIDTH, super::HEIGHT);
-        let code = |role, path: &str, version: &str, png: &[u8]| super::take(&store, role, "d1", path, version, png).err().map(|b| b.code);
+        let code = |role, path: &str, version: &str, png: &[u8]| super::take(&store, role, "d1", path, version, png, false).err().map(|b| b.code);
         assert_eq!(code(Role::Edit, "a.xlsx", &v, &pic), Some(400), "not a document");
         assert_eq!(code(Role::View, "Letter.docx", &v, &pic), Some(403), "viewer");
         assert_eq!(code(Role::None, "Letter.docx", &v, &pic), Some(403), "no access");
@@ -330,7 +352,15 @@ mod tests {
         assert_eq!(code(Role::Edit, "Letter.docx", &v, &big), Some(413), "too big");
         assert_eq!(super::cached(&store, "d1", &v), None, "nothing kept from refused pictures");
         assert_eq!(code(Role::Edit, "Letter.docx", &v, &pic), None);
-        assert_eq!(super::cached(&store, "d1", &v), Some(pic));
+        assert_eq!(super::cached(&store, "d1", &v), Some(pic.clone()));
+        // The dark picture (card 258) is kept beside the light one; forgetting drops both.
+        assert_eq!(super::cached_look(&store, "d1", &v, true), None, "no dark picture yet");
+        let dark = png(4, 2);
+        assert_eq!(super::take(&store, Role::Edit, "d1", "Letter.docx", &v, &dark, true).err().map(|b| b.code), None);
+        assert_eq!(super::cached_look(&store, "d1", &v, true), Some(dark));
+        assert_eq!(super::cached(&store, "d1", &v), Some(pic), "light picture untouched");
+        super::forget(&store, "d1");
+        assert_eq!((super::cached(&store, "d1", &v), super::cached_look(&store, "d1", &v, true)), (None, None));
         assert_eq!(super::png_size(&png(3, 7)), Ok((3, 7)));
         let _ = std::fs::remove_dir_all(&dir);
     }

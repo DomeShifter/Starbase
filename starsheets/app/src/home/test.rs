@@ -106,8 +106,8 @@ impl Home {
             // Details › Versions rows ("16:40 · ann · Current version") and the panel state
             // (selected, menu, naming, can_restore …); targets "history:row-<n>", "history:menu-<n>",
             // "history:menu:restore", "versions download", "versions upload".
-            "versions": self.versions.as_ref().map(|(_, v)| super::history::rows(v)),
-            "version_panel": self.version_st.as_ref().map(|s| serde_json::from_str::<serde_json::Value>(&s.snapshot()).unwrap_or_default()),
+            "versions": self.versions.as_ref().map(|(_, c)| super::history::rows(c)),
+            "version_panel": self.versions.as_ref().map(|(_, c)| serde_json::from_str::<serde_json::Value>(&c.panel.snapshot()).unwrap_or_default()),
             "details_tab": super::panel::TABS.get(self.details_tab),
             "panel_open": self.details.is_some(),
             "confirm_public": self.confirm_public.is_some(),
@@ -124,6 +124,7 @@ impl Home {
             "error": self.error,
             "undo": self.undo.done.iter().map(|a| a.label.clone()).collect::<Vec<_>>(),
             "note": self.note_text(),
+            "batch": self.batch.as_ref().map(|j| j.snapshot()),
             // Card 181 row 12: deletes still waiting for their answer, and an undo running (Ctrl+Z
             // or Undo says "Still working" while either is non-zero).
             "undoWaiting": self.undo.waiting.len(),
@@ -238,6 +239,11 @@ impl Home {
             "home:bin" => {
                 self.navigate(View::Bin);
                 self.load_bin(ctx);
+            }
+            // Card 250: open a folder in the Photos tab, as a click in its side tree does.
+            "home:photos:folder" => {
+                let path = text("path").ok_or("home:photos:folder needs {path}")?;
+                self.photo_open_tree_folder(ctx, &path);
             }
             id if id.starts_with("home:photos") => return self.photos_test(ctx, id, params),
             _ => return Err(format!("unknown home screen command `{id}`")),

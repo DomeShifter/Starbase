@@ -177,7 +177,7 @@ impl Home {
         };
         let mut open = true;
         let mut act: Option<ShareAct> = None;
-        let mut version_act = None;
+        let mut version_act = Vec::new();
         let look = crate::theme::look();
         let body = |ui: &mut Ui| {
             if tabs.len() > 1 {
@@ -199,9 +199,12 @@ impl Home {
             match self.details_tab {
                 TAB_SHARING => self.sharing_tab(ui, &item, &key, &share, may, &mut act),
                 TAB_VERSIONS => {
-                    let list = self.versions.as_ref().map(|(_, j)| j);
-                    let st = self.version_st.get_or_insert_with(history::new_state);
-                    version_act = history::ui(ui, list, st);
+                    // A narrow bottom sheet is shorter than the list: the whole tab scrolls (the rows were out of reach at 640).
+                    version_act = egui::ScrollArea::vertical()
+                        .id_salt("drive_panel_versions")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| history::ui(ui, self.versions.as_mut().map(|(_, c)| c)))
+                        .inner;
                 }
                 TAB_ACTIVITY if is_file => {
                     let list = self.activity.as_ref().map(|(_, j)| j);
@@ -245,8 +248,10 @@ impl Home {
         if sp.changed {
             house::remember_side(ctx, PANEL_ID);
         }
-        if let (Some(a), Item::File(id)) = (version_act, &item) {
-            self.version_act(ctx, id, a);
+        if let Item::File(id) = &item {
+            for a in version_act {
+                self.version_act(ctx, id, a);
+            }
         }
         if let Some(a) = act {
             self.share_act(ctx, &item, &share, a);

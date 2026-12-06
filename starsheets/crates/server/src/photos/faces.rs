@@ -117,6 +117,34 @@ pub struct Thresholds {
     pub auto: f32,
 }
 
+/// Faces someone confirmed as the person they are in (card 255, "Yes, this is Sam"): never "to check"
+/// again. Kept by face id in its own table, made when first used (no schema step).
+const CONFIRMED: &str = "CREATE TABLE IF NOT EXISTS face_confirmed(face INTEGER PRIMARY KEY)";
+
+/// Confirms (`on`) or un-confirms (Undo) faces `ids`; the number changed.
+pub fn confirm(ix: &Index, ids: &[i64], on: bool) -> rusqlite::Result<usize> {
+    let c = conn(ix);
+    c.execute_batch(CONFIRMED)?;
+    let mut n = 0;
+    for id in ids {
+        n += if on {
+            c.execute("INSERT OR IGNORE INTO face_confirmed(face) VALUES (?1)", [id])?
+        } else {
+            c.execute("DELETE FROM face_confirmed WHERE face = ?1", [id])?
+        };
+    }
+    Ok(n)
+}
+
+/// Which of `ids` are confirmed.
+pub fn confirmed(ix: &Index, ids: &std::collections::HashSet<i64>) -> rusqlite::Result<std::collections::HashSet<i64>> {
+    let c = conn(ix);
+    c.execute_batch(CONFIRMED)?;
+    let mut st = c.prepare("SELECT face FROM face_confirmed")?;
+    let all = st.query_map([], |r| r.get::<_, i64>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(all.into_iter().filter(|f| ids.contains(f)).collect())
+}
+
 /// The thresholds of a model. The group cuts are the face trial's (2026-11, RESULTS.md). Its
 /// join line (AuraFace 0.45, SFace 0.54) still joined look-alike friends on real pictures
 /// (2026-11-27), so it became the "maybe" line (ask first), and "sure" is 0.10 above it: in the
@@ -538,6 +566,18 @@ pub fn faces(ix: &Index, model: &str) -> rusqlite::Result<Vec<Face>> {
     st.query_map([model], face_row)?.collect()
 }
 
+/// The faces of `model` in `who` People shows, oldest first: [`faces`] narrowed to
+/// `Who::of(f) == Some(who)` by the database (indexed), not by reading every face.
+pub fn faces_of(ix: &Index, model: &str, who: Who) -> rusqlite::Result<Vec<Face>> {
+    let (cond, n) = match who {
+        Who::Person(n) => ("person = ?2", n),
+        Who::Group(n) => ("grp = ?2 AND person IS NULL", n),
+        Who::Loose(n) => ("id = ?2 AND person IS NULL AND grp IS NULL", n),
+    };
+    let mut st = conn(ix).prepare(&format!("SELECT {FACE_COLS} FROM faces WHERE model = ?1 AND {SHOWN} AND {cond} ORDER BY id"))?;
+    st.query_map(params![model, n], face_row)?.collect()
+}
+
 /// The ignored ([`IGNORED`]) and "not a face" ([`NOT_FACE`]) faces of `model`, newest first.
 pub fn marked(ix: &Index, model: &str) -> rusqlite::Result<Vec<Face>> {
     let mut st = conn(ix).prepare(&format!("SELECT {FACE_COLS} FROM faces WHERE model = ?1 AND hidden IN (3, 4) ORDER BY id DESC"))?;
@@ -897,21 +937,34 @@ pub fn means(ix: &Index, model: &str, seen: &dyn Fn(&str) -> bool) -> rusqlite::
 /// Takes face `face` out of `who`. Out of a person it is a new face again: its own unnamed
 /// group (until a regroup finds it others), never matched to that person again. Out of a group,
 /// it is never grouped again. False if the face isn't in `who`.
+#[cfg(test)]
 pub fn remove(ix: &Index, who: Who, face: i64) -> rusqlite::Result<bool> {
+    Ok(!remove_many(ix, who, &[face])?.is_empty())
+}
+
+/// [`remove`] for each face of `list` in turn, with `who`'s faces read once (card 257: not once
+/// per face). Returns the faces taken out, in `list` order (a face listed twice counts once).
+pub fn remove_many(ix: &Index, who: Who, list: &[i64]) -> rusqlite::Result<Vec<i64>> {
     let c = conn(ix);
-    if !ids_of(c, who)?.contains(&face) {
-        return Ok(false);
-    }
-    match who {
-        Who::Person(p) => {
-            c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, p])?;
-            c.execute("UPDATE faces SET person = NULL, auto = 0, suggest = NULL, grp = ?1, hidden = 0 WHERE id = ?1", [face])?;
+    let mut inside: std::collections::HashSet<i64> = ids_of(c, who)?.into_iter().collect();
+    let mut gone = Vec::new();
+    for &face in list {
+        // Taken out, it is in `who` no more (its own group, or no group): as `ids_of` would say.
+        if !inside.remove(&face) {
+            continue;
         }
-        Who::Group(_) | Who::Loose(_) => {
-            c.execute("UPDATE faces SET grp = NULL, hidden = 2 WHERE id = ?1", [face])?;
+        match who {
+            Who::Person(p) => {
+                c.execute("INSERT OR IGNORE INTO face_not(face, person) VALUES(?1, ?2)", params![face, p])?;
+                c.execute("UPDATE faces SET person = NULL, auto = 0, suggest = NULL, grp = ?1, hidden = 0 WHERE id = ?1", [face])?;
+            }
+            Who::Group(_) | Who::Loose(_) => {
+                c.execute("UPDATE faces SET grp = NULL, hidden = 2 WHERE id = ?1", [face])?;
+            }
         }
+        gone.push(face);
     }
-    Ok(true)
+    Ok(gone)
 }
 
 /// The answer to "Same person?" for face `face` (with its group, when it is in one) and person
@@ -1065,7 +1118,7 @@ pub struct Snapshot {
 /// The most automatically matched faces looked at again in one pass (newest first).
 pub const RECHECK: usize = 1000;
 
-fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rusqlite::Result<Snapshot> {
+pub(super) fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rusqlite::Result<Snapshot> {
     let c = conn(ix);
     let allowed = |thumb: &str| active.is_none_or(|thumbs| thumbs.contains(thumb));
     let mut st = c.prepare(
@@ -1117,6 +1170,7 @@ fn snapshot_in(ix: &Index, model: &str, active: Option<&HashSet<String>>) -> rus
 
 /// What a regroup decided for each loose face: (face, person it joins, person offered, group).
 pub type Plan = Vec<(i64, Option<i64>, Option<i64>, Option<i64>)>;
+pub type PlanRow = (i64, Option<i64>, Option<i64>, Option<i64>);
 
 /// Groups the loose faces the way a first scan does, then matches them to people: a face joins
 /// its best person (at [`Thresholds::auto`]) unless it is in a group of two or more that, on
@@ -1301,22 +1355,80 @@ pub fn entry_questions(s: &Snapshot, p: &Plan, t: Thresholds, singles: bool) -> 
     out
 }
 
-/// Writes a plan (faces changed by someone since the snapshot are left alone: only faces still
-/// loose, or still put with a person automatically, are touched).
-pub fn apply(ix: &Index, plan: &Plan) -> rusqlite::Result<()> {
+/// Plan rows written per chunk: the index lock is held for one chunk at a time, so People
+/// requests never wait behind a whole regroup (card 257: 72k rows in one go held it for 69 s).
+pub const CHUNK: usize = 500;
+
+/// Setting present while a chunked [`apply`] is under way: written with the first chunk, removed
+/// with the last. Left behind by a crash, it makes the face worker regroup again at start, so a
+/// half-written plan never stays half-written.
+pub const REGROUP_UNFINISHED: &str = "regroup_unfinished";
+
+/// What [`apply_chunks`] did.
+#[derive(Debug, Default)]
+pub struct Applied {
+    /// Rows that really changed (rows already as planned are not written).
+    pub changed: usize,
+    pub chunks: usize,
+    /// Longest time the index lock was held for one chunk.
+    pub longest: std::time::Duration,
+}
+
+/// Writes one chunk of a plan in one transaction. Only rows that are still loose or put with a
+/// person automatically (faces changed by someone since the snapshot are left alone) AND whose
+/// values differ from the plan are written.
+fn apply_chunk(ix: &Index, rows: &[PlanRow], first: bool, last: bool) -> rusqlite::Result<usize> {
     let c = conn(ix);
     c.execute_batch("SAVEPOINT regroup")?;
     let r = (|| {
-        let mut st = c.prepare(
-            "UPDATE faces SET person = ?2, auto = ?3, suggest = ?4, grp = ?5 WHERE id = ?1 AND (person IS NULL OR auto = 1) AND hidden IN (0, 2)",
-        )?;
-        for (id, person, sug, grp) in plan {
-            st.execute(params![id, person, person.is_some() as i64, sug, grp])?;
+        if first {
+            set_setting(ix, REGROUP_UNFINISHED, "1")?;
         }
-        Ok(())
+        let mut st = c.prepare_cached(
+            "UPDATE faces SET person = ?2, auto = ?3, suggest = ?4, grp = ?5 WHERE id = ?1 AND (person IS NULL OR auto = 1) AND hidden IN (0, 2)
+               AND (person IS NOT ?2 OR auto IS NOT ?3 OR suggest IS NOT ?4 OR grp IS NOT ?5)",
+        )?;
+        let mut n = 0;
+        for (id, person, sug, grp) in rows {
+            n += st.execute(params![id, person, person.is_some() as i64, sug, grp])?;
+        }
+        if last {
+            c.execute("DELETE FROM settings WHERE k = ?1", [REGROUP_UNFINISHED])?;
+        }
+        Ok(n)
     })();
     c.execute_batch(if r.is_ok() { "RELEASE regroup" } else { "ROLLBACK TO regroup; RELEASE regroup" })?;
     r
+}
+
+/// Writes a plan in chunks of `size` rows, taking `lock` once per chunk. Every chunk is its own
+/// transaction: a crash between chunks leaves each face either as it was or as planned (never
+/// half a row) and [`REGROUP_UNFINISHED`] set. `stop_after` (tests) stops after that many chunks
+/// as a crash would.
+pub fn apply_chunks(lock: &std::sync::Mutex<Index>, plan: &Plan, size: usize, stop_after: Option<usize>) -> rusqlite::Result<Applied> {
+    let mut out = Applied::default();
+    let n = plan.len().div_ceil(size.max(1)).max(1);
+    for (k, rows) in plan.chunks(size.max(1)).chain(plan.is_empty().then_some(&plan[..])).enumerate() {
+        if stop_after == Some(k) {
+            break;
+        }
+        let ix = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let t = std::time::Instant::now();
+        out.changed += apply_chunk(&ix, rows, k == 0, k + 1 == n)?;
+        out.longest = out.longest.max(t.elapsed());
+        out.chunks += 1;
+    }
+    Ok(out)
+}
+
+/// Writes a whole plan in [`CHUNK`]-row chunks.
+pub fn apply(lock: &std::sync::Mutex<Index>, plan: &Plan) -> rusqlite::Result<Applied> {
+    apply_chunks(lock, plan, CHUNK, None)
+}
+
+/// Was a chunked regroup cut short (crash, stop)? Then the next one must run.
+pub fn regroup_unfinished(ix: &Index) -> bool {
+    setting(ix, REGROUP_UNFINISHED).is_some()
 }
 
 /// Groups all loose faces of `model` again (holding `lock` only to read and to write).
@@ -1330,7 +1442,6 @@ pub fn regroup_in(lock: &std::sync::Mutex<Index>, model: &str, active: Option<&H
         snapshot_in(&ix, model, active)?
     };
     let p = plan(&snap, thresholds(model));
-    let ix = lock.lock().unwrap_or_else(|e| e.into_inner());
-    apply(&ix, &p)?;
+    apply(lock, &p)?;
     Ok(p.len())
 }

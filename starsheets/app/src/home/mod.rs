@@ -24,6 +24,7 @@ use crate::theme;
 mod actions;
 mod activity;
 mod audioface;
+mod batch;
 mod bin;
 mod filepreview;
 mod filters;
@@ -35,6 +36,7 @@ mod items;
 #[cfg(target_arch = "wasm32")]
 mod kanban;
 mod kanban_model;
+mod kanban_save;
 mod kanban_spell;
 mod musicbar;
 mod notes;
@@ -176,6 +178,8 @@ enum Reply {
     Versions(String, Json),
     /// One request of an undoable action answered: what it did (None: nothing), or why not.
     Did(u64, Result<Option<undo::Step>, String>),
+    /// A many-file job answer (batch.rs).
+    Batch(batch::BatchAsk, Result<Json, String>),
     /// One request of an undo answered.
     Undone(Result<Option<(String, Option<String>)>, String>),
     /// The files whose text matches a search: (the search, [(file id, snippet)]).
@@ -291,10 +295,8 @@ pub struct Home {
     /// The panel's "Turn off the public link?" question is open for this item (card 236).
     confirm_public: Option<Item>,
     activity: Option<(String, Json)>,
-    /// Details › Versions: the file's history (file id, answer).
-    versions: Option<(String, Json)>,
-    /// Details › Versions: the shared panel's state (selection, groups, ⋮, naming).
-    version_st: Option<starbase_design::ui::version_history::HistoryState>,
+    /// Details › Versions: the file's history (file id, the shared version client with the panel's state).
+    versions: Option<(String, starbase_design::ui::version_client::Client)>,
     search: String,
     /// Alt+/ (search every command) and Ctrl+/ (keyboard shortcuts): commands.rs.
     palette: starbase_cmdsearch::Palette,
@@ -329,6 +331,8 @@ pub struct Home {
     selected: Vec<Item>,
     anchor: Option<Item>,
     clipboard: Option<(Vec<Item>, bool)>,
+    /// The last selection bar action and the names it acted on (test hook, card 250).
+    sel_log: Option<(String, Vec<String>)>,
     /// The last Photos paste (test hook): what went where, or why nothing did.
     photo_paste_log: Option<String>,
     /// The Photos paste in progress came from the menu (a refused read then shows the Ctrl+V card).
@@ -366,6 +370,10 @@ pub struct Home {
     menu_rects: Vec<(String, egui::Rect)>,
     /// What Ctrl+Z undoes, and the "Moved to … Undo" note (undo.rs).
     undo: undo::Undo,
+    /// The many-file job on the job bar (card 189, batch.rs).
+    batch: Option<batch::Job>,
+    /// Asked the server for a job left running (page reload) once.
+    batch_checked: bool,
     error: Option<String>,
     /// Why the file list could not be read (the error page, until it loads or Try again).
     load_failed: Option<String>,
@@ -600,16 +608,57 @@ fn refresh_after(_: Vec<u8>) -> Reply {
     Reply::Refresh
 }
 
-/// A white page picture recoloured for the dark look: white becomes the dark card colour and dark ink
-/// becomes the dark text colour (lightness flipped), both from the shared design crate.
+/// How Drive shows a file's preview picture in the current theme (card 258: a picture inside a file
+/// is never recoloured, only the page and its text follow dark mode).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PreviewLook {
+    /// As the server sends it: light mode; photos, videos and PDFs; and slides, whose look
+    /// (background and pictures) is the slide's own design.
+    AsIs,
+    /// A document in dark: StarDocs draws a dark copy of its page (dark paper, light text, its
+    /// pictures untouched) and the server sends that one (`?dark=1`). An older document without
+    /// one shows its light page until it is next saved, never a recoloured one.
+    DarkCopy,
+    /// A spreadsheet or board in dark: the server draws only cells, text and column colours on
+    /// white (never a picture), so the picture is recoloured here.
+    Recolour,
+}
+
+fn preview_look(name: &str, dark: bool) -> PreviewLook {
+    match items::file_kind(name) {
+        _ if !dark => PreviewLook::AsIs,
+        "doc" if crate::store::is_slides(name) => PreviewLook::AsIs,
+        "doc" => PreviewLook::DarkCopy,
+        "sheet" => PreviewLook::Recolour,
+        _ if items::is_board(name) => PreviewLook::Recolour,
+        _ => PreviewLook::AsIs,
+    }
+}
+
+fn shown_picture(look: PreviewLook, img: egui::ColorImage) -> egui::ColorImage {
+    if look == PreviewLook::Recolour { dark_page_picture(img) } else { img }
+}
+
+/// A white sheet or board picture recoloured for the dark look: white becomes the dark card colour
+/// and dark ink the dark text colour (lightness flipped), both from the shared design crate;
+/// coloured pixels (cell fills, column colours) keep their colours.
 fn dark_page_picture(mut img: egui::ColorImage) -> egui::ColorImage {
     let (bg, ink) = (theme::card(), theme::text());
     for px in img.pixels.iter_mut() {
-        let [r, g, b, a] = px.to_srgba_unmultiplied();
-        let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
-        *px = bg.lerp_to_gamma(ink, 1.0 - light).gamma_multiply(a as f32 / 255.0);
+        *px = dark_pixel(*px, bg, ink);
     }
     img
+}
+
+/// One page pixel for the dark look: the flipped neutral colour, blended back to the original as the
+/// pixel gets more colourful (full original from a spread of about a quarter of the range).
+fn dark_pixel(own: egui::Color32, bg: egui::Color32, ink: egui::Color32) -> egui::Color32 {
+    let [r, g, b, a] = own.to_srgba_unmultiplied();
+    let light = (0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32) / 255.0;
+    let flipped = bg.lerp_to_gamma(ink, 1.0 - light);
+    let spread = (r.max(g).max(b) - r.min(g).min(b)) as f32 / 255.0;
+    let keep = (spread * 4.0).clamp(0.0, 1.0);
+    flipped.lerp_to_gamma(own, keep).gamma_multiply(a as f32 / 255.0)
 }
 
 fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
@@ -667,6 +716,22 @@ impl Home {
     /// one folder, the library starts on all of them.
     fn take_photo_paths(&mut self, v: &Json) {
         let root = self.photos_root().unwrap_or("").to_string();
+        // Card 261: "Only these folders" in Settings > Photos: the library asks only for them.
+        let available = |key: &str| -> Vec<String> {
+            v[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|e| e["available"].as_bool() != Some(false))
+                .filter_map(|e| e["path"].as_str().map(str::to_string))
+                .filter(|p| !p.is_empty())
+                .collect()
+        };
+        self.photos.picks = (v["photos_mode"].as_str() == Some("only") && !self.space.is_empty()).then(|| {
+            let mut picks = available("photos_only");
+            picks.extend(available("photos"));
+            (self.space.clone(), picks)
+        });
         let extras: Vec<String> = v["photos"]
             .as_array()
             .into_iter()
@@ -1172,6 +1237,13 @@ impl Home {
         self.kanban.is_some()
     }
 
+    /// Something typed on the home screen is not saved yet (an open Kanban card or board, card 94):
+    /// the browser then asks "Leave page?" before the tab closes.
+    #[cfg(target_arch = "wasm32")]
+    pub fn unsaved_work(&self) -> bool {
+        self.kanban.as_ref().is_some_and(kanban::Kanban::unsaved_work)
+    }
+
     /// Starbase Notes is showing (the browser tab then shows the Starbase Notes logo).
     #[cfg(target_arch = "wasm32")]
     pub fn in_notes(&self) -> bool {
@@ -1195,7 +1267,9 @@ impl Home {
     /// while the photo editor is open, whichever app opened it (card 178: the editor is always dark,
     /// so from a light Drive its labels were dark-on-dark). Closing it puts the host's look back.
     fn wants_dark(&self, photo_folder: bool) -> bool {
-        photo_folder || theme::drive_dark() || self.photos.editor.is_some()
+        // Photos asked for in the address but not open yet (the list is still loading): already dark, so a
+        // dark loading screen does not flash light on the way into Photos (card 256).
+        photo_folder || theme::drive_dark() || self.photos.editor.is_some() || self.open_app.as_deref() == Some("photos")
     }
 
     fn photo_folder(&self) -> Option<String> {
@@ -1280,6 +1354,16 @@ impl Home {
 
     /// Files in the shown folder, and in it with its subfolders (the count line).
     /// The folder has at least one subfolder I can see (the header switch is greyed without one).
+    /// Include subfolders is on for the open folder (and it has subfolders to include).
+    pub(super) fn subfolders_on(&self) -> bool {
+        match self.view.as_ref() {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => {
+                self.scope() == crate::foldertree::Scope::WithSubfolders && self.has_subfolders(p)
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn has_subfolders(&self, p: &str) -> bool {
         self.folders.iter().any(|f| f.path != p && parent_of(&f.path) == p && self.drive_path(&f.path))
     }
@@ -1444,11 +1528,9 @@ impl Home {
                 files.truncate(60);
                 return (Vec::new(), files);
             }
-            Some(View::Kind(kind)) => {
-                let mut files: Vec<FileRow> = drive_files().filter(|f| filters::kind_of(&f.name) == kind).cloned().collect();
-                files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
-                return (Vec::new(), files);
-            }
+            // An app's home (Sheets, Docs, Slides, Kanban) follows the Sort menu like any folder
+            // (card 249: it was always newest first, whatever Sort said).
+            Some(View::Kind(kind)) => (Vec::new(), drive_files().filter(|f| filters::kind_of(&f.name) == kind).cloned().collect()),
             Some(View::Storage) => {
                 let mut files: Vec<FileRow> = drive_files().filter(|f| !self.accounts || f.owner == self.space).cloned().collect();
                 files.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)));
@@ -1777,17 +1859,20 @@ impl Home {
                 }
                 Reply::Versions(id, v) => {
                     if matches!(&self.details, Some((Item::File(i), _)) if *i == id) {
-                        match (&mut self.versions, v["append"].as_bool()) {
-                            // A further page of older versions: add it under the ones shown.
-                            (Some((_, have)), Some(true)) if v.get("error").is_none() => {
-                                let extra = v["versions"].as_array().cloned().unwrap_or_default();
-                                if let Some(list) = have["versions"].as_array_mut() {
-                                    list.extend(extra);
-                                }
-                                have["more"] = v["more"].clone();
-                            }
-                            _ => self.versions = Some((id, v)),
-                        }
+                        // The shared client reads the page and adds a further one under the ones shown.
+                        let page = match v["error"].as_str() {
+                            Some(e) => Err(e.to_string()),
+                            None if v.get("error").is_some() => Err("history failed".to_string()),
+                            None => Ok(starbase_design::ui::version_client::Listing::parse(&v)),
+                        };
+                        let c = match &mut self.versions {
+                            Some((have, c)) if *have == id => c,
+                            slot => &mut slot.insert((id, history::new_client())).1,
+                        };
+                        c.loaded(page, v["append"].as_bool() == Some(true));
+                        c.panel.restoring = false;
+                        // Drive shows no preview of a version: nothing to fetch for a pick.
+                        c.take_reqs();
                     }
                 }
                 Reply::Access(item, v) => {
@@ -1814,6 +1899,7 @@ impl Home {
                         self.reload_access(ctx);
                     }
                 }
+                Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Undone(r) => {
                     self.undone(ctx, r);
                     self.reload_access(ctx);
@@ -1909,10 +1995,9 @@ impl Home {
         if items::opens_as(&f.name) != items::Opens::Editor && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf") {
             return;
         }
-        // A page picture (sheet, doc, slides, notes, board) is drawn on white: in dark it is recoloured,
-        // so the light and dark pictures are kept apart and a theme switch fetches again.
-        let dark_page = theme::photo_dark() && !matches!(items::file_kind(&f.name), "image" | "video" | "pdf");
-        let key = if dark_page { format!("{}#dark", f.version) } else { f.version.clone() };
+        // In dark the light and dark pictures are kept apart, so a theme switch fetches again.
+        let look = preview_look(&f.name, theme::photo_dark());
+        let key = if look == PreviewLook::AsIs { f.version.clone() } else { format!("{}#dark", f.version) };
         if self.thumbs.get(&f.id).is_some_and(|(v, _)| *v == key) || self.fetching >= THUMBS_AT_ONCE {
             return;
         }
@@ -1925,7 +2010,7 @@ impl Home {
         self.fetching += 1;
         let (id, version) = (f.id.clone(), key);
         let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
-        let url = format!("api/files/{id}/thumb");
+        let url = if look == PreviewLook::DarkCopy { format!("api/files/{id}/thumb?dark=1") } else { format!("api/files/{id}/thumb") };
         self.store.call(
             ctx,
             Method::Get,
@@ -1933,7 +2018,7 @@ impl Home {
             None,
             Box::new(move |answer| {
                 let img = match answer {
-                    Ok((200, bytes)) => decode_png(&bytes).map(|img| if dark_page { dark_page_picture(img) } else { img }),
+                    Ok((200, bytes)) => decode_png(&bytes).map(|img| shown_picture(look, img)),
                     _ => None,
                 };
                 inbox.borrow_mut().push(Reply::Thumb(id, version, img));
@@ -1990,21 +2075,22 @@ impl Home {
         {
             self.music = None;
         }
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::NONE.fill(theme::card()).corner_radius(egui::CornerRadius { nw: 16, ..Default::default() }).inner_margin(egui::Margin {
-                    left: 24,
-                    right: 16,
-                    top: 16,
-                    bottom: 0,
-                }),
-            )
-            .show(ui, |ui| self.main_ui(ui));
+        let page =
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .fill(theme::card())
+                        .corner_radius(egui::CornerRadius { nw: 16, ..Default::default() })
+                        .inner_margin(egui::Margin { left: 24, right: 16, top: 16, bottom: 0 }),
+                )
+                .show(ui, |ui| self.main_ui(ui));
+        let page = page.response.rect;
         self.drag_ui(&ctx);
         self.move_to_ui(&ctx);
         self.panel_ui(&ctx, panel_area, sheet);
         self.pending_move_ui(&ctx);
         self.note_ui(&ctx);
+        self.job_ui(&ctx, page);
         // The photo viewer covers everything and takes the keys while it's open.
         let dialog = self.photos.pick_busy();
         let editing = self.photos.editor.is_some();
@@ -2298,6 +2384,19 @@ mod photo_folder_tests {
         assert_eq!(home.photos.shell.scope, photos::shell::Scope::All);
     }
 
+    /// Card 261: "Only these folders" is kept as the picks Photos asks for; "all" keeps none.
+    #[test]
+    fn only_these_folders_become_the_photos_picks() {
+        let mut home = Home { accounts: true, space: "ada".into(), photo_library: Some(Some("ada/Pics".into())), ..Default::default() };
+        home.take_photo_paths(&serde_json::json!({"photos_mode": "only", "photos": [], "photos_only": [
+            {"id": "1", "path": "ada/Pics"}, {"id": "2", "path": "ada/Gone", "available": false},
+        ]}));
+        assert_eq!(home.photos.picks, Some(("ada".to_string(), vec!["ada/Pics".to_string()])));
+        assert_eq!(photos::picked_below("ada", home.photos.picks.as_ref()), Some(vec!["ada/Pics".to_string()]));
+        home.take_photo_paths(&serde_json::json!({"photos_mode": "all", "photos": [], "photos_only": []}));
+        assert_eq!(home.photos.picks, None);
+    }
+
     /// Card 170 verify: a folder shared with me, shown in Photos' side menu, opens (it fell back
     /// to My files), and so do its subfolders and Everyone's account rows; others still don't.
     #[test]
@@ -2580,6 +2679,28 @@ mod search_speed_tests {
         assert_eq!(files.len(), SEARCH_SHOWN);
     }
 
+    /// Card 249: an app's home (here Docs) follows the Sort menu like a folder does; it was always
+    /// newest first whatever Sort said.
+    #[test]
+    fn an_app_home_follows_the_sort_menu() {
+        let mut home = Home::default();
+        home.view = Some(View::Kind("doc"));
+        home.files = [("b.docx", 3), ("a.docx", 1), ("c.docx", 2), ("x.xlsx", 9)]
+            .into_iter()
+            .map(|(n, m)| FileRow { id: n.into(), name: n.into(), folder: "ada".into(), modified: m, size: m as u64, ..Default::default() })
+            .collect();
+        let names = |h: &Home| h.contents().1.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+        home.sort_by = 0;
+        home.descending = false;
+        assert_eq!(names(&home), ["a.docx", "b.docx", "c.docx"], "by name, A to Z; other kinds left out");
+        home.descending = true;
+        assert_eq!(names(&home), ["c.docx", "b.docx", "a.docx"], "by name, Z to A");
+        home.sort_by = 1;
+        assert_eq!(names(&home), ["b.docx", "c.docx", "a.docx"], "newest first");
+        home.descending = false;
+        assert_eq!(names(&home), ["a.docx", "c.docx", "b.docx"], "oldest first");
+    }
+
     /// Folder dates/sizes for sorting come from one pass and match the per-folder sum.
     #[test]
     fn folder_contents_are_kept_until_the_listing_or_sort_changes() {
@@ -2790,5 +2911,44 @@ mod card200_top_bar_tests {
         {
             assert!(!src.contains(gone), "{file} still draws the Photos mode button");
         }
+    }
+}
+
+#[cfg(test)]
+mod dark_picture_tests {
+    use super::{PreviewLook, dark_page_picture, preview_look, shown_picture};
+
+    /// Card 258: a document's or slide's picture is never recoloured in dark: a grey photo inside it
+    /// (black and white, a screenshot) keeps its real look. Documents ask for StarDocs' dark copy.
+    #[test]
+    fn pictures_inside_files_are_never_flipped() {
+        let grey_photo = egui::ColorImage::from_rgb([4, 1], &[30, 30, 30, 90, 90, 90, 160, 160, 160, 240, 240, 240]);
+        for (name, look) in [
+            ("Letter.docx", PreviewLook::DarkCopy),
+            ("Notes.odt", PreviewLook::DarkCopy),
+            ("Deck.pptx", PreviewLook::AsIs),
+            ("Cat.jpg", PreviewLook::AsIs),
+            ("Scan.pdf", PreviewLook::AsIs),
+        ] {
+            assert_eq!(preview_look(name, true), look, "{name}");
+            assert_eq!(shown_picture(look, grey_photo.clone()).pixels, grey_photo.pixels, "{name}: the grey photo kept");
+        }
+        for name in ["Letter.docx", "Deck.pptx", "a.xlsx", "Plan.kanban"] {
+            assert_eq!(preview_look(name, false), PreviewLook::AsIs, "{name}: light mode unchanged");
+        }
+    }
+
+    /// Spreadsheets and boards (cells and text only) are recoloured: white paper becomes the card
+    /// colour, coloured fills keep their colours.
+    #[test]
+    fn sheet_pictures_follow_dark_mode() {
+        assert_eq!(preview_look("a.xlsx", true), PreviewLook::Recolour);
+        assert_eq!(preview_look("Plan.kanban", true), PreviewLook::Recolour);
+        let rgb = [255, 255, 255, 230, 190, 40, 60, 140, 50];
+        let before = egui::ColorImage::from_rgb([3, 1], &rgb);
+        let img = dark_page_picture(before.clone());
+        assert_eq!(img.pixels[0], crate::theme::card(), "white paper becomes the card colour");
+        assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
+        assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
     }
 }

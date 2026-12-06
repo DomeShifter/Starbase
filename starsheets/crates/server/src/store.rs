@@ -469,8 +469,10 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
 /// finish ([`Store::finish_restore_copy`]).
 pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+mod batch;
 mod snap;
 mod transfer;
+pub(crate) use batch::moves::move_items as batch_move_items;
 
 /// The hidden Bin at the top of a server folder (a NAS share mounted at
 /// `<account>/starbase-mounts/<name>`): binning inside a share is a rename on the share's own
@@ -683,6 +685,15 @@ pub fn space_of(relpath: &str) -> &str {
 }
 
 type Index = BTreeMap<String, String>;
+
+/// Where a Bin item goes back to ([`Store::back_target`]).
+pub(crate) enum Back {
+    /// This path (name reserved); the item is moved there by [`Store::move_back`].
+    To(String),
+    /// Its folder is on another disk: copied back ([`Store::restore_by_copy`]) into this folder,
+    /// from this original path.
+    Copy(String, String),
+}
 
 /// Items per lock hold when many go to the Bin at once (card 189): bin.json, index.json and
 /// folders.json are each saved once per chunk.
@@ -1750,6 +1761,10 @@ impl Store {
         body: &[u8],
         index: &mut Index,
     ) -> R<Reply> {
+        // Many files as one job (card 189): store/batch.rs.
+        if p.get(1).map(String::as_str) == Some("batch") {
+            return self.route_batch(method, p, q, body);
+        }
         if p.len() == 1
             && method == "GET"
             && let Some(folder) = qs(q, "folder")
@@ -2236,62 +2251,17 @@ impl Store {
                 }
                 let key = self.bin_key(&space, name);
                 let info = bins.get(&key).cloned().unwrap_or(json!({}));
-                let original = info.get("original").and_then(Value::as_str).unwrap_or(name).to_string();
-                if info.get("restoring").is_some() {
-                    return Err(Bad::new(409, "That is already being put back."));
-                }
                 let bin = bin_of(name);
                 // An Undo (?expect=<where it was>&exact=1) puts back exactly what it binned, exactly
                 // where it was, or says why not: never somewhere else or under another name.
                 let exact = qs(q, "exact") == Some("1");
-                if qs(q, "expect").is_some_and(|e| e != original) {
-                    return Err(Bad::new(409, "That isn't in the bin any more."));
-                }
-                let mut folder = parent_of(&original);
-                let private = crate::mounts::private_path(&original);
-                if private {
-                    let grant = self.spaces
-                        && space_of(&original) == space
-                        && (test_grant()
-                            || crate::auth::users(self)
-                                .iter()
-                                .find(|u| u.username == space)
-                                .is_some_and(|u| crate::mounts::choices(self, u).values().any(|root| crate::mounts::within(&folder, root))));
-                    if !grant {
-                        return Err(Bad::new(409, "The original account mount is unavailable."));
+                let target = match self.back_target(&space, name, &bin, &info, qs(q, "expect"), exact, false)? {
+                    Back::Copy(folder, original) => {
+                        return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
                     }
-                }
-                if !self.full(&folder).is_dir() || !self.no_links(&folder) || (self.spaces && space_of(&folder) != space) {
-                    if exact || private {
-                        return Err(Bad::new(409, format!("The folder \u{201c}{}\u{201d} was in isn't there any more.", base_of(&original))));
-                    }
-                    folder = space.clone();
-                }
-                let src = bin.join(name);
-                if crosses(&src, &self.full(&folder)) {
-                    // Only an item in the account's own bin (binned before shares had their own
-                    // Bin) is ever copied back; a share's Bin item goes back by rename or not at all.
-                    if bin != self.bin(&space) {
-                        return Err(Bad::new(409, "That can't be put back from here."));
-                    }
-                    return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
-                }
-                let target = if src.is_dir() {
-                    let free = if exact {
-                        self.exact_folder_name(&folder, &base_of(&original))?
-                    } else {
-                        self.free_folder_name(&folder, &base_of(&original))?
-                    };
-                    let t = join(&folder, &free);
-                    fs::rename(&src, self.full(&t))?;
-                    t
-                } else {
-                    let (stem, ext) = split_existing(&base_of(&original));
-                    let claimed = if exact { self.claim_exact(&folder, &stem, &ext, None)? } else { self.claim_name(&folder, &stem, &ext, None)? };
-                    let t = join(&folder, &claimed);
-                    with_sidecar(&src, &binned_sidecar(&bin, name), &self.full(&t), false)?;
-                    t
+                    Back::To(target) => target,
                 };
+                self.move_back(&bin, name, &target)?;
                 self.put_ids_back(&info, &target, index)?;
                 bins.remove(&key);
                 self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
@@ -2314,6 +2284,69 @@ impl Store {
                 ok(json!({"ok": true}))
             }
             _ => Err(Bad::new(404, "not found")),
+        }
+    }
+
+    /// Where Bin item `name` (in `bin`, record `info`) goes back to, its name reserved (a file's
+    /// by creating it empty). `expect` = where the caller says it was (409 if something else is
+    /// in the Bin under that name); `exact` = that very name or 409, otherwise the next free
+    /// numbered one; `stay` = its own folder or 409, otherwise a gone folder means the top of the
+    /// space. Shared by `POST bin/restore` and the restore-many job (card 189).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn back_target(&self, space: &str, name: &str, bin: &Path, info: &Value, expect: Option<&str>, exact: bool, stay: bool) -> R<Back> {
+        let original = info.get("original").and_then(Value::as_str).unwrap_or(name).to_string();
+        if info.get("restoring").is_some() {
+            return Err(Bad::new(409, "That is already being put back."));
+        }
+        if expect.is_some_and(|e| e != original) {
+            return Err(Bad::new(409, "That isn't in the bin any more."));
+        }
+        let mut folder = parent_of(&original);
+        let private = crate::mounts::private_path(&original);
+        if private {
+            let grant = self.spaces
+                && space_of(&original) == space
+                && (test_grant()
+                    || crate::auth::users(self)
+                        .iter()
+                        .find(|u| u.username == space)
+                        .is_some_and(|u| crate::mounts::choices(self, u).values().any(|root| crate::mounts::within(&folder, root))));
+            if !grant {
+                return Err(Bad::new(409, "The original account mount is unavailable."));
+            }
+        }
+        if !self.full(&folder).is_dir() || !self.no_links(&folder) || (self.spaces && space_of(&folder) != space) {
+            if exact || stay || private {
+                return Err(Bad::new(409, format!("The folder \u{201c}{}\u{201d} was in isn't there any more.", base_of(&original))));
+            }
+            folder = space.to_string();
+        }
+        let src = bin.join(name);
+        if crosses(&src, &self.full(&folder)) {
+            // Only an item in the account's own bin (binned before shares had their own
+            // Bin) is ever copied back; a share's Bin item goes back by rename or not at all.
+            if bin != self.bin(space).as_path() {
+                return Err(Bad::new(409, "That can't be put back from here."));
+            }
+            return Ok(Back::Copy(folder, original));
+        }
+        let free = if src.is_dir() {
+            if exact { self.exact_folder_name(&folder, &base_of(&original))? } else { self.free_folder_name(&folder, &base_of(&original))? }
+        } else {
+            let (stem, ext) = split_existing(&base_of(&original));
+            if exact { self.claim_exact(&folder, &stem, &ext, None)? } else { self.claim_name(&folder, &stem, &ext, None)? }
+        };
+        Ok(Back::To(join(&folder, &free)))
+    }
+
+    /// Moves Bin item `name` to `target` (from [`Self::back_target`]); a picture's edits come too.
+    pub(crate) fn move_back(&self, bin: &Path, name: &str, target: &str) -> R<()> {
+        let src = bin.join(name);
+        if src.is_dir() {
+            fs::rename(&src, self.full(target))?;
+            Ok(())
+        } else {
+            with_sidecar(&src, &binned_sidecar(bin, name), &self.full(target), false)
         }
     }
 
@@ -3042,38 +3075,35 @@ mod tests {
         let staged = || {
             fs::read_dir(&library).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with(".starbase-restoring-")).map(|e| e.path())
         };
-        // Each file is synced to disk, so with many tests writing at once 300 files can take well
-        // over 10 s (card 233: 8 files in 10 s, still "copying"). A copy waiting for the lock makes
-        // NO progress at all, so the check is "never stuck for 10 s", not "done within 10 s"; and
-        // 30 files copied under the lock prove it, without holding the one process-wide lock (and
-        // every other test's finishing step) for the whole copy.
-        let (mut seen, mut moved) = (0, std::time::Instant::now());
-        loop {
-            let n = staged().map_or(0, |s| fs::read_dir(s.join("sub")).map_or(0, Iterator::count));
-            if n >= 30 {
-                break;
-            }
-            if n > seen {
-                (seen, moved) = (n, std::time::Instant::now());
-            }
-            assert!(moved.elapsed().as_secs() < 10, "the copy waited for the lock at {seen} files: {}", super::transfer::tests::jobs_report());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        // Each file is synced to disk, so with many tests (and a build) writing at once 300 files
+        // can take minutes (card 262: 79 files after 40 s, still copying). So no wait here caps the
+        // whole copy: each fails only once nothing has moved for transfer::tests::STALL. 10 files
+        // copied while this test holds the lock prove the copy never takes it, without holding the
+        // one process-wide lock (and every other test's finishing step) for the whole copy.
+        use super::transfer::tests::{jobs_report, progress, until_stalled};
+        let count = || staged().map_or(0, |s| fs::read_dir(s.join("sub")).map_or(0, Iterator::count));
+        until_stalled(
+            || if count() >= 10 { Ok(()) } else { Err((count(), progress(&job))) },
+            || format!("the copy waited for the lock: {}", jobs_report()),
+        );
         assert!(!library.join("Big").exists(), "finished only under the lock");
         drop(guard);
-        let t0 = std::time::Instant::now();
-        while !library.join("Big").exists() || dir.join("ann/.bin/Big").exists() {
-            assert!(t0.elapsed().as_secs() < 30, "never finished: {}", super::transfer::tests::jobs_report());
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        until_stalled(
+            || if library.join("Big").exists() && !dir.join("ann/.bin/Big").exists() { Ok(()) } else { Err(progress(&job)) },
+            || format!("never finished: {}", jobs_report()),
+        );
         assert_eq!(fs::read_dir(library.join("Big/sub")).unwrap().count(), 300);
-        let t1 = std::time::Instant::now();
-        while store.load_json(&store.bin_index_path()).contains_key("ann/Big")
-            || call(&store, "GET", &format!("transfers/{job}?who=ann")).1["state"] != json!("done")
-        {
-            assert!(t1.elapsed().as_secs() < 5, "{}", call(&store, "GET", &format!("transfers/{job}?who=ann")).1);
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
+        let state = || call(&store, "GET", &format!("transfers/{job}?who=ann")).1;
+        until_stalled(
+            || {
+                if !store.load_json(&store.bin_index_path()).contains_key("ann/Big") && state()["state"] == json!("done") {
+                    Ok(())
+                } else {
+                    Err(progress(&job))
+                }
+            },
+            || format!("{}", state()),
+        );
         assert!(call(&store, "GET", &format!("transfers/{job}?who=ann")).1["files"].as_u64().is_some_and(|n| n >= 300));
         let _ = fs::remove_dir_all(&dir);
     }

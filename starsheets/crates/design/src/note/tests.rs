@@ -166,3 +166,38 @@ fn board_face_preview_is_plain_text() {
     assert_eq!(preview("", 2), "");
     assert_eq!(preview("\n\n---\n`x`", 2), "x");
 }
+
+#[test]
+fn trailing_spaces_come_back_and_nothing_else_changes() {
+    // Card 171: the parser keeps a line's trailing spaces (the editor must reopen text exactly as typed).
+    // The only change is those spaces: the same line without them parses to the same runs as before,
+    // and with them to those runs plus the spaces as plain text at the end.
+    let lines = [
+        "plain words",
+        "**bold** and *it* and ~~gone~~",
+        "see https://example.com/a_b. ok",
+        "`code` then text",
+        "ends in `code`",
+        "[a link](https://x.y)",
+        "<b>html</b>",
+        "# not a heading",
+        "- not an item",
+        "1. not a number",
+        "tab\tinside",
+        "**bold at the end**",
+    ];
+    for l in lines {
+        let base = inline(l).unwrap();
+        assert!(base.last().is_none_or(|r| !r.text.ends_with([' ', '\t'])), "{l:?}");
+        for tail in [" ", "  ", "\t", " \t "] {
+            let with = inline(&format!("{l}{tail}")).unwrap();
+            let mut want = base.clone();
+            push(&mut want, Run::plain(tail));
+            assert_eq!(with, want, "{l:?} + {tail:?}");
+        }
+    }
+    assert!(inline("   ").unwrap().is_empty());
+    // Byte for byte still holds for a note with trailing spaces.
+    let src = "line one  \nline two \n\n- item \n";
+    assert_eq!(Note::parse(src).to_markdown(), src);
+}

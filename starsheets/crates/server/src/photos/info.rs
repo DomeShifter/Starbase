@@ -42,6 +42,16 @@ pub(super) fn details_of(f: Option<&std::fs::File>) -> Details {
     decode::exif_details(&head)
 }
 
+/// The sidecar's date taken, place and camera over the file's (card 260), as the index has them.
+pub(super) fn with_sidecar(d: &mut Details, o: &super::sidecar_meta::Over) {
+    let own =
+        decode::Meta { taken: d.taken.take(), make: d.make.take(), model: d.model.take(), lat: d.lat, lon: d.lon, alt: d.alt, ..Default::default() };
+    let m = o.apply(&own);
+    (d.make, d.model, d.lat, d.lon, d.alt) = (m.make, m.model, m.lat, m.lon, m.alt);
+    d.zone = m.taken.as_deref().filter(|t| t.len() == 25).map(|t| t[19..].to_string());
+    d.taken = m.taken;
+}
+
 const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /// Search words for a picture: its folders, camera, lens, year and month, then its labels and
@@ -90,6 +100,9 @@ fn why_not(l: &Look) -> Option<(String, bool)> {
 
 fn reply_get(l: &Look) -> Value {
     let mut d = details_of(l.file.as_ref());
+    if let Some(b) = l.bytes() {
+        with_sidecar(&mut d, &super::sidecar_meta::read(b));
+    }
     if !l.may_edit {
         (d.lat, d.lon, d.alt) = (None, None, None);
     }
@@ -97,7 +110,7 @@ fn reply_get(l: &Look) -> Value {
     let why = why_not(l);
     json!({
         "exif": d, "info": info, "keywords": keywords(&l.path, &d, &info), "folder": store::parent_of(&l.path),
-        "etag": l.etag(), "writable": why.is_none(), "reason": why.map(|w| w.0),
+        "etag": l.etag(), "details_added": super::keep_merge::added_for_info(l.bytes()), "writable": why.is_none(), "reason": why.map(|w| w.0),
     })
 }
 
@@ -204,7 +217,12 @@ async fn save_first(app: &Shared, me: Option<auth::User>, id: String, first: Loo
         Ok((
             sidecar::etag(out.as_deref()),
             l.path,
-            Side { edits: sidecar::edits_hash(&edits), stat, labels: out.as_deref().and_then(sidecar::labels_of) },
+            Side {
+                edits: sidecar::edits_hash(&edits),
+                stat,
+                labels: out.as_deref().and_then(sidecar::labels_of),
+                over: out.as_deref().map(super::sidecar_meta::read).unwrap_or_default(),
+            },
         ))
     })
     .await

@@ -395,3 +395,17 @@ fn tone_curve_round_trips_through_the_sidecar() {
     assert!(t.contains("<crs:ToneCurvePV2012Blue>"), "{t}");
     assert!(matches!(merge(Some(&b), None, &G).unwrap(), Merged::Delete));
 }
+
+#[test]
+fn colour_mix_and_detail_both_survive_save_and_reopen() {
+    // PR 544 merged card 98 (Detail) by hand: one saved recipe must keep both.
+    let e = edits(r#"{"mix": {"aqua": {"hue": 67}}, "sharpen": 40, "sharpen_radius": 1.5, "noise": 20, "vignette": -30, "grain": 10}"#);
+    let Merged::Write(b) = merge(None, Some(&e), &G).unwrap() else { panic!("expected a write") };
+    let got = read(&b).unwrap().edits;
+    assert_eq!(got, e);
+    assert_eq!(got.mix.0[4].hue, 67);
+    assert_eq!((got.sharpen, got.noise, got.vignette, got.grain), (40, 20, -30, 10));
+    // Saving again over the first sidecar (the second Save) keeps them too.
+    let Merged::Write(b2) = merge(Some(&b), Some(&got), &G).unwrap() else { panic!("expected a write") };
+    assert_eq!(read(&b2).unwrap().edits, e);
+}

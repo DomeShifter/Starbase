@@ -113,3 +113,21 @@ async fn routes() {
     assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{song}/cover"), &boss, &[], vec![]).await.status, 404);
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn probe_wait_gives_up_only_when_nothing_moves() {
+    use crate::playable::wait_progress;
+    use std::time::Duration;
+    let spawn = |sh: &str| Command::new("sh").args(["-c", sh]).spawn().unwrap();
+    // A quick child finishes well within the stall time.
+    assert_eq!(wait_progress(&mut spawn("exit 0"), Duration::from_secs(5), Duration::from_secs(60)), Ok(true));
+    assert_eq!(wait_progress(&mut spawn("exit 3"), Duration::from_secs(5), Duration::from_secs(60)), Ok(false));
+    // One that only sleeps (no CPU, no reads) is given up on after the stall time.
+    let t = std::time::Instant::now();
+    assert!(wait_progress(&mut spawn("sleep 30"), Duration::from_millis(600), Duration::from_secs(60)).is_err());
+    assert!(t.elapsed() < Duration::from_secs(10));
+    // One that keeps working is not, until the overall limit.
+    let t = std::time::Instant::now();
+    assert!(wait_progress(&mut spawn("while :; do :; done"), Duration::from_millis(600), Duration::from_secs(2)).is_err());
+    assert!(t.elapsed() >= Duration::from_secs(2), "busy child outlived the stall time: {:?}", t.elapsed());
+}

@@ -1556,6 +1556,49 @@ async fn gate(
                 }
                 q.insert("folder".into(), folder);
             }
+            // Many files as one job (card 189): every id checked here with this one Access. One the
+            // person may not change, or one that is gone, fails alone with its reason (the job
+            // reports it); the rest go on. `refused` is always set here, never from the request.
+            (["files", "batch"], "POST") => {
+                let mut refused = serde_json::Map::new();
+                // A move (slice 4): every item's folder too, as one Move checks it.
+                let (move_ids, moves) = if json["op"] == "move" { store::batch_move_items(&json) } else { Default::default() };
+                let ids: Vec<&str> = if json["op"] == "move" {
+                    move_ids.iter().map(String::as_str).collect()
+                } else {
+                    json["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
+                };
+                for id in ids {
+                    let role = a.file_role(id);
+                    if role < Role::Edit {
+                        let why =
+                            if role == Role::None { "There is no such file, or you don't have access to it." } else { "You can only view that." };
+                        refused.insert(id.to_string(), json!(why));
+                        continue;
+                    }
+                    let Some(folder) = moves.get(id).and_then(|m| m["folder"].as_str()) else { continue };
+                    let path = a.file_paths.get(id).cloned().unwrap_or_default();
+                    let why = match store::rel(Some(folder)) {
+                        Err(_) => Some("There is no such folder."),
+                        Ok(f) if a.folder_role(&f) < Role::Edit => Some("You can't add files to that folder."),
+                        // Into someone else's folder: it becomes theirs, so only its owner may.
+                        Ok(f) if store::space_of(&f) != store::space_of(&path) && role < Role::Owner => {
+                            Some("Only its owner can move it into someone else's folder.")
+                        }
+                        Ok(_) => None,
+                    };
+                    if let Some(why) = why {
+                        refused.insert(id.to_string(), json!(why));
+                    }
+                }
+                q.insert("refused".into(), Value::Object(refused).to_string());
+                // Restore-many (card 189 slice 3): names in the person's own Bin, as `bin/restore`.
+                if json["op"] == "restore" {
+                    q.insert("space".into(), home.clone());
+                }
+            }
+            // Status and cancel: only the person who started the job (`who`, set above).
+            (["files", "batch", ..], _) => {}
             (["files", id, sub @ ..], _) => {
                 let role = a.file_role(id);
                 let path = a.file_paths.get(*id).cloned().unwrap_or_default();
@@ -2177,7 +2220,9 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
 
 /// GET /api/files/ID/thumb: the file's preview picture (thumbs.rs), drawn if there isn't one for
 /// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
-async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap) -> Response<Body> {
+/// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
+/// pictures untouched: card 258), else the light one.
+async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &HeaderMap, dark: bool) -> Response<Body> {
     /// Draws one picture (run on a blocking thread).
     type DrawJob = Box<dyn FnOnce(&App) -> Result<Vec<u8>, String> + Send>;
     enum Got {
@@ -2198,6 +2243,9 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         let media = photos::media_of(&path);
         if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
             return Ok(Got::Video(path, version));
+        }
+        if let Some(png) = dark.then(|| thumbs::cached_look(&app.store, &f2, &version, true)).flatten() {
+            return Ok(Got::Have(png, format!("{version}/dark")));
         }
         if let Some(png) = thumbs::cached(&app.store, &f2, &version) {
             return Ok(Got::Have(png, version));
@@ -2309,16 +2357,18 @@ async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) 
 }
 
 /// PUT /api/files/ID/thumb?version=V: StarDocs' picture of the top of page 1 of document ID,
-/// taken right after saving version V (thumbs::take says what's refused).
+/// taken right after saving version V (thumbs::take says what's refused). `&dark=1`: the same
+/// picture drawn for dark mode, kept beside the light one.
 async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
     let version = q.get("version").cloned().unwrap_or_default();
+    let dark = q.get("dark").is_some_and(|v| v == "1");
     let r = blocking(app, move |a| {
         let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
         let path = a.store.path_of(&file).ok().flatten();
         match path {
             None if role == sharing::Role::None => Err(Bad::new(403, "You don't have access to that.")),
             None => Err(Bad::new(404, "no such file")),
-            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body),
+            Some(path) => thumbs::take(&a.store, role, &file, &path, &version, &body, dark),
         }
     })
     .await;
@@ -2643,7 +2693,11 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
     let out = handle_inner(State(app), req).await;
     if touches {
-        listcache::changed();
+        if listcache::keeps_visibility(&parts[1..]) {
+            listcache::changed_not_visibility();
+        } else {
+            listcache::changed();
+        }
     }
     out
 }
@@ -2806,7 +2860,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return add_sheets(&app, me, p[1].clone(), &q, body).await;
     }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "thumb" {
-        return thumb(&app, me, p[1].clone(), &headers).await;
+        return thumb(&app, me, p[1].clone(), &headers, q.get("dark").is_some_and(|v| v == "1")).await;
     }
     if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "picture" {
         let size = if q.get("size").is_some_and(|v| v == "256") { 256 } else { 1024 };
@@ -3087,6 +3141,8 @@ async fn serve() {
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
         store.recover_transfers();
+        // Many-file jobs (card 189) carry on from the chunk a restart cut off.
+        store.recover_batches();
     }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
     let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");
@@ -5056,6 +5112,90 @@ mod tests {
             assert!(g.status == 404 && !String::from_utf8_lossy(&g.bytes).contains("secret"), "{url}: {}", g.status);
         }
         let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+
+    /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
+    /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
+    /// requests (here: the file list) still answer quickly while it runs.
+    #[tokio::test]
+    async fn other_requests_answer_quickly_during_a_big_bin_job() {
+        let (app, ip, boss) = owned().await;
+        let mut ids = Vec::new();
+        for i in 0..1500 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let (mut slowest, mut during) = (std::time::Duration::ZERO, 0);
+        for _ in 0..3000 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            slowest = slowest.max(t.elapsed());
+            let status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.json;
+            if status["state"] != json!("running") {
+                assert_eq!(status["state"], json!("done"), "{status}");
+                break;
+            }
+            during += 1;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(during >= 2, "the list was asked while the job ran ({during} times)");
+        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+    }
+
+    /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
+    #[tokio::test]
+    async fn a_batch_bins_what_it_may_and_refuses_the_rest_alone() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let mut mine = Vec::new();
+        for i in 0..3 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=a{i}.txt&as_is=1"), &ann, &[], format!("a{i}").into_bytes()).await;
+            mine.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let r = send(&app, &ip, "POST", "/api/files?name=secret.txt&as_is=1", &boss, &[], b"s".to_vec()).await;
+        let secret = r.json["id"].as_str().unwrap().to_string();
+        let mut ids = mine.clone();
+        ids.push(secret.clone());
+        // `refused` from the caller is never trusted: the gate sets it.
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &ann, json!({"op": "bin", "ids": ids})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let mut status = Value::Null;
+        for _ in 0..300 {
+            status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &ann, &[], vec![]).await.json;
+            if status["state"] != json!("running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!((status["state"].clone(), status["binned"].clone()), (json!("done"), json!(3)), "{status}");
+        assert_eq!(status["failed"][0]["id"], json!(secret));
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.status, 404, "only ann's");
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{secret}"), &boss, &[], vec![]).await.status, 200, "still there");
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{}", mine[0]), &ann, &[], vec![]).await.status / 100, 4, "in the Bin: gone for ann");
+        let bin = send(&app, &ip, "GET", "/api/bin", &ann, &[], vec![]).await;
+        assert_eq!(bin.json.as_array().map_or(bin.json["items"].as_array().map_or(0, Vec::len), Vec::len), 3, "{}", bin.json);
+        // Activity: binning by batch writes what binning one by one (DELETE) writes, per file.
+        let mut single = Vec::new();
+        for i in 0..3 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i}.txt&as_is=1"), &ann, &[], format!("b{i}").into_bytes()).await;
+            let id = r.json["id"].as_str().unwrap().to_string();
+            assert_eq!(send(&app, &ip, "DELETE", &format!("/api/files/{id}"), &ann, &[], vec![]).await.status, 200);
+            single.push(id);
+        }
+        let what = |id: &str| -> Vec<(Value, Value, Value)> {
+            let all = activity::list(&app.store, id);
+            all["activity"].as_array().unwrap().iter().map(|e| (e["kind"].clone(), e["by"].clone(), e["detail"].clone())).collect()
+        };
+        for (b, o) in mine.iter().zip(&single) {
+            assert_eq!(what(b), what(o), "batch {b} vs one by one {o}");
+            assert!(what(b).iter().any(|(k, _, _)| k == "trashed"), "{:?}", what(b));
+        }
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 }

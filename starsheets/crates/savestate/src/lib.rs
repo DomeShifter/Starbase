@@ -283,3 +283,73 @@ mod tests {
         assert_eq!(words.len(), all.len());
     }
 }
+
+/// Quiet time after the last keystroke before typed changes are saved (Sheets, Kanban cards).
+pub const SAVE_QUIET_MS: f64 = 1500.0;
+/// Longest typed changes wait while someone keeps typing without a pause (card 94).
+pub const SAVE_MAX_WAIT_MS: f64 = 10_000.0;
+
+/// When typed changes are due to be saved: [`SAVE_QUIET_MS`] after the last change, and never
+/// later than [`SAVE_MAX_WAIT_MS`] after the first unsaved one. Times are in seconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SaveTimer {
+    first: Option<f64>,
+    last: f64,
+}
+
+impl SaveTimer {
+    /// Something changed at `now`.
+    pub fn touch(&mut self, now: f64) {
+        self.first.get_or_insert(now);
+        self.last = now;
+    }
+
+    /// There are changes not yet saved.
+    pub fn waiting(&self) -> bool {
+        self.first.is_some()
+    }
+
+    /// When the waiting changes should be saved (None: nothing waits).
+    pub fn due_at(&self) -> Option<f64> {
+        self.first.map(|first| (self.last + SAVE_QUIET_MS / 1000.0).min(first + SAVE_MAX_WAIT_MS / 1000.0))
+    }
+
+    pub fn due(&self, now: f64) -> bool {
+        self.due_at().is_some_and(|at| now >= at)
+    }
+
+    /// The changes were saved.
+    pub fn clear(&mut self) {
+        self.first = None;
+    }
+}
+
+#[cfg(test)]
+mod save_timer_tests {
+    use super::*;
+
+    #[test]
+    fn saves_after_a_pause() {
+        let mut t = SaveTimer::default();
+        assert!(!t.waiting() && !t.due(100.0));
+        t.touch(1.0);
+        assert!(!t.due(2.4));
+        assert!(t.due(2.5));
+        t.clear();
+        assert!(!t.waiting() && !t.due(50.0));
+    }
+
+    #[test]
+    fn continuous_typing_saves_within_ten_seconds() {
+        let mut t = SaveTimer::default();
+        let mut now = 0.0;
+        while now < 9.9 {
+            t.touch(now);
+            assert!(!t.due(now), "not due while typing at {now}");
+            now += 0.5;
+        }
+        t.touch(now);
+        assert!(t.due(10.0), "due 10 s after the first keystroke");
+        assert_eq!(t.due_at(), Some(10.0));
+    }
+}

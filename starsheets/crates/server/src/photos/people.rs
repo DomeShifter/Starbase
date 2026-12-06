@@ -217,15 +217,32 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
 
 /// The pictures I may see, by thumbnail key.
 pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vis {
+    // Read before the sharing snapshot, so a change made meanwhile throws this answer away.
+    let at_start = crate::listcache::vis_start();
     let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
     let by_path: HashMap<&str, &str> = acc.file_paths.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
+    // Each picture's check is remembered per account until something changes who may see what
+    // (card 257, vis_cache.rs); the count is read before anything is checked.
+    let key = super::vis_cache::key(a, me);
+    let old = super::vis_cache::get(&key);
+    let mut new = Vec::new();
     let mut out: Vis = HashMap::new();
     for (thumb, path) in s.with_db(faces::thumb_paths).unwrap_or_default() {
-        if let Some(id) = by_path.get(path.as_str())
-            && let Some(v) = seen(a, &acc, id)
-        {
+        let Some(id) = by_path.get(path.as_str()) else { continue };
+        let v = match old.as_ref().and_then(|(_, m)| m.get(*id)) {
+            Some(v) => v.clone(),
+            None => {
+                let v = seen(a, &acc, id);
+                new.push((id.to_string(), v.clone()));
+                v
+            }
+        };
+        if let Some(v) = v {
             out.entry(thumb).or_default().push(v);
         }
+    }
+    if old.is_none() || !new.is_empty() {
+        super::vis_cache::put(key, at_start, old, new);
     }
     out
 }
@@ -403,14 +420,20 @@ pub(super) fn in_photo(a: &App, me: Option<auth::User>, id: &str) -> Answer {
 /// The faces of `who` I may see (and all of them), or 404.
 pub(super) fn faces_of(a: &App, s: &super::Photos, me: &Option<auth::User>, who: Who) -> Result<(Vec<Face>, Vis), Response<Body>> {
     let vis = visible(a, s, me);
+    let mine = faces_in(a, s, me, &vis, who)?;
+    Ok((mine, vis))
+}
+
+/// [`faces_of`] with `vis` worked out already: one query for `who`'s faces (card 257), not all.
+pub(super) fn faces_in(a: &App, s: &super::Photos, me: &Option<auth::User>, vis: &Vis, who: Who) -> Result<Vec<Face>, Response<Body>> {
     let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
-    let all = s.with_db(|ix| faces::faces(ix, &model)).map_err(|_| error(500, "couldn't read the faces"))?;
+    let all = s.with_db(|ix| faces::faces_of(ix, &model, who)).map_err(|_| error(500, "couldn't read the faces"))?;
     // Only faces shown in a picture I may see, so a page is never short of what totals count.
-    let mine: Vec<Face> = all.into_iter().filter(|f| Who::of(f) == Some(who) && vis.get(&f.thumb).is_some_and(|v| !v.is_empty())).collect();
+    let mine: Vec<Face> = all.into_iter().filter(|f| vis.get(&f.thumb).is_some_and(|v| !v.is_empty())).collect();
     if mine.is_empty() {
         return Err(error(404, "No such person or group."));
     }
-    Ok((mine, vis))
+    Ok(mine)
 }
 
 pub(super) fn who_of(id: &str) -> Result<Who, Response<Body>> {
@@ -544,7 +567,7 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
     // no faces left by then, and that is not an error.
     let (mine, vis) = match faces_of(a, &s, &me, who) {
         // Only "no such person" (404) is expected on a resend; a read failure (500) is passed on.
-        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface" | "take") => (Vec::new(), Vis::new()),
+        Err(r) if r.status() == 404 && matches!(act, "remove" | "ignore" | "notface" | "take" | "confirm" | "unconfirm") => (Vec::new(), Vis::new()),
         r => r?,
     };
     let db_err = |_| error(500, "couldn't save");
@@ -650,6 +673,26 @@ fn change(a: &App, me: Option<auth::User>, id: &str, act: &str, b: &Value) -> An
                 })
                 .map_err(db_err)?;
             json!({"id": who.key(), "changed": n})
+        }
+        "confirm" | "unconfirm" => {
+            // Card 255: "Yes, this is Sam" (and its Undo): faces of this person I may see. Any other id is refused.
+            let mut list = face_ids(b, MAX_REMOVE)?;
+            if b["all"].as_bool() == Some(true) && act == "confirm" {
+                // "Confirm all N": every face of this person I may see that is still under the sure line.
+                let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
+                let (_, sure) = super::people_page::sure_of(&s, &model, who, &mine).map_err(db_err)?;
+                list = mine.iter().map(|f| f.id).filter(|id| sure.get(id).is_some_and(|v| *v < super::people_page::SURE_LINE)).collect();
+                list.sort_unstable();
+            }
+            if list.is_empty() {
+                return Err(error(400, "Which face?"));
+            }
+            let mine: HashSet<i64> = mine.iter().map(|f| f.id).collect();
+            if !list.iter().all(|id| mine.contains(id)) {
+                return Err(error(404, "That face isn't here."));
+            }
+            let n = s.with_db(|ix| faces::confirm(ix, &list, act == "confirm")).map_err(db_err)?;
+            json!({"id": who.key(), "changed": n, "faces": list})
         }
         "cover" => {
             let vis = visible(a, &s, &me);

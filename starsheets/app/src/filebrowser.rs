@@ -408,7 +408,7 @@ impl Browser {
                     self.selected = set.clone();
                     self.dragging = Some(set);
                 }
-                resp.context_menu(|ui| {
+                crate::house::context_menu(&resp, |ui| {
                     clicked_empty = false;
                     self.item_menu(ui, item, out);
                 });
@@ -420,17 +420,17 @@ impl Browser {
                 if r.clicked() && clicked_empty {
                     self.selected.clear();
                 }
-                r.context_menu(|ui| {
+                crate::house::context_menu(&r, |ui| {
                     crate::house::menu(ui, 240.0);
-                    if ui.button("New folder").clicked() {
+                    if crate::house::menu_row(ui, None, "New folder", "", true) {
                         out.push(Action::NewFolder(self.cwd.clone()));
                         ui.close();
                     }
-                    if ui.button("New spreadsheet").clicked() {
+                    if crate::house::menu_row(ui, None, "New spreadsheet", "", true) {
                         out.push(Action::NewSheet(self.cwd.clone()));
                         ui.close();
                     }
-                    if ui.add_enabled(self.clipboard.is_some(), egui::Button::new("Paste")).clicked() {
+                    if crate::house::menu_row(ui, None, "Paste", "", self.clipboard.is_some()) {
                         self.paste_into(self.cwd.clone(), out);
                         ui.close();
                     }
