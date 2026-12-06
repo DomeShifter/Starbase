@@ -107,6 +107,8 @@ pub(in crate::home) struct People {
     /// Card 257: list reads still to make after a scan ended (the server may still add a group
     /// a few seconds after its progress says done), see [`People::poll_secs`].
     tail: u8,
+    /// A fingerprint of the last read's lists, to see two reads in a row that match.
+    seen: u64,
     /// The card whose name is being typed in place on the People list (its id), and whether
     /// the box still needs the keyboard.
     pub editing: Option<String>,
@@ -160,13 +162,17 @@ impl People {
     pub fn take(&mut self, v: &Json) {
         self.got = true;
         let (was, now) = (scan_count(&self.state).is_some(), scan_count(v).is_some());
+        let fp = fingerprint(v);
         self.tail = if now {
             0
         } else if was {
             TAIL_READS
+        } else if fp == self.seen {
+            0 // two reads in a row match: the server has settled
         } else {
             self.tail.saturating_sub(1)
         };
+        self.seen = fp;
         let old = std::mem::take(&mut self.questions);
         self.named = super::albums::cards(v, "people");
         self.groups = super::albums::cards(v, "groups");
@@ -1528,9 +1534,19 @@ impl PeopleView {
     }
 }
 
-/// Card 257: list reads after a scan ends (2 s apart: about 10 s), and how often the off and
-/// empty pages ask again.
-const TAIL_READS: u8 = 5;
+/// Card 257: most list reads after a scan ends (2 s apart: 60 s); the page stops sooner once two
+/// reads in a row are identical. Also how often the off and empty pages ask again (QUIET_POLL).
+const TAIL_READS: u8 = 30;
+
+/// What the page shows from a read: two equal fingerprints in a row = nothing changed.
+fn fingerprint(v: &Json) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for k in ["people", "groups", "questions", "questions_total", "groups_total"] {
+        v[k].to_string().hash(&mut h);
+    }
+    h.finish()
+}
 const QUIET_POLL: f64 = 5.0;
 
 /// The page for the face state `st` (`Json::Null` = not read yet) and whether any person,
@@ -1975,10 +1991,23 @@ mod tests {
         assert_eq!(p.poll_secs(p.view()), Some(2.0), "a read after done");
         p.take(&served(true, 20, 19)); // the server grouped one more 2.4 s later
         assert_eq!(p.groups.len(), 19);
-        for _ in 0..TAIL_READS {
-            p.take(&served(true, 20, 19));
+        assert_eq!(p.poll_secs(p.view()), Some(2.0), "that read changed the list");
+        p.take(&served(true, 20, 19));
+        assert_eq!(p.poll_secs(p.view()), None, "two reads in a row match: stop");
+    }
+
+    #[test]
+    fn a_list_that_keeps_changing_is_read_for_at_most_a_minute() {
+        let mut p = People::default();
+        p.take(&served(true, 12, 6));
+        p.take(&served(true, 20, 7));
+        let mut reads = 0;
+        while p.poll_secs(p.view()).is_some() {
+            reads += 1;
+            p.take(&served(true, 20, 7 + reads));
+            assert!(reads <= 30, "never ends");
         }
-        assert_eq!(p.poll_secs(p.view()), None, "stops once the tail is read");
+        assert_eq!(reads, 30, "30 reads 2 s apart is 60 s");
     }
 
     #[test]

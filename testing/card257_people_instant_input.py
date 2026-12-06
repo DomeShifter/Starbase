@@ -96,10 +96,13 @@ def main():
             rec(f"{tag} N: name shows before the reply", name in [c["name"] for c in cards().values()] and ins().get("pending") == 1, (ins(), len(held), [c["name"] for c in cards().values()][:5]))
             s.shot(f"{tag}-named-at-once"); release()
             s.wait_for(lambda: ins().get("pending") == 0, 15)
-            gone = 0
-            for _ in range(15):  # watch 1.5 s: the name must never blink away when the reply lands
-                gone += name not in [c["name"] for c in cards().values()]; time.sleep(0.1)
-            rec(f"{tag} N: name kept after the reply", gone == 0 and any(c.get("name") == name for c in api().values()), (ins(), "missing samples", gone, "stale reads dropped", ins().get("stale")))
+            gone = 0; why = []
+            for k in range(15):  # watch 1.5 s: the name must never blink away when the reply lands
+                names = [c["name"] for c in cards().values()]
+                if name not in names:
+                    gone += 1; why.append((k, len(names), len(pp().get("named") or []), len(pp().get("groups") or []), ins().get("pending"), pp().get("scan")))
+                time.sleep(0.1)
+            rec(f"{tag} N: name kept after the reply", gone == 0 and any(c.get("name") == name for c in api().values()), (ins(), "missing samples", gone, why, "stale reads dropped", ins().get("stale")))
             # M. merge two (the first two not-named)
             open_unnamed(0)
             c0 = {i: dict(c) for i, c in cards().items()}
@@ -107,7 +110,7 @@ def main():
             click("people:also"); s.wait_for(lambda: mg().get("open") and not mg().get("loading"), 20)
             tiles = mg().get("tiles") or []
             pick = next((i for i, t in enumerate(tiles) if not t.get("name")), None)
-            rec(f"{tag} M: a not-named tile to merge", pick is not None, len(tiles))
+            rec(f"{tag} M: a not-named tile to merge", pick is not None, (len(tiles), mg().get("from"), len(cards()), s.ctx.request.get(s.base + f"/api/photos/people/{mg().get('from')}/alike").status if pick is None else ""))
             click(f"people:pick:{pick}"); n_before = len(cards())
             click("people:merge-go", settle=0.3)
             rec(f"{tag} M: one entry fewer at once, call still out", len(cards()) == n_before - 1 and ins().get("pending") == 1, (n_before, len(cards()), ins(), len(held)))
