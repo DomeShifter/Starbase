@@ -81,15 +81,35 @@ def remote(argv):
         for i in range(3):
             path = f"/tmp/c273up-{stamp}-{i}.txt"
             open(path, "w").write(f"upload {i}")
-            for _try in range(5):
-                s.click_text("New")
-                if not s.wait_for(lambda: "Upload file" in targets(), secs=8):
-                    s.key("Escape"); continue
+            ready = lambda: "Upload file" in targets()  # no home.new.menu_open hook on this branch: the item target is the open menu
+
+            def open_menu():
+                # as new-button-input.py / card276: real click, then confirm the menu is still open 1.5 s later
+                for n in range(1, 4):
+                    if s.wait_for(ready, secs=1) and (time.sleep(1.5) or ready()):
+                        return True
+                    s.click_text("New")
+                    if s.wait_for(ready, secs=4):
+                        time.sleep(1.5)
+                        if ready():
+                            return True
+                    print(br, f"note: New menu try {n} failed", flush=True)
+                return False
+
+            sent = False
+            for _try in range(3):
+                check(f"3 the New menu opens ({i})", open_menu(), "")
                 try:
-                    s.upload(path, target="Upload file", attempts=1, timeout=4000)
+                    s.upload(path, target="Upload file", attempts=1)
+                    sent = True
                     break
-                except AssertionError:
-                    s.key("Escape")  # the heavy page missed the click: reopen the menu and try again
+                except AssertionError as e:
+                    print(br, f"note: upload try {_try + 1} failed: {e}", flush=True)
+            check(f"3 file chooser got {os.path.basename(path)}", sent, "")
+            on_server = lambda: any(f.get("name") == os.path.basename(path) for f in call("GET", "api/files").get("files", []))
+            # the upload REQUEST must reach the server first (API listing), so a script failure cannot look like a cache bug
+            reached = s.wait_for(on_server, secs=30)
+            check(f"3 upload request reached the server ({os.path.basename(path)})", bool(reached), "")
             _t0 = time.time()
             got = s.wait_for(lambda: os.path.basename(path) in names(), secs=150)
             print("upload shows after", round(time.time() - _t0, 1), "s", flush=True)
