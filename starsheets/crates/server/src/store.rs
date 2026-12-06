@@ -719,6 +719,7 @@ fn journal_at(path: &Path, generation: u64) -> PathBuf {
 }
 
 /// The journal new lines go to now.
+#[cfg(test)]
 fn journal_of(path: &Path) -> PathBuf {
     journal_at(path, side_gen(path).unwrap_or(0))
 }
