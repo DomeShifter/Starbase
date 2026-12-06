@@ -42,5 +42,12 @@ with U.Session(br, base=base, outdir="shots") as s:
         check("clicking the comment text selects the card", st.get("shownComment") == cid, st.get("shownComment"))
         check("the selected card is taller than the cut one", bool(after) and after[0]["rect"][3] > r[3] + 20, (r, after))
         s.shot(f"full-{br}-{W}")
+        # B: deselect, then click the commented words in the page: the card shows in full.
+        s.click_xy(pages[0][0] + pages[0][2] / 2, pages[0][1] + pages[0][3] - 80); time.sleep(1)
+        st = s.snapshot(); cut = [c for c in (st.get("balloons") or []) if c["id"] == cid]
+        check("B: card is cut again after clicking away", bool(cut) and cut[0]["rect"][3] < after[0]["rect"][3] - 20, (cut, after))
+        s.click_xy(pages[0][0] + 110, pages[0][1] + 96); time.sleep(1.2)
+        st = s.snapshot(); b = [c for c in (st.get("balloons") or []) if c["id"] == cid]
+        check("B: clicking the commented words selects it in full", st.get("shownComment") == cid and bool(b) and b[0]["rect"][3] > r[3] + 20, (st.get("shownComment"), b))
 print("RESULT", tag, ("FAIL " + ", ".join(fails)) if fails else "ALL PASS", flush=True)
 sys.exit(1 if fails else 0)
