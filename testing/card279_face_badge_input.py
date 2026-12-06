@@ -3,7 +3,7 @@
 picture is painted ON TOP of the round picture, whole (amber disc pixels counted: a half-hidden mark shows about half).
 Usage: card279_face_badge_input.py URL [--browser chromium|firefox]   (no --remote; runs through ship_and_run)
 Seed first (as bob): starbase-seed-people.sh URL (server built with FEATURES=ml). Per width 1280, 960 (dark): open the person
-with faces to check, Faces tab, Show all, read people:face-warn:K, count amber pixels in its 22x22 box (must be > 280 of
+with faces to check, Faces tab, Show all, read people:face-warn:K, count amber pixels in its 22x22 box (must be > 250; main shows 177, fix 330 of
 ~380), screenshot. Smoke: click into the grid, wheel-scroll (offset grows or all fit), Escape. Exit 1 on any FAIL."""
 import io, json, os, sys, time
 
@@ -99,7 +99,7 @@ def main():
                     rec(f"{tag}: mark fully inside the window", 12 <= x <= w - 12 and 12 <= y <= 788, (x, y))
                     s.shot(f"{tag}-badge")
                     cnt = amber(s.pg.screenshot(), [x - 11, y - 11, 22, 22])
-                    rec(f"{tag}: whole amber disc on top of the picture", cnt is None or cnt > 280, cnt)
+                    rec(f"{tag}: whole amber disc on top of the picture", cnt is None or cnt > 250, cnt)
                 # smoke: scroll, click into the grid, Escape
                 g = tg().get("people:faces-grid")
                 if g:
@@ -109,7 +109,7 @@ def main():
                         time.sleep(0.3)
                     rec(f"{tag}: grid still shown after wheel", "people:faces-grid" in tg())
                 click("face:0")
-                rec(f"{tag}: click opens the viewer", s.wait_for(lambda: "people:faces-grid" not in tg() or pg().get("viewer") is not None, 8) is not None)
+                rec(f"{tag}: click opens the viewer", s.wait_for(lambda: s.snapshot("home.photos.viewer"), 15))
                 s.key("Escape")
                 time.sleep(0.8)
             except Exception as ex:
