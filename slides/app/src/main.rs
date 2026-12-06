@@ -43,6 +43,10 @@ mod host;
 mod presenter;
 #[cfg(target_arch = "wasm32")]
 mod server;
+#[cfg(target_arch = "wasm32")]
+mod share;
+#[cfg(any(target_arch = "wasm32", test))]
+mod share_wire;
 #[cfg(any(target_arch = "wasm32", test))]
 mod spelling;
 #[cfg(target_arch = "wasm32")]
