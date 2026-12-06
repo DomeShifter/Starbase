@@ -54,6 +54,7 @@ pub enum Kind {
     /// One line in the title size (the card window's header, card 171).
     Title,
     /// A multi-line box at least this tall (points): it fills the room it is given.
+    #[cfg_attr(not(test), allow(dead_code))]
     Fill(f32),
 }
 

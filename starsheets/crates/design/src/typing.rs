@@ -133,27 +133,22 @@ mod tests {
     }
 
     #[test]
-    fn consume_escape_over_text_works_while_a_box_has_the_focus() {
-        let ctx = egui::Context::default();
+    fn escape_over_text_is_used_up_even_while_a_box_has_the_focus() {
+        let open = Rc::new(Cell::new(true));
+        let shown = open.clone();
         let mut text = String::from("name");
-        let key = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
-        let mut got = (false, false);
-        // Pass 1 gives the box the focus; pass 2 presses Escape.
-        for (n, events) in [vec![], vec![key]].into_iter().enumerate() {
-            let input = egui::RawInput { events, ..Default::default() };
-            let _ = ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    let r = ui.text_edit_singleline(&mut text);
-                    if n == 0 {
-                        r.request_focus();
-                    }
-                });
-                if n == 1 {
-                    got = (is_typing(ctx), consume_escape_over_text(ctx));
-                }
-            });
-        }
-        assert!(got.0, "the box had the focus");
-        assert!(got.1, "Escape was still used up for the menu");
+        let mut h = Harness::builder().with_accessibility_check(false).with_size(egui::vec2(400.0, 200.0)).build_ui(move |ui| {
+            ui.add(egui::TextEdit::singleline(&mut text).id_salt("box"));
+            if consume_escape_over_text(ui.ctx()) {
+                shown.set(false);
+            }
+        });
+        h.run();
+        h.get_by_role(egui::accesskit::Role::TextInput).click();
+        h.run();
+        assert!(h.ctx.text_edit_focused(), "the box has the keys");
+        h.key_press(egui::Key::Escape);
+        h.run();
+        assert!(!open.get(), "the menu got the first Escape although the box had the focus");
     }
 }
