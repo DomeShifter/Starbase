@@ -18,32 +18,37 @@ const AMBER: fn() -> Color32 = || starbase_design::ui::warning_colour(true);
 impl PhotoMode {
     /// Ask the server what Keep would do, for every group whose best copy, ticks or choices changed.
     pub(super) fn ask_previews(&mut self, ctx: &egui::Context, store: &Backend) {
-        let mut asks = Vec::new();
-        for g in self.dups.look.groups.iter() {
-            let sig = g.keep_body("").map(|b| b.to_string()).unwrap_or_default();
-            if sig != g.preview_for {
-                asks.push((g.key.clone(), sig));
+        // Both tabs' groups: Look-alikes and Exact copies share this one path (card 288).
+        for exact in [false, true] {
+            let list = if exact { &self.dups.exact } else { &self.dups.look.groups };
+            let mut asks = Vec::new();
+            for g in list.iter() {
+                let sig = g.keep_body("").map(|b| b.to_string()).unwrap_or_default();
+                if sig != g.preview_for {
+                    asks.push((g.key.clone(), sig));
+                }
             }
-        }
-        if asks.is_empty() {
-            return;
-        }
-        let groups = std::rc::Rc::make_mut(&mut self.dups.look.groups);
-        for (key, sig) in asks {
-            let Some(g) = groups.iter_mut().find(|g| g.key == key) else { continue };
-            g.preview_for = sig.clone();
-            if sig.is_empty() {
-                g.preview = None;
+            if asks.is_empty() {
                 continue;
             }
-            let body: Json = serde_json::from_str(&sig).unwrap_or_default();
-            post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/preview", body, move |v| Got::DupPreview(key, sig, v));
+            let groups = std::rc::Rc::make_mut(if exact { &mut self.dups.exact } else { &mut self.dups.look.groups });
+            for (key, sig) in asks {
+                let Some(g) = groups.iter_mut().find(|g| g.key == key) else { continue };
+                g.preview_for = sig.clone();
+                if sig.is_empty() {
+                    g.preview = None;
+                    continue;
+                }
+                let body: Json = serde_json::from_str(&sig).unwrap_or_default();
+                post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/preview", body, move |v| Got::DupPreview(key, sig, v));
+            }
         }
     }
 
     /// The filled box under a group's title: what Keep adds, each field that differs, and
     /// "Compare details". True when Compare details was clicked.
-    pub(super) fn summary_box(&self, ui: &mut egui::Ui, gi: usize, p: &Preview) -> bool {
+    pub(super) fn summary_box(&self, ui: &mut egui::Ui, (exact, gi): (bool, usize), p: &Preview) -> bool {
+        let pre = if exact { "dups" } else { "look" };
         let ctx = ui.ctx().clone();
         let mut open = false;
         let lines = kd::summary(p);
@@ -71,28 +76,32 @@ impl PhotoMode {
                     }
                     if i == last && p.copies.len() > 1 {
                         let r = ui.add(house::link("Compare details"));
-                        house::target(&ctx, &format!("look:compare:{gi}"), r.rect);
+                        house::target(&ctx, &format!("{pre}:compare:{gi}"), r.rect);
                         open = r.clicked();
                     }
                 });
             }
         });
-        house::target(&ctx, &format!("look:summary:{gi}"), frame.response.rect);
+        house::target(&ctx, &format!("{pre}:summary:{gi}"), frame.response.rect);
         open
     }
 
     /// A tile's date, place and camera lines: dim "No date" when the copy has none, an amber dot
     /// when the copies differ, a green "+ value" on the best copy for a value Keep adds.
-    pub(super) fn detail_lines(&self, ui: &egui::Ui, painter: &egui::Painter, (gi, pi): (usize, usize), p: &LPic, (x, y): (f32, f32)) {
+    pub(super) fn detail_lines(&self, ui: &egui::Ui, painter: &egui::Painter, (exact, gi, pi): (bool, usize, usize), p: &LPic, (x, y): (f32, f32)) {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
-        let groups = std::rc::Rc::clone(&self.dups.look.groups);
+        let groups = std::rc::Rc::clone(if exact { &self.dups.exact } else { &self.dups.look.groups });
+        let pre = if exact { "dups" } else { "look" };
         let Some(pv) = groups.get(gi).and_then(|g| g.preview.as_ref()) else { return };
         let font = egui::FontId::proportional(house::NOTE);
         let copy = pv.copies.iter().find(|c| c.id == p.pic.id);
         // The house icons the Info panel uses for the same fields (When / Where / Camera).
-        for (k, (field, none, icon)) in
-            [("date", "No date", "event"), ("place", "No place", "location_on"), ("camera", "No camera", "photo_mode")].into_iter().enumerate()
+        let rows = kd::rows(Some(pv));
+        for (k, (field, none, icon)) in [("date", "No date", "event"), ("place", "No place", "location_on"), ("camera", "No camera", "photo_mode")]
+            .into_iter()
+            .filter(|r| rows.contains(&r.0))
+            .enumerate()
         {
             let at = egui::pos2(x, y + k as f32 * 16.0);
             let differs = kd::options(pv, field).len() > 1;
@@ -110,7 +119,7 @@ impl PhotoMode {
             if differs {
                 painter.circle_filled(egui::pos2(r.right() + 7.0, r.center().y), 3.5, AMBER());
             }
-            house::target(ctx, &format!("look:detail:{gi}:{pi}:{field}"), r);
+            house::target(ctx, &format!("{pre}:detail:{gi}:{pi}:{field}"), r);
         }
     }
 
@@ -118,7 +127,8 @@ impl PhotoMode {
     /// choices (the group's preview is asked again with them).
     pub(super) fn compare_ui(&mut self, ctx: &egui::Context) {
         let Some((gi, mut draft)) = self.dups.look.compare.clone() else { return };
-        let groups = std::rc::Rc::clone(&self.dups.look.groups);
+        let exact = self.dups.look.compare_exact;
+        let groups = std::rc::Rc::clone(if exact { &self.dups.exact } else { &self.dups.look.groups });
         let Some(pv) = groups.get(gi).and_then(|g| g.preview.clone()) else {
             self.dups.look.compare = None;
             return;
@@ -251,7 +261,7 @@ impl PhotoMode {
         house::target(ctx, "look:cmp", out.rect);
         let (cancel, save) = out.inner;
         if save {
-            if let Some(g) = std::rc::Rc::make_mut(&mut self.dups.look.groups).get_mut(gi) {
+            if let Some(g) = std::rc::Rc::make_mut(if exact { &mut self.dups.exact } else { &mut self.dups.look.groups }).get_mut(gi) {
                 g.choose = draft;
             }
             self.dups.look.compare = None;
@@ -268,7 +278,7 @@ impl PhotoMode {
         let until = starbase_design::ui::Message::new(now, "photos-keep", "", Some("Undo")).until;
         let undo = json!({"keep": keep, "etag": v["etag"], "binned": v["binned"]});
         self.dups.look.kept = Some((kd::toast(&v), Some(undo), until));
-        self.ask_dups(ctx, store, 1, 0);
+        self.ask_dups(ctx, store, self.dups.tab, 0);
     }
 
     /// Undo's reply: say what came back, and the list again.
@@ -276,7 +286,7 @@ impl PhotoMode {
         let now = ctx.input(|i| i.time);
         let until = starbase_design::ui::Message::new(now, "photos-keep", "", None).until;
         self.dups.look.kept = Some((kd::undo_toast(&v), None, until));
-        self.ask_dups(ctx, store, 1, 0);
+        self.ask_dups(ctx, store, self.dups.tab, 0);
     }
 
     /// The shared message bar after Keep: "Kept 1 copy, moved 2 to the bin. Added … · Undo".
