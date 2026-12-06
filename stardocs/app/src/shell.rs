@@ -2017,7 +2017,9 @@ impl Tools<'_> {
                     ui.set_min_width(200.0);
                     egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                         // The document's own font, when this app has none by that name.
-                        if let Some(face) = cur.shown_as.as_deref().filter(|_| !cur.font.is_empty() && crate::bundled_fonts::stand_in(&cur.font).is_none()) {
+                        if let Some(face) =
+                            cur.shown_as.as_deref().filter(|_| !cur.font.is_empty() && crate::bundled_fonts::stand_in(&cur.font).is_none())
+                        {
                             let line = crate::bundled_fonts::missing_line(&cur.font, face);
                             let r = ui.add(egui::Button::new(RichText::new(&line).size(14.0).italics()));
                             target(ui.ctx(), "font:document", r.rect);

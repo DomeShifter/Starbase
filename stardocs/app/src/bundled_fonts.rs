@@ -226,9 +226,36 @@ mod menu_tests {
 
     #[test]
     fn the_menu_has_word_and_google_fonts_and_no_weights() {
-        let engine = names(&["Arimo", "Inter", "Inter Medium", "Inter SemiBold", "JetBrains Mono", "Noto Emoji", "Roboto", "Source Serif 4", "Source Serif 4 Semibold", "Carlito"]);
+        let engine = names(&[
+            "Arimo",
+            "Inter",
+            "Inter Medium",
+            "Inter SemiBold",
+            "JetBrains Mono",
+            "Noto Emoji",
+            "Roboto",
+            "Source Serif 4",
+            "Source Serif 4 Semibold",
+            "Carlito",
+        ]);
         let m = font_menu(&engine, true);
-        for want in ["Calibri", "Times New Roman", "Arial", "Cambria", "Courier New", "Georgia", "Lato", "Open Sans", "Merriweather", "Montserrat", "Roboto Slab", "Playfair Display", "Noto Serif", "Inter", "Roboto"] {
+        for want in [
+            "Calibri",
+            "Times New Roman",
+            "Arial",
+            "Cambria",
+            "Courier New",
+            "Georgia",
+            "Lato",
+            "Open Sans",
+            "Merriweather",
+            "Montserrat",
+            "Roboto Slab",
+            "Playfair Display",
+            "Noto Serif",
+            "Inter",
+            "Roboto",
+        ] {
             assert!(m.iter().any(|f| f == want), "{want} missing from {m:?}");
         }
         for gone in ["Noto Emoji", "Inter Medium", "Inter SemiBold", "Source Serif 4 Semibold", "Carlito", "Arimo"] {
@@ -257,7 +284,8 @@ mod menu_tests {
                 assert!(len > 10_000, "{file} is {len} bytes");
             }
         }
-        let n = std::fs::read_dir(dir.join("web")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("LICENSE")).count();
+        let n =
+            std::fs::read_dir(dir.join("web")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("LICENSE")).count();
         assert!(n >= 9, "licences shipped: {n}");
     }
 }
