@@ -1099,13 +1099,13 @@ impl Kanban {
         let note = self.save_note();
         let ask_unsaved = self.ask_unsaved;
         let first_frame = self.last_draft.is_none();
+        let writable = self.editable();
         let (Some(board), Some((_, index, to, card))) = (&mut self.board, &mut self.editor) else { return };
         if first_frame {
             self.opened = index.map(|_| card.clone());
             self.card_changed = false;
         }
         let has_remote = self.remote.is_some();
-        let writable = self.editable();
         let look = theme::look();
         let mut flow = CardFlow { board, card, index: *index, to, trash: false, reload: false, close: false, page_links: Vec::new(), opened: None };
         // done, retry, keep trying, copy my text
