@@ -240,7 +240,10 @@ async fn pick_only(app: &Shared, pick: &str) {
     let g = post(app, "/api/library-paths/photos-only", "ada", json!({"path": pick})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let mut prefs = crate::spaces::prefs(&app.store, "bob");
-    prefs.insert("library_paths".into(), json!({"version": 2, "drive": [], "photos": [{"id": "b1", "path": "ada/Pics", "label": ""}], "face_scope": "x"}));
+    prefs.insert(
+        "library_paths".into(),
+        json!({"version": 2, "drive": [], "photos": [{"id": "b1", "path": "ada/Pics", "label": ""}], "face_scope": "x"}),
+    );
     crate::spaces::save_prefs(&app.store, "bob", &prefs).unwrap();
 }
 
@@ -311,4 +314,26 @@ async fn binning_the_photos_folder_drops_it_and_restoring_brings_it_back() {
     assert_eq!(shown(&app, "ada").await, 1, "restored: back in Photos");
     println!("restore names: {:?}", names(&app, "ada").await);
     let _ = std::fs::remove_dir_all(root);
+}
+
+/// Card 275/273: the scanner holds the store lock only while it applies one precomputed batch
+/// of index changes, so even thousands of new or vanished pictures keep each hold short.
+#[tokio::test]
+async fn a_big_scan_holds_the_store_lock_only_briefly() {
+    let (app, root, _) = one_picture("vis-lock-hold", &[[1.0, 0.0, 0.0, 0.0]], false).await;
+    let _ = root;
+    let ph = service(&app.store).unwrap();
+    let dir = app.store.full("ada/Pics/Many");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..3000 {
+        std::fs::write(dir.join(format!("p{i:05}.jpg")), [i as u8; 64]).unwrap();
+    }
+    let t = Instant::now();
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    let added = t.elapsed();
+    std::fs::remove_dir_all(&dir).unwrap();
+    ph.scan(&[("ada/Pics".to_string(), true)]);
+    let us = LONGEST_SCAN_HOLD_US.load(Ordering::Acquire);
+    eprintln!("LOCKHOLD275 3000 new + 3000 gone: longest hold {} ms (whole add scan {} ms)", us / 1000, added.as_millis());
+    assert!(us < 2_000_000, "a batch held the store lock {us} µs");
 }

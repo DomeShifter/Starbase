@@ -100,6 +100,8 @@ use index::{Index, State};
 pub const MAX_FILE: u64 = 200 * 1024 * 1024;
 /// Index changes made under one hold of its lock.
 const BATCH: usize = 500;
+/// Longest store-lock hold (µs) while a scan applied one batch of index changes, since start (card 275/273).
+pub(crate) static LONGEST_SCAN_HOLD_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The server's own program, when pictures are to be read in child processes (set by main).
 static WORKER_EXE: OnceLock<PathBuf> = OnceLock::new();
@@ -1301,11 +1303,15 @@ impl Photos {
             ops.push(Op::Found(p.clone(), size, mtime));
         }
         let mut wait = edited;
+        let mut longest = Duration::ZERO;
         for chunk in ops.chunks(BATCH) {
             // Under the store lock (card 275): a Drive move renames the file and then moves its row,
             // both under this lock. Applied in between, a walk that missed the renamed file removed
             // the row (faces and names with it) before the move could carry it to its new place.
+            // Only this precomputed batch is applied under it (no walks, reads, hashing or face work),
+            // so a hold stays short however big the library is (card 273).
             let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let held = Instant::now();
             let r = self.db().batch(|ix| {
                 let mut w = Vec::new();
                 for op in chunk {
@@ -1324,10 +1330,17 @@ impl Photos {
                 }
                 Ok(w)
             });
+            let h = held.elapsed();
+            longest = longest.max(h);
+            LONGEST_SCAN_HOLD_US.fetch_max(h.as_micros() as u64, Ordering::AcqRel);
+            drop(_g);
             match r {
                 Ok(w) => wait.extend(w),
                 Err(e) => eprintln!("Photos: index update failed: {e}"),
             }
+        }
+        if ops.len() >= BATCH {
+            eprintln!("Photos: scan applied {} index changes, longest store-lock hold {} ms", ops.len(), longest.as_millis());
         }
         self.enqueue(wait, false);
         self.forget_thumbs(removed_hashes);
