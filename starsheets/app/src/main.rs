@@ -69,7 +69,6 @@ mod localstore;
 mod menuactions;
 mod merge;
 mod messages;
-#[cfg(any(target_arch = "wasm32", test))]
 mod moving;
 mod namespanel;
 #[cfg(not(target_arch = "wasm32"))]
