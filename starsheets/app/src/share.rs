@@ -1,17 +1,18 @@
-//! The Share dialog (live editing step 4), as in Google Sheets: who has access to this file
-//! (owner, can edit, can view), adding people with an account on this server, and general
-//! access: restricted, or anyone with the link (signed in here) can view or edit.
+//! The Share window for Sheets and Drive (and Notes, Kanban: the same Drive item path), card 159
+//! step B: the shared window from the design crate (`ui::share_dialog`, the one Docs uses), with
+//! the owner-only Public link and "Remove location when sharing" (`ui::share_public`). This file
+//! only fetches, saves and copies; the window itself is shared.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use egui::{RichText, vec2};
-use serde_json::{Value as Json, json};
+use serde_json::{Map, Value as Json, json};
+use starbase_design::Role;
+use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, ShareOut, SharePerson};
+use starbase_design::ui::share_public::{PublicLink, PublicSave};
 
-use crate::account::Me;
 use crate::files::{Method, fetch};
 use crate::house;
-use crate::theme;
 
 /// Asks for the Share dialog (the Share button sets it in egui memory).
 pub const REQUEST: &str = "starsheets_share_request";
@@ -20,6 +21,8 @@ pub const REQUEST: &str = "starsheets_share_request";
 pub const SAVED: &str = "starsheets_share_saved";
 /// Asks for the Share dialog for something on the home screen: (sharing url, page link, name).
 const ITEM_REQUEST: &str = "starsheets_share_item";
+/// The message bar owner for "Shared with … · Undo".
+const BAR: &str = "starsheets-share";
 
 /// Opens the Share dialog for a file (by id) or a folder (by path) from the home screen.
 pub fn share_item(ctx: &egui::Context, folder: bool, key: &str, name: &str) {
@@ -40,73 +43,37 @@ pub fn can_share() -> bool {
     SHAREABLE.with(Cell::get)
 }
 
-#[derive(Clone)]
-struct Person {
-    username: String,
-    name: String,
-    colour: String,
-    role: String,
-}
-
-/// The public link of a file (anyone, even signed out): the server's `public` object.
-#[derive(Default)]
-struct Public {
-    on: bool,
-    token: String,
-    expires: String,
-    no_download: bool,
-    has_password: bool,
+struct Loaded {
+    people: Vec<SharePerson>,
+    link: Option<Role>,
+    you: Role,
+    keep_location: bool,
+    public: Option<PublicLink>,
 }
 
 enum Reply {
-    Loaded { people: Vec<Person>, link: String, you: String, keep_location: bool, public: Public },
-    Users(Vec<Me>),
+    Loaded(Loaded),
+    Users(Vec<SharePerson>),
     Saved,
+    Undone,
     Error(String),
-}
-
-/// Commenter is for documents (Starbase Docs); a spreadsheet treats a commenter as a viewer.
-const ROLES: [&str; 4] = ["Viewer", "Commenter", "Editor", "Remove access"];
-/// What each of ROLES is called on the server.
-const ROLE_NAMES: [&str; 4] = ["view", "comment", "edit", "remove"];
-const LINKS: [&str; 4] = [
-    "Restricted: only people added can open it",
-    "Anyone with the link can view",
-    "Anyone with the link can comment",
-    "Anyone with the link can edit",
-];
-const LINK_NAMES: [&str; 4] = ["none", "view", "comment", "edit"];
-
-fn role_index(r: &str) -> usize {
-    ROLE_NAMES.iter().position(|n| *n == r).unwrap_or(0)
 }
 
 #[derive(Default)]
 pub struct Share {
     inbox: Rc<RefCell<Vec<Reply>>>,
-    open: bool,
     /// Where its sharing is read and saved, and the link people are given ("?file=…").
     url: String,
     page: String,
-    name: String,
-    loaded: bool,
-    people: Vec<Person>,
-    /// Role picks per person (index in ROLES), as shown.
-    picks: Vec<usize>,
-    link: usize,
-    public: Public,
-    /// The password box: empty keeps the old password.
-    public_password: String,
-    public_no_password: bool,
-    /// "Remove location when sharing" is ticked (the default).
-    remove_location: bool,
-    you: String,
-    users: Vec<Me>,
-    add: usize,
-    add_role: usize,
-    error: Option<String>,
-    copied: bool,
-    busy: bool,
+    kind: Option<Kind>,
+    /// A Drive item whose photos may carry a location (folders and images).
+    location: bool,
+    dialog: Option<ShareDialog>,
+    users: Option<Vec<SharePerson>>,
+    loaded: Option<Loaded>,
+    undo: Option<Json>,
+    undo_url: String,
+    out: ShareOut,
     /// Share was pressed on a spreadsheet not saved yet: it is being saved, and the dialog opens
     /// once it is on the server.
     pending: bool,
@@ -134,31 +101,70 @@ fn call(
     });
 }
 
-fn loaded(v: Json) -> Reply {
-    let people = v["people"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|p| Person {
-            username: p["username"].as_str().unwrap_or("").into(),
-            name: p["name"].as_str().unwrap_or("").into(),
-            colour: p["colour"].as_str().unwrap_or("#5F6368").into(),
-            role: p["role"].as_str().unwrap_or("view").into(),
-        })
-        .collect();
-    Reply::Loaded {
-        people,
-        link: v["link"].as_str().unwrap_or("none").into(),
-        you: v["you"].as_str().unwrap_or("view").into(),
-        keep_location: v["keep_location"].as_bool().unwrap_or(false),
-        public: Public {
-            on: v["public"]["on"].as_bool().unwrap_or(false),
-            token: v["public"]["token"].as_str().unwrap_or("").into(),
-            expires: v["public"]["expires"].as_str().unwrap_or("").into(),
-            no_download: v["public"]["no_download"].as_bool().unwrap_or(false),
-            has_password: v["public"]["has_password"].as_bool().unwrap_or(false),
-        },
+fn person(p: &Json, me: &str) -> SharePerson {
+    let username = p["username"].as_str().unwrap_or("");
+    starbase_design::ui::know_person(username, p["colour"].as_str().unwrap_or(""));
+    SharePerson {
+        username: username.into(),
+        name: p["name"].as_str().unwrap_or("").into(),
+        colour: p["colour"].as_str().unwrap_or("").into(),
+        role: p["role"].as_str().and_then(Role::parse),
+        you: !me.is_empty() && username == me,
     }
+}
+
+fn public_url(token: &str) -> String {
+    if token.is_empty() {
+        return String::new();
+    }
+    let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
+    format!("{origin}/api/public/{token}")
+}
+
+fn loaded(v: Json, me: &str, folder: bool) -> Reply {
+    let p = &v["public"];
+    Reply::Loaded(Loaded {
+        people: v["people"].as_array().into_iter().flatten().map(|x| person(x, me)).collect(),
+        link: v["link"].as_str().and_then(Role::parse),
+        you: Role::or_viewer(v["you"].as_str()),
+        keep_location: v["keep_location"].as_bool().unwrap_or(false),
+        public: (!folder).then(|| PublicLink {
+            on: p["on"].as_bool().unwrap_or(false),
+            expires: p["expires"].as_str().unwrap_or("").into(),
+            no_download: p["no_download"].as_bool().unwrap_or(false),
+            has_password: p["has_password"].as_bool().unwrap_or(false),
+            url: public_url(p["token"].as_str().unwrap_or("")),
+        }),
+    })
+}
+
+/// The POST body: only what changed (the server keeps the rest, card 159 step A0).
+fn body(e: &ShareEvent, public: Option<PublicSave>, keep_location: Option<bool>) -> Option<Json> {
+    let ShareEvent::Save { people, link } = e else { return None };
+    let mut map = Map::new();
+    for (u, w) in people {
+        map.insert(u.clone(), json!(w));
+    }
+    let mut b = json!({ "people": map });
+    if let Some(l) = link {
+        b["link"] = json!(l);
+    }
+    if let Some(k) = keep_location {
+        b["keep_location"] = json!(k);
+    }
+    if let Some(p) = public {
+        let mut o = json!({ "on": p.on, "expires": p.expires, "no_download": p.no_download });
+        if let Some(pw) = p.password {
+            o["password"] = json!(pw);
+        }
+        b["public"] = o;
+    }
+    Some(b)
+}
+
+fn is_image(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".heic", ".heif", ".webp", ".tif", ".tiff", ".gif", ".avif"].iter().any(|e| n.ends_with(e))
 }
 
 impl Share {
@@ -181,55 +187,83 @@ impl Share {
             self.pending = false;
         }
         let target = match (item, file) {
-            (Some(t), _) => Some(t),
-            (None, Some((_, id))) if asked => {
-                Some((format!("api/files/{id}/sharing"), format!("?file={id}"), app.session.active().map(|d| d.title.clone()).unwrap_or_default()))
+            (Some((url, page, name)), _) => {
+                let folder = url.contains("/folders/");
+                let kind = if folder { Kind::Folder } else { Kind::File };
+                Some((url, page, name.clone(), kind, folder || is_image(&name)))
             }
+            (None, Some((_, id))) if asked => Some((
+                format!("api/files/{id}/sharing"),
+                format!("?file={id}"),
+                app.session.active().map(|d| d.title.clone()).unwrap_or_default(),
+                Kind::Sheet,
+                false,
+            )),
             _ => None,
         };
-        if let Some((url, page, name)) = target {
-            *self = Share { inbox: self.inbox.clone(), open: true, url: url.clone(), page, name, remove_location: true, ..Share::default() };
-            call(&self.inbox, ctx, Method::Get, url, None, loaded);
-            call(&self.inbox, ctx, Method::Get, "api/users".into(), None, |v| {
-                Reply::Users(
-                    v.as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|u| Me {
-                            username: u["username"].as_str().unwrap_or("").into(),
-                            name: u["name"].as_str().unwrap_or("").into(),
-                            colour: u["colour"].as_str().unwrap_or("").into(),
-                            owner: false,
-                            version: String::new(),
-                        })
-                        .collect(),
-                )
-            });
+        if let Some((url, page, name, kind, location)) = target {
+            self.url = url;
+            self.page = page;
+            self.kind = Some(kind);
+            self.location = location;
+            let mut d = ShareDialog::new(kind, &name);
+            d.link_url = self.link_url();
+            self.dialog = Some(d);
+            self.fetch(ctx);
         }
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
-            self.busy = false;
             match r {
-                Reply::Loaded { people, link, you, keep_location, public } => {
-                    self.public = public;
-                    self.public_password.clear();
-                    self.public_no_password = false;
-                    self.remove_location = !keep_location;
-                    self.picks = people.iter().map(|p| role_index(&p.role)).collect();
-                    self.people = people;
-                    self.link = LINK_NAMES.iter().position(|n| *n == link).unwrap_or(0);
-                    self.you = you;
-                    self.loaded = true;
-                }
-                Reply::Users(u) => self.users = u,
+                Reply::Loaded(l) => self.loaded = Some(l),
+                Reply::Users(u) => self.users = Some(u),
                 Reply::Saved => {
-                    self.open = false;
                     ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
-                    house::toast(ctx, "Sharing saved");
+                    if let Some(mut d) = self.dialog.take() {
+                        let (public, keep) = d.extras_undo();
+                        let (words, undo) = d.saved();
+                        self.undo = body(&undo, public, keep);
+                        self.undo_url = self.url.clone();
+                        let words = if words.is_empty() { "Sharing saved".to_string() } else { words };
+                        starbase_design::ui::message_bar::say(ctx, BAR, &words, Some("Undo"));
+                    }
                 }
-                Reply::Error(e) => self.error = Some(e),
+                Reply::Undone => {
+                    ctx.data_mut(|m| m.insert_temp(egui::Id::unique(SAVED), true));
+                    starbase_design::ui::message_bar::say(ctx, BAR, "Sharing restored", None);
+                }
+                Reply::Error(e) => match self.dialog.as_mut() {
+                    Some(d) => d.failed(&e),
+                    None => starbase_design::ui::message_bar::say(ctx, BAR, &e, None),
+                },
             }
         }
+        if let Some(d) = self.dialog.as_mut()
+            && !d.loaded
+            && self.users.is_some()
+            && self.loaded.is_some()
+            && let (Some(users), Some(l)) = (self.users.clone(), self.loaded.take())
+        {
+            d.load(l.people, users, l.link, l.you);
+            d.load_extras(l.public, self.location.then_some(l.keep_location));
+        }
+    }
+
+    fn fetch(&mut self, ctx: &egui::Context) {
+        self.users = None;
+        self.loaded = None;
+        let me = crate::account::me().map(|m| m.username).unwrap_or_default();
+        let me2 = me.clone();
+        let folder = self.kind == Some(Kind::Folder);
+        call(&self.inbox, ctx, Method::Get, self.url.clone(), None, move |v| loaded(v, &me, folder));
+        call(&self.inbox, ctx, Method::Get, "api/users".into(), None, move |v| {
+            Reply::Users(
+                v.as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|p| person(&json!({"role": null, "username": p["username"], "name": p["name"], "colour": p["colour"]}), &me2))
+                    .collect(),
+            )
+        });
     }
 
     fn link_url(&self) -> String {
@@ -238,194 +272,87 @@ impl Share {
         format!("{base}{}", self.page)
     }
 
+    /// For the test hook: what the window shows.
+    pub fn state(&self) -> Json {
+        let Some(d) = &self.dialog else { return Json::Null };
+        json!({
+            "loaded": d.loaded, "busy": d.busy, "error": d.error, "discard": d.discard,
+            "kind": format!("{:?}", d.kind), "you": d.you.word(), "summary": d.summary(),
+            "general": starbase_design::ui::share_dialog::link_word(d.link),
+            "public": d.public.as_ref().map(|p| json!({"on": p.now.on, "expires": p.now.expires, "no_download": p.now.no_download, "has_password": p.start.has_password, "url": p.now.url})),
+            "removeLocation": d.location.map(|(_, now)| now),
+            "rows": self.out.rows.iter().map(|(u, _, _)| json!({"user": u, "ticked": d.ticked(u), "role": starbase_design::ui::share_dialog::role_word(d.shown_role(u))})).collect::<Vec<_>>(),
+        })
+    }
+
     pub fn ui(&mut self, ctx: &egui::Context) {
         house::show_toast(ctx);
-        if !self.open {
-            return;
+        if starbase_design::ui::message_bar::take_action(ctx, BAR)
+            && let Some(b) = self.undo.take()
+        {
+            call(&self.inbox, ctx, Method::Post, self.undo_url.clone(), Some(b), |_| Reply::Undone);
         }
-        let mut close = false;
-        let mut cancel = false;
-        let mut save = false;
-        let owner = starbase_design::Role::or_viewer(Some(&self.you)).can_share();
-        let title = format!("Share \"{}\"", self.name);
-        // Google's (and Starbase Docs') share dialog: blue buttons, no ✕ (Cancel and Done close it).
-        house::dialog(ctx, "starsheets_share", 520.0, &title, None, |ui| {
-            // For tests: the dialog is open (its top-left corner area), whatever it has loaded.
-            house::target(ctx, "share:dialog", egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.max_rect().width(), 24.0)));
-            if !self.loaded {
-                house::note(ui, "Loading…");
-                if let Some(e) = &self.error {
-                    ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
-                }
-                if house::actions_in(ui, &["Close"], house::BLUE).is_some() {
-                    close = true;
-                }
-                return;
+        let Some(d) = self.dialog.as_mut() else { return };
+        self.out = d.show(ctx, crate::theme::look(), "starsheets_share");
+        let o = &self.out;
+        let x = &o.extras;
+        for (name, rect) in [
+            ("share:dialog", o.dialog),
+            ("share: search", o.search),
+            ("share: selected", o.selected_chip),
+            ("share: general", o.general),
+            ("share: link settings", o.link_settings),
+            ("share: copy link", o.copy),
+            ("share: footer note", o.note),
+            ("share: cancel", o.buttons.first().copied().filter(|_| o.buttons.len() == 2)),
+            ("share: close", o.buttons.first().copied().filter(|_| !d.loaded)),
+            ("share: done", o.buttons.get(1).copied().filter(|_| d.loaded)),
+            ("share: keep editing", o.discard.first().copied()),
+            ("share: discard", o.discard.get(1).copied()),
+            ("public:on", x.public_switch),
+            ("public:expires", x.expires),
+            ("public:password", x.password),
+            ("public:remove_password", x.remove_password),
+            ("public:view_only", x.view_only),
+            ("Copy public link", x.copy_public),
+            ("share: location", x.location),
+        ] {
+            if let Some(r) = rect {
+                house::target(ctx, name, r);
             }
-            // Add people: everyone with an account here who isn't on the list yet.
-            let others: Vec<Me> = self.users.iter().filter(|u| !self.people.iter().any(|p| p.username == u.username)).cloned().collect();
-            if owner && others.is_empty() {
-                house::section(ui, "Add people");
-                house::note(ui, "Everyone with an account on this server is on the list below.");
-                house::gap(ui);
+        }
+        for (u, tick, menu) in &o.rows {
+            house::target(ctx, &format!("share: tick {u}"), *tick);
+            house::target(ctx, &format!("share: role {u}"), *menu);
+        }
+        for (u, w, r) in &o.options {
+            house::target(ctx, &format!("share: option {u} {w}"), *r);
+        }
+        for (w, r) in &o.general_options {
+            house::target(ctx, &format!("share: general {w}"), *r);
+        }
+        let mut retry = false;
+        match o.event.clone() {
+            Some(ShareEvent::Close) => self.dialog = None,
+            Some(ShareEvent::Retry) => retry = true,
+            Some(ShareEvent::CopyLink) => {
+                ctx.copy_text(d.link_url.clone());
+                d.copied(true, ctx.input(|i| i.time));
             }
-            if owner && !others.is_empty() {
-                house::section(ui, "Add people");
-                ui.horizontal(|ui| {
-                    let labels: Vec<String> = others.iter().map(|u| format!("{} ({})", u.name, u.username)).collect();
-                    let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                    self.add = self.add.min(refs.len().saturating_sub(1));
-                    house::select(ui, "starsheets_share_add", 250.0, &mut self.add, &refs, &[]);
-                    house::select(ui, "starsheets_share_add_role", 110.0, &mut self.add_role, &ROLES[..3], &[]);
-                    if ui.add(house::secondary_in("Add", house::BLUE)).clicked()
-                        && let Some(u) = others.get(self.add)
-                    {
-                        self.people.push(Person {
-                            username: u.username.clone(),
-                            name: u.name.clone(),
-                            colour: u.colour.clone(),
-                            role: ROLE_NAMES[self.add_role.min(2)].into(),
-                        });
-                        self.picks.push(self.add_role);
-                    }
-                });
-                house::gap(ui);
-            }
-            house::section(ui, "People with access");
-            for (i, p) in self.people.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    crate::avatar::show(ui, &p.username, &p.name, &p.colour, 30.0);
-                    ui.add_space(house::S);
-                    ui.vertical(|ui| {
-                        // Name and user name close together, as in Docs.
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.label(RichText::new(&p.name).size(house::BODY).color(theme::text()));
-                        house::note(ui, &p.username);
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
-                            house::note(ui, "Owner");
-                        } else if owner {
-                            house::select(ui, &format!("starsheets_share_role_{i}"), 150.0, &mut self.picks[i], &ROLES, &[2]);
-                        } else {
-                            house::note(ui, ROLES[role_index(&p.role).min(2)]);
-                        }
-                    });
-                });
-                ui.add_space(house::XS);
-            }
-            house::gap(ui);
-            house::section(ui, "General access");
-            house::note(ui, "\"Anyone\" means anyone with an account on this server.");
-            if owner {
-                house::select(ui, "starsheets_share_link", 400.0, &mut self.link, &LINKS, &[0]);
-            } else {
-                house::text(ui, LINKS[self.link]);
-                house::note(ui, "Only the owner can change who has access.");
-            }
-            // Photos: where they were taken stays home unless the owner says otherwise.
-            ui.add_enabled(owner, egui::Checkbox::new(&mut self.remove_location, "Remove location when sharing")).on_hover_text(
-                "Photos other people download, or open through the link, are sent without where they were taken. Your own downloads keep it.",
-            );
-            if !self.url.contains("/folders/") {
-                house::gap(ui);
-                house::label(ui, "Public link", "Anyone with this address can open the file, signed in or not.");
-                let r = ui.add_enabled(owner, egui::Checkbox::new(&mut self.public.on, "Anyone on the internet with the link can open it"));
-                house::target(ctx, "public:on", r.rect);
-                if let Some(n) = crate::home::public_note(self.public.on) {
-                    house::note(ui, n);
-                }
-                if self.public.on {
-                    ui.horizontal(|ui| {
-                        house::text(ui, "Expires on");
-                        let r = ui
-                            .add_sized(vec2(120.0, house::FIELD_HEIGHT), house::field(&mut self.public.expires, house::BODY).hint_text("2027-01-31"));
-                        house::target(ctx, "public:expires", r.rect);
-                        house::note(ui, "Leave empty for no expiry.");
-                    });
-                    let r = ui.add_enabled(owner, egui::Checkbox::new(&mut self.public.no_download, "View only: hide download, print and copy"));
-                    house::target(ctx, "public:view_only", r.rect);
-                    ui.horizontal(|ui| {
-                        house::text(ui, "Password");
-                        let hint = if self.public.has_password { "Set. Type a new one to change it." } else { "None" };
-                        let r = ui.add_sized(vec2(220.0, house::FIELD_HEIGHT), house::field(&mut self.public_password, house::BODY).hint_text(hint));
-                        house::target(ctx, "public:password", r.rect);
-                        if self.public.has_password {
-                            ui.checkbox(&mut self.public_no_password, "Remove password");
-                        }
-                    });
-                    if !self.public.token.is_empty() {
-                        let origin = web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default();
-                        let mut url = format!("{origin}/api/public/{}", self.public.token);
-                        ui.horizontal(|ui| {
-                            let width = ui.available_width() - 104.0 - house::S;
-                            ui.add_sized(vec2(width, house::FIELD_HEIGHT), house::field(&mut url, house::BODY));
-                            let r = ui.add(house::secondary_in("Copy public link", house::BLUE).min_size(vec2(104.0, house::BUTTON_HEIGHT)));
-                            house::target(ctx, "Copy public link", r.rect);
-                            if r.clicked() {
-                                if let Some(w) = web_sys::window() {
-                                    let _ = w.navigator().clipboard().write_text(&url);
-                                }
-                                house::toast(ctx, "Public link copied");
-                            }
-                        });
-                    } else {
-                        house::note(ui, "Press Done to create the link.");
-                    }
+            Some(save @ ShareEvent::Save { .. }) => {
+                if let Some(b) = body(&save, d.public_change(), d.keep_location_change()) {
+                    call(&self.inbox, ctx, Method::Post, self.url.clone(), Some(b), |_| Reply::Saved);
                 }
             }
-            house::gap(ui);
-            // The sign-in link is not a public address: say so, so it never looks like one.
-            house::note(ui, crate::home::SIGN_IN_LINK);
-            ui.horizontal(|ui| {
-                let mut url = self.link_url();
-                // The link box fills the row beside Copy link and is as tall as the buttons.
-                let width = ui.available_width() - 104.0 - house::S;
-                ui.add_sized(vec2(width, house::FIELD_HEIGHT), house::field(&mut url, house::BODY));
-                let copy = house::secondary_in(if self.copied { "Copied" } else { "Copy link" }, house::BLUE);
-                if ui.add(copy.min_size(vec2(104.0, house::BUTTON_HEIGHT))).clicked() {
-                    if let Some(w) = web_sys::window() {
-                        let _ = w.navigator().clipboard().write_text(&url);
-                    }
-                    self.copied = true;
-                    house::toast(ctx, "Link copied");
-                }
-            });
-            if self.copied {
-                house::note(ui, "Link copied. Anyone you send it to signs in here first.");
+            None => {}
+        }
+        if retry {
+            if let Some(k) = self.kind {
+                let name = d.name.clone();
+                *d = ShareDialog::new(k, &name);
+                d.link_url = self.link_url();
             }
-            if let Some(e) = &self.error {
-                ui.label(RichText::new(e).size(house::NOTE).color(house::ERROR));
-            }
-            let labels: &[&str] = if owner { &["Cancel", "Done"] } else { &["Done"] };
-            match house::actions_in(ui, labels, house::BLUE) {
-                Some(i) if owner && i == 1 => save = true,
-                Some(_) => cancel = true,
-                None => {}
-            }
-        });
-        if close || cancel || starbase_design::typing::consume_escape(ctx) {
-            self.open = false;
-        } else if save && !self.busy {
-            self.busy = true;
-            let mut people = serde_json::Map::new();
-            for (p, pick) in self.people.iter().zip(&self.picks) {
-                if !starbase_design::Role::or_viewer(Some(&p.role)).is_owner() {
-                    people.insert(p.username.clone(), json!(ROLE_NAMES[(*pick).min(3)]));
-                }
-            }
-            let link = LINK_NAMES[self.link.min(3)];
-            let mut body = json!({ "people": people, "link": link, "keep_location": !self.remove_location });
-            if !self.url.contains("/folders/") {
-                let mut public = json!({ "on": self.public.on, "expires": self.public.expires.trim(), "no_download": self.public.no_download });
-                if self.public_no_password {
-                    public["password"] = json!("");
-                } else if !self.public_password.is_empty() {
-                    public["password"] = json!(self.public_password);
-                }
-                body["public"] = public;
-            }
-            call(&self.inbox, ctx, Method::Post, self.url.clone(), Some(body), |_| Reply::Saved);
+            self.fetch(ctx);
         }
     }
 }
