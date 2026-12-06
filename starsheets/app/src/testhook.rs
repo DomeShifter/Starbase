@@ -59,6 +59,8 @@ pub struct Parts<'a> {
     /// Card 52: toolbar tools in the "..." menu, and whether the menus are folded into "Menu".
     pub toolbar_hidden: usize,
     pub menus_folded: bool,
+    /// Card 159 step B: the Share window (Sheets and Drive), `null` when closed.
+    pub share: Value,
 }
 
 impl TestHook {
@@ -348,7 +350,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "typing": starbase_design::typing::is_typing(ctx), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
+        return json!({ "screen": "home", "share": p.share, "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "typing": starbase_design::typing::is_typing(ctx), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });
@@ -477,6 +479,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "compact": p.compact,
         "toolbar_hidden": p.toolbar_hidden,
         "menus_folded": p.menus_folded,
+        "share": p.share,
         "fullscreen": starbase_design::browser::is_fullscreen(),
     })
 }

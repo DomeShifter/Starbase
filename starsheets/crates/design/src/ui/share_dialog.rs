@@ -180,6 +180,8 @@ pub struct ShareOut {
     /// The open General access menu's choices: server word, rect.
     pub general_options: Vec<(&'static str, Rect)>,
     pub link_settings: Option<Rect>,
+    /// The public link and location parts (share_public.rs).
+    pub extras: super::share_public::ExtrasOut,
     pub copy: Option<Rect>,
     /// The footer note "They'll see it under Shared with me" (short window, instead of Copy link).
     pub note: Option<Rect>,
@@ -216,6 +218,10 @@ pub struct ShareDialog {
     pub copy_failed: bool,
     pub discard: bool,
     pub link_settings_open: bool,
+    /// The owner-only public link (Sheets and Drive files; `None` elsewhere), see share_public.rs.
+    pub public: Option<super::share_public::PublicDraft>,
+    /// "Remove location when sharing" as (loaded, now), Drive items only.
+    pub location: Option<(bool, bool)>,
     /// The list order, fixed when the window opened (people with access first; ticking never moves a row).
     first: BTreeSet<String>,
 }
@@ -243,6 +249,8 @@ impl ShareDialog {
             copy_failed: false,
             discard: false,
             link_settings_open: false,
+            public: None,
+            location: None,
             first: BTreeSet::new(),
         }
     }
@@ -385,7 +393,7 @@ impl ShareDialog {
     }
 
     pub fn has_changes(&self) -> bool {
-        self.counts() != (0, 0, 0) || self.link != self.link_start
+        self.counts() != (0, 0, 0) || self.link != self.link_start || self.extras_changed()
     }
 
     /// "Adding 12 · Changing 3 · Removing 1" (and "General access changed"); empty with no changes.
@@ -404,6 +412,7 @@ impl ShareDialog {
         if self.link != self.link_start {
             parts.push("General access changed".into());
         }
+        parts.extend(self.extras_summary());
         parts.join(" \u{b7} ")
     }
 
@@ -444,6 +453,7 @@ impl ShareDialog {
         if self.link != self.link_start {
             parts.push("General access changed".into());
         }
+        parts.extend(self.extras_summary());
         let undo_people = self.draft.iter().filter_map(|(u, p)| {
             let now = match p {
                 Pick::Give(r) => Some(*r),
@@ -731,6 +741,7 @@ impl ShareDialog {
                 if let Some(c) = pick {
                     self.link = c;
                 }
+                self.show_extras(ui, look, &mut out.extras);
             }
             if self.copy_failed {
                 ui.add_space(space::S);
