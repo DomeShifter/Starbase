@@ -2061,6 +2061,8 @@ impl Store {
         if action.is_empty() && method == "POST" {
             let parent = rel(qs(q, "path"))?;
             self.need_folder(&parent)?;
+            // Card 177 B2: nothing new goes into a folder that is being moved.
+            self.not_busy_into(&parent)?;
             if self.spaces && parent.is_empty() {
                 return Err(Bad::new(400, "Folders go inside someone's own folder."));
             }

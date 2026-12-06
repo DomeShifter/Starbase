@@ -134,6 +134,17 @@ pub fn value(field: &str, d: &D) -> Option<String> {
     }
 }
 
+/// The detail rows a group's tiles show (date, place, camera): a row no copy has a value for, and
+/// that Keep adds nothing to, is left out so the tiles have no empty gaps (card 288). A row empty
+/// for only some copies stays, so rows line up across the tiles. No preview yet: no rows.
+pub fn rows(p: Option<&Preview>) -> Vec<&'static str> {
+    let Some(p) = p else { return Vec::new() };
+    ["date", "place", "camera"]
+        .into_iter()
+        .filter(|f| p.copies.iter().any(|c| value(f, &c.d).is_some()) || p.added.iter().any(|a| a.0 == *f && !a.2))
+        .collect()
+}
+
 /// "51.885, -1.758": the place as coordinates (Compare details shows them beside the name).
 pub fn coords(d: &D) -> Option<String> {
     d.lat.zip(d.lon).map(|(a, b)| format!("{a:.3}, {b:.3}"))

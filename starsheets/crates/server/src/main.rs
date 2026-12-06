@@ -2485,6 +2485,17 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             }
         }
     }
+    // Card 177 B2: big moves running now that this person can see, as {what: the folder it is
+    // going to}. Drive greys these (and all inside them) with "Moving to ..."; the store refuses
+    // any change to them (409) until the move ends.
+    let moving: serde_json::Map<String, Value> = app
+        .store
+        .moves_running()
+        .into_iter()
+        .filter(|(src, _)| a.folder_listed(src) || a.folder_listed(&store::parent_of(src)))
+        .map(|(src, to)| (src, json!(to)))
+        .collect();
+    result["moving"] = Value::Object(moving);
     result["extra_folders"] = json!(extra);
     for key in ["lazy", "q", "capped"] {
         if let Some(x) = v.get(key) {

@@ -209,7 +209,7 @@ impl PhotoMode {
 
     /// Save `name` for the entry `id` (today's name call) and show it at once.
     pub(super) fn save_name(&mut self, ctx: &egui::Context, store: &Backend, id: &str, name: String) {
-        self.people_post(ctx, store, &format!("api/photos/people/{id}/name"), json!({"name": name}));
+        self.people_send(ctx, store, &format!("api/photos/people/{id}/name"), json!({"name": name}), Some("save that name"));
         let open = self.alb.open.as_mut().filter(|o| o.id == id);
         for o in self.alb.ppl.named.iter_mut().chain(self.alb.ppl.groups.iter_mut()).chain(open).filter(|o| o.id == id) {
             o.name = name.clone();
@@ -304,7 +304,7 @@ mod tests {
         p.alb.ppl.named = vec![me.clone(), card("p2", "Sam", 9)];
         p.alb.ppl.text = "Pp".into();
         p.alb.ppl.focus = true;
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(800.0, 600.0)).build_ui_state(
             move |ui, p: &mut PhotoMode| {
                 let ctx = ui.ctx().clone();
                 p.name_box(ui, &ctx, &store, &me, None, &["name field"]);

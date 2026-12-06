@@ -337,7 +337,7 @@ mod card213_app_bar_tests {
         let mut text = String::new();
         let mut picture = Rect::NOTHING;
         let mut shown = None;
-        let mut h = egui_kittest::Harness::builder().with_size(vec2(width, super::super::TOP)).with_accessibility_check(false).build_ui(|ui| {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(width, super::super::TOP)).build_ui(|ui| {
             shown = Some(super::app_bar(
                 ui,
                 &mut text,
