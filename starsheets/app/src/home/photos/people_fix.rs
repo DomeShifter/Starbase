@@ -143,6 +143,10 @@ impl PhotoMode {
             }
         }
         let ppl = &mut self.alb.ppl;
+        if job == Job::Confirm {
+            // Card 280: the "N to check" count drops at once (the person's answer follows).
+            ppl.pages.confirmed(&ids);
+        }
         ppl.pages.drop_faces(&ids);
         let undo = c.id.starts_with('p').then(|| (c.id.clone(), ids.clone()));
         ppl.fix.undo_act = if job == Job::Confirm { "unconfirm" } else { "take" };

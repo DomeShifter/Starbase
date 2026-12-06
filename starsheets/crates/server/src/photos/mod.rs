@@ -1361,6 +1361,16 @@ impl Photos {
         true
     }
 
+    /// Reads `path` into the index now, on the calling thread (Undo: the copies it put back must
+    /// be listed when it replies). False when it isn't a picture this server reads for Photos.
+    pub fn read_now(&self, path: &str) -> bool {
+        if !matches!(media_of(path), Some((_, true))) || !self.covers(path) {
+            return false;
+        }
+        self.process(path);
+        self.row(path).is_some_and(|r| r.state != State::Pending)
+    }
+
     pub fn journal(&self) -> &Arc<library::Journal> {
         &self.journal
     }

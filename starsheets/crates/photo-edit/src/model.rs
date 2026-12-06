@@ -133,6 +133,8 @@ pub struct Edits {
     pub red_eye: Vec<RedEye>,
     /// Hue, Saturation and Brightness per colour range (after the colour sliders, before the filter).
     pub mix: crate::mix::ColourMix,
+    /// Tone curve (All, Red, Green, Blue), after Highlights/Shadows, before the colour sliders.
+    pub curve: crate::curve::ToneCurve,
     /// Detail: sharpening amount, 0..=150 (as Lightroom).
     pub sharpen: i32,
     /// Sharpening radius in photo pixels, 0.5..=3 (default 1).
@@ -174,6 +176,7 @@ impl Default for Edits {
             filter: None,
             red_eye: Vec::new(),
             mix: crate::mix::ColourMix::default(),
+            curve: crate::curve::ToneCurve::default(),
             sharpen: 0,
             sharpen_radius: DEFAULT_RADIUS,
             noise: 0,
@@ -234,6 +237,7 @@ impl Edits {
             && self.tint == 0
             && self.filter.is_none_or(|f| f.amount == 0.0)
             && self.mix.is_identity()
+            && self.curve.is_identity()
     }
 
     /// Checks every range (the same checks JSON input gets).
@@ -282,6 +286,7 @@ impl Edits {
                 return Err(EditError::new("mix values must be -100..=100"));
             }
         }
+        self.curve.check()?;
         if let Some(f) = self.filter {
             check_f("filter.amount", f.amount as f64, 0.0, 1.0)?;
         }
@@ -378,6 +383,8 @@ struct RawEdits {
     red_eye: Option<Vec<RawRedEye>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mix: Option<crate::mix::RawMix>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    curve: Option<crate::curve::RawCurve>,
     // Detail (card 98): written only when in use, so sidecars without Detail stay as they were.
     #[serde(skip_serializing_if = "Option::is_none")]
     sharpen: Option<i64>,
@@ -482,6 +489,7 @@ impl TryFrom<RawEdits> for Edits {
             filter,
             red_eye,
             mix: crate::mix::from_raw(r.mix)?,
+            curve: crate::curve::from_raw(r.curve)?,
             sharpen: ranged("sharpen", r.sharpen, 0, MAX_SHARPEN)?,
             sharpen_radius: f("sharpen_radius", r.sharpen_radius, DEFAULT_RADIUS, MIN_RADIUS, MAX_RADIUS)?,
             noise: ranged("noise", r.noise, 0, 100)?,
@@ -521,6 +529,7 @@ impl From<Edits> for RawEdits {
                 Some(e.red_eye.iter().map(|s| RawRedEye { x: wide(s.x), y: wide(s.y), r: wide(s.r) }).collect())
             },
             mix: crate::mix::to_raw(&e.mix),
+            curve: crate::curve::to_raw(&e.curve),
             sharpen: (e.sharpen != 0).then_some(e.sharpen as i64),
             sharpen_radius: (e.sharpen_radius != DEFAULT_RADIUS).then(|| wide(e.sharpen_radius)),
             noise: (e.noise != 0).then_some(e.noise as i64),

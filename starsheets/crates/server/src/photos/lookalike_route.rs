@@ -253,15 +253,13 @@ pub fn edited(reason: &str) -> bool {
 }
 
 /// Why a copy is not ticked for the Bin (None: ticked).
-pub fn why_not(can_bin: bool, in_album: bool, starred: bool, labels: bool, edits: bool, given: bool) -> Option<&'static str> {
+pub fn why_not(can_bin: bool, in_album: bool, starred: bool, _labels: bool, edits: bool, given: bool) -> Option<&'static str> {
     if !can_bin || given {
         Some("Stays: shared with you")
     } else if in_album {
         Some("Left: in an album")
     } else if starred {
         Some("Left: starred")
-    } else if labels {
-        Some("Left: has labels")
     } else if edits {
         Some("Left: edited in Starbase")
     } else {
