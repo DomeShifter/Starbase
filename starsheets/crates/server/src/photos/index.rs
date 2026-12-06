@@ -617,7 +617,8 @@ impl Index {
         let (fnn, tn) = (fp.chars().count() as i64, tp.chars().count() as i64);
         // Already followed (a transfer redone after a crash): nothing left at `from`, so the rows
         // now at `to` are the pictures, never dropped.
-        let known: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE substr(path, 1, ?2) = ?1)", params![fp, fnn], |r| r.get(0))?;
+        let known: bool =
+            self.conn.query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE substr(path, 1, ?2) = ?1)", params![fp, fnn], |r| r.get(0))?;
         if !known {
             return Ok(());
         }

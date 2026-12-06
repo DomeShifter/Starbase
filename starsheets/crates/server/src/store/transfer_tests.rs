@@ -651,16 +651,16 @@ pub(crate) fn move_as_job(store: &Store, url: &str) -> String {
 /// file change before its state is saved, `Some(n)` = inside "swapped" at [`crash_at`] n. With
 /// whether the Move ends up done.
 pub(crate) const MOVE_KILL_POINTS: [(usize, Option<u8>, bool); 10] = [
-    (0, None, false),    // copying (the copy done, nothing renamed): rolled back
-    (1, None, false),    // finishing recorded, before the rename: rolled back
-    (1, Some(0), true),  // renamed into place, "swapped" not saved yet
-    (2, None, true),     // swapped recorded, nothing followed yet
-    (2, Some(1), true),  // the target's stray ids cleared
-    (2, Some(2), true),  // ids saved at the new place, Photos rows and folder ids not yet
-    (2, Some(3), true),  // ids, Photos rows and folder ids followed
-    (2, Some(4), true),  // a file's Photos row followed too, source not aside yet
-    (2, Some(0), true),  // source aside, "aside" not saved
-    (3, None, true),     // aside recorded, not closed
+    (0, None, false),   // copying (the copy done, nothing renamed): rolled back
+    (1, None, false),   // finishing recorded, before the rename: rolled back
+    (1, Some(0), true), // renamed into place, "swapped" not saved yet
+    (2, None, true),    // swapped recorded, nothing followed yet
+    (2, Some(1), true), // the target's stray ids cleared
+    (2, Some(2), true), // ids saved at the new place, Photos rows and folder ids not yet
+    (2, Some(3), true), // ids, Photos rows and folder ids followed
+    (2, Some(4), true), // a file's Photos row followed too, source not aside yet
+    (2, Some(0), true), // source aside, "aside" not saved
+    (3, None, true),    // aside recorded, not closed
 ];
 
 /// Card 275 (Photos tests): a Move as a transfer job killed at `point` (one of
