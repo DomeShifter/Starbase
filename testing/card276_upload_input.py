@@ -89,32 +89,13 @@ def remote(argv):
             p = os.path.join(d, n)
             open(p, "w").write(f"card 276 upload {stamp} {i}")
             paths.append(p)
-        # Open "+ New" with real clicks, retrying as new-button-input.py does (one click right
-        # after the search box closes can land before the bar is ready).
-        ready = lambda: s.snapshot("home.new.menu_open") is True and "Upload file" in targets()
-
-        def open_menu():
-            # as new-button-input.py: real click, then confirm the menu is still open 1.5 s later
-            for n in range(1, 4):
-                if s.wait_for(ready, secs=1) and (time.sleep(1.5) or ready()):
-                    return True
-                s.click_text("New")
-                if s.wait_for(ready, secs=4):
-                    time.sleep(1.5)
-                    if ready():
-                        return True
-                print(br, f"note: New menu try {n} failed", flush=True)
-            return False
         t = time.time()
         sent = False
-        for n in range(3):
-            check("3 the New menu opens", open_menu(), "")
-            try:
-                s.upload(paths, target="Upload file", attempts=1)
-                sent = True
-                break
-            except AssertionError as e:
-                print(br, f"note: upload try {n + 1} failed: {e}", flush=True)
+        try:
+            s.upload(paths, target="Upload file", opener="New", attempts=4, expect_request="api/files")
+            sent = True
+        except AssertionError as e:
+            print(br, f"note: upload failed: {e}", flush=True)
         check("3 the file chooser opened and got 200 files", sent, "")
 
         def listed():

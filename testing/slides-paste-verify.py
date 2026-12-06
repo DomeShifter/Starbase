@@ -288,28 +288,51 @@ class Session:
         x, y = self._locate(text); self._at(x, y)
         subprocess.run(["xdotool", "click", "--repeat", "2", "--delay", "120", "1"], check=True); time.sleep(settle)
 
-    def upload(self, paths, target="upload", xy=None, attempts=3, timeout=6000):
+    def upload(self, paths, target="upload", xy=None, attempts=3, timeout=6000, opener=None, expect_request=None, request_timeout=15000):
         """Real click on the upload button (hook target `target`, or xy) and answer the file chooser. Re-reads the spot
         each attempt (toolbar re-lays out after an upload). The chooser listener (page.on "filechooser") is registered
         BEFORE the click and removed after, so it is caught whichever frame/moment the chooser opens in (fixed 2026-11-29:
-        expect_file_chooser missed choosers opened in the click's own frame, avatar verify #234)."""
+        expect_file_chooser missed choosers opened in the click's own frame, avatar verify #234).
+        opener: text of a button that must be opened first when `target` is not visible (e.g. "New" for the "Upload file"
+        row inside the New menu); checked on EVERY attempt, because after a failed try the menu has closed and retrying
+        the target alone can never succeed (cards 273/276, 6 Dec: "no file chooser after N clicks").
+        expect_request: URL fragment (e.g. "api/files"); after set_files a request whose URL contains it must leave within
+        request_timeout ms, else the attempt counts as failed (screenshot "upload-norequest") and is retried. Opt-in:
+        callers that upload elsewhere leave it None and behave as before."""
         paths = [paths] if isinstance(paths, str) else list(paths)
         for i in range(attempts):
             time.sleep(1.0)
+            if opener and not xy:
+                tg = lambda: (self.snapshot().get("targets") or {}).get(target)
+                if not tg():
+                    self.click_text(opener)
+                    if not self.wait_for(tg, secs=5):
+                        self.shot("upload-noopener"); print("opener did not show target, retry", i, flush=True); continue
+                    time.sleep(1.0)
             x, y = xy or self._locate(target)
             self._at(x, y)
             got = []; h = lambda c: got.append(c)
+            sent = []; rq = lambda r: sent.append(r.url) if (expect_request in r.url) else None
             self.pg.on("filechooser", h)
+            if expect_request: self.pg.on("request", rq)
             try:
                 subprocess.run(["xdotool", "click", "1"], check=True)
                 t0 = time.time()
                 while not got and (time.time() - t0) * 1000 < timeout: self.pg.wait_for_timeout(100)
+                if got:
+                    got[0].set_files(paths)
+                    if expect_request:
+                        t0 = time.time()
+                        while not sent and (time.time() - t0) * 1000 < request_timeout: self.pg.wait_for_timeout(100)
             finally:
                 self.pg.remove_listener("filechooser", h)
+                if expect_request: self.pg.remove_listener("request", rq)
             if not got:
                 self.shot("upload-nochooser"); print("no chooser, retry", i, flush=True); continue
-            got[0].set_files(paths); return True
-        raise AssertionError(f"no file chooser after {attempts} clicks")
+            if expect_request and not sent:
+                self.shot("upload-norequest"); print(f"chooser answered but no {expect_request} request left, retry", i, flush=True); continue
+            return True
+        raise AssertionError(f"no file chooser/upload request after {attempts} clicks")
 
     def key(self, k, settle=0.8):
         subprocess.run(["xdotool", "key", "--clearmodifiers", k], check=True); time.sleep(settle)
