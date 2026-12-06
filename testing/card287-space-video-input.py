@@ -27,7 +27,7 @@ def run(browser, testn, here):
         with U.setup_phase("seed and open"):
             s.sign_in("ada")
             folder = s.pg.request.post(f"{s.base}/api/folders?name=C287%20{browser}%20{int(time.time())}").json()["path"]
-            s.pg.request.post(f"{s.base}/api/files?folder={quote(folder)}&name=c287.webm&as_is=1", data=(here / "fixtures" / "test-pattern-6s.webm").read_bytes())
+            s.pg.request.post(f"{s.base}/api/files?folder={quote(folder)}&name=c287.webm&as_is=1", data=(here / "test-pattern-6s.webm").read_bytes())
             s.open("drive", path=f"/?test&dir={quote(folder)}")
             s.hook("home:photos", on=True); time.sleep(2); s.hook("home:photos:enable"); time.sleep(5)
             assert s.wait_for(lambda: (s.snapshot("home.photos.count") or 0) >= 1, secs=120), "not indexed"
@@ -62,7 +62,7 @@ if __name__ == "__main__":
     args = ap.parse_args()
     if not args.remote:
         fx = Path(__file__).resolve().parent / "fixtures" / "test-pattern-6s.webm"
-        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/c287", extra={"fixtures/test-pattern-6s.webm": fx.read_bytes()}, shots_to=str(Path.home() / ".cache/starbase-shots/c287")))
+        sys.exit(ship_and_run(__file__, sys.argv[1:], "/tmp/c287", extra={"test-pattern-6s.webm": fx.read_bytes()}, shots_to=str(Path.home() / ".cache/starbase-shots/c287")))
     wrong = []
     here = Path(__file__).resolve().parent
     for b in args.browser or ["chromium", "firefox"]:
