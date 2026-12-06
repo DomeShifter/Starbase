@@ -74,6 +74,8 @@ pub enum Cmd {
     List(Para),
     Clear,
     Indent(bool),
+    /// Open the link form (Ctrl+K).
+    Link,
 }
 
 /// Blocks the formatting commands apply to (text a person writes).
@@ -90,7 +92,7 @@ fn ordered(a: Pos, b: Pos) -> (Pos, Pos) {
 }
 
 /// The character span of every text block between `a` and `b`: (block, from, to).
-fn spans(note: &Note, a: Pos, b: Pos) -> Vec<(usize, usize, usize)> {
+pub(super) fn spans(note: &Note, a: Pos, b: Pos) -> Vec<(usize, usize, usize)> {
     let (s, e) = ordered(clamp(note, a), clamp(note, b));
     (s.block..=e.block.min(note.blocks().len().saturating_sub(1)))
         .filter(|i| is_text(&note.blocks()[*i].kind))

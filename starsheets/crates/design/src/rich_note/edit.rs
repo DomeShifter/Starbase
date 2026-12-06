@@ -17,6 +17,8 @@ use crate::note::{Block, Kind, Note, Run, Style};
 pub mod format;
 #[path = "toolbar.rs"]
 pub mod toolbar;
+#[path = "link.rs"]
+pub mod link;
 use crate::ui::Look;
 use format::{Cmd, Mark, Para};
 
@@ -444,6 +446,14 @@ pub struct EditInfo {
     pub para: Para,
     /// Visible ticks: block, done, on-screen box.
     pub ticks: Vec<(usize, bool, Rect)>,
+    /// The caret is inside a link (the toolbar Link button is lit), with its address.
+    pub link: Option<String>,
+    /// The Link form is open.
+    pub form: bool,
+    /// Link chip, form and spell menu parts this frame: (name, on-screen rect).
+    pub parts: Vec<(String, Rect)>,
+    /// Misspelt words drawn: (word, on-screen rect).
+    pub spelling: Vec<(String, Rect)>,
 }
 
 /// The editor had the keyboard last frame (the browser key guard asks, see
@@ -470,6 +480,64 @@ fn list_chord(n: u8) -> Option<Cmd> {
     }
 }
 
+/// One web or mail address with no spaces (what a paste over selected words turns into a link).
+fn safe_url_token(s: &str) -> bool {
+    !s.is_empty() && !s.chars().any(char::is_whitespace) && crate::note::safe_link(s)
+}
+
+fn act_id(salt: &str) -> Id {
+    state_id(salt).with("acts")
+}
+
+/// What a link chip / form / spell menu button asked for: one undo step each.
+fn run_act(st: &mut State, a: link::Act) -> bool {
+    use link::Act;
+    match a {
+        Act::Close => {
+            st.menu = None;
+            false
+        }
+        Act::Cancel => {
+            st.form = None;
+            false
+        }
+        Act::Remove(s) => {
+            st.history.record(&st.note, st.caret, st.anchor, false);
+            link::remove_link(&mut st.note, &s);
+            st.history.break_group();
+            st.chip = None;
+            true
+        }
+        Act::Apply => {
+            let Some(mut f) = st.form.take() else { return false };
+            st.history.record(&st.note, st.caret, st.anchor, false);
+            match link::apply_form(&mut st.note, &mut f) {
+                Some(end) => {
+                    st.caret = end;
+                    st.anchor = end;
+                    st.history.break_group();
+                    st.chip = None;
+                    true
+                }
+                None => {
+                    st.history.drop_last();
+                    st.form = Some(f);
+                    false
+                }
+            }
+        }
+        Act::Replace { block, from, to, with } => {
+            st.menu = None;
+            st.history.record(&st.note, st.caret, st.anchor, false);
+            let at = delete_range(&mut st.note, Pos::new(block, from), Pos::new(block, to));
+            st.caret = insert(&mut st.note, at, &with);
+            st.anchor = st.caret;
+            st.history.break_group();
+            true
+        }
+    }
+}
+
 fn cmd_id(salt: &str) -> Id {
     state_id(salt).with("cmds")
 }
@@ -483,6 +551,10 @@ pub fn request(ctx: &egui::Context, salt: &str, cmd: Cmd) {
 
 /// Runs one formatting command on the open note. Returns whether the note changed.
 fn run(st: &mut State, cmd: Cmd) -> bool {
+    if cmd == Cmd::Link {
+        st.form = Some(link::open_form(&st.note, st.caret, st.anchor));
+        return false;
+    }
     let (a, c) = (st.anchor, st.caret);
     st.history.record(&st.note, c, a, false);
     let before = st.note.clone();
@@ -503,6 +575,7 @@ fn run(st: &mut State, cmd: Cmd) -> bool {
             st.pending = None;
         }
         Cmd::Indent(deeper) => _ = format::indent(&mut st.note, a, c, deeper),
+        Cmd::Link => {}
     }
     let changed = st.note != before;
     if !changed {
@@ -535,6 +608,12 @@ struct State {
     want_x: Option<f32>,
     /// Bold / italic / strikethrough chosen with only a caret: given to the next typed text.
     pending: Option<Style>,
+    /// The link chip shows for this link (kept while the pointer is on the chip itself).
+    chip: Option<link::LinkSpan>,
+    form: Option<link::Form>,
+    spell: Option<(u64, Vec<(usize, usize, usize)>)>,
+    chip_rect: Option<Rect>,
+    menu: Option<link::SpellMenu>,
 }
 
 impl State {
@@ -542,7 +621,7 @@ impl State {
         let mut note = Note::parse(src);
         ensure_block(&mut note);
         let caret = end(&note);
-        State { src: src.to_string(), note, caret, anchor: caret, history: History::default(), rev: 0, layout: None, want_x: None, pending: None }
+        State { src: src.to_string(), note, caret, anchor: caret, history: History::default(), rev: 0, layout: None, want_x: None, pending: None, chip: None, form: None, spell: None, chip_rect: None, menu: None }
     }
 }
 
@@ -666,6 +745,14 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         resp.request_focus();
         moved = true;
     }
+    let acts: Vec<link::Act> = ui.ctx().data_mut(|d| d.remove_temp(act_id(salt))).unwrap_or_default();
+    if !acts.is_empty() {
+        for a in acts {
+            changed |= run_act(&mut st, a);
+        }
+        resp.request_focus();
+        moved = true;
+    }
     let relay = |ui: &Ui, st: &mut State, layout: &mut Layout| {
         st.rev += 1;
         *layout = lay(ui, look, &edit_lines(&st.note), width);
@@ -715,6 +802,7 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         let events = ui.input(|i| i.events.clone());
         for ev in events {
             let before = (st.caret, st.anchor);
+            let sel_now = st.caret != st.anchor;
             let was = changed;
             changed = false;
             let mut keep_x = false;
@@ -742,9 +830,15 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                 egui::Event::Paste(t) if !t.is_empty() => {
                     // Slice 2: pasted text goes in exactly as it is (rich paste is slice 5).
                     st.history.record(&st.note, st.caret, st.anchor, false);
-                    let at = delete_range(&mut st.note, st.anchor, st.caret);
-                    st.caret = insert(&mut st.note, at, &t);
-                    st.anchor = st.caret;
+                    let url = t.trim();
+                    if sel_now && st.caret.block == st.anchor.block && safe_url_token(url) {
+                        // A web address pasted over selected words makes them a link (one undo step).
+                        link::set_link(&mut st.note, st.anchor, st.caret, url);
+                    } else {
+                        let at = delete_range(&mut st.note, st.anchor, st.caret);
+                        st.caret = insert(&mut st.note, at, &t);
+                        st.anchor = st.caret;
+                    }
                     st.history.break_group();
                     changed = true;
                 }
@@ -765,6 +859,7 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                     let fmt = match key {
                         Key::B if cmd && !modifiers.shift => Some(Cmd::Mark(Mark::Bold)),
                         Key::I if cmd && !modifiers.shift => Some(Cmd::Mark(Mark::Italic)),
+                        Key::K if cmd && !modifiers.shift => Some(Cmd::Link),
                         Key::Tab if in_list(&st.note, st.caret) => Some(Cmd::Indent(!modifiers.shift)),
                         _ => match chord {
                             Some(Key::Num7) => list_chord(7),
@@ -847,7 +942,10 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                                 st.anchor = st.caret;
                             }
                         }
-                        Key::Escape => ui.memory_mut(|m| m.surrender_focus(id)),
+                        Key::Escape => {
+                            st.chip = None;
+                            ui.memory_mut(|m| m.surrender_focus(id));
+                        }
                         _ => {}
                     }
                 }
@@ -893,7 +991,17 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
     if empty && !hint.is_empty() {
         painter.text(rect.left_top(), egui::Align2::LEFT_TOP, hint, egui::FontId::proportional(BODY), look.dim);
     }
+    let clip = ui.clip_rect();
+    let mut parts: Vec<(String, Rect)> = Vec::new();
+    let mut spelling: Vec<(String, Rect)> = Vec::new();
+    let hook = link::spell();
     let cr = caret_rect(&layout, rect, st.caret);
+    if let Some(h) = hook {
+        spell_ui(ui, &resp, &mut st, &layout, rect, clip, &h, &mut spelling);
+    } else {
+        st.spell = None;
+        st.menu = None;
+    }
     let caret = Rect::from_min_size(Pos2::new(cr.left(), cr.top()), vec2(1.5, cr.height().max(BODY)));
     if focused {
         painter.rect_filled(caret, CornerRadius::ZERO, look.text);
@@ -915,6 +1023,22 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
             ui.scroll_to_rect(caret.expand(4.0), None);
         }
     }
+    let span_now = if st.caret == st.anchor { link::link_at(&st.note, st.caret) } else { None };
+    link_ui(ui, salt, look, &mut st, focused, span_now.clone(), caret, clip, &mut parts);
+    if let (Some(h), Some(m)) = (hook, st.menu.clone()) {
+        let mut acts = Vec::new();
+        let r = link::spell_menu_ui(ui.ctx(), look, salt, &m, &h, &mut acts, &mut parts);
+        if let Some(m) = st.menu.as_mut() {
+            m.rect = Some(r);
+        }
+        if crate::typing::consume_escape(ui.ctx()) || (ui.input(|i| i.pointer.any_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !r.contains(p))) {
+            st.menu = None;
+        }
+        if !acts.is_empty() {
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Vec<link::Act>>(act_id(salt)).extend(acts));
+            ui.ctx().request_repaint();
+        }
+    }
     let (undo, redo) = st.history.counts();
     let info = EditInfo {
         rect: Some(rect),
@@ -929,6 +1053,10 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         plain: plain(&st.note),
         marks: st.pending.unwrap_or_else(|| format::marks_in(&st.note, st.anchor, st.caret)),
         para: format::para_at(&st.note, st.caret),
+        link: span_now.map(|s| s.url),
+        form: st.form.is_some(),
+        parts,
+        spelling,
         ticks: out
             .ticks
             .iter()
@@ -943,6 +1071,85 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
     ui.ctx().data_mut(|d| d.insert_temp(id, st));
     INFO.with(|m| m.borrow_mut().insert(salt.to_string(), info.clone()));
     info
+}
+
+/// Red wavy underlines on misspelt words of the blocks in view, and the right-click menu on one.
+#[allow(clippy::too_many_arguments)]
+fn spell_ui(ui: &mut Ui, resp: &egui::Response, st: &mut State, layout: &Layout, rect: Rect, clip: Rect, h: &link::SpellHook, out: &mut Vec<(String, Rect)>) {
+    let n = layout.lines.len();
+    let seen = |l: &super::Laid| rect.top() + l.top + l.height >= clip.top() && rect.top() + l.top <= clip.bottom();
+    let first = layout.lines.iter().position(seen).unwrap_or(0);
+    let last = layout.lines.iter().rposition(seen).map_or(0, |i| (i + 1).min(n));
+    let key = Id::new(((h.generation)(), st.rev, first, last)).value();
+    if st.spell.as_ref().is_none_or(|(k, _)| *k != key) {
+        st.spell = Some((key, link::misspelt(&st.note, h, first..last)));
+    }
+    let marks = st.spell.as_ref().map(|(_, m)| m.clone()).unwrap_or_default();
+    let painter = ui.painter_at(clip);
+    for &(b, a, z) in &marks {
+        let Some(l) = layout.lines.get(b) else { continue };
+        let Some(g) = &l.galley else { continue };
+        let origin = Pos2::new(rect.left() + l.left, rect.top() + l.top).to_vec2();
+        let (r0, r1) = (g.pos_from_cursor(CCursor::new(a)).translate(origin), g.pos_from_cursor(CCursor::new(z)).translate(origin));
+        // A word wrapped over two lines is underlined on its first line only.
+        let end_x = if (r0.min.y - r1.min.y).abs() < 1.0 { r1.min.x } else { rect.left() + l.left + g.rect.max.x };
+        let r = Rect::from_min_max(r0.min, Pos2::new(end_x, r0.max.y));
+        let vis = r.intersect(clip);
+        if vis.width() <= 0.0 || vis.height() <= 0.0 {
+            continue;
+        }
+        link::wavy(&painter, r);
+        out.push((text_between(&st.note, Pos::new(b, a), Pos::new(b, z)), vis));
+    }
+    if resp.secondary_clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let at = hit(layout, &st.note, rect, p);
+        if let Some(&(b, a, z)) = marks.iter().find(|&&(b, a, z)| b == at.block && a <= at.ch && at.ch <= z) {
+            let word = text_between(&st.note, Pos::new(b, a), Pos::new(b, z));
+            let list = (h.suggest)(&word);
+            st.menu = Some(link::SpellMenu { block: b, from: a, to: z, word, list, pos: p, rect: None });
+        }
+    }
+}
+
+/// The link chip under the caret, or the Link form (frame r2-5). Their buttons queue [`link::Act`]s.
+#[allow(clippy::too_many_arguments)]
+fn link_ui(ui: &mut Ui, salt: &str, look: &Look, st: &mut State, focused: bool, span: Option<link::LinkSpan>, caret: Rect, clip: Rect, parts: &mut Vec<(String, Rect)>) {
+    let ctx = ui.ctx().clone();
+    if focused {
+        st.chip = span;
+    } else if st.chip.is_some()
+        && ui.input(|i| i.pointer.any_pressed())
+        && !ui.input(|i| i.pointer.interact_pos()).zip(st.chip_rect).is_some_and(|(p, r)| r.contains(p))
+    {
+        st.chip = None;
+    }
+    let mut acts = Vec::new();
+    if let Some(mut f) = st.form.take() {
+        let at = link::chip_place(caret, clip, link::FORM_H);
+        let r = link::form_ui(&ctx, look, salt, &mut f, at, &mut acts, parts);
+        st.chip_rect = Some(r);
+        if crate::typing::consume_escape(&ctx) {
+            acts.push(link::Act::Cancel);
+        }
+        st.form = Some(f);
+    } else if let Some(s) = st.chip.clone() {
+        let at = link::chip_place(caret, clip, link::CHIP_H);
+        let mut edit = false;
+        let r = link::chip_ui(&ctx, look, salt, &s, at, &mut acts, &mut edit, parts);
+        st.chip_rect = Some(r);
+        if edit {
+            st.form = Some(link::Form { text: s.text.clone(), url: s.url.clone(), edit: Some(s), fresh: true, sel: (st.anchor, st.caret), bad: false });
+            st.chip = None;
+        }
+    } else {
+        st.chip_rect = None;
+    }
+    if !acts.is_empty() {
+        ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<link::Act>>(act_id(salt)).extend(acts));
+        ctx.request_repaint();
+    }
 }
 
 #[cfg(test)]
