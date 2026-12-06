@@ -55,6 +55,7 @@ pub mod curve_box;
 pub mod date_rail;
 pub mod mini_map;
 pub mod share_dialog;
+pub mod share_public;
 pub mod slider;
 pub mod swatch_row;
 pub mod tool_rail;

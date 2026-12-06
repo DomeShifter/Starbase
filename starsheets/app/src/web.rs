@@ -346,6 +346,7 @@ impl eframe::App for WebShell {
                 compact: self.shell.compact,
                 toolbar_hidden: self.shell.toolbar_hidden,
                 menus_folded: self.shell.menus_folded,
+                share: self.share.state(),
             };
             test.process(ui.ctx(), parts);
             // `?gallery&test`: the house style's component gallery (house_kit.rs), no sign-in needed.
