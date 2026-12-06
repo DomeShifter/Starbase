@@ -209,7 +209,7 @@ impl PhotoMode {
 
     /// Save `name` for the entry `id` (today's name call) and show it at once.
     pub(super) fn save_name(&mut self, ctx: &egui::Context, store: &Backend, id: &str, name: String) {
-        self.people_post(ctx, store, &format!("api/photos/people/{id}/name"), json!({"name": name}));
+        self.people_send(ctx, store, &format!("api/photos/people/{id}/name"), json!({"name": name}), Some("save that name"));
         let open = self.alb.open.as_mut().filter(|o| o.id == id);
         for o in self.alb.ppl.named.iter_mut().chain(self.alb.ppl.groups.iter_mut()).chain(open).filter(|o| o.id == id) {
             o.name = name.clone();
