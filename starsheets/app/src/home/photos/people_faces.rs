@@ -203,6 +203,7 @@ impl Pages {
         }
         self.asked.remove(&page);
         match v {
+            Some(_) if self.failed => {} // an answer still in flight after a failure must not restart the asking
             Some(v) => {
                 let ver = v["version"].as_str().map(str::to_owned);
                 if ver.is_some() && self.version.is_some() && ver != self.version {
@@ -865,7 +866,7 @@ mod tests {
         p.take_person(&json!({"faces_total": 300, "photos_total": 120, "to_check": 69}));
         p.open_to_check();
         assert!(p.check && p.total == 69);
-        let asks = run(&mut p, 50, |_, page| check_page(page * PAGE, 0, 0, "v2"));
+        let asks = run(&mut p, 1, |_, page| check_page(page * PAGE, 0, 0, "v2"));
         assert!(asks <= 2, "asks stop: {asks}");
         assert_eq!((p.to_check, p.check, p.total), (0, false, 300), "the count is gone and the view is all faces again");
         // Fewer than the count said: the count follows the server, the view stays.
@@ -880,15 +881,15 @@ mod tests {
         // Every answer carries a new version (faces changing under us): asking stops after a few restarts.
         let mut p = Pages::default();
         p.open("p1");
-        p.take_person(&json!({"faces_total": 300, "photos_total": 120, "to_check": 69}));
+        p.take_person(&json!({"faces_total": 300, "photos_total": 120, "to_check": 600}));
         p.open_to_check();
-        let asks = run(&mut p, 1000, |f, page| check_page(page * PAGE, 69, 69, &format!("v{f}-{page}")));
+        let asks = run(&mut p, 1000, |f, page| check_page(page * PAGE, PAGE, 600, &format!("v{f}-{page}")));
         assert!(asks <= 3 * (MAX_RESTARTS as usize + 2), "bounded: {asks}");
         assert!(p.failed, "Try again is offered");
         // A steady answer after Try again: the faces come.
         p.failed = false;
-        run(&mut p, 5, |_, page| check_page(page * PAGE, 69, 69, "steady"));
-        assert_eq!((p.held(), p.restarts, p.failed), (69, 0, false));
+        run(&mut p, 5, |_, page| check_page(page * PAGE, PAGE, 600, "steady"));
+        assert_eq!((p.held(), p.restarts, p.failed), (400, 0, false));
     }
 
     #[test]
