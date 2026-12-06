@@ -462,7 +462,7 @@ mod tests {
         let mut home = Home::default();
         home.files = vec![FileRow { id: "f1".into(), name: "plan.txt".into(), folder: "ada".into(), ..Default::default() }];
         let long = MyShare { people: vec![("someone_with_a_very_long_user_name_indeed".into(), "comment".into())], ..share() };
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(W, 600.0)).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(W, 600.0)).build_ui_state(
             move |ui, home: &mut Home| {
                 // "▾" is in the app's fonts but not the harness's defaults.
                 ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);

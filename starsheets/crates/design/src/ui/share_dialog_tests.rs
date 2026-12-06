@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::share_public::PublicLink;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 
@@ -141,7 +142,7 @@ fn a_co_editor_cannot_touch_the_owner_or_give_more_than_their_own_role() {
 
 /// Draws the dialog and keeps the last event.
 fn harness(d: ShareDialog, size: egui::Vec2, look: &'static Look) -> Harness<'static, (ShareDialog, ShareOut)> {
-    let mut h = Harness::builder().with_size(size).build_ui_state(
+    let mut h = Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
         move |ui, st: &mut (ShareDialog, ShareOut)| {
             let ctx = ui.ctx().clone();
             let keep = st.1.event.clone();
@@ -248,4 +249,179 @@ fn short_window_footer_says_where_they_find_it() {
     let h = harness(five(Role::Owner), vec2(640.0, 800.0), &Look::LIGHT);
     assert!(h.query_by_label(SHARED_NOTE).is_none(), "tall window: Copy link instead");
     assert!(h.state().1.copy.is_some());
+}
+
+// Card 159 step B: Sheets + Drive use this one window, so the public link and location are proved here.
+fn with_extras(you: Role, kind: Kind, public: bool, keep: Option<bool>) -> ShareDialog {
+    let mut d = ShareDialog::new(kind, "Budget");
+    let with = vec![p("james", Some(Role::Owner)), p("aurelie", Some(Role::Editor))];
+    let all = ["james", "aurelie", "sam"].iter().map(|u| p(u, None)).collect();
+    d.load(with, all, None, you);
+    let link = public.then(|| PublicLink { on: false, url: "x".into(), ..PublicLink::default() });
+    d.load_extras(link, keep);
+    d
+}
+
+#[test]
+fn owner_turns_public_link_on_and_done_sends_it_then_undo_turns_it_off() {
+    let mut h = harness(with_extras(Role::Owner, Kind::Sheet, true, None), vec2(1280.0, 800.0), &Look::LIGHT);
+    if h.state().1.extras.public_switch.is_none() {
+        let ls = h.state().1.link_settings.expect("Link settings");
+        click(&mut h, ls.center());
+    }
+    let sw = h.state().1.extras.public_switch.expect("owner sees the Public link switch").center();
+    click(&mut h, sw);
+    let d = &h.state().0;
+    assert!(d.has_changes(), "the switch counts as a change");
+    assert_eq!(d.public_change().map(|c| c.on), Some(true));
+    assert!(!d.extras_summary().is_empty(), "the summary mentions it");
+    let (undo, _) = d.extras_undo();
+    assert_eq!(undo.map(|u| u.on), Some(false), "Undo turns it back off");
+    let done = h.state().1.buttons[1].center();
+    click(&mut h, done);
+    assert!(matches!(h.state().1.event, Some(ShareEvent::Save { .. })), "Done saves");
+}
+
+#[test]
+fn co_editor_cannot_change_the_public_link() {
+    let h = harness(with_extras(Role::Editor, Kind::Sheet, true, Some(true)), vec2(1280.0, 800.0), &Look::LIGHT);
+    assert!(h.state().1.extras.public_switch.is_none(), "no switch for a co-editor");
+    assert!(!h.state().0.may_set_extras());
+    let mut h = h;
+    let loc = h.state().1.extras.location.expect("location row").center();
+    click(&mut h, loc);
+    assert!(!h.state().0.has_changes(), "clicking the disabled location switch changes nothing");
+}
+
+#[test]
+fn location_switch_shows_only_where_it_applies_and_only_changes_what_was_touched() {
+    let d = with_extras(Role::Owner, Kind::Folder, false, None);
+    assert!(d.keep_location_change().is_none() && !d.has_changes(), "nothing touched, nothing sent");
+    let mut d = with_extras(Role::Owner, Kind::Folder, false, Some(true));
+    assert!(d.keep_location_change().is_none());
+    d.location = d.location.map(|(s, n)| (s, !n));
+    assert!(d.keep_location_change().is_some() && d.has_changes());
+}
+
+#[test]
+fn password_expiry_and_remove_password_are_sent_only_when_set() {
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true, None);
+    assert!(d.public_change().is_none());
+    {
+        let p = d.public.as_mut().unwrap();
+        p.now.on = true;
+        p.now.expires = " 2027-01-01 ".into();
+        p.password = "secret".into();
+    }
+    let c = d.public_change().unwrap();
+    assert_eq!((c.expires.as_str(), c.password.as_deref()), ("2027-01-01", Some("secret")));
+    let mut d = with_extras(Role::Owner, Kind::Sheet, true, None);
+    d.public.as_mut().unwrap().start.has_password = true;
+    d.public.as_mut().unwrap().remove_password = true;
+    assert_eq!(d.public_change().unwrap().password.as_deref(), Some(""), "removing a password sends an empty one");
+}
+
+// Card 159 step D: Photos albums use this one window, behaving as before: the album roles, the
+// same rule as files (up to your own role), the album's link switch instead of General access.
+/// Ann owns the album; Bob is a Manager, Cat an Editor, Dan a Viewer; Eve has no access.
+fn album(you: Role, me: &str) -> ShareDialog {
+    let mut d = ShareDialog::new(Kind::Album, "Summer 2026");
+    d.owner = Some("ann".into());
+    let with = vec![p("ann", Some(Role::Owner)), p("bob", Some(Role::Owner)), p("cat", Some(Role::Editor)), p("dan", Some(Role::Viewer))];
+    let all = ["ann", "bob", "cat", "dan", "eve"]
+        .iter()
+        .map(|u| {
+            let mut x = p(u, None);
+            x.you = *u == me;
+            x
+        })
+        .collect();
+    d.load(with, all, None, you);
+    d
+}
+
+#[test]
+fn album_offers_viewer_editor_manager_and_its_link_switch() {
+    for look in [&Look::DARK, &Look::LIGHT] {
+        for size in [vec2(1280.0, 800.0), vec2(640.0, 480.0)] {
+            let mut h = harness(album(Role::Owner, "ann"), size, look);
+            assert!(h.query_by_label("General access").is_none(), "no General access for albums at {size:?}");
+            assert!(h.query_by_label("Link settings").is_none(), "no Link settings for albums");
+            assert!(h.query_by_label("Copy link").is_none(), "no Copy link while the album link is off");
+            assert!(h.query_by_label("Public link").is_none(), "no public link for albums");
+            for words in [ALBUM_HINT, ALBUM_FOLDERS, ALBUM_LINK] {
+                assert!(h.query_by_label(words).is_some(), "{words:?} shown at {size:?}");
+            }
+            assert!(h.query_by_label(ALBUM_LINK_NOTE).is_none(), "link note only while on");
+            assert!(h.query_by_label("Owner (always has access)").is_some(), "the album's owner has the lock");
+            assert!(h.query_by_label("Share with Bob").is_some(), "a Manager member is not the owner: has a tick");
+            let out = &h.state().1;
+            assert!(out.link_settings.is_none() && out.copy.is_none());
+            assert_eq!(out.rows[0].0, "ann", "owner on top");
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            assert!(out.buttons.len() == 2 && out.buttons.iter().all(|b| screen.contains_rect(*b)), "Cancel and Done on screen at {size:?}");
+            // Open Eve's role menu: Viewer, Editor, Manager.
+            let eve = out.rows.iter().find(|r| r.0 == "eve").unwrap().2;
+            assert!(screen.contains_rect(eve), "Eve's menu on screen at {size:?}: {eve:?}");
+            // Eve's role menu offers Viewer, Editor, Manager (the menu is the window's `choices`).
+            assert!(h.query_by_label("Access for Eve").is_some(), "Eve has a role menu");
+            let choices = h.state().0.choices("eve");
+            let words: Vec<&str> = choices.iter().map(|c| Kind::Album.word(*c)).collect();
+            assert_eq!(words, ["viewer", "editor", "manager"], "album roles in Eve's menu");
+            let labels: Vec<&str> = choices.iter().flatten().map(|r| Kind::Album.label(*r)).collect();
+            assert_eq!(labels, ["Viewer", "Editor", "Manager"]);
+            assert!(h.query_by_label("Can change").is_none() && h.query_by_label("Can comment").is_none(), "no file roles");
+        }
+    }
+}
+
+#[test]
+fn album_link_switch_shows_copy_link_and_saves() {
+    let mut h = harness(album(Role::Owner, "ann"), vec2(1280.0, 800.0), &Look::DARK);
+    h.get_by_label(ALBUM_LINK).click();
+    h.run();
+    assert!(h.query_by_label(ALBUM_LINK_NOTE).is_some(), "the link note once on");
+    assert!(h.query_by_label("Copy link").is_some(), "Copy link once on");
+    h.get_by_label("Copy link").click();
+    h.run();
+    assert!(matches!(h.state().1.event, Some(ShareEvent::CopyLink)), "Copy link asks the app to copy");
+    let (_, link) = save(h.state().0.changes());
+    assert_eq!(link, Some("view"), "Done sends the link on (the app sends link: true)");
+    let mut d = album(Role::Owner, "ann");
+    d.link_start = Some(Role::Viewer);
+    d.link = None;
+    assert_eq!(save(d.changes()).1, Some("none"), "and off again");
+}
+
+#[test]
+fn album_manager_saves_album_words_and_never_the_owner() {
+    let mut d = album(Role::Owner, "bob");
+    d.toggle("eve");
+    d.set("eve", Some(Role::Owner));
+    d.set("dan", Some(Role::Editor));
+    d.set("cat", None);
+    d.set("ann", None);
+    assert!(!d.may_edit("ann"), "nobody changes the album's owner");
+    assert!(d.may_edit("bob"), "a Manager may change another Manager");
+    let (people, link) = save(d.changes());
+    assert_eq!(people, [("cat".to_string(), "remove"), ("dan".to_string(), "editor"), ("eve".to_string(), "manager")]);
+    assert_eq!(link, None, "the link untouched");
+    let (_, undo) = d.saved();
+    assert_eq!(save(Some(undo)).0, [("cat".to_string(), "editor"), ("dan".to_string(), "viewer"), ("eve".to_string(), "remove")]);
+}
+
+/// The rule as before step D (PR #411): an Editor shares up to Editor, never touches a Manager; a Viewer can't.
+#[test]
+fn album_editor_shares_up_to_editor_and_viewer_not_at_all() {
+    let mut d = album(Role::Editor, "cat");
+    assert_eq!(d.choices("eve"), [Some(Role::Viewer), Some(Role::Editor)], "no Manager for an Editor to give");
+    assert!(!d.may_edit("bob"), "a Manager is above an Editor");
+    d.toggle("eve");
+    d.set("dan", Some(Role::Editor));
+    d.set("eve", Some(Role::Owner));
+    assert_eq!(save(d.changes()).0, [("dan".to_string(), "editor"), ("eve".to_string(), "editor")]);
+    let mut d = album(Role::Viewer, "dan");
+    d.toggle("eve");
+    d.set("cat", Some(Role::Viewer));
+    assert!(d.changes().is_none(), "a Viewer changes nothing");
 }

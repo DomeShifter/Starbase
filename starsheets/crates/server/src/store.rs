@@ -561,6 +561,12 @@ thread_local! {
     static CRASH_BEFORE_JOURNAL_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// Card 275 Photos tests: Moves as transfer jobs (as across disks), paused and waited on.
+#[cfg(test)]
+pub(crate) mod job_test {
+    pub(crate) use super::transfer::tests::{MOVE_KILL_POINTS, move_as_job, move_killed_at, pause_next, resume_job, wait_job, wait_job_copying};
+}
+
 #[cfg(test)]
 fn test_grant() -> bool {
     GRANT_MOUNTS.with(std::cell::Cell::get)
@@ -1000,6 +1006,13 @@ impl Store {
         (*self.index()).clone()
     }
 
+    /// Tests: where the saved index puts `id`, without the re-listing [`Self::path_of`] falls
+    /// back on.
+    #[cfg(test)]
+    pub(crate) fn indexed(&self, id: &str) -> Option<String> {
+        self.load_index().get(id).cloned()
+    }
+
     fn save_index(&self, index: &Index) -> io::Result<()> {
         let path = self.index_path();
         self.save_json(&path, &json!(index))?;
@@ -1128,9 +1141,12 @@ impl Store {
         };
         index.values_mut().for_each(follow);
         self.save_index(index)?;
+        transfer::crash_at(2)?;
+        crate::photos::folder_moved(self, old, new);
         let mut folders = self.load_folders();
         folders.values_mut().for_each(follow);
-        self.save_folders(&folders)
+        self.save_folders(&folders)?;
+        transfer::crash_at(3)
     }
 
     /// One file's row as the full list gives it (card 246: a file shared from someone's linked
@@ -2064,6 +2080,7 @@ impl Store {
                 let new = join(&folder, &name);
                 if new != path {
                     with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new), false)?;
+                    crate::photos::file_moved(self, &path, &new);
                     index.insert(fid.to_string(), new);
                     self.save_index(index)?;
                 }
@@ -2097,6 +2114,7 @@ impl Store {
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
                 index.insert(fid.to_string(), join(&folder, &name));
                 self.save_index(index)?;
+                crate::photos::file_moved(self, &path, &join(&folder, &name));
                 ok(json!({"name": name, "id": fid}))
             }
             (["copy"], "POST") => {
@@ -2193,6 +2211,8 @@ impl Store {
         if action.is_empty() && method == "POST" {
             let parent = rel(qs(q, "path"))?;
             self.need_folder(&parent)?;
+            // Card 177 B2: nothing new goes into a folder that is being moved.
+            self.not_busy_into(&parent)?;
             if self.spaces && parent.is_empty() {
                 return Err(Bad::new(400, "Folders go inside someone's own folder."));
             }

@@ -1,7 +1,7 @@
 //! The full-screen photo viewer and slideshow (Photos job 2), over the grid in photos.rs.
 //!
 //! - Arrows (keys, buttons, or a swipe/drag sideways) go to the next or previous picture; Esc
-//!   closes; Space plays or pauses the slideshow; + and − (or the wheel, or a pinch) zoom; 0 fits;
+//!   closes; Space plays or pauses the slideshow (or the open film); + and − (or the wheel, or a pinch) zoom; 0 fits;
 //!   a double click zooms in or back.
 //! - The top bar keeps only Share, Edit, Info, Download and Favourite (Bin is in ⋮); the ⋮ menu holds the rest
 //!   (slideshow, zoom, rotate, albums, Open with). A small zoom % shows only while zoomed in.
@@ -339,6 +339,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
         .pics
         .get(v.index())
         .is_some_and(|p| !p.is_video() && super::animated::may_move(&p.name, &p.media) && super::animated::moves(&p.id, ctx) == Some(true));
+    let film_open = pm.pics.get(v.index()).is_some_and(|p| p.is_video());
     let mut shown_moving = false;
     let mut menu_at: Option<Rect> = None;
     // The open album's Share dialog, asked for from the bar.
@@ -400,7 +401,12 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
             v.next_at = now + v.every;
         }
         if i.consume_key(Modifiers::NONE, Key::Space) {
-            v.play_pause(now);
+            if film_open {
+                // A film: Space plays or pauses it, like on YouTube; no slideshow strip.
+                super::video::toggle_play();
+            } else {
+                v.play_pause(now);
+            }
         }
         if i.consume_key(Modifiers::NONE, Key::Plus) || i.consume_key(Modifiers::NONE, Key::Equals) {
             v.zoom_by(1.5);
@@ -958,6 +964,11 @@ pub(super) enum Sec {
     Head(&'static str, &'static str),
     /// A line of text; dim when `true` (the quieter second line).
     Text(String, bool),
+    /// "+ Added from <folder>" (green) under a field Duplicates > Keep filled (card 260): field, words.
+    Added(&'static str, String),
+    /// The box at the end after Duplicates > Keep filled details in (card 260): "Details added when
+    /// you kept this copy" (test target `viewer:info:keptbox`).
+    KeptBox,
     /// "In folder", then the folder (its server path) as a link with the folders above it.
     Folder(String),
     /// The picture's own tags as chips, then "+ Add tag" for someone who may edit it.
@@ -1120,6 +1131,8 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     out.push(Sec::Text(get("Day").map_or(taken.clone(), |day| format!("{day} {taken}")) + &clock, false));
     let source = if p.taken.is_some() { "From the photo" } else { "From the file's date" };
     out.push(Sec::Text(get("Time zone").map_or(source.to_string(), |z| format!("{source} · time zone {z}")), true));
+    let added = |field: &'static str| super::photos::keep_added_note(&d["details_added"], field).map(|n| Sec::Added(field, n));
+    out.extend(added("date"));
     if let Some((lat, lon)) = p.gps {
         out.extend([Sec::Head("Where", "location_on"), Sec::Map(lat, lon)]);
         if let Some(pl) = get("Place") {
@@ -1127,6 +1140,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         }
         let at = [get("Position"), get("Altitude")].into_iter().flatten().collect::<Vec<_>>();
         out.push(Sec::Text(at.join(" · "), true));
+        out.extend(added("place"));
     }
     out.push(Sec::People);
     let cam = [get("Camera"), get("Lens")].into_iter().flatten().collect::<Vec<_>>().join(" · ");
@@ -1144,6 +1158,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
         out.push(Sec::Head("Camera", "photo_mode"));
         if !cam.is_empty() {
             out.push(Sec::Text(cam, false));
+            out.extend(added("camera"));
         }
         if !exposure.is_empty() {
             out.push(Sec::Text(exposure, true));
@@ -1179,6 +1194,7 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     if writable || !tags.is_empty() || !ai.is_empty() {
         out.push(Sec::Head("Tags", "label"));
         out.push(Sec::Tags(tags));
+        out.extend(added("labels"));
         if !ai.is_empty() {
             out.push(Sec::AiTags(ai));
         }
@@ -1187,6 +1203,8 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     if !words.is_empty() {
         out.push(Sec::Head("Title and description", "description"));
         out.extend(words);
+        out.extend(added("title"));
+        out.extend(added("caption"));
         if writable {
             out.push(Sec::Text("Title shows under the photo; description is for longer notes.".into(), true));
         }
@@ -1201,6 +1219,9 @@ pub(super) fn info_sections(p: &super::photos::Pic, albums: &[&super::photos::al
     }
     if let Some(u) = get("Camera ID") {
         out.extend([Sec::Head("Photo ID", "numbers_123"), Sec::Text(u, false)]);
+    }
+    if d["details_added"].as_object().is_some_and(|o| !o.is_empty()) {
+        out.push(Sec::KeptBox);
     }
     out
 }
@@ -1584,6 +1605,37 @@ fn info_panel(
                     first_edit = true;
                     let r = info_heading(c, h, icon);
                     house::target(&ctx, &format!("viewer:info:section:{h}"), r.rect);
+                }
+                Sec::Added(field, t) => {
+                    let r = c.add(egui::Label::new(RichText::new(t).size(house::NOTE).color(house::GREEN)).wrap());
+                    house::target(&ctx, &format!("viewer:info:added:{field}"), r.rect);
+                    c.add_space(2.0);
+                }
+                Sec::KeptBox => {
+                    c.add_space(house::M);
+                    let r = egui::Frame::new()
+                        .fill(house::VIEW_BAR_ON)
+                        .stroke(egui::Stroke::new(1.0, house::VIEW_BAR_DIM.gamma_multiply(0.5)))
+                        .corner_radius(house::PANEL_RADIUS)
+                        .inner_margin(house::M)
+                        .show(c, |c| {
+                            c.set_width(c.available_width());
+                            c.add(
+                                egui::Label::new(
+                                    RichText::new("Details added when you kept this copy").size(house::BODY).color(house::VIEW_BAR_TEXT),
+                                )
+                                .wrap(),
+                            );
+                            c.add(
+                                egui::Label::new(
+                                    RichText::new("Saved next to the picture; the file itself is unchanged.")
+                                        .size(house::NOTE)
+                                        .color(house::VIEW_BAR_DIM),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    house::target(&ctx, "viewer:info:keptbox", r.response.rect);
                 }
                 Sec::Text(t, dim) => {
                     if dim {
@@ -2376,5 +2428,49 @@ mod tests {
             h.run();
             assert!(h.state().closed, "{width}: the second Escape closes Info");
         }
+    }
+
+    /// Card 287: a viewer over one picture of `media`, run for a few frames, with Space pressed.
+    /// Returns the harness (its state is the Photos mode) and how often the film was asked to
+    /// play/pause.
+    fn space_on(media: &str) -> (egui_kittest::Harness<'static, (PhotoMode, Backend)>, u32) {
+        use egui_kittest::kittest::Queryable as _;
+        let mut pm = PhotoMode::default();
+        pm.pics.push(super::super::photos::Pic { id: "p1".into(), name: "one".into(), media: media.into(), ..Default::default() });
+        pm.viewer = Some(Viewer::new(0, 1));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |u, (pm, store): &mut (PhotoMode, Backend)| {
+                ui(pm, &u.ctx().clone(), store);
+            },
+            (pm, Backend::default()),
+        );
+        h.run_steps(3);
+        let before = super::super::video::toggles();
+        h.key_press(egui::Key::Space);
+        h.run_steps(3);
+        let n = super::super::video::toggles() - before;
+        (h, n)
+    }
+
+    /// Done when 1 (card 287): a film is open and Space plays/pauses it; no slideshow strip.
+    #[test]
+    fn kittest_card287_space_on_a_video_toggles_the_film_not_the_slideshow() {
+        let (h, toggled) = space_on("video/mp4");
+        assert_eq!(toggled, 1, "Space should play/pause the film once");
+        use egui_kittest::kittest::Queryable as _;
+        let v = h.state().0.viewer.as_ref().expect("viewer still open");
+        assert!(!v.show && !v.playing, "no slideshow for a film");
+        assert!(h.query_by_label("End slideshow (Esc)").is_none(), "the slideshow strip must not show");
+    }
+
+    /// Done when 2 (card 287): a still photo keeps Space = slideshow.
+    #[test]
+    fn kittest_card287_space_on_a_photo_starts_the_slideshow() {
+        let (h, toggled) = space_on("image/jpeg");
+        assert_eq!(toggled, 0, "a photo has no film to toggle");
+        use egui_kittest::kittest::Queryable as _;
+        let v = h.state().0.viewer.as_ref().expect("viewer still open");
+        assert!(v.show && v.playing, "the slideshow starts");
+        assert!(h.query_by_label("End slideshow (Esc)").is_some(), "its strip shows");
     }
 }

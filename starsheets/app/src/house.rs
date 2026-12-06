@@ -604,6 +604,7 @@ pub const VIEW_BAR_FIELD: Color32 = TIP_BG;
 pub const VIEW_BAR_HOVER: Color32 = premultiplied(d::house::VIEW_BAR_HOVER_PREMULTIPLIED);
 /// Grey text on the dark bar and panel (labels, counts, the date under a name).
 pub const VIEW_BAR_DIM: Color32 = rgb(d::house::VIEW_BAR_DIM);
+pub const VIEW_BAR_ON: Color32 = rgb(d::house::VIEW_BAR_ON);
 /// A link on the dark bar and panel (Google's light blue, readable on near-black).
 pub const VIEW_BAR_LINK: Color32 = rgb(d::house::VIEW_BAR_LINK);
 /// The dark bar's height (the photo viewer's, a file preview's).

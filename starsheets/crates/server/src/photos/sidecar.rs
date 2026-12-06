@@ -37,7 +37,7 @@ use super::crs;
 pub use super::crs::Geo;
 use super::model::Edits;
 use crate::store::Store;
-use starbase_photo_edit::{Filter, FilterName};
+use starbase_photo_edit::{Channel, Filter, FilterName};
 
 /// The biggest sidecar read (a bigger one is refused, never cut short). darktable's sidecars with
 /// long histories are tens of KB.
@@ -90,6 +90,9 @@ const OWNED_CRS: [&str; 19] = [
     "IncrementalTint",
     "ConvertToGrayscale",
 ];
+/// Lightroom's tone curve: we don't read it back, so it is ours only in our own description or
+/// when we write a curve of our own (then Lightroom's would contradict it). Otherwise it is kept.
+const CURVE_CRS: [&str; 5] = ["ToneCurveName2012", "ToneCurvePV2012", "ToneCurvePV2012Red", "ToneCurvePV2012Green", "ToneCurvePV2012Blue"];
 /// One of ours: [`OWNED_CRS`] or a colour-mix field (`HueAdjustmentBlue`, `SaturationAdjustment…`,
 /// `LuminanceAdjustment…` for the eight bands).
 fn owned_crs(name: &str) -> bool {
@@ -266,9 +269,9 @@ fn props<'a>(d: Node<'a, '_>) -> Vec<Prop<'a>> {
 /// Whether a property is ours to cut: our fields, and `crs:ProcessVersion` plus the `tiff:`
 /// size and orientation in our own description or wherever they are when we write ours (which
 /// carries its own), so none is ever there twice.
-fn is_ours(ns: Option<&str>, name: &str, ours_or_writing: bool) -> bool {
+fn is_ours(ns: Option<&str>, name: &str, ours_or_writing: bool, curve_ours: bool) -> bool {
     ns == Some(STARBASE)
-        || (ns == Some(CRS) && (owned_crs(name) || (ours_or_writing && name == "ProcessVersion")))
+        || (ns == Some(CRS) && (owned_crs(name) || (ours_or_writing && name == "ProcessVersion") || (curve_ours && CURVE_CRS.contains(&name))))
         || (ns == Some(TIFF) && ours_or_writing && OWNED_TIFF.contains(&name))
 }
 
@@ -312,6 +315,7 @@ pub fn read_for(bytes: &[u8], geo: Option<&Geo>) -> Result<Parsed, String> {
     let mut orientation: Option<u16> = None;
     let mut other_crs = false;
     for d in descriptions(rdf) {
+        let mine = props(d).iter().any(|p| p.ns == Some(STARBASE));
         for p in props(d) {
             match p.ns {
                 Some(STARBASE) if p.name == "Edits" => {
@@ -325,6 +329,7 @@ pub fn read_for(bytes: &[u8], geo: Option<&Geo>) -> Result<Parsed, String> {
                         crs.push((p.name.to_string(), v));
                     }
                 }
+                Some(CRS) if mine && CURVE_CRS.contains(&p.name) => {} // our own copy of the curve
                 Some(CRS) if !CRS_BOOKKEEPING.contains(&p.name) => other_crs = true,
                 Some(TIFF) if p.name == "Orientation" => {
                     orientation = orientation.or(p.value.and_then(|v| v.trim().parse().ok()).filter(|o| (1..=8).contains(o)))
@@ -451,6 +456,9 @@ fn fields(e: &Edits, g: &Geo) -> Vec<(String, String)> {
             }
         }
     }
+    if !e.curve.is_identity() {
+        out.push(("crs:ToneCurveName2012".into(), "Custom".into()));
+    }
     if e.filter.is_some_and(|f| f.name == FilterName::Bw && f.amount >= 0.5) {
         out.push(("crs:ConvertToGrayscale".into(), "True".into()));
     }
@@ -467,7 +475,25 @@ fn our_description(e: &Edits, g: &Geo) -> String {
     for (k, v) in fields(e, g) {
         s.push_str(&format!("\n   {k}=\"{}\"", escape(&v)));
     }
-    s.push_str("/>");
+    if e.curve.is_identity() {
+        s.push_str("/>");
+        return s;
+    }
+    // The curve as Lightroom's point lists ("x, y" on 0..255, as ours), all four when any is set.
+    s.push('>');
+    for (c, name) in [
+        (Channel::All, "ToneCurvePV2012"),
+        (Channel::Red, "ToneCurvePV2012Red"),
+        (Channel::Green, "ToneCurvePV2012Green"),
+        (Channel::Blue, "ToneCurvePV2012Blue"),
+    ] {
+        s.push_str(&format!("\n   <crs:{name}>\n    <rdf:Seq>"));
+        for [x, y] in e.curve.shown(c) {
+            s.push_str(&format!("\n     <rdf:li>{x}, {y}</rdf:li>"));
+        }
+        s.push_str(&format!("\n    </rdf:Seq>\n   </crs:{name}>"));
+    }
+    s.push_str("\n  </rdf:Description>");
     s
 }
 
@@ -513,7 +539,8 @@ pub fn merge(existing: Option<&[u8]>, edits: Option<&Edits>, g: &Geo) -> Result<
     for d in descriptions(rdf) {
         let ps = props(d);
         let mine = ps.iter().any(|p| p.ns == Some(STARBASE));
-        let owned: Vec<&Prop> = ps.iter().filter(|p| is_ours(p.ns, p.name, mine || edits.is_some())).collect();
+        let curve_ours = mine || edits.is_some_and(|e| !e.curve.is_identity());
+        let owned: Vec<&Prop> = ps.iter().filter(|p| is_ours(p.ns, p.name, mine || edits.is_some(), curve_ours)).collect();
         if owned.is_empty() {
             continue;
         }

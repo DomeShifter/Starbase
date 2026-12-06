@@ -96,7 +96,7 @@ pub async fn route(
     if p.len() == 2 && p[1] == "scan" {
         return Some(super::scan_now::route(app, m, me).await);
     }
-    if p.len() == 3 && p[1] == "duplicates" && (p[2] == "keep" || p[2] == "undo") {
+    if p.len() == 3 && p[1] == "duplicates" && (p[2] == "keep" || p[2] == "undo" || p[2] == "preview") {
         // Duplicates > Keep adds the best details to the kept copy (card 260 slice 2).
         return Some(super::keep_merge::route(app, m, &p[2], me, body).await);
     }

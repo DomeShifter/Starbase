@@ -17,7 +17,9 @@ pub use side_panel::*;
 mod access;
 pub use access::*;
 mod big_dialog;
+mod pick_dialog;
 pub use big_dialog::*;
+pub use pick_dialog::*;
 mod dialog_scroll;
 mod settings_window;
 pub use dialog_scroll::*;
@@ -43,18 +45,21 @@ mod info_card;
 pub mod inline_message;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
 pub mod job_bar;
-pub use job_bar::{JobBar, JobBarOut, JobKind, JobState, job_bar, job_bar_width, job_words};
+pub use job_bar::{BigKind, JobBar, JobBarOut, JobKind, JobState, big_move_failure, big_move_words, gb_words, job_bar, job_bar_width, job_words};
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;
 pub mod shortcuts;
 pub use shortcuts::*;
+pub mod curve_box;
 pub mod date_rail;
 pub mod mini_map;
 pub mod share_dialog;
+pub mod share_public;
 pub mod slider;
 pub mod swatch_row;
 pub mod tool_rail;
+pub use curve_box::{CurveBoxOut, curve_box};
 pub use mini_map::{MINI_MAP_WIDTH, MiniMapOut, mini_map, mini_map_size};
 pub use slider::{DARK_RAIL, Fill, Slider, slider_row};
 pub use swatch_row::{SWATCH_ROW_HEIGHT, Swatch, SwatchRowOut, swatch_row};
@@ -398,7 +403,7 @@ fn framed_field_icon(
         .show(ui, |ui| {
             ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
             if icon.is_none() && paint.is_none() {
-                return ui.add(edit_of(edit, id, font, look, hint));
+                return named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, look, hint)), hint);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
@@ -408,11 +413,19 @@ fn framed_field_icon(
                     let (r, _) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::hover());
                     paint(ui, r, look.dim);
                 }
-                ui.add(edit_of(edit, id, font, look, hint))
+                named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, look, hint)), hint)
             })
             .inner
         })
         .inner
+}
+
+/// Gives a text box its accessible name (its hint), so screen readers and kittest can find it by label.
+fn named(ctx: &egui::Context, response: Response, hint: &str) -> Response {
+    if !hint.is_empty() {
+        ctx.accesskit_node_builder(response.id, |node| node.set_label(hint));
+    }
+    response
 }
 
 fn edit_of<'t>(edit: egui::TextEdit<'t>, id: egui::Id, font: f32, look: &Look, hint: &str) -> egui::TextEdit<'t> {
@@ -456,7 +469,7 @@ pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<
     let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
-    let mut r = child.add(edit_of(edit, id, font, look, hint).margin(Margin::ZERO).desired_width(inner.width()));
+    let mut r = named(&ui.ctx().clone(), child.add(edit_of(edit, id, font, look, hint).margin(Margin::ZERO).desired_width(inner.width())), hint);
     r.rect = rect;
     r.interact_rect = rect;
     r
@@ -506,9 +519,28 @@ pub fn search_field_painted(
 /// Left / Right while a part has the keyboard focus moves to the part beside it. Returns the newly
 /// chosen part (click or arrow key), if any, and each part's response.
 pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, widths: &[f32]) -> (Option<usize>, Vec<Response>) {
+    segmented_dots(ui, look, labels, &[], chosen, widths)
+}
+
+/// Diameter of the dot [`segmented_dots`] draws before a part's word.
+const SEGMENT_DOT: f32 = 8.0;
+
+/// [`segmented`] with a small coloured dot before some parts' words (`dots[i]`, `None` = no dot):
+/// the photo editor's curve channels ("● Red") and the change dot on "● Curve".
+pub fn segmented_dots(
+    ui: &mut Ui,
+    look: &Look,
+    labels: &[&str],
+    dots: &[Option<Color32>],
+    chosen: usize,
+    widths: &[f32],
+) -> (Option<usize>, Vec<Response>) {
     let font = egui::FontId::proportional(text::BODY);
+    let dot = |i: usize| dots.get(i).copied().flatten();
+    let extra = |i: usize| if dot(i).is_some() { SEGMENT_DOT + space::XS + 2.0 } else { 0.0 };
     let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), look.text)).collect();
-    let ws: Vec<f32> = galleys.iter().enumerate().map(|(i, g)| (g.size().x + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
+    let ws: Vec<f32> =
+        galleys.iter().enumerate().map(|(i, g)| (g.size().x + extra(i) + 2.0 * space::L).max(widths.get(i).copied().unwrap_or(0.0))).collect();
     let (rect, _) = ui.allocate_exact_size(vec2(ws.iter().sum(), size::BUTTON_HEIGHT), Sense::hover());
     let enabled = ui.is_enabled();
     let r = radius::BUTTON;
@@ -518,7 +550,7 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
     for i in 0..labels.len() {
         let part = egui::Rect::from_min_size(egui::pos2(x, rect.top()), vec2(ws[i], rect.height()));
         x += ws[i];
-        let id = ui.scope_id().with(("starbase_segmented", rect.left() as i32, i));
+        let id = ui.scope_id().with(("starbase_segmented", rect.left() as i32, i, labels.join("|")));
         let resp = ui.interact(part, id, if enabled { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, i == chosen, labels[i]));
         let first = i == 0;
@@ -540,7 +572,11 @@ pub fn segmented(ui: &mut Ui, look: &Look, labels: &[&str], chosen: usize, width
             painter.vline(part.right(), part.y_range(), Stroke::new(1.0, look.edge));
         }
         let g = painter.layout_no_wrap(labels[i].to_string(), font.clone(), colour);
-        painter.galley(part.center() - g.size() / 2.0, g, colour);
+        let left = part.center().x - (g.size().x + extra(i)) / 2.0;
+        if let Some(c) = dot(i) {
+            painter.circle_filled(egui::pos2(left + SEGMENT_DOT / 2.0, part.center().y), SEGMENT_DOT / 2.0, c);
+        }
+        painter.galley(egui::pos2(left + extra(i), part.center().y - g.size().y / 2.0), g, colour);
         out.push(if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp });
     }
     ui.painter().rect_stroke(rect, CornerRadius::same(r), Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
@@ -2175,3 +2211,7 @@ pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: 
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+#[cfg(test)]
+#[path = "ui/field_name_tests.rs"]
+mod field_name_tests;

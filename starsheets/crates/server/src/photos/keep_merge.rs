@@ -505,10 +505,14 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     }
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let Some(keep) = v["keep"].as_str().map(str::to_string) else { return error(400, "Say which copy to keep.") };
-    let undo = what == "undo";
-    let done = blocking(app, move |a| if undo { undo_now(a, me.as_ref(), &keep, &v) } else { keep_now(a, me.as_ref(), &keep, &v) })
-        .await
-        .unwrap_or_else(|| Err(error(500, "server error")));
+    let what = what.to_string();
+    let done = blocking(app, move |a| match what.as_str() {
+        "undo" => undo_now(a, me.as_ref(), &keep, &v),
+        "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
+        _ => keep_now(a, me.as_ref(), &keep, &v),
+    })
+    .await
+    .unwrap_or_else(|| Err(error(500, "server error")));
     let (reply, saved) = match done {
         Ok(d) => d,
         Err(r) => return r,
@@ -570,6 +574,51 @@ fn kept_look(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Result<
         return Err(send_json(&json!({"error": CLASH, "etag": l.etag()}), 409));
     }
     Ok(l)
+}
+
+fn details_json(d: &Details) -> Value {
+    let place = d.lat.zip(d.lon).map(|(lat, lon)| super::albums::place_name_cached(lat, lon));
+    json!({"taken": d.taken, "lat": d.lat, "lon": d.lon, "alt": d.alt, "place": place, "make": d.make, "model": d.model,
+        "title": d.title, "caption": d.caption, "labels": d.labels})
+}
+
+/// When the copy's file was last saved (`YYYY-MM-DDTHH:MM:SS`, UTC): Compare details names it
+/// for a copy with no taken date ("Not offered: … that's when it was saved, not taken").
+fn saved_of(l: &Look) -> Option<String> {
+    let t = l.file.as_ref()?.metadata().ok()?.modified().ok()?;
+    Some(chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%dT%H:%M:%S").to_string())
+}
+
+/// What Keep would do, written nowhere (card 260 slice 3: the summary line and Compare details).
+/// Same body as Keep. Copies that can't be binned are left out, as Keep would refuse them.
+fn preview_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Result<Value, Response<Body>> {
+    let l = look(a, me, keep)?;
+    let kept = copy_of(&l, keep);
+    let why = if !l.may_edit || l.read_only.is_some() {
+        Some("the best copy is in a view-only folder".to_string())
+    } else if l.disk.is_err() {
+        Some(format!("its sidecar ({}) can't be read", l.side_name))
+    } else {
+        None
+    };
+    let mut copies = vec![json!({"id": keep, "folder": kept.folder, "d": details_json(&kept.d), "saved": saved_of(&l)})];
+    let mut others = Vec::new();
+    for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
+        let Ok(o) = look(a, me, id) else { continue };
+        if !o.may_edit || o.read_only.is_some() {
+            continue;
+        }
+        let d = copy_of(&o, id);
+        copies.push(json!({"id": id, "folder": d.folder, "d": details_json(&d.d), "saved": saved_of(&o)}));
+        others.push(d);
+    }
+    let choose: HashMap<Field, String> =
+        v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
+    let shared = sharing::Access::new(&a.store, a.auth, me).folder_people(&kept.folder);
+    let p = if why.is_none() && !others.is_empty() { plan(&kept, &others, &choose, shared) } else { Plan { new: kept.d.clone(), ..Plan::default() } };
+    let added: Vec<Value> = p.added.iter().map(|x| json!({"field": x.field, "from": x.from, "replaced": x.replaced, "count": x.count})).collect();
+    Ok(json!({"copies": copies, "new": details_json(&p.new), "added": added, "say": say(&p.added),
+        "place_withheld": p.place_withheld, "etag": l.etag(), "writable": why.is_none(), "reason": why}))
 }
 
 /// Writes `out` as the kept copy's sidecar (checked against the stat it was read with).
@@ -677,6 +726,17 @@ fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
     Ok((reply, saved))
 }
 
+/// The copies put back are read into the Photos index now, on this thread, before Undo replies,
+/// so the Duplicates list asked straight after shows the group again. Not left to the readers:
+/// on a busy server they can take longer than any wait (card 260: the group was missing after
+/// Undo in Firefox). A copy read before is quick (its hash and thumbnails are known).
+fn index_back(a: &App, back: &[Value]) {
+    let Some(svc) = service(&a.store) else { return };
+    let t = std::time::Instant::now();
+    let n = back.iter().filter_map(|b| b["original"].as_str()).filter(|p| svc.read_now(p)).count();
+    eprintln!("Photos: Undo read {n} copies back into the index in {} ms", t.elapsed().as_millis());
+}
+
 /// Undo: the copies this Keep binned (`binned`, from its reply) come back exactly where they were,
 /// and the details we added are taken out (only fields that still hold our value).
 fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
@@ -689,6 +749,7 @@ fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
             Err(why) => not_back.push(json!({"bin": item["bin"], "error": why})),
         }
     }
+    index_back(a, &back_copies);
     let Some((out, back, left)) = undo_bytes(l.bytes()).map_err(|e| error(409, &format!("The added details couldn't be taken out ({e}).")))? else {
         return Ok((json!({"restored": [], "left": [], "say": "", "etag": l.etag(), "unbinned": back_copies, "not_unbinned": not_back}), None));
     };

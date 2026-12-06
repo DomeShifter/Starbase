@@ -305,6 +305,18 @@ mod imp {
         document().and_then(|d| d.get_element_by_id(VIDEO_ID)).is_some_and(|e| poll(&e, ctx))
     }
 
+    /// Space on the open film: plays it when paused, pauses it when playing.
+    pub fn toggle_play() {
+        let Some(media) = document().and_then(|d| d.get_element_by_id(VIDEO_ID)).and_then(|e| e.dyn_into::<web_sys::HtmlMediaElement>().ok()) else {
+            return;
+        };
+        if media.paused() {
+            let _ = media.play();
+        } else {
+            let _ = media.pause();
+        }
+    }
+
     /// Removes the element and lets go of its film.
     pub fn hide() {
         if let Some(e) = document().and_then(|d| d.get_element_by_id(VIDEO_ID)) {
@@ -335,10 +347,21 @@ mod imp {
     pub fn failed(_ctx: &egui::Context) -> bool {
         false
     }
+    thread_local!(static TOGGLES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+    /// Native builds have no player: count the asks so a test can see Space reached the film.
+    pub fn toggle_play() {
+        TOGGLES.with(|c| c.set(c.get() + 1));
+    }
+    #[cfg(test)]
+    pub fn toggles() -> u32 {
+        TOGGLES.with(|c| c.get())
+    }
 }
 
 pub(super) use imp::hide as hide_video;
-pub(super) use imp::{failed, show};
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) use imp::toggles;
+pub(super) use imp::{failed, show, toggle_play};
 
 /// Takes the film and the moving picture (card 150) off the page.
 pub(super) fn hide() {

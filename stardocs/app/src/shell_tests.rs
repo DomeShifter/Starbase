@@ -1843,3 +1843,45 @@ fn card239_raw_insert_over_a_word_is_a_suggestion_in_suggesting_mode() {
     assert_eq!(p.text, "waterfalls walk at");
     assert!(p.runs.iter().all(|r| r.props.del.is_none() && r.props.ins.is_none()), "undo removes the suggestion");
 }
+
+#[test]
+fn the_shell_settles_with_no_font_pending() {
+    // Card 283: reading the document's fonts must not itself ask for another frame, or the app repaints forever.
+    let mut h = window(1280.0);
+    h.run();
+    h.run();
+    let w = h.state_mut();
+    assert_eq!(w.shell.used_fonts.as_ref().map(|(r, _)| *r), Some(w.app.session.rev()), "the font read is cached at the current revision");
+}
+
+/// Card 282 (D): "Expand comments" shows a card for every comment with an anchor, at any window
+/// width, also when another comment of the file has no range start.
+#[test]
+fn expanded_comments_show_cards_at_1280_and_1920_with_an_unanchored_comment() {
+    for width in [1280.0, 1920.0] {
+        let mut h = window(width);
+        crate::looks::apply(&mut h.state_mut().app);
+        steps(&mut h, 2);
+        type_text(&mut h, "alpha beta gamma delta");
+        let mut ids = Vec::new();
+        for word in ["alpha", "beta", "gamma"] {
+            run(&mut h, "select.text", json!({"text": word}));
+            let app = &mut h.state_mut().app;
+            ids.push(app.run("review.newComment", json!({"text": "A note"})).unwrap()["id"].as_u64().unwrap() as u32);
+            steps(&mut h, 4);
+            let app = &mut h.state_mut().app;
+            wordcraft_ui_egui::canvas::deselect_balloon(app);
+        }
+        // The third comment loses its range start (a file from another program).
+        let extra = ids[2] + 100;
+        let app = &mut h.state_mut().app;
+        let c = app.session.doc.comments[&ids[2]].clone();
+        app.session.doc.comments.insert(extra, c);
+        app.run("caret.docEnd", json!({})).unwrap();
+        steps(&mut h, 4);
+        let app = &h.state().app;
+        assert_eq!(app.comments_beside(), wordcraft_ui_egui::CommentsBeside::Cards);
+        let widths: Vec<f32> = app.canvas.balloon_rects.iter().map(|(_, r)| r.width()).collect();
+        assert!(widths.len() >= 3 && widths.iter().all(|w| *w > 100.0), "{width}: a full card for each anchored comment, {widths:?}");
+    }
+}
