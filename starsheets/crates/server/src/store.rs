@@ -2531,6 +2531,14 @@ impl Store {
     }
 }
 
+/// The walked tree for the full file list ([`Store::list_snapshot`] -> [`Store::list_rows`]).
+pub struct ListSnap {
+    files: Vec<String>,
+    folders: Vec<String>,
+    ids: HashMap<String, String>,
+    folder_ids: Option<Index>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3469,12 +3477,4 @@ mod tests {
         let _ = fs::remove_dir_all(&outside);
         let _ = fs::remove_dir_all(&dir);
     }
-}
-
-/// The walked tree for the full file list ([`Store::list_snapshot`] -> [`Store::list_rows`]).
-pub struct ListSnap {
-    files: Vec<String>,
-    folders: Vec<String>,
-    ids: HashMap<String, String>,
-    folder_ids: Option<Index>,
 }
