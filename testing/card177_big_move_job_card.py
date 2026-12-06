@@ -39,7 +39,7 @@ def run(browser, width, theme, testn):
         name = s.unique("Big")
         import json as _j
         for mnt in (WORK, STUDY):  # the owner gives the two server folders (own bind mounts) to ada, as Settings > Folders does
-            gr = req.post(f"{s.base}/api/server-folders", data=_j.dumps({"path": mnt, "access": "change"}), headers={"Content-Type": "application/json"})
+            gr = req.post(f"{s.base}/api/server-folders", data=_j.dumps({"path": mnt, "access": "change", "to": "ada"}), headers={"Content-Type": "application/json"})
             print("give", mnt, gr.status, gr.text()[:120], flush=True)
         r = req.post(f"{s.base}/api/folders?path={q(WORK)}&name={q(name)}"); assert r.status in (200, 201), r.status
         path = r.json()["path"]

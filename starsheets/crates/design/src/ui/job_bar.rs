@@ -471,7 +471,10 @@ mod tests {
         let (t, retry) = big_move_failure(BigKind::Move, "Big", "Games", "Big keeps changing, so it wasn't moved.", 0);
         assert_eq!((t.as_str(), retry), ("Couldn't move Big: files in it kept changing during the move. Nothing was moved.", true));
         let (t, retry) = big_move_failure(BigKind::Back, "Big", "Games", "Not enough space in x for y (5.2 GB needed, 1.1 GB free).", 5_200_000_000);
-        assert_eq!((t.as_str(), retry), ("Can't undo: there isn't enough free space to put Big back. It needs 5.2 GB and 1.1 GB is free. Big stays in Games.", false));
+        assert_eq!(
+            (t.as_str(), retry),
+            ("Can't undo: there isn't enough free space to put Big back. It needs 5.2 GB and 1.1 GB is free. Big stays in Games.", false)
+        );
     }
 
     #[test]
