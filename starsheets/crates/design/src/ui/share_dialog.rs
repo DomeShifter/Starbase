@@ -91,7 +91,7 @@ impl Kind {
         }
     }
     /// The grey line under a role in its menu.
-    pub fn sub(self, r: Role) -> &'static str {
+    pub fn role_note(self, r: Role) -> &'static str {
         match (self, r) {
             (Kind::Album, Role::Viewer | Role::Commenter) => "See the pictures",
             (Kind::Album, Role::Editor) => "Also add and remove pictures",
@@ -729,7 +729,7 @@ impl ShareDialog {
                                             let words = c.map_or("Remove access", |r| kind.label(r));
                                             let o = ui.selectable_label(role == c && on, words);
                                             if let Some(r) = c {
-                                                ui.label(RichText::new(kind.sub(r)).size(text::NOTE).color(look.dim));
+                                                ui.label(RichText::new(kind.role_note(r)).size(text::NOTE).color(look.dim));
                                             }
                                             out.options.push((p.username.clone(), kind.word(c), o.rect));
                                             if o.clicked() {
