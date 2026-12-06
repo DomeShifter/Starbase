@@ -194,9 +194,16 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
 /// the tooltip layer (Docs paints tooltip text white) must leave these alone, or the accent actions
 /// lose their colour (card 174 verify).
 pub fn is_bar_layer(id: egui::Id) -> bool {
-    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar", "starbase_reconnecting_bar", "starbase_updated_bar", "starbase_moving_bar"]
-        .into_iter()
-        .any(|n| egui::Id::unique(n) == id)
+    [
+        "starbase_message_bar",
+        "starbase_choice_bar",
+        "starbase_offline_bar",
+        "starbase_reconnecting_bar",
+        "starbase_updated_bar",
+        "starbase_moving_bar",
+    ]
+    .into_iter()
+    .any(|n| egui::Id::unique(n) == id)
 }
 
 /// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
