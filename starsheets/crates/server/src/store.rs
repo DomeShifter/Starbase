@@ -557,6 +557,8 @@ thread_local! {
     static GRANT_MOUNTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: how many saves moved the permission count on this thread.
     static SAVES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tests: a whole write stops before removing the old journal, as a crash would (card 276).
+    static CRASH_BEFORE_JOURNAL_DELETE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
@@ -688,11 +690,37 @@ pub fn space_of(relpath: &str) -> &str {
 
 type Index = BTreeMap<String, String>;
 
-/// The append-only journal beside a JSON map file ([`Store::append_json`]).
-fn journal_of(path: &Path) -> PathBuf {
+/// `<file><suffix>` beside a JSON map file.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
     let mut p = path.as_os_str().to_owned();
-    p.push(".add");
+    p.push(suffix);
     PathBuf::from(p)
+}
+
+/// The key under which a journaled map file records its generation ([`Store::append_json`]).
+/// No path or id holds a NUL, and [`Store::load_json`] strips it, so no reader ever sees it.
+const GEN_KEY: &str = "\u{0}gen";
+
+/// The journal generation new lines go to (`<file>.gen`); `None` = never journaled (every file
+/// written by main, and every map nobody appends to).
+fn side_gen(path: &Path) -> Option<u64> {
+    fs::read_to_string(beside(path, ".gen")).ok()?.trim().parse().ok()
+}
+
+fn set_side_gen(path: &Path, generation: u64) -> io::Result<()> {
+    let tmp = beside(path, ".gen.tmp");
+    fs::write(&tmp, generation.to_string())?;
+    fs::rename(&tmp, beside(path, ".gen"))
+}
+
+/// Generation `n`'s append-only journal beside a JSON map file (`<file>.add.<n>`).
+fn journal_at(path: &Path, generation: u64) -> PathBuf {
+    beside(path, &format!(".add.{generation}"))
+}
+
+/// The journal new lines go to now.
+fn journal_of(path: &Path) -> PathBuf {
+    journal_at(path, side_gen(path).unwrap_or(0))
 }
 
 /// Where a Bin item goes back to ([`Store::back_target`]).
@@ -841,8 +869,18 @@ impl Store {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
             .and_then(|v| if let Value::Object(m) = v { Some(m) } else { None })
             .unwrap_or_default();
-        // Entries added since the file was last written whole ([`Self::append_json`]).
-        if let Ok(j) = fs::read(journal_of(path)) {
+        // Entries added since the file was last written whole ([`Self::append_json`]): only the
+        // journals of this file's own generation and later. An older journal is already in the
+        // file; replaying it would put back values changed since (an id moved back to its upload
+        // path, an older "modified by"), so a crash before its removal leaves it unread.
+        let file_gen = m.remove(GEN_KEY).and_then(|v| v.as_u64()).unwrap_or(0);
+        let mut gens = vec![file_gen, file_gen + 1];
+        // Lines go to `<file>.gen`'s journal: newer than both when a file was put back by hand.
+        if let Some(s) = side_gen(path).filter(|s| *s > file_gen + 1) {
+            gens.push(s);
+        }
+        for g in gens {
+            let Ok(j) = fs::read(journal_at(path, g)) else { continue };
             for line in j.split(|b| *b == b'\n') {
                 // A line cut short by a crash mid-write is skipped; the next line starts clean.
                 if let Ok(Value::Array(kv)) = serde_json::from_slice::<Value>(line)
@@ -856,9 +894,10 @@ impl Store {
     }
 
     /// Adds `key: value` to the map saved at `path` by appending one short line to the journal
-    /// beside it (`<file>.add`), instead of reading, parsing and rewriting the whole file (card
-    /// 276: every upload rewrote the 2 MB id list and the 3 MB changed.json in a big library).
-    /// [`Self::load_json`] reads the journal back; the next whole write folds it in and removes it.
+    /// beside it (`<file>.add.<generation>`), instead of reading, parsing and rewriting the whole
+    /// file (card 276: every upload rewrote the 2 MB id list and the 3 MB changed.json in a big
+    /// library). [`Self::load_json`] reads the journal back; the next whole write folds it in,
+    /// starts the next generation and removes it.
     /// Returns true once the journal has grown to a quarter of the file (at least 64 KiB): the
     /// caller then writes the whole map, so each entry still costs the same on average.
     pub(crate) fn append_json(&self, path: &Path, key: &str, value: &Value) -> io::Result<bool> {
@@ -867,7 +906,15 @@ impl Store {
         // The line starts with a newline: a line a crash cut short is ended before this one.
         let mut line = b"\n".to_vec();
         line.extend(serde_json::to_vec(&json!([key, value]))?);
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(journal_of(path))?;
+        // First line ever: generation 0 (the file written by main has none, which reads as 0).
+        let generation = match side_gen(path) {
+            Some(g) => g,
+            None => {
+                set_side_gen(path, 0)?;
+                0
+            }
+        };
+        let mut f = fs::OpenOptions::new().create(true).append(true).open(journal_at(path, generation))?;
         f.write_all(&line)?;
         let journal = f.metadata()?.len();
         let whole = fs::metadata(path).map_or(0, |m| m.len());
@@ -894,15 +941,54 @@ impl Store {
         fs::create_dir_all(self.meta())?;
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(data).unwrap_or_default())?;
+        // A journaled map (card 276) records its generation inside the file, so the file and the
+        // generation whose journal it already holds change in the one rename.
+        let journaled = side_gen(path).filter(|_| data.is_object());
+        let bytes = match (journaled, data) {
+            (Some(n), Value::Object(m)) => {
+                let mut m = m.clone();
+                m.insert(GEN_KEY.into(), json!(n + 1));
+                serde_json::to_vec_pretty(&Value::Object(m))
+            }
+            _ => serde_json::to_vec_pretty(data),
+        };
+        fs::write(&tmp, bytes.unwrap_or_default())?;
+        // Lines from now on go to generation n+1 ([`Self::load_json`] reads both the file's
+        // generation and the next, so a crash between here and the rename loses no line).
+        if let Some(n) = journaled {
+            set_side_gen(path, n + 1)?;
+        }
         // Every saved setting (shares, Locked, extra folders, accounts, the id maps) may change
         // what someone may see: cached permission views built before it are not used again.
         snap::forget(path);
         fs::rename(&tmp, path)?;
-        // The whole map now holds every journal entry (a crash before this line only means the
-        // same entries are read twice, which changes nothing).
-        remove_any(&journal_of(path));
+        // The file now holds every older journal's entries. A crash before they are removed
+        // leaves them on disk but unread: the file's generation is newer, so they are never
+        // replayed over values changed since (tested in store/upload_cost_tests.rs).
+        if let Some(n) = journaled {
+            #[cfg(test)]
+            if CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.get()) {
+                return Ok(());
+            }
+            self.remove_old_journals(path, n + 1);
+        }
         Ok(())
+    }
+
+    /// Removes the journals of generations before `current` (one normally; more after a crash).
+    fn remove_old_journals(&self, path: &Path, current: u64) {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
+        let prefix = format!("{name}.add.");
+        let Ok(dir) = fs::read_dir(path.parent().unwrap_or(Path::new("."))) else { return };
+        for e in dir.flatten() {
+            let file = e.file_name();
+            let Some(g) = file.to_str().and_then(|f| f.strip_prefix(&prefix)).and_then(|g| g.parse::<u64>().ok()) else {
+                continue;
+            };
+            if g < current {
+                remove_any(&e.path());
+            }
+        }
     }
 
     fn read_ids(&self, path: &Path) -> Index {

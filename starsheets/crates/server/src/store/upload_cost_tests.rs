@@ -98,10 +98,11 @@ fn a_crash_mid_burst_loses_no_id_and_lists_none_twice() {
     // Restarted: memory is gone; uploads go on after the cut line.
     snap::forget(&store.index_path());
     let more: Vec<String> = (0..50).map(|i| upload(&store, &format!("b{i}.txt"))).collect();
-    // Killed between writing the whole list and removing the journal: its lines are read again.
-    let journal = fs::read(&j).unwrap();
+    // Killed between writing the whole list and removing the journal: the old journal stays.
+    CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.set(true));
     store.save_index(&store.index()).unwrap();
-    fs::write(&j, journal).unwrap();
+    CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.set(false));
+    assert!(j.exists(), "the simulated crash left the old journal");
     snap::forget(&store.index_path());
     let index = store.index();
     assert_eq!(index.len(), 1_100, "the cut line must not count");
@@ -112,5 +113,72 @@ fn a_crash_mid_burst_loses_no_id_and_lists_none_twice() {
     let up: Vec<&String> = index.values().filter(|p| p.starts_with("ann/Up/")).collect();
     let unique: BTreeSet<&&String> = up.iter().collect();
     assert_eq!((up.len(), unique.len()), (100, 100));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The reviewer's case: upload X (journal X->A), move it to B (whole write X->B), crash before
+/// the old journal is removed. The next load must not replay X->A over X->B.
+#[test]
+fn a_crash_after_a_whole_write_does_not_replay_old_lines_over_newer_values() {
+    let dir = std::env::temp_dir().join(format!("starsheets-upgen-{}", random_hex(6)));
+    let store = Store { root: dir.join("a"), keep: 3, spaces: true };
+    let path = store.meta().join("changed.json");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    assert_eq!(store.load_json(&path)["X"], json!("A"));
+    CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.set(true));
+    store.save_json_unrelated(&path, &json!({"X": "B"})).unwrap();
+    CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.set(false));
+    assert!(journal_at(&path, 0).exists(), "the simulated crash left the old journal");
+    let m = store.load_json(&path);
+    assert_eq!(m["X"], json!("B"), "an old journal line was replayed over a newer value");
+    assert!(!m.contains_key(GEN_KEY), "readers never see the generation");
+    // Lines after the restart go on top; the next whole write removes every older journal.
+    store.append_json(&path, "Y", &json!("C")).unwrap();
+    let m = store.load_json(&path);
+    assert_eq!((m["X"].clone(), m["Y"].clone()), (json!("B"), json!("C")));
+    store.save_json_unrelated(&path, &Value::Object(m)).unwrap();
+    assert!(!journal_at(&path, 0).exists() && !journal_at(&path, 1).exists());
+    assert_eq!(store.load_json(&path).len(), 2);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A crash between starting the next generation and renaming the whole file loses no line.
+#[test]
+fn a_crash_before_the_rename_loses_no_line() {
+    let dir = std::env::temp_dir().join(format!("starsheets-upgen-{}", random_hex(6)));
+    let store = Store { root: dir.join("a"), keep: 3, spaces: true };
+    let path = store.meta().join("changed.json");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    // As write_json does before its rename: the next generation starts, the file is still old.
+    set_side_gen(&path, 1).unwrap();
+    store.append_json(&path, "Y", &json!("B")).unwrap();
+    let m = store.load_json(&path);
+    assert_eq!((m["X"].clone(), m["Y"].clone()), (json!("A"), json!("B")));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A file written by main (no generation, no journal) loads unchanged and starts generation 0.
+#[test]
+fn a_file_from_main_loads_unchanged_and_upgrades() {
+    let dir = std::env::temp_dir().join(format!("starsheets-upgen-{}", random_hex(6)));
+    let store = Store { root: dir.join("a"), keep: 3, spaces: true };
+    let path = store.meta().join("index.json");
+    fs::create_dir_all(store.meta()).unwrap();
+    let main = json!({"aa": "ann/x.txt", "bb": "ann/y.txt"});
+    fs::write(&path, serde_json::to_vec_pretty(&main).unwrap()).unwrap();
+    assert_eq!(Value::Object(store.load_json(&path)), main);
+    // Never journaled: a whole write stays exactly main's format.
+    store.save_json_unrelated(&path, &main).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), serde_json::to_vec_pretty(&main).unwrap());
+    store.append_json(&path, "cc", &json!("ann/z.txt")).unwrap();
+    assert_eq!(side_gen(&path), Some(0));
+    let m = store.load_json(&path);
+    assert_eq!(m.len(), 3);
+    store.save_json_unrelated(&path, &Value::Object(m)).unwrap();
+    assert_eq!(side_gen(&path), Some(1));
+    assert!(!journal_at(&path, 0).exists());
+    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw[GEN_KEY], json!(1));
+    assert_eq!(store.load_json(&path).len(), 3);
     let _ = fs::remove_dir_all(dir);
 }

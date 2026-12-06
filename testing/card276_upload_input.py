@@ -89,8 +89,17 @@ def remote(argv):
             p = os.path.join(d, n)
             open(p, "w").write(f"card 276 upload {stamp} {i}")
             paths.append(p)
-        s.click_text("New")
-        s.wait_for(lambda: "Upload file" in targets(), secs=10)
+        # Open "+ New" with real clicks, retrying as new-button-input.py does (one click right
+        # after the search box closes can land before the bar is ready).
+        ready = lambda: s.snapshot("home.new.menu_open") is True and "Upload file" in targets()
+        for n in range(1, 4):
+            if s.wait_for(ready, secs=1):
+                break
+            s.click_text("New")
+            if s.wait_for(ready, secs=4):
+                break
+            print(br, f"note: New menu try {n} failed", flush=True)
+        check("3 the New menu opens", ready(), "")
         t = time.time()
         s.upload(paths, target="Upload file")
 
