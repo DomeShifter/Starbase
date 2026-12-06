@@ -497,6 +497,7 @@ mod tests {
     /// "Waiting to move" and why, and can still be cancelled. Found by label, clicked like a person.
     #[test]
     fn a_waiting_big_move_says_waiting_to_move_and_can_be_cancelled() {
+        use egui_kittest::kittest::Queryable;
         let bar = big_move_words(BigKind::Move, "waiting", "Trip notes", "Games", 0, 0);
         let mut h = egui_kittest::Harness::builder().with_size(vec2(520.0, 240.0)).build_ui_state(
             move |ui, clicked: &mut bool| {
