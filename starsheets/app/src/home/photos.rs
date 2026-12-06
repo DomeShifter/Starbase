@@ -304,6 +304,9 @@ pub(super) enum Got {
     Error(String),
     /// The album or place list (albums.rs), and one opened.
     Cards(albums::Tab, Json),
+    /// A People read tagged with the change count when it was sent (people_instant.rs): dropped
+    /// if a change came after it.
+    PeopleRead(u32, Box<Got>),
     /// Every picture with a position, for the Places map (map.rs).
     Map(Json),
     /// A person's pictures, for their search chip (search.rs).
@@ -329,6 +332,8 @@ pub(super) enum Got {
     Changed,
     /// A person changed (people.rs): what the opened one is called now.
     PersonIs(Option<String>),
+    /// A change shown at once was refused: the screen goes back, with this message (card 257).
+    PeopleFailed(String, Option<(String, Json, &'static str)>),
     /// A "Same person?" answer was refused (people.rs): the face asked about, the server's words.
     SameRefused(i64, String),
     /// "This is also…" (people_merge.rs): the entries most like one (its id), a merge's answer
@@ -479,6 +484,8 @@ pub(super) struct PhotoMode {
     pub can_disable: bool,
     pub loading: bool,
     pub error: Option<String>,
+    /// A refused change whose reason is temporary: what Retry sends again (card 257).
+    pub people_retry: Option<(String, Json, &'static str)>,
     pub waiting: u64,
     /// The server's note after it repaired the photo index from a copy (card 196).
     pub repaired: Option<String>,
@@ -597,6 +604,7 @@ impl Default for PhotoMode {
             can_disable: false,
             loading: false,
             error: None,
+            people_retry: None,
             waiting: 0,
             repaired: None,
             relist_until: 0.0,
@@ -1026,8 +1034,15 @@ impl PhotoMode {
         let mut got = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
         got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for g in got {
+            let g = match g {
+                Got::PeopleRead(sent, _) if self.alb.ppl.instant.is_stale(sent) => continue,
+                Got::PeopleRead(_, inner) => *inner,
+                g => g,
+            };
             match g {
                 Got::Background(v) => self.bg = v,
+                Got::PeopleRead(..) => {} // unwrapped above
+                Got::Cards(albums::Tab::People, _) if self.alb.ppl.instant.busy() => {}
                 Got::Cards(t, v) => {
                     self.alb.take_cards(t, &v);
                     if t == albums::Tab::Albums {
@@ -1046,6 +1061,7 @@ impl PhotoMode {
                     self.shell.take_described(&q, &v);
                     self.refilter();
                 }
+                Got::Opened(albums::Tab::People, ..) if self.alb.ppl.instant.busy() => {}
                 Got::Opened(t, key, v) => self.take_opened(t, &key, &v),
                 Got::AlbumMembers(key, v) => self.alb.share.take_members(&key, &v),
                 Got::AlbumUsers(v) => self.alb.share.take_users(&v),
@@ -1053,7 +1069,8 @@ impl PhotoMode {
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Looks(f, v) => self.dups.look.take(&f, &v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
-                Got::PersonIs(id) => self.people_changed(ctx, store, id),
+                Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
+                Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
                 Got::SameRefused(face, e) => {
                     self.alb.ppl.answer_refused(face);
                     self.error = Some(e);
@@ -1539,6 +1556,19 @@ impl PhotoMode {
             && house::status_line(ui, house::Status::Error, &e)
         {
             self.error = None;
+            self.people_retry = None;
+        }
+        if self.error.is_some()
+            && self.people_retry.is_some()
+            && {
+                let r = ui.add(house::quiet_with(Some("refresh"), "Retry", false));
+                house::target(ui.ctx(), "people:retry", r.rect);
+                r.clicked()
+            }
+            && let Some((url, body, what)) = self.people_retry.take()
+        {
+            self.error = None;
+            self.people_send(ui.ctx(), store, &url, body, Some(what));
         }
         match self.enabled {
             None => {

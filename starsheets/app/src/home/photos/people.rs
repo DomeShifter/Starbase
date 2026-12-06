@@ -72,6 +72,8 @@ fn face_card(f: &Json) -> Option<FaceCard> {
 mod faces;
 #[path = "people_fix.rs"]
 mod fix;
+#[path = "people_instant.rs"]
+mod instant;
 #[path = "people_merge.rs"]
 mod merge;
 #[path = "people_naming.rs"]
@@ -98,8 +100,13 @@ pub(in crate::home) struct People {
     text: String,
     /// "This is also…": the picker, its confirm and the Undo bar (people_merge.rs).
     pub merge: merge::Merge,
+    /// Changes shown before the server answers (card 257, people_instant.rs).
+    pub instant: instant::Instant,
     /// When the list was last asked for again while models download (seconds, egui time).
     poll: f64,
+    /// Card 257: list reads still to make after a scan ended (the server may still add a group
+    /// a few seconds after its progress says done), see [`People::poll_secs`].
+    tail: u8,
     /// The card whose name is being typed in place on the People list (its id), and whether
     /// the box still needs the keyboard.
     pub editing: Option<String>,
@@ -152,6 +159,14 @@ pub(in crate::home) struct People {
 impl People {
     pub fn take(&mut self, v: &Json) {
         self.got = true;
+        let (was, now) = (scan_count(&self.state).is_some(), scan_count(v).is_some());
+        self.tail = if now {
+            0
+        } else if was {
+            TAIL_READS
+        } else {
+            self.tail.saturating_sub(1)
+        };
         let old = std::mem::take(&mut self.questions);
         self.named = super::albums::cards(v, "people");
         self.groups = super::albums::cards(v, "groups");
@@ -205,7 +220,7 @@ impl People {
                 .map(|c| json!({"id": c.id, "name": c.name, "count": c.count, "face": c.face, "cover": c.cover.as_ref().map(|x| &x.0)}))
                 .collect::<Vec<_>>()
         };
-        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
+        json!({"fix": json!({"anchor": self.fix.anchor, "last": self.fix.last, "note": self.fix.note.as_ref().map(|n| &n.0), "dialog_photos": self.fix.photos, "name": self.fix.name}), "named": c(&self.named), "groups": c(&self.groups), "groups_total": self.groups_total, "groups_want": self.groups_want, "on": self.state["on"], "faces": self.faces.len(), "can_download": self.state["can_download"], "download": self.state["download"], "missing": self.state["missing"].as_array().map_or(0, Vec::len), "progress": self.state["progress"], "editing": self.editing, "merging": self.merge.from.is_some(), "merge": self.merge.test_state(), "instant": self.instant.test_state(), "naming": naming::test_state(&self.named, &self.text, self.editing.as_deref(), self.pick, self.list_above, self.exists.as_ref()), "questions": self.asking().len(), "answered": self.answered.keys().collect::<Vec<_>>(), "same_all": self.same_all, "same": self.same_seen, "unnamed_all": self.unnamed_all, "hidden_open": self.hidden_open, "meta": meta_line(self.named.len(), self.groups_total), "hidden_tiles": mark_groups(&self.ignored).len() + mark_groups(&self.notfaces).len(), "selected": self.selected.iter().collect::<Vec<_>>(), "confirm": self.confirm.as_ref().map(Vec::len), "ignored": self.ignored.iter().map(|f| f.face).collect::<Vec<_>>(), "notfaces": self.notfaces.iter().map(|f| f.face).collect::<Vec<_>>(), "ignored_count": self.state["ignored_count"], "notfaces_count": self.state["notfaces_count"], "assigning": self.assign, "marked_open": self.marked_open, "ignored_tiles": mark_groups(&self.ignored).iter().map(Vec::len).collect::<Vec<_>>(), "notface_tiles": mark_groups(&self.notfaces).iter().map(Vec::len).collect::<Vec<_>>(), "picking": self.picking, "many": self.many.test_state(), "off_page": off_page(&self.state), "view": self.view().word(), "scan": scan_words(&self.state), "page": self.pages.test_state()})
     }
 
     /// Which page People shows: loading, off, empty or the list (card 182 frames 7.3-7.5).
@@ -213,6 +228,18 @@ impl People {
     fn view(&self) -> PeopleView {
         let any = !self.named.is_empty() || !self.groups.is_empty() || !self.ignored.is_empty() || !self.notfaces.is_empty();
         people_view(&self.state, any)
+    }
+
+    /// Card 257: how often an open People page asks for the list again, so it keeps up with the
+    /// server without a reload: the off page (someone may turn recognition on elsewhere) and the
+    /// empty page now and then, every page while a scan runs and for a few reads after it ends.
+    fn poll_secs(&self, view: PeopleView) -> Option<f64> {
+        match view {
+            PeopleView::Off | PeopleView::Empty => Some(QUIET_POLL),
+            _ if self.state.is_null() => None,
+            _ if scan_count(&self.state).is_some() || self.tail > 0 => Some(2.0),
+            _ => None,
+        }
     }
 
     /// A "Same person?" answer goes out: its box goes at once (and stays gone).
@@ -319,7 +346,8 @@ impl PhotoMode {
                 args.push(format!("questions={qwant}"));
             }
             let url = if args.is_empty() { "api/photos/people".to_string() } else { format!("api/photos/people?{}", args.join("&")) };
-            super::albums::get(ctx, store, &self.library_inbox, &url, |v| Got::Cards(Tab::People, v));
+            let sent = self.alb.ppl.instant.era();
+            super::albums::get(ctx, store, &self.library_inbox, &url, move |v| Got::PeopleRead(sent, Box::new(Got::Cards(Tab::People, v))));
         }
     }
 
@@ -329,12 +357,57 @@ impl PhotoMode {
         self.people_boot(ctx, store);
         if let (Some(id), Some(c)) = (id, self.alb.open.as_mut()) {
             c.id = id.clone();
-            super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}"), move |v| Got::Opened(Tab::People, id, v));
+            let sent = self.alb.ppl.instant.era();
+            super::albums::get(ctx, store, &self.library_inbox, &format!("api/photos/people/{id}"), move |v| {
+                Got::PeopleRead(sent, Box::new(Got::Opened(Tab::People, id, v)))
+            });
         }
     }
 
+    /// Called before a change is shown at once: keeps the screen as it was, to undo a refusal.
+    pub(super) fn instant_begin(&mut self) {
+        let open = self.alb.open.clone();
+        let ppl = &mut self.alb.ppl;
+        ppl.instant.begin(|| instant::Snap { named: ppl.named.clone(), groups: ppl.groups.clone(), open });
+    }
+
+    /// A shown-at-once call answered: the last one reads the server's state (after putting the
+    /// screen back, with a message, if one was refused).
+    pub(super) fn people_settled(
+        &mut self,
+        ctx: &egui::Context,
+        store: &Backend,
+        err: Option<String>,
+        id: Option<String>,
+        retry: Option<(String, Json, &'static str)>,
+    ) {
+        let Some((instant::Settled::Done(msg), snap)) = self.alb.ppl.instant.answer(err) else { return };
+        let mut id = id;
+        if let Some(s) = snap {
+            self.alb.ppl.named = s.named;
+            self.alb.ppl.groups = s.groups;
+            if self.alb.open.is_some() {
+                self.alb.open = s.open;
+            }
+            id = self.alb.open.as_ref().map(|c| c.id.clone());
+        }
+        if msg.is_some() {
+            self.error = msg;
+            self.people_retry = retry;
+        }
+        self.people_changed(ctx, store, id);
+    }
+
     fn people_post(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json) {
-        let (inbox, ctx2) = (self.library_inbox.clone(), ctx.clone());
+        self.people_send(ctx, store, url, body, None);
+    }
+
+    /// `what` (e.g. "save that name"): the change is shown at once; a refusal puts it back.
+    pub(super) fn people_send(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json, what: Option<&'static str>) {
+        if what.is_some() {
+            self.instant_begin();
+        }
+        let (inbox, ctx2, url2, body2) = (self.library_inbox.clone(), ctx.clone(), url.to_string(), body.clone());
         store.call(
             ctx,
             Method::Post,
@@ -348,13 +421,26 @@ impl PhotoMode {
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Got::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                        Self::refused(
+                            what,
+                            v["error"].as_str().map_or(format!("The server said {s}."), str::to_string),
+                            (s >= 500).then_some((url2.as_str(), &body2)),
+                        )
                     }
-                    Err(e) => Got::Error(e),
+                    Err(e) => Self::refused(what, e, Some((url2.as_str(), &body2))),
                 };
                 PhotoMode::push(&inbox, &ctx2, g);
             }),
         );
+    }
+
+    /// A refused call: an undo-and-say for a change shown at once, else the plain error.
+    /// `temp`: the reason is temporary (network or server error), so a Retry is offered.
+    pub(super) fn refused(what: Option<&'static str>, why: String, temp: Option<(&str, &Json)>) -> Got {
+        match what {
+            Some(w) => Got::PeopleFailed(instant::failed_words(w, &why), temp.map(|(u, b)| (u.to_string(), b.clone(), w))),
+            None => Got::Error(why),
+        }
     }
 
     /// A round face from picture `id` (content tag `v`), box `bx`, centred at `c`. With the face's
@@ -647,6 +733,19 @@ impl PhotoMode {
             && house::status_line(ui, house::Status::Error, &e)
         {
             self.error = None;
+            self.people_retry = None;
+        }
+        if self.error.is_some()
+            && self.people_retry.is_some()
+            && {
+                let r = ui.add(house::quiet_with(Some("refresh"), "Retry", false));
+                house::target(ui.ctx(), "people:retry", r.rect);
+                r.clicked()
+            }
+            && let Some((url, body, what)) = self.people_retry.take()
+        {
+            self.error = None;
+            self.people_send(&ctx, store, &url, body, Some(what));
         }
         self.merge_ui(&ctx, store);
         self.exists_ui(&ctx, store);
@@ -663,10 +762,10 @@ impl PhotoMode {
         if !st.is_null() {
             self.people_working_quiet(ui, &ctx, &st, view);
         }
+        if let Some(secs) = self.alb.ppl.poll_secs(view) {
+            self.people_poll(ui, secs);
+        }
         if view != PeopleView::List {
-            if view == PeopleView::Empty {
-                self.people_poll(ui, 5.0);
-            }
             match states_ui(ui, view, &st, cfg!(target_arch = "wasm32")) {
                 Some(StateClick::Settings) => {
                     #[cfg(target_arch = "wasm32")]
@@ -1429,6 +1528,11 @@ impl PeopleView {
     }
 }
 
+/// Card 257: list reads after a scan ends (2 s apart: about 10 s), and how often the off and
+/// empty pages ask again.
+const TAIL_READS: u8 = 5;
+const QUIET_POLL: f64 = 5.0;
+
 /// The page for the face state `st` (`Json::Null` = not read yet) and whether any person,
 /// group or marked face is in the list.
 fn people_view(st: &Json, any: bool) -> PeopleView {
@@ -1855,5 +1959,37 @@ mod tests {
         assert_eq!(tiles.iter().map(Vec::len).collect::<Vec<_>>(), [8, 1, 1, 1]);
         assert_eq!(tiles[0].iter().map(|x| x.face).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert!(mark_groups(&[]).is_empty());
+    }
+    /// Card 257: the server's list with `groups` unnamed groups, recognition `on`, the scan at `done` of 20.
+    fn served(on: bool, done: u64, groups: usize) -> Json {
+        let g: Vec<Json> = (0..groups).map(|n| json!({"id": format!("g{n}"), "name": "", "count": 2})).collect();
+        json!({"on": on, "progress": {"done": done, "all": 20, "recheck": {"done": 0, "all": 0}}, "people": [], "groups": g})
+    }
+
+    #[test]
+    fn a_group_added_after_the_scan_says_done_still_shows() {
+        let mut p = People::default();
+        p.take(&served(true, 12, 6));
+        assert_eq!(p.poll_secs(p.view()), Some(2.0));
+        p.take(&served(true, 20, 18)); // the read that says done: the page keeps asking
+        assert_eq!(p.poll_secs(p.view()), Some(2.0), "a read after done");
+        p.take(&served(true, 20, 19)); // the server grouped one more 2.4 s later
+        assert_eq!(p.groups.len(), 19);
+        for _ in 0..TAIL_READS {
+            p.take(&served(true, 20, 19));
+        }
+        assert_eq!(p.poll_secs(p.view()), None, "stops once the tail is read");
+    }
+
+    #[test]
+    fn a_page_opened_while_recognition_is_off_shows_people_once_it_is_on() {
+        let mut p = People::default();
+        assert_eq!(p.poll_secs(p.view()), None, "the first read is still on its way");
+        p.take(&served(false, 0, 0));
+        assert_eq!(p.view(), PeopleView::Off);
+        assert_eq!(p.poll_secs(PeopleView::Off), Some(QUIET_POLL), "the off page asks again");
+        p.take(&served(true, 3, 2)); // turned on elsewhere, scan running
+        assert_eq!((p.view(), p.groups.len()), (PeopleView::List, 2));
+        assert_eq!(p.poll_secs(p.view()), Some(2.0));
     }
 }

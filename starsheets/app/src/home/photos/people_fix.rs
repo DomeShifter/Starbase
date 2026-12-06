@@ -38,6 +38,14 @@ pub enum Job {
 }
 
 impl Job {
+    fn fail_words(self) -> &'static str {
+        match self {
+            Job::Remove => "take those faces out",
+            Job::Hide => "hide those faces",
+            Job::NotFace => "mark those as not faces",
+            Job::Confirm => "confirm those faces",
+        }
+    }
     fn act(self) -> &'static str {
         match self {
             Job::Remove => "remove",
@@ -116,13 +124,25 @@ impl PhotoMode {
         let chunks: Vec<&[i64]> = ids.chunks(CHUNK).collect();
         for part in &chunks {
             let body = if job == Job::Remove { remove_body("faces", json!(part), name) } else { json!({ "faces": part }) };
-            self.fix_post(ctx, store, &url, body);
+            self.fix_post(ctx, store, &url, body, Some(job.fail_words()));
         }
         self.alb.ppl.fix.last = json!({"act": job.act(), "faces": ids, "chunks": chunks.len(), "name": name.trim()});
         let ppl = &mut self.alb.ppl;
         ppl.selected.clear();
         ppl.picking = false;
         ppl.faces.retain(|f| !ids.contains(&f.face));
+        if job != Job::Confirm {
+            // Shown at once: the counts drop by the faces taken out (the answer puts the true ones).
+            let gone = ids.len() as u64;
+            ppl.pages.lessen(ids.len());
+            for p in ppl.named.iter_mut().chain(ppl.groups.iter_mut()).filter(|p| p.id == c.id) {
+                p.count = p.count.saturating_sub(gone);
+            }
+            if let Some(o) = self.alb.open.as_mut().filter(|o| o.id == c.id) {
+                o.count = o.count.saturating_sub(gone);
+            }
+        }
+        let ppl = &mut self.alb.ppl;
         ppl.pages.drop_faces(&ids);
         let undo = c.id.starts_with('p').then(|| (c.id.clone(), ids.clone()));
         ppl.fix.undo_act = if job == Job::Confirm { "unconfirm" } else { "take" };
@@ -133,7 +153,7 @@ impl PhotoMode {
     pub(super) fn confirm_all(&mut self, ctx: &egui::Context, store: &Backend, c: &Card) {
         self.alb.ppl.fix.gone.lock().map(|mut g| g.clear()).ok();
         let n = self.alb.ppl.pages.to_check;
-        self.fix_post(ctx, store, &format!("api/photos/people/{}/confirm", c.id), json!({"all": true}));
+        self.fix_post(ctx, store, &format!("api/photos/people/{}/confirm", c.id), json!({"all": true}), Some("confirm those faces"));
         let ppl = &mut self.alb.ppl;
         ppl.fix.last = json!({"act": "confirm", "all": true});
         ppl.selected.clear();
@@ -150,7 +170,7 @@ impl PhotoMode {
         self.alb.ppl.fix.gone.lock().map(|mut g| g.clear()).ok();
         let url = format!("api/photos/people/{}/remove", c.id);
         for part in pics.chunks(CHUNK) {
-            self.fix_post(ctx, store, &url, remove_body("photos", json!(part), name));
+            self.fix_post(ctx, store, &url, remove_body("photos", json!(part), name), Some("take them out"));
         }
         self.alb.ppl.fix.last = json!({"act": "remove", "photos": pics, "name": name.trim()});
         self.alb.selected.clear();
@@ -165,8 +185,12 @@ impl PhotoMode {
     }
 
     /// A fixing call: its answer's faces are kept for Undo; then the page reads itself again.
-    fn fix_post(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json) {
-        let (inbox, ctx2, gone) = (self.library_inbox.clone(), ctx.clone(), self.alb.ppl.fix.gone.clone());
+    fn fix_post(&mut self, ctx: &egui::Context, store: &Backend, url: &str, body: Json, what: Option<&'static str>) {
+        if what.is_some() {
+            self.instant_begin();
+        }
+        let (inbox, ctx2, gone, url2, body2) =
+            (self.library_inbox.clone(), ctx.clone(), self.alb.ppl.fix.gone.clone(), url.to_string(), body.clone());
         store.call(
             ctx,
             Method::Post,
@@ -183,9 +207,13 @@ impl PhotoMode {
                     }
                     Ok((s, b)) => {
                         let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                        Got::Error(v["error"].as_str().map_or(format!("The server said {s}."), str::to_string))
+                        PhotoMode::refused(
+                            what,
+                            v["error"].as_str().map_or(format!("The server said {s}."), str::to_string),
+                            (s >= 500).then_some((url2.as_str(), &body2)),
+                        )
                     }
-                    Err(e) => Got::Error(e),
+                    Err(e) => PhotoMode::refused(what, e, Some((url2.as_str(), &body2))),
                 };
                 PhotoMode::push(&inbox, &ctx2, g);
             }),
@@ -206,7 +234,7 @@ impl PhotoMode {
                 ids = self.alb.ppl.fix.gone.lock().map(|g| g.clone()).unwrap_or_default();
             }
             for part in ids.chunks(CHUNK) {
-                self.fix_post(ctx, store, &format!("api/photos/people/{person}/{}", self.alb.ppl.fix.undo_act), json!({ "faces": part }));
+                self.fix_post(ctx, store, &format!("api/photos/people/{person}/{}", self.alb.ppl.fix.undo_act), json!({ "faces": part }), None);
             }
             self.alb.ppl.fix.last = json!({"act": self.alb.ppl.fix.undo_act, "faces": ids});
             self.alb.ppl.pages.open(&person);
