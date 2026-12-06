@@ -40,6 +40,7 @@ pub(super) struct BigJob {
     pub bytes: u64,
     pub done: u64,
     pub message: String,
+    #[allow(dead_code)] // read by the test snapshot only
     pub reloaded: bool,
     pub polling: bool,
     pub next_poll: f64,
