@@ -2867,7 +2867,7 @@ mod card200_top_bar_tests {
 
     fn top(photos: bool, width: f32) -> (super::header::TopShown, serde_json::Value) {
         let size = egui::vec2(width, super::TOP);
-        let mut h = egui_kittest::Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
+        let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(
             move |ui, home: &mut Home| {
                 egui::Frame::NONE
                     .inner_margin(egui::Margin::symmetric(16, 0))
