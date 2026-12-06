@@ -959,10 +959,8 @@ impl Home {
             };
             let (r, resp) = item_slot(ui, vec2(w, ROW), &item);
             let p = ui.painter().clone();
-            if self.selected.contains(&item) {
-                p.rect_filled(r, 6, house::SELECTED);
-            } else if resp.hovered() {
-                p.rect_filled(r, 6, theme::menu_hover());
+            if let Some(fill) = list_row_fill(self.selected.contains(&item), resp.hovered()) {
+                p.rect_filled(r, 6, fill);
             }
             let icon_rect = Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(20.0, 20.0));
             match &item {
@@ -1281,6 +1279,18 @@ pub(super) fn opens_as(name: &str) -> Opens {
 }
 
 /// One row of the list view: a folder or a file, as it is shown.
+/// A list row's background: the selected colour (dark in the dark look, so the grey text stays
+/// readable on it), the hover colour, or none. Card 285.
+pub(super) fn list_row_fill(selected: bool, hovered: bool) -> Option<egui::Color32> {
+    if selected {
+        Some(theme::drive_selection())
+    } else if hovered {
+        Some(theme::menu_hover())
+    } else {
+        None
+    }
+}
+
 struct ListRow {
     item: Item,
     name: String,
@@ -1739,4 +1749,41 @@ fn item_slot(ui: &mut Ui, size: egui::Vec2, item: &Item) -> (Rect, egui::Respons
         Item::File(id) => (false, id.clone()),
     };
     (r, ui.interact(r, ui.scope_id().with(("home_item", key)), Sense::click_and_drag()))
+}
+
+#[cfg(test)]
+mod list_row_contrast_tests {
+    use super::*;
+
+    /// WCAG contrast ratio of two colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let lum = |c: egui::Color32| {
+            let ch = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Card 285: every row state, both looks: the name (text) and the owner/date/type/size
+    /// columns (dim text) are readable (4.5:1) on the row's own background.
+    #[test]
+    fn every_list_row_state_keeps_its_text_readable_in_both_looks() {
+        for dark in [false, true] {
+            crate::theme::set_photo_dark(dark);
+            let page = if dark { crate::theme::card() } else { egui::Color32::WHITE };
+            // normal, hover, selected, selected + hover (the cursor over a selected row).
+            for (selected, hovered) in [(false, false), (false, true), (true, false), (true, true)] {
+                let bg = list_row_fill(selected, hovered).unwrap_or(page);
+                for (name, text) in [("text", theme::text()), ("dim text", theme::text_dim())] {
+                    let c = contrast(text, bg);
+                    assert!(c >= 4.5, "dark={dark} selected={selected} hovered={hovered}: {name} is {c:.2}:1 on the row");
+                }
+            }
+        }
+        crate::theme::set_photo_dark(false);
+    }
 }
