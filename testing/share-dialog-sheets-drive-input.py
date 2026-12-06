@@ -6,6 +6,7 @@ Chromium + Firefox 1280x800 and 960x720.
     python3 testing/share-dialog-sheets-drive-input.py --testn <n> [--browser chromium|firefox] [--shots DIR]
 Runs itself on CT105 (ships with starbase_ui.py). Every missing value FAILS."""
 import json, os, subprocess, sys, time
+NEEDS = {"seed": None, "features": ["ml"]}
 sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.claude/tools")))
 import starbase_ui as U  # noqa: E402
 
@@ -77,13 +78,14 @@ def run(browser, size):
     tag = f"{browser}-{w}x{h}"
     nm = f"Sh159b{int(time.time()) % 100000}"
     with U.Session(browser, testn=TESTN, outdir=f"shots/{tag}") as s:
-        s.sign_in("ada")
-        for u in PEOPLE:
-            api(s, "POST", "api/users", {"username": u, "name": u.capitalize() + " Test", "password": u + "password1"})
-        s.pg.set_viewport_size({"width": w, "height": h})
-        s.pg.request.post(f"{s.base}/api/files?folder=&name={nm}.txt&as_is=1", data=b"hi")
-        fol = s.pg.request.post(f"{s.base}/api/folders?name={nm}F").json()["path"]
-        s.open("drive"); assert s.wait_text(f"item:{nm}.txt", 30), "file not listed"
+        with s.setup():
+            s.sign_in("ada")
+            for u in PEOPLE:
+                api(s, "POST", "api/users", {"username": u, "name": u.capitalize() + " Test", "password": u + "password1"})
+            s.pg.set_viewport_size({"width": w, "height": h})
+            s.pg.request.post(f"{s.base}/api/files?folder=&name={nm}.txt&as_is=1", data=b"hi")
+            fol = s.pg.request.post(f"{s.base}/api/folders?name={nm}F").json()["path"]
+            s.open("drive"); assert s.wait_text(f"item:{nm}.txt", 30), "file not listed"
         # file: tick + Done + Undo
         open_share(s, f"item:{nm}.txt"); s.shot("1-file")
         fid = dlg(s).get("fileId") or None
