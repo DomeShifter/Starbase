@@ -61,12 +61,8 @@ fn people(album: &Json, users: &Json, me: &str) -> (Vec<SharePerson>, Vec<ShareP
         role,
         you: !me.is_empty() && p["username"].as_str() == Some(me),
     };
-    let with: Vec<SharePerson> = album["members"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|m| person(m, Some(Role::or_viewer(m["role"].as_str()))))
-        .collect();
+    let with: Vec<SharePerson> =
+        album["members"].as_array().into_iter().flatten().map(|m| person(m, Some(Role::or_viewer(m["role"].as_str())))).collect();
     let owner = with.first().map(|p| p.username.clone()).unwrap_or_default();
     let everyone = users.as_array().into_iter().flatten().map(|u| person(u, None)).collect();
     (with, everyone, owner, Role::or_viewer(album["role"].as_str()))
@@ -82,11 +78,8 @@ fn to_send(d: &ShareDialog, album: &Json) -> Json {
             names.push(p.username.clone());
         }
     }
-    let list: Vec<Json> = names
-        .iter()
-        .filter(|u| **u != owner && d.ticked(u))
-        .filter_map(|u| d.shown_role(u).map(|r| json!([u, Kind::Album.word(Some(r))])))
-        .collect();
+    let list: Vec<Json> =
+        names.iter().filter(|u| **u != owner && d.ticked(u)).filter_map(|u| d.shown_role(u).map(|r| json!([u, Kind::Album.word(Some(r))]))).collect();
     json!({ "members": list })
 }
 
@@ -194,7 +187,8 @@ impl AlbumShare {
                 post_get(ctx, store, inbox, &format!("api/photos/albums/{}/members", album_path(&key)), members, move |_| Got::AlbumShared(key));
             }
             Some(ShareEvent::Retry) => {
-                *self = AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &d_name(&self.dialog))), key: self.key.clone(), ..AlbumShare::default() };
+                *self =
+                    AlbumShare { dialog: Some(ShareDialog::new(Kind::Album, &d_name(&self.dialog))), key: self.key.clone(), ..AlbumShare::default() };
                 self.fetch(ctx, store, inbox);
             }
             Some(ShareEvent::CopyLink) => {
