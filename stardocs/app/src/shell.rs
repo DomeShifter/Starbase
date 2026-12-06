@@ -622,7 +622,7 @@ pub struct Shell {
     pub(crate) synonyms: crate::synonyms::Synonyms,
     fonts: Option<Vec<String>>,
     /// Fonts the document uses that this app maps to stand-ins, with the revision they were read at (card 283).
-    used_fonts: Option<(u64, Vec<String>)>,
+    pub(crate) used_fonts: Option<(u64, Vec<String>)>,
     /// The title being typed over (server documents: the file's name).
     renaming: Option<String>,
     /// The top bar's save state and its word, for the test hook (card #51).
@@ -1713,7 +1713,8 @@ impl Shell {
         if self.used_fonts.as_ref().map(|(r, _)| *r) != Some(rev) {
             let used = app.run("font.missing", json!({})).ok().and_then(|v| v.get("missing").and_then(Value::as_array).cloned()).unwrap_or_default();
             let names = used.iter().filter_map(|m| m.get("font").and_then(Value::as_str).map(str::to_string)).collect();
-            self.used_fonts = Some((rev, names));
+            // The revision is read again after the call: a read that bumped it would otherwise be repeated (and repainted) every frame.
+            self.used_fonts = Some((app.session.rev(), names));
         }
         let used: Vec<String> = self.used_fonts.as_ref().map(|(_, n)| n.clone()).unwrap_or_default();
         let tools = std::cell::RefCell::new(Tools { app, cur: &cur, fonts: &fonts, used: &used, custom: &mut self.custom });

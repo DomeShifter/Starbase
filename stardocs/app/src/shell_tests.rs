@@ -1843,3 +1843,13 @@ fn card239_raw_insert_over_a_word_is_a_suggestion_in_suggesting_mode() {
     assert_eq!(p.text, "waterfalls walk at");
     assert!(p.runs.iter().all(|r| r.props.del.is_none() && r.props.ins.is_none()), "undo removes the suggestion");
 }
+
+#[test]
+fn the_shell_settles_with_no_font_pending() {
+    // Card 283: reading the document's fonts must not itself ask for another frame, or the app repaints forever.
+    let mut h = window(1280.0);
+    h.run();
+    h.run();
+    let w = h.state_mut();
+    assert_eq!(w.shell.used_fonts.as_ref().map(|(r, _)| *r), Some(w.app.session.rev()), "the font read is cached at the current revision");
+}
