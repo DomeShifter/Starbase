@@ -123,6 +123,10 @@ struct State {
     /// in read-only mode once (`view_applied`).
     view_only: bool,
     view_applied: bool,
+    /// Card 177 B4: the folder this document is in is being moved: read-only until it ends.
+    moving: bool,
+    moving_applied: bool,
+    moving_asked: f64,
     /// The signed-in person may comment on this document but not change it (a commenter): the
     /// editor is kept in WordCraft's Commenting state (`view.commenting`, fork change StarDocs
     /// 0010), and the server keeps a save only if its text is unchanged.
@@ -236,6 +240,7 @@ impl Link {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 // A missing role word keeps the document editable (the server checks saves).
+                link.state.borrow_mut().moving = v["moving"].as_bool().unwrap_or(false);
                 let role = v["you"].as_str().map_or(starbase_design::Role::Owner, starbase_design::Role::of_item);
                 match role {
                     starbase_design::Role::Viewer => link.state.borrow_mut().view_only = true,
@@ -261,6 +266,11 @@ impl Link {
     /// Whether the signed-in person may only view this document.
     pub fn view_only(&self) -> bool {
         self.state.borrow().view_only
+    }
+
+    /// Card 177 B4: the document's folder is being moved (the band shows, nothing can change).
+    pub fn moving(&self) -> bool {
+        self.state.borrow().moving
     }
 
     /// Whether the signed-in person may only comment on this document.
@@ -556,6 +566,29 @@ impl Link {
             app.session.dirty = false;
             self.state.borrow_mut().dirty_since = None;
             return;
+        }
+        // Card 177 B4: the folder is being moved: read-only (typing refused) until it ends; asked
+        // again every 10 s only while it is moving (no polling otherwise).
+        let (moving, moving_was, ask) = {
+            let mut s = self.state.borrow_mut();
+            let was = s.moving_applied;
+            s.moving_applied = s.moving;
+            let ask = s.moving && t - s.moving_asked >= 10_000.0;
+            if ask {
+                s.moving_asked = t;
+            }
+            (s.moving, was, ask)
+        };
+        if ask && let Some(id) = self.id() {
+            self.ask_role(&id);
+        }
+        if moving {
+            if !app.session.view.viewing {
+                crate::shell::set_mode(app, crate::shell::Mode::Viewing);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(10));
+        } else if moving_was && !self.view_only() {
+            crate::shell::set_mode(app, crate::shell::Mode::Editing);
         }
         if was_applied && !self.view_only() {
             crate::shell::set_mode(app, crate::shell::Mode::Editing);

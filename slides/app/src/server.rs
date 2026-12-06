@@ -86,6 +86,9 @@ struct State {
     /// Who is signed in: name, username, avatar colour (for the account button).
     me: Option<(String, String, String)>,
     view_only: bool,
+    /// Card 177 B4: the folder is being moved (read-only, band shown); asked again every 10 s only meanwhile.
+    moving: bool,
+    moving_asked: f64,
     /// The server says this person may only comment (or view): Share is greyed for them.
     cannot_change: bool,
     /// Files read from the server, waiting to open in the app on the next frame.
@@ -166,6 +169,7 @@ impl Link {
             if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let you = v["you"].as_str().unwrap_or("view");
+                link.state.borrow_mut().moving = v["moving"].as_bool().unwrap_or(false);
                 if !starbase_design::Role::or_viewer(Some(you)).can_edit() {
                     link.state.borrow_mut().view_only = true;
                 }
@@ -362,6 +366,20 @@ impl Link {
     /// left alone for a moment, and failed saves tried again.
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
         let t = now();
+        let ask = {
+            let mut s = self.state.borrow_mut();
+            let ask = s.moving && t - s.moving_asked >= 10_000.0;
+            if ask {
+                s.moving_asked = t;
+            }
+            if s.moving {
+                ctx.request_repaint_after(std::time::Duration::from_secs(10));
+            }
+            ask
+        };
+        if ask && let Some(id) = self.state.borrow().id.clone() {
+            self.ask_role(&id);
+        }
         let again = {
             let mut s = self.state.borrow_mut();
             match &s.retry {
@@ -445,7 +463,8 @@ impl Link {
     }
 
     fn view_only_now(&self) -> bool {
-        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
+        let s = self.state.borrow();
+        s.view_only || s.moving || self.dialogs.borrow().1.previewing()
     }
 
     /// One save: the file itself, or (changed elsewhere) a kept copy. A failed save hands its
@@ -596,8 +615,13 @@ impl crate::shell::Drive for Link {
     }
 
     fn view_only(&self) -> bool {
-        // An older version on screen is read only (card 151).
-        self.state.borrow().view_only || self.dialogs.borrow().1.previewing()
+        // An older version on screen is read only (card 151), and so is a file being moved (card 177).
+        let s = self.state.borrow();
+        s.view_only || s.moving || self.dialogs.borrow().1.previewing()
+    }
+
+    fn moving(&self) -> bool {
+        self.state.borrow().moving
     }
 
     fn can_change(&self) -> bool {
