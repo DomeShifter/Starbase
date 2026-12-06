@@ -135,7 +135,12 @@ pub enum Act {
     Cancel,
     /// Close the spell menu.
     Close,
-    Replace { block: usize, from: usize, to: usize, with: String },
+    Replace {
+        block: usize,
+        from: usize,
+        to: usize,
+        with: String,
+    },
 }
 
 /// The Ctrl+K / Edit form.
@@ -242,7 +247,15 @@ fn area(ctx: &egui::Context, id: (&str, &str), pos: Pos2, add: impl FnOnce(&mut 
 }
 
 /// Draws the spell menu. Returns its rect and what was picked (text to put in, or a word list change).
-pub fn spell_menu_ui(ctx: &egui::Context, look: &Look, salt: &str, m: &SpellMenu, hook: &SpellHook, acts: &mut Vec<Act>, targets: &mut Vec<(String, Rect)>) -> Rect {
+pub fn spell_menu_ui(
+    ctx: &egui::Context,
+    look: &Look,
+    salt: &str,
+    m: &SpellMenu,
+    hook: &SpellHook,
+    acts: &mut Vec<Act>,
+    targets: &mut Vec<(String, Rect)>,
+) -> Rect {
     area(ctx, ("rich_note_spell", salt), m.pos + vec2(0.0, 4.0), |ui| {
         egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(0, 8)).show(ui, |ui| {
             ui.set_width(220.0);
@@ -289,7 +302,16 @@ pub const FORM_H: f32 = 170.0;
 /// The chip for the link under the caret: address, Open, Edit, then (after a divider) a muted
 /// "Remove link". Returns its rect; target names are `link-chip`, `link-open`, `link-edit`,
 /// `link-remove`.
-pub fn chip_ui(ctx: &egui::Context, look: &Look, salt: &str, s: &LinkSpan, at: (Pos2, f32), acts: &mut Vec<Act>, edit: &mut bool, targets: &mut Vec<(String, Rect)>) -> Rect {
+pub fn chip_ui(
+    ctx: &egui::Context,
+    look: &Look,
+    salt: &str,
+    s: &LinkSpan,
+    at: (Pos2, f32),
+    acts: &mut Vec<Act>,
+    edit: &mut bool,
+    targets: &mut Vec<(String, Rect)>,
+) -> Rect {
     let (pos, width) = at;
     let rect = area(ctx, ("rich_note_chip", salt), pos, |ui| {
         egui::Frame::popup(ui.style()).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
@@ -311,7 +333,9 @@ pub fn chip_ui(ctx: &egui::Context, look: &Look, salt: &str, s: &LinkSpan, at: (
                 let x = ui.cursor().left();
                 ui.painter().vline(x, ui.max_rect().y_range(), Stroke::new(1.0, look.edge));
                 ui.add_space(4.0);
-                let r = ui.add(egui::Button::new(RichText::new("Remove link").color(look.dim).size(13.0)).frame(false)).on_hover_text("Keep the words, take the link off (Ctrl+Z undoes it)");
+                let r = ui
+                    .add(egui::Button::new(RichText::new("Remove link").color(look.dim).size(13.0)).frame(false))
+                    .on_hover_text("Keep the words, take the link off (Ctrl+Z undoes it)");
                 targets.push(("link-remove".into(), r.rect));
                 if r.clicked() {
                     acts.push(Act::Remove(s.clone()));
@@ -325,7 +349,15 @@ pub fn chip_ui(ctx: &egui::Context, look: &Look, salt: &str, s: &LinkSpan, at: (
 
 /// The form: Text, Address, Apply / Cancel. Fields are targets `link-text`, `link-url`, buttons
 /// `link-apply`, `link-cancel`.
-pub fn form_ui(ctx: &egui::Context, look: &Look, salt: &str, f: &mut Form, at: (Pos2, f32), acts: &mut Vec<Act>, targets: &mut Vec<(String, Rect)>) -> Rect {
+pub fn form_ui(
+    ctx: &egui::Context,
+    look: &Look,
+    salt: &str,
+    f: &mut Form,
+    at: (Pos2, f32),
+    acts: &mut Vec<Act>,
+    targets: &mut Vec<(String, Rect)>,
+) -> Rect {
     let (pos, width) = at;
     let rect = area(ctx, ("rich_note_form", salt), pos, |ui| {
         egui::Frame::popup(ui.style()).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
@@ -338,7 +370,11 @@ pub fn form_ui(ctx: &egui::Context, look: &Look, salt: &str, f: &mut Form, at: (
             let r2 = text_field(ui, look, "link-url", &mut f.url, "https://…");
             targets.push(("link-url".into(), r2.rect));
             if f.fresh {
-                if f.text.is_empty() { r.request_focus() } else { r2.request_focus() }
+                if f.text.is_empty() {
+                    r.request_focus()
+                } else {
+                    r2.request_focus()
+                }
                 f.fresh = false;
             }
             if r2.changed() {
@@ -410,7 +446,12 @@ mod tests {
         assert_eq!(clean_url(" example.org/x ").as_deref(), Some("https://example.org/x"));
         assert_eq!(clean_url("a@b.co").as_deref(), Some("mailto:a@b.co"));
         assert_eq!(clean_url("https://a.b/c").as_deref(), Some("https://a.b/c"));
-        assert!(clean_url("javascript:alert(1)").is_none() && clean_url("two words.org").is_none() && clean_url("nodot").is_none() && clean_url("").is_none());
+        assert!(
+            clean_url("javascript:alert(1)").is_none()
+                && clean_url("two words.org").is_none()
+                && clean_url("nodot").is_none()
+                && clean_url("").is_none()
+        );
         assert_eq!(short_url("https://quotes.example.org/badges-4471/", 40), "quotes.example.org/badges-4471");
         assert_eq!(short_url("https://abcdefghijkl.example.org", 10), "abcdefghi…");
     }
@@ -418,7 +459,19 @@ mod tests {
     #[test]
     fn spelling_skips_code_and_links() {
         let n = md("wrng `cde` [lnk](https://x.example.org/) fine\n");
-        let hook = SpellHook { generation: || 1, check: |t| t.match_indices("wrng").map(|(i, w)| i..i + w.len()).chain(t.match_indices("cde").map(|(i, w)| i..i + w.len())).chain(t.match_indices("lnk").map(|(i, w)| i..i + w.len())).collect(), suggest: |_| vec![], ignore: |_| {}, add: |_| {} };
+        let hook = SpellHook {
+            generation: || 1,
+            check: |t| {
+                t.match_indices("wrng")
+                    .map(|(i, w)| i..i + w.len())
+                    .chain(t.match_indices("cde").map(|(i, w)| i..i + w.len()))
+                    .chain(t.match_indices("lnk").map(|(i, w)| i..i + w.len()))
+                    .collect()
+            },
+            suggest: |_| vec![],
+            ignore: |_| {},
+            add: |_| {},
+        };
         assert_eq!(misspelt(&n, &hook, 0..1), vec![(0, 0, 4)]);
         assert!(misspelt(&n, &hook, 1..5).is_empty());
     }
@@ -430,7 +483,11 @@ mod tests {
         assert!(p.x + w <= bounds.right() && p.y > 200.0, "{p:?} {w}");
         let (p, _) = chip_place(Rect::from_min_size(Pos2::new(300.0, 490.0), vec2(1.5, 20.0)), bounds, CHIP_H);
         assert!(p.y < 490.0, "flips above: {p:?}");
-        let (_, w) = chip_place(Rect::from_min_size(Pos2::new(120.0, 200.0), vec2(1.5, 20.0)), Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(300.0, 400.0)), CHIP_H);
+        let (_, w) = chip_place(
+            Rect::from_min_size(Pos2::new(120.0, 200.0), vec2(1.5, 20.0)),
+            Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(300.0, 400.0)),
+            CHIP_H,
+        );
         assert!(w <= 292.0, "narrow box, shorter chip: {w}");
     }
 }

@@ -15,10 +15,10 @@ use crate::note::{Block, Kind, Note, Run, Style};
 
 #[path = "format.rs"]
 pub mod format;
-#[path = "toolbar.rs"]
-pub mod toolbar;
 #[path = "link.rs"]
 pub mod link;
+#[path = "toolbar.rs"]
+pub mod toolbar;
 use crate::ui::Look;
 use format::{Cmd, Mark, Para};
 
@@ -621,7 +621,22 @@ impl State {
         let mut note = Note::parse(src);
         ensure_block(&mut note);
         let caret = end(&note);
-        State { src: src.to_string(), note, caret, anchor: caret, history: History::default(), rev: 0, layout: None, want_x: None, pending: None, chip: None, form: None, spell: None, chip_rect: None, menu: None }
+        State {
+            src: src.to_string(),
+            note,
+            caret,
+            anchor: caret,
+            history: History::default(),
+            rev: 0,
+            layout: None,
+            want_x: None,
+            pending: None,
+            chip: None,
+            form: None,
+            spell: None,
+            chip_rect: None,
+            menu: None,
+        }
     }
 }
 
@@ -1031,7 +1046,9 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
         if let Some(m) = st.menu.as_mut() {
             m.rect = Some(r);
         }
-        if crate::typing::consume_escape(ui.ctx()) || (ui.input(|i| i.pointer.any_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !r.contains(p))) {
+        if crate::typing::consume_escape(ui.ctx())
+            || (ui.input(|i| i.pointer.any_pressed()) && ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| !r.contains(p)))
+        {
             st.menu = None;
         }
         if !acts.is_empty() {
@@ -1075,7 +1092,16 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
 
 /// Red wavy underlines on misspelt words of the blocks in view, and the right-click menu on one.
 #[allow(clippy::too_many_arguments)]
-fn spell_ui(ui: &mut Ui, resp: &egui::Response, st: &mut State, layout: &Layout, rect: Rect, clip: Rect, h: &link::SpellHook, out: &mut Vec<(String, Rect)>) {
+fn spell_ui(
+    ui: &mut Ui,
+    resp: &egui::Response,
+    st: &mut State,
+    layout: &Layout,
+    rect: Rect,
+    clip: Rect,
+    h: &link::SpellHook,
+    out: &mut Vec<(String, Rect)>,
+) {
     let n = layout.lines.len();
     let seen = |l: &super::Laid| rect.top() + l.top + l.height >= clip.top() && rect.top() + l.top <= clip.bottom();
     let first = layout.lines.iter().position(seen).unwrap_or(0);
@@ -1115,7 +1141,17 @@ fn spell_ui(ui: &mut Ui, resp: &egui::Response, st: &mut State, layout: &Layout,
 
 /// The link chip under the caret, or the Link form (frame r2-5). Their buttons queue [`link::Act`]s.
 #[allow(clippy::too_many_arguments)]
-fn link_ui(ui: &mut Ui, salt: &str, look: &Look, st: &mut State, focused: bool, span: Option<link::LinkSpan>, caret: Rect, clip: Rect, parts: &mut Vec<(String, Rect)>) {
+fn link_ui(
+    ui: &mut Ui,
+    salt: &str,
+    look: &Look,
+    st: &mut State,
+    focused: bool,
+    span: Option<link::LinkSpan>,
+    caret: Rect,
+    clip: Rect,
+    parts: &mut Vec<(String, Rect)>,
+) {
     let ctx = ui.ctx().clone();
     if focused {
         st.chip = span;
@@ -1140,7 +1176,8 @@ fn link_ui(ui: &mut Ui, salt: &str, look: &Look, st: &mut State, focused: bool, 
         let r = link::chip_ui(&ctx, look, salt, &s, at, &mut acts, &mut edit, parts);
         st.chip_rect = Some(r);
         if edit {
-            st.form = Some(link::Form { text: s.text.clone(), url: s.url.clone(), edit: Some(s), fresh: true, sel: (st.anchor, st.caret), bad: false });
+            st.form =
+                Some(link::Form { text: s.text.clone(), url: s.url.clone(), edit: Some(s), fresh: true, sel: (st.anchor, st.caret), bad: false });
             st.chip = None;
         }
     } else {
