@@ -180,6 +180,7 @@ pub fn tip(font: &str) -> Option<String> {
 
 /// The files of a font fetched on demand (`web/`): (file, family it is added as), none for a font
 /// that is already in the program or fetched at start (Arial's Arimo, Calibri's Carlito, Cambria's Caladea).
+#[cfg(any(target_arch = "wasm32", test))]
 pub fn web_files(font: &str) -> Vec<(String, &'static str)> {
     let (stem, family, faces): (String, &'static str, &[&str]) = if let Some(s) = stand_in(font) {
         match s {
