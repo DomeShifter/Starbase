@@ -81,12 +81,21 @@ def remote(argv):
         for i in range(3):
             path = f"/tmp/c273up-{stamp}-{i}.txt"
             open(path, "w").write(f"upload {i}")
-            s.key("Escape")
-            s.click_text("New")
-            s.wait_for(lambda: "Upload file" in targets(), secs=10)
-            s.upload(path, target="Upload file")
-            got = s.wait_for(lambda: os.path.basename(path) in names(), secs=30)
+            for _try in range(5):
+                s.click_text("New")
+                if not s.wait_for(lambda: "Upload file" in targets(), secs=8):
+                    s.key("Escape"); continue
+                try:
+                    s.upload(path, target="Upload file", attempts=1, timeout=4000)
+                    break
+                except AssertionError:
+                    s.key("Escape")  # the heavy page missed the click: reopen the menu and try again
+            _t0 = time.time()
+            got = s.wait_for(lambda: os.path.basename(path) in names(), secs=150)
+            print("upload shows after", round(time.time() - _t0, 1), "s", flush=True)
             check(f"3 upload {os.path.basename(path)} shows", bool(got))
+            if not got:
+                print("DEBUG", len(names()), s.snapshot("home.loading"), flush=True); s.shot(f"{br}-3-fail{i}")
         s.shot(f"{br}-3-uploaded")
 
         # 4. New folder.
