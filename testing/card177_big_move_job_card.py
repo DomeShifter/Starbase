@@ -41,11 +41,15 @@ def run(browser, width, theme, testn):
         for mnt in (WORK, STUDY):  # the owner gives the two server folders (own bind mounts) to ada, as Settings > Folders does
             gr = req.post(f"{s.base}/api/server-folders", data=_j.dumps({"path": mnt, "access": "change", "to": "ada"}), headers={"Content-Type": "application/json"})
             print("give", mnt, gr.status, gr.text()[:120], flush=True)
+            ar = req.post(f"{s.base}/api/library-paths/drive", data=_j.dumps({"path": mnt}), headers={"Content-Type": "application/json"})  # Settings > Folders > Add to Drive
+            print("add to Drive", mnt, ar.status, flush=True)
         r = req.post(f"{s.base}/api/folders?path={q(WORK)}&name={q(name)}"); assert r.status in (200, 201), r.status
         path = r.json()["path"]
         for i in range(6):
             r = req.post(f"{s.base}/api/files?folder={q(path)}&name=f{i}.bin&as_is=1", data=bytes([i]) * 30_000_000)
             assert r.status in (200, 201), (i, r.status)
+
+        s.open("drive"); time.sleep(2)  # reload: the page learns the two added folders
 
         def show(folder):
             s.hook("home:search", text=""); s.hook("home:folder", path=folder); s.hook("home:refresh")
