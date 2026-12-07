@@ -42,6 +42,7 @@ fn spot(node: &accesskit::Node) -> Option<(String, egui::Rect)> {
 }
 
 /// Turns on the AccessKit tree and the plugin that keeps its labels (test mode only).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn install(ctx: &egui::Context) {
     ctx.enable_accesskit();
     ctx.add_plugin(LabelTargets::default());
