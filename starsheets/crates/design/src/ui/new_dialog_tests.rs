@@ -429,7 +429,7 @@ fn template_cards_show_their_preview_pictures() {
             assert!(!h.state().choices.is_empty());
             for c in &h.state().choices {
                 assert!(c.preview.is_some(), "{} has a picture", c.key);
-                let id = egui::Id::new(("new_dialog_preview", c.key.as_str()));
+                let id = egui::Id::unique(("new_dialog_preview", c.key.as_str()));
                 let tex = h.ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id));
                 assert!(matches!(tex, Some(Some(_))), "{}: its picture was decoded and drawn", c.key);
                 h.get_by_label(&c.name);

@@ -651,7 +651,7 @@ fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: u
 
 /// The card's picture, decoded once per template and kept in the context.
 fn preview_texture(ctx: &egui::Context, key: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
-    let id = egui::Id::new(("new_dialog_preview", key));
+    let id = egui::Id::unique(("new_dialog_preview", key));
     if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
         return t;
     }
