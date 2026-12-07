@@ -4,7 +4,6 @@
 
 use serde_json::json;
 
-use super::*;
 use crate::tests::{cookie_of, owned, post, send};
 
 fn refused(r: &crate::tests::Got, what: &str, status: u16) {
