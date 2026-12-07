@@ -3059,7 +3059,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     let ev: Option<(String, &str, String)> = match (m2.as_str(), p2.as_slice()) {
                         ("PUT", [_, id]) => Some((id.clone(), "edited", String::new())),
                         ("POST", [_]) => v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", String::new())),
-                        ("PUT", [_, u, _]) if u == "uploads" => v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", String::new())),
+                        ("PUT", [_, u, _]) if u == "uploads" => {
+                            v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", String::new()))
+                        }
                         ("POST", [_, _, c]) if c == "copy" => {
                             v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a copy".to_string()))
                         }

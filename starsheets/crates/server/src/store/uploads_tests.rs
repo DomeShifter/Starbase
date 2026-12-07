@@ -23,7 +23,13 @@ fn path(parts: &[&str]) -> Vec<String> {
 
 fn start(store: &Store, who: &str, name: &str, size: usize, key: &str) -> R<Reply> {
     let size = size.to_string();
-    store.route("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Up"), ("name", name), ("size", &size), ("key", key), ("as_is", "1"), ("who", who)]), None, b"")
+    store.route(
+        "POST",
+        &path(&["files", "uploads"]),
+        &q(&[("folder", "ann/Up"), ("name", name), ("size", &size), ("key", key), ("as_is", "1"), ("who", who)]),
+        None,
+        b"",
+    )
 }
 
 fn started(store: &Store, who: &str, name: &str, size: usize, key: &str) -> (String, u64) {
@@ -55,14 +61,23 @@ fn json(r: R<Reply>) -> Value {
 
 /// What a listing of the folder shows (no hidden names).
 fn visible(store: &Store) -> Vec<String> {
-    let mut v: Vec<String> =
-        fs::read_dir(store.full("ann/Up")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+    let mut v: Vec<String> = fs::read_dir(store.full("ann/Up"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| !n.starts_with('.'))
+        .collect();
     v.sort();
     v
 }
 
 fn hidden(store: &Store) -> Vec<String> {
-    fs::read_dir(store.full("ann/Up")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with('.')).collect()
+    fs::read_dir(store.full("ann/Up"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n.starts_with('.'))
+        .collect()
 }
 
 fn data(n: usize) -> Vec<u8> {
@@ -188,7 +203,13 @@ fn too_big_is_refused_before_anything_is_written() {
     let r = start(&store, "ann", "huge.bin", 0, "k");
     assert_eq!(code(&r), 200, "an empty file is fine");
     let size = (MAX_UPLOAD_BYTES + 1).to_string();
-    let r = store.route("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Up"), ("name", "huge.bin"), ("size", &size), ("who", "ann")]), None, b"");
+    let r = store.route(
+        "POST",
+        &path(&["files", "uploads"]),
+        &q(&[("folder", "ann/Up"), ("name", "huge.bin"), ("size", &size), ("who", "ann")]),
+        None,
+        b"",
+    );
     assert_eq!(code(&r), 413);
     assert_eq!(hidden(&store).len(), 1, "only the empty file's part: {:?}", hidden(&store));
     let r = store.route("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Nope"), ("name", "a"), ("size", "5"), ("who", "ann")]), None, b"");

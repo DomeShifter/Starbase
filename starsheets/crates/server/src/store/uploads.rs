@@ -275,18 +275,7 @@ impl Store {
         if free_bytes(&self.full(&folder)).is_some_and(|free| free < size) {
             return Err(Bad::new(507, "not enough space on the server"));
         }
-        let u = Upload {
-            id: random_hex(16),
-            who: who.to_string(),
-            key,
-            folder,
-            name,
-            as_is,
-            size,
-            done: 0,
-            placed: None,
-            how: String::new(),
-        };
+        let u = Upload { id: random_hex(16), who: who.to_string(), key, folder, name, as_is, size, done: 0, placed: None, how: String::new() };
         // The record before the bytes: a part file always has a record the sweep can find.
         self.save_upload(&u)?;
         fs::File::options().write(true).create_new(true).open(self.part_path(&u))?;
@@ -299,9 +288,7 @@ impl Store {
         self.need_folder(&u.folder)?;
         let f = match fs::File::options().read(true).write(true).open(self.part_path(u)) {
             Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                fs::File::options().read(true).write(true).create_new(true).open(self.part_path(u))?
-            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::File::options().read(true).write(true).create_new(true).open(self.part_path(u))?,
             Err(e) => return Err(e.into()),
         };
         let len = f.metadata()?.len();
@@ -319,7 +306,8 @@ impl Store {
         let offset: u64 = qs(q, "offset").and_then(|s| s.parse().ok()).ok_or_else(|| Bad::new(400, "offset needed"))?;
         self.not_busy_into(&u.folder)?;
         let (mut f, have) = self.open_part(&u)?;
-        let wrong = |have: u64, why: &str| -> R<Reply> { Ok(Reply::Json(json!({"error": why, "upload": u.id, "offset": have, "size": u.size}), 409)) };
+        let wrong =
+            |have: u64, why: &str| -> R<Reply> { Ok(Reply::Json(json!({"error": why, "upload": u.id, "offset": have, "size": u.size}), 409)) };
         if offset > have {
             return wrong(have, "a piece is missing before this one");
         }
