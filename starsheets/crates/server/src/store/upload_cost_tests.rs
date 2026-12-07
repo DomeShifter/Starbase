@@ -330,6 +330,8 @@ fn a_rollback_after_a_crash_then_upgrade_replays_nothing_stale() {
     assert_eq!(m["X"], json!("C"));
     assert!(!m.contains_key("Y"));
     assert_eq!(journal_files(&path), Vec::<String>::new());
+    // The journal that was not replayed is set aside, never deleted.
+    assert_eq!(skipped(&path).len(), 1);
     let _ = fs::remove_dir_all(dir);
 }
 
@@ -368,5 +370,175 @@ fn a_line_older_than_the_fold_age_is_folded_by_the_timer() {
     assert!(raw.contains_key(&id) && raw.get(GEN_KEY).is_none());
     // Nothing pending: the timer does nothing.
     assert_eq!(store.fold_if_due(std::time::Duration::ZERO).unwrap(), 0);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Journals set aside (not replayed) beside `path`.
+fn skipped(path: &Path) -> Vec<PathBuf> {
+    let name = format!("{}.skipped.", path.file_name().unwrap().to_str().unwrap());
+    fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_str().unwrap().starts_with(&name)).map(|e| e.path()).collect()
+}
+
+fn set_mtime(p: &Path, t: std::time::SystemTime) {
+    fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+}
+
+/// Review HIGH 1: a reader without the store lock (a sharing view, a public link) stamps and
+/// reads the id map, an upload's line and put land, then the reader stores its older copy. The
+/// next whole write must still keep the uploaded id (and so its journal must not go unread).
+#[test]
+fn a_stale_reader_copy_stored_after_an_upload_does_not_drop_its_id() {
+    let (dir, store) = big(1_000);
+    let path = store.index_path();
+    let old = (*store.index()).clone();
+    snap::forget(&path);
+    let mut id = String::new();
+    let got = snap::get(&path, || {
+        // Between the reader's stamp and its insert: the upload, complete.
+        id = upload(&store, "race.txt");
+        old.clone()
+    });
+    assert!(!got.contains_key(&id), "the reader's own copy is the old one");
+    // A whole write of the id map (as a move does) starts from what memory says.
+    store.save_index(&store.load_index()).unwrap();
+    snap::forget(&path);
+    assert!(store.index().contains_key(&id), "the whole write dropped the uploaded id");
+    let raw: Map<String, Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(raw.contains_key(&id));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review MEDIUM 2: the clock stepped back, so the journal looks older than its file. Lines are
+/// replayed by content (the file `.gen` vouches for), not by time.
+#[test]
+fn a_journal_older_than_its_file_by_the_clock_is_still_replayed() {
+    let (dir, store, path) = fresh("skew");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    store.save_json_unrelated(&path, &Value::Object(store.load_json(&path))).unwrap();
+    store.append_json(&path, "Y", &json!("B")).unwrap();
+    let file_t = fs::metadata(&path).unwrap().modified().unwrap();
+    set_mtime(&journal_of(&path), file_t - std::time::Duration::from_secs(3600));
+    let m = store.load_json(&path);
+    assert_eq!((m["X"].clone(), m["Y"].clone()), (json!("A"), json!("B")));
+    store.fold_journals().unwrap();
+    assert_eq!(store.load_json(&path).len(), 2);
+    assert!(skipped(&path).is_empty());
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review MEDIUM 2: a restore of the whole meta folder that loses modified times (the journal
+/// copied before its file, every time new) replays every line.
+#[test]
+fn a_restore_that_loses_modified_times_replays_every_line() {
+    let (dir, store) = big(1_000);
+    let ids: Vec<String> = (0..30).map(|i| upload(&store, &format!("r{i}.txt"))).collect();
+    let (dir2, copy, _) = fresh("restore");
+    fs::create_dir_all(copy.meta()).unwrap();
+    let mut names: Vec<_> = fs::read_dir(store.meta()).unwrap().flatten().map(|e| e.file_name()).collect();
+    // Journals first, then the files: each journal ends up older than its file.
+    names.sort_by_key(|n| !n.to_str().unwrap().contains(".add."));
+    let base = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for (i, n) in names.iter().enumerate() {
+        let to = copy.meta().join(n);
+        fs::copy(store.meta().join(n), &to).unwrap();
+        set_mtime(&to, base + std::time::Duration::from_secs(i as u64 * 60));
+    }
+    let index = copy.load_json(&copy.index_path());
+    assert!(ids.iter().all(|id| index.contains_key(id)), "a restored line was dropped");
+    assert_eq!(copy.fold_journals().unwrap(), 2);
+    let raw: Map<String, Value> = serde_json::from_slice(&fs::read(copy.index_path()).unwrap()).unwrap();
+    assert!(ids.iter().all(|id| raw.contains_key(id)));
+    let _ = (fs::remove_dir_all(dir), fs::remove_dir_all(dir2));
+}
+
+/// Review MEDIUM 3: the whole file is flushed before its rename, and the rename is flushed
+/// before any journal is removed.
+#[test]
+fn a_whole_write_flushes_before_the_rename_and_before_journals_go() {
+    let (dir, store, path) = fresh("sync");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    EVENTS.with(|v| v.borrow_mut().clear());
+    store.save_json_unrelated(&path, &Value::Object(store.load_json(&path))).unwrap();
+    let ev = EVENTS.with(|v| v.borrow().clone());
+    let at = |e: &str| ev.iter().position(|x| *x == e).unwrap_or_else(|| panic!("no {e} in {ev:?}"));
+    assert!(at("sync tmp") < at("rename"), "{ev:?}");
+    assert!(at("rename") < at("sync dir") && at("sync dir") < at("remove journals"), "{ev:?}");
+    assert!(!journal_at(&path, 0).exists());
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review MEDIUM 3: a file a power cut left empty (or cut off) is read from its flushed `.tmp`.
+#[test]
+fn an_empty_file_is_read_from_its_tmp_with_its_journal() {
+    let (dir, store, path) = fresh("tmp");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    store.save_json_unrelated(&path, &Value::Object(store.load_json(&path))).unwrap();
+    store.append_json(&path, "Y", &json!("B")).unwrap();
+    fs::copy(&path, beside(&path, ".tmp")).unwrap();
+    fs::write(&path, b"").unwrap();
+    let m = store.load_json(&path);
+    assert_eq!((m.get("X"), m.get("Y")), (Some(&json!("A")), Some(&json!("B"))));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review MEDIUM 3: damaged with journals beside it and no `.tmp`: refused (logged), never read
+/// as an empty map that a whole write or a fold then makes permanent.
+#[test]
+fn a_damaged_file_with_journals_is_refused_not_emptied() {
+    let (dir, store, path) = fresh("bad");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    store.save_json_unrelated(&path, &Value::Object(store.load_json(&path))).unwrap();
+    store.append_json(&path, "Y", &json!("B")).unwrap();
+    for broken in [&b""[..], &b"{\"cut"[..]] {
+        fs::write(&path, broken).unwrap();
+        let _ = store.load_json(&path);
+        assert!(store.save_json_unrelated(&path, &json!({"Z": 1})).is_err(), "a whole write went over a damaged file");
+        assert!(store.append_json(&path, "Z", &json!(1)).is_err());
+        assert_eq!(store.fold_journals().unwrap(), 0);
+        assert_eq!(fs::read(&path).unwrap(), broken, "the damaged file was overwritten");
+        assert!(journal_of(&path).exists(), "the journal was removed");
+    }
+    // Mended by hand: it works again.
+    fs::write(&path, br#"{"X": "A"}"#).unwrap();
+    store.save_json_unrelated(&path, &json!({"X": "A"})).unwrap();
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review LOW 4: `.gen` unreadable: the next line folds first, so lines the journals hold are
+/// kept; `.gen` missing: journals nobody vouches for are set aside, not deleted.
+#[test]
+fn a_missing_or_damaged_gen_never_deletes_journal_lines() {
+    let (dir, store, path) = fresh("gen");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    store.save_json_unrelated(&path, &Value::Object(store.load_json(&path))).unwrap();
+    store.append_json(&path, "Y", &json!("B")).unwrap();
+    fs::write(beside(&path, ".gen"), b"garbage").unwrap();
+    store.append_json(&path, "Z", &json!("C")).unwrap();
+    let m = store.load_json(&path);
+    assert_eq!((m.get("X"), m.get("Y"), m.get("Z")), (Some(&json!("A")), Some(&json!("B")), Some(&json!("C"))));
+    // `.gen` gone: the journal holding W is kept aside.
+    store.append_json(&path, "W", &json!("D")).unwrap();
+    let held = fs::read(journal_of(&path)).unwrap();
+    fs::remove_file(beside(&path, ".gen")).unwrap();
+    store.append_json(&path, "V", &json!("E")).unwrap();
+    let kept = skipped(&path);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(fs::read(&kept[0]).unwrap(), held);
+    assert_eq!(store.load_json(&path).get("V"), Some(&json!("E")));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review LOW 5: after the last fold on a clean stop, a background writer's line (live edits,
+/// photo exports) is written whole: the folder stays in the plain format.
+#[test]
+fn a_line_after_the_stop_fold_is_written_whole() {
+    let (dir, store) = big(100);
+    let id = upload(&store, "s.txt");
+    assert!(store.fold_journals_at_stop().unwrap() >= 1);
+    crate::spaces::note_changed(&store, &id, "ann").unwrap();
+    let path = store.meta().join("changed.json");
+    assert_eq!(journal_files(&path), Vec::<String>::new());
+    let raw: Map<String, Value> = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert!(raw.contains_key(&id) && raw.get(GEN_KEY).is_none());
     let _ = fs::remove_dir_all(dir);
 }

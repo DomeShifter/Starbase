@@ -715,21 +715,162 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 /// No path or id holds a NUL, and [`Store::load_json`] strips it, so no reader ever sees it.
 const GEN_KEY: &str = "\u{0}gen";
 
-/// The journal generation new lines go to (`<file>.gen`); `None` = never journaled (every file
-/// written by main, and every map nobody appends to).
-fn side_gen(path: &Path) -> Option<u64> {
-    fs::read_to_string(beside(path, ".gen")).ok()?.trim().parse().ok()
+/// What a journaled map's `<file>.gen` says (card 276): the generation new lines go to, and the
+/// exact contents (length, hash) of the whole files this server wrote whose journals may be
+/// replayed. Replaying is decided from the file's content, never from modified times (a clock
+/// stepping back or a restore that loses times made the old time check drop lines).
+#[derive(Clone, Debug, PartialEq)]
+struct SideGen {
+    generation: u64,
+    trusted: Vec<(u64, u64)>,
 }
 
-fn set_side_gen(path: &Path, generation: u64) -> io::Result<()> {
+/// `<file>.gen`: absent (never journaled: every file written by main, every map nobody appends
+/// to), unreadable (damaged), or read.
+enum Side {
+    None,
+    Bad,
+    Some(SideGen),
+}
+
+/// A whole file's identity: its length and FNV-1a hash (stable across Rust versions).
+fn mark(bytes: &[u8]) -> (u64, u64) {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h = (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+    }
+    (bytes.len() as u64, h)
+}
+
+fn read_side(path: &Path) -> Side {
+    let Ok(text) = fs::read_to_string(beside(path, ".gen")) else {
+        return if beside(path, ".gen").exists() { Side::Bad } else { Side::None };
+    };
+    let mut lines = text.lines();
+    let Some(generation) = lines.next().and_then(|l| l.trim().parse().ok()) else { return Side::Bad };
+    let mut trusted = Vec::new();
+    for l in lines.filter(|l| !l.trim().is_empty()) {
+        match l.split_once(' ').and_then(|(a, b)| Some((a.parse().ok()?, u64::from_str_radix(b.trim(), 16).ok()?))) {
+            Some(m) => trusted.push(m),
+            None => return Side::Bad,
+        }
+    }
+    Side::Some(SideGen { generation, trusted })
+}
+
+/// The journal generation new lines go to; `None` = never journaled (or `.gen` unreadable).
+fn side_gen(path: &Path) -> Option<u64> {
+    match read_side(path) {
+        Side::Some(s) => Some(s.generation),
+        _ => None,
+    }
+}
+
+/// Writes `<file>.gen` (temp file flushed to disk, then renamed over).
+fn write_side(path: &Path, s: &SideGen) -> io::Result<()> {
+    let mut text = format!("{}\n", s.generation);
+    for (len, h) in &s.trusted {
+        text.push_str(&format!("{len} {h:x}\n"));
+    }
     let tmp = beside(path, ".gen.tmp");
-    fs::write(&tmp, generation.to_string())?;
+    write_synced(&tmp, text.as_bytes())?;
     fs::rename(&tmp, beside(path, ".gen"))
+}
+
+/// Moves the next generation on, keeping what is trusted (tests: a crash before the rename).
+#[cfg(test)]
+fn set_side_gen(path: &Path, generation: u64) -> io::Result<()> {
+    let trusted = match read_side(path) {
+        Side::Some(s) => s.trusted,
+        _ => Vec::new(),
+    };
+    write_side(path, &SideGen { generation, trusted })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the order of flushes, renames and journal removals in the last writes.
+    static EVENTS: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn event(_e: &'static str) {
+    #[cfg(test)]
+    EVENTS.with(|v| v.borrow_mut().push(_e));
+}
+
+/// Writes `bytes` to `path` and flushes them to disk before returning (card 276: a rename of a
+/// file still in the page cache can leave an empty file after a power cut).
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write;
+    let mut f = fs::File::create(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    event("sync tmp");
+    Ok(())
+}
+
+/// Flushes a folder's entries (a rename) to disk. Best effort: some network shares refuse to
+/// flush a folder; that is logged once and the write goes on.
+fn sync_dir(dir: &Path) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    event("sync dir");
+    if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all())
+        && !SAID.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        eprintln!("Could not flush the folder {} to disk ({e}); carrying on without it.", dir.display());
+    }
 }
 
 /// Generation `n`'s append-only journal beside a JSON map file (`<file>.add.<n>`).
 fn journal_at(path: &Path, generation: u64) -> PathBuf {
     beside(path, &format!(".add.{generation}"))
+}
+
+/// Every journal beside `path`, oldest generation first.
+fn journals(path: &Path) -> Vec<(u64, PathBuf)> {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return Vec::new() };
+    let prefix = format!("{name}.add.");
+    let Ok(dir) = fs::read_dir(path.parent().unwrap_or(Path::new("."))) else { return Vec::new() };
+    let mut v: Vec<(u64, PathBuf)> =
+        dir.flatten().filter_map(|e| Some((e.file_name().to_str()?.strip_prefix(&prefix)?.parse().ok()?, e.path()))).collect();
+    v.sort();
+    v
+}
+
+/// A journal that was not replayed is never deleted: it is renamed `<file>.skipped.<n>.<random>`
+/// (kept for recovery by hand) and logged.
+fn skip_journal(path: &Path, generation: u64, journal: &Path) {
+    let to = beside(path, &format!(".skipped.{generation}.{}", random_hex(4)));
+    match fs::rename(journal, &to) {
+        Ok(()) => eprintln!("Kept {} as {} (its lines were not read: the file beside it changed).", journal.display(), to.display()),
+        Err(e) => eprintln!("Could not set aside {}: {e}", journal.display()),
+    }
+}
+
+/// A map file as [`Store::load_json`] reads it, and what that read relied on.
+struct Loaded {
+    map: Map<String, Value>,
+    /// The whole file's bytes (or the `.tmp` it was recovered from).
+    bytes: Vec<u8>,
+    /// Its journals may be replayed (`.gen` vouches for exactly these bytes).
+    trusted: bool,
+    /// The newest generation that may be replayed.
+    upper: u64,
+    /// Damaged with journals beside it: nothing may be written over it.
+    refused: bool,
+}
+
+/// Map files that are damaged while journals (or `.gen`, or a `.tmp`) lie beside them: no
+/// whole write goes over them until someone mends the file ([`Store::load_json`] logs it).
+static REFUSED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+/// The file stamp at which this server last checked a journaled file against its `.gen`, so an
+/// append costs a `stat`, not a read of the whole file ([`Store::append_json`]).
+static CHECKED: std::sync::Mutex<BTreeMap<PathBuf, (u64, Option<SystemTime>)>> = std::sync::Mutex::new(BTreeMap::new());
+/// Meta folders whose server is stopping: after the last fold, a line is written whole instead.
+static STOPPED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+fn file_stamp(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
 }
 
 /// The journal new lines go to now.
@@ -879,43 +1020,143 @@ impl Store {
     }
 
     pub fn load_json(&self, path: &Path) -> Map<String, Value> {
-        let mut m = fs::read(path)
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| if let Value::Object(m) = v { Some(m) } else { None })
-            .unwrap_or_default();
-        // Entries added since the file was last written whole ([`Self::append_json`]): only the
-        // journals of this file's own generation and later. An older journal is already in the
-        // file; replaying it would put back values changed since (an id moved back to its upload
-        // path, an older "modified by"), so a crash before its removal leaves it unread.
-        let file_gen = m.remove(GEN_KEY).and_then(|v| v.as_u64()).unwrap_or(0);
-        let mut gens = vec![file_gen, file_gen + 1];
-        // Lines go to `<file>.gen`'s journal: newer than both when a file was put back by hand.
-        if let Some(s) = side_gen(path).filter(|s| *s > file_gen + 1) {
-            gens.push(s);
+        self.load_full(path).map
+    }
+
+    /// Reads a map file and replays the journal lines added since it was last written whole
+    /// ([`Self::append_json`]), when `<file>.gen` vouches for the file's exact content: a file
+    /// put back by hand or written by an older version is read alone (the file wins, so a line is
+    /// never replayed over a value someone changed since). A file a crash left empty or cut off
+    /// is read from its flushed `.tmp`; failing that, with journals beside it, it is refused
+    /// (logged, and no whole write may go over it), never read as an empty map.
+    fn load_full(&self, path: &Path) -> Loaded {
+        let parse = |b: &[u8]| match serde_json::from_slice::<Value>(b) {
+            Ok(Value::Object(m)) => Some(m),
+            _ => None,
+        };
+        let exists = fs::symlink_metadata(path).is_ok();
+        let mut bytes = fs::read(path).unwrap_or_default();
+        let mut map = parse(&bytes);
+        let side = read_side(path);
+        let journaled = !matches!(side, Side::None);
+        if (map.is_none() || !exists)
+            && journaled
+            && let Ok(t) = fs::read(beside(path, ".tmp"))
+            && let Some(m) = parse(&t)
+        {
+            eprintln!("{} is missing or damaged: read from its last whole write ({}.tmp).", path.display(), path.display());
+            (bytes, map) = (t, Some(m));
         }
-        // A journal older than the file was written before it, by a server that folded it in or
-        // by one that never read it (an older version after a rollback, a copy put back by hand):
-        // the file wins, so a line is never replayed over a value someone changed since.
-        let file_time = fs::metadata(path).and_then(|m| m.modified()).ok();
-        for g in gens {
-            let jpath = journal_at(path, g);
-            if let (Some(f), Ok(t)) = (file_time, fs::metadata(&jpath).and_then(|m| m.modified()))
-                && t < f
-            {
-                continue;
-            }
-            let Ok(j) = fs::read(&jpath) else { continue };
-            for line in j.split(|b| *b == b'\n') {
-                // A line cut short by a crash mid-write is skipped; the next line starts clean.
-                if let Ok(Value::Array(kv)) = serde_json::from_slice::<Value>(line)
-                    && let [Value::String(k), v] = kv.as_slice()
-                {
-                    m.insert(k.clone(), v.clone());
+        let damaged = map.is_none() && exists;
+        if damaged && (journaled || !journals(path).is_empty()) {
+            eprintln!(
+                "REFUSING {}: it is empty or damaged and journal lines lie beside it. Nothing is written over it until it is mended by hand.",
+                path.display()
+            );
+            REFUSED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            return Loaded { map: Map::new(), bytes, trusted: false, upper: 0, refused: true };
+        }
+        REFUSED.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+        let mut map = map.unwrap_or_default();
+        let had_gen = map.contains_key(GEN_KEY);
+        let file_gen = map.remove(GEN_KEY).and_then(|v| v.as_u64()).unwrap_or(0);
+        let (trusted, upper) = match &side {
+            Side::Some(s) => (s.trusted.contains(&mark(&bytes)), s.generation),
+            // `.gen` unreadable: a file this server wrote (it carries a generation) still names
+            // the journals that came after it.
+            Side::Bad => (had_gen, u64::MAX),
+            Side::None => (false, 0),
+        };
+        if trusted {
+            for (g, j) in journals(path) {
+                if g < file_gen || g > upper {
+                    continue;
+                }
+                let Ok(j) = fs::read(&j) else { continue };
+                for line in j.split(|b| *b == b'\n') {
+                    // A line cut short by a crash mid-write is skipped; the next line starts clean.
+                    if let Ok(Value::Array(kv)) = serde_json::from_slice::<Value>(line)
+                        && let [Value::String(k), v] = kv.as_slice()
+                    {
+                        map.insert(k.clone(), v.clone());
+                    }
                 }
             }
         }
-        m
+        Loaded { map, bytes, trusted, upper, refused: false }
+    }
+
+    /// After a whole write of `path` (now holding every line `old` replayed): the journals the
+    /// old file vouched for go; any other is set aside ([`skip_journal`]), never deleted.
+    fn settle_journals(path: &Path, old: &Loaded, below: u64) {
+        let mut gone = false;
+        for (g, j) in journals(path) {
+            if g >= below {
+                continue;
+            }
+            if old.trusted && g <= old.upper {
+                remove_any(&j);
+                gone = true;
+            } else {
+                skip_journal(path, g, &j);
+            }
+        }
+        if gone {
+            event("remove journals");
+        }
+    }
+
+    /// Makes sure `.gen` vouches for the file as it is now and returns the generation lines go
+    /// to. Costs a `stat` when nothing changed. When `.gen` is missing or unreadable, or the file
+    /// was changed by something else (a restore, an older version), whatever [`Self::load_full`]
+    /// replays now is folded into the file first, and journals it would not replay are set aside.
+    fn ensure_journal(&self, path: &Path) -> io::Result<u64> {
+        let side = read_side(path);
+        let now = file_stamp(path);
+        if let Side::Some(s) = &side
+            && CHECKED.lock().unwrap_or_else(|e| e.into_inner()).get(path) == Some(&now.unwrap_or_default())
+            && now.is_some()
+        {
+            return Ok(s.generation);
+        }
+        if let Side::Some(s) = &side
+            && s.trusted.contains(&mark(&fs::read(path).unwrap_or_default()))
+            && !REFUSED.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
+        {
+            if let Some(st) = now {
+                CHECKED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), st);
+            }
+            return Ok(s.generation);
+        }
+        let old = self.load_full(path);
+        if old.refused {
+            return Err(io::Error::other(format!("{} is damaged; refusing to add to it", path.display())));
+        }
+        let old_side = match &side {
+            Side::Some(s) => Some(s.generation),
+            _ => None,
+        };
+        let js = journals(path);
+        let file_gen = serde_json::from_slice::<Value>(&old.bytes).ok().and_then(|v| v.get(GEN_KEY)?.as_u64()).unwrap_or(0);
+        let next = [Some(file_gen), old_side.map(|g| g + 1), js.last().map(|(g, _)| g + 1)].into_iter().flatten().max().unwrap_or(0);
+        let mut bytes = old.bytes.clone();
+        if old.trusted && !js.is_empty() {
+            // Fold first: the lines it replays go into the file before any journal moves.
+            bytes = serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?;
+            let tmp = beside(path, ".tmp");
+            write_synced(&tmp, &bytes)?;
+            snap::forget(path);
+            fs::rename(&tmp, path)?;
+            sync_dir(&self.meta());
+            snap::changed(path);
+        }
+        Self::settle_journals(path, &old, u64::MAX);
+        write_side(path, &SideGen { generation: next, trusted: vec![mark(&bytes)] })?;
+        sync_dir(&self.meta());
+        if let Some(st) = file_stamp(path) {
+            CHECKED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), st);
+        }
+        Ok(next)
     }
 
     /// Adds `key: value` to the map saved at `path` by appending one short line to the journal
@@ -925,24 +1166,24 @@ impl Store {
     /// starts the next generation and removes it.
     /// Returns true once the journal holds [`FOLD_LINES`] lines: the caller then writes the whole
     /// map. Lines older than [`FOLD_AGE`] are folded in by [`Self::fold_if_due`] (a timer).
+    /// Once the server is stopping ([`Self::fold_journals_at_stop`]) the line is written whole.
     pub(crate) fn append_json(&self, path: &Path, key: &str, value: &Value) -> io::Result<bool> {
         use std::io::Write;
         fs::create_dir_all(self.meta())?;
+        if STOPPED.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.meta()) {
+            let mut m = self.load_json(path);
+            m.insert(key.to_string(), value.clone());
+            self.write_json(path, &Value::Object(m))?;
+            return Ok(false);
+        }
         // The line starts with a newline: a line a crash cut short is ended before this one.
         let mut line = b"\n".to_vec();
         line.extend(serde_json::to_vec(&json!([key, value]))?);
-        // First line ever: generation 0 (the file written by main has none, which reads as 0).
-        let generation = match side_gen(path) {
-            Some(g) => g,
-            None => {
-                // A journal left without its `.gen` (a fold cut off by a crash) is never reused.
-                self.remove_old_journals(path, u64::MAX);
-                set_side_gen(path, 0)?;
-                0
-            }
-        };
+        let generation = self.ensure_journal(path)?;
         let mut f = fs::OpenOptions::new().create(true).append(true).open(journal_at(path, generation))?;
         f.write_all(&line)?;
+        // After the line is written: a copy read before it no longer matches (snap.rs).
+        snap::changed(path);
         // Bounded window (card 276 review): a crash then a rollback to an older version, which
         // reads the file alone, misses at most FOLD_LINES lines or FOLD_AGE of them.
         let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
@@ -969,11 +1210,21 @@ impl Store {
 
     fn write_json(&self, path: &Path, data: &Value) -> io::Result<()> {
         fs::create_dir_all(self.meta())?;
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
+        // Refused earlier: only once it reads cleanly again (mended by hand).
+        if REFUSED.lock().unwrap_or_else(|e| e.into_inner()).contains(path) && self.load_full(path).refused {
+            return Err(io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display())));
+        }
+        let tmp = beside(path, ".tmp");
         // A journaled map (card 276) records its generation inside the file, so the file and the
         // generation whose journal it already holds change in the one rename.
-        let journaled = side_gen(path).filter(|_| data.is_object());
+        let journaled = match read_side(path) {
+            Side::Some(s) if data.is_object() => Some(s.generation),
+            _ => None,
+        };
+        let old = journaled.map(|_| self.load_full(path));
+        if old.as_ref().is_some_and(|o| o.refused) {
+            return Err(io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display())));
+        }
         let bytes = match (journaled, data) {
             (Some(n), Value::Object(m)) => {
                 let mut m = m.clone();
@@ -982,25 +1233,39 @@ impl Store {
             }
             _ => serde_json::to_vec_pretty(data),
         };
-        fs::write(&tmp, bytes.unwrap_or_default())?;
-        // Lines from now on go to generation n+1 ([`Self::load_json`] reads both the file's
-        // generation and the next, so a crash between here and the rename loses no line).
-        if let Some(n) = journaled {
-            set_side_gen(path, n + 1)?;
+        let bytes = bytes.unwrap_or_default();
+        write_synced(&tmp, &bytes)?;
+        // Lines from now on go to generation n+1, and `.gen` vouches for both the old file and
+        // the new one ([`Self::load_full`] replays from either's generation on), so a crash
+        // between here and the rename loses no line.
+        if let (Some(n), Some(o)) = (journaled, &old) {
+            let mut trusted = Vec::new();
+            if o.trusted {
+                trusted.push(mark(&o.bytes));
+            }
+            trusted.push(mark(&bytes));
+            write_side(path, &SideGen { generation: n + 1, trusted })?;
         }
         // Every saved setting (shares, Locked, extra folders, accounts, the id maps) may change
         // what someone may see: cached permission views built before it are not used again.
         snap::forget(path);
         fs::rename(&tmp, path)?;
-        // The file now holds every older journal's entries. A crash before they are removed
-        // leaves them on disk but unread: the file's generation is newer, so they are never
-        // replayed over values changed since (tested in store/upload_cost_tests.rs).
-        if let Some(n) = journaled {
+        event("rename");
+        // The rename is on disk before any journal goes.
+        sync_dir(&self.meta());
+        snap::changed(path);
+        // The file now holds every line the old file's journals had. A crash before they are
+        // removed leaves them on disk but unread: the file's generation is newer.
+        if let (Some(n), Some(o)) = (journaled, &old) {
             #[cfg(test)]
             if CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.get()) {
                 return Ok(());
             }
-            self.remove_old_journals(path, n + 1);
+            Self::settle_journals(path, o, n + 1);
+            write_side(path, &SideGen { generation: n + 1, trusted: vec![mark(&bytes)] })?;
+            if let Some(st) = file_stamp(path) {
+                CHECKED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), st);
+            }
             PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
         }
         Ok(())
@@ -1010,29 +1275,46 @@ impl Store {
     /// journals writes it (no generation inside, no `.gen`, no `.add.*`). Run at start and on a
     /// clean stop (card 276), so an older version put back after a stop reads every entry.
     /// Callers hold [`LOCK`] and [`crate::spaces::CHANGED_LOCK`] (or nothing else runs yet).
-    /// Atomic: the whole map goes to `<file>.tmp` and is renamed over the file; the journals go
-    /// after the rename (a crash in between leaves them older than the file, so unread).
+    /// Atomic: the whole map goes to a flushed `<file>.tmp` and is renamed over the file; the
+    /// journals go after the rename is on disk (a crash in between leaves a file `.gen` does not
+    /// vouch for, so they are not replayed, and are set aside, not deleted).
     pub fn fold_journals(&self) -> io::Result<usize> {
         let mut folded = 0;
         let Ok(dir) = fs::read_dir(self.meta()) else { return Ok(0) };
         let bases: Vec<PathBuf> =
             dir.flatten().filter_map(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(".gen")).map(|b| self.meta().join(b))).collect();
         for path in bases {
-            let m = self.load_json(&path);
+            let old = self.load_full(&path);
+            if old.refused {
+                eprintln!("Not folding {}: it is damaged (see above).", path.display());
+                continue;
+            }
             let tmp = beside(&path, ".tmp");
-            fs::write(&tmp, serde_json::to_vec_pretty(&Value::Object(m))?)?;
+            write_synced(&tmp, &serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?)?;
             snap::forget(&path);
             fs::rename(&tmp, &path)?;
+            sync_dir(&self.meta());
+            snap::changed(&path);
             #[cfg(test)]
             if CRASH_BEFORE_JOURNAL_DELETE.with(|c| c.get()) {
                 continue;
             }
-            self.remove_old_journals(&path, u64::MAX);
+            Self::settle_journals(&path, &old, u64::MAX);
             remove_any(&beside(&path, ".gen"));
+            CHECKED.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
             PENDING.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
             folded += 1;
         }
         Ok(folded)
+    }
+
+    /// The last fold on a clean stop: background writers (live edits, photo exports) may still
+    /// add lines afterwards; from here on each is written whole in the plain format instead
+    /// ([`Self::append_json`]), so the folder stays as an older version reads it.
+    /// Callers hold [`LOCK`] and [`crate::spaces::CHANGED_LOCK`].
+    pub fn fold_journals_at_stop(&self) -> io::Result<usize> {
+        STOPPED.lock().unwrap_or_else(|e| e.into_inner()).insert(self.meta());
+        self.fold_journals()
     }
 
     /// The timer half of the bounded window: when any of this store's journals has held a line
@@ -1047,22 +1329,6 @@ impl Store {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _c = crate::spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         self.fold_journals()
-    }
-
-    /// Removes the journals of generations before `current` (one normally; more after a crash).
-    fn remove_old_journals(&self, path: &Path, current: u64) {
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { return };
-        let prefix = format!("{name}.add.");
-        let Ok(dir) = fs::read_dir(path.parent().unwrap_or(Path::new("."))) else { return };
-        for e in dir.flatten() {
-            let file = e.file_name();
-            let Some(g) = file.to_str().and_then(|f| f.strip_prefix(&prefix)).and_then(|g| g.parse::<u64>().ok()) else {
-                continue;
-            };
-            if g < current {
-                remove_any(&e.path());
-            }
-        }
     }
 
     fn read_ids(&self, path: &Path) -> Index {

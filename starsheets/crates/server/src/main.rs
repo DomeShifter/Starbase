@@ -3276,7 +3276,7 @@ async fn serve() {
     // Card 276: a clean stop leaves every file as an older version reads it (no journal beside it).
     let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let _c = spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(e) = at_stop.store.fold_journals() {
+    if let Err(e) = at_stop.store.fold_journals_at_stop() {
         eprintln!("Could not fold the journals: {e}");
     }
 }
