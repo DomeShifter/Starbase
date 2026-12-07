@@ -10,7 +10,6 @@ use serde_json::{Value as Json, json};
 
 use crate::theme;
 
-const GREEN: Color32 = crate::house::GREEN;
 const PANEL_W: f32 = 312.0;
 
 /// Google Sheets' conditions, in its order: label, GridCraft rule type, operator, value boxes.
@@ -285,7 +284,7 @@ impl CfPanel {
             app.run_or_alert("home.manageRules", json!({ "delete": i }));
         }
         ui.add_space(12.0);
-        let add = ui.add(crate::house::quiet_in("+  Add another rule", GREEN));
+        let add = ui.add(crate::house::quiet_in("+  Add another rule", crate::house::green_ink()));
         crate::house::target(ui.ctx(), "cf:add", add.rect);
         if add.clicked() {
             self.draft = Some(Draft::new(selection_text(app)));
@@ -303,12 +302,16 @@ impl CfPanel {
                 let on = d.scale == scale;
                 let col = &mut cols[i];
                 let r = col.add(
-                    egui::Button::new(RichText::new(label).size(crate::house::BODY).color(if on { GREEN } else { theme::text() }))
-                        .frame(false)
-                        .min_size(vec2(col.available_width(), 32.0)),
+                    egui::Button::new(RichText::new(label).size(crate::house::BODY).color(if on {
+                        crate::house::green_ink()
+                    } else {
+                        theme::text()
+                    }))
+                    .frame(false)
+                    .min_size(vec2(col.available_width(), 32.0)),
                 );
                 if on {
-                    col.painter().hline(r.rect.x_range().shrink(20.0), r.rect.bottom(), Stroke::new(3.0, GREEN));
+                    col.painter().hline(r.rect.x_range().shrink(20.0), r.rect.bottom(), Stroke::new(3.0, crate::house::green_ink()));
                 }
                 if r.clicked() {
                     d.scale = scale;

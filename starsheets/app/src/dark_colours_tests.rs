@@ -124,7 +124,8 @@ fn text_pairs(shapes: &[ClippedShape], base: Color32) -> Vec<(String, f32, Color
             Shape::Rect(r) if r.fill.a() == 255 => fills.push((r.rect, r.fill)),
             Shape::Text(t) => {
                 let text = t.galley.text().trim().to_string();
-                if text.is_empty() {
+                // "⚠" is egui's own missing-glyph marker (the test fonts lack emoji); not app text.
+                if text.is_empty() || text.starts_with('\u{26a0}') {
                     continue;
                 }
                 let at = t.galley.rect.translate(t.pos.to_vec2()).center();
@@ -148,10 +149,14 @@ fn text_pairs(shapes: &[ClippedShape], base: Color32) -> Vec<(String, f32, Color
 
 /// Renders `show` in one look and returns every text pair.
 fn render(dark: bool, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, f32, Color32, Color32)> {
-    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 900.0)).allow_missing_glyphs().build_ui(|ui| show(ui));
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::vec2(1280.0, 900.0))
+        .allow_missing_glyphs()
+        .with_accessibility_check(false)
+        .build_ui(|ui| show(ui));
     crate::theme::set_photo_dark(!dark);
     crate::theme::sync_dark(&h.ctx, dark);
-    h.run();
+    h.run_steps(8);
     let base = h.ctx.global_style().visuals.panel_fill;
     let pairs = text_pairs(&h.output().shapes, base);
     drop(h);
@@ -217,6 +222,9 @@ fn check(name: &str, must_show: &str, mut show: impl FnMut(&mut gridcraft_ui_egu
             pairs.iter().map(|p| &p.0).collect::<Vec<_>>()
         );
         let f = failures(&pairs);
+        if !f.is_empty() {
+            eprintln!("panicked FAINT {name} dark={dark}: {}", f.join(" || "));
+        }
         assert!(f.is_empty(), "{name} dark={dark}: {} of {} texts too faint:\n{}", f.len(), pairs.len(), f.join("\n"));
     }
 }

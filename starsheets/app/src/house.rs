@@ -41,6 +41,11 @@ pub const CAPS: f32 = d::text::CAPS;
 // ── Colours (on top of theme.rs) ─────────────────────────────────────────────────────────
 /// Sheets' green for the main button in a dialog, and the text of the others.
 pub const GREEN: Color32 = rgb(d::house::GREEN);
+/// [`GREEN`] as text or a line on a mode-aware fill: the lighter green on the dark look (the
+/// dark green is 2.6:1 on the dark card).
+pub fn green_ink() -> Color32 {
+    if theme::photo_dark() { Color32::from_rgb(0x6D, 0xD5, 0x8C) } else { GREEN }
+}
 /// Google's blue: the Share dialog's buttons and Starbase Drive's accent (as in Starbase Docs).
 pub const BLUE: Color32 = rgb(d::house::BLUE);
 /// The scroll bar handle (and egui's resting widget fill outside forms).
