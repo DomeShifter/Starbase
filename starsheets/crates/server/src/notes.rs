@@ -279,7 +279,7 @@ fn file_name(name: &str, id: &str) -> String {
         }
         stem.push(c);
     }
-    let stem = stem.trim_end_matches(|c| c == '.' || c == ' ');
+    let stem = stem.trim_end_matches(['.', ' ']);
     format!("{stem} – {id}.notes")
 }
 
@@ -641,7 +641,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                         return io_err(e);
                     }
                     #[cfg(test)]
-                    if CRASH_AFTER_BIN_MOVE.lock().unwrap().iter().any(|d| *d == pl.dir) {
+                    if CRASH_AFTER_BIN_MOVE.lock().unwrap().contains(&pl.dir) {
                         return bad(500, "crash after the move (test)");
                     }
                     ix.notebooks.remove(*id);
