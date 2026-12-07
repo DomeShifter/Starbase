@@ -482,6 +482,9 @@ mod snap;
 mod transfer;
 #[cfg(test)]
 mod upload_cost_tests;
+mod uploads;
+#[cfg(test)]
+mod uploads_tests;
 pub(crate) use batch::moves::move_items as batch_move_items;
 
 /// The hidden Bin at the top of a server folder (a NAS share mounted at
@@ -2288,10 +2291,13 @@ impl Store {
         // nothing else needs a walk per request.
         // An upload (card 276) borrows the ids kept in memory instead of copying all of them (52k
         // in a big library, every upload) and hands them back with its one new id.
-        if method == "POST" && p.len() == 1 && p[0] == "files" {
+        // Uploads in pieces (card 193) finish like one: the same borrowed ids.
+        let pieces = p.len() >= 2 && p[0] == "files" && p[1] == "uploads";
+        if (method == "POST" && p.len() == 1 && p[0] == "files") || pieces {
             let path = self.index_path();
             let mut index = snap::take(&path, || self.read_ids(&path));
-            let r = self.route_files(method, p, q, if_match, body, &mut index);
+            let r =
+                if pieces { self.route_uploads(method, p, q, body, &mut index) } else { self.route_files(method, p, q, if_match, body, &mut index) };
             // A failed upload may have added an id it never saved: the next read loads the file.
             if r.is_ok() {
                 snap::put(&path, index);
@@ -2320,6 +2326,8 @@ impl Store {
         let (mut files, mut folders) = (Vec::new(), Vec::new());
         self.walk_dir(&space, &mut files, &mut folders);
         let used: u64 = files.iter().filter_map(|f| fs::symlink_metadata(self.full(f)).ok()).map(|m| m.len()).sum();
+        // Unfinished uploads (card 193 Q6, not decided): left out unless the flag says otherwise.
+        let used = used + if uploads::PARTS_COUNT_IN_STORAGE { self.open_upload_bytes(&space) } else { 0 };
         let bin_bytes = dir_bytes(&self.bin(&space), 0);
         ok(json!({"used": used, "files": files.len(), "bin": bin_bytes, "free": free_bytes(&self.root), "total": total_bytes(&self.root)}))
     }
