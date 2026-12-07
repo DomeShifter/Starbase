@@ -3,6 +3,7 @@
 use super::http::{get, send};
 use super::people_tests::one_picture;
 use super::*;
+use crate::Shared;
 
 /// (done, all) of the progress in People's list and in the plain `faces` state, for `who`.
 async fn counts(app: &Shared, who: &str) -> Vec<(u64, u64)> {
