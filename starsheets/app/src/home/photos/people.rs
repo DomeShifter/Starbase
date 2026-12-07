@@ -1846,6 +1846,10 @@ mod tests {
         assert_eq!(people_view(&done, false), PeopleView::Empty);
         assert_eq!(scan_words(&scanning), "Finding faces · 7,120 of 18,730 pictures");
         assert_eq!(scan_words(&done), Json::Null);
+        // Card 245: an account that can see no pictures is told 0 of 0: no "Finding faces" line, no placeholders.
+        let none = json!({"on": true, "progress": {"done": 0, "all": 0, "recheck": {"done": 0, "all": 0}}});
+        assert_eq!(scan_words(&none), Json::Null);
+        assert_eq!(people_view(&none, false), PeopleView::Empty);
         let timed = json!({"on": true, "progress": {"done": 7120, "all": 18730, "eta": "3 h"}});
         assert_eq!(scan_words(&timed), "Finding faces · 7,120 of 18,730 pictures. About 3 h left.");
         let soon = json!({"on": true, "progress": {"done": 7120, "all": 18730, "eta": "less than 5 min"}});
