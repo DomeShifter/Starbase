@@ -233,10 +233,12 @@ mod tests {
                 }
                 for lit in line.split('"').skip(1).step_by(2) {
                     let has_mod = ["Ctrl+", "Alt+", "Shift+", "Cmd+"].iter().any(|m| lit.starts_with(m));
-                    if has_mod && lit.len() < 24 && !lit.contains(' ') {
-                        if let Some(why) = clash(lit) {
-                            bad.push(format!("{}:{}: {lit} ({why})", f.strip_prefix(&root).unwrap_or(&f).display(), n + 1));
-                        }
+                    if has_mod
+                        && lit.len() < 24
+                        && !lit.contains(' ')
+                        && let Some(why) = clash(lit)
+                    {
+                        bad.push(format!("{}:{}: {lit} ({why})", f.strip_prefix(&root).unwrap_or(&f).display(), n + 1));
                     }
                 }
             }
