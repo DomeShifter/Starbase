@@ -314,6 +314,7 @@ impl FolderPick {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use starbase_design::ui::folder_browse::short_places;
 
     fn places() -> Vec<Place> {
         vec![Place { id: String::new(), label: "My files".into() }, Place { id: "m1".into(), label: "Media".into() }]
