@@ -2377,13 +2377,7 @@ impl Store {
     }
 
     /// The bin's name for what was just binned, and whose bin it is: an Undo puts it back with
-    /// `POST /api/bin/restore?name=…&expect=<original>&exact=1`.
-    #[cfg(test)]
-    fn binned(&self, relpath: &str, name: String) -> Value {
-        self.binned_for(relpath, name, "", &std::cell::OnceCell::new())
-    }
-
-    /// [`Self::binned`] for someone who isn't the Bin's owner: the place is told from the shared
+    /// `POST /api/bin/restore?name=…&expect=<original>&exact=1`. For someone who isn't the Bin's owner: the place is told from the shared
     /// folder's name on (the folders above it are the owner's business), and an Undo's `expect`
     /// of that form is understood ([`Self::restore_one`]). `view` holds the person's rights,
     /// made once (and only when needed) by the caller.
