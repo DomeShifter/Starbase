@@ -27,7 +27,11 @@
 //!   anchored item whose path is not confirmed present in this pass: one "gone" answer so far,
 //!   unknown, unavailable, or in a folder never listed. A candidate that also passes against one
 //!   of those is a tie: which of two identical files came back can't be known until the other one
-//!   is settled.
+//!   is settled. A twin is counted broadly (B1a): an equal size while its hash is unread or its
+//!   time unknown counts, and a same real inode OR equal content counts (a different inode never
+//!   rules a twin out). Folders the same way: pass every other anchored folder not confirmed
+//!   present to [`match_all_folders`] as `unconfirmed`; a candidate that qualifies for one of them
+//!   under rule (a), (b) or (c), owner and time ignored, is a tie (B1b).
 //! - **No duplicate candidates.** Pass each path once; [`match_all`] and [`match_all_folders`]
 //!   also ignore later copies of the same owner + path, so a doubled entry never makes a tie.
 //! - **`real_inode` and `dev` from the live mount on every stat cycle.** `real_inode` comes from
@@ -265,6 +269,25 @@ fn same_file(old: &Fingerprint, new: &Fingerprint) -> bool {
     old.size == new.size && old.mtime.is_some() && old.mtime == new.mtime && old.quick.is_some() && old.quick == new.quick
 }
 
+/// Could this candidate be the unconfirmed twin `twin` (B1a)? A twin only ever adds a tie, so it is
+/// counted broadly: the same real inode, or equal content, or an equal size while a hash or a
+/// modified time is still unknown on either side. A different inode on the same device does NOT
+/// rule it out: a phone or Nextcloud can move a file as delete + create, which gives it a new
+/// inode, while the missing file (on another device) can still match on content.
+fn may_be_twin(twin: &Fingerprint, c: &Fingerprint) -> bool {
+    if twin.same_real_inode(c) == Some(true) {
+        return true;
+    }
+    if twin.size != c.size {
+        return false;
+    }
+    match (twin.mtime, c.mtime, &twin.quick, &c.quick) {
+        (Some(a), Some(b), Some(x), Some(y)) => a == b && x == y,
+        // Hash not read yet or time unknown: can't rule it out.
+        _ => true,
+    }
+}
+
 /// Keeps the first of each owner + path (contract: no duplicate candidates). Returns the kept
 /// indices into the caller's list.
 fn first_of_each<'a>(keys: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<usize> {
@@ -339,8 +362,8 @@ pub fn match_all(missing: &[Missing], unconfirmed: &[Fingerprint], cands: &[Cand
     for (j, c) in cands.iter().enumerate() {
         claims[j] += missing.iter().filter(|m| passes(m, c)).count();
         // An unsettled twin counts as one more claim whatever its owner or time: it may be the
-        // file that came back.
-        claims[j] += usize::from(unconfirmed.iter().any(|u| same_file(u, &c.fp)));
+        // file that came back (B1a: counted broadly, see `may_be_twin`).
+        claims[j] += usize::from(unconfirmed.iter().any(|u| may_be_twin(u, &c.fp)));
     }
     back_to(&kept, refuse_shared_claims(missing.iter().map(|m| match_one(m, &cands)).collect(), &claims))
 }
@@ -397,12 +420,15 @@ fn adopted_majority(old: &MissingFolder, c: &FolderSeen) -> bool {
 }
 
 /// Which candidates qualify for this missing folder, by the strongest rule that finds any.
-fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen]) -> Vec<usize> {
+/// `twin` (B1b): `old` is an unconfirmed folder, not a confirmed-gone one. Owner and time are then
+/// ignored and every candidate that qualifies under (a), (b) or (c) is returned, because each one
+/// only adds a claim.
+fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen], twin: bool) -> Vec<usize> {
     let o = &old.seen;
-    let fair = |c: &FolderSeen| c.owner == o.owner && !c.anchored && in_window(c.appeared, old.gone_since, c.same_pass);
+    let fair = |c: &FolderSeen| twin || (c.owner == o.owner && !c.anchored && in_window(c.appeared, old.gone_since, c.same_pass));
     // (a) Strongest: most of its children came here, at least one by an adopted id.
     let a: Vec<usize> = (0..cands.len()).filter(|&i| fair(&cands[i]) && adopted_majority(old, &cands[i])).collect();
-    if !a.is_empty() {
+    if !a.is_empty() && !twin {
         return a;
     }
     let name = file_name(&o.path);
@@ -419,7 +445,8 @@ fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen]) -> Vec<usize> {
             // (c) renamed in the same parent with enough children.
             let common = o.children.intersection(&c.children).count();
             let moved_in = c.adopted.get(&old.id).is_some_and(|a| !a.is_empty());
-            (c_name == name && c_parent != parent && (common >= FOLDER_MIN_CHILDREN || moved_in))
+            a.contains(&i)
+                || (c_name == name && c_parent != parent && (common >= FOLDER_MIN_CHILDREN || moved_in))
                 || (c_parent == parent && c_name != name && o.children.len() >= FOLDER_MIN_CHILDREN)
         })
         .collect()
@@ -427,15 +454,23 @@ fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen]) -> Vec<usize> {
 
 /// D6 over a whole pass: one verdict per missing folder, in order. More than one qualifying
 /// candidate, or a candidate that qualifies for two missing folders, means no match.
-pub fn match_all_folders(missing: &[MissingFolder], cands: &[FolderSeen]) -> Vec<Verdict> {
+/// `unconfirmed` holds the other anchored folders whose path is not confirmed present (contract,
+/// B1b): a candidate that qualifies for one of those under any rule, owner and time ignored, is a
+/// tie.
+pub fn match_all_folders(missing: &[MissingFolder], unconfirmed: &[MissingFolder], cands: &[FolderSeen]) -> Vec<Verdict> {
     let kept = first_of_each(cands.iter().map(|c| (c.owner.as_str(), c.path.as_str())));
     let cands: Vec<FolderSeen> = kept.iter().map(|&i| cands[i].clone()).collect();
     let cands = &cands[..];
     let mut claims = vec![0usize; cands.len()];
+    for u in unconfirmed {
+        for j in folder_qualifiers(u, cands, true) {
+            claims[j] += 1;
+        }
+    }
     let verdicts = missing
         .iter()
         .map(|m| {
-            let ok = folder_qualifiers(m, cands);
+            let ok = folder_qualifiers(m, cands, false);
             for &j in &ok {
                 claims[j] += 1;
             }

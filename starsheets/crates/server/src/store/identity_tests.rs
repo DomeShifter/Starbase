@@ -219,7 +219,7 @@ fn gone_folder(path: &str, kids: &[&str]) -> MissingFolder {
 }
 
 fn match_folder(old: &MissingFolder, cands: &[FolderSeen]) -> Verdict {
-    match_all_folders(std::slice::from_ref(old), cands).remove(0)
+    match_all_folders(std::slice::from_ref(old), &[], cands).remove(0)
 }
 
 fn adopt(f: &mut FolderSeen, names: &[&str]) {
@@ -304,7 +304,7 @@ fn a_folder_wanted_by_two_missing_folders_is_a_tie() {
     let mut b = gone_folder("B/Projects", &["a", "b", "c", "d", "e"]);
     b.id = "beef".into();
     let c = folder("C/Projects", &["a", "b", "c", "d", "e"]);
-    assert_eq!(match_all_folders(&[a, b], &[c]), vec![Verdict::NotFound(Why::Tie); 2]);
+    assert_eq!(match_all_folders(&[a, b], &[], &[c]), vec![Verdict::NotFound(Why::Tie); 2]);
 }
 
 #[test]
@@ -549,8 +549,67 @@ fn symlinks_fifos_and_devices_are_refused() {
     assert!(quick_hash(std::path::Path::new("/dev/zero")).is_err(), "device hash");
     assert!(quick_hash(&dir).is_err(), "folder hash");
     assert!(Fingerprint::stat(&dir, true).is_ok(), "folders are fine");
-    // The real file still works, and a link in the candidates never matches it.
+    // The real file still works. A link can never be a candidate: it has no fingerprint (the
+    // `stat(link)` error above), so only the real file can match.
     let m = missing("A/real.bin", Fingerprint::stat(&real, true).unwrap());
-    assert_eq!(Fingerprint::stat(&real, true).unwrap().inode, m.fp.inode);
+    let real_cand = cand("B/real.bin", T0 + 10, Fingerprint::stat(&real, true).unwrap());
+    assert_eq!(match_file(&m, &[real_cand]), Verdict::Same(0));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn twin_with_unread_hash_or_unknown_time_is_a_tie() {
+    // Blocker B1a of the third review: S/Plan.xlsx (shared with Carol) was anchored a minute ago,
+    // so its hash is not read yet. It still counts as a claim on C/Plan.xlsx.
+    let a = missing("A/Plan.xlsx", fp(9_000, T0, "h"));
+    let c = cand("C/Plan.xlsx", T0 + 10, fp(9_000, T0, "h"));
+    let mut unread = fp(9_000, T0, "h");
+    unread.quick = None;
+    assert_eq!(match_all(std::slice::from_ref(&a), &[unread], std::slice::from_ref(&c)), vec![Verdict::NotFound(Why::Tie)]);
+    let mut no_time = fp(9_000, T0, "h");
+    no_time.mtime = None;
+    assert_eq!(match_all(std::slice::from_ref(&a), &[no_time], std::slice::from_ref(&c)), vec![Verdict::NotFound(Why::Tie)]);
+    // Another size rules a twin out even with an unread hash.
+    let mut other = fp(9_001, T0, "h");
+    other.quick = None;
+    assert_eq!(match_all(std::slice::from_ref(&a), &[other], std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
+}
+
+#[test]
+fn twin_with_another_inode_but_same_content_is_a_tie() {
+    // B1a: a phone or Nextcloud moved the twin as delete + create (new inode, same device). A is on
+    // device 1, so its inode can't tell and it matches on content; the twin must still count.
+    let a = missing("A/Plan.xlsx", real_fp(9, 1, Some(T0 - 500), 9_000, "h"));
+    let twin = real_fp(5, 2, Some(T0 - 500), 9_000, "h");
+    let c = cand("C/Plan.xlsx", T0 + 10, real_fp(6, 2, Some(T0), 9_000, "h"));
+    assert_eq!(match_all(std::slice::from_ref(&a), std::slice::from_ref(&twin), std::slice::from_ref(&c)), vec![Verdict::NotFound(Why::Tie)]);
+    assert_eq!(match_all(std::slice::from_ref(&a), &[], std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
+}
+
+#[test]
+fn templated_folder_with_an_unconfirmed_twin_is_a_tie() {
+    // Blocker B1b: Clients/Acme/2024 (shared with Bob) and Clients/Acme/2025 (shared with Carol)
+    // hold the same child names. 2024 is confirmed gone; 2025 has had one "gone" answer. "2025 old"
+    // appears: it passes rule (c) for both, so it is a tie, never 2024.
+    let kids = ["Invoices", "Receipts", "Statements"];
+    let gone = gone_folder("Clients/Acme/2024", &kids);
+    let twin = gone_folder("Clients/Acme/2025", &kids);
+    let c = folder("Clients/Acme/2025 old", &kids);
+    assert_eq!(
+        match_all_folders(std::slice::from_ref(&gone), std::slice::from_ref(&twin), std::slice::from_ref(&c)),
+        vec![Verdict::NotFound(Why::Tie)]
+    );
+    assert_eq!(match_all_folders(std::slice::from_ref(&gone), &[], std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
+    // Rule (b): Acme/2024 gone, Beta/2024 unconfirmed, Archive/2024 appears.
+    let gone_b = gone_folder("Clients/Acme/2024", &kids);
+    let mut twin_b = gone_folder("Clients/Beta/2024", &kids);
+    twin_b.seen.owner = "someone else".into();
+    let moved = folder("Archive/2024", &kids);
+    assert_eq!(
+        match_all_folders(std::slice::from_ref(&gone_b), std::slice::from_ref(&twin_b), std::slice::from_ref(&moved)),
+        vec![Verdict::NotFound(Why::Tie)]
+    );
+    // An unconfirmed folder with other children changes nothing.
+    let unrelated = gone_folder("Clients/Acme/Notes", &["x", "y", "z"]);
+    assert_eq!(match_all_folders(std::slice::from_ref(&gone), std::slice::from_ref(&unrelated), std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
 }
