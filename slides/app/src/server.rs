@@ -41,7 +41,6 @@ const RETRY_MS: f64 = 15_000.0;
 /// The name a new presentation gets (the server makes it free: "… (2).pptx").
 /// The home screen's preview picture: the first slide, this wide (the server takes up to 1440 x 960).
 const THUMB_W: f64 = 720.0;
-/// At most one new picture this often while someone keeps editing (milliseconds).
 pub const NEW_NAME: &str = "Untitled presentation.pptx";
 
 thread_local! {
@@ -91,8 +90,11 @@ async fn put_kept(url: &str, png: &[u8]) -> Result<u16, String> {
     init.set_body(&js_sys::Uint8Array::from(png).into());
     let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(|e| format!("{e:?}"))?;
     let window = web_sys::window().ok_or("no window")?;
-    let resp: web_sys::Response =
-        wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&req)).await.map_err(|_| "the network request failed".to_string())?.dyn_into().map_err(|_| "bad reply")?;
+    let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&req))
+        .await
+        .map_err(|_| "the network request failed".to_string())?
+        .dyn_into()
+        .map_err(|_| "bad reply")?;
     Ok(resp.status())
 }
 

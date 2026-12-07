@@ -55,7 +55,6 @@ const API: &str = "api/files";
 /// server's `thumbs::WIDTH`/`HEIGHT`), drawn here because the server can't lay out documents.
 const THUMB_W: u32 = 720;
 const THUMB_H: u32 = 480;
-/// At most one new picture this often while someone keeps editing (milliseconds).
 
 thread_local! {
     /// This page's link, for the unsaved-changes guard ([`unsaved`]), which is set up before it.
@@ -1215,8 +1214,11 @@ async fn put_kept(url: &str, png: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u
     init.set_body(&js_sys::Uint8Array::from(png).into());
     let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(|e| format!("{e:?}"))?;
     let window = web_sys::window().ok_or("no window")?;
-    let resp: web_sys::Response =
-        JsFuture::from(window.fetch_with_request(&req)).await.map_err(|_| "the network request failed".to_string())?.dyn_into().map_err(|_| "bad reply")?;
+    let resp: web_sys::Response = JsFuture::from(window.fetch_with_request(&req))
+        .await
+        .map_err(|_| "the network request failed".to_string())?
+        .dyn_into()
+        .map_err(|_| "bad reply")?;
     Ok((resp.status(), resp.headers(), Vec::new()))
 }
 

@@ -4729,9 +4729,16 @@ mod tests {
         assert_eq!((g.status, &g.bytes), (200, &pic));
         let etag = g.headers[header::ETAG].to_str().unwrap().to_string();
         assert_eq!(send(&app, &ip, "GET", &url, "", &[("if-none-match", &etag)], vec![]).await.status, 304);
-        // Saved again (StarDocs hasn't sent the new picture yet): the old one isn't shown.
+        // Saved again (StarDocs hasn't sent the new picture yet): the old one stays until it does
+        // (card 266), and is not mistaken for the new one (a different etag).
         std::fs::write(&full, b"a longer document").unwrap();
-        assert_eq!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status, 404);
+        let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+        assert_eq!((g.status, &g.bytes), (200, &pic));
+        let v2 = app.store.version_of(&full).unwrap();
+        let g = send(&app, &ip, "PUT", &format!("{url}?version={v2}"), "", &[], tiny_skia::Pixmap::new(thumbs::WIDTH, thumbs::HEIGHT / 2).unwrap().encode_png().unwrap()).await;
+        assert_eq!(g.status, 200);
+        let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+        assert_ne!(g.bytes, pic, "the new picture replaces the old one");
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 
