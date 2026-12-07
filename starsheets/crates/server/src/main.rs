@@ -18,6 +18,8 @@ mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
+#[cfg(test)]
+mod binpurge_route_tests;
 mod commenting;
 mod compress;
 mod contentsearch;

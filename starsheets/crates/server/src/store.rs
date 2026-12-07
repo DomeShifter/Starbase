@@ -994,6 +994,19 @@ impl Store {
         }
         Ok(bin)
     }
+    /// Lists a bin folder: `Ok(None)` when it isn't there, `Err` when it is there but can't be
+    /// read (no permission, a disk or share error): such a bin is unavailable, never empty.
+    fn list_bin(dir: &Path) -> io::Result<Option<Vec<fs::DirEntry>>> {
+        #[cfg(test)]
+        if UNLISTABLE.lock().unwrap_or_else(|e| e.into_inner()).contains(dir) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        match fs::read_dir(dir) {
+            Ok(rd) => rd.collect::<io::Result<Vec<_>>>().map(Some),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     /// Every bin folder of `space`: its own, then its folder in each of its server folders' hidden
     /// Bins (never through a link). The Bin page lists them together.
     fn bins_of(&self, space: &str) -> Vec<PathBuf> {
@@ -2773,7 +2786,7 @@ impl Store {
         let mut where_: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut leftovers = Vec::new();
         for dir in self.bins_of(space) {
-            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
+            for e in Self::list_bin(&dir).ok().flatten().into_iter().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if n.starts_with(".purging-") && !n.starts_with(&format!(".purging-{}-", BOOT.as_str())) {
                     if !purge::removing(&e.path()) {
@@ -4131,3 +4144,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// Bin folders that fail to list, for tests (a permission or disk error while mounted).
+#[cfg(test)]
+pub(crate) static UNLISTABLE: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());

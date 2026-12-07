@@ -253,3 +253,106 @@ fn an_item_that_cant_be_removed_stays_as_a_tombstone_and_is_retried() {
     assert!(!tomb[0].exists());
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A fresh store with spaces and an empty `ann` folder, plus a folder outside it.
+fn bare() -> (PathBuf, Store, PathBuf) {
+    let base = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let dir = base.join("root");
+    fs::create_dir_all(dir.join("ann")).unwrap();
+    fs::create_dir_all(base.join("outside")).unwrap();
+    fs::write(base.join("outside").join("victim.txt"), b"v").unwrap();
+    (dir.clone(), Store { root: dir, keep: 3, spaces: true }, base)
+}
+
+fn add_record(store: &Store, key: &str, deleted: i64) {
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins.insert(key.into(), json!({"original": "victim.txt", "deleted": deleted, "files": {}, "folders": {}}));
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+}
+
+#[test]
+fn a_bin_or_space_that_is_a_link_is_never_followed() {
+    let (dir, store, base) = bare();
+    let outside = base.join("outside");
+    std::os::unix::fs::symlink(&outside, dir.join("ann/.bin")).unwrap();
+    // bob is a link to a folder whose .bin holds a file; bin.json names bob.
+    fs::create_dir_all(base.join("bobreal/.bin")).unwrap();
+    fs::write(base.join("bobreal/.bin/victim.txt"), b"v").unwrap();
+    std::os::unix::fs::symlink(base.join("bobreal"), dir.join("bob")).unwrap();
+    let t = now() as i64;
+    add_record(&store, "bob/victim.txt", t - 40 * DAY);
+    warmed(&store, t);
+    let run = store.purge_bins(t);
+    assert!(run.purged.is_empty(), "{run:?}");
+    assert!(!store.load_json(&store.bin_index_path()).contains_key("ann/victim.txt"), "nothing behind a linked .bin is recorded");
+    // Even with an old record naming it, nothing behind the link is deleted.
+    add_record(&store, "ann/victim.txt", t - 40 * DAY);
+    let run = store.purge_bins(t + 3600);
+    assert!(run.purged.is_empty(), "{run:?}");
+    assert!(outside.join("victim.txt").exists() && base.join("bobreal/.bin/victim.txt").exists());
+    // A leftover tombstone behind the link isn't touched either.
+    fs::write(outside.join(".purging-old-1"), b"t").unwrap();
+    store.purge_bins(t + 7200);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(outside.join(".purging-old-1").exists());
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_bin_record_key_with_dot_dot_reaches_nothing_outside() {
+    let (dir, store, base) = bare();
+    fs::create_dir_all(base.join(".bin")).unwrap();
+    fs::write(base.join(".bin/victim.txt"), b"v").unwrap();
+    let t = now() as i64;
+    add_record(&store, "../victim.txt", t - 40 * DAY);
+    add_record(&store, ".hidden/victim.txt", t - 40 * DAY);
+    add_record(&store, "/victim.txt", t - 40 * DAY);
+    warmed(&store, t);
+    let run = store.purge_bins(t);
+    assert!(run.purged.is_empty(), "{run:?}");
+    assert!(base.join(".bin/victim.txt").exists(), "outside the store, untouched");
+    let keys: Vec<String> = store.load_json(&store.bin_index_path()).keys().cloned().collect();
+    assert!(keys.iter().all(|k| k == "../victim.txt" || k == ".hidden/victim.txt" || k == "/victim.txt"), "nothing new recorded: {keys:?}");
+    let _ = fs::remove_dir(&dir);
+    let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn a_bin_that_cant_be_listed_is_unavailable_not_empty() {
+    let (dir, store) = binned(&["a.txt"]);
+    let t = now() as i64;
+    age(&store, "a.txt", t, 40);
+    warmed(&store, t);
+    let own = dir.join("ann/.bin");
+    UNLISTABLE.lock().unwrap().insert(own.clone());
+    let run = store.purge_bins(t);
+    UNLISTABLE.lock().unwrap().remove(&own);
+    assert!(run.purged.is_empty(), "{run:?}");
+    let bins = store.load_json(&store.bin_index_path());
+    assert!(bins.contains_key("ann/a.txt"), "record kept while the bin can't be read");
+    assert!(bins["ann/a.txt"].get("first_seen").is_none(), "its own date is kept");
+    assert!(in_bin(&dir, "a.txt"));
+    // Readable again: it goes on its own 40-day-old date.
+    assert_eq!(store.purge_bins(t + 3600).purged, vec!["ann/a.txt".to_string()]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_item_is_deleted_only_from_the_bin_its_record_names() {
+    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let store = Store { root: dir.clone(), keep: 3, spaces: true };
+    let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("nas.txt"), b"n").unwrap();
+    store.to_bin(&format!("ann/{}/Library/nas.txt", crate::mounts::DIRECTORY), &mut store.synced_index().unwrap()).unwrap();
+    let t = now() as i64;
+    age(&store, "nas.txt", t, 40);
+    // Someone puts a different nas.txt straight into ann's own Bin (listed first).
+    fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+    fs::write(dir.join("ann/.bin/nas.txt"), b"other").unwrap();
+    warmed(&store, t);
+    let run = store.purge_bins(t);
+    assert!(run.purged.is_empty(), "{run:?}");
+    assert_eq!(fs::read(dir.join("ann/.bin/nas.txt")).unwrap(), b"other", "the hand-placed file stays");
+    let _ = fs::remove_dir_all(&dir);
+}
