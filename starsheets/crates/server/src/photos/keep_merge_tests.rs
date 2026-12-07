@@ -301,11 +301,24 @@ async fn keep_and_undo_through_the_route() {
     // Keeping again (as after a crash before the bin): nothing more to add, nothing to bin.
     let again = keep(&app, json!({"keep": k, "others": []})).await;
     assert_eq!((again.status, again.json["say"].as_str()), (200, Some("")), "{}", again.json);
-    // Undo with a stale etag is refused (nothing comes back); with the right one, both go back.
-    let undo = |etag: &Value| json!({"keep": k, "etag": etag, "binned": g.json["binned"]}).to_string();
-    assert_eq!(send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&json!("x"))).await.status, 409);
-    assert!(!root.join("ann/Old/a.jpg").exists());
-    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&g.json["etag"])).await;
+    // Undo with a stale etag (James 6 Dec, data review): every binned copy still comes back, the
+    // kept copy's sidecar is not overwritten (the added details stay), and the answer says so.
+    let undo = |etag: &Value, g: &Got| json!({"keep": k, "etag": etag, "binned": g.json["binned"]}).to_string();
+    let side_before = std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap();
+    let su = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&json!("x"), &g)).await;
+    assert_eq!(su.status, 200, "{}", su.json);
+    assert_eq!((su.json["unbinned"].as_array().map(Vec::len), &su.json["not_unbinned"]), (Some(2), &json!([])), "{}", su.json);
+    assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists(), "every copy is back");
+    assert!(root.join("ann/Old/a.jpg.xmp").exists(), "with its own sidecar");
+    assert_eq!(std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap(), side_before, "the kept copy's sidecar was not touched");
+    assert_eq!((&su.json["restored"], &su.json["left"]), (&json!([]), &json!([])), "{}", su.json);
+    let say = su.json["say"].as_str().unwrap_or("");
+    assert!(say.contains("details added to it were left"), "the answer says what was skipped: {say}");
+    // Keep again (the copies are back), then Undo with the right etag: details and copies both go back.
+    let g = keep(&app, json!({"keep": k, "others": [old, phone]})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    assert!(!root.join("ann/Old/a.jpg").exists() && !root.join("ann/Phone/a.jpg").exists());
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&g.json["etag"], &g)).await;
     assert_eq!(u.status, 200, "{}", u.json);
     assert_eq!(u.json["left"], json!([]));
     assert_eq!((u.json["unbinned"].as_array().map(Vec::len), &u.json["not_unbinned"]), (Some(2), &json!([])), "{}", u.json);
