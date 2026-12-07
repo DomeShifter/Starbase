@@ -110,10 +110,13 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
         imports: Default::default(),
         oidc: None,
     });
+    // A link-only recipient only ever knows the folder by its stand-in (`~<id>/Trip`, as "Shared
+    // with me" lists it), never ann's real path.
+    let stand_in = format!("~{id}/Trip");
     let t = Instant::now();
     let mut last = json!(null);
     while t.elapsed() < Duration::from_secs(20) {
-        let g = get(&app, "/api/photos?folder=ann/Private/Trip", Some("bob"), &[]).await;
+        let g = get(&app, &format!("/api/photos?folder={stand_in}"), Some("bob"), &[]).await;
         last = g.json;
         if last.to_string().contains("beach.jpg") {
             break;
