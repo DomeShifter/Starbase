@@ -3182,7 +3182,13 @@ fn start_change_source(store: &Store) {
     let root = store.root.clone();
     let on_change: changesource::OnChange = Arc::new(move |i: usize, folder: &str| {
         let base = rel.get(i).map_or("", String::as_str);
-        let full = if base.is_empty() { folder.to_string() } else if folder.is_empty() { base.to_string() } else { store::join(base, folder) };
+        let full = if base.is_empty() {
+            folder.to_string()
+        } else if folder.is_empty() {
+            base.to_string()
+        } else {
+            store::join(base, folder)
+        };
         listcache::folder_changed(&root, &full);
     });
     // Watching a big local tree folder by folder takes a while: not before the server answers.
