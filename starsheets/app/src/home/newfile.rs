@@ -37,7 +37,7 @@ pub(super) fn choices(kind: NewKind) -> Vec<Choice> {
         NewKind::Presentation => Kind::Presentation,
         NewKind::Board | NewKind::Notebook => return Vec::new(),
     };
-    starbase_templates::of(k).map(|t| Choice::new(t.key, t.name, t.blurb)).collect()
+    starbase_templates::of(k).map(|t| Choice::new(t.key, t.name, t.blurb).with_preview(starbase_templates::preview(t.key))).collect()
 }
 
 /// 16 random hex digits: the popup's `token` (one per popup, kept across retries).
@@ -146,8 +146,9 @@ impl Home {
             match e {
                 NewEvent::Create(mut ask) => {
                     ask.folder = joined(&ask.place, &ask.folder);
-                    call_any(&self.store, &self.inbox, ctx, Method::Post, ask.query(), None, |r| {
-                        Reply::Made(match r {
+                    let token = ask.token.clone();
+                    call_any(&self.store, &self.inbox, ctx, Method::Post, ask.query(), None, move |r| {
+                        Reply::Made(token, match r {
                             Ok(b) => {
                                 let v: Json = serde_json::from_slice(&b).unwrap_or_default();
                                 Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
@@ -174,9 +175,14 @@ impl Home {
     }
 
     /// `api/new` answered: open the new file in this tab, or show why not in the popup.
-    pub(super) fn new_made(&mut self, made: Result<(String, String), String>) {
-        // Cancelled after a failure: a late answer opens nothing (the file stays, card 293 Q2).
+    pub(super) fn new_made(&mut self, token: &str, made: Result<(String, String), String>) {
+        // Cancelled after a failure: a late answer opens nothing (the file stays, card 293 Q2). An
+        // answer for another ask (a popup cancelled and opened again, or an older try) is not this
+        // popup's: it is ignored too.
         let Some(p) = self.new_popup.as_mut() else { return };
+        if p.state.token != token {
+            return;
+        }
         match made {
             Ok((id, name)) => {
                 self.new_popup = None;

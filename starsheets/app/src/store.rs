@@ -140,11 +140,6 @@ pub(crate) trait Store {
     fn start_app(&self) -> Option<String> {
         None
     }
-    /// Whether to open "New from a template" at once (`?templates=1` on the web: an editor's
-    /// File › New from a template…).
-    fn start_templates(&self) -> bool {
-        false
-    }
     /// The New popup to open at once (`?new=<doc|sheet|slides>` on the web, card 293), taken
     /// from the address so Back or a reload never opens it again.
     fn start_new(&self) -> Option<String> {
@@ -438,11 +433,6 @@ impl Store for ServerStore {
             let _ = w.location().set_href(&crate::files::file_url(id, name));
         }
         Ok(())
-    }
-
-    fn start_templates(&self) -> bool {
-        let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
-        web_sys::UrlSearchParams::new_with_str(&search).ok().and_then(|p| p.get("templates")).as_deref() == Some("1")
     }
 }
 

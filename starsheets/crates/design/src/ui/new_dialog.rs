@@ -102,11 +102,18 @@ pub struct Choice {
     pub key: String,
     pub name: String,
     pub blurb: String,
+    /// The card's small picture (PNG bytes); none = a page with a few lines (Blank stays empty).
+    pub preview: Option<&'static [u8]>,
 }
 
 impl Choice {
     pub fn new(key: &str, name: &str, blurb: &str) -> Self {
-        Choice { key: key.into(), name: name.into(), blurb: blurb.into() }
+        Choice { key: key.into(), name: name.into(), blurb: blurb.into(), preview: None }
+    }
+
+    pub fn with_preview(mut self, png: Option<&'static [u8]>) -> Self {
+        self.preview = png;
+        self
     }
 
     pub fn blank() -> Self {
@@ -211,6 +218,11 @@ pub struct NewState {
     /// Index into Blank + the view's choices.
     pub picked: usize,
     pub token: String,
+    /// The token the popup opened with; a changed ask gets `<token0>-<n>` (see `try_create`).
+    token0: String,
+    /// The last ask sent (name, place, folder, template) and how many fresh tokens were made.
+    sent: Option<[String; 4]>,
+    retries: u32,
     pub place: String,
     pub folder: String,
     pub phase: Phase,
@@ -229,6 +241,9 @@ impl NewState {
             name_touched: false,
             picked: 0,
             token: token.into(),
+            token0: token.into(),
+            sent: None,
+            retries: 0,
             place: place.into(),
             folder: folder.into(),
             phase: Phase::Editing,
@@ -290,8 +305,18 @@ impl NewState {
         if self.creating() || self.name_problem().is_some() || view.view_only.is_some() {
             return;
         }
+        // A retry after a lost reply keeps its token (the server answers the first file again). But
+        // once the name, place, folder or template was changed, the server must see a NEW ask, or it
+        // would answer with the first file's reply for the old choices.
+        let ask = self.ask(view.choices);
+        let now_ask = [ask.name.clone(), ask.place.clone(), ask.folder.clone(), ask.template.clone()];
+        if self.sent.as_ref().is_some_and(|s| *s != now_ask) {
+            self.retries += 1;
+            self.token = format!("{}-{}", self.token0, self.retries);
+        }
+        self.sent = Some(now_ask);
         self.phase = Phase::Creating { since: now };
-        events.push(NewEvent::Create(self.ask(view.choices)));
+        events.push(NewEvent::Create(NewAsk { token: self.token.clone(), ..ask }));
     }
 }
 
@@ -309,9 +334,23 @@ pub fn name_problem(kind: NewKind, name: &str) -> Option<String> {
     }
 }
 
+/// The name as the server stores it: `: * ? " < > |` become "-", direction marks go, leading dots
+/// and spaces go ("." or ".." leave nothing: the kind's default name), as the store's `clean_name`.
+pub fn clean_stem(kind: NewKind, name: &str) -> String {
+    let s: String = name
+        .trim()
+        .chars()
+        .filter(|c| !matches!(*c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'))
+        .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (c as u32) < 0x20 { '-' } else { c })
+        .collect();
+    let s = s.trim_start_matches(['.', ' ']);
+    if s.is_empty() && !name.trim().is_empty() { kind.default_name().to_string() } else { s.trim_end().to_string() }
+}
+
 /// The name the server will give when `name` is already in the folder: "Garden jobs (2)".
 pub fn clash_name(kind: NewKind, name: &str, taken: &[String]) -> Option<String> {
-    let stem = name.trim();
+    let cleaned = clean_stem(kind, name);
+    let stem = cleaned.as_str();
     let has = |s: &str| {
         let full = format!("{s}{}", kind.ending()).to_lowercase();
         taken.iter().any(|t| t.to_lowercase() == full)
@@ -584,7 +623,11 @@ fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: u
     // The preview: a page with a few lines (Blank stays empty).
     let page = Rect::from_min_size(rect.min + vec2(space::S, space::S), vec2(rect.width() - 2.0 * space::S, PREVIEW_H));
     p.rect(page, CornerRadius::same(4), Color32::WHITE, Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
-    if i > 0 {
+    let tex = c.preview.and_then(|b| preview_texture(ui.ctx(), &c.key, b));
+    if let Some(tex) = &tex {
+        let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        p.image(tex.id(), page.shrink(1.0), uv, Color32::WHITE);
+    } else if i > 0 {
         let ink = Color32::from_gray(150);
         let mut y = page.top() + 12.0;
         for (n, frac) in [0.4, 0.75, 0.6, 0.75, 0.5].iter().enumerate() {
@@ -604,6 +647,32 @@ fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: u
     p.galley(egui::pos2(x, name_y), name, look.text);
     let blurb = p.layout(c.blurb.clone(), FontId::proportional(text::NOTE), look.dim, wrap);
     p.with_clip_rect(rect.shrink(1.0)).galley(egui::pos2(x, name_y + name_h + 2.0), blurb, look.dim);
+}
+
+/// The card's picture, decoded once per template and kept in the context.
+fn preview_texture(ctx: &egui::Context, key: &str, bytes: &[u8]) -> Option<egui::TextureHandle> {
+    let id = egui::Id::new(("new_dialog_preview", key));
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        return t;
+    }
+    let tex = decode_png(bytes).map(|img| ctx.load_texture(format!("new_preview_{key}"), img, egui::TextureOptions::LINEAR));
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    tex
+}
+
+pub(crate) fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
+    let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    dec.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = dec.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let px = &buf[..info.buffer_size()];
+    let size = [info.width as usize, info.height as usize];
+    match info.color_type {
+        png::ColorType::Rgb => Some(egui::ColorImage::from_rgb(size, px)),
+        png::ColorType::Rgba => Some(egui::ColorImage::from_rgba_unmultiplied(size, px)),
+        _ => None,
+    }
 }
 
 fn picker(ctx: &egui::Context, look: &Look, state: &mut NewState, view: &NewView<'_>, icon: Icon<'_>, esc: bool, out: &mut NewOut) {

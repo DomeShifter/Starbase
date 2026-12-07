@@ -201,9 +201,6 @@ impl Store for Retrying {
     fn start_app(&self) -> Option<String> {
         self.inner.start_app()
     }
-    fn start_templates(&self) -> bool {
-        self.inner.start_templates()
-    }
     fn start_new(&self) -> Option<String> {
         self.inner.start_new()
     }

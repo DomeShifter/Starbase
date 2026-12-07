@@ -419,3 +419,75 @@ fn change_opens_save_in_picker_and_esc_closes_only_the_picker() {
         assert!(h.state().s.picker.is_none());
     }
 }
+
+// Card 293 S7: every template card draws its preview picture (decoded once, kept in the context).
+#[test]
+fn template_cards_show_their_preview_pictures() {
+    for look in LOOKS {
+        for kind in [NewKind::Document, NewKind::Spreadsheet, NewKind::Presentation] {
+            let h = wide(kind, look);
+            assert!(!h.state().choices.is_empty());
+            for c in &h.state().choices {
+                assert!(c.preview.is_some(), "{} has a picture", c.key);
+                let id = egui::Id::new(("new_dialog_preview", c.key.as_str()));
+                let tex = h.ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id));
+                assert!(matches!(tex, Some(Some(_))), "{}: its picture was decoded and drawn", c.key);
+                h.get_by_label(&c.name);
+            }
+        }
+    }
+    for t in starbase_templates::ALL {
+        let png = starbase_templates::preview(t.key).expect("a picture");
+        assert!(decode_png(png).is_some_and(|i| i.size == [240, 144]), "{}", t.key);
+    }
+    // Blank is drawn in code (no picture), and so are Kanban/Notes (no cards at all).
+    assert!(Choice::blank().preview.is_none());
+}
+
+// Review fix 4: the clash hint compares the name the server will store.
+#[test]
+fn clash_hint_uses_the_cleaned_name() {
+    let taken = vec!["a-b.docx".to_string(), "Untitled document.docx".to_string()];
+    assert_eq!(clash_name(NewKind::Document, "a:b", &taken).as_deref(), Some("a-b (2)"));
+    assert_eq!(clash_name(NewKind::Document, "  A?B ", &["a-b.docx".to_string()]).as_deref(), Some("A-B (2)"));
+    assert_eq!(clash_name(NewKind::Document, "..", &taken).as_deref(), Some("Untitled document (2)"), "dots mean the default name");
+    assert_eq!(clash_name(NewKind::Document, "fresh", &taken), None);
+}
+
+// Review fix 1 (popup side): "." and ".." are not an error, the file gets the default name.
+#[test]
+fn a_name_of_dots_is_sent_and_cleaned_to_the_default() {
+    assert_eq!(clean_stem(NewKind::Presentation, "."), "Untitled presentation");
+    assert_eq!(clean_stem(NewKind::Board, " .. "), "Untitled board");
+    assert_eq!(clean_stem(NewKind::Document, ".hidden"), "hidden");
+    assert!(name_problem(NewKind::Document, "..").is_none());
+}
+
+// Review fix 2: a retry keeps its token; a changed name, folder or template gets a fresh one.
+#[test]
+fn token_stays_for_a_plain_retry_and_changes_with_the_ask() {
+    let mut h = wide(NewKind::Document, &Look::LIGHT);
+    assert!(create_works(&mut h));
+    h.state_mut().s.failed(OFFLINE);
+    h.run_steps(2);
+    assert!(create_works(&mut h), "plain retry");
+    h.state_mut().s.failed(OFFLINE);
+    type_text(&mut h, "Other");
+    assert!(create_works(&mut h), "after editing the name");
+    h.state_mut().s.failed(OFFLINE);
+    h.state_mut().s.folder = "Letters".into();
+    h.run_steps(2);
+    assert!(create_works(&mut h), "after changing the folder");
+    h.state_mut().s.failed(OFFLINE);
+    h.get_by_label("CV").click();
+    h.run_steps(2);
+    assert!(create_works(&mut h), "after picking a template");
+    let t: Vec<String> = h.state().creates().iter().map(|a| a.token.clone()).collect();
+    assert_eq!(t.len(), 5);
+    assert_eq!(t[0], t[1], "plain retry keeps the token");
+    assert_ne!(t[1], t[2], "name changed");
+    assert_ne!(t[2], t[3], "folder changed");
+    assert_ne!(t[3], t[4], "template changed");
+    assert!(t.iter().all(|x| x.len() <= 64 && x.starts_with("0123456789abcdef")));
+    assert_eq!(t.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{t:?}");
+}

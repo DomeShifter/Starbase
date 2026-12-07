@@ -101,9 +101,6 @@ impl Home {
             if house::menu_row(ui, Some("starnotes"), "New notebook", "", true) {
                 self.new_notebook(&folder);
             }
-            if house::menu_row(ui, Some("description"), "From a template…", "", true) {
-                templates::open(ui.ctx(), &folder);
-            }
         });
         self.new_open = open.is_some();
     }
