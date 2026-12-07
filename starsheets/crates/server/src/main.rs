@@ -18,6 +18,7 @@ mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
+mod changesource;
 mod commenting;
 mod compress;
 mod contentsearch;
@@ -1641,13 +1642,6 @@ async fn gate(
                         // Into someone else's folder: it becomes theirs, so only its owner may.
                         need(role, if store::space_of(&target) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
                     }
-                    // A new file closed untouched is removed (store.rs), unless someone else has opened it.
-                    (["discard"], "POST") => {
-                        need(role, Role::Edit)?;
-                        if spaces::opened_by_others(id, &me.username) {
-                            return Err(send_json(&json!({"discarded": false}), 200));
-                        }
-                    }
                     // Activity: anyone who can see the file may read what happened to it.
                     (["activity"], "GET") => {
                         need(role, Role::View)?;
@@ -2871,6 +2865,13 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if !signed_in(&app, &headers) {
         return please_sign_in(&app, &headers);
     }
+    // How each storage folder hears about outside changes (Settings > Storage, card 26-A).
+    if m == "GET" && p.len() == 2 && p[0] == "storage" && p[1] == "watch" {
+        if app.auth && !current_user(&app, &headers).is_some_and(|u| u.owner) {
+            return error(403, "Only the owner of this server can see this.");
+        }
+        return send_json(&json!({ "roots": changesource::status() }), 200);
+    }
     let me = current_user(&app, &headers);
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
@@ -3170,6 +3171,40 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
 
 /// Every route, behind the checks in guard.rs (cross-site requests, host names, how many at
 /// once, safety headers). Bodies are read and limited by handle() itself.
+/// Starts the folder change source (changesource.rs) for My files and every server folder: a
+/// change reported in one drops the kept file lists of the store (listcache.rs).
+fn start_change_source(store: &Store) {
+    let mut specs = vec![changesource::RootSpec { label: "My files".into(), path: store.root.clone(), must_be_mount: false }];
+    let mut rel = vec![String::new()];
+    for f in mounts::server_folders(store) {
+        specs.push(changesource::RootSpec { label: f.path.clone(), path: store.root.join(&f.path), must_be_mount: true });
+        rel.push(f.path);
+    }
+    let root = store.root.clone();
+    let on_change: changesource::OnChange = Arc::new(move |i: usize, folder: &str| {
+        let base = rel.get(i).map_or("", String::as_str);
+        let full = if base.is_empty() {
+            folder.to_string()
+        } else if folder.is_empty() {
+            base.to_string()
+        } else {
+            store::join(base, folder)
+        };
+        listcache::folder_changed(&root, &full);
+    });
+    // Watching a big local tree folder by folder takes a while: not before the server answers.
+    let started = std::thread::Builder::new().name("changesource-start".into()).spawn(move || {
+        let source = changesource::ChangeSource::start(specs, changesource::Config::default(), changesource::probe, on_change);
+        for r in source.status() {
+            println!("Folder changes: {}: {:?} ({})", r.label, r.method, r.reason);
+        }
+        let _ = changesource::SOURCE.set(source);
+    });
+    if let Err(e) = started {
+        eprintln!("Folder changes: not watched ({e})");
+    }
+}
+
 fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/live", axum::routing::get(live::ws))
@@ -3340,6 +3375,7 @@ async fn serve() {
         }
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
     }
+    start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).
@@ -3401,6 +3437,24 @@ async fn serve() {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+
+    /// Card 305: closing or refreshing a new, untouched file's tab must not delete it, so no app
+    /// page sends a discard on pagehide (a refresh fires pagehide too), and Drive no longer hands
+    /// the new tab the `fresh`/`was` it needed for that.
+    #[test]
+    fn no_app_page_discards_a_new_file_when_its_tab_closes_or_refreshes() {
+        let pages = [
+            ("sheets", include_str!("../../../app/index.html")),
+            ("docs", include_str!("../../../../stardocs/app/index.html")),
+            ("slides", include_str!("../../../../slides/app/index.html")),
+        ];
+        for (app, html) in pages {
+            assert!(!html.contains("/discard"), "{app}: index.html still asks the server to discard the file");
+            assert!(!html.contains("pagehide"), "{app}: index.html still acts on pagehide");
+        }
+        let store = include_str!("../../../app/src/store.rs");
+        assert!(!store.contains("&fresh="), "Drive still opens a new file with &fresh=");
+    }
 
     #[tokio::test]
     async fn versioned_dictionary_urls_are_cached_for_good_and_plain_ones_still_work() {
@@ -4500,33 +4554,21 @@ mod tests {
         }
         let after: Vec<Vec<u8>> = starbase_templates::ALL.iter().map(|t| starbase_templates::bytes(t.key).unwrap().to_vec()).collect();
         assert_eq!(before, after, "the templates are unchanged");
-        // Closed untouched: gone for good (not in the bin); a rename, a save, or a wrong version keeps it.
-        let new = |tag: &str| {
-            let (app, ip, boss, url) = (app.clone(), ip.clone(), boss.clone(), format!("/api/templates/monthly-budget?folder={folder}"));
-            async move {
-                let g = send(&app, &ip, "POST", &url, &boss, &[], vec![]).await;
-                let _ = tag;
-                (
-                    g.json["id"].as_str().unwrap().to_string(),
-                    g.json["name"].as_str().unwrap().to_string(),
-                    g.json["version"].as_str().unwrap().to_string(),
-                )
-            }
-        };
+        // Card 305: a new file stays even when its tab is closed or refreshed untouched (James,
+        // card 293 Q2). The old close beacon (POST /discard with the version it was made with)
+        // must no longer remove it, nor put it in the bin.
         let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
-        let (id, name, ver) = new("a").await;
-        let d = |id: &str, name: &str, ver: &str| format!("/api/files/{id}/discard?version={}&name={}", enc(ver), enc(name));
-        assert_eq!(send(&app, &ip, "POST", &d(&id, &name, "wrong"), &boss, &[], vec![]).await.json["discarded"], false);
-        assert_eq!(send(&app, &ip, "POST", &d(&id, "Other.xlsx", &ver), &boss, &[], vec![]).await.json["discarded"], false, "renamed since");
-        assert_eq!(send(&app, &ip, "POST", &d(&id, &name, &ver), &vic, &[], vec![]).await.status, 403);
-        assert_eq!(send(&app, &ip, "POST", &d(&id, &name, &ver), &boss, &[], vec![]).await.json["discarded"], true);
-        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.status, 404);
-        assert_eq!(send(&app, &ip, "GET", "/api/bin", &boss, &[], vec![]).await.json.as_array().map_or(0, Vec::len), 0, "not in the bin");
-        let (id, name, ver) = new("b").await;
-        let put = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &boss, &[("if-match", "*")], b"edited".to_vec()).await;
-        assert_eq!(put.status, 200);
-        assert_eq!(send(&app, &ip, "POST", &d(&id, &name, &ver), &boss, &[], vec![]).await.json["discarded"], false, "edited");
-        assert_eq!(send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.status, 200);
+        let g = send(&app, &ip, "POST", &format!("/api/templates/monthly-budget?folder={folder}"), &boss, &[], vec![]).await;
+        let (id, name, ver) = (g.json["id"].as_str().unwrap(), g.json["name"].as_str().unwrap(), g.json["version"].as_str().unwrap());
+        let d = format!("/api/files/{id}/discard?version={}&name={}", enc(ver), enc(name));
+        let r = send(&app, &ip, "POST", &d, &boss, &[], vec![]).await;
+        assert_ne!(r.json["discarded"], true, "the discard route is gone: {}", r.status);
+        assert_eq!(
+            send(&app, &ip, "GET", &format!("/api/files/{id}"), &boss, &[], vec![]).await.status,
+            200,
+            "the untouched new file is still there"
+        );
+        assert_eq!(send(&app, &ip, "GET", "/api/bin", &boss, &[], vec![]).await.json.as_array().map_or(0, Vec::len), 0, "and not in the bin");
         // The Drive opened without `dir` (no folder known yet): the copy goes to the person's
         // own top folder, never to a folder with an empty name.
         for url in ["/api/templates/monthly-budget", "/api/templates/monthly-budget?folder="] {
@@ -5312,6 +5354,15 @@ mod tests {
             let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
+        // Baseline: the same list with no job running. A busy build machine slows every request, so
+        // the bound below scales with how slow this machine is right now (a fixed 1.5 s bound failed
+        // at 1.6 s under load on unrelated branches). A list blocked for the whole job still fails.
+        let mut baseline = std::time::Duration::ZERO;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            baseline = baseline.max(t.elapsed());
+        }
         let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
         assert_eq!(started.status, 202, "{}", started.json);
         let job = started.json["job"].as_str().unwrap().to_string();
@@ -5329,7 +5380,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(during >= 2, "the list was asked while the job ran ({during} times)");
-        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+        let bound = std::time::Duration::from_millis(1500).max(baseline * 8);
+        assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
     }
 
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
@@ -5385,3 +5437,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 }
+
+#[cfg(test)]
+#[path = "storage_watch_tests.rs"]
+mod storage_watch_tests;
