@@ -714,6 +714,7 @@ pub mod vscroll;
 mod blocks_check;
 
 pub mod browser;
+pub mod browser_keys;
 pub mod drive;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod reconnect;
