@@ -210,7 +210,8 @@ async fn keep_and_undo_through_the_route() {
         std::fs::write(s.full(p), b).unwrap();
     };
     // a.jpg (kept): no details. Old/a.jpg: taken 2019 in its EXIF, a caption. Phone/a.jpg: a
-    // place and camera in its sidecar, a later date.
+    // place and camera in its sidecar, a later date. Its rating is 0: a rated copy is never binned
+    // (review 5; lookalike_keep_leaves_rated_copies covers that), so this one must be unrated.
     let pic = jpeg(&halves(60, 40));
     put("ann/Trip/a.jpg", &pic);
     put("ann/Old/a.jpg", &with_exif(&pic, &exif_block(1, "2019:07:14 18:30:05", None)));
@@ -222,6 +223,7 @@ async fn keep_and_undo_through_the_route() {
         OTHER
             .replace("xmp:Rating", r#"exif:GPSLatitude="51,30.0N" exif:GPSLongitude="0,7.0W" tiff:Make="Canon" tiff:Model="EOS R5" xmp:Rating"#)
             .replace("xmlns:xmp=", r#"xmlns:tiff="http://ns.adobe.com/tiff/1.0/" xmlns:xmp="#)
+            .replace(r#"xmp:Rating="4""#, r#"xmp:Rating="0""#)
             .as_bytes(),
     );
     put("ann/Phone/a.jpg", &pic);
