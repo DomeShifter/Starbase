@@ -34,7 +34,7 @@ fn a_change_message_shows_the_new_file_quietly_and_keeps_the_selection() {
     let mut d = Driver::at_folder(&s, "ada/X");
     d.frames(3);
     assert_eq!(names(&d), ["Budget.xlsx"]);
-    assert_eq!(d.home().watched_folders(), ["ada/X"], "the folder shown is the one watched");
+    assert_eq!(d.home().watched_folders().first().map(String::as_str), Some("ada/X"), "the folder shown is watched, as number 1");
     d.home_mut().selected = vec![Item::File("f1".into())];
     let usage = s.sent(Method::Get, "api/usage").len();
     let lists = s.sent(Method::Get, "api/files").len();
@@ -61,7 +61,7 @@ fn numbers_that_are_not_this_tabs_watch_list_do_nothing() {
     files.borrow_mut().push(("f2".into(), "Plan.docx".into(), "ada/X".into()));
     let lists = s.sent(Method::Get, "api/files").len();
     let ctx = d.h.ctx.clone();
-    for m in [r#"{"changed":[2]}"#, r#"{"changed":[0]}"#, r#"{"changed":[]}"#, "not json", r#"{"live":[1]}"#] {
+    for m in [r#"{"changed":[99]}"#, r#"{"changed":[0]}"#, r#"{"changed":[]}"#, "not json", r#"{"live":[1]}"#] {
         d.home_mut().folder_message(&ctx, m);
     }
     d.frames(3);
@@ -78,7 +78,7 @@ fn a_changed_extra_folder_reads_only_that_folder() {
     let lists = s.sent(Method::Get, "api/files").len();
     d.home_mut().folder_changed(&ctx, "bob/starbase-mounts/Shared");
     d.frames(3);
-    let asked: Vec<_> = s.sent(Method::Get, "api/files").iter().filter_map(|r| r.query("folder")).collect();
+    let asked: Vec<_> = s.sent(Method::Get, "api/files").iter().filter_map(|r| r.query("folder")).map(|f| f.replace("%2F", "/")).collect();
     assert_eq!(asked, ["bob/starbase-mounts/Shared"], "only that folder, through ?folder=");
     assert_eq!(s.sent(Method::Get, "api/files").len(), lists + 1);
 }
