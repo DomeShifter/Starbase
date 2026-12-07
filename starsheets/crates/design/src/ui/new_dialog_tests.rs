@@ -153,7 +153,10 @@ fn enter_creates_exactly_once() {
     let t = h.state();
     assert_eq!(t.creates().len(), 1, "{:?}", t.events);
     let a = t.creates()[0];
-    assert_eq!((a.kind, a.name.as_str(), a.folder.as_str(), a.template.as_str()), (NewKind::Spreadsheet, "Untitled spreadsheet", "Home projects", ""));
+    assert_eq!(
+        (a.kind, a.name.as_str(), a.folder.as_str(), a.template.as_str()),
+        (NewKind::Spreadsheet, "Untitled spreadsheet", "Home projects", "")
+    );
     assert_eq!(a.query(), "api/new?kind=sheet&name=Untitled%20spreadsheet&folder=Home%20projects&token=0123456789abcdef");
     assert!(t.s.creating());
 }
@@ -272,7 +275,11 @@ fn bad_names_clash_and_view_only_show_the_right_line() {
         let long = "x".repeat(201);
         let max = NewKind::Document.max_name();
         assert_eq!(max + ".docx".len() + 5, SERVER_NAME_MAX, "the ending and a clash number always fit the server's cut");
-        let cases = [("", "Type a name".to_string()), ("a/b", "A name can't contain / or \\".to_string()), (long.as_str(), format!("That name is too long ({max} characters at most)"))];
+        let cases = [
+            ("", "Type a name".to_string()),
+            ("a/b", "A name can't contain / or \\".to_string()),
+            (long.as_str(), format!("That name is too long ({max} characters at most)")),
+        ];
         for (name, words) in cases {
             let mut h = wide(NewKind::Document, look);
             h.state_mut().s.name = name.into();

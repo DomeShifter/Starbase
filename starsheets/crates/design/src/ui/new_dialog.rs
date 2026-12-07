@@ -9,7 +9,10 @@
 //! host's (random, made once per popup) and stays the same for every retry of this popup.
 
 use super::folder_browse::{Ask, FolderBrowse, Place};
-use super::{BIG_DIALOG_NARROW, DIALOG_RADIUS, Look, PickAction, PickRow, PickView, folder_picker, primary_button, secondary_button, text_field, warning_colour};
+use super::{
+    BIG_DIALOG_NARROW, DIALOG_RADIUS, Look, PickAction, PickRow, PickView, folder_picker, primary_button, secondary_button, text_field,
+    warning_colour,
+};
 use crate::current::{space, text};
 use egui::{Color32, CornerRadius, FontId, Frame, Key, Margin, Rect, RichText, Sense, Stroke, Ui, vec2};
 
@@ -133,7 +136,9 @@ pub struct NewView<'a> {
 pub enum Phase {
     Editing,
     /// Create was pressed at this time (`ctx.input().time`).
-    Creating { since: f64 },
+    Creating {
+        since: f64,
+    },
     /// The request failed: the words show above the footer, Create works again.
     Failed(String),
 }
@@ -182,7 +187,10 @@ pub enum NewEvent {
     /// "+ New folder" in the picker.
     NewFolder,
     /// Save here: the popup now saves in this place / folder (the host updates the view's words).
-    Chosen { place: String, folder: String },
+    Chosen {
+        place: String,
+        folder: String,
+    },
     Picked(usize),
     NameEdited,
 }
@@ -430,10 +438,13 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         // The error after Create, and the slow line.
         if let Phase::Failed(words) = &state.phase {
             ui.add_space(space::M);
-            Frame::new().stroke(Stroke::new(1.0, look.danger)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(space::S as i8)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                note_line(ui, icon, "error", look.danger, words);
-            });
+            Frame::new().stroke(Stroke::new(1.0, look.danger)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(space::S as i8)).show(
+                ui,
+                |ui| {
+                    ui.set_width(ui.available_width());
+                    note_line(ui, icon, "error", look.danger, words);
+                },
+            );
         }
         if let Phase::Creating { since } = state.phase
             && now - since >= SLOW_AFTER
@@ -558,7 +569,13 @@ fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, ico
 #[allow(clippy::too_many_arguments)]
 fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: usize, picked: bool, hot: bool) {
     let p = ui.painter();
-    let fill = if picked { look.selected } else if hot { look.hover } else { look.card };
+    let fill = if picked {
+        look.selected
+    } else if hot {
+        look.hover
+    } else {
+        look.card
+    };
     let stroke = if picked { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
     p.rect(rect, CornerRadius::same(8), fill, stroke, egui::StrokeKind::Inside);
     // The preview: a page with a few lines (Blank stays empty).
