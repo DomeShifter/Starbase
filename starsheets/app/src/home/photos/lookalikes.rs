@@ -341,7 +341,6 @@ impl PhotoMode {
     }
 
     /// The shared message bar after "Not duplicates": "Marked as not duplicates · Undo".
-
     fn looks_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((pairs, until)) = self.dups.look.undo.clone() else { return };
         let mut msg = Some(starbase_design::ui::Message {
