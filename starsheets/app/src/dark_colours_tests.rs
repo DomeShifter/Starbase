@@ -283,7 +283,7 @@ fn shortcuts_dialog_reads_in_both_looks() {
 fn add_rows_line_below_the_last_row_reads_in_both_looks() {
     check("add rows line", "more rows at the bottom", |app, ui, first| {
         if first {
-            app.session.execute("home.deleteRows", serde_json::json!({"rows": "51:2000"})).unwrap();
+            app.session.execute("home.deleteRows", serde_json::json!({"rows": "21:2000"})).unwrap();
         }
         app.ui(ui);
     });
@@ -296,7 +296,8 @@ fn filter_menu_reads_in_both_looks() {
     check("filter menu", "Displaying", |app, ui, first| {
         if first {
             app.ui.menu_look = Some(crate::shell::MENU_LOOK);
-            app.session.execute("home.deleteRows", serde_json::json!({"rows": "51:2000"})).unwrap();
+            app.session.execute("home.deleteRows", serde_json::json!({"rows": "21:2000"})).unwrap();
+            app.session.execute("data.filter", serde_json::json!({"range": "A1:B3"})).unwrap();
             app.grid.filter_menu = Some((0, 0, egui::pos2(500.0, 120.0)));
         }
         app.ui(ui);
