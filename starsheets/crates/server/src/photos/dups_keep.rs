@@ -242,11 +242,7 @@ impl Protect {
     pub(super) fn not_mine(&self, path: &str) -> Option<String> {
         let space = crate::store::space_of(path);
         // No accounts (sign-in off): one person, every file is theirs.
-        if self.me.is_empty() || space == self.me || self.acc.in_given_folder(path) {
-            None
-        } else {
-            Some(format!("belongs to {space}"))
-        }
+        if self.me.is_empty() || space == self.me || self.acc.in_given_folder(path) { None } else { Some(format!("belongs to {space}")) }
     }
     /// Why copy `id` stays (None: it may be binned).
     pub(super) fn why(&self, id: &str) -> Option<&'static str> {

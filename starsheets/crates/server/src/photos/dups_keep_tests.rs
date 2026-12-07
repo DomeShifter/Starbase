@@ -208,6 +208,7 @@ async fn keep_this_one_on_a_non_best_copy_still_works() {
 /// edit, or, for the server owner, any other account's files. Their copy stays and is reported.
 #[tokio::test]
 async fn keep_bins_only_my_own_copies() {
+    use crate::sharing::{Item, Role, Share};
     let root = tmp("dups-keep302-mine");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
@@ -221,8 +222,8 @@ async fn keep_bins_only_my_own_copies() {
     }
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let home = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Home").unwrap().0;
-    let edit = crate::sharing::Share { people: vec![("bob".into(), crate::sharing::Role::Edit)], link: crate::sharing::Role::None, ..Default::default() };
-    crate::sharing::set(&s, crate::sharing::Item::Folder(&home), &edit).unwrap();
+    let edit = Share { people: vec![("bob".into(), Role::Edit)], link: Role::None, ..Default::default() };
+    crate::sharing::set(&s, Item::Folder(&home), &edit).unwrap();
     let app = app_of(root.clone(), s);
     for u in ["boss", "ann", "bob"] {
         assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
