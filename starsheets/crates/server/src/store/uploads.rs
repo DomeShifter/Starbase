@@ -39,6 +39,26 @@ const MAX_KEY: usize = 512;
 thread_local! {
     /// Tests: the step at which a simulated crash stops the finish ("placed", "journal").
     pub(super) static CRASH_AT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+    /// Tests: act as a disk without hard links (the rename way of putting a file in place).
+    pub(super) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: the free bytes the disk reports.
+    pub(super) static FREE_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if NO_HARD_LINKS.with(|c| c.get()) {
+        return Err(io::Error::other("no hard links here (test)"));
+    }
+    fs::hard_link(from, to)
+}
+
+fn disk_free(path: &Path) -> Option<u64> {
+    #[cfg(test)]
+    if let Some(f) = FREE_BYTES.with(|c| c.get()) {
+        return Some(f);
+    }
+    free_bytes(path)
 }
 
 fn crash_point(_step: &'static str) -> io::Result<()> {
@@ -272,7 +292,7 @@ impl Store {
             return Err(Bad::new(429, "too many unfinished uploads"));
         }
         // Room on the disk for the whole file, before anything is written.
-        if free_bytes(&self.full(&folder)).is_some_and(|free| free < size) {
+        if disk_free(&self.full(&folder)).is_some_and(|free| free < size) {
             return Err(Bad::new(507, "not enough space on the server"));
         }
         let u = Upload { id: random_hex(16), who: who.to_string(), key, folder, name, as_is, size, done: 0, placed: None, how: String::new() };
@@ -382,8 +402,9 @@ impl Store {
             if fs::symlink_metadata(sidecar_of(&target)).is_ok() {
                 continue;
             }
-            match fs::hard_link(&part, &target) {
+            match hard_link(&part, &target) {
                 Ok(()) => {
+                    crash_point("linked")?;
                     placed = Some((name, "link"));
                     break;
                 }
@@ -402,6 +423,7 @@ impl Store {
         if how == "rename" {
             // Where it goes is written down before the bytes move (a retry finds it).
             self.save_upload(&u)?;
+            crash_point("claimed")?;
             fs::rename(&part, dir.join(&name))?;
         }
         sync_dir(&dir);

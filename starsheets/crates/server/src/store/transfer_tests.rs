@@ -404,6 +404,29 @@ fn t23_the_item_is_read_only_while_it_moves() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Card 193 S1 (review 1): an upload in pieces can't start, or add a piece, inside a folder that
+/// is being moved.
+#[test]
+fn t23d_no_upload_in_pieces_into_a_moving_folder() {
+    let (dir, store) = fixture(100);
+    let (code, v) = call(&store, "POST", "files/uploads?folder=A/Big/sub&name=u.bin&size=4&key=k&who=ann");
+    assert_eq!(code, 200, "{v}");
+    let up = v["upload"].as_str().unwrap().to_string();
+    set(&store, paused());
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
+    let (code, v) = call(&store, "POST", "files/uploads?folder=A/Big/sub&name=w.bin&size=4&key=w&who=ann");
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "start: {v}");
+    let (code, v) = {
+        let _g = lock(&LOCK);
+        call_body(&store, "PUT", &format!("files/uploads/{up}?offset=0&who=ann"), b"abcd")
+    };
+    assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "piece: {v}");
+    let _ = call(&store, "POST", &format!("transfers/{id}/cancel"));
+    wait(&store, &id);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Card 177 B4: an open file inside a moving folder can ask whether it is moving (its sharing reply
 /// carries it); it clears when the move ends.
 #[test]

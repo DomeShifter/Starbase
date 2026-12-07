@@ -5209,6 +5209,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 
+    /// Card 193 S1 (review 1): an upload in pieces is checked like an upload: none into a folder
+    /// the person can't edit, and no piece added to someone else's upload.
+    #[tokio::test]
+    async fn uploads_in_pieces_need_edit_rights_on_the_folder() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let start = |folder: &str| format!("/api/files/uploads?folder={folder}&name=u.bin&size=4&key=k");
+        let r = send(&app, &ip, "POST", &start("boss"), &ann, &[], vec![]).await;
+        assert_eq!(r.status, 403, "{}", r.json);
+        let r = send(&app, &ip, "POST", &start("boss"), &boss, &[], vec![]).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let up = r.json["upload"].as_str().unwrap().to_string();
+        let r = send(&app, &ip, "PUT", &format!("/api/files/uploads/{up}?offset=0"), &ann, &[], b"abcd".to_vec()).await;
+        assert_eq!(r.status, 403, "{}", r.json);
+        assert!(!std::fs::read_dir(app.store.full("boss")).unwrap().flatten().any(|e| e.file_name() == "u.bin"));
+        let r = send(&app, &ip, "POST", &start("ann"), &ann, &[], vec![]).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let mine = r.json["upload"].as_str().unwrap().to_string();
+        let r = send(&app, &ip, "PUT", &format!("/api/files/uploads/{mine}?offset=0"), &ann, &[], b"abcd".to_vec()).await;
+        assert_eq!(r.status, 201, "{}", r.json);
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
     /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
     /// requests (here: the file list) still answer quickly while it runs.

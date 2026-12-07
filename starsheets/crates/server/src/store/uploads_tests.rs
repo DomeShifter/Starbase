@@ -1,7 +1,7 @@
 //! Card 193 S1: uploads in pieces (store/uploads.rs). A break, a repeat, another person, a crash:
 //! never a half file under the real name, never an id twice.
 
-use super::uploads::{CRASH_AT, MAX_UPLOAD_BYTES, STALE_AFTER};
+use super::uploads::{CRASH_AT, FREE_BYTES, MAX_UPLOAD_BYTES, NO_HARD_LINKS, STALE_AFTER};
 use super::*;
 
 fn store() -> (PathBuf, Store) {
@@ -329,5 +329,175 @@ fn the_old_single_upload_is_unchanged() {
     assert_eq!(fs::read(store.full("ann/Up/one.txt")).unwrap(), b"hello");
     assert!(!store.meta().join("uploads").exists());
     assert_eq!(ids_after_restart(&store).get(v["id"].as_str().unwrap()).map(String::as_str), Some("ann/Up/one.txt"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+fn crash(step: &'static str) {
+    CRASH_AT.with(|c| c.set(step));
+}
+
+fn record_of(store: &Store, id: &str) -> PathBuf {
+    store.meta().join("uploads").join(format!("{id}.json"))
+}
+
+fn age(path: &Path, secs: u64) {
+    let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+    fs::File::options().write(true).open(path).unwrap().set_modified(t).unwrap();
+}
+
+/// Review 1 M1: a crash after the hard link but before the record says where it went. The retry
+/// must find that file again, never put a second copy beside it.
+#[test]
+fn a_crash_between_the_link_and_the_record_gives_one_copy() {
+    for step in ["linked", "claimed"] {
+        let (dir, store) = store();
+        let bytes = data(7_000);
+        let (id, _) = started(&store, "ann", "film.mp4", bytes.len(), "k");
+        put(&store, "ann", &id, 0, &bytes[..3_000]).unwrap();
+        crash(step);
+        let r = put(&store, "ann", &id, 3_000, &bytes[3_000..]);
+        crash("");
+        assert!(r.is_err(), "{step}: the simulated crash");
+        snap::forget(&store.index_path());
+        let r = put(&store, "ann", &id, 3_000, &bytes[3_000..]);
+        assert_eq!(code(&r), 201, "{step}");
+        let fid = json(r)["id"].as_str().unwrap().to_string();
+        assert_eq!(visible(&store), vec!["film.mp4"], "{step}: no second copy");
+        assert_eq!(fs::read(store.full("ann/Up/film.mp4")).unwrap(), bytes, "{step}");
+        let ids = ids_after_restart(&store);
+        assert_eq!(ids.get(&fid).map(String::as_str), Some("ann/Up/film.mp4"), "{step}");
+        assert_eq!(ids.len(), 1, "{step}: one id");
+        assert!(hidden(&store).is_empty(), "{step}: {:?}", hidden(&store));
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Review 1 M2: on a disk without hard links the file is put in place by a rename over a claimed
+/// empty name. A retry must never rename over a file someone saved there meanwhile, and a part
+/// file that went missing mid-upload is an error, never an empty file carried on from 0.
+#[test]
+fn the_rename_way_never_overwrites_a_file_or_carries_on_from_nothing() {
+    NO_HARD_LINKS.with(|c| c.set(true));
+    let bytes = data(5_000);
+    // Straight through, and a crash after the name was claimed (then carried on).
+    for step in ["", "claimed", "placed"] {
+        let (dir, store) = store();
+        let (id, _) = started(&store, "ann", "r.bin", bytes.len(), "k");
+        put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
+        crash(step);
+        let r = put(&store, "ann", &id, 2_000, &bytes[2_000..]);
+        crash("");
+        if !step.is_empty() {
+            assert!(r.is_err(), "{step}: the simulated crash");
+            snap::forget(&store.index_path());
+            assert_eq!(code(&put(&store, "ann", &id, 2_000, &bytes[2_000..])), 201, "{step}");
+        }
+        assert_eq!(visible(&store), vec!["r.bin"], "{step}");
+        assert_eq!(fs::read(store.full("ann/Up/r.bin")).unwrap(), bytes, "{step}");
+        assert_eq!(ids_after_restart(&store).len(), 1, "{step}: one id");
+        assert!(hidden(&store).is_empty(), "{step}: {:?}", hidden(&store));
+        let _ = fs::remove_dir_all(dir);
+    }
+    // Someone saved a file under the claimed name before the retry: it stays as it is.
+    let (dir, store) = store();
+    let (id, _) = started(&store, "ann", "r.bin", bytes.len(), "k");
+    put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
+    crash("claimed");
+    assert!(put(&store, "ann", &id, 2_000, &bytes[2_000..]).is_err());
+    crash("");
+    fs::write(store.full("ann/Up/r.bin"), b"saved meanwhile").unwrap();
+    let r = put(&store, "ann", &id, 2_000, &bytes[2_000..]);
+    assert_eq!(code(&r), 201);
+    assert_eq!(fs::read(store.full("ann/Up/r.bin")).unwrap(), b"saved meanwhile", "never overwritten");
+    let name = json(r)["name"].as_str().unwrap().to_string();
+    assert_eq!(fs::read(store.full("ann/Up").join(&name)).unwrap(), bytes, "{name}");
+    let _ = fs::remove_dir_all(dir);
+    // The bytes so far went missing mid-upload: an error, not an empty file carried on.
+    let (dir, store) = store();
+    let (id, _) = started(&store, "ann", "m.bin", bytes.len(), "k");
+    put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
+    fs::remove_file(store.full("ann/Up").join(format!(".{id}.part.tmp"))).unwrap();
+    let get = store.route("GET", &path(&["files", "uploads", &id]), &q(&[("who", "ann")]), None, b"");
+    assert_eq!(code(&get), 410);
+    assert_eq!(code(&put(&store, "ann", &id, 2_000, &bytes[2_000..])), 410);
+    assert!(hidden(&store).is_empty(), "no empty part made again: {:?}", hidden(&store));
+    // Starting again under the same key begins from nothing, as a new upload.
+    let (again, offset) = started(&store, "ann", "m.bin", bytes.len(), "k");
+    assert_eq!(offset, 0);
+    assert_eq!(code(&put(&store, "ann", &again, 0, &bytes)), 201);
+    assert_eq!(fs::read(store.full("ann/Up/m.bin")).unwrap(), bytes);
+    let _ = fs::remove_dir_all(dir);
+    NO_HARD_LINKS.with(|c| c.set(false));
+}
+
+/// Review 1 M3: the room on the disk counts what the other unfinished uploads still need, when
+/// one starts and again for each piece.
+#[test]
+fn free_space_counts_the_other_open_uploads() {
+    let (dir, store) = store();
+    FREE_BYTES.with(|c| c.set(Some(1_000)));
+    let (a, _) = started(&store, "ann", "a.bin", 600, "a");
+    assert_eq!(code(&start(&store, "bob", "b.bin", 600, "b")), 507, "600 + 600 > 1000 free");
+    assert_eq!(code(&start(&store, "ann", "c.bin", 300, "c")), 200, "600 + 300 fit");
+    put(&store, "ann", &a, 0, &[1; 100]).unwrap();
+    // Something else took space: a (500 still to come) + c (300) no longer fit in 700.
+    FREE_BYTES.with(|c| c.set(Some(700)));
+    assert_eq!(code(&put(&store, "ann", &a, 100, &[1; 100])), 507);
+    FREE_BYTES.with(|c| c.set(Some(800)));
+    assert_eq!(code(&put(&store, "ann", &a, 100, &[1; 100])), 200);
+    FREE_BYTES.with(|c| c.set(None));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review 1 L6: a part file left behind when its folder was moved away mid-upload (no record
+/// points at it any more) goes with the daily sweep; other people's dot files stay.
+#[test]
+fn the_sweep_removes_a_part_left_in_a_moved_folder() {
+    let (dir, store) = store();
+    fs::create_dir_all(store.full("ann/Up/Sub")).unwrap();
+    let start_in = |name: &str, key: &str| {
+        let r = store.route(
+            "POST",
+            &path(&["files", "uploads"]),
+            &q(&[("folder", "ann/Up/Sub"), ("name", name), ("size", "100"), ("key", key), ("who", "ann")]),
+            None,
+            b"",
+        );
+        json(r)["upload"].as_str().unwrap().to_string()
+    };
+    let (old, young) = (start_in("old.bin", "o"), start_in("young.bin", "y"));
+    for id in [&old, &young] {
+        put(&store, "ann", id, 0, &[1; 50]).unwrap();
+    }
+    fs::rename(store.full("ann/Up/Sub"), store.full("ann/Moved")).unwrap();
+    fs::write(store.full("ann/Moved/.someone.part.tmp"), b"not ours").unwrap();
+    let part = |id: &str| store.full("ann/Moved").join(format!(".{id}.part.tmp"));
+    age(&record_of(&store, &old), STALE_AFTER.as_secs() + 60);
+    age(&part(&old), STALE_AFTER.as_secs() + 60);
+    age(&store.full("ann/Moved/.someone.part.tmp"), STALE_AFTER.as_secs() + 60);
+    assert_eq!(store.sweep_uploads(), 1);
+    assert!(!part(&old).exists(), "the orphan went");
+    assert!(part(&young).exists(), "a young one stays (its upload may still find it)");
+    assert!(store.full("ann/Moved/.someone.part.tmp").exists(), "a name it didn't make stays");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Unfinished bytes never show: not in a listing or a search, and their name is one backups skip
+/// (`*.tmp`, backup.rs SKIP).
+#[test]
+fn parts_are_hidden_from_listing_search_and_backup() {
+    let (dir, store) = store();
+    let (id, _) = started(&store, "ann", "secret plan.txt", 100, "k");
+    put(&store, "ann", &id, 0, &[b'x'; 40]).unwrap();
+    let names = |v: &Value| v.to_string();
+    let listed = json(store.route("GET", &path(&["files"]), &q(&[("folder", "ann/Up")]), None, b""));
+    assert!(!names(&listed).contains(".part") && !names(&listed).contains(&id), "{listed}");
+    let found = json(store.route("GET", &path(&["files"]), &q(&[("folder", "ann/Up"), ("q", "part")]), None, b""));
+    assert!(!names(&found).contains(&id), "{found}");
+    let all = json(store.route("GET", &path(&["files"]), &q(&[]), None, b""));
+    assert!(!names(&all).contains(&id), "{all}");
+    let part = format!(".{id}.part.tmp");
+    assert_eq!(hidden(&store), vec![part.clone()]);
+    assert!(part.starts_with('.') && part.ends_with(".tmp"));
     let _ = fs::remove_dir_all(dir);
 }
