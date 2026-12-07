@@ -1024,7 +1024,12 @@ mod tests {
         let (mut b, id) = big();
         let s = one(&mut b, 0.0);
         assert!(matches!(s.method, Method::Post));
-        assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0~") && s.url.ends_with("&as_is=1"), "{}", s.url);
+        assert!(
+            s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0~")
+                && s.url.ends_with("&as_is=1"),
+            "{}",
+            s.url
+        );
         b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 0, "size": 10})), 0.0);
         let s = one(&mut b, 0.0);
         assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=0", Some(&[0u8, 1, 2, 3][..])));
@@ -1117,7 +1122,12 @@ mod tests {
         b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
         assert_eq!((b.total(), b.resumable()), (2, 1));
         let s = one(&mut b, 0.0);
-        assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0~") && s.url.ends_with("&as_is=1"), "{}", s.url);
+        assert!(
+            s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0~")
+                && s.url.ends_with("&as_is=1"),
+            "{}",
+            s.url
+        );
         b.answer(s.id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 0.0);
         assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u1?offset=8");
     }
