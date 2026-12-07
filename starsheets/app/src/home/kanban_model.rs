@@ -226,3 +226,17 @@ mod notice_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod blank_board_tests {
+    use super::*;
+
+    /// Card 293 test 28: the board the server makes (`api/new?kind=board`) is today's new board.
+    #[test]
+    fn the_servers_blank_board_is_the_default_board() {
+        let made: serde_json::Value = serde_json::from_str(starbase_templates::BLANK_BOARD).unwrap();
+        assert_eq!(made, serde_json::to_value(Board::default()).unwrap());
+        let read: Board = serde_json::from_str(starbase_templates::BLANK_BOARD).unwrap();
+        assert_eq!(serde_json::to_string(&read).unwrap(), starbase_templates::BLANK_BOARD);
+    }
+}
