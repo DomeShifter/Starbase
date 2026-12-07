@@ -34,6 +34,8 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "EventTarget", "KeyboardEvent", "Location", "MediaQueryList", "Request", "RequestInit", "RequestCredentials", "Response"] }
 log = { workspace = true }
+# The editors' New popup (card 293) offers the real template list.
+starbase-templates = { path = "../templates" }
 
 # Native click tests of the menu pieces in `ui` (accessibility tree, no GPU).
 [dev-dependencies]
@@ -41,5 +43,3 @@ egui_kittest = "0.37"
 # The switcher panel draws the apps' SVG logos: the harness installs the same loaders the apps do.
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { workspace = true, features = ["default_fonts"] }
-# The New popup tests (card 293) offer the real template list.
-starbase-templates = { path = "../templates" }
