@@ -2970,7 +2970,7 @@ mod kanban_home_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }
@@ -3447,7 +3447,7 @@ mod start_in_the_asked_app_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }
