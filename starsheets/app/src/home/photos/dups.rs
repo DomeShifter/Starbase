@@ -379,7 +379,9 @@ impl PhotoMode {
         for p in g.pics.iter_mut().filter(|p| !p.best) {
             p.ticked = p.can_bin;
         }
-        if let (Some(body), Some(keep)) = (g.keep_body(&etag), g.best_id()) {
+        if let (Some(mut body), Some(keep)) = (g.keep_body(&etag), g.best_id()) {
+            // Exact copies: the server proves every copy byte-identical before binning it.
+            body["exact"] = serde_json::json!(true);
             post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/keep", body, move |v| Got::DupKept(keep, v));
         }
     }

@@ -276,7 +276,7 @@ impl PhotoMode {
     pub(super) fn dup_kept(&mut self, ctx: &egui::Context, store: &Backend, keep: String, v: Json) {
         let now = ctx.input(|i| i.time);
         let until = starbase_design::ui::Message::new(now, "photos-keep", "", Some("Undo")).until;
-        let undo = json!({"keep": keep, "etag": v["etag"], "binned": v["binned"]});
+        let undo = json!({"keep": keep, "etag": v["etag"], "keep_id": v["keep_id"], "binned": v["binned"]});
         self.dups.look.kept = Some((kd::toast(&v), Some(undo), until));
         self.ask_dups(ctx, store, self.dups.tab, 0);
     }

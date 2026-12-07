@@ -152,7 +152,7 @@ fn the_sidecar_is_merged_and_undo_puts_back_what_was_there() {
         },
     );
     let p = plan(&kept, &[a], &none(), 0);
-    let out = keep_merge::keep_bytes(Some(OTHER.as_bytes()), &p).unwrap().unwrap();
+    let out = keep_merge::keep_bytes(Some(OTHER.as_bytes()), &p, "k1").unwrap().unwrap();
     let text = String::from_utf8(out.clone()).unwrap();
     assert!(text.contains(r#"xmp:Rating="4""#), "others' fields kept: {text}");
     let over = sidecar_meta::read(&out);
@@ -162,9 +162,12 @@ fn the_sidecar_is_merged_and_undo_puts_back_what_was_there() {
     let info = sidecar::read_info(&out);
     assert_eq!((info.title.as_str(), info.labels.clone()), ("T", vec!["mine".to_string(), "x".to_string()]));
     assert_eq!(keep_merge::records(Some(&out)).len(), 1);
+    // Another Keep's id (or none) takes nothing out.
+    assert!(keep_merge::undo_bytes(Some(&out), "k9").unwrap().is_none());
+    assert!(keep_merge::undo_bytes(Some(&out), "").unwrap().is_none());
     assert_eq!(keep_merge::added_for_info(Some(&out))["place"]["from"], "ann/Old");
     // Undo: back to the other app's date, no place, camera, title or record; its rating stays.
-    let (back, restored, left) = keep_merge::undo_bytes(Some(&out)).unwrap().unwrap();
+    let (back, restored, left) = keep_merge::undo_bytes(Some(&out), "k1").unwrap().unwrap();
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(restored.len(), 5);
     let back = back.unwrap();
@@ -173,7 +176,7 @@ fn the_sidecar_is_merged_and_undo_puts_back_what_was_there() {
     assert!(keep_merge::records(Some(&back)).is_empty());
     assert!(String::from_utf8(back).unwrap().contains(r#"xmp:Rating="4""#));
     // Nothing more to undo.
-    assert!(keep_merge::undo_bytes(Some(OTHER.as_bytes())).unwrap().is_none());
+    assert!(keep_merge::undo_bytes(Some(OTHER.as_bytes()), "k1").unwrap().is_none());
 }
 
 #[test]
@@ -181,11 +184,11 @@ fn undo_leaves_a_detail_someone_changed_since() {
     let kept = copy("k", "f", Details::default());
     let a = copy("a", "g", Details { title: "Ours".into(), make: Some("Nikon".into()), ..Details::default() });
     let p = plan(&kept, &[a], &none(), 0);
-    let out = keep_merge::keep_bytes(None, &p).unwrap().unwrap();
+    let out = keep_merge::keep_bytes(None, &p, "k2").unwrap().unwrap();
     let mut info = sidecar::read_info(&out);
     info.title = "Theirs".into();
     let Merged::Write(changed) = sidecar::merge_info(Some(&out), &info).unwrap() else { panic!() };
-    let (back, restored, left) = keep_merge::undo_bytes(Some(&changed)).unwrap().unwrap();
+    let (back, restored, left) = keep_merge::undo_bytes(Some(&changed), "k2").unwrap().unwrap();
     assert_eq!((restored, left), (vec![Field::Camera], vec![Field::Title]));
     let back = back.unwrap();
     assert_eq!(sidecar::read_info(&back).title, "Theirs");
@@ -303,7 +306,8 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!((again.status, again.json["say"].as_str()), (200, Some("")), "{}", again.json);
     // Undo with a stale etag (James 6 Dec, data review): every binned copy still comes back, the
     // kept copy's sidecar is not overwritten (the added details stay), and the answer says so.
-    let undo = |etag: &Value, g: &Got| json!({"keep": k, "etag": etag, "binned": g.json["binned"]}).to_string();
+    let undo = |etag: &Value, g: &Got| json!({"keep": k, "etag": etag, "keep_id": g.json["keep_id"], "binned": g.json["binned"]}).to_string();
+    assert_eq!(g.json["keep_id"].as_str().map(str::len), Some(32), "a Keep that wrote details returns its id: {}", g.json);
     let side_before = std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap();
     let su = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&json!("x"), &g)).await;
     assert_eq!(su.status, 200, "{}", su.json);
@@ -314,18 +318,32 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!((&su.json["restored"], &su.json["left"]), (&json!([]), &json!([])), "{}", su.json);
     let say = su.json["say"].as_str().unwrap_or("");
     assert!(say.contains("details added to it were left"), "the answer says what was skipped: {say}");
-    // Keep again (the copies are back), then Undo with the right etag: details and copies both go back.
+    // Keep B again (the copies are back): the details are there already, so B adds nothing and gets
+    // no id. Its Undo brings the copies back and leaves Keep A's details (data review 3: Undo used
+    // to pop the newest record, which was A's).
+    let g1 = g;
     let g = keep(&app, json!({"keep": k, "others": [old, phone]})).await;
     assert_eq!(g.status, 200, "{}", g.json);
+    assert_eq!((&g.json["added"], &g.json["keep_id"]), (&json!([]), &Value::Null), "{}", g.json);
     assert!(!root.join("ann/Old/a.jpg").exists() && !root.join("ann/Phone/a.jpg").exists());
     let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&g.json["etag"], &g)).await;
     assert_eq!(u.status, 200, "{}", u.json);
-    assert_eq!(u.json["left"], json!([]));
+    assert_eq!((&u.json["restored"], &u.json["say"]), (&json!([]), &json!("")), "{}", u.json);
     assert_eq!((u.json["unbinned"].as_array().map(Vec::len), &u.json["not_unbinned"]), (Some(2), &json!([])), "{}", u.json);
     assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists(), "the copies are back where they were");
     assert!(root.join("ann/Old/a.jpg.xmp").exists(), "with their own sidecars");
     let old_side = std::fs::read(root.join("ann/Old/a.jpg.xmp")).unwrap();
     assert_eq!(sidecar::read_info(&old_side).labels, ["sea"], "the restored labelled copy has its labels again");
+    assert_eq!(std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap(), side_before, "Keep A's details stay");
+    // A made-up id takes nothing out; Keep A's own id (its newest record) does.
+    let etag = |b: &[u8]| json!(sidecar::etag(Some(b)));
+    let fake = json!({"keep": k, "etag": etag(&side_before), "keep_id": "0".repeat(32), "binned": []}).to_string();
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &fake).await;
+    assert_eq!((u.status, &u.json["restored"]), (200, &json!([])), "{}", u.json);
+    assert_eq!(std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap(), side_before, "a wrong id writes nothing");
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&etag(&side_before), &g1)).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    assert!(!u.json["restored"].as_array().unwrap().is_empty(), "{}", u.json);
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "nothing of ours left: the sidecar goes");
 }
 

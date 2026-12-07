@@ -306,6 +306,11 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
 /// Clear many, one group: the kept copy must be proven; each other copy is binned only when it is
 /// proven byte-identical to it (same hash), is not the kept file under a second name (same
 /// dev+inode), is mine (not another person's) and is not starred or in an album. Copies that fail are left and reported.
+/// Single Keep on an Exact group (`exact: true`): the same proof as Clear many, one group.
+pub(super) fn keep_exact(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> super::keep_merge::Done {
+    keep_one(a, me, keep, v, &Protect::load(a, me)).map(|(r, s)| (r, s.into_iter().next())).map_err(|why| error(409, &why))
+}
+
 fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &Protect) -> Result<(Value, Saved), String> {
     let kept = prove(a, me, keep).map_err(|why| format!("The copy to keep was left as it was: {why}."))?;
     let (mut bin, mut skipped) = (Vec::new(), Vec::new());
@@ -351,7 +356,7 @@ fn many(a: &App, me: Option<&auth::User>, groups: &[Value], undo: bool) -> (Valu
             continue;
         };
         let result = if undo {
-            super::keep_merge::undo_now(a, me, keep, g).map(|(r, s)| (r, s.into_iter().collect()))
+            super::keep_merge::undo_with(a, me, keep, g, &protect).map(|(r, s)| (r, s.into_iter().collect()))
         } else {
             match keep_one(a, me, keep, g, &protect) {
                 Ok(d) => Ok(d),

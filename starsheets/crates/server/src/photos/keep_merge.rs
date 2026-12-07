@@ -4,8 +4,10 @@
 //! id}, etag}` writes the kept copy's XMP sidecar (never the picture), etag-checked, and records
 //! what it wrote in `starbase-keep:DetailsAdded`; the client bins the others with the existing
 //! bin only after this succeeded (a failed write = nothing binned; a crash between = a written
-//! sidecar and no binned copies: harmless). `POST /api/photos/duplicates/undo` `{keep, etag}`
-//! takes the last Keep's details out again, each field only if it still holds our value.
+//! sidecar and no binned copies: harmless). `POST /api/photos/duplicates/undo` `{keep, etag,
+//! keep_id}` takes that Keep's details out again (only when its record, tagged with the server-made
+//! `keep_id` Keep returned, is still the newest), each field only if it still holds our value.
+//! `{.., exact: true}` on Keep = an Exact group: every copy is proven byte-identical first.
 //!
 //! Rules (spec-260 section 4 with James's 5 Dec note): a missing detail is always filled; when
 //! copies differ, the oldest / most complete value is picked: the earliest real taken date
@@ -295,7 +297,16 @@ pub fn say(added: &[Added]) -> String {
 /// The record of one Keep, kept in the sidecar (a list: the last Keep is undone first).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
+    /// The server-made id of the Keep that wrote this record (returned as `keep_id`): Undo takes a
+    /// record out only when it is the newest one AND carries the id sent (card 302 data review 3).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub fields: Vec<RecField>,
+}
+
+/// A new Keep id: 128 random bits, hex.
+pub fn new_keep_id() -> String {
+    format!("{:032x}", rand::random::<u128>())
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -398,12 +409,12 @@ fn record_prop(list: Vec<Record>) -> SetProp {
     SetProp { ns: KEEP, prefix: "starbasekeep", name: "DetailsAdded", value }
 }
 
-/// The kept copy's new sidecar for `plan` (None: no change), with its Keep record added.
-pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan) -> Result<Option<Vec<u8>>, String> {
+/// The kept copy's new sidecar for `plan` (None: no change), with its Keep record (id `id`) added.
+pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan, id: &str) -> Result<Option<Vec<u8>>, String> {
     if plan.added.is_empty() {
         return Ok(None);
     }
-    let mut rec = Record::default();
+    let mut rec = Record { id: id.to_string(), ..Record::default() };
     let mut set = Vec::new();
     let mut info = old.map(sidecar::read_info).unwrap_or_default();
     let info_was = info.clone();
@@ -443,11 +454,15 @@ pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan) -> Result<Option<Vec<u8>>, St
 }
 
 /// The sidecar with the last Keep taken out: (new bytes, fields put back, fields left because
-/// they were changed since). None when there is nothing to undo.
+/// they were changed since). None when there is nothing to undo: no record, or the newest record
+/// is not the one Keep `id` wrote (an earlier Keep, or someone else's), so nothing is touched.
 pub type UndoParts = (Option<Vec<u8>>, Vec<Field>, Vec<Field>);
 
-pub fn undo_bytes(cur: Option<&[u8]>) -> Result<Option<UndoParts>, String> {
+pub fn undo_bytes(cur: Option<&[u8]>, id: &str) -> Result<Option<UndoParts>, String> {
     let mut list = records(cur);
+    if id.is_empty() || list.last().is_none_or(|r| r.id != id) {
+        return Ok(None);
+    }
     let Some(rec) = list.pop() else { return Ok(None) };
     let (mut back, mut left) = (Vec::new(), Vec::new());
     let mut set = Vec::new();
@@ -509,6 +524,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     let done = blocking(app, move |a| match what.as_str() {
         "undo" => undo_now(a, me.as_ref(), &keep, &v),
         "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
+        _ if v["exact"] == true => super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v),
         _ => keep_now(a, me.as_ref(), &keep, &v),
     })
     .await
@@ -730,6 +746,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     let mut p = plan(&kept, &others, &choose, shared);
     // Never write details into someone else's copy (data review 7 Dec): the others are still binned.
     let theirs = protect.not_mine(&l.path);
+    let keep_id = new_keep_id();
     if theirs.is_some() {
         p.added.clear();
     }
@@ -740,12 +757,14 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         reply["details_skipped"] = json!(theirs);
         None
     } else {
-        keep_bytes(l.bytes(), &p).map_err(|e| error(409, &format!("{NOT_ADDED} (its sidecar couldn't be merged: {e})")))?
+        keep_bytes(l.bytes(), &p, &keep_id).map_err(|e| error(409, &format!("{NOT_ADDED} (its sidecar couldn't be merged: {e})")))?
     };
     let saved = match out {
         Some(out) => {
             let (etag, side) = write(&l, Some(out))?;
             reply["etag"] = json!(etag);
+            // Only a Keep that wrote details gets an id; Undo needs it to take them out again.
+            reply["keep_id"] = json!(keep_id);
             Some((l.path.clone(), side))
         }
         None => None,
@@ -781,6 +800,13 @@ fn index_back(a: &App, back: &[Value]) {
 /// when the kept copy changed or moved since, its details are left and the reply says so: the
 /// copies still come back (card 302 data review).
 pub(super) fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
+    undo_with(a, me, keep, v, &super::dups_keep::Protect::load(a, me))
+}
+
+/// Details come out only when `keep_id` (from the Keep's reply) is the newest record on the kept
+/// copy and the kept copy is mine (own space or a server folder given to me): a Keep that wrote
+/// nothing sends no id, so its Undo brings the copies back and writes nothing (data review 3).
+pub(super) fn undo_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
     let acc = sharing::Access::new(&a.store, a.auth, me);
     let (mut back_copies, mut not_back) = (Vec::new(), Vec::new());
     for item in v["binned"].as_array().into_iter().flatten().take(MAX_COPIES) {
@@ -792,11 +818,19 @@ pub(super) fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
     index_back(a, &back_copies);
     let copies =
         |say: &str, etag: Value| json!({"restored": [], "left": [], "say": say, "etag": etag, "unbinned": back_copies, "not_unbinned": not_back});
+    let id = v["keep_id"].as_str().unwrap_or_default();
+    if id.is_empty() {
+        let etag = look(a, me, keep).map_or(Value::Null, |l| json!(l.etag()));
+        return Ok((copies("", etag), None));
+    }
     let l = match kept_look(a, me, keep, v) {
         Ok(l) => l,
         Err(_) => return Ok((copies(DETAILS_LEFT, Value::Null), None)),
     };
-    let Ok(parts) = undo_bytes(l.bytes()) else { return Ok((copies(DETAILS_LEFT, json!(l.etag())), None)) };
+    if protect.not_mine(&l.path).is_some() {
+        return Ok((copies("", json!(l.etag())), None));
+    }
+    let Ok(parts) = undo_bytes(l.bytes(), id) else { return Ok((copies(DETAILS_LEFT, json!(l.etag())), None)) };
     let Some((out, back, left)) = parts else {
         return Ok((copies("", json!(l.etag())), None));
     };
