@@ -25,7 +25,11 @@
 //!   missing until the user finds it (Find it, step E).
 //! - **Unconfirmed twins (blocker B1).** Pass to [`match_all`] the fingerprint of every OTHER
 //!   anchored item whose path is not confirmed present in this pass: one "gone" answer so far,
-//!   unknown, unavailable, or in a folder never listed. A candidate that also passes against one
+//!   unknown, unavailable, or in a folder never listed. "Not confirmed present" means the store's
+//!   CURRENT answer for that path is gone, unknown or unavailable, or its folder has never been
+//!   listed; the last known present state counts as present. It does NOT mean "not re-listed in
+//!   this pass" (a watcher pass over one folder would make every other anchored item a twin and
+//!   quietly empty the feature). A candidate that also passes against one
 //!   of those is a tie: which of two identical files came back can't be known until the other one
 //!   is settled. A twin is counted broadly (B1a): an equal size while its hash is unread or its
 //!   time unknown counts, and a same real inode OR equal content counts (a different inode never
@@ -436,6 +440,10 @@ fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen], twin: bool) -> V
     (0..cands.len())
         .filter(|&i| {
             let c = &cands[i];
+            // B1c: rule (a) has no name-share test, so an (a) match counts first.
+            if a.contains(&i) {
+                return true;
+            }
             if !fair(c) || share_in_common(&o.children, &c.children) < FOLDER_SHARE {
                 return false;
             }
@@ -445,8 +453,7 @@ fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen], twin: bool) -> V
             // (c) renamed in the same parent with enough children.
             let common = o.children.intersection(&c.children).count();
             let moved_in = c.adopted.get(&old.id).is_some_and(|a| !a.is_empty());
-            a.contains(&i)
-                || (c_name == name && c_parent != parent && (common >= FOLDER_MIN_CHILDREN || moved_in))
+            (c_name == name && c_parent != parent && (common >= FOLDER_MIN_CHILDREN || moved_in))
                 || (c_parent == parent && c_name != name && o.children.len() >= FOLDER_MIN_CHILDREN)
         })
         .collect()

@@ -613,3 +613,20 @@ fn templated_folder_with_an_unconfirmed_twin_is_a_tie() {
     let unrelated = gone_folder("Clients/Acme/Notes", &["x", "y", "z"]);
     assert_eq!(match_all_folders(std::slice::from_ref(&gone), std::slice::from_ref(&unrelated), std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
 }
+
+#[test]
+fn folder_twin_qualifying_only_under_rule_a_is_a_tie() {
+    // B1c of the fourth review: 2024 (Bob, confirmed gone) and 2025 (Carol, one "gone" answer) are
+    // templated. Ann renamed 2025 to "2025 old" and removed y1 and y2, so 2025 qualifies only under
+    // rule (a) (its anchored file moved in; child-name share 5/7 is below 0.8). Still a claim: Tie.
+    let gone = gone_folder("Clients/Acme/2024", &["I", "R", "S", "N", "X"]);
+    let mut twin = gone_folder("Clients/Acme/2025", &["I", "R", "S", "N", "X", "y1", "y2"]);
+    twin.id = "beef".into();
+    let mut c = folder("Clients/Acme/2025 old", &["I", "R", "S", "N", "X"]);
+    c.adopted.insert("beef".into(), ["I".to_string()].into_iter().collect());
+    assert_eq!(
+        match_all_folders(std::slice::from_ref(&gone), std::slice::from_ref(&twin), std::slice::from_ref(&c)),
+        vec![Verdict::NotFound(Why::Tie)]
+    );
+    assert_eq!(match_all_folders(std::slice::from_ref(&gone), &[], std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
+}
