@@ -315,7 +315,7 @@ async fn the_25_mb_cap_saves_just_under_and_refuses_just_over() {
     let (app, ip, _boss, ann, _bob) = three().await;
     let id = post(&app, &ip, "/api/notes", &ann, json!({"name": "Big"})).await.json["id"].as_str().unwrap().to_string();
     let v = etag(&get(&app, &ip, &format!("/api/notes/{id}"), &ann).await);
-    let sized = |n: usize| format!(r#"{{"format":1,"pad":"{}"}}"#, "x".repeat(n - 23));
+    let sized = |n: usize| format!(r#"{{"format":1,"pad":"{}"}}"#, "x".repeat(n - 21));
     let under = sized(notes::MAX as usize - 100_000);
     let ok = put(&app, &ip, &id, &ann, &v, &under).await;
     assert_eq!(ok.status, 200, "{:?}", ok.json);
