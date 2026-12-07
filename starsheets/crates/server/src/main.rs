@@ -2754,7 +2754,8 @@ async fn hide_paths_in(app: &Shared, req: Request) -> (Request, Option<Arc<hidep
         parts.uri = uri;
     }
     let json = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("json"));
-    let small = parts.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n <= 4 << 20);
+    let small =
+        parts.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n <= 4 << 20);
     let body = if json && small {
         match axum::body::to_bytes(body, 4 << 20).await {
             Ok(b) => match aliases.inbound_json(&b) {

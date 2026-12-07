@@ -82,3 +82,48 @@ async fn viewer_lists(owner_on: bool) {
     let g = get(&app, "/api/photos?folder=ann/Dupes", Some("ann"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
 }
+
+/// Card 252: Photos for a folder reached only by its link (`lib.shown`, each photo's `folder` and
+/// `where`) never names the owner's folders above it; the owner still sees the real path.
+#[tokio::test]
+async fn photos_of_a_linked_folder_never_show_the_owners_path() {
+    use crate::sharing::{self, Item};
+    let root = tmp("shared-path-252");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let p = "ann/Private/Trip/beach.jpg";
+    std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+    std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
+    let _ = s.synced_index().unwrap();
+    let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Private/Trip").unwrap().0.clone();
+    sharing::update(&s, Item::Folder(&id), "ann/Private/Trip", &json!({"link": "view"}), sharing::Role::Owner).unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root,
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    let t = Instant::now();
+    let mut last = json!(null);
+    while t.elapsed() < Duration::from_secs(20) {
+        let g = get(&app, "/api/photos?folder=ann/Private/Trip", Some("bob"), &[]).await;
+        last = g.json;
+        if last.to_string().contains("beach.jpg") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let text = last.to_string();
+    assert!(text.contains("beach.jpg"), "bob sees the linked folder's picture: {last}");
+    assert!(!text.contains("Private") && !text.contains("ann/"), "bob is shown ann's folders: {text}");
+    let _ = send(&app, "POST", "/api/photos/enable?folder=ann/Private/Trip", Some("ann"), &[], "").await;
+    let g = get(&app, "/api/photos?folder=ann/Private/Trip", Some("ann"), &[]).await;
+    assert!(g.json.to_string().contains("ann/Private/Trip"), "ann's own answer is unchanged: {}", g.json);
+}

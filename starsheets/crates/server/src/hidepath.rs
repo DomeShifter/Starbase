@@ -39,7 +39,7 @@ impl Aliases {
         if a.admin() {
             return None;
         }
-        let (folders, files) = a.shared_roots();
+        let (folders, files) = a.reachable_roots();
         let mut pairs: Vec<(String, String)> = Vec::new();
         for real in &folders {
             let name = real.rsplit('/').next().unwrap_or(real);
@@ -99,7 +99,13 @@ impl Aliases {
     pub fn inbound_uri(&self, uri: &Uri) -> Option<Uri> {
         let path = uri.path();
         let query = uri.query().unwrap_or("");
-        if !path.contains('~') && !path.contains("%7E") && !path.contains("%7e") && !query.contains('~') && !query.contains("%7E") && !query.contains("%7e") {
+        if !path.contains('~')
+            && !path.contains("%7E")
+            && !path.contains("%7e")
+            && !query.contains('~')
+            && !query.contains("%7E")
+            && !query.contains("%7e")
+        {
             return None;
         }
         let mut changed = false;
@@ -225,6 +231,26 @@ fn replace_all(hay: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     }
     out.extend_from_slice(rest);
     out
+}
+
+/// Card 252, live rooms: the folder a file is in, as `user` is shown it. Their own folder (and
+/// everything, for the server's owner) is shown as it is; a folder reached through a share, as
+/// its stand-in; any other folder (the file just left their share) not at all.
+pub fn shown_folder(store: &Store, user: Option<&crate::auth::User>, folder: &str) -> String {
+    let Some(u) = user else { return folder.to_string() };
+    let a = Access::cached(store, true, Some(u), false);
+    if a.admin() || crate::store::space_of(folder) == u.username {
+        return folder.to_string();
+    }
+    Aliases::for_access(&a).and_then(|x| x.to_shown(folder)).unwrap_or_default()
+}
+
+/// Card 252, live rooms: a message's text with the owner's folders swapped for stand-ins.
+pub fn shown_text(store: &Store, user: Option<&crate::auth::User>, text: &str) -> String {
+    let Some(u) = user else { return text.to_string() };
+    Aliases::for_user(store, u)
+        .and_then(|x| x.outbound(text.as_bytes()))
+        .map_or_else(|| text.to_string(), |b| String::from_utf8_lossy(&b).into_owned())
 }
 
 #[cfg(test)]

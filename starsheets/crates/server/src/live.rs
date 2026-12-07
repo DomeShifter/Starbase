@@ -676,6 +676,13 @@ impl Room {
         }
     }
 
+    /// Card 252: a message that may name a folder, worded for each tab's own person.
+    fn all_each(&self, make: impl Fn(&Client) -> ToClient) {
+        for c in self.clients.values() {
+            let _ = c.out.send(text(&make(c)));
+        }
+    }
+
     fn all(&self, m: &ToClient) {
         let t = text(m);
         for c in self.clients.values() {
@@ -1318,7 +1325,8 @@ impl Room {
                 // Moved to the bin: check_disk says so once, in plain words; other failures are
                 // told once each, not every 10 s.
                 if self.disk_now().is_some() && self.told.as_deref() != Some(why.as_str()) {
-                    self.all(&ToClient::Message { text: format!("Couldn't save: {why}") });
+                    let text = format!("Couldn't save: {why}");
+                    self.all_each(|c| ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) });
                     self.told = Some(why);
                 }
             }
@@ -1369,7 +1377,7 @@ impl Room {
             }
             None => "This file was changed outside Starbase (for example in Excel), so it was opened again.".to_string(),
         };
-        self.all(&ToClient::Message { text });
+        self.all_each(|c| ToClient::Message { text: crate::hidepath::shown_text(&self.app.store, c.user.as_ref(), &text) });
     }
 
     /// Notices the file being renamed, moved (here or in another tab, by anyone) or put in the bin,
@@ -1392,7 +1400,14 @@ impl Room {
             &self.app.store,
             &format!("{} is now {}", self.path.clone().unwrap_or_default(), now.clone().unwrap_or_else(|| "in the bin".into())),
         );
-        self.all(&ToClient::Moved { name, folder, binned: now.is_none() });
+        // Card 252: someone the file reaches through a share is told the shared folder's
+        // stand-in, never the owner's folders above it.
+        let binned = now.is_none();
+        self.all_each(|c| ToClient::Moved {
+            name: name.clone(),
+            folder: crate::hidepath::shown_folder(&self.app.store, c.user.as_ref(), &folder),
+            binned,
+        });
         self.path = now;
         // Moved to another folder or space: other shares may apply now.
         self.recheck();
