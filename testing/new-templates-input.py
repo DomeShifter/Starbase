@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-input check for card 293 step 7: templates inside the New popup.
 
-    python3 testing/new-templates-input.py --testn N [--browser chromium|firefox] [--shots DIR]
+    starbase-browser-kit run JOB testing/new-templates-input.py        (SBK_BROWSER=firefox, or the argument `firefox`)
 
 Drive > New > New document opens the popup (targets new:*): (1) template cards CV / Letter / Meeting notes are
 there (and their pictures are drawn: screenshot); (2) picking CV and Create makes a .docx from that template (bigger
@@ -10,10 +10,10 @@ than a blank one); (3) a name of "." makes "Untitled document*.docx"; (4) Cancel
 import os, sys, time
 
 
-def remote(argv):
+def remote(br, base):
+    sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+    sys.path.insert(0, os.path.expanduser("~/.claude/tools/lib"))
     from starbase_ui import Session
-    br = argv[argv.index("--browser") + 1] if "--browser" in argv else "chromium"
-    testn = int(argv[argv.index("--testn") + 1])
     fails = []
 
     def check(what, ok, detail=""):
@@ -21,7 +21,7 @@ def remote(argv):
         if not ok:
             fails.append(what)
 
-    with Session(br, testn=testn) as s:
+    with Session(br, base=base, outdir=os.environ.get("SBK_SHOTS", "shots")) as s:
         s.sign_in("ada")
         s.open("drive")
         time.sleep(3)
@@ -79,12 +79,5 @@ def remote(argv):
 
 
 if __name__ == "__main__":
-    if "--remote" in sys.argv:
-        remote(sys.argv)
-    sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
-    import starbase_ui
-    a = sys.argv[1:]
-    shots = None
-    if "--shots" in a:
-        i = a.index("--shots"); shots = a[i + 1]; a = a[:i] + a[i + 2:]
-    sys.exit(starbase_ui.ship_and_run(__file__, a, rd="/tmp/new-templates-input", pyname="p.py", shots_to=shots))
+    pos = [x for x in sys.argv[1:] if not x.startswith("--")]
+    remote(pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium"), os.environ.get("SBK_BASE"))
