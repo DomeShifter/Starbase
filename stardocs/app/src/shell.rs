@@ -3026,6 +3026,27 @@ mod share_rule_tests {
         assert!(share_allowed(false, false), "editor/owner enabled");
     }
 
+    /// Card 159 E: the whole (role x owner) table, pinned on main's behaviour before the rule moved.
+    /// (role, is the owner, Share enabled). Docs asks "view only / comment only" flags, never the role.
+    #[test]
+    fn greying_table_by_role() {
+        let flags = |role: &str| match role {
+            "viewer" => (true, false),
+            "commenter" => (false, true),
+            _ => (false, false),
+        };
+        for (role, owner, enabled) in [
+            ("viewer", false, false),
+            ("commenter", false, false),
+            ("editor", false, true),
+            ("editor", true, true),
+            ("owner", true, true),
+        ] {
+            let (v, c) = flags(role);
+            assert_eq!(share_allowed(v, c), enabled, "Docs {role} owner={owner}");
+        }
+    }
+
     /// Docs' header: viewer and commenter see Share greyed and the note on click; an editor opens it.
     #[test]
     fn header_viewer_greyed_with_note_editor_enabled() {

@@ -2238,6 +2238,23 @@ mod share_rule_tests {
     use super::share_state;
     use starbase_design::header::{ShareProbe, probe_share};
 
+    /// Card 159 E: (role, owner, shareable file) -> Share enabled, pinned on main. Sheets' save state
+    /// is View only for viewers AND commenters, so both pass `viewer = true`.
+    #[test]
+    fn greying_table_by_role() {
+        for (role, owner, viewer, shareable, enabled) in [
+            ("viewer", false, true, true, false),
+            ("commenter", false, true, true, false),
+            ("editor", false, false, true, true),
+            ("editor", true, false, true, true),
+            ("owner", true, false, true, true),
+            ("editor", false, false, false, false),
+            ("owner", true, false, false, false),
+        ] {
+            assert_eq!(share_state(viewer, shareable).enabled, enabled, "Sheets {role} owner={owner} shareable={shareable}");
+        }
+    }
+
     /// Sheets' header: a viewer or commenter sees Share greyed and the note on click; an editor opens it.
     #[test]
     fn viewer_greyed_with_note_editor_enabled() {
