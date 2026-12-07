@@ -149,7 +149,9 @@ mod tests {
         }
         assert!(bytes("../secret").is_none() && find("nope").is_none());
         // The blanks too: real files of their kind, and not one of the templates.
-        for (kind, main) in [(Kind::Document, "word/document.xml"), (Kind::Spreadsheet, "xl/workbook.xml"), (Kind::Presentation, "ppt/presentation.xml")] {
+        for (kind, main) in
+            [(Kind::Document, "word/document.xml"), (Kind::Spreadsheet, "xl/workbook.xml"), (Kind::Presentation, "ppt/presentation.xml")]
+        {
             let mut z = zip::ZipArchive::new(std::io::Cursor::new(blank(kind))).unwrap();
             assert!(z.by_name(main).is_ok(), "{kind:?}");
             assert!(ALL.iter().all(|t| bytes(t.key) != Some(blank(kind))));

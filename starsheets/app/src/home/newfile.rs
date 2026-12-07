@@ -148,15 +148,18 @@ impl Home {
                     ask.folder = joined(&ask.place, &ask.folder);
                     let token = ask.token.clone();
                     call_any(&self.store, &self.inbox, ctx, Method::Post, ask.query(), None, move |r| {
-                        Reply::Made(token, match r {
-                            Ok(b) => {
-                                let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                                Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
-                            }
-                            Err((0, _)) => Err(OFFLINE.to_string()),
-                            Err((_, words)) if words.is_empty() => Err(OFFLINE.to_string()),
-                            Err((_, words)) => Err(words),
-                        })
+                        Reply::Made(
+                            token,
+                            match r {
+                                Ok(b) => {
+                                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                                    Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
+                                }
+                                Err((0, _)) => Err(OFFLINE.to_string()),
+                                Err((_, words)) if words.is_empty() => Err(OFFLINE.to_string()),
+                                Err((_, words)) => Err(words),
+                            },
+                        )
                     });
                 }
                 NewEvent::Cancel => keep = false,
