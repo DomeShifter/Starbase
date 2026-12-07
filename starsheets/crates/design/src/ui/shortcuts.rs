@@ -78,7 +78,7 @@ pub fn shortcuts_dialog(
     let mut out = ShortcutsOut { closed: false, columns: 1, shown: Vec::new(), targets: Vec::new() };
     let width = (ctx.content_rect().width() - 32.0).min(WIDTH);
     let frame = Frame::new()
-        .fill(look.card)
+        .fill(look.dialog)
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(60) });
