@@ -7,6 +7,7 @@ use super::*;
 use crate::auth;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 fn rank(details: (bool, bool, bool), mtime_ns: i64, folder: &str) -> ExactRank {
     ExactRank { taken: details.0, place: details.1, camera: details.2, mtime_ns, folder: folder.into(), name: "a.jpg".into() }
@@ -200,4 +201,72 @@ async fn keep_this_one_on_a_non_best_copy_still_works() {
     let kept_where = p[1]["where"].as_str().unwrap().to_string();
     assert!(root.join(format!("{kept_where}/a.jpg")).exists());
     assert!(!root.join(format!("{}/a.jpg", p[0]["where"].as_str().unwrap())).exists());
+}
+
+/// Data review 7 Dec: Keep and Clear many bin only my own copies (my space or a server folder
+/// given to me), never another person's, even when I may edit it: a folder shared with me as Can
+/// edit, or, for the server owner, any other account's files. Their copy stays and is reported.
+#[tokio::test]
+async fn keep_bins_only_my_own_copies() {
+    let root = tmp("dups-keep302-mine");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let (pa, pc) = (jpeg(&halves(60, 40)), jpeg(&halves(40, 60)));
+    let files = [("ann/Home/a.jpg", &pa), ("bob/Pics/a.jpg", &pa), ("ann/Own/c.jpg", &pc), ("boss/Mine/c.jpg", &pc)];
+    for (p, b) in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let home = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Home").unwrap().0;
+    let edit = crate::sharing::Share { people: vec![("bob".into(), crate::sharing::Role::Edit)], link: crate::sharing::Role::None, ..Default::default() };
+    crate::sharing::set(&s, crate::sharing::Item::Folder(&home), &edit).unwrap();
+    let app = app_of(root.clone(), s);
+    for u in ["boss", "ann", "bob"] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
+    }
+    let t = Instant::now();
+    let svc = service(&app.store).unwrap();
+    while !files.iter().all(|(p, _)| svc.read_now(p) || svc.with_db(|ix| ix.get(p).ok().flatten()).is_some_and(|r| r.hash.is_some())) {
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (bobs, anns) = (&ids["bob/Pics/a.jpg"], &ids["ann/Home/a.jpg"]);
+    // (a) Bob, with Can edit on Ann's Home, runs Clear many: Ann's copy stays.
+    let body = json!({"groups": [{"keep": bobs, "others": [anns], "files": {}}]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some("bob"), &[], &body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(r.json["done"].as_array().unwrap().is_empty(), "{}", r.json);
+    assert!(r.json["refused"][0]["error"].as_str().unwrap().contains("belongs to ann"), "{}", r.json);
+    assert!(root.join("ann/Home/a.jpg").exists(), "Ann's copy is not binned by Bob's Clear many");
+    // (c) Single Keep: the same, nothing written or binned.
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("bob"), &[], &json!({"keep": bobs, "others": [anns]}).to_string()).await;
+    assert_eq!(r.status, 409, "{}", r.json);
+    assert!(r.json["left_say"].as_str().unwrap().contains("belongs to ann"), "{}", r.json);
+    assert!(root.join("ann/Home/a.jpg").exists() && !root.join("bob/Pics/a.jpg.xmp").exists(), "single Keep leaves Ann's copy");
+    // (b) The server owner's Clear many leaves another account's copy.
+    let (boss_c, ann_c) = (&ids["boss/Mine/c.jpg"], &ids["ann/Own/c.jpg"]);
+    let body = json!({"groups": [{"keep": boss_c, "others": [ann_c], "files": {}}]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some("boss"), &[], &body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(r.json["refused"][0]["error"].as_str().unwrap().contains("belongs to ann"), "{}", r.json);
+    assert!(root.join("ann/Own/c.jpg").exists(), "the owner's Clear many leaves Ann's copy");
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("boss"), &[], &json!({"keep": boss_c, "others": [ann_c]}).to_string()).await;
+    assert_eq!(r.status, 409, "{}", r.json);
+    assert!(root.join("ann/Own/c.jpg").exists(), "the owner's single Keep leaves Ann's copy");
+    // The owner's Duplicates list doesn't offer to bin Ann's copy (his own one, yes).
+    let t = Instant::now();
+    let g = loop {
+        let v = get(&app, "/api/photos/duplicates", Some("boss"), &[]).await.json;
+        if let Some(g) = v["groups"].as_array().into_iter().flatten().find(|g| g["photos"][0]["name"] == "c.jpg") {
+            break g.clone();
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "owner never grouped c.jpg: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    for p in g["photos"].as_array().unwrap() {
+        assert_eq!(p["can_bin"], p["id"] == json!(boss_c), "{g}");
+    }
 }

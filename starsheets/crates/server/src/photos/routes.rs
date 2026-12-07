@@ -427,6 +427,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         return error(500, "server error");
     };
     let a = app.clone();
+    let me_name = user.clone();
     let Some((rows, kept)) = off(move || {
         service(&a.store).map(|svc| {
             let rows = library_rows(&svc);
@@ -471,7 +472,11 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 let id = &lib.ids[&r.path];
                 let can_bin = lib.bin.contains(id);
                 let mut j = photo_json(r, id, can_bin);
-                j["can_bin"] = json!(can_bin);
+                // Keep and Clear many bin only my own copies (my space or a server folder given to
+                // me), never another person's, even with Edit rights (data review 7 Dec).
+                let space = crate::store::space_of(&r.path);
+                let mine = me_name.is_empty() || space == me_name || lib.given.contains(id);
+                j["can_bin"] = json!(can_bin && mine);
                 // The folder only as the Drive shows it to me: never another person's own path.
                 let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
                 j["folder"] = json!(shown);

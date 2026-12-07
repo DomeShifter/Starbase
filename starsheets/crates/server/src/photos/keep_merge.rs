@@ -713,6 +713,10 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
                 &format!("You can only view {name} in {}, so it can't be binned. Nothing was changed.", store::parent_of(&o.path)),
             ));
         }
+        if let Some(why) = protect.not_mine(&o.path) {
+            skipped.push(json!({"id": id, "why": why}));
+            continue;
+        }
         others.push(copy_of(&o, id));
         ids.push(id.to_string());
     }

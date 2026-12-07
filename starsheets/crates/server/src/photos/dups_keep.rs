@@ -220,9 +220,14 @@ fn body_error(r: Response<Body>) -> Option<String> {
 
 /// What Keep must leave out of the Bin until card 267 carries stars and albums to the kept copy
 /// (lead decision 7 Dec, safe default): starred copies and copies in one of my albums.
+/// Also: only my own copies are binned (data review 7 Dec): a copy in my own space or in a server
+/// folder given to me. Another person's copy (a folder they shared with me as Can edit, or, for
+/// the server owner, any other account's files) is left, whatever my rights to it.
 pub(super) struct Protect {
     albums: HashSet<String>,
     stars: HashSet<String>,
+    me: String,
+    acc: crate::sharing::Access,
 }
 
 impl Protect {
@@ -230,7 +235,18 @@ impl Protect {
         let who = me.map(|u| u.username.clone()).unwrap_or_default();
         let albums = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
         let stars = me.map(|u| crate::spaces::starred(&a.store, u).into_iter().collect()).unwrap_or_default();
-        Protect { albums, stars }
+        let acc = crate::sharing::Access::new(&a.store, a.auth, me);
+        Protect { albums, stars, me: who, acc }
+    }
+    /// Why the copy at `path` stays because it isn't mine (None: it is mine to bin).
+    pub(super) fn not_mine(&self, path: &str) -> Option<String> {
+        let space = crate::store::space_of(path);
+        // No accounts (sign-in off): one person, every file is theirs.
+        if self.me.is_empty() || space == self.me || self.acc.in_given_folder(path) {
+            None
+        } else {
+            Some(format!("belongs to {space}"))
+        }
     }
     /// Why copy `id` stays (None: it may be binned).
     pub(super) fn why(&self, id: &str) -> Option<&'static str> {
@@ -270,6 +286,7 @@ pub fn left_say(skipped: &[Value]) -> String {
 struct Proven {
     hash: String,
     file: (u64, u64),
+    path: String,
 }
 
 fn mtime_ns(m: &std::fs::Metadata) -> i64 {
@@ -285,14 +302,14 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
     let row =
         service(&a.store).and_then(|svc| svc.with_db(|ix| ix.get(&path).ok().flatten())).ok_or_else(|| "Photos hasn't read it yet".to_string())?;
     match row.hash {
-        Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => Ok(Proven { hash, file: (md.dev(), md.ino()) }),
+        Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => Ok(Proven { hash, file: (md.dev(), md.ino()), path }),
         _ => Err("it changed since Photos last read it".into()),
     }
 }
 
 /// Clear many, one group: the kept copy must be proven; each other copy is binned only when it is
 /// proven byte-identical to it (same hash), is not the kept file under a second name (same
-/// dev+inode), and is not starred or in an album. Copies that fail are left and reported.
+/// dev+inode), is mine (not another person's) and is not starred or in an album. Copies that fail are left and reported.
 fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &Protect) -> Result<(Value, Saved), String> {
     let kept = prove(a, me, keep).map_err(|why| format!("The copy to keep was left as it was: {why}."))?;
     let (mut bin, mut skipped) = (Vec::new(), Vec::new());
@@ -302,6 +319,7 @@ fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &P
         }
         let why = match prove(a, me, id) {
             Err(why) => Some(why),
+            Ok(p) if protect.not_mine(&p.path).is_some() => protect.not_mine(&p.path),
             Ok(p) if p.hash != kept.hash => Some("not the same file as the kept copy".into()),
             Ok(p) if p.file == kept.file => Some("the kept file under a second name".into()),
             Ok(_) => protect.why(id).map(str::to_string),
