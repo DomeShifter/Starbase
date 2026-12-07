@@ -199,6 +199,9 @@ mod tests {
             |ui, (app, shell, msgs, tip): &mut (SheetApp, crate::shell::Shell, crate::messages::Messages, ErrorTip)| {
                 shell.ui(app, ui);
                 msgs.ui(app, ui.ctx());
+                if app.grid.cells_rect.is_none() {
+                    app.grid.cells_rect = Some(egui::Rect::from_min_size(egui::pos2(0.0, 80.0), vec2(1200.0, 500.0)));
+                }
                 if app.editor.is_none() {
                     app.grid.hover_cell = Some(CellRef::parse("B2").unwrap());
                 }
