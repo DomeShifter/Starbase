@@ -551,7 +551,15 @@ fn query(name: &str) -> Option<String> {
 /// Whether this page should be the home screen: no file, new spreadsheet or folder asked for.
 #[cfg(target_arch = "wasm32")]
 pub fn wanted() -> bool {
-    query("file").is_none() && query("new").is_none() && query("folder").is_none()
+    web_sys::window().and_then(|w| w.location().search().ok()).is_none_or(|s| wanted_for(&s))
+}
+
+/// `wanted` for an address: `?new=doc|sheet|slides` is the Drive's New popup (card 293), so still home;
+/// any other `new=` (the old `?new=1`) is a new spreadsheet.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn wanted_for(search: &str) -> bool {
+    use crate::store::param;
+    param(search, "file").is_none() && param(search, "folder").is_none() && param(search, "new").is_none_or(|k| newfile::kind_of(&k).is_some())
 }
 
 fn call(

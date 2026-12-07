@@ -46,6 +46,37 @@ pub(crate) fn without_param(search: &str, key: &str) -> String {
     if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) }
 }
 
+/// The value of `key` in a `?a=1&b=2` address string ("" counts as absent). The web store and the
+/// tests read the address through this one function.
+pub(crate) fn param(search: &str, key: &str) -> Option<String> {
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .filter_map(|p| p.split_once('=').or(Some((p, ""))))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.replace('+', " "))
+        .map(|v| urlencoding_decode(&v))
+        .filter(|v| !v.is_empty())
+}
+
+fn urlencoding_decode(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(x) = u8::from_str_radix(&v[i + 1..i + 3], 16) {
+                out.push(x);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub(crate) trait Store {
     /// One call to the files API, `url` relative to the app (`api/files?…`).
     fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done);
@@ -380,8 +411,7 @@ impl Store for ServerStore {
     }
 
     fn start_dir(&self) -> Option<String> {
-        let search = web_sys::window()?.location().search().ok()?;
-        web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("dir").filter(|d| !d.is_empty())
+        web_sys::UrlSearchParams::new_with_str(&web_sys::window()?.location().search().ok()?).ok()?.get("dir").filter(|d| !d.is_empty())
     }
 
     fn start_app(&self) -> Option<String> {

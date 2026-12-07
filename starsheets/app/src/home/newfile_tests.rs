@@ -13,8 +13,8 @@ struct Fake {
     /// Answers to the next `api/new` posts (front first); empty = 201 with a made file.
     answers: RefCell<VecDeque<Result<(u16, Vec<u8>), String>>>,
     opened: RefCell<Vec<String>>,
-    start: Option<&'static str>,
-    dir: Option<&'static str>,
+    /// The address bar, e.g. `?test&new=doc&dir=Docs`; read by the same `param` the web store uses.
+    search: &'static str,
 }
 
 impl Store for Fake {
@@ -51,10 +51,10 @@ impl Store for Fake {
         true
     }
     fn start_dir(&self) -> Option<String> {
-        self.dir.map(str::to_string)
+        crate::store::param(self.search, "dir")
     }
     fn start_new(&self) -> Option<String> {
-        self.start.map(str::to_string)
+        crate::store::param(self.search, "new")
     }
     fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
     fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
@@ -222,17 +222,23 @@ fn t20_failures_keep_the_popup_and_the_token() {
 /// 21: `?new=doc&dir=X` opens the popup in X at arrival; the address parameter is dropped cleanly.
 #[test]
 fn t21_start_new_opens_the_popup_in_the_named_folder() {
-    let fake = Rc::new(Fake { start: Some("doc"), dir: Some("Docs"), ..Default::default() });
+    let fake = Rc::new(Fake { search: "?test&new=doc&dir=Docs", ..Default::default() });
     let h = drive(&fake);
     assert_eq!(popup_kind(&h), Some(NewKind::Document));
     assert_eq!(h.state().new_popup.as_ref().map(|p| p.state.folder.clone()), Some("Docs".to_string()));
-    let fake = Rc::new(Fake { start: Some("sheet"), ..Default::default() });
+    let fake = Rc::new(Fake { search: "?new=sheet", ..Default::default() });
     let h = drive(&fake);
     assert_eq!(popup_kind(&h), Some(NewKind::Spreadsheet));
     assert_eq!(h.state().new_popup.as_ref().map(|p| p.state.folder.clone()), Some(String::new()), "no dir = My files");
-    let fake = Rc::new(Fake { start: Some("nonsense"), ..Default::default() });
+    let fake = Rc::new(Fake { search: "?new=nonsense", ..Default::default() });
     assert!(drive(&fake).state().new_popup.is_none());
     use crate::store::without_param;
     assert_eq!(without_param("?a=1&new=doc&dir=X", "new"), "?a=1&dir=X");
     assert_eq!(without_param("?new=doc", "new"), "");
+    // The page decides home-or-editor from the address: the popup links must stay on the home screen.
+    use super::super::wanted_for;
+    assert!(wanted_for("?test&new=doc&dir=claude%2Fa%20b"));
+    assert!(wanted_for("?new=slides") && wanted_for("") && wanted_for("?dir=X"));
+    assert!(!wanted_for("?new=1") && !wanted_for("?file=x") && !wanted_for("?folder=y"));
+    assert_eq!(crate::store::param("?dir=claude%2Fa%20b&x=1", "dir").as_deref(), Some("claude/a b"));
 }
