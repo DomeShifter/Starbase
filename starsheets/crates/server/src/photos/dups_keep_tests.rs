@@ -139,3 +139,33 @@ async fn best_copy_keep_all_and_clear_many() {
     let lots = json!({"groups": vec![json!({"keep": "x"}); 101]}).to_string();
     assert_eq!(send(&app, "POST", "/api/photos/duplicates/keepmany", Some("ann"), &[], &lots).await.status, 400);
 }
+
+/// Today's Exact tab ("Keep this one" on any tile) keeps working with the new answers: the list
+/// carries extra fields the app ignores, and keeping the SECOND (non-best) copy through the old
+/// keep route still bins the others and leaves the chosen one.
+#[tokio::test]
+async fn keep_this_one_on_a_non_best_copy_still_works() {
+    let root = tmp("dups-keep302-old");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let pa = jpeg(&halves(60, 40));
+    for p in ["ann/B/a.jpg", "ann/Z/a.jpg"] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &pa).unwrap();
+    }
+    let _ = s.synced_index().unwrap();
+    let app = app_of(root.clone(), s);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    let v = list_until(&app, "never grouped", |v| v["total"] == 1).await;
+    let g = group(&v, "a.jpg");
+    assert!(g["key"].is_string() && g["photos"][0]["id"].is_string() && g["photos"][0]["can_bin"].is_boolean(), "{g}");
+    let p = g["photos"].as_array().unwrap();
+    let (keep, other) = (p[1]["id"].clone(), p[0]["id"].clone());
+    let body = json!({"keep": keep, "others": [other], "choose": {}}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(r.json["binned"].as_array().unwrap().len(), 1, "{}", r.json);
+    let kept_where = p[1]["where"].as_str().unwrap().to_string();
+    assert!(root.join(format!("{kept_where}/a.jpg")).exists());
+    assert!(!root.join(format!("{}/a.jpg", p[0]["where"].as_str().unwrap())).exists());
+}
