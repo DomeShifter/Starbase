@@ -13,21 +13,21 @@ pub(super) struct MyShare {
     pub link: String,
     /// A public link (no sign-in) that still works.
     pub public: bool,
-    /// The day each person was given access ("2026-12-04"); no entry for shares made before it was recorded.
-    pub since: std::collections::BTreeMap<String, String>,
-    /// The day "anyone signed in with the link" was turned on ("" = not recorded).
-    pub link_since: String,
-    /// The day the public link was made, and the day it ends ("" = not recorded / no end).
-    pub public_since: String,
+    /// When each person was given access (Unix seconds; the screen shows the local day); no entry for shares made before it was recorded.
+    pub since: std::collections::BTreeMap<String, f64>,
+    /// When "anyone signed in with the link" was turned on (None = not recorded).
+    pub link_since: Option<f64>,
+    /// When the public link was made (None = not recorded), and the day it ends ("" = no end).
+    pub public_since: Option<f64>,
     pub public_ends: String,
 }
 
-fn since_of(v: &Json) -> std::collections::BTreeMap<String, String> {
+fn since_of(v: &Json) -> std::collections::BTreeMap<String, f64> {
     v["people"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|p| Some((p["username"].as_str()?.to_string(), p["since"].as_str().filter(|d| !d.is_empty())?.to_string())))
+        .filter_map(|p| Some((p["username"].as_str()?.to_string(), p["since"].as_f64()?)))
         .collect()
 }
 
@@ -56,8 +56,8 @@ impl MyShare {
             link: v["link"].as_str().filter(|l| matches!(*l, "view" | "comment" | "edit")).unwrap_or("none").to_string(),
             public: v["public"].as_bool().unwrap_or(false),
             since: since_of(v),
-            link_since: text_of(&v["link_since"]),
-            public_since: text_of(&v["public_since"]),
+            link_since: v["link_since"].as_f64(),
+            public_since: v["public_since"].as_f64(),
             public_ends: text_of(&v["public_ends"]),
         };
         (!s.people.is_empty() || s.link != "none" || s.public).then_some(s)
@@ -77,8 +77,8 @@ impl MyShare {
             link: v["link"].as_str().filter(|l| matches!(*l, "view" | "comment" | "edit")).unwrap_or("none").to_string(),
             public: v["public"].as_bool().or_else(|| v["public"]["on"].as_bool()).unwrap_or(false),
             since: since_of(v),
-            link_since: text_of(&v["link_since"]),
-            public_since: text_of(&v["public"]["since"]),
+            link_since: v["link_since"].as_f64(),
+            public_since: v["public"]["since"].as_f64(),
             public_ends: text_of(&v["public"]["expires"]),
         }
     }
@@ -357,15 +357,14 @@ mod tests {
         assert_eq!(s.people, vec![("bob".to_string(), "edit".to_string())]);
         assert!(MyShare::parse(&json!({ "people": [], "link": "view" })).is_some());
         assert!(MyShare::parse(&json!({ "public": true })).is_some());
-        let d =
-            MyShare::parse(&json!({ "people": [{ "username": "bob", "role": "edit", "since": "2026-12-04" }, { "username": "ann", "role": "view" }],
-            "link": "view", "link_since": "2026-12-05", "public": true, "public_since": "2026-12-06", "public_ends": "2026-12-31" }))
-            .unwrap();
-        assert_eq!((d.since.len(), d.since["bob"].as_str(), d.link_since.as_str()), (1, "2026-12-04", "2026-12-05"));
-        assert_eq!((d.public_since.as_str(), d.public_ends.as_str()), ("2026-12-06", "2026-12-31"));
-        let a = MyShare::from_access(&json!({ "people": [{ "username": "bob", "role": "edit", "since": "2026-12-04" }], "link": "none",
-            "public": { "on": true, "since": "2026-12-06", "expires": "2026-12-31" } }));
-        assert_eq!((a.since["bob"].as_str(), a.public_since.as_str(), a.public_ends.as_str()), ("2026-12-04", "2026-12-06", "2026-12-31"));
+        let d = MyShare::parse(&json!({ "people": [{ "username": "bob", "role": "edit", "since": 1607083200.0 }, { "username": "ann", "role": "view" }],
+            "link": "view", "link_since": 1609588800.0, "public": true, "public_since": 1646827200.0, "public_ends": "2026-12-31" }))
+        .unwrap();
+        assert_eq!((d.since.len(), d.since["bob"], d.link_since), (1, 1607083200.0, Some(1609588800.0)));
+        assert_eq!((d.public_since, d.public_ends.as_str()), (Some(1646827200.0), "2026-12-31"));
+        let x = MyShare::from_access(&json!({ "people": [{ "username": "bob", "role": "edit", "since": 1607083200.0 }], "link": "none",
+            "public": { "on": true, "since": 1646827200.0, "expires": "2026-12-31" } }));
+        assert_eq!((x.since["bob"], x.public_since, x.public_ends.as_str()), (1607083200.0, Some(1646827200.0), "2026-12-31"));
     }
 
     /// Every role for a person and for the link, with and without a public link.

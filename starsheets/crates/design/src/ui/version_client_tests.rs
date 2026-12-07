@@ -185,3 +185,12 @@ fn a_server_day_reads_as_day_and_month() {
         assert_eq!(iso_day_words_at(bad, 2026), "", "{bad:?} shows nothing");
     }
 }
+
+/// card 237: a share made at 00:30 UK summer time (23:30 UTC the day before) shows the person's own day.
+#[test]
+fn a_share_made_just_after_midnight_uk_summer_time_shows_that_day() {
+    let made = 1780356600.0; // 2026-06-01 23:30 UTC = 2 June 00:30 BST
+    assert_eq!(secs_day_words_at(made, 3600, 2026), "2 Jun", "UK summer time: the local day");
+    assert_eq!(secs_day_words_at(made, 0, 2026), "1 Jun", "UTC would say the day before");
+    assert_eq!(secs_day_words_at(made, 3600, 2027), "2 Jun 2026", "other years show the year");
+}

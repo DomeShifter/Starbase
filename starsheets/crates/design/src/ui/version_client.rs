@@ -429,6 +429,23 @@ pub fn iso_day_words(iso: &str) -> String {
 pub fn iso_day_words_at(iso: &str, this_year: i64) -> String {
     let mut it = iso.split('-').map(|p| p.parse::<i64>().ok());
     let (Some(Some(y)), Some(Some(m)), Some(Some(d)), None) = (it.next(), it.next(), it.next(), it.next()) else { return String::new() };
+    day_words(y, m, d, this_year)
+}
+
+/// The LOCAL day of a moment the server sent as Unix seconds, as "4 Dec" / "4 Dec 2025": the
+/// person's own day, so a share made 00:30 UK summer time shows that day, not the UTC one before.
+pub fn secs_day_words(secs: f64) -> String {
+    let (y, m, d, ..) = local(secs as i64);
+    day_words(y, m, d, local(now()).0)
+}
+
+/// Same, for a fixed zone `offset` seconds east of UTC (what the test uses).
+pub fn secs_day_words_at(secs: f64, offset: i64, this_year: i64) -> String {
+    let (y, m, d, ..) = civil(secs as i64 + offset);
+    day_words(y, m, d, this_year)
+}
+
+fn day_words(y: i64, m: i64, d: i64, this_year: i64) -> String {
     let Some(month) = usize::try_from(m - 1).ok().and_then(|i| MONTHS.get(i)) else { return String::new() };
     if !(1..=31).contains(&d) {
         return String::new();
