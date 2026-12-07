@@ -194,9 +194,16 @@ fn bar_row(ui: &mut Ui, words: &str, [action, second]: [Option<&str>; 2], close:
 /// the tooltip layer (Docs paints tooltip text white) must leave these alone, or the accent actions
 /// lose their colour (card 174 verify).
 pub fn is_bar_layer(id: egui::Id) -> bool {
-    ["starbase_message_bar", "starbase_choice_bar", "starbase_offline_bar", "starbase_reconnecting_bar", "starbase_updated_bar"]
-        .into_iter()
-        .any(|n| egui::Id::unique(n) == id)
+    [
+        "starbase_message_bar",
+        "starbase_choice_bar",
+        "starbase_offline_bar",
+        "starbase_reconnecting_bar",
+        "starbase_updated_bar",
+        "starbase_moving_bar",
+    ]
+    .into_iter()
+    .any(|n| egui::Id::unique(n) == id)
 }
 
 /// A bar that asks: words and two buttons ("Unsent changes from Tuesday found   Discard   Send",
@@ -256,6 +263,30 @@ fn words_bar(ctx: &egui::Context, look: &Look, id: &str, words: &str, action: Op
             out = bar_body(ui, look, width, words, action, None, action.is_some());
         },
     );
+    out.bar = Some(area.response.rect);
+    out
+}
+
+/// What the band under an editor's toolbar says while the file's folder is being moved (card 177).
+pub const MOVING_BAR: &str = "This file is being moved. Changes are paused until the move ends.";
+
+/// The band under the toolbar while the open file is inside a folder that is being moved (card 177
+/// B4): centred, `top` px from the window's top (the toolbar's bottom edge), as wide as its words,
+/// no × and no timer: it goes when the move ends (`moving` false). The editor is read-only meanwhile.
+pub fn moving_bar(ctx: &egui::Context, look: &Look, moving: bool, top: f32) -> MessageBarOut {
+    if !moving {
+        return MessageBarOut::default();
+    }
+    let font = egui::FontId::proportional(text::BODY);
+    let text_w = ctx.fonts_mut(|f| f.layout_no_wrap(MOVING_BAR.to_string(), font, Color32::WHITE).size().x);
+    let width = (text_w + 2.0 * space::L + space::S).min(message_bar_width(ctx.content_rect().width()));
+    let mut out = MessageBarOut::default();
+    let area = egui::Area::new(egui::Id::unique("starbase_moving_bar"))
+        .order(egui::Order::Tooltip)
+        .anchor(Align2::CENTER_TOP, vec2(0.0, top + space::S))
+        .show(ctx, |ui| {
+            out = bar_body(ui, look, width, MOVING_BAR, None, None, false);
+        });
     out.bar = Some(area.response.rect);
     out
 }
@@ -440,6 +471,23 @@ mod tests {
                 assert!(h.state().0.bar.is_none(), "gone when back online");
             }
         }
+    }
+
+    #[test]
+    fn moving_bar_sits_under_the_toolbar_and_goes_when_the_move_ends() {
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut (MessageBarOut, bool)| {
+                st.0 = moving_bar(&ui.ctx().clone(), &Look::LIGHT, st.1, 96.0);
+            },
+            (MessageBarOut::default(), true),
+        );
+        h.run();
+        let bar = h.state().0.bar.unwrap();
+        assert!(bar.top() >= 96.0 && bar.top() < 130.0 && (bar.center().x - 640.0).abs() < 1.0, "under the toolbar: {bar:?}");
+        assert!(h.state().0.close.is_none(), "no ×");
+        h.state_mut().1 = false;
+        h.run();
+        assert!(h.state().0.bar.is_none(), "gone when the move ends");
     }
 
     #[test]

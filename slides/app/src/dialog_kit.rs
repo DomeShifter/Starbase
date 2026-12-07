@@ -38,9 +38,9 @@ pub fn button(ui: &mut Ui, label: &str) -> Response {
 pub fn pick_row(ui: &mut Ui, label: &str, detail: Option<&str>) -> Response {
     ui::list_row(ui, look(), label, detail, false)
 }
-
 /// The dialog's buttons (Cancel left of the main one, main greyed unless `main_on`), each named
-/// for tests. Returns the index of the one clicked.
+/// for tests. Returns the index of the one clicked. (Only the tests draw one now.)
+#[cfg(test)]
 pub fn footer(ui: &mut Ui, labels: &[&str], main_on: bool) -> Option<usize> {
     let rs = ui::dialog_footer(ui, look(), labels, main_on);
     for (l, r) in labels.iter().zip(&rs) {

@@ -728,6 +728,8 @@ impl Shell {
         crate::external::bar(ui);
         crate::importbar::bar(ui);
         self.views.ui(app, ui);
+        // Card 177 B4: where the toolbar ends, for the "being moved" band.
+        crate::moving::set_head_bottom(&ctx, ui.available_rect_before_wrap().top());
     }
 
     fn toolbar(&mut self, app: &mut SheetApp, ui: &mut Ui) {
@@ -2162,6 +2164,41 @@ mod tests {
         let t = house::targets(&h.ctx);
         drop(h);
         (t, shell.toolbar_hidden, shell.menus_folded)
+    }
+
+    /// Card 177 B4: a spreadsheet inside a folder that is being moved shows the band under the
+    /// toolbar and refuses changes; when the move ends the band is gone and editing is back.
+    #[test]
+    fn a_sheet_in_a_moving_folder_shows_the_band_and_cannot_be_changed() {
+        use egui_kittest::kittest::Queryable;
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        const BAND: &str = "This file is being moved. Changes are paused until the move ends.";
+        let mut app = SheetApp::new(Session::new(), Services::default());
+        app.session.execute("file.new", serde_json::json!({})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 600.0)).allow_missing_glyphs().build_ui_state(
+            |ui, (app, shell, watch): &mut (SheetApp, Shell, crate::moving::Watch)| {
+                shell.ui(app, ui);
+                crate::moving::band(ui.ctx(), watch.on());
+                // What Live does each frame.
+                app.session.read_only = crate::moving::read_only(true, watch.on());
+            },
+            (app, Shell { started: true, ..Default::default() }, crate::moving::Watch::default()),
+        );
+        let set = |h: &mut egui_kittest::Harness<'_, (SheetApp, Shell, crate::moving::Watch)>| {
+            h.state_mut().0.session.execute("range.setValues", serde_json::json!({"range": "A1", "values": [["x"]]})).is_ok()
+        };
+        h.run();
+        assert!(h.query_by_label(BAND).is_none(), "no band normally");
+        assert!(set(&mut h), "editing works normally");
+        h.state_mut().2.set(true);
+        h.run_steps(3);
+        assert!(h.query_by_label(BAND).is_some(), "the band shows");
+        assert!(!set(&mut h), "a change is refused while the folder is moving");
+        h.state_mut().2.set(false);
+        h.run_steps(3);
+        assert!(h.query_by_label(BAND).is_none(), "the band goes");
+        assert!(set(&mut h), "editing is back");
     }
 
     /// Card "One shared app header": the real Sheets frame puts every shared header piece exactly

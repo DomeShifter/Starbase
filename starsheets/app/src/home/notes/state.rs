@@ -82,6 +82,8 @@ pub(in crate::home) struct Notes {
     pub(super) name: String,
     pub(super) version: String,
     pub(super) writable: bool,
+    /// Card 177 B4: the notebook's folder is being moved: the band shows, nothing can be changed.
+    pub(super) moving: crate::moving::Watch,
     /// The file was made by a newer Starbase Notes: shown, never saved over.
     pub(super) newer: bool,
     pub(super) pending: bool,
@@ -140,7 +142,7 @@ pub(in crate::home) struct Notes {
 
 impl Notes {
     pub(super) fn can_edit(&self) -> bool {
-        self.writable && !self.newer && self.book.is_some()
+        self.writable && !self.newer && self.book.is_some() && !self.moving.on()
     }
 }
 

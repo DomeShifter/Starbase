@@ -37,6 +37,11 @@ pub trait Drive {
     fn notice(&self) -> Option<String>;
     /// The signed-in person may only look at this presentation.
     fn view_only(&self) -> bool;
+    /// Card 177 B4: this presentation's folder is being moved: the band shows under the toolbar and
+    /// `view_only` is true until the move ends.
+    fn moving(&self) -> bool {
+        false
+    }
     /// The signed-in person may change this presentation (editor or owner): only they may share.
     fn can_change(&self) -> bool {
         !self.view_only()
@@ -492,6 +497,10 @@ impl Shell {
             d.dialogs(&ctx);
             let look = starbase_design::ui::Look::pick(pal.dark);
             let top = ui.available_rect_before_wrap().top();
+            let out = starbase_design::ui::message_bar::moving_bar(&ctx, look, d.moving(), top);
+            if let Some(r) = out.bar {
+                target(&ctx, "save:moving-bar", r);
+            }
             let page = egui::Rect::from_min_max(egui::pos2(ctx.content_rect().left(), top), ctx.content_rect().max);
             let room = d.history_room(ui);
             target(&ctx, "history:content", room);

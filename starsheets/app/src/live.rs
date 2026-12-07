@@ -138,6 +138,8 @@ pub struct Live {
     /// The server said this person may not open the file (any more): stop connecting, keep
     /// showing what's here, change nothing.
     denied: bool,
+    /// Card 177 B4: the file's folder is being moved (band, read-only).
+    moving: crate::moving::Watch,
     /// Changes too big to send (`sync::fits`): dropped and said at the next frame.
     too_big: RefCell<Vec<u64>>,
 }
@@ -175,6 +177,7 @@ impl Default for Live {
             sent_place_at: 0.0,
             can_edit: true,
             denied: false,
+            moving: Default::default(),
             too_big: RefCell::default(),
         }
     }
@@ -316,6 +319,14 @@ impl Live {
             app.after_engine();
             ctx.request_repaint();
         }
+        // Card 177 B4: the folder being moved: read-only until it ends (asked again only meanwhile).
+        if self.open
+            && self.joined
+            && let Some((_, id)) = self.file.clone()
+        {
+            self.moving.tick(ctx, &id);
+            app.session.read_only = crate::moving::read_only(self.can_edit, self.moving.on());
+        }
         // Where this tab is, for the others (a few times a second at most).
         if self.open
             && self.joined
@@ -400,6 +411,11 @@ impl Live {
         }
     }
 
+    /// Card 177 B4: whether the band shows (this file's folder is being moved).
+    pub fn moving(&self) -> bool {
+        self.moving.on()
+    }
+
     fn message(&mut self, app: &mut SheetApp, m: ToClient) -> bool {
         match m {
             ToClient::Welcome { seq, workbook, spills, hash, can_edit, last_edit, you } => {
@@ -423,7 +439,7 @@ impl Live {
                 self.last_edit = last_edit;
                 // A viewer's tab can't change the file (GridCraft refuses edits, patch 0042).
                 self.can_edit = can_edit;
-                app.session.read_only = !can_edit;
+                app.session.read_only = crate::moving::read_only(can_edit, self.moving.on());
                 match wb {
                     Ok(wb) => {
                         self.confirmed = Some(wb);

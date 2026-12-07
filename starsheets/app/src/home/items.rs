@@ -966,10 +966,10 @@ impl Home {
             };
             let (r, resp) = item_slot(ui, vec2(w, ROW), &item);
             let p = ui.painter().clone();
-            if self.selected.contains(&item) {
-                p.rect_filled(r, 6, house::SELECTED);
-            } else if resp.hovered() {
-                p.rect_filled(r, 6, theme::menu_hover());
+            let is_selected = self.selected.contains(&item);
+            let dim = list_row_dim(is_selected);
+            if let Some(fill) = list_row_fill(is_selected, resp.hovered()) {
+                p.rect_filled(r, 6, fill);
             }
             let icon_rect = Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(20.0, 20.0));
             match &item {
@@ -1007,8 +1007,8 @@ impl Home {
                     let x = end + if starred { 30.0 } else { 14.0 };
                     let left = r.left() + room + 44.0 - x;
                     if left > 40.0 {
-                        let g = one_line(&p, s, 12.0, theme::text_dim(), left);
-                        p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, theme::text_dim());
+                        let g = one_line(&p, s, 12.0, dim, left);
+                        p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, dim);
                     }
                 }
             }
@@ -1021,17 +1021,17 @@ impl Home {
                 let place =
                     if self.accounts { place.strip_prefix(self.space.as_str()).unwrap_or(&place).trim_start_matches('/').to_string() } else { place };
                 let place = if place.is_empty() { "My files".to_string() } else { place };
-                let place = one_line(&p, place, 13.0, theme::text_dim(), ow - house::M);
-                p.galley(r.left_center() + vec2(ox, -7.0), place, theme::text_dim());
+                let place = one_line(&p, place, 13.0, dim, ow - house::M);
+                p.galley(r.left_center() + vec2(ox, -7.0), place, dim);
             } else if let Some((ox, ow)) = owner_col {
-                let who = one_line(&p, self.person(&owner), 13.0, theme::text_dim(), ow - house::M);
-                p.galley(r.left_center() + vec2(ox, -who.size().y / 2.0), who, theme::text_dim());
+                let who = one_line(&p, self.person(&owner), 13.0, dim, ow - house::M);
+                p.galley(r.left_center() + vec2(ox, -who.size().y / 2.0), who, dim);
             }
             // Each column cut short before the next one.
             let cell = |key: &str, text: String| {
                 if let Some((x, cw)) = x_of(key) {
-                    let g = one_line(&p, text, 13.0, theme::text_dim(), cw - house::M);
-                    p.galley(r.left_center() + vec2(x, -g.size().y / 2.0), g, theme::text_dim());
+                    let g = one_line(&p, text, 13.0, dim, cw - house::M);
+                    p.galley(r.left_center() + vec2(x, -g.size().y / 2.0), g, dim);
                 }
             };
             if modified > 0 {
@@ -1318,6 +1318,24 @@ pub(super) fn opens_as(name: &str) -> Opens {
 }
 
 /// One row of the list view: a folder or a file, as it is shown.
+/// A list row's background: the selected colour (dark in the dark look, so the grey text stays
+/// readable on it), the hover colour, or none. Card 285.
+pub(super) fn list_row_fill(selected: bool, hovered: bool) -> Option<egui::Color32> {
+    if selected {
+        Some(theme::drive_selection())
+    } else if hovered {
+        Some(theme::menu_hover())
+    } else {
+        None
+    }
+}
+
+/// The grey of the owner/date/size columns: on a selected row the full text colour, since the
+/// grey is too faint on the dark selection colour.
+pub(super) fn list_row_dim(selected: bool) -> egui::Color32 {
+    if selected && theme::photo_dark() { theme::text() } else { theme::text_dim() }
+}
+
 struct ListRow {
     item: Item,
     name: String,
@@ -1801,4 +1819,41 @@ fn item_slot(ui: &mut Ui, size: egui::Vec2, item: &Item) -> (Rect, egui::Respons
         Item::File(id) => (false, id.clone()),
     };
     (r, ui.interact(r, ui.scope_id().with(("home_item", key)), Sense::click_and_drag()))
+}
+
+#[cfg(test)]
+mod list_row_contrast_tests {
+    use super::*;
+
+    /// WCAG contrast ratio of two colours.
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f32 {
+        let lum = |c: egui::Color32| {
+            let ch = |v: u8| {
+                let v = v as f32 / 255.0;
+                if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * ch(c.r()) + 0.7152 * ch(c.g()) + 0.0722 * ch(c.b())
+        };
+        let (x, y) = (lum(a), lum(b));
+        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// Card 285: every row state, both looks: the name (text) and the owner/date/type/size
+    /// columns (dim text) are readable (4.5:1) on the row's own background.
+    #[test]
+    fn every_list_row_state_keeps_its_text_readable_in_both_looks() {
+        for dark in [false, true] {
+            crate::theme::set_photo_dark(dark);
+            let page = if dark { crate::theme::card() } else { egui::Color32::WHITE };
+            // normal, hover, selected, selected + hover (the cursor over a selected row).
+            for (selected, hovered) in [(false, false), (false, true), (true, false), (true, true)] {
+                let bg = list_row_fill(selected, hovered).unwrap_or(page);
+                for (name, text) in [("text", theme::text()), ("dim text", list_row_dim(selected))] {
+                    let c = contrast(text, bg);
+                    assert!(c >= 4.5, "dark={dark} selected={selected} hovered={hovered}: {name} is {c:.2}:1 on the row");
+                }
+            }
+        }
+        crate::theme::set_photo_dark(false);
+    }
 }

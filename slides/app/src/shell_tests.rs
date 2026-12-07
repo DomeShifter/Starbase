@@ -202,6 +202,7 @@ fn download_hands_over_a_pptx() {
 /// A pretend server link, to see the title row and what a viewer may do.
 struct FakeDrive {
     view_only: bool,
+    moving: bool,
     /// The Drive picker was asked for.
     asked: std::cell::Cell<bool>,
     /// A picture "chosen" in it, waiting for the shell.
@@ -219,7 +220,10 @@ impl Drive for FakeDrive {
         None
     }
     fn view_only(&self) -> bool {
-        self.view_only
+        self.view_only || self.moving
+    }
+    fn moving(&self) -> bool {
+        self.moving
     }
     fn home(&self) {}
     fn new_presentation(&self) {}
@@ -242,7 +246,7 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
         },
         (
             State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
-            FakeDrive { view_only, asked: Default::default(), picked: Default::default() },
+            FakeDrive { view_only, moving: false, asked: Default::default(), picked: Default::default() },
         ),
     );
     egui_extras::install_image_loaders(&h.ctx);
@@ -263,6 +267,25 @@ fn a_viewer_gets_a_greyed_toolbar() {
     assert!(h.query_all_by_label("View only").next().is_some());
     let new_slide = h.get_by_label("New slide (Ctrl+M)");
     assert!(new_slide.accesskit_node().is_disabled(), "New slide is greyed for a viewer");
+}
+
+/// Card 177 B4: an open presentation inside a folder that is being moved shows the band under the
+/// toolbar and can't be changed; when the move ends the band is gone and editing is back.
+#[test]
+fn a_presentation_in_a_moving_folder_shows_the_band_and_cannot_be_changed() {
+    let mut h = harness_on_server(false);
+    assert!(h.query_by_label("This file is being moved. Changes are paused until the move ends.").is_none(), "no band normally");
+    assert!(!h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled());
+    h.state_mut().1.moving = true;
+    h.run_steps(3);
+    assert!(h.query_by_label("This file is being moved. Changes are paused until the move ends.").is_some(), "the band shows");
+    assert!(h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled(), "the toolbar is greyed");
+    let (s, d) = h.state_mut();
+    assert!(!s.shell.allowed(&s.app, Some(&*d), "slides.driveImage"), "nothing can be inserted");
+    h.state_mut().1.moving = false;
+    h.run_steps(3);
+    assert!(h.query_by_label("This file is being moved. Changes are paused until the move ends.").is_none(), "the band goes");
+    assert!(!h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled(), "editing is back");
 }
 
 #[test]
@@ -519,7 +542,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
             },
             (
                 State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
-                HistoryDrive(FakeDrive { view_only: true, asked: Default::default(), picked: Default::default() }),
+                HistoryDrive(FakeDrive { view_only: true, moving: false, asked: Default::default(), picked: Default::default() }),
                 egui::Rect::NOTHING,
             ),
         );

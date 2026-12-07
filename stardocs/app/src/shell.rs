@@ -1408,6 +1408,11 @@ impl Shell {
             let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
             self.toolbar(app, ui, may_edit);
         });
+        // Card 177 B4: where the toolbar ends, for the "being moved" band.
+        {
+            let bottom = ui.available_rect_before_wrap().top();
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("sd_head_bottom"), bottom));
+        }
         // The details bar (card #238) takes its room at the bottom before the page is drawn.
         if self.flags.words {
             let may_edit = !link.is_some_and(Link::view_only) && !app.session.view.commenting;
@@ -2456,6 +2461,11 @@ pub(crate) fn save_bars(ctx: &egui::Context, link: &Link) {
     let out = message_bar::offline_bar(ctx, look, link.offline());
     if let Some(r) = out.bar {
         target(ctx, "save:offline-bar", r);
+    }
+    // Card 177 B4: under the toolbar while the document's folder is being moved.
+    let out = message_bar::moving_bar(ctx, look, link.moving(), ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("sd_head_bottom")).unwrap_or(96.0)));
+    if let Some(r) = out.bar {
+        target(ctx, "save:moving-bar", r);
     }
 }
 
