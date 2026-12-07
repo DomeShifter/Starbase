@@ -579,3 +579,22 @@ fn a_part_gone_at_the_link_is_410_not_a_stray_file() {
     assert!(visible(&store).is_empty(), "{:?}", visible(&store));
     let _ = fs::remove_dir_all(dir);
 }
+
+/// N1: after the 410 at the link, the same key starts a fresh upload at offset 0 (never "done"
+/// from a POST while the PUT says 410), and it completes once.
+#[test]
+fn after_a_410_at_the_link_the_same_key_starts_afresh_and_completes_once() {
+    let (dir, store) = store();
+    let bytes = data(3_000);
+    let (id, _) = started(&store, "ann", "again.bin", bytes.len(), "k1");
+    put(&store, "ann", &id, 0, &bytes[..1_000]).unwrap();
+    PART_GONE.with(|c| c.set(true));
+    let r = put(&store, "ann", &id, 1_000, &bytes[1_000..]);
+    PART_GONE.with(|c| c.set(false));
+    assert_eq!(code(&r), 410);
+    let (id2, off) = started(&store, "ann", "again.bin", bytes.len(), "k1");
+    assert_eq!(off, 0, "a fresh upload, not 'already done'");
+    assert_eq!(code(&put(&store, "ann", &id2, 0, &bytes)), 201);
+    assert_eq!(visible(&store), vec!["again.bin"], "one file");
+    let _ = fs::remove_dir_all(dir);
+}

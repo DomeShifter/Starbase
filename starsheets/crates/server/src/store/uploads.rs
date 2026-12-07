@@ -357,7 +357,11 @@ impl Store {
             // Review 2 R2: its finish already put the file in place; the last piece sent again
             // completes it (never a second upload, never "film (2)").
             if u.folder == folder && u.size == size && u.name == name && u.placed.is_some() {
-                return ok(json!({"upload": u.id, "offset": size, "size": size}));
+                if self.placement_holds(u) {
+                    return ok(json!({"upload": u.id, "offset": size, "size": size}));
+                }
+                // The placement never happened (or is gone): forget the record, start afresh below.
+                self.drop_upload(u);
             }
             if u.folder == folder && u.size == size && u.name == name && u.placed.is_none() {
                 match self.open_part(u) {
@@ -455,36 +459,42 @@ impl Store {
         self.finish_upload(u, index)
     }
 
-    /// A retry after a crash in the finish: the file it already put in place, if any. If the
-    /// name it wrote down doesn't hold its bytes, that name is forgotten and the finish runs
-    /// again under a free name (never over what is there).
-    fn already_placed(&self, u: &mut Upload, index: &mut Index) -> R<Option<Reply>> {
-        let Some(path) = u.placed.clone() else { return Ok(None) };
-        let (full, part) = (self.full(&path), self.part_path(u));
-        let placed = match fs::symlink_metadata(&part) {
+    /// Does the placement the record wrote down still hold (or, for a rename, can it still be
+    /// finished)? Changes nothing.
+    fn placement_holds(&self, u: &Upload) -> bool {
+        let Some(path) = u.placed.as_ref() else { return false };
+        let (full, part) = (self.full(path), self.part_path(u));
+        match fs::symlink_metadata(&part) {
             Ok(pm) => match u.how.as_str() {
                 // The link was made iff the name is the part file itself.
                 "link" => same_file(&full, &part),
-                // The claimed name is still the empty file it made and the bytes are all there:
-                // put them in place now.
+                // The claimed name is still the empty file it made and the bytes are all there.
                 "rename" => {
                     let empty = fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() == 0);
-                    if empty && pm.is_file() && pm.len() == u.size && u.done == u.size {
-                        fs::rename(&part, &full)?;
-                        sync_dir(&self.full(&u.folder));
-                        true
-                    } else {
-                        false
-                    }
+                    empty && pm.is_file() && pm.len() == u.size && u.done == u.size
                 }
                 _ => false,
             },
             // The bytes already moved (rename) or the part was let go after the link.
             Err(_) => fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() == u.size),
-        };
+        }
+    }
+
+    /// A retry after a crash in the finish: the file it already put in place, if any. If the
+    /// name it wrote down doesn't hold its bytes, that name is forgotten and the finish runs
+    /// again under a free name (never over what is there).
+    fn already_placed(&self, u: &mut Upload, index: &mut Index) -> R<Option<Reply>> {
+        let Some(path) = u.placed.clone() else { return Ok(None) };
+        let placed = self.placement_holds(u);
+        if placed && u.how == "rename" && fs::symlink_metadata(self.part_path(u)).is_ok() {
+            fs::rename(self.part_path(u), self.full(&path))?;
+            sync_dir(&self.full(&u.folder));
+        }
         if !placed {
             u.placed = None;
             u.how.clear();
+            // Saved: a later start with the same key must not see the dead placement.
+            self.save_upload(u)?;
             return Ok(None);
         }
         self.register_upload(u, path, index).map(Some)
@@ -520,6 +530,9 @@ impl Store {
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 // Review 2 R4: the part (or folder) is gone: not "a disk without hard links".
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    u.placed = None;
+                    u.how.clear();
+                    self.save_upload(&u)?;
                     return Err(Bad::new(410, "the bytes received so far are gone: start the upload again"));
                 }
                 // A disk without hard links (some network shares): claim the name, then rename.
