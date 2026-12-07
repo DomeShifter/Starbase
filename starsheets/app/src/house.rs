@@ -878,10 +878,10 @@ fn restyle_tip(shape: &mut egui::Shape, fill: Color32) -> bool {
     }
 }
 
-/// The frame of every dialog: white, 24 px padding, 8 px corners, a soft shadow.
+/// The frame of every dialog: the shared dialog colour (white, navy in dark), 24 px padding, 8 px corners, a soft shadow.
 pub fn dialog_frame() -> Frame {
     Frame::NONE
-        .fill(theme::card())
+        .fill(theme::look().dialog)
         .inner_margin(Margin::same(XL as i8))
         .corner_radius(CornerRadius::same(PANEL_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) })
@@ -1387,6 +1387,16 @@ pub fn menu_max_height(ctx: &egui::Context) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    /// Card 293 S1: the house dialog frame fills with the shared dialog token, navy in dark (was the field grey).
+    #[test]
+    fn dialog_frame_fills_with_the_dialog_token() {
+        for dark in [false, true] {
+            crate::theme::set_photo_dark(dark);
+            assert_eq!(super::dialog_frame().fill, starbase_design::ui::rgb(starbase_design::deep_space::dialog_bg(dark)), "dark={dark}");
+        }
+        crate::theme::set_photo_dark(false);
+    }
+
     /// A menu never asks for more height than the window has: 640 and 800 tall windows, and a
     /// tiny one still leaves a usable list.
     /// Card 274: the highlight skips greyed rows, wraps, and Home/End jump.

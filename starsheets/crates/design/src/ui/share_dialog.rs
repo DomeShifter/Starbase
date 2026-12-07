@@ -587,7 +587,7 @@ impl ShareDialog {
         let top = (screen.height() * 0.05).clamp(space::XL, 40.0);
         let fold = screen.height() < FOLD_BELOW;
         let frame = Frame::new()
-            .fill(look.card)
+            .fill(look.dialog)
             .inner_margin(Margin::same(space::XL as i8))
             .corner_radius(CornerRadius::same(super::DIALOG_RADIUS))
             .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });

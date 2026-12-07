@@ -52,6 +52,8 @@ pub use job_bar::{
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;
+#[cfg(test)]
+mod dialog_fill_tests;
 pub mod shortcuts;
 pub use shortcuts::*;
 pub mod curve_box;
@@ -112,6 +114,9 @@ pub struct Look {
     pub on_accent: Color32,
     /// Field and secondary button background.
     pub card: Color32,
+    /// Background of every dialog frame (confirm, pick, Share, folder picker, big dialogs): the one
+    /// [`crate::deep_space::dialog_bg`] token, so all dialogs and the app switcher match (card 293 S1).
+    pub dialog: Color32,
     /// Field and secondary button outline.
     pub edge: Color32,
     /// List row under the pointer.
@@ -129,6 +134,7 @@ impl Look {
         accent: rgb(crate::deep_space::LIGHT.fill),
         on_accent: rgb(crate::deep_space::LIGHT.on),
         card: rgb(crate::current::sheets::CARD),
+        dialog: rgb(crate::deep_space::dialog_bg(false)),
         edge: rgb(crate::current::sheets::BOX),
         hover: rgb(crate::current::sheets::MENU_HOVER),
         selected: rgb(house::SELECTED),
@@ -141,6 +147,7 @@ impl Look {
         accent: rgb(crate::deep_space::DARK.fill),
         on_accent: rgb(crate::deep_space::DARK.on),
         card: rgb(crate::current::sheets::dark::CARD),
+        dialog: rgb(crate::deep_space::dialog_bg(true)),
         edge: rgb(crate::current::sheets::dark::EDGE),
         hover: rgb(crate::current::sheets::dark::MENU_HOVER),
         selected: rgb(crate::current::sheets::dark::DRIVE_SELECTION),
@@ -1685,7 +1692,7 @@ pub fn chip(look: &Look, label: &str, on: bool) -> egui::Button<'static> {
 /// `keep` (secondary) and the blue `action` button. Same answers and rects as [`confirm_dialog_at`].
 pub fn question_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, keep: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
     let frame = Frame::new()
-        .fill(look.card)
+        .fill(look.dialog)
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
@@ -1740,7 +1747,7 @@ pub fn confirm_dialog_with(
     extra: impl FnOnce(&mut Ui),
 ) -> (Confirm, Vec<egui::Rect>) {
     let frame = Frame::new()
-        .fill(look.card)
+        .fill(look.dialog)
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
