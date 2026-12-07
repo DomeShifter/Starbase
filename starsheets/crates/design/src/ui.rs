@@ -49,11 +49,11 @@ pub use job_bar::{
     BigKind, JobBar, JobBarOut, JobKind, JobRow, JobState, big_move_failure, big_move_words, big_moves_bar, big_row_words, gb_words, job_bar,
     job_bar_width, job_words,
 };
+#[cfg(test)]
+mod dialog_fill_tests;
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;
-#[cfg(test)]
-mod dialog_fill_tests;
 pub mod shortcuts;
 pub use shortcuts::*;
 pub mod curve_box;
