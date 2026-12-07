@@ -393,3 +393,32 @@ async fn a_co_editor_never_sees_the_owners_other_bin_items_or_the_folders_above(
     assert_eq!(names(&w.go(&w.ben, "GET", "/api/bin?space=ann").await).len(), 2);
     assert_eq!(w.go(&w.ben, "POST", &format!("{theirs_row}&exact=1")).await.status, 200);
 }
+
+/// A removed account's name given to a new person: the new Ben sees and restores none of the old
+/// Ben's deletes (the record names the account's stable id, not just the name).
+#[tokio::test]
+async fn a_reused_account_name_gets_none_of_the_old_accounts_deletes() {
+    let w = world().await;
+    let shared = format!("ann/{MARK}/Shared");
+    let id = w.upload(&w.ann, &shared, "Old.txt", b"old").await;
+    let reply = bin_it(&w, &w.ben, &id).await;
+    assert_eq!(w.go(&w.boss, "DELETE", "/api/users?username=ben").await.status, 200);
+    let pw = "ben2password";
+    assert_eq!(post(&w.app, &w.ip, "/api/users", &w.boss, json!({"username": "ben", "name": "ben", "password": pw})).await.status, 200);
+    let ben2 = cookie_of(&post(&w.app, &w.ip, "/api/login", "", json!({"username": "ben", "password": pw})).await);
+    let g =
+        post(&w.app, &w.ip, &format!("/api/folders/sharing?path={}", enc(&shared)), &w.ann, json!({"people": {"ben": "edit", "cat": "view"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+
+    for uri in ["/api/bin?space=ann", "/api/bin?shared=1"] {
+        let g = w.go(&ben2, "GET", uri).await;
+        assert!(names(&g).is_empty(), "{uri}: {}", g.json);
+    }
+    let undo = format!("/api/bin/restore?space=ann&name=Old.txt&expect={}&exact=1", enc(reply["original"].as_str().unwrap()));
+    let r = w.go(&ben2, "POST", &undo).await;
+    assert_eq!(r.status, 404, "{}", r.json);
+    assert!(!w.app.store.full(&format!("{shared}/Old.txt")).exists(), "nothing was put back");
+    // Ann still sees it, and the row says the deleter is gone.
+    let g = w.go(&w.ann, "GET", "/api/bin").await;
+    assert_eq!((g.json[0]["name"].as_str(), g.json[0]["deleted_by"].as_str()), (Some("Old.txt"), Some("a former user")), "{}", g.json);
+}

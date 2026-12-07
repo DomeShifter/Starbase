@@ -70,6 +70,12 @@ impl Store {
         if who.is_empty() || info.get("deleted_by").and_then(Value::as_str) != Some(who) {
             return Mine::No;
         }
+        // The name alone isn't enough: a removed account's name can go to a new person, who
+        // must not get the old account's deletes. The stable account id has to match too.
+        let id = crate::auth::account_id(self, who);
+        if id.is_empty() || info.get("deleted_by_id").and_then(Value::as_str) != Some(id.as_str()) {
+            return Mine::No;
+        }
         let Some(original) = info.get("original").and_then(Value::as_str) else { return Mine::No };
         if access.folder_role(&parent_of(original)) >= Role::Edit { Mine::Yes } else { Mine::Lost }
     }

@@ -26,9 +26,10 @@ pub const BIN_DAYS: i64 = 30;
 
 /// A Bin record with who deleted it, as the server's session says (card 148 step 1): never a
 /// name from the request. Nothing is added when nobody is signed in (a store without accounts).
-fn stamped(mut rec: Value, who: &str) -> Value {
+fn stamped(store: &Store, mut rec: Value, who: &str) -> Value {
     if !who.is_empty() {
         rec["deleted_by"] = json!(who);
+        rec["deleted_by_id"] = json!(crate::auth::account_id(store, who));
     }
     rec
 }
@@ -2002,7 +2003,7 @@ impl Store {
         self.open_safe(relpath).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))?.read_to_end(&mut data)?;
         bins.insert(
             self.bin_key(space, &target),
-            stamped(json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}), who),
+            stamped(self, json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}), who),
         );
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         fs::write(bin.join(&target), data)
@@ -2312,7 +2313,7 @@ impl Store {
             let key = self.bin_key(space, &target);
             bins.insert(
                 key.clone(),
-                stamped(json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}), who),
+                stamped(self, json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}), who),
             );
             items.push(Item { i, key, src, bin, target, was_file });
         }
@@ -3081,11 +3082,13 @@ impl Store {
                 let other = (!foreign && self.spaces && !who.is_empty() && qs(q, "shared") == Some("1")).then(|| self.bin_access(who));
                 // An account that has been removed since: "a former user" (its name goes with it).
                 let users: BTreeSet<String> = crate::auth::users(self).into_iter().map(|u| u.username).collect();
+                let ids: BTreeSet<String> = users.iter().map(|n| crate::auth::account_id(self, n)).collect();
                 let out: Vec<Value> = rows
                     .iter()
                     .map(|r| {
                         let mut v = self.bin_row_json(r, now_s, if r.space != space || foreign { other.as_ref().or(access.as_ref()) } else { None });
-                        if v["deleted_by"].as_str().is_some_and(|by| !users.contains(by)) {
+                        let id = r.info.get("deleted_by_id").and_then(Value::as_str);
+                        if v["deleted_by"].as_str().is_some_and(|by| !users.contains(by)) || id.is_some_and(|i| !ids.contains(i)) {
                             v["deleted_by"] = json!("a former user");
                         }
                         v
