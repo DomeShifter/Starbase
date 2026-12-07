@@ -133,6 +133,30 @@ fn stand_ins_go_both_ways_and_leave_other_names_alone() {
     let real = a.inbound_uri(&uri).unwrap();
     let q: Vec<(String, String)> = form_urlencoded::parse(real.query().unwrap().as_bytes()).into_owned().collect();
     assert_eq!(q[0].1, "ada/Private/Holiday 2026\nada/Private");
+    // Review round 4: only path parameters and path fields are swapped back; a stand-in typed
+    // as a name, a search, a comment or any other text stays exactly as typed.
+    let uri: axum::http::Uri = "/api/files/x/rename?name=%7Ef1%2FHoliday+2026&q=%7Ef2&expect=%7Ef2%2FB".parse().unwrap();
+    let real = a.inbound_uri(&uri).unwrap();
+    let q: Vec<(String, String)> = form_urlencoded::parse(real.query().unwrap().as_bytes()).into_owned().collect();
+    assert_eq!(q, vec![("name".into(), "~f1/Holiday 2026".into()), ("q".into(), "~f2".into()), ("expect".into(), "ada/Private/B".into())]);
+    assert!(a.inbound_uri(&"/api/files/x/rename?name=%7Ef1%2FHoliday+2026".parse().unwrap()).is_none(), "a name alone is never swapped");
+    assert!(a.inbound_uri(&"/api/files/x/versions/%7Ef2/restore".parse().unwrap()).is_none(), "address pieces are ids and names");
+    let body = br#"{"text":"~f1/Holiday 2026","comment":"~f2","name":"~f1/Holiday 2026/x","items":[{"original":"~f2/A","bin":"~f2"}]}"#;
+    let back: Value = serde_json::from_slice(&a.inbound_json(body).unwrap()).unwrap();
+    assert_eq!(
+        back,
+        json!({"text":"~f1/Holiday 2026","comment":"~f2","name":"~f1/Holiday 2026/x","items":[{"original":"ada/Private/A","bin":"~f2"}]})
+    );
+    assert!(a.inbound_json(br#"{"text":"~f1/Holiday 2026"}"#).is_none(), "free text alone: the body is passed on as it came");
+    // A delete's answer and the Bin job's results: `original` is a path field.
+    let out: Value =
+        serde_json::from_slice(&a.outbound(br#"{"bin":"B.csv","original":"ada/Private/Holiday 2026/B.csv","space":"ada"}"#).unwrap()).unwrap();
+    assert_eq!(out["original"], json!("~f1/Holiday 2026/B.csv"));
+    // A transfer's `message` is the server's own words.
+    let out: Value = serde_json::from_slice(&a.outbound(br#"{"message":"ada/Private/Holiday 2026/x: disk full"}"#).unwrap()).unwrap();
+    assert_eq!(out["message"], json!("~f1/Holiday 2026/x: disk full"));
+    // Low 5: only a whole path is swapped in prose.
+    assert_eq!(a.outbound_text("ada/Private2 and xada/Private"), None);
 }
 
 /// Card 252: a "Can edit" recipient works in the shared folder only through the stand-ins they
@@ -311,4 +335,82 @@ async fn activity_hides_folders_the_viewer_cant_see_and_the_layer_fails_closed()
     let r = send(&app, &ip, "GET", "/api/files", &bob, &[("content-type", "application/json"), ("content-length", "10")], big).await;
     assert!(r.status >= 400, "unreadable body: {} {}", r.status, String::from_utf8_lossy(&r.bytes[..r.bytes.len().min(300)]));
     no_leak(&r, "an unreadable request");
+}
+
+/// Card 252 review round 4, through the real router: bob ("Can edit") bins a file, a folder and
+/// a batch in ada's shared folder and no answer (or the Bin job's status) names her folders; a
+/// name typed as the stand-in is stored as typed, never as ada's real path.
+#[tokio::test]
+async fn an_editor_bins_and_names_things_without_learning_the_owners_path() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let login = |u: &'static str| {
+        let (app, ip) = (app.clone(), ip.clone());
+        async move { cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": format!("{u}password1")})).await) }
+    };
+    let (ada, bob) = (login("ada").await, login("bob").await);
+    for (at, name) in [("ada", "Private"), ("ada/Private", "Holiday 2026"), ("ada/Private/Holiday 2026", "Day1")] {
+        let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(at), enc(name)), &ada, &[], vec![]).await;
+        assert!(r.status < 300, "folder {name}: {}", r.json);
+    }
+    let g =
+        post(&app, &ip, &format!("/api/folders/sharing?path={}", enc("ada/Private/Holiday 2026")), &ada, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let list = send(&app, &ip, "GET", "/api/files", &bob, &[], vec![]).await;
+    let root = list.json["shared"]["folders"][0].as_str().unwrap_or_else(|| panic!("no shared folder: {}", list.json)).to_string();
+    assert!(root.starts_with('~'), "{root}");
+    let ok = |r: &Got, what: &str| {
+        assert!(r.status < 300, "{what}: {} {}", r.status, r.json);
+        no_leak(r, what);
+    };
+    let mut ids = Vec::new();
+    for n in ["Beach.csv", "B2.csv", "B3.csv", "Named.csv"] {
+        let up = send(&app, &ip, "POST", &format!("/api/files?name={n}&as_is=1&folder={}", enc(&root)), &bob, &[], b"x\n".to_vec()).await;
+        ok(&up, "upload");
+        ids.push(up.json["id"].as_str().unwrap().to_string());
+    }
+
+    // One file.
+    let del = send(&app, &ip, "DELETE", &format!("/api/files/{}", ids[0]), &bob, &[], vec![]).await;
+    ok(&del, "bin one file");
+    assert_eq!(del.json["original"], json!(format!("{root}/Beach.csv")), "{}", del.json);
+    // One folder.
+    let del = send(&app, &ip, "DELETE", &format!("/api/folders?path={}", enc(&format!("{root}/Day1"))), &bob, &[], vec![]).await;
+    ok(&del, "bin one folder");
+    assert_eq!(del.json["original"], json!(format!("{root}/Day1")), "{}", del.json);
+    // A batch: the job's status and results.
+    let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &bob, json!({"op": "bin", "ids": [ids[1], ids[2]]})).await;
+    ok(&started, "start a Bin job");
+    let job = started.json["job"].as_str().unwrap_or_else(|| panic!("no job: {}", started.json)).to_string();
+    let mut status = json!(null);
+    for _ in 0..400 {
+        let st = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &bob, &[], vec![]).await;
+        ok(&st, "the Bin job's status");
+        status = st.json.clone();
+        if status["state"] != json!("running") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(status["state"], json!("done"), "{status}");
+    assert!(status.to_string().contains(&format!("{root}/B2.csv")), "the results name the stand-in: {status}");
+
+    // A name typed as the stand-in is the person's own text: kept as typed, never ada's path.
+    let r = send(&app, &ip, "POST", &format!("/api/files/{}/rename?name={}", ids[3], enc(&root)), &bob, &[], vec![]).await;
+    ok(&r, "rename to the stand-in text");
+    let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(&root), enc(&root)), &bob, &[], vec![]).await;
+    no_leak(&r, "new folder named the stand-in text");
+    let mine = send(&app, &ip, "GET", "/api/files", &ada, &[], vec![]).await;
+    let row = mine.json["files"].as_array().unwrap().iter().find(|f| f["id"] == json!(ids[3])).cloned().unwrap();
+    let name = row["name"].as_str().unwrap();
+    assert!(name.starts_with('~') && !name.contains("Private") && !name.contains("ada"), "the name was stored as typed: {row}");
+    let folders = mine.json.to_string();
+    assert!(!folders.contains("ada-Private"), "no folder or file is named after ada's real path: {folders}");
+    let act = send(&app, &ip, "GET", &format!("/api/files/{}/activity", ids[3]), &ada, &[], vec![]).await;
+    assert!(!act.json.to_string().contains("ada-Private"), "the activity keeps the typed name: {}", act.json);
+    let act = send(&app, &ip, "GET", &format!("/api/files/{}/activity", ids[3]), &bob, &[], vec![]).await;
+    no_leak(&act, "the renamed file's activity");
 }

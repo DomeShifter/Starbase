@@ -95,36 +95,22 @@ impl Aliases {
         })
     }
 
-    /// A request's address with every stand-in in its path pieces and query values swapped back.
+    /// A request's address with every stand-in in its path parameters swapped back: only the
+    /// values of [`INBOUND_KEYS`], never a name, search text or any other free text, and never
+    /// the address's own pieces (ids, version names). Several folders in one value (a zip) come
+    /// one per line.
     pub fn inbound_uri(&self, uri: &Uri) -> Option<Uri> {
-        let path = uri.path();
         let query = uri.query().unwrap_or("");
-        if !path.contains('~')
-            && !path.contains("%7E")
-            && !path.contains("%7e")
-            && !query.contains('~')
-            && !query.contains("%7E")
-            && !query.contains("%7e")
-        {
+        if !query.contains('~') && !query.contains("%7E") && !query.contains("%7e") {
             return None;
         }
         let mut changed = false;
-        let pieces: Vec<String> = path
-            .split('/')
-            .map(|seg| {
-                let plain = percent_encoding::percent_decode_str(seg).decode_utf8_lossy().into_owned();
-                match self.to_real(&plain) {
-                    Some(real) => {
-                        changed = true;
-                        percent_encoding::utf8_percent_encode(&real, percent_encoding::NON_ALPHANUMERIC).to_string()
-                    }
-                    None => seg.to_string(),
-                }
-            })
-            .collect();
         let mut q = form_urlencoded::Serializer::new(String::new());
         for (k, v) in form_urlencoded::parse(query.as_bytes()) {
-            // Several folders at once (a zip) come one per line.
+            if !INBOUND_KEYS.contains(&k.as_ref()) {
+                q.append_pair(&k, &v);
+                continue;
+            }
             let lines: Vec<String> = v
                 .split('\n')
                 .map(|line| match self.to_real(line) {
@@ -141,25 +127,50 @@ impl Aliases {
             return None;
         }
         let q = q.finish();
-        let pq = if q.is_empty() { pieces.join("/") } else { format!("{}?{q}", pieces.join("/")) };
+        let pq = if q.is_empty() { uri.path().to_string() } else { format!("{}?{q}", uri.path()) };
         pq.parse::<Uri>().ok()
     }
 
-    /// A JSON body the browser sent: every string that is (or starts with) a stand-in, swapped
-    /// back. Only whole strings are touched.
+    /// A JSON body the browser sent: stand-ins swapped back only in path FIELDS (the values of
+    /// [`INBOUND_KEYS`], and the keys of a map under one), never in names, comments or any other
+    /// text. None: nothing changed (or not JSON), so the body is passed on as it came.
     pub fn inbound_json(&self, body: &[u8]) -> Option<Vec<u8>> {
         if !body.contains(&b'~') {
             return None;
         }
-        let mut out = body.to_vec();
-        let mut by_alias: Vec<&(String, String)> = self.pairs.iter().collect();
-        by_alias.sort_by_key(|x| std::cmp::Reverse(x.1.len()));
-        for (real, alias) in by_alias {
-            let (a, r) = (json_text(alias), json_text(real));
-            out = replace_all(&out, format!("\"{a}\"").as_bytes(), format!("\"{r}\"").as_bytes());
-            out = replace_all(&out, format!("\"{a}/").as_bytes(), format!("\"{r}/").as_bytes());
+        let mut v: serde_json::Value = serde_json::from_slice(body).ok()?;
+        self.walk_in(&mut v, false).then(|| serde_json::to_vec(&v).ok()).flatten()
+    }
+
+    /// Inbound swaps in place; `path` = this value sits under a path key. True if anything changed.
+    fn walk_in(&self, v: &mut serde_json::Value, path: bool) -> bool {
+        use serde_json::Value;
+        match v {
+            Value::String(s) if path => match self.to_real(s) {
+                Some(n) => {
+                    *s = n;
+                    true
+                }
+                None => false,
+            },
+            Value::Array(items) => items.iter_mut().fold(false, |ch, x| self.walk_in(x, path) | ch),
+            Value::Object(map) => {
+                let mut changed = false;
+                if path && map.keys().any(|k| self.to_real(k).is_some()) {
+                    let old = std::mem::take(map);
+                    for (k, x) in old {
+                        let k = self.to_real(&k).unwrap_or(k);
+                        map.insert(k, x);
+                    }
+                    changed = true;
+                }
+                for (k, x) in map.iter_mut() {
+                    changed |= self.walk_in(x, INBOUND_KEYS.contains(&k.as_str()));
+                }
+                changed
+            }
+            _ => false,
         }
-        (out != body).then_some(out)
     }
 
     /// The server's own words (an error, a live message, a header): every real path swapped for
@@ -170,23 +181,32 @@ impl Aliases {
             return None;
         }
         let mut out = String::with_capacity(s.len());
+        let mut changed = false;
         let mut i = 0;
         while i < s.len() {
-            if let Some((real, alias)) = self.pairs.iter().find(|(real, _)| s[i..].starts_with(real.as_str())) {
+            // Only a whole path: `bob/Team` never matches inside `bob/Team2` or `xbob/Team`.
+            let word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+            let starts_word = !s[..i].chars().next_back().is_some_and(word);
+            if let Some((real, alias)) = self
+                .pairs
+                .iter()
+                .find(|(real, _)| starts_word && s[i..].starts_with(real.as_str()) && !s[i + real.len()..].chars().next().is_some_and(word))
+            {
                 out.push_str(alias);
                 i += real.len();
+                changed = true;
             } else {
                 let c = s[i..].chars().next().unwrap_or('\0');
                 out.push(c);
                 i += c.len_utf8().max(1);
             }
         }
-        Some(out)
+        changed.then_some(out)
     }
 
     /// A JSON answer: only path FIELDS are swapped (see [`PATH_KEYS`]: the whole value or its
     /// leading path), every object key that is a path (a map of folder -> role), and the
-    /// server's own `error` text. People's own text (names, comments, search snippets) is never
+    /// server's own `error` and `message` text (no answer uses `message` for people's text). People's own text (names, comments, search snippets) is never
     /// touched. A body that isn't JSON is left as it is (text answers are not rewritten: the only
     /// ones are file previews, which show the file's own content). None: nothing changed, so the
     /// body is sent as it came, without a copy.
@@ -222,7 +242,7 @@ impl Aliases {
                     changed = true;
                 }
                 for (k, x) in map.iter_mut() {
-                    if k == "error" {
+                    if k == "error" || k == "message" {
                         if let Value::String(s) = x
                             && let Some(n) = self.outbound_text(s)
                         {
@@ -267,6 +287,37 @@ pub const PATH_KEYS: &[&str] = &[
     "where",
     "location",
     "shared_roots",
+    "original",
+];
+
+/// The request parameters and JSON fields that carry a path the browser was shown: the answer
+/// keys plus `expect` (an Undo's "it should still be at"). Only these are swapped back; a
+/// stand-in typed as a name, a search or a comment is kept as the person typed it.
+pub const INBOUND_KEYS: &[&str] = &[
+    "folder",
+    "folders",
+    "extra_folders",
+    "synced_folders",
+    "path",
+    "paths",
+    "library_paths",
+    "dir",
+    "dirs",
+    "linkdir",
+    "parent",
+    "dest",
+    "from",
+    "to",
+    "into",
+    "target",
+    "root",
+    "roots",
+    "library_roots",
+    "where",
+    "location",
+    "shared_roots",
+    "original",
+    "expect",
 ];
 
 /// How serde_json writes a string, without the quotes.
@@ -280,18 +331,6 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
         return None;
     }
     hay.windows(needle.len()).position(|w| w == needle)
-}
-
-fn replace_all(hay: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(hay.len());
-    let mut rest = hay;
-    while let Some(at) = find(rest, from) {
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(to);
-        rest = &rest[at + from.len()..];
-    }
-    out.extend_from_slice(rest);
-    out
 }
 
 /// Card 252, live rooms: the folder a file is in, as `user` is shown it. Their own folder (and
