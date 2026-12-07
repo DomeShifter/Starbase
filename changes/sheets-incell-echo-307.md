@@ -1,0 +1,1 @@
+- Sheets: while you type a formula in the formula bar, the cell shows the same text; the function hint and the result preview no longer cover the cell or the formula bar (card 307).
