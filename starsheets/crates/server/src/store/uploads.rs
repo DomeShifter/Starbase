@@ -484,7 +484,7 @@ impl Store {
         // The record before the bytes: a part file always has a record the sweep can find.
         self.save_upload(&u)?;
         fs::File::options().write(true).create_new(true).open(self.part_path(&u))?;
-        ok(json!({"upload": u.id, "offset": 0, "size": u.size}))
+        ok(json!({"upload": u.id, "offset": 0, "size": u.size, "check": []}))
     }
 
     /// The part file and how many of its bytes are safe (bytes past the last fsynced count are
