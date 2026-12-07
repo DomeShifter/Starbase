@@ -497,12 +497,18 @@ async fn clear_many_leaves_a_shared_server_folder_in_another_space() {
         std::fs::write(s.full(p), &ps).unwrap();
     }
     mounts::fake_mount(&s, "bob/starbase-mounts/X");
-    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let _ = s.synced_index().unwrap();
     let app = app_of(root.clone(), s);
     let svc = service(&app.store).unwrap();
     svc.enable("ann/Home", "ann").unwrap();
     svc.enable("bob/starbase-mounts/X", "bob").unwrap();
     indexed(&app, &files).await;
+    // `walk` never enters server folders: Photos hands their ids out (give_extra_ids), under the store lock.
+    let ids: HashMap<String, String> = {
+        let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        app.store.give_extra_ids(&[files[1].to_string()]).unwrap();
+        app.store.load_index().into_iter().map(|(id, p)| (p, id)).collect()
+    };
     let (mine, bobs) = (&ids["ann/Home/s.jpg"], &ids["bob/starbase-mounts/X/s.jpg"]);
     // Ann can reach Bob's copy (the folder is given to her) ...
     assert_eq!(get(&app, &format!("/api/photos/edits/{bobs}"), Some("ann"), &[]).await.status, 200);

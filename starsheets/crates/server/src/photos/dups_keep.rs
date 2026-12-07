@@ -363,11 +363,17 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
 /// dev+inode), is mine (not another person's) and is not starred or in an album. Copies that fail are left and reported.
 /// Single Keep on an Exact group (`exact: true`): the same proof as Clear many, one group.
 pub(super) fn keep_exact(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> super::keep_merge::Done {
-    keep_one(a, me, keep, v, &Protect::load(a, me)).map(|(r, s)| (r, s.into_iter().next())).map_err(|why| error(409, &why))
+    // A refusal carries `skipped` and `left_say` like keep_with's own 409, so the client can say what stayed.
+    keep_one(a, me, keep, v, &Protect::load(a, me)).map(|(r, s)| (r, s.into_iter().next())).map_err(|e| send_json(&e, 409))
 }
 
-fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &Protect) -> Result<(Value, Saved), String> {
-    let kept = prove(a, me, keep).map_err(|why| format!("The copy to keep was left as it was: {why}."))?;
+/// A refused group: `{error, skipped, left_say}`.
+fn refused_group(error: String, skipped: &[Value]) -> Value {
+    json!({"error": error, "skipped": skipped, "left_say": left_say(skipped)})
+}
+
+fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &Protect) -> Result<(Value, Saved), Value> {
+    let kept = prove(a, me, keep).map_err(|why| refused_group(format!("The copy to keep was left as it was: {why}."), &[]))?;
     let (mut bin, mut skipped) = (Vec::new(), Vec::new());
     for id in g["others"].as_array().into_iter().flatten().filter_map(Value::as_str).take(MAX_COPIES) {
         if id == keep || bin.contains(&id) {
@@ -389,11 +395,12 @@ fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &P
     }
     if bin.is_empty() {
         let say = left_say(&skipped);
-        return Err(if say.is_empty() { "Nothing to bin in this group.".into() } else { format!("Nothing was binned: {say}.") });
+        let why = if say.is_empty() { "Nothing to bin in this group.".into() } else { format!("Nothing was binned: {say}.") };
+        return Err(refused_group(why, &skipped));
     }
     let mut v = g.clone();
     v["others"] = json!(bin);
-    let (mut reply, saved) = super::keep_merge::keep_with(a, me, keep, &v, protect).map_err(refusal)?;
+    let (mut reply, saved) = super::keep_merge::keep_with(a, me, keep, &v, protect).map_err(|r| refused_group(refusal(r), &skipped))?;
     if let Some(more) = reply["skipped"].as_array().cloned() {
         skipped.extend(more);
     }
@@ -417,8 +424,9 @@ fn many(a: &App, me: Option<&auth::User>, groups: &[Value], undo: bool) -> (Valu
         } else {
             match keep_one(a, me, keep, g, &protect) {
                 Ok(d) => Ok(d),
-                Err(why) => {
-                    refused.push(json!({"keep": keep, "error": why}));
+                Err(mut why) => {
+                    why["keep"] = json!(keep);
+                    refused.push(why);
                     continue;
                 }
             }
