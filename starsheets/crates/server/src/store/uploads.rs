@@ -42,11 +42,17 @@ thread_local! {
     pub(super) static CRASH_AT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
     /// Tests: act as a disk without hard links (the rename way of putting a file in place).
     pub(super) static NO_HARD_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Tests: the part file goes missing just before the hard link (review 2 R4).
+    pub(super) static PART_GONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Tests: the free bytes the disk reports.
     pub(super) static FREE_BYTES: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
 }
 
 fn hard_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if PART_GONE.with(|c| c.get()) {
+        let _ = fs::remove_file(from);
+    }
     #[cfg(test)]
     if NO_HARD_LINKS.with(|c| c.get()) {
         return Err(io::Error::other("no hard links here (test)"));
@@ -248,14 +254,17 @@ impl Store {
                 let Ok(t) = e.file_type() else { continue };
                 let path = e.path();
                 if t.is_dir() {
-                    if depth < 64 && path != meta {
+                    // Other shares (mounted at <account>/starbase-mounts) are not walked daily:
+                    // parts there are swept through their records.
+                    let share = depth == 1 && e.file_name() == crate::mounts::DIRECTORY;
+                    if depth < 64 && path != meta && !share {
                         todo.push((path, depth + 1));
                     }
                     continue;
                 }
                 let name = e.file_name().to_string_lossy().to_string();
                 let Some(id) = name.strip_prefix('.').and_then(|x| x.strip_suffix(".part.tmp")).filter(|id| valid_id(id)) else { continue };
-                if !t.is_file() || self.upload_record(id).is_some_and(|u| self.part_path(&u) == path) {
+                if !t.is_file() || self.upload_record(id).is_some_and(|u| same_file(&self.part_path(&u), &path)) {
                     continue;
                 }
                 let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d > STALE_AFTER));
@@ -345,6 +354,11 @@ impl Store {
         if !key.is_empty()
             && let Some(u) = mine.iter().find(|u| u.key == key)
         {
+            // Review 2 R2: its finish already put the file in place; the last piece sent again
+            // completes it (never a second upload, never "film (2)").
+            if u.folder == folder && u.size == size && u.name == name && u.placed.is_some() {
+                return ok(json!({"upload": u.id, "offset": size, "size": size}));
+            }
             if u.folder == folder && u.size == size && u.name == name && u.placed.is_none() {
                 match self.open_part(u) {
                     Ok((_, have)) => {
@@ -396,11 +410,11 @@ impl Store {
     }
 
     fn add_piece(&self, mut u: Upload, q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
+        self.not_busy_into(&u.folder)?;
         if let Some(r) = self.already_placed(&mut u, index)? {
             return Ok(r);
         }
         let offset: u64 = qs(q, "offset").and_then(|s| s.parse().ok()).ok_or_else(|| Bad::new(400, "offset needed"))?;
-        self.not_busy_into(&u.folder)?;
         let (mut f, have) = self.open_part(&u)?;
         let wrong =
             |have: u64, why: &str| -> R<Reply> { Ok(Reply::Json(json!({"error": why, "upload": u.id, "offset": have, "size": u.size}), 409)) };
@@ -504,6 +518,10 @@ impl Store {
                     break;
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                // Review 2 R4: the part (or folder) is gone: not "a disk without hard links".
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Err(Bad::new(410, "the bytes received so far are gone: start the upload again"));
+                }
                 // A disk without hard links (some network shares): claim the name, then rename.
                 Err(_) => break,
             }

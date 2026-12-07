@@ -1,7 +1,7 @@
 //! Card 193 S1: uploads in pieces (store/uploads.rs). A break, a repeat, another person, a crash:
 //! never a half file under the real name, never an id twice.
 
-use super::uploads::{CRASH_AT, FREE_BYTES, MAX_UPLOAD_BYTES, NO_HARD_LINKS, STALE_AFTER};
+use super::uploads::{CRASH_AT, FREE_BYTES, MAX_UPLOAD_BYTES, NO_HARD_LINKS, PART_GONE, STALE_AFTER};
 use super::*;
 
 fn store() -> (PathBuf, Store) {
@@ -507,5 +507,75 @@ fn parts_are_hidden_from_listing_search_and_backup() {
     let part = format!(".{id}.part.tmp");
     assert_eq!(hidden(&store), vec![part.clone()]);
     assert!(part.starts_with('.') && part.ends_with(".tmp"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review 2 R1 + gap: the daily walk leaves other shares alone, and an old part whose record
+/// still points at it (a paused upload), even when found by a second path, stays.
+#[test]
+fn the_walk_skips_shares_and_keeps_a_paused_upload() {
+    let (dir, store) = store();
+    let old = STALE_AFTER.as_secs() + 60;
+    // An orphan on a mounted share is not the walk's business; the same orphan elsewhere goes.
+    fs::create_dir_all(store.full("ann/starbase-mounts/Share")).unwrap();
+    let orphan = format!(".{}.part.tmp", "a".repeat(32));
+    let (on_share, elsewhere) = (store.full("ann/starbase-mounts/Share").join(&orphan), store.full("ann/Up").join(&orphan));
+    for p in [&on_share, &elsewhere] {
+        fs::write(p, b"x").unwrap();
+        age(p, old);
+    }
+    assert_eq!(store.sweep_orphan_parts(), 1);
+    assert!(on_share.exists(), "share left alone");
+    assert!(!elsewhere.exists(), "orphan elsewhere went");
+    // A paused upload: record fresh, part old. It stays, found by its own path or another.
+    let (id, _) = started(&store, "ann", "p.bin", 100, "k");
+    put(&store, "ann", &id, 0, &[1; 50]).unwrap();
+    let part = store.full("ann/Up").join(format!(".{id}.part.tmp"));
+    age(&part, old);
+    fs::create_dir_all(store.full("ann/Other")).unwrap();
+    let second = store.full("ann/Other").join(format!(".{id}.part.tmp"));
+    fs::hard_link(&part, &second).unwrap();
+    assert_eq!(store.sweep_orphan_parts(), 0);
+    assert!(part.exists() && second.exists(), "paused upload kept");
+    assert_eq!(code(&put(&store, "ann", &id, 50, &[1; 50])), 201);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review 2 R2 + R3: after a crash that left the file placed, starting under the same key
+/// carries on (no "film (2)"); a folder being moved is refused before anything is answered.
+#[test]
+fn a_placed_upload_is_finished_not_started_again_and_a_busy_folder_waits() {
+    let (dir, store) = store();
+    let bytes = data(4_000);
+    let (id, _) = started(&store, "ann", "film.mp4", bytes.len(), "k");
+    put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
+    crash("placed");
+    assert!(put(&store, "ann", &id, 2_000, &bytes[2_000..]).is_err());
+    crash("");
+    snap::forget(&store.index_path());
+    let (again, offset) = started(&store, "ann", "film.mp4", bytes.len(), "k");
+    assert_eq!((again.as_str(), offset), (id.as_str(), bytes.len() as u64), "same upload, all received");
+    // Busy folder: refused even though the finish is already done.
+    store.save_transfer("t1", &json!({"kind": "move", "src": "ann/Up", "target": "ann/Elsewhere", "state": "running"})).unwrap();
+    assert_eq!(code(&put(&store, "ann", &id, bytes.len(), b"")), 409);
+    store.save_transfer("t1", &json!({"kind": "move", "src": "ann/Up", "state": "closed"})).unwrap();
+    assert_eq!(code(&put(&store, "ann", &id, bytes.len(), b"")), 201);
+    assert_eq!(visible(&store), vec!["film.mp4"], "one copy");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Review 2 R4: the part gone at the hard link is a 410, not "a disk without hard links" (no
+/// stray empty file, no 500).
+#[test]
+fn a_part_gone_at_the_link_is_410_not_a_stray_file() {
+    let (dir, store) = store();
+    let bytes = data(3_000);
+    let (id, _) = started(&store, "ann", "gone.bin", bytes.len(), "k");
+    put(&store, "ann", &id, 0, &bytes[..1_000]).unwrap();
+    PART_GONE.with(|c| c.set(true));
+    let r = put(&store, "ann", &id, 1_000, &bytes[1_000..]);
+    PART_GONE.with(|c| c.set(false));
+    assert_eq!(code(&r), 410);
+    assert!(visible(&store).is_empty(), "{:?}", visible(&store));
     let _ = fs::remove_dir_all(dir);
 }
