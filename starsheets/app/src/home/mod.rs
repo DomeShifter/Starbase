@@ -3092,7 +3092,13 @@ mod reconnect_tests {
     }
 
     fn harness(down: u32) -> (egui_kittest::Harness<'static, Home>, Rc<Flaky>, Rc<Cell<f64>>) {
-        let fake = Rc::new(Flaky { down: Cell::new(down), failed: Cell::new(0), commit: RefCell::new("aaa".into()), writes: RefCell::default(), asked: RefCell::default() });
+        let fake = Rc::new(Flaky {
+            down: Cell::new(down),
+            failed: Cell::new(0),
+            commit: RefCell::new("aaa".into()),
+            writes: RefCell::default(),
+            asked: RefCell::default(),
+        });
         let now = Rc::new(Cell::new(0.0));
         let clock = now.clone();
         let store = Retrying::with_clock(fake.clone(), Rc::new(move || clock.get()));
