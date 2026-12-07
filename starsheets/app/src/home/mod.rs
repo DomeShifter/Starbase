@@ -23,6 +23,7 @@ use crate::theme;
 
 mod actions;
 mod activity;
+mod appurl;
 mod audioface;
 mod batch;
 mod bigmove;
@@ -43,6 +44,7 @@ mod musicbar;
 mod notes;
 mod photo_edit;
 mod photos;
+pub(in crate::home) mod upload_batch;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::decode_web;
 #[cfg(target_arch = "wasm32")]
@@ -166,6 +168,10 @@ enum Reply {
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
+    /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
+    Uploaded(usize, Result<bool, String>),
+    /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
+    UploadFiles(Vec<(String, String, Vec<u8>)>),
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
     NewFolder(String),
@@ -363,6 +369,8 @@ pub struct Home {
     fetching: usize,
     /// "View as photos" (photos.rs, viewer.rs).
     photos: photos::PhotoMode,
+    /// Drive's Upload and Upload folder: one overall progress (upload_batch.rs, shared with Photos).
+    uploads: upload_batch::UploadBatch,
     photo_nav: photos::shell::Navigation,
     /// The file preview over the Drive (filepreview.rs), when open.
     file_preview: Option<filepreview::FilePreview>,
@@ -1799,6 +1807,13 @@ impl Home {
             }
             self.open_dir = self.store.start_dir();
             self.open_app = self.store.start_app();
+            // Card 295: an old link naming only a board or notebook means that app too.
+            #[cfg(target_arch = "wasm32")]
+            if self.open_app.is_none() {
+                self.open_app = appurl::app_for_query(&appurl::current_search());
+            }
+            #[cfg(target_arch = "wasm32")]
+            appurl::listen_for_history(ctx);
             if self.store.start_templates() {
                 let folder = self.open_dir.clone().unwrap_or_else(|| self.space.clone());
                 templates::open(ctx, &folder);
@@ -1826,6 +1841,12 @@ impl Home {
         if self.photos.on && !self.store.has_photos() {
             self.photos.set_on(&self.store, false);
         }
+        // Card 295: the list failed and nothing is coming: stop holding the first frame for an app.
+        if !self.loading && self.view.is_none() {
+            self.open_app = None;
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.follow_app_history(ctx);
         #[cfg(target_arch = "wasm32")]
         self.follow_history(ctx);
         #[cfg(target_arch = "wasm32")]
@@ -1843,6 +1864,7 @@ impl Home {
                             Reply::PhotoPaths(serde_json::from_slice(&b).unwrap_or_default())
                         });
                     }
+                    self.apply_start_app(ctx);
                     #[cfg(target_arch = "wasm32")]
                     self.open_pending_board(ctx);
                     #[cfg(target_arch = "wasm32")]
@@ -1854,6 +1876,13 @@ impl Home {
                 }
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
+                Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
+                Reply::UploadFiles(files) => {
+                    for (folder, name, bytes) in files {
+                        self.uploads.add(&folder, name, bytes, false);
+                    }
+                    ctx.request_repaint();
+                }
                 Reply::PhotosPasted => {
                     self.refresh(ctx);
                     self.photos.relist_until = ctx.input(|i| i.time) + photos::PASTE_RELIST_FOR;
@@ -2003,6 +2032,19 @@ impl Home {
         // Ctrl+V in the grid: make the browser fire its paste event (Firefox fires none on the canvas).
         self.store.paste_catch(folder.is_some() && self.photos.keys_free());
         self.photos.logic(ctx, &self.store, folder);
+        self.uploads_pump(ctx);
+    }
+
+    /// Drive's uploads: two at a time; one refresh when the batch is through.
+    fn uploads_pump(&mut self, ctx: &egui::Context) {
+        let (inbox, c2) = (self.inbox.clone(), ctx.clone());
+        self.uploads.pump(ctx, &self.store, ctx.input(|i| i.time), move |id, r| {
+            inbox.borrow_mut().push(Reply::Uploaded(id, r));
+            c2.request_repaint();
+        });
+        if self.uploads.take_saved() {
+            self.refresh(ctx);
+        }
     }
 
     /// Files dropped on the page or picked with Upload: saved into the folder shown, any type,
@@ -2024,15 +2066,8 @@ impl Home {
             self.error = Some("My files is unavailable.".into());
             return;
         };
-        call(
-            &self.store,
-            &self.inbox,
-            ctx,
-            Method::Post,
-            format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder)),
-            Some(bytes),
-            refresh_after,
-        );
+        self.uploads.add(&folder, name, bytes, false);
+        ctx.request_repaint();
     }
 
     fn want_thumb(&mut self, ctx: &egui::Context, f: &FileRow) {
@@ -2096,11 +2131,37 @@ impl Home {
         }
     }
 
+    /// The file list has arrived: open the app the address named at start-up (card 295). An open
+    /// board or notebook in the address opens itself afterwards, so it is not switched here.
+    fn apply_start_app(&mut self, ctx: &egui::Context) {
+        if self.view.is_none() {
+            return;
+        }
+        let Some(slug) = self.open_app.take() else { return };
+        #[cfg(target_arch = "wasm32")]
+        if let Some(next) = header::Workspace::of_slug(&slug) {
+            if self.pending_board.is_some() || self.pending_notes.is_some() {
+                appurl::write(next.slug(), false);
+            } else {
+                self.switch_workspace_url(ctx, next, false);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (slug, ctx);
+    }
+
     pub fn ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         // Photos' folder grid switches the paste catcher on again below; everywhere else it is off.
         self.store.paste_catch(false);
         self.connection_bars(&ctx);
+        // Card 295: the address names an app and its page is not ready: draw that app's own plain
+        // background (Photos dark), never a frame of Drive first.
+        if self.open_app.is_some() {
+            theme::sync_dark(&ctx, self.wants_dark(false));
+            ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
+            return;
+        }
         #[cfg(target_arch = "wasm32")]
         if self.kanban.is_some() {
             self.kanban_ui(ui);
@@ -2256,12 +2317,6 @@ impl Home {
     #[cfg(target_arch = "wasm32")]
     fn workspace_menu(&mut self, ui: &mut Ui, current: header::Workspace) {
         header::set_slides(self.store.has_slides());
-        if self.view.is_some()
-            && let Some(slug) = self.open_app.take()
-            && let Some(next) = header::Workspace::of_slug(&slug)
-        {
-            self.switch_workspace(ui.ctx(), next);
-        }
         if let Some(next) = header::workspace(ui, current, self.can_open_photos(), true) {
             self.switch_workspace(ui.ctx(), next);
         }
@@ -2269,7 +2324,15 @@ impl Home {
 
     #[cfg(target_arch = "wasm32")]
     fn switch_workspace(&mut self, ctx: &egui::Context, next: header::Workspace) {
+        self.switch_workspace_url(ctx, next, true);
+    }
+
+    /// Opens an app and writes its address (card 295): `push` for a real switch (Back returns),
+    /// otherwise the entry is replaced (start-up, Back/Forward).
+    #[cfg(target_arch = "wasm32")]
+    fn switch_workspace_url(&mut self, ctx: &egui::Context, next: header::Workspace, push: bool) {
         use header::Workspace;
+        appurl::write(next.slug(), push);
         let root = if next == Workspace::Photos {
             let Some(root) = self.photos_root() else { return };
             Some(root.to_string())
@@ -2301,6 +2364,37 @@ impl Home {
             self.navigate(View::Mine(root));
         }
         ctx.request_repaint();
+    }
+
+    /// The app now showing (card 295).
+    #[cfg(target_arch = "wasm32")]
+    fn current_workspace(&self) -> header::Workspace {
+        use header::Workspace;
+        if self.kanban.is_some() {
+            Workspace::Kanban
+        } else if self.notes.is_some() {
+            Workspace::Notes
+        } else if self.photos.on {
+            Workspace::Photos
+        } else if let Some(View::Kind(kind)) = self.view {
+            Workspace::of_kind(kind).unwrap_or(Workspace::Drive)
+        } else {
+            Workspace::Drive
+        }
+    }
+
+    /// Back/Forward: show the app the address now names (card 295).
+    #[cfg(target_arch = "wasm32")]
+    fn follow_app_history(&mut self, ctx: &egui::Context) {
+        if !appurl::take_popped() || self.view.is_none() {
+            return;
+        }
+        let slug = appurl::app_for_query(&appurl::current_search()).unwrap_or_else(|| "drive".into());
+        if let Some(next) = header::Workspace::of_slug(&slug)
+            && next != self.current_workspace()
+        {
+            self.switch_workspace_url(ctx, next, false);
+        }
     }
 
     fn header_account(&mut self, ui: &mut Ui) {
@@ -3275,5 +3369,102 @@ mod card286_new_folder_name_tests {
         assert!(h.state().renaming.is_none(), "renaming: {:?}", h.state().renaming.as_ref().map(|r| (&r.1, r.2)));
         assert_eq!(*fake.folders.borrow(), ["New folder"]);
         assert!(h.state().folders.iter().any(|f| f.path == "New folder"), "the list still holds New folder");
+    }
+}
+
+#[cfg(test)]
+mod start_in_the_asked_app_tests {
+    //! Card 295: the address names the app; the first frame is that app's own background, never Drive.
+    use super::*;
+    use crate::store::{Done, Store};
+    use std::rc::Rc;
+
+    struct Fake(&'static str);
+
+    impl Store for Fake {
+        fn call(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Done) {}
+        fn call_if(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Option<String>, _: Done) {}
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+        fn has_photos(&self) -> bool {
+            true
+        }
+        fn start_app(&self) -> Option<String> {
+            (!self.0.is_empty()).then(|| self.0.to_string())
+        }
+    }
+
+    fn harness(app: &'static str) -> egui_kittest::Harness<'static, Home> {
+        let home = Home::with_store(Backend(Rc::new(Fake(app))));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1000.0, 700.0)).build_ui_state(
+            |ui, home: &mut Home| {
+                home.logic(ui.ctx());
+                home.ui(ui);
+            },
+            home,
+        );
+        crate::fonts::install();
+        h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+        crate::theme::install(&h.ctx);
+        h
+    }
+
+    #[test]
+    fn photos_in_the_address_never_draws_a_drive_frame_and_starts_dark() {
+        crate::theme::set_photo_dark(false);
+        let mut h = harness("photos");
+        for _ in 0..3 {
+            h.step();
+            assert!(h.state().top_shown.is_none(), "a Drive bar was drawn before Photos was ready");
+        }
+        assert_eq!(h.state().open_app.as_deref(), Some("photos"), "still waiting for the list");
+        assert!(crate::theme::photo_dark(), "the first frames wear Photos' dark background");
+    }
+
+    #[test]
+    fn every_app_holds_the_first_frame_and_no_address_draws_drive_at_once() {
+        for app in ["slides", "sheets", "docs", "kanban", "notes", "people", "drive"] {
+            let mut h = harness(app);
+            h.step();
+            assert!(h.state().top_shown.is_none(), "{app}: Drive drawn first");
+            assert_eq!(h.state().open_app.as_deref(), Some(app));
+        }
+        let mut h = harness("");
+        h.step();
+        assert!(h.state().top_shown.is_some(), "no ?app=: Drive as before");
+    }
+
+    #[test]
+    fn a_failed_list_does_not_leave_the_page_blank() {
+        let mut h = harness("slides");
+        h.step();
+        h.state_mut().loading = false;
+        h.step();
+        assert!(h.state().open_app.is_none());
+        h.step();
+        assert!(h.state().top_shown.is_some(), "Drive shows when the list is not coming");
+    }
+
+    #[test]
+    fn once_the_list_is_there_the_asked_app_is_applied_once() {
+        let mut h = harness("slides");
+        h.step();
+        let ctx = h.ctx.clone();
+        let home = h.state_mut();
+        home.view = Some(View::Mine("ada".into()));
+        home.apply_start_app(&ctx);
+        assert!(home.open_app.is_none(), "applied and cleared");
     }
 }

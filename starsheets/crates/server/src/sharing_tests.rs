@@ -231,21 +231,56 @@ async fn view_only_cannot_write_and_removal_counts_at_once() {
 
 // ---- card 237: when something was shared, when a public link ends
 
-fn day_now() -> String {
-    crate::publiclink::day_of(crate::store::now())
+/// True when a recorded moment (seconds) is within a minute of now.
+fn is_now(v: &Value) -> bool {
+    v.as_f64().is_some_and(|d| (crate::store::now() - d).abs() < 60.0)
 }
 
-fn since_of(v: &Value, who: &str) -> Option<String> {
-    v["people"].as_array().unwrap().iter().find(|p| p["username"] == who).and_then(|p| p["since"].as_str().map(str::to_string))
+fn since_of(v: &Value, who: &str) -> Option<f64> {
+    v["people"].as_array().unwrap().iter().find(|p| p["username"] == who).and_then(|p| p["since"].as_f64())
+}
+
+/// Rewrites a file's record in sharing.json by hand (to age a date, or drop it as an older server would).
+fn edit_record(w: &World, f: impl FnOnce(&mut Value)) {
+    let path = w.app.store.meta().join("sharing.json");
+    let mut all: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    f(&mut all["files"][&w.file]);
+    std::fs::write(&path, all.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_link_role_change_keeps_its_date_and_off_then_on_gets_a_new_one() {
+    let w = world().await;
+    assert_eq!(w.save(&w.boss.clone(), json!({"link": "view"})).await.status, 200);
+    edit_record(&w, |r| r["link_since"] = json!(86400.0 * 365.0));
+    let g = w.save(&w.boss.clone(), json!({"link": "edit"})).await;
+    assert_eq!((g.json["link"].as_str(), g.json["link_since"].as_f64()), (Some("edit"), Some(86400.0 * 365.0)), "a role change keeps the date");
+    let g = w.save(&w.boss.clone(), json!({"link": "none"})).await;
+    assert!(g.json["link_since"].is_null(), "off: no date");
+    let g = w.save(&w.boss.clone(), json!({"link": "view"})).await;
+    assert!(is_now(&g.json["link_since"]), "off then on is a new share: {}", g.json["link_since"]);
+}
+
+#[tokio::test]
+async fn a_link_with_no_recorded_date_stays_dateless_after_a_role_change() {
+    let w = world().await;
+    assert_eq!(w.save(&w.boss.clone(), json!({"link": "view"})).await.status, 200);
+    edit_record(&w, |r| {
+        r.as_object_mut().unwrap().remove("link_since");
+    });
+    assert!(w.now()["link_since"].is_null());
+    let g = w.save(&w.boss.clone(), json!({"link": "comment"})).await;
+    assert_eq!(g.json["link"], "comment");
+    assert!(g.json["link_since"].is_null(), "an older link gets no made-up date: {}", g.json["link_since"]);
 }
 
 #[tokio::test]
 async fn a_new_share_gets_a_date_and_a_role_change_keeps_it() {
     let w = world().await;
     let n = w.now();
-    assert_eq!(since_of(&n, "ann"), Some(day_now()));
+    assert!(is_now(&json!(since_of(&n, "ann"))));
     assert_eq!(since_of(&n, "boss"), None, "the owner was not 'shared with'");
-    assert_eq!(n["public"]["since"], day_now().as_str());
+    assert!(is_now(&n["public"]["since"]));
     assert_eq!(n["public"]["expires"], "2099-01-31", "the link end already existed and is reused");
     // Make Vic's date old, change his role: the date stays.
     let path = w.app.store.meta().join("sharing.json");
@@ -254,15 +289,15 @@ async fn a_new_share_gets_a_date_and_a_role_change_keeps_it() {
     let list = all["files"][&w.file]["people"].as_array_mut().unwrap();
     list.iter_mut().find(|p| p["username"] == "vic").unwrap()["since"] = json!(86400.0 * 365.0);
     std::fs::write(&path, all.to_string()).unwrap();
-    assert_eq!(since_of(&w.now(), "vic"), Some("1971-01-01".into()));
+    assert_eq!(since_of(&w.now(), "vic"), Some(86400.0 * 365.0));
     let g = w.save(&w.boss.clone(), json!({"people": {"vic": "edit", "dan": "view"}})).await;
     assert_eq!(g.status, 200);
-    assert_eq!(since_of(&g.json, "vic"), Some("1971-01-01".into()), "a role change keeps the date");
-    assert_eq!(since_of(&g.json, "dan"), Some(day_now()), "a new person gets today");
+    assert_eq!(since_of(&g.json, "vic"), Some(86400.0 * 365.0), "a role change keeps the date");
+    assert!(is_now(&json!(since_of(&g.json, "dan"))), "a new person gets today");
     // Turning General access on stamps it; a later change of its role keeps the stamp.
-    assert_eq!(w.now()["link_since"], "");
+    assert!(w.now()["link_since"].is_null());
     let g = w.save(&w.boss.clone(), json!({"link": "view"})).await;
-    assert_eq!(g.json["link_since"], day_now().as_str());
+    assert!(is_now(&g.json["link_since"]));
 }
 
 #[tokio::test]
@@ -283,13 +318,13 @@ async fn an_old_share_without_dates_loads_and_shows_none() {
     std::fs::write(&lp, links.to_string()).unwrap();
     let n = w.now();
     assert_eq!(since_of(&n, "ann"), None);
-    assert_eq!(n["public"]["since"], "");
+    assert!(n["public"]["since"].is_null());
     assert_eq!(n["public"]["expires"], "2099-01-31");
     assert_eq!(people(&n).len(), 4);
     // Saving something else must not invent a date for them.
     let g = w.save(&w.boss.clone(), json!({"people": {"dan": "view"}})).await;
     assert_eq!(since_of(&g.json, "ann"), None, "no made-up date for an old share");
-    assert_eq!(since_of(&g.json, "dan"), Some(day_now()));
+    assert!(is_now(&json!(since_of(&g.json, "dan"))));
 }
 
 #[tokio::test]
@@ -302,7 +337,8 @@ async fn dates_survive_a_restart_and_only_people_with_access_read_them() {
     assert_eq!(parse(&load(&w.app.store)["files"][&w.file]).since.len(), 3);
     let url = format!("/api/files/{}/sharing", w.file);
     let got = send(&w.app, &w.ip, "GET", &url, &w.vic, &[], vec![]).await;
-    assert_eq!((got.status, since_of(&got.json, "ann")), (200, Some(day_now())), "{:?}", got.json);
+    assert_eq!(got.status, 200, "{:?}", got.json);
+    assert!(is_now(&json!(since_of(&got.json, "ann"))), "{:?}", got.json);
     let got = send(&w.app, &w.ip, "GET", &url, &w.eve, &[], vec![]).await;
     assert_eq!(got.status, 403, "someone with no access cannot read who it is shared with, or when");
 }

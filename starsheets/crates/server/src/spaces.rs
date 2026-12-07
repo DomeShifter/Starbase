@@ -461,20 +461,42 @@ mod tests {
         let of = |u: &auth::User, f: &str| sharing::Access::new(&s, true, Some(u)).my_file_share(f, live.contains(f));
 
         // Every kind of share, as its owner sees it (new shares carry the day they were made, card 237).
-        let d = crate::publiclink::day_of(crate::store::now());
+        let d = "T"; // every recorded moment is checked to be recent, then shown as "T"
+        let stamped = |v: Option<serde_json::Value>| {
+            fn walk(v: &mut serde_json::Value) {
+                match v {
+                    serde_json::Value::Object(m) => {
+                        for (k, x) in m.iter_mut() {
+                            if k == "since" || k == "link_since" {
+                                assert!((crate::store::now() - x.as_f64().expect("seconds")).abs() < 60.0, "{x}");
+                                *x = json!("T");
+                            } else {
+                                walk(x);
+                            }
+                        }
+                    }
+                    serde_json::Value::Array(a) => a.iter_mut().for_each(walk),
+                    _ => {}
+                }
+            }
+            v.map(|mut v| {
+                walk(&mut v);
+                v
+            })
+        };
         assert_eq!(
-            of(&ann, &plan),
+            stamped(of(&ann, &plan)),
             Some(
                 json!({"people": [{"username": "bob", "role": "edit", "since": d}, {"username": "boss", "role": "view", "since": d}], "link": "none", "public": false})
             )
         );
-        assert_eq!(of(&ann, &linked), Some(json!({"people": [], "link": "comment", "public": false, "link_since": d})));
+        assert_eq!(stamped(of(&ann, &linked)), Some(json!({"people": [], "link": "comment", "public": false, "link_since": d})));
         assert_eq!(of(&ann, &public), Some(json!({"people": [], "link": "none", "public": true})));
         assert_eq!(of(&ann, &private), None, "not shared");
         assert_eq!(of(&ann, &q1), None, "shared WITH me is not my share");
         let folder = |u: &auth::User, p: &str| sharing::Access::new(&s, true, Some(u)).my_folder_share(p);
         assert_eq!(
-            folder(&ann, "ann/Team"),
+            stamped(folder(&ann, "ann/Team")),
             Some(json!({"people": [{"username": "bob", "role": "view", "since": d}], "link": "none", "public": false}))
         );
         assert_eq!(folder(&ann, "ann"), None);

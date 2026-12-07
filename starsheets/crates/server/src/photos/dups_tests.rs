@@ -51,7 +51,7 @@ async fn identical_pictures_form_one_group() {
     assert!(!g.json.to_string().contains("ann/"), "{}", g.json);
 }
 
-fn app_of(root: std::path::PathBuf, s: Store) -> Shared {
+pub(super) fn app_of(root: std::path::PathBuf, s: Store) -> Shared {
     Arc::new(crate::App {
         store: s,
         base: root,
