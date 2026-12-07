@@ -74,7 +74,7 @@ impl Aliases {
             return None;
         }
         let mut by_alias: Vec<&(String, String)> = self.pairs.iter().collect();
-        by_alias.sort_by(|x, y| y.1.len().cmp(&x.1.len()));
+        by_alias.sort_by_key(|x| std::cmp::Reverse(x.1.len()));
         by_alias.into_iter().find_map(|(real, alias)| {
             if s == alias {
                 Some(real.clone())
@@ -153,7 +153,7 @@ impl Aliases {
         }
         let mut out = body.to_vec();
         let mut by_alias: Vec<&(String, String)> = self.pairs.iter().collect();
-        by_alias.sort_by(|x, y| y.1.len().cmp(&x.1.len()));
+        by_alias.sort_by_key(|x| std::cmp::Reverse(x.1.len()));
         for (real, alias) in by_alias {
             let (a, r) = (json_text(alias), json_text(real));
             out = replace_all(&out, format!("\"{a}\"").as_bytes(), format!("\"{r}\"").as_bytes());
