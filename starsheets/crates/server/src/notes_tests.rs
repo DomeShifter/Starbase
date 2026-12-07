@@ -283,7 +283,13 @@ async fn sharing_gives_exactly_view_or_edit_and_only_to_named_people() {
     }
     assert!(!rows(&get(&app, &ip, "/api/notes", &boss).await).iter().any(|r| r["id"] == json!(id)));
     // No links, no public links, no comment role, no unknown people.
-    for bad in [json!({"link": "view"}), json!({"link": "edit"}), json!({"public": {"on": true}}), json!({"people": {"bob": "comment"}}), json!({"people": {"nobody": "view"}})] {
+    for bad in [
+        json!({"link": "view"}),
+        json!({"link": "edit"}),
+        json!({"public": {"on": true}}),
+        json!({"people": {"bob": "comment"}}),
+        json!({"people": {"nobody": "view"}}),
+    ] {
         assert_eq!(share(&app, &ip, &id, &ann, bad.clone()).await.status, 400, "{bad}");
     }
     assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &bob).await.status, 404, "refused shares gave nothing");
@@ -305,7 +311,10 @@ async fn sharing_gives_exactly_view_or_edit_and_only_to_named_people() {
     let body = r#"{"format":1,"by":"bob"}"#;
     assert_eq!(put(&app, &ip, &id, &bob, &tag, body).await.status, 200);
     assert!(String::from_utf8_lossy(&get(&app, &ip, &format!("/api/notes/{id}"), &ann).await.bytes).contains("\"by\":\"bob\""));
-    assert!(!dir(&app, "bob").read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(&id)), "nothing was copied into bob's store");
+    assert!(
+        !dir(&app, "bob").read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(&id)),
+        "nothing was copied into bob's store"
+    );
     assert_eq!(post(&app, &ip, &format!("/api/notes/{id}/rename"), &bob, json!({"name": "X"})).await.status, 403);
     assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &bob, &[], vec![]).await.status, 403);
     assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?count=0", &bob, &[], vec![]).await.status, 200, "his own (empty) Bin only");
@@ -371,12 +380,30 @@ async fn a_marker_in_an_unshared_notebook_is_in_no_answer_bob_can_get() {
     let g = get(&app, &ip, &format!("/api/notes/{secret}"), &ann).await;
     let text = format!(r#"{{"format":1,"notes":[{{"id":"n1","text":"{M} body"}}],"by":"{M}"}}"#);
     assert_eq!(put(&app, &ip, &secret, &ann, &etag(&g), &text).await.status, 200);
-    send(&app, &ip, "DELETE", &format!("/api/notes/{}", id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": format!("{M} binned")})).await)), &ann, &[], vec![]).await;
+    send(
+        &app,
+        &ip,
+        "DELETE",
+        &format!("/api/notes/{}", id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": format!("{M} binned")})).await)),
+        &ann,
+        &[],
+        vec![],
+    )
+    .await;
     // Ann shares a different notebook with bob: that one must not drag the others along.
     let open = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Open one"})).await);
     share(&app, &ip, &open, &ann, json!({"people": {"bob": "edit"}})).await;
     let mut uris: Vec<(String, &str)> = Vec::new();
-    for u in ["/api/notes", "/api/notes/bin", "/api/files", "/api/files?folder=ann", "/api/files?q=ZZPRIVATE", "/api/recent", "/api/bin", "/api/notes/move"] {
+    for u in [
+        "/api/notes",
+        "/api/notes/bin",
+        "/api/files",
+        "/api/files?folder=ann",
+        "/api/files?q=ZZPRIVATE",
+        "/api/recent",
+        "/api/bin",
+        "/api/notes/move",
+    ] {
         uris.push((u.to_string(), "GET"));
     }
     for sub in ["", "/share"] {
@@ -437,7 +464,12 @@ async fn removing_an_account_hands_its_notebooks_to_the_owner_and_keeps_shares()
     let got = get(&app, &ip, &format!("/api/notes/{}", copy["id"].as_str().unwrap()), &boss).await;
     assert_eq!(String::from_utf8_lossy(&got.bytes), text);
     let bin = get(&app, &ip, "/api/notes/bin", &boss).await;
-    assert_eq!((bin.json["count"].as_u64(), bin.json["items"][0]["name"].as_str(), bin.json["items"][0]["days_left"].as_u64()), (Some(1), Some("Old (from ann)"), Some(30)), "{:?}", bin.json);
+    assert_eq!(
+        (bin.json["count"].as_u64(), bin.json["items"][0]["name"].as_str(), bin.json["items"][0]["days_left"].as_u64()),
+        (Some(1), Some("Old (from ann)"), Some(30)),
+        "{:?}",
+        bin.json
+    );
     // Bob's share works and now points at the owner's copy; the owner is never listed as a sharer.
     let again = get(&app, &ip, &format!("/api/notes/{a1}"), &bob).await;
     assert_eq!((again.status, String::from_utf8_lossy(&again.bytes).into_owned()), (200, text.to_string()));
@@ -449,8 +481,14 @@ async fn removing_an_account_hands_its_notebooks_to_the_owner_and_keeps_shares()
     assert!(!sharing::get(&app.store, sharing::Item::Notebook(&b1)).people.iter().any(|(u, _)| u == "ann"));
     // Her own store went along, untouched, inside the owner's folder.
     let kept = app.store.root.join("boss/Removed – ann").join(notes::DIR);
-    assert_eq!(tree(&kept).into_iter().map(|(p, b)| (p.replace(kept.to_str().unwrap(), ""), b)).collect::<Vec<_>>(), before.into_iter().map(|(p, b)| (p.replace(dir(&app, "ann").to_str().unwrap(), ""), b)).collect::<Vec<_>>());
+    assert_eq!(
+        tree(&kept).into_iter().map(|(p, b)| (p.replace(kept.to_str().unwrap(), ""), b)).collect::<Vec<_>>(),
+        before.into_iter().map(|(p, b)| (p.replace(dir(&app, "ann").to_str().unwrap(), ""), b)).collect::<Vec<_>>()
+    );
     // Running the hand-over again makes no second copy.
     notes::hand_over(&app.store, "ann", "boss").unwrap();
-    assert_eq!(rows(&get(&app, &ip, "/api/notes", &boss).await).iter().filter(|r| r["name"].as_str().unwrap_or("").starts_with("Recipes")).count(), 1);
+    assert_eq!(
+        rows(&get(&app, &ip, "/api/notes", &boss).await).iter().filter(|r| r["name"].as_str().unwrap_or("").starts_with("Recipes")).count(),
+        1
+    );
 }

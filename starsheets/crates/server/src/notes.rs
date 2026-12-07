@@ -821,7 +821,9 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
     let mut moved: HashMap<String, String> = HashMap::new();
     let read = |p: &Path| fs::read(p).map_err(|e| refuse(&format!("a notebook couldn't be read ({e})")));
     let same = |p: &Path, bytes: &[u8]| fs::read(p).is_ok_and(|b| b == bytes);
-    let fresh = |oix: &Index, obin: &Map<String, Value>, id: &str| !oix.notebooks.contains_key(id) && !obin.get("items").and_then(Value::as_object).is_some_and(|i| i.contains_key(id));
+    let fresh = |oix: &Index, obin: &Map<String, Value>, id: &str| {
+        !oix.notebooks.contains_key(id) && !obin.get("items").and_then(Value::as_object).is_some_and(|i| i.contains_key(id))
+    };
 
     for (id, e) in six.notebooks.iter() {
         let file = e.get("file").and_then(Value::as_str).unwrap_or("");
@@ -838,12 +840,16 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
                 continue;
             }
         }
-        let new_id = if fresh(&oix, &obin, id) { id.clone() } else { loop {
-            let c = random_hex(6);
-            if fresh(&oix, &obin, &c) {
-                break c;
+        let new_id = if fresh(&oix, &obin, id) {
+            id.clone()
+        } else {
+            loop {
+                let c = random_hex(6);
+                if fresh(&oix, &obin, &c) {
+                    break c;
+                }
             }
-        } };
+        };
         let name = unique(&format!("{base} (from {who})"), &names(&oix, ""));
         let target = opl.dir.join(file_name(&name, &new_id));
         write_atomic(&opl.incoming, &target, &bytes).map_err(|e| refuse(&format!("a copy failed ({e})")))?;
@@ -851,7 +857,10 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
             let _ = fs::remove_file(&target);
             return Err(refuse("a copy didn't match the original"));
         }
-        oix.notebooks.insert(new_id.clone(), json!({ "file": file_name(&name, &new_id), "name": name, "created": e.get("created").cloned().unwrap_or(json!(now_s(&opl.dir))) }));
+        oix.notebooks.insert(
+            new_id.clone(),
+            json!({ "file": file_name(&name, &new_id), "name": name, "created": e.get("created").cloned().unwrap_or(json!(now_s(&opl.dir))) }),
+        );
         save_index(&opl, &oix).map_err(|e| refuse(&format!("the owner's list couldn't be saved ({e})")))?;
         moved.insert(id.clone(), new_id);
     }
@@ -879,12 +888,16 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
             moved.insert(id.clone(), id);
             continue;
         }
-        let new_id = if fresh(&oix, &obin, &id) { id.clone() } else { loop {
-            let c = random_hex(6);
-            if fresh(&oix, &obin, &c) {
-                break c;
+        let new_id = if fresh(&oix, &obin, &id) {
+            id.clone()
+        } else {
+            loop {
+                let c = random_hex(6);
+                if fresh(&oix, &obin, &c) {
+                    break c;
+                }
             }
-        } };
+        };
         let base = rec.get("name").and_then(Value::as_str).unwrap_or("Notebook");
         let name = unique(&format!("{base} (from {who})"), &names(&oix, ""));
         let target = opl.bin.join(format!("{new_id}.notes"));
