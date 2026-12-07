@@ -45,7 +45,7 @@ with starbase_ui.Session("chromium" if os.environ.get("SBK_BROWSER", "chromium")
     fid = next(f["id"] for f in lst["files"] if f["name"] == "Mine.csv")
     sf = next(x for x in lst["shared"]["folders"] if x.endswith("/" + tag))
     u.hook("home:move", files=[fid], to=sf); time.sleep(2); u.shot("owner-question")
-    ask = u.snapshot("move_ask") or ""; print("MOVE_ASK", ask, flush=True)
+    ask = u.snapshot("home.move_ask") or ""; print("MOVE_ASK", ask, flush=True)
     check("owner question")
     assert "Ada" in ask and "will own it" in ask, "owner question does not name Ada"
     print("BROWSER CHECK PASS", u.br, flush=True)
