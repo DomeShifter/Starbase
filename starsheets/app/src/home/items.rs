@@ -122,6 +122,7 @@ impl Home {
                 }
             });
         }
+        self.uploads.show(ui);
         if !self.search.trim().is_empty() {
             self.filter_chips(ui);
         }

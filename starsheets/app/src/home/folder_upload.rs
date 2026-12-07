@@ -78,13 +78,18 @@ fn step(job: Rc<RefCell<Job>>) {
     );
 }
 
+/// The files join Drive's one upload bar (home/upload_batch.rs), each into its folder.
 fn upload(j: &Job) {
-    for (name, bytes) in &j.files {
-        let (dir, leaf) = split_name(name);
-        let folder = j.made.get(&dir).cloned().unwrap_or_else(|| j.base.clone());
-        let url = format!("api/files?name={}&folder={}&as_is=1", enc(&leaf), enc(&folder));
-        call(&j.store, &j.inbox, &j.ctx, Method::Post, url, Some(bytes.clone()), refresh_after);
-    }
+    let files = j
+        .files
+        .iter()
+        .map(|(name, bytes)| {
+            let (dir, leaf) = split_name(name);
+            (j.made.get(&dir).cloned().unwrap_or_else(|| j.base.clone()), leaf, bytes.clone())
+        })
+        .collect();
+    j.inbox.borrow_mut().push(Reply::UploadFiles(files));
+    j.ctx.request_repaint();
 }
 
 #[cfg(test)]
