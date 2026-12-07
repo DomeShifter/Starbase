@@ -1046,6 +1046,22 @@ pub fn backup_excludes(folders: &[ExtraFolder]) -> Vec<String> {
         .collect()
 }
 
+/// For the folder change source (changesource.rs): whether `path` (already canonical) is itself a
+/// mount point, and the filesystem type of the mount it lives on (the longest mount above it).
+pub(crate) fn mount_facts(path: &std::path::Path) -> (bool, Option<Vec<u8>>) {
+    let table = mount_table();
+    let here = table.contains_key(path);
+    let fstype = path.ancestors().find_map(|a| table.get(a).map(|m| m.as_ref().map(|m| m.fstype.clone()))).flatten();
+    (here, fstype)
+}
+
+/// Pretend a mount of type `fstype` sits at the full path `path` (changesource tests).
+#[cfg(test)]
+pub fn fake_mount_at(path: &std::path::Path, fstype: &str) {
+    let mount = Mount { device: b"0:99".to_vec(), source: PathBuf::from("/sources/fixture"), fstype: fstype.as_bytes().to_vec() };
+    FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(path.to_path_buf(), Some(mount));
+}
+
 fn mount_table() -> MountTable {
     #[allow(unused_mut)]
     let mut table = fs::read("/proc/self/mountinfo").map_or_else(|_| HashMap::new(), |info| parse_mount_table(&info));

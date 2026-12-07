@@ -18,6 +18,7 @@ mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
+mod changesource;
 mod commenting;
 mod compress;
 mod contentsearch;
@@ -2864,6 +2865,13 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if !signed_in(&app, &headers) {
         return please_sign_in(&app, &headers);
     }
+    // How each storage folder hears about outside changes (Settings > Storage, card 26-A).
+    if m == "GET" && p.len() == 2 && p[0] == "storage" && p[1] == "watch" {
+        if app.auth && !current_user(&app, &headers).is_some_and(|u| u.owner) {
+            return error(403, "Only the owner of this server can see this.");
+        }
+        return send_json(&json!({ "roots": changesource::status() }), 200);
+    }
     let me = current_user(&app, &headers);
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
@@ -3162,6 +3170,34 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
 
 /// Every route, behind the checks in guard.rs (cross-site requests, host names, how many at
 /// once, safety headers). Bodies are read and limited by handle() itself.
+/// Starts the folder change source (changesource.rs) for My files and every server folder: a
+/// change reported in one drops the kept file lists of the store (listcache.rs).
+fn start_change_source(store: &Store) {
+    let mut specs = vec![changesource::RootSpec { label: "My files".into(), path: store.root.clone(), must_be_mount: false }];
+    let mut rel = vec![String::new()];
+    for f in mounts::server_folders(store) {
+        specs.push(changesource::RootSpec { label: f.path.clone(), path: store.root.join(&f.path), must_be_mount: true });
+        rel.push(f.path);
+    }
+    let root = store.root.clone();
+    let on_change: changesource::OnChange = Arc::new(move |i, folder| {
+        let base = rel.get(i).map_or("", String::as_str);
+        let full = if base.is_empty() { folder.to_string() } else if folder.is_empty() { base.to_string() } else { store::join(base, folder) };
+        listcache::folder_changed(&root, &full);
+    });
+    // Watching a big local tree folder by folder takes a while: not before the server answers.
+    let started = std::thread::Builder::new().name("changesource-start".into()).spawn(move || {
+        let source = changesource::ChangeSource::start(specs, changesource::Config::default(), changesource::probe, on_change);
+        for r in source.status() {
+            println!("Folder changes: {}: {:?} ({})", r.label, r.method, r.reason);
+        }
+        let _ = changesource::SOURCE.set(source);
+    });
+    if let Err(e) = started {
+        eprintln!("Folder changes: not watched ({e})");
+    }
+}
+
 fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/live", axum::routing::get(live::ws))
@@ -3332,6 +3368,7 @@ async fn serve() {
         }
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
     }
+    start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).
