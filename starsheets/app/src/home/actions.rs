@@ -975,6 +975,26 @@ mod move_folders_tests {
         assert!(super::drive_share_allowed("owner"), "owner enabled");
     }
 
+    /// Card 159 E: Drive's whole (role x owner) table, pinned on main. A missing word means owner
+    /// (`role_of`); an unknown word on a share reply means viewer.
+    #[test]
+    fn greying_table_by_role() {
+        for (role, owner, enabled) in [
+            ("view", false, false),
+            ("viewer", false, false),
+            ("comment", false, false),
+            ("commenter", false, false),
+            ("edit", false, true),
+            ("editor", false, true),
+            ("owner", true, true),
+            ("manager", false, true),
+            ("", false, false),
+            ("bogus", false, false),
+        ] {
+            assert_eq!(super::drive_share_allowed(role), enabled, "Drive {role:?} owner={owner}");
+        }
+    }
+
     #[test]
     fn lists_children_sorted_with_reasons() {
         let rows = [row("me", "owner"), row("me/b", "owner"), row("me/A", "owner"), row("me/A/x", "owner"), row("me/v", "view")];

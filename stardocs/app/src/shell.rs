@@ -2216,10 +2216,7 @@ impl Shell {
             // A document on this computer (the desktop program's local mode): no Share.
             Some(l) if !l.can_share() => None,
             // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
-            Some(l) if !starbase_design::share_rule::may_share(starbase_design::share_rule::role_from(l.view_only(), l.comment_only())) => {
-                Some(false)
-            }
-            Some(_) => Some(true),
+            Some(l) => Some(starbase_design::share_rule::enabled(l.view_only(), l.comment_only(), true)),
             None => Some(false),
         }
         .map(|enabled| starbase_design::header::Share { enabled, shared_with: None });
@@ -3023,10 +3020,8 @@ impl Shell {
 
 #[cfg(test)]
 mod share_rule_tests {
-    use starbase_design::share_rule::{may_share, role_from};
-
     fn share_allowed(view_only: bool, comment_only: bool) -> bool {
-        may_share(role_from(view_only, comment_only))
+        starbase_design::share_rule::enabled(view_only, comment_only, true)
     }
 
     #[test]
@@ -3034,6 +3029,23 @@ mod share_rule_tests {
         assert!(!share_allowed(true, false), "viewer greyed");
         assert!(!share_allowed(false, true), "commenter greyed");
         assert!(share_allowed(false, false), "editor/owner enabled");
+    }
+
+    /// Card 159 E: the whole (role x owner) table, pinned on main's behaviour before the rule moved.
+    /// (role, is the owner, Share enabled). Docs asks "view only / comment only" flags, never the role.
+    #[test]
+    fn greying_table_by_role() {
+        let flags = |role: &str| match role {
+            "viewer" => (true, false),
+            "commenter" => (false, true),
+            _ => (false, false),
+        };
+        for (role, owner, enabled) in
+            [("viewer", false, false), ("commenter", false, false), ("editor", false, true), ("editor", true, true), ("owner", true, true)]
+        {
+            let (v, c) = flags(role);
+            assert_eq!(share_allowed(v, c), enabled, "Docs {role} owner={owner}");
+        }
     }
 
     /// Docs' header: viewer and commenter see Share greyed and the note on click; an editor opens it.
