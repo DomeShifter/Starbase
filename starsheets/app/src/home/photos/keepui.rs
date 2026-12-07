@@ -75,7 +75,7 @@ impl PhotoMode {
                         }
                     }
                     if i == last && p.copies.len() > 1 {
-                        let r = ui.add(house::link("Compare details"));
+                        let r = super::dupcard::inline_link(ui, "Compare details");
                         house::target(&ctx, &format!("{pre}:compare:{gi}"), r.rect);
                         open = r.clicked();
                     }
