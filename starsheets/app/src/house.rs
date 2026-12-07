@@ -401,6 +401,10 @@ pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     for (name, x, y) in starbase_cmdsearch::targets(ctx) {
         map.insert(name, serde_json::json!([x, y]));
     }
+    // Any other clickable control by its visible label (test mode only; registered names win).
+    for (label, r) in crate::label_targets::unique(ctx) {
+        map.entry(label).or_insert_with(|| serde_json::json!([r.center().x, r.center().y]));
+    }
     serde_json::Value::Object(map)
 }
 
@@ -411,6 +415,10 @@ pub fn target_sizes(ctx: &egui::Context) -> serde_json::Value {
     let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
     let map: serde_json::Map<String, serde_json::Value> =
         all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.width(), r.height()]))).collect();
+    let mut map = map;
+    for (label, r) in crate::label_targets::unique(ctx) {
+        map.entry(label).or_insert_with(|| serde_json::json!([r.width(), r.height()]));
+    }
     serde_json::Value::Object(map)
 }
 
