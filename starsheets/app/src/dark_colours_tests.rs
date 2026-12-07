@@ -203,6 +203,7 @@ fn app() -> gridcraft_ui_egui::SheetApp {
         app.session.execute("cell.set", json!({"cell": cell, "input": v})).unwrap();
     }
     app.session.execute("selection.set", json!({"range": "A1:B3"})).unwrap();
+    app.fonts_ready = true;
     app
 }
 
@@ -273,5 +274,31 @@ fn shortcuts_dialog_reads_in_both_looks() {
         }
         let ctx = ui.ctx().clone();
         help.ui(app, &ctx);
+    });
+}
+
+/// The white sheet area: the "Add [1000] more rows at the bottom" line sits on the sheet's own
+/// white in both looks, so its button, number box and words must read on white.
+#[test]
+fn add_rows_line_below_the_last_row_reads_in_both_looks() {
+    check("add rows line", "more rows at the bottom", |app, ui, first| {
+        if first {
+            app.session.execute("home.deleteRows", serde_json::json!({"rows": "51:2000"})).unwrap();
+        }
+        app.ui(ui);
+    });
+}
+
+/// The filter menu is a popup on the mode-aware menu fill: its links, counts, headings, list
+/// values and hover must read in both looks.
+#[test]
+fn filter_menu_reads_in_both_looks() {
+    check("filter menu", "Displaying", |app, ui, first| {
+        if first {
+            app.ui.menu_look = Some(crate::shell::MENU_LOOK);
+            app.session.execute("home.deleteRows", serde_json::json!({"rows": "51:2000"})).unwrap();
+            app.grid.filter_menu = Some((0, 0, egui::pos2(500.0, 120.0)));
+        }
+        app.ui(ui);
     });
 }
