@@ -14,6 +14,7 @@ struct Fake {
     answers: RefCell<VecDeque<Result<(u16, Vec<u8>), String>>>,
     opened: RefCell<Vec<String>>,
     start: Option<&'static str>,
+    dir: Option<&'static str>,
 }
 
 impl Store for Fake {
@@ -48,6 +49,9 @@ impl Store for Fake {
     }
     fn has_slides(&self) -> bool {
         true
+    }
+    fn start_dir(&self) -> Option<String> {
+        self.dir.map(str::to_string)
     }
     fn start_new(&self) -> Option<String> {
         self.start.map(str::to_string)
@@ -147,12 +151,16 @@ fn t16_create_posts_once_and_opens_the_file() {
     settle(&mut h);
     let template = h.state().new_popup.as_ref().map(|p| p.choices[p.state.picked - 1].key.clone()).unwrap_or_default();
     assert!(!template.is_empty(), "a template is picked");
+    let template_name = h.state().new_popup.as_ref().map(|p| p.state.name.clone()).unwrap_or_default();
     h.get_by_label("Create").click();
     settle(&mut h);
     let sent = posts(&fake);
     assert_eq!(sent.len(), 1, "one request: {sent:?}");
     let q = &sent[0];
-    assert!(q.contains("kind=doc") && q.contains("name=Untitled%20document") && q.contains("folder=Docs"), "{q}");
+    assert!(q.contains("kind=doc") && q.contains("folder=Docs"), "{q}");
+    // Picking a template renames the untouched name after it (new_dialog.rs pick).
+    let name = h.state().new_popup.as_ref().map(|_| template_name.replace(' ', "%20")).unwrap_or_default();
+    assert!(q.contains(&format!("name={name}")), "{q}");
     assert!(q.contains(&format!("template={template}")), "{q}");
     let token = q.split("token=").nth(1).unwrap_or("");
     assert_eq!(token.len(), 16, "token: {q}");
@@ -214,8 +222,8 @@ fn t20_failures_keep_the_popup_and_the_token() {
 /// 21: `?new=doc&dir=X` opens the popup in X at arrival; the address parameter is dropped cleanly.
 #[test]
 fn t21_start_new_opens_the_popup_in_the_named_folder() {
-    let fake = Rc::new(Fake { start: Some("doc"), ..Default::default() });
-    let h = drive_with(&fake, Some("Docs"));
+    let fake = Rc::new(Fake { start: Some("doc"), dir: Some("Docs"), ..Default::default() });
+    let h = drive(&fake);
     assert_eq!(popup_kind(&h), Some(NewKind::Document));
     assert_eq!(h.state().new_popup.as_ref().map(|p| p.state.folder.clone()), Some("Docs".to_string()));
     let fake = Rc::new(Fake { start: Some("sheet"), ..Default::default() });
