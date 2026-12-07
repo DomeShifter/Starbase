@@ -3127,7 +3127,11 @@ mod reconnect_tests {
         let (mut h, fake, now) = harness(u32::MAX);
         frames(&mut h, 3);
         assert!(fake.failed.get() >= 1, "the server was down");
-        assert!(fake.asked.borrow().iter().any(|u| u == "api/files/uploads"), "the uploads list failed too: {:?}", fake.asked.borrow());
+        assert!(
+            fake.asked.borrow().iter().any(|u| u == "api/files/uploads" || u.starts_with("api/files/uploads?")),
+            "the uploads list failed too: {:?}",
+            fake.asked.borrow()
+        );
         fake.down.set(3);
         assert!(h.state().files.is_empty(), "no list yet");
         assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 1, "one Reconnecting… bar, however many loads failed");
