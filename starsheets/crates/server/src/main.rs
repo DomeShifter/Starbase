@@ -1538,7 +1538,8 @@ async fn gate(
         let path_q = |q: &HashMap<String, String>, k: &str| store::rel(q.get(k).map(String::as_str)).map_err(|b| error(b.code, &b.msg));
         match (rest.as_slice(), m.as_str()) {
             (["files"], "GET") => {}
-            (["files"], "POST") => {
+            // An upload in pieces (card 193) is checked as an upload when it starts...
+            (["files"], "POST") | (["files", "uploads"], "POST") => {
                 let mut folder = path_q(&q, "folder")?;
                 if folder.is_empty() {
                     folder = home.clone();
@@ -1599,6 +1600,13 @@ async fn gate(
             }
             // Status and cancel: only the person who started the job (`who`, set above).
             (["files", "batch", ..], _) => {}
+            // ...and each piece again (access taken away meanwhile stops it). Only the person who
+            // started it may add to it (`who`, set above; store/uploads.rs).
+            (["files", "uploads", id], _) => {
+                if let Some(folder) = store.upload_folder(id) {
+                    need(a.folder_role(&folder), Role::Edit)?;
+                }
+            }
             (["files", id, sub @ ..], _) => {
                 let role = a.file_role(id);
                 let path = a.file_paths.get(*id).cloned().unwrap_or_default();
@@ -2661,7 +2669,8 @@ fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
 /// Requests whose body can be a whole file (up to MAX_BYTES); every other body is small JSON.
 fn takes_a_file(m: &str, p: &[String]) -> bool {
     let p: Vec<&str> = p.iter().map(String::as_str).collect();
-    matches!((m, p.as_slice()), ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]))
+    // A piece of an upload (card 193) is at most this big too.
+    matches!((m, p.as_slice()), ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]))
 }
 
 /// Paths answered before (or without) sign-in: accounts (single sign-on too) and, while
@@ -2987,9 +2996,11 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let replaced = ((m == "PUT" && p.len() == 2 && p[0] == "files") || restored).then(|| p[1].clone());
     // A file uploaded from this computer, or a copy, came from outside: its external content
     // stays blocked for the person who brought it in until they allow it.
-    let from_outside = m == "POST"
+    let from_outside = (m == "POST"
         && ((p.len() == 1 && p[0] == "files" && (q.get("as_is").is_some_and(|v| v == "1") || q.get("imported").is_some_and(|v| v == "1")))
-            || (p.len() == 3 && p[0] == "files" && p[2] == "copy"));
+            || (p.len() == 3 && p[0] == "files" && p[2] == "copy")))
+        // The last piece of an upload in pieces (card 193): a file from outside, as an upload.
+        || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads");
     let (m2, p2) = (m.clone(), p.clone());
     let act_q = q.clone();
     let app2 = app.clone();
@@ -3039,6 +3050,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     (Ok(Reply::Json(v, 200 | 201)), "POST", [_] | [_, _, _]) if p2[0] == "files" => {
                         v.get("id").and_then(Value::as_str).map(str::to_string)
                     }
+                    // The last piece of an upload (card 193): a new file, like POST files.
+                    (Ok(Reply::Json(v, 201)), "PUT", [_, u, _]) if u == "uploads" => v.get("id").and_then(Value::as_str).map(str::to_string),
                     _ => None,
                 };
                 // Activity (Details): what was done, by whom.
@@ -3046,6 +3059,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     let ev: Option<(String, &str, String)> = match (m2.as_str(), p2.as_slice()) {
                         ("PUT", [_, id]) => Some((id.clone(), "edited", String::new())),
                         ("POST", [_]) => v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", String::new())),
+                        ("PUT", [_, u, _]) if u == "uploads" => v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", String::new())),
                         ("POST", [_, _, c]) if c == "copy" => {
                             v.get("id").and_then(Value::as_str).map(|i| (i.to_string(), "created", "a copy".to_string()))
                         }
@@ -3195,6 +3209,11 @@ async fn serve() {
         store.recover_transfers();
         // Many-file jobs (card 189) carry on from the chunk a restart cut off.
         store.recover_batches();
+        // Uploads in pieces nobody carried on for a day (card 193).
+        let n = store.sweep_uploads();
+        if n > 0 {
+            println!("Removed {n} unfinished upload(s) left for over a day.");
+        }
     }
     let port: u16 = env("PORT", "8080").parse().unwrap_or(8080);
     let auth = !matches!(env("STARBASE_AUTH", "on").trim().to_lowercase().as_str(), "off" | "false" | "0" | "no");

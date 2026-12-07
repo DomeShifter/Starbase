@@ -1,0 +1,2 @@
+### Added
+- Server: uploads in pieces that carry on after a break (`POST api/files/uploads`, `PUT api/files/uploads/ID?offset=N`). The bytes wait in a hidden file until the last piece arrives; the file then appears whole under a free name (never over another file) with one new id. Only the person who started an upload can add to it; uploads left for a day are removed. Largest file 20 GB (one constant, not final). The single-request upload is unchanged; no app changes yet.

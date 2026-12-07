@@ -1,0 +1,312 @@
+//! Card 193 S1: uploads in pieces (store/uploads.rs). A break, a repeat, another person, a crash:
+//! never a half file under the real name, never an id twice.
+
+use super::uploads::{CRASH_AT, MAX_UPLOAD_BYTES, STALE_AFTER};
+use super::*;
+
+fn store() -> (PathBuf, Store) {
+    let dir = std::env::temp_dir().join(format!("starsheets-pieces-{}", random_hex(6)));
+    let root = dir.join("a");
+    fs::create_dir_all(root.join("ann/Up")).unwrap();
+    let store = Store { root, keep: 3, spaces: true };
+    store.save_index(&Index::new()).unwrap();
+    (dir, store)
+}
+
+fn q(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+}
+
+fn path(parts: &[&str]) -> Vec<String> {
+    parts.iter().map(|s| s.to_string()).collect()
+}
+
+fn start(store: &Store, who: &str, name: &str, size: usize, key: &str) -> R<Reply> {
+    let size = size.to_string();
+    store.route("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Up"), ("name", name), ("size", &size), ("key", key), ("as_is", "1"), ("who", who)]), None, b"")
+}
+
+fn started(store: &Store, who: &str, name: &str, size: usize, key: &str) -> (String, u64) {
+    match start(store, who, name, size, key) {
+        Ok(Reply::Json(v, 200)) => (v["upload"].as_str().unwrap().to_string(), v["offset"].as_u64().unwrap()),
+        other => panic!("start: {:?}", other.map(|_| ())),
+    }
+}
+
+fn put(store: &Store, who: &str, id: &str, offset: usize, bytes: &[u8]) -> R<Reply> {
+    let off = offset.to_string();
+    store.route("PUT", &path(&["files", "uploads", id]), &q(&[("offset", &off), ("who", who)]), None, bytes)
+}
+
+fn code(r: &R<Reply>) -> u16 {
+    match r {
+        Ok(Reply::Json(_, c)) => *c,
+        Ok(_) => 0,
+        Err(b) => b.code,
+    }
+}
+
+fn json(r: R<Reply>) -> Value {
+    match r {
+        Ok(Reply::Json(v, _)) => v,
+        other => panic!("not json: {:?}", other.map(|_| ())),
+    }
+}
+
+/// What a listing of the folder shows (no hidden names).
+fn visible(store: &Store) -> Vec<String> {
+    let mut v: Vec<String> =
+        fs::read_dir(store.full("ann/Up")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect();
+    v.sort();
+    v
+}
+
+fn hidden(store: &Store) -> Vec<String> {
+    fs::read_dir(store.full("ann/Up")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with('.')).collect()
+}
+
+fn data(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 7 % 251) as u8).collect()
+}
+
+/// The ids as a restarted server reads them (memory dropped, journal + file read again).
+fn ids_after_restart(store: &Store) -> Index {
+    snap::forget(&store.index_path());
+    store.load_index()
+}
+
+#[test]
+fn pieces_make_the_whole_file_with_one_id() {
+    let (dir, store) = store();
+    let bytes = data(30_000);
+    let (id, off) = started(&store, "ann", "film.mp4", bytes.len(), "k1");
+    assert_eq!(off, 0);
+    assert_eq!(json(put(&store, "ann", &id, 0, &bytes[..10_000]))["offset"], 10_000);
+    assert!(visible(&store).is_empty(), "nothing under a real name before the last piece");
+    assert_eq!(json(put(&store, "ann", &id, 10_000, &bytes[10_000..20_000]))["offset"], 20_000);
+    let r = put(&store, "ann", &id, 20_000, &bytes[20_000..]);
+    assert_eq!(code(&r), 201);
+    let v = json(r);
+    assert_eq!(v["name"], "film.mp4");
+    assert_eq!(fs::read(store.full("ann/Up/film.mp4")).unwrap(), bytes);
+    assert!(hidden(&store).is_empty(), "the part file is gone: {:?}", hidden(&store));
+    let ids = ids_after_restart(&store);
+    assert_eq!(ids.values().filter(|p| *p == "ann/Up/film.mp4").count(), 1);
+    assert_eq!(ids.get(v["id"].as_str().unwrap()).map(String::as_str), Some("ann/Up/film.mp4"));
+    assert!(store.upload_record(&id).is_none(), "the record is gone");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_break_mid_file_carries_on_from_what_arrived() {
+    let (dir, store) = store();
+    let bytes = data(25_000);
+    let (id, _) = started(&store, "ann", "big.bin", bytes.len(), "same-file");
+    put(&store, "ann", &id, 0, &bytes[..10_000]).unwrap();
+    // The connection broke halfway through the next piece: a server restart, then the same
+    // person picks the same file again (same key).
+    snap::forget(&store.index_path());
+    let (again, off) = started(&store, "ann", "big.bin", bytes.len(), "same-file");
+    assert_eq!((again.as_str(), off), (id.as_str(), 10_000));
+    assert_eq!(code(&put(&store, "ann", &id, 10_000, &bytes[10_000..])), 201);
+    assert_eq!(fs::read(store.full("ann/Up/big.bin")).unwrap(), bytes);
+    assert_eq!(visible(&store), vec!["big.bin"]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bytes_past_the_last_safe_count_are_cut_off() {
+    let (dir, store) = store();
+    let bytes = data(20_000);
+    let (id, _) = started(&store, "ann", "x.bin", bytes.len(), "k");
+    put(&store, "ann", &id, 0, &bytes[..8_000]).unwrap();
+    // A crash mid-piece left junk after the counted bytes.
+    let part = store.full("ann/Up").join(format!(".{id}.part.tmp"));
+    let mut f = fs::OpenOptions::new().append(true).open(&part).unwrap();
+    std::io::Write::write_all(&mut f, &[0; 3000]).unwrap();
+    drop(f);
+    assert_eq!(started(&store, "ann", "x.bin", bytes.len(), "k").1, 8_000);
+    assert_eq!(code(&put(&store, "ann", &id, 8_000, &bytes[8_000..])), 201);
+    assert_eq!(fs::read(store.full("ann/Up/x.bin")).unwrap(), bytes);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn repeated_and_out_of_order_pieces() {
+    let (dir, store) = store();
+    let bytes = data(30_000);
+    let (id, _) = started(&store, "ann", "r.bin", bytes.len(), "k");
+    put(&store, "ann", &id, 0, &bytes[..10_000]).unwrap();
+    // A gap: refused, with where to carry on.
+    let r = put(&store, "ann", &id, 20_000, &bytes[20_000..]);
+    assert_eq!(code(&r), 409);
+    assert_eq!(json(r)["offset"], 10_000);
+    // The same piece again: nothing changes.
+    let r = put(&store, "ann", &id, 0, &bytes[..10_000]);
+    assert_eq!((code(&r), json(r)["offset"].as_u64()), (200, Some(10_000)));
+    // Different bytes over what arrived: refused, nothing changes.
+    let mut wrong = bytes[..10_000].to_vec();
+    wrong[5] ^= 1;
+    assert_eq!(code(&put(&store, "ann", &id, 0, &wrong)), 409);
+    // Overlapping the end: only the new tail is added.
+    assert_eq!(json(put(&store, "ann", &id, 5_000, &bytes[5_000..20_000]))["offset"], 20_000);
+    // More than the size given: refused before writing.
+    let mut over = bytes[20_000..].to_vec();
+    over.push(1);
+    assert_eq!(code(&put(&store, "ann", &id, 20_000, &over)), 413);
+    assert_eq!(code(&put(&store, "ann", &id, 20_000, &bytes[20_000..])), 201);
+    // The last piece sent again after it finished: the upload is gone, no second file.
+    assert_eq!(code(&put(&store, "ann", &id, 20_000, &bytes[20_000..])), 404);
+    assert_eq!(fs::read(store.full("ann/Up/r.bin")).unwrap(), bytes);
+    assert_eq!(visible(&store), vec!["r.bin"]);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn another_person_cannot_touch_the_upload() {
+    let (dir, store) = store();
+    let bytes = data(20_000);
+    let (id, _) = started(&store, "ann", "mine.bin", bytes.len(), "shared-key");
+    put(&store, "ann", &id, 0, &bytes[..10_000]).unwrap();
+    for (m, body) in [("PUT", &bytes[10_000..]), ("GET", &b""[..]), ("DELETE", &b""[..])] {
+        let r = store.route(m, &path(&["files", "uploads", &id]), &q(&[("offset", "10000"), ("who", "bob")]), None, body);
+        assert_eq!(code(&r), 404, "{m} by bob");
+    }
+    // The same key from bob is his own, new upload.
+    let (bobs, off) = started(&store, "bob", "mine.bin", bytes.len(), "shared-key");
+    assert_ne!(bobs, id);
+    assert_eq!(off, 0);
+    // Ann's is untouched and finishes.
+    assert_eq!(code(&put(&store, "ann", &id, 10_000, &bytes[10_000..])), 201);
+    assert_eq!(fs::read(store.full("ann/Up/mine.bin")).unwrap(), bytes);
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn too_big_is_refused_before_anything_is_written() {
+    let (dir, store) = store();
+    let r = start(&store, "ann", "huge.bin", 0, "k");
+    assert_eq!(code(&r), 200, "an empty file is fine");
+    let size = (MAX_UPLOAD_BYTES + 1).to_string();
+    let r = store.route("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Up"), ("name", "huge.bin"), ("size", &size), ("who", "ann")]), None, b"");
+    assert_eq!(code(&r), 413);
+    assert_eq!(hidden(&store).len(), 1, "only the empty file's part: {:?}", hidden(&store));
+    let r = store.route("POST", &path(&["files", "uploads"]), &q(&[("folder", "ann/Nope"), ("name", "a"), ("size", "5"), ("who", "ann")]), None, b"");
+    assert_eq!(code(&r), 404, "no such folder");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_finished_upload_never_replaces_a_file() {
+    let (dir, store) = store();
+    fs::write(store.full("ann/Up/a.txt"), b"keep me").unwrap();
+    let (id, _) = started(&store, "ann", "a.txt", 3, "k");
+    let v = json(put(&store, "ann", &id, 0, b"new"));
+    assert_eq!(v["name"], "a (2).txt");
+    assert_eq!(fs::read(store.full("ann/Up/a.txt")).unwrap(), b"keep me");
+    assert_eq!(fs::read(store.full("ann/Up/a (2).txt")).unwrap(), b"new");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A crash mid-piece or just before the file is put in place: nothing under the real name;
+/// carrying on finishes it once; left alone, the sweep removes every trace.
+#[test]
+fn a_crash_before_the_rename_leaves_nothing_half_visible() {
+    for carry_on in [true, false] {
+        let (dir, store) = store();
+        let bytes = data(12_000);
+        let (id, _) = started(&store, "ann", "c.bin", bytes.len(), "k");
+        put(&store, "ann", &id, 0, &bytes[..6_000]).unwrap();
+        CRASH_AT.with(|c| c.set("finish"));
+        let r = put(&store, "ann", &id, 6_000, &bytes[6_000..]);
+        CRASH_AT.with(|c| c.set(""));
+        assert!(r.is_err(), "the simulated crash");
+        assert!(visible(&store).is_empty(), "nothing under a real name: {:?}", visible(&store));
+        snap::forget(&store.index_path());
+        if carry_on {
+            assert_eq!(code(&put(&store, "ann", &id, 6_000, &bytes[6_000..])), 201);
+            assert_eq!(visible(&store), vec!["c.bin"]);
+            assert_eq!(fs::read(store.full("ann/Up/c.bin")).unwrap(), bytes);
+        } else {
+            let t = std::time::SystemTime::now() - STALE_AFTER - std::time::Duration::from_secs(60);
+            fs::File::options().write(true).open(store.meta().join("uploads").join(format!("{id}.json"))).unwrap().set_modified(t).unwrap();
+            assert_eq!(store.sweep_uploads(), 1);
+            assert!(visible(&store).is_empty() && hidden(&store).is_empty(), "{:?}", hidden(&store));
+            assert!(ids_after_restart(&store).is_empty());
+        }
+        assert!(hidden(&store).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// A crash after the file is in place but before its id line: the retry gives it one id, no
+/// second copy. A crash after the id line: the same id again, never two.
+#[test]
+fn a_crash_before_or_after_the_journal_gives_one_file_one_id() {
+    for step in ["placed", "journal"] {
+        let (dir, store) = store();
+        let bytes = data(9_000);
+        let (id, _) = started(&store, "ann", "j.bin", bytes.len(), "k");
+        put(&store, "ann", &id, 0, &bytes[..4_000]).unwrap();
+        CRASH_AT.with(|c| c.set(step));
+        let r = put(&store, "ann", &id, 4_000, &bytes[4_000..]);
+        CRASH_AT.with(|c| c.set(""));
+        assert!(r.is_err(), "{step}: the simulated crash");
+        // Whole or nothing under the real name.
+        assert_eq!(fs::read(store.full("ann/Up/j.bin")).unwrap(), bytes, "{step}");
+        // Restart; the client sends the last piece again (it never got an answer).
+        snap::forget(&store.index_path());
+        let r = put(&store, "ann", &id, 4_000, &bytes[4_000..]);
+        assert_eq!(code(&r), 201, "{step}");
+        let fid = json(r)["id"].as_str().unwrap().to_string();
+        assert_eq!(visible(&store), vec!["j.bin"], "{step}: no second copy");
+        let ids = ids_after_restart(&store);
+        assert_eq!(ids.values().filter(|p| *p == "ann/Up/j.bin").count(), 1, "{step}: one id");
+        assert_eq!(ids.get(&fid).map(String::as_str), Some("ann/Up/j.bin"), "{step}");
+        assert!(hidden(&store).is_empty(), "{step}: {:?}", hidden(&store));
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Uploads untouched for a day go; younger ones and real files stay.
+#[test]
+fn the_sweep_removes_only_day_old_uploads() {
+    let (dir, store) = store();
+    fs::write(store.full("ann/Up/real.txt"), b"real").unwrap();
+    fs::write(store.full("ann/Up/.someone.part.tmp"), b"not ours").unwrap();
+    let (old, _) = started(&store, "ann", "old.bin", 100, "old");
+    let (young, _) = started(&store, "ann", "young.bin", 100, "young");
+    put(&store, "ann", &old, 0, &[1; 50]).unwrap();
+    put(&store, "ann", &young, 0, &[1; 50]).unwrap();
+    let age = |id: &str, secs: u64| {
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(secs);
+        fs::File::options().write(true).open(store.meta().join("uploads").join(format!("{id}.json"))).unwrap().set_modified(t).unwrap();
+    };
+    age(&old, STALE_AFTER.as_secs() + 3600);
+    age(&young, STALE_AFTER.as_secs() - 3600);
+    assert_eq!(store.sweep_uploads(), 1);
+    assert!(store.upload_record(&old).is_none());
+    assert!(!store.full("ann/Up").join(format!(".{old}.part.tmp")).exists());
+    assert!(store.upload_record(&young).is_some());
+    assert!(store.full("ann/Up").join(format!(".{young}.part.tmp")).exists());
+    assert_eq!(fs::read(store.full("ann/Up/real.txt")).unwrap(), b"real");
+    assert!(store.full("ann/Up/.someone.part.tmp").exists(), "a name it didn't make stays");
+    // Unfinished bytes are not in Storage used (card 193 Q6 undecided: as today).
+    let used = json(store.route("GET", &path(&["usage"]), &q(&[("space", "ann")]), None, b""))["used"].as_u64().unwrap();
+    assert_eq!(used, 4, "only real.txt");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The single-request upload works as before (and leaves no upload records).
+#[test]
+fn the_old_single_upload_is_unchanged() {
+    let (dir, store) = store();
+    let r = store.route("POST", &path(&["files"]), &q(&[("folder", "ann/Up"), ("name", "one.txt"), ("as_is", "1")]), None, b"hello");
+    assert_eq!(code(&r), 201);
+    let v = json(r);
+    assert_eq!(v["name"], "one.txt");
+    assert_eq!(fs::read(store.full("ann/Up/one.txt")).unwrap(), b"hello");
+    assert!(!store.meta().join("uploads").exists());
+    assert_eq!(ids_after_restart(&store).get(v["id"].as_str().unwrap()).map(String::as_str), Some("ann/Up/one.txt"));
+    let _ = fs::remove_dir_all(dir);
+}

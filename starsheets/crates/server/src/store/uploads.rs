@@ -1,0 +1,447 @@
+//! Card 193 S1: uploads in pieces that carry on after a break.
+//!
+//! `POST api/files/uploads?folder&name&size&key[&as_is=1]` starts one (or, with a `key` the same
+//! person used before, finds it again) and answers `{upload, offset, size}`.
+//! `PUT api/files/uploads/ID?offset=N` adds the next piece; a piece at the wrong place is refused
+//! with 409 and the right `offset`, a piece sent twice changes nothing. The last piece puts the
+//! file in place and gives it its id (one journal line, card 276), answering like `POST api/files`.
+//! `GET` tells how far it got; `DELETE` gives it up.
+//!
+//! Safety of the person's data:
+//! - The bytes so far live in a hidden `.<upload>.part.tmp` beside the target (listings skip
+//!   dot-names, backups skip `*.tmp`); a record in `.starsheets/uploads/<upload>.json` says whose
+//!   it is, where it goes and how many bytes are safely on disk (written after each fsync).
+//! - The finished file appears under its real name in one step (a hard link, which never replaces
+//!   an existing file), so a crash leaves either nothing under that name or the whole file.
+//! - Only the person who started an upload can see, add to or give it up (others get 404, the
+//!   same answer as for an upload that doesn't exist).
+//! - Uploads untouched for [`STALE_AFTER`] are deleted ([`Store::sweep_uploads`]), only by the
+//!   names this module made.
+
+use super::*;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::os::unix::fs::MetadataExt as _;
+
+/// The largest file one upload may be. NOT DECIDED YET (card 193 Q5: hard refusal above 20 GB?
+/// every file type?): 20 GB as approved on the card, one constant to change.
+pub const MAX_UPLOAD_BYTES: u64 = 20 * 1000 * 1000 * 1000;
+/// Whether unfinished uploads count in "Storage used". NOT DECIDED YET (card 193 Q6): off = as
+/// today (hidden files were never counted).
+pub const PARTS_COUNT_IN_STORAGE: bool = false;
+/// An upload nobody added to for this long is deleted with its bytes.
+pub const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+/// Unfinished uploads one person may have at once.
+pub const MAX_OPEN_PER_PERSON: usize = 50;
+/// Longest key a client may name an upload by.
+const MAX_KEY: usize = 512;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the step at which a simulated crash stops the finish ("placed", "journal").
+    pub(super) static CRASH_AT: std::cell::Cell<&'static str> = const { std::cell::Cell::new("") };
+}
+
+fn crash_point(_step: &'static str) -> io::Result<()> {
+    #[cfg(test)]
+    if CRASH_AT.with(|c| c.get()) == _step {
+        return Err(io::Error::other(format!("simulated crash at {_step}")));
+    }
+    Ok(())
+}
+
+/// An upload's record ([`Store::upload_record`]).
+#[derive(Clone, Debug)]
+pub(super) struct Upload {
+    pub id: String,
+    who: String,
+    key: String,
+    pub folder: String,
+    name: String,
+    as_is: bool,
+    size: u64,
+    /// Bytes fsynced into the part file.
+    done: u64,
+    /// The file's place once it was put there (a retry after a crash finds it again).
+    placed: Option<String>,
+    /// How it was put there: "link" or "rename" (a disk without hard links).
+    how: String,
+}
+
+impl Upload {
+    fn json(&self) -> Value {
+        json!({"who": self.who, "key": self.key, "folder": self.folder, "name": self.name, "as_is": self.as_is,
+               "size": self.size, "done": self.done, "placed": self.placed, "how": self.how})
+    }
+    fn parse(id: &str, v: &Value) -> Option<Upload> {
+        Some(Upload {
+            id: id.to_string(),
+            who: v["who"].as_str()?.to_string(),
+            key: v["key"].as_str().unwrap_or("").to_string(),
+            folder: v["folder"].as_str()?.to_string(),
+            name: v["name"].as_str()?.to_string(),
+            as_is: v["as_is"].as_bool().unwrap_or(false),
+            size: v["size"].as_u64()?,
+            done: v["done"].as_u64().unwrap_or(0),
+            placed: v["placed"].as_str().map(str::to_string),
+            how: v["how"].as_str().unwrap_or("").to_string(),
+        })
+    }
+}
+
+/// An upload id: 32 hex digits, nothing else (never a path).
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev() && x.ino() == y.ino(),
+        _ => false,
+    }
+}
+
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+fn gone() -> Bad {
+    Bad::new(404, "no such upload")
+}
+
+impl Store {
+    fn uploads_dir(&self) -> PathBuf {
+        self.meta().join("uploads")
+    }
+
+    fn upload_path(&self, id: &str) -> PathBuf {
+        self.uploads_dir().join(format!("{id}.json"))
+    }
+
+    /// The hidden file holding an upload's bytes so far, beside where it will go.
+    fn part_path(&self, u: &Upload) -> PathBuf {
+        self.full(&u.folder).join(format!(".{}.part.tmp", u.id))
+    }
+
+    pub(super) fn upload_record(&self, id: &str) -> Option<Upload> {
+        if !valid_id(id) {
+            return None;
+        }
+        let v: Value = serde_json::from_slice(&fs::read(self.upload_path(id)).ok()?).ok()?;
+        Upload::parse(id, &v)
+    }
+
+    /// The folder an upload goes into (the access check before adding to it), None if there is
+    /// no such upload.
+    pub fn upload_folder(&self, id: &str) -> Option<String> {
+        self.upload_record(id).map(|u| u.folder)
+    }
+
+    /// Writes the record whole (beside it, fsynced, renamed over), which also marks it as touched.
+    fn save_upload(&self, u: &Upload) -> io::Result<()> {
+        let dir = self.uploads_dir();
+        fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!(".{}.{}.tmp", u.id, random_hex(4)));
+        let written = (|| {
+            let mut f = fs::File::options().write(true).create_new(true).open(&tmp)?;
+            f.write_all(&serde_json::to_vec(&u.json()).unwrap_or_default())?;
+            f.sync_all()?;
+            fs::rename(&tmp, self.upload_path(&u.id))
+        })();
+        if written.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        sync_dir(&dir);
+        written
+    }
+
+    /// Removes an upload: its bytes first, then its record (a crash between leaves a record the
+    /// sweep removes; never bytes without a record).
+    fn drop_upload(&self, u: &Upload) {
+        if self.no_links(&u.folder) {
+            let _ = fs::remove_file(self.part_path(u));
+        }
+        let _ = fs::remove_file(self.upload_path(&u.id));
+    }
+
+    fn all_uploads(&self) -> Vec<(Upload, std::time::SystemTime)> {
+        let Ok(rd) = fs::read_dir(self.uploads_dir()) else { return Vec::new() };
+        let mut out = Vec::new();
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            let Some(id) = name.strip_suffix(".json") else { continue };
+            let (Some(u), Ok(m)) = (self.upload_record(id), e.metadata()) else { continue };
+            out.push((u, m.modified().unwrap_or(std::time::UNIX_EPOCH)));
+        }
+        out
+    }
+
+    /// Deletes uploads untouched for [`STALE_AFTER`] (their part files, then their records), and
+    /// record copies a crash left half-written. Only names this module made are touched.
+    pub fn sweep_uploads(&self) -> usize {
+        let now = std::time::SystemTime::now();
+        let old = |t: std::time::SystemTime| now.duration_since(t).is_ok_and(|d| d > STALE_AFTER);
+        let mut n = 0;
+        for (u, touched) in self.all_uploads() {
+            if old(touched) {
+                self.drop_upload(&u);
+                n += 1;
+            }
+        }
+        // Left-over record copies (".<id>.<hex>.tmp") and records that no longer read.
+        if let Ok(rd) = fs::read_dir(self.uploads_dir()) {
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().to_string();
+                let unreadable = name.strip_suffix(".json").is_some_and(|id| valid_id(id) && self.upload_record(id).is_none());
+                let stray = name.starts_with('.') && name.ends_with(".tmp");
+                if (unreadable || stray) && e.metadata().and_then(|m| m.modified()).is_ok_and(old) {
+                    let _ = fs::remove_file(e.path());
+                }
+            }
+        }
+        n
+    }
+
+    /// Bytes held by unfinished uploads into `space` (all of them with spaces off).
+    pub fn open_upload_bytes(&self, space: &str) -> u64 {
+        self.all_uploads()
+            .into_iter()
+            .filter(|(u, _)| !self.spaces || space_of(&u.folder) == space)
+            .filter_map(|(u, _)| fs::metadata(self.part_path(&u)).ok())
+            .map(|m| m.len())
+            .sum()
+    }
+
+    /// `api/files/uploads[/ID]` (see the module notes). `who` is set by the sign-in check, never
+    /// taken from the request.
+    pub(super) fn route_uploads(&self, method: &str, p: &[String], q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
+        let who = qs(q, "who").unwrap_or("");
+        match (p.len(), method) {
+            (2, "POST") => self.start_upload(who, q),
+            (3, m) => {
+                let u = self.upload_record(&p[2]).filter(|u| u.who == who).ok_or_else(gone)?;
+                match m {
+                    "GET" => {
+                        let (_, have) = self.open_part(&u)?;
+                        ok(json!({"upload": u.id, "offset": have, "size": u.size}))
+                    }
+                    "PUT" => self.add_piece(u, q, body, index),
+                    "DELETE" => {
+                        self.drop_upload(&u);
+                        ok(json!({"upload": u.id, "deleted": true}))
+                    }
+                    _ => Err(Bad::new(405, "not allowed")),
+                }
+            }
+            _ => Err(Bad::new(404, "not found")),
+        }
+    }
+
+    fn start_upload(&self, who: &str, q: &HashMap<String, String>) -> R<Reply> {
+        self.sweep_uploads();
+        let folder = rel(qs(q, "folder"))?;
+        self.need_folder(&folder)?;
+        self.not_busy_into(&folder)?;
+        let size: u64 = qs(q, "size").and_then(|s| s.parse().ok()).ok_or_else(|| Bad::new(400, "size needed"))?;
+        if size > MAX_UPLOAD_BYTES {
+            return Err(Bad::new(413, "file too large"));
+        }
+        let key = qs(q, "key").unwrap_or("").to_string();
+        if key.len() > MAX_KEY {
+            return Err(Bad::new(400, "key too long"));
+        }
+        let name = clean_name(qs(q, "name"));
+        let as_is = qs(q, "as_is") == Some("1");
+        let mine: Vec<Upload> = self.all_uploads().into_iter().map(|(u, _)| u).filter(|u| u.who == who).collect();
+        // The same person's same key: carry on where it got to (a different file under that key
+        // starts again).
+        if !key.is_empty()
+            && let Some(u) = mine.iter().find(|u| u.key == key)
+        {
+            if u.folder == folder && u.size == size && u.name == name && u.placed.is_none() {
+                let (_, have) = self.open_part(u)?;
+                self.save_upload(u)?;
+                return ok(json!({"upload": u.id, "offset": have, "size": size}));
+            }
+            if u.placed.is_none() {
+                self.drop_upload(u);
+            }
+        }
+        if mine.len() >= MAX_OPEN_PER_PERSON {
+            return Err(Bad::new(429, "too many unfinished uploads"));
+        }
+        // Room on the disk for the whole file, before anything is written.
+        if free_bytes(&self.full(&folder)).is_some_and(|free| free < size) {
+            return Err(Bad::new(507, "not enough space on the server"));
+        }
+        let u = Upload {
+            id: random_hex(16),
+            who: who.to_string(),
+            key,
+            folder,
+            name,
+            as_is,
+            size,
+            done: 0,
+            placed: None,
+            how: String::new(),
+        };
+        // The record before the bytes: a part file always has a record the sweep can find.
+        self.save_upload(&u)?;
+        fs::File::options().write(true).create_new(true).open(self.part_path(&u))?;
+        ok(json!({"upload": u.id, "offset": 0, "size": u.size}))
+    }
+
+    /// The part file and how many of its bytes are safe (bytes past the last fsynced count are
+    /// cut off: a crash mid-piece may have left anything there).
+    fn open_part(&self, u: &Upload) -> R<(fs::File, u64)> {
+        self.need_folder(&u.folder)?;
+        let f = match fs::File::options().read(true).write(true).open(self.part_path(u)) {
+            Ok(f) => f,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                fs::File::options().read(true).write(true).create_new(true).open(self.part_path(u))?
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let len = f.metadata()?.len();
+        let have = u.done.min(len);
+        if len != have {
+            f.set_len(have)?;
+        }
+        Ok((f, have))
+    }
+
+    fn add_piece(&self, mut u: Upload, q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
+        if let Some(r) = self.already_placed(&u, index)? {
+            return Ok(r);
+        }
+        let offset: u64 = qs(q, "offset").and_then(|s| s.parse().ok()).ok_or_else(|| Bad::new(400, "offset needed"))?;
+        self.not_busy_into(&u.folder)?;
+        let (mut f, have) = self.open_part(&u)?;
+        let wrong = |have: u64, why: &str| -> R<Reply> { Ok(Reply::Json(json!({"error": why, "upload": u.id, "offset": have, "size": u.size}), 409)) };
+        if offset > have {
+            return wrong(have, "a piece is missing before this one");
+        }
+        let end = offset + body.len() as u64;
+        if end > u.size {
+            return Err(Bad::new(413, "more bytes than the size given"));
+        }
+        // A piece (or part of one) sent again must be what is already there.
+        let overlap = (have - offset).min(body.len() as u64) as usize;
+        if overlap > 0 {
+            let mut there = vec![0; overlap];
+            f.seek(SeekFrom::Start(offset))?;
+            f.read_exact(&mut there)?;
+            if there != body[..overlap] {
+                return wrong(have, "this piece differs from the bytes already received");
+            }
+        }
+        if overlap < body.len() {
+            f.seek(SeekFrom::Start(have))?;
+            f.write_all(&body[overlap..])?;
+            f.sync_data()?;
+            u.done = end;
+            self.save_upload(&u)?;
+        } else if have < u.size {
+            return ok(json!({"upload": u.id, "offset": have, "size": u.size}));
+        } else {
+            u.done = have;
+        }
+        drop(f);
+        if u.done < u.size {
+            return ok(json!({"upload": u.id, "offset": u.done, "size": u.size}));
+        }
+        self.finish_upload(u, index)
+    }
+
+    /// A retry after a crash in the finish: the file it already put in place, if any.
+    fn already_placed(&self, u: &Upload, index: &mut Index) -> R<Option<Reply>> {
+        let Some(path) = &u.placed else { return Ok(None) };
+        let (full, part) = (self.full(path), self.part_path(u));
+        let whole = fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() == u.size);
+        let placed = if part.exists() {
+            if u.how == "rename" && fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
+                // The claimed name was still empty when it stopped: put the bytes there now.
+                fs::rename(&part, &full)?;
+                sync_dir(&self.full(&u.folder));
+                true
+            } else {
+                same_file(&full, &part)
+            }
+        } else {
+            whole
+        };
+        if !placed {
+            return Ok(None);
+        }
+        self.register_upload(u, path.clone(), index).map(Some)
+    }
+
+    /// The last piece is in: the file goes in place under a free name, never over another file.
+    fn finish_upload(&self, mut u: Upload, index: &mut Index) -> R<Reply> {
+        let part = self.part_path(&u);
+        self.need_folder(&u.folder)?;
+        crash_point("finish")?;
+        let cleaned = Some(u.name.as_str());
+        let (stem, ext) = if u.as_is { split_existing(&clean_name(cleaned)) } else { split_name(&clean_name(cleaned)) };
+        let dir = self.full(&u.folder);
+        let mut placed = None;
+        for n in 1..10000 {
+            let name = numbered(&stem, n, &ext);
+            let target = dir.join(&name);
+            // A left-over sidecar would be taken for this picture's edits (as claim_name).
+            if fs::symlink_metadata(sidecar_of(&target)).is_ok() {
+                continue;
+            }
+            match fs::hard_link(&part, &target) {
+                Ok(()) => {
+                    placed = Some((name, "link"));
+                    break;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                // A disk without hard links (some network shares): claim the name, then rename.
+                Err(_) => break,
+            }
+        }
+        let (name, how) = match placed {
+            Some(p) => p,
+            None => (self.claim_name(&u.folder, &stem, &ext, None)?, "rename"),
+        };
+        let path = join(&u.folder, &name);
+        u.placed = Some(path.clone());
+        u.how = how.to_string();
+        if how == "rename" {
+            // Where it goes is written down before the bytes move (a retry finds it).
+            self.save_upload(&u)?;
+            fs::rename(&part, dir.join(&name))?;
+        }
+        sync_dir(&dir);
+        if how == "link" {
+            self.save_upload(&u)?;
+        }
+        crash_point("placed")?;
+        self.register_upload(&u, path, index)
+    }
+
+    /// Gives the placed file its id (one journal line; the same id again if a crash came after
+    /// that line), then removes the upload.
+    fn register_upload(&self, u: &Upload, path: String, index: &mut Index) -> R<Reply> {
+        let fid = match index.iter().find(|(_, p)| **p == path) {
+            Some((id, _)) => id.clone(),
+            None => {
+                let fid = random_hex(8);
+                index.insert(fid.clone(), path.clone());
+                self.add_index_entry(index, &fid, &path)?;
+                fid
+            }
+        };
+        crash_point("journal")?;
+        self.drop_upload(u);
+        let version = self.version_of(&self.full(&path))?;
+        Ok(Reply::Json(
+            json!({"id": fid, "name": base_of(&path), "folder": u.folder, "version": version, "upload": u.id, "offset": u.size, "size": u.size}),
+            201,
+        ))
+    }
+}
