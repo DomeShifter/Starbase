@@ -103,7 +103,10 @@ fn a_clock_jump_pauses_the_clean_up_until_the_owner_resumes_it() {
     assert!(store.purge_bins(t + 3600).paused);
     assert!(in_bin(&dir, "old.txt"));
     // Resume: the next run deletes normally.
-    store.resume_purge().unwrap();
+    {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        store.resume_purge().unwrap();
+    }
     let run = store.purge_bins(now() as i64 + 60);
     assert!(!run.paused && run.purged == vec!["ann/old.txt".to_string()], "{run:?}");
     let _ = fs::remove_dir_all(&dir);

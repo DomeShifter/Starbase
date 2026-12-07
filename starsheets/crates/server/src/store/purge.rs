@@ -104,8 +104,8 @@ impl Store {
     }
 
     /// The owner resumes a clean-up the clock guard paused: the next run deletes normally.
+    /// The caller holds the store lock (like every store call; the route's `blocking()` does).
     pub fn resume_purge(&self) -> io::Result<()> {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let mut st = self.purge_status();
         st.remove("paused");
         st.remove("jump");
@@ -125,9 +125,10 @@ impl Store {
             .flatten()
             .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
             .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| !n.starts_with('.'))
             .collect();
         out.extend(self.load_json(&self.bin_index_path()).keys().filter_map(|k| k.split_once('/')).map(|(s, _)| s.to_string()));
+        // Never a hidden, empty, `..` or linked name (a bad bin.json key): only plain account folders.
+        out.retain(|s| self.plain_space(s));
         out
     }
 
@@ -168,6 +169,7 @@ impl Store {
                     let mut bins = self.load_json(&self.bin_index_path());
                     let (where_, mut changed) = self.bin_tidy(&space, &mut bins, now_s);
                     let mut todo = Vec::new();
+                    let mut wrong = Vec::new();
                     for name in where_.keys().filter(|n| !skip.contains(*n)) {
                         let Some(info) = bins.get_mut(&self.bin_key(&space, name)) else { continue };
                         if info.get("restoring").is_some() {
@@ -180,9 +182,20 @@ impl Store {
                             info["first_seen"] = json!(true);
                             changed = true;
                         } else if deleted < too_old {
+                            if where_[name] != self.record_bin(&space, info) {
+                                // A different item with this name sits in another of the space's
+                                // bins: never deleted on this record's date.
+                                wrong.push(name.clone());
+                                run.failed.push((
+                                    self.bin_key(&space, name),
+                                    format!("skipped: the item named so is in {}, not in the bin its record names", where_[name].display()),
+                                ));
+                                continue;
+                            }
                             todo.push(name.clone());
                         }
                     }
+                    skip.extend(wrong);
                     let more = todo.len() > BATCH;
                     todo.truncate(BATCH);
                     for name in &todo {

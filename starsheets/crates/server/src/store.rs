@@ -984,15 +984,29 @@ impl Store {
     fn plain_bin(&self, rel_bin: &str) -> io::Result<PathBuf> {
         let bin = self.full(rel_bin);
         fs::create_dir_all(&bin)?;
-        let mut p = self.root.clone();
-        let linked = rel_bin.split('/').filter(|x| !x.is_empty()).any(|part| {
-            p.push(part);
-            fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink())
-        });
-        if linked || !fs::symlink_metadata(&bin)?.is_dir() {
+        if !self.plain_dir(&bin) {
             return Err(io::Error::other("the Bin folder there isn't a plain folder"));
         }
         Ok(bin)
+    }
+    /// `dir` is inside the store, a folder, and no part of it from the store's root on is a link
+    /// (or `..`). Every bin the Bin page or the hourly job reads must pass this.
+    fn plain_dir(&self, dir: &Path) -> bool {
+        let Ok(rel) = dir.strip_prefix(&self.root) else { return false };
+        let mut p = self.root.clone();
+        for c in rel.components() {
+            let std::path::Component::Normal(part) = c else { return false };
+            p.push(part);
+            if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+                return false;
+            }
+        }
+        true
+    }
+    /// `space` (from a folder listing or a Bin record key) is a plain account folder: not empty,
+    /// not hidden, no `/` or `..`, and a real folder, not a link.
+    pub(crate) fn plain_space(&self, space: &str) -> bool {
+        !space.is_empty() && !space.starts_with('.') && !space.contains('/') && !space.contains("..") && self.plain_dir(&self.root.join(space))
     }
     /// Lists a bin folder: `Ok(None)` when it isn't there, `Err` when it is there but can't be
     /// read (no permission, a disk or share error): such a bin is unavailable, never empty.
@@ -1010,6 +1024,9 @@ impl Store {
     /// Every bin folder of `space`: its own, then its folder in each of its server folders' hidden
     /// Bins (never through a link). The Bin page lists them together.
     fn bins_of(&self, space: &str) -> Vec<PathBuf> {
+        if self.spaces && !self.plain_space(space) {
+            return Vec::new();
+        }
         let mut out = vec![self.bin(space)];
         if self.spaces && !space.is_empty() {
             let mut shares: Vec<PathBuf> = fs::read_dir(self.full(&crate::mounts::account_mount_dir(space)))
@@ -1025,6 +1042,8 @@ impl Store {
             shares.sort();
             out.extend(shares);
         }
+        // A bin that is a link, or sits behind one, is never read (nothing there is dated or deleted).
+        out.retain(|b| self.plain_dir(b));
         out
     }
     /// `name` can't be used in `bin`: something is there, or a record of `space` has it (names are
@@ -2785,8 +2804,19 @@ impl Store {
         // Every item in the space's bins (its own and its server folders'), and which bin holds it.
         let mut where_: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut leftovers = Vec::new();
+        let mut unreadable = false;
         for dir in self.bins_of(space) {
-            for e in Self::list_bin(&dir).ok().flatten().into_iter().flatten() {
+            let entries = match Self::list_bin(&dir) {
+                Ok(l) => l.unwrap_or_default(),
+                Err(e) => {
+                    // There but unreadable (permissions, a share's disk error): unavailable, not
+                    // empty. Its records stay and nothing in it is touched.
+                    eprintln!("bin: {} can't be read ({e}); its records are kept", dir.display());
+                    unreadable = true;
+                    continue;
+                }
+            };
+            for e in entries {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if n.starts_with(".purging-") && !n.starts_with(&format!(".purging-{}-", BOOT.as_str())) {
                     if !purge::removing(&e.path()) {
@@ -2823,6 +2853,7 @@ impl Store {
             .iter()
             .filter(|(k, info)| {
                 mine(k)
+                    && !unreadable
                     && !where_.contains_key(&k[if self.spaces { prefix.len() } else { 0 }..])
                     && info.get("restoring").is_none()
                     && info.get("deleted").and_then(Value::as_i64).is_some_and(|d| d < now_s - 300)

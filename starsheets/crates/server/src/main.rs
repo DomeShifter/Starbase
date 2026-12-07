@@ -814,16 +814,20 @@ async fn accounts(
             send_json(&v, 200)
         }
         // The hourly Bin clean-up (card 148 step 0), owner only: GET its state (`paused` after a
-        // clock jump), POST resumes it. Settings > Storage shows these in a later step.
+        // clock jump, `now` = server time), POST resumes it. Settings > Storage shows these in a later step.
         (["bin-purge"], "GET" | "POST") => {
             if me.as_ref().is_none_or(|u| !u.owner) {
                 return Some(error(403, "Only the owner can do that."));
             }
             let posting = m == "POST";
-            let r = blocking(
-                app,
-                move |app| if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) },
-            )
+            let r = blocking(app, move |app| {
+                let st = if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) };
+                // The server's own time, shown next to Resume (a clock still wrong is visible).
+                st.map(|mut st| {
+                    st.insert("now".into(), json!(store::now() as i64));
+                    st
+                })
+            })
             .await;
             match r {
                 Some(Ok(st)) => send_json(&Value::Object(st), 200),
