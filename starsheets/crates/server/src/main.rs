@@ -3156,6 +3156,12 @@ async fn serve() {
     // Moves/copies a restart cut off: finished or rolled back by their recorded state (card 179).
     {
         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // Card 276: id-list lines a crash left in a journal go into the file before anything reads it.
+        match store.fold_journals() {
+            Ok(0) => {}
+            Ok(n) => println!("Folded {n} journal(s) into their files."),
+            Err(e) => eprintln!("Could not fold the journals: {e}"),
+        }
         store.recover_transfers();
         // Many-file jobs (card 189) carry on from the chunk a restart cut off.
         store.recover_batches();
@@ -3246,6 +3252,21 @@ async fn serve() {
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
     }
     tokio::spawn(backup_schedule(app.clone()));
+    // Card 276: journal lines older than a minute go into their files (bounds what an older
+    // version put back after a crash could miss).
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                let a = app.clone();
+                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || a.store.fold_if_due(store::FOLD_AGE)).await {
+                    eprintln!("Could not fold the journals: {e}");
+                }
+            }
+        });
+    }
+    let at_stop = app.clone();
     let router = router(app);
     let listener = match tokio::net::TcpListener::bind(("0.0.0.0", port)).await {
         Ok(l) => l,
@@ -3256,6 +3277,12 @@ async fn serve() {
     };
     if let Err(e) = axum::serve(listener, router.into_make_service_with_connect_info::<SocketAddr>()).with_graceful_shutdown(shutdown()).await {
         eprintln!("server stopped: {e}");
+    }
+    // Card 276: a clean stop leaves every file as an older version reads it (no journal beside it).
+    let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _c = spaces::CHANGED_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Err(e) = at_stop.store.fold_journals_at_stop() {
+        eprintln!("Could not fold the journals: {e}");
     }
 }
 

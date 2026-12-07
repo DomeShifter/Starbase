@@ -14,6 +14,7 @@ names still work, and when both are set the `STARBASE_` one wins.
 | Web page | port `8080` in the container |
 | Your files (`.xlsx`, `.docx`, versions, accounts) | `/data` in the container |
 | Backups (optional, recommended) | `/backups` in the container: best another disk or share |
+| One server per data folder | never point two Starbase servers (or two containers) at the same data folder: each keeps its own unsaved lists and they would overwrite each other |
 | User the server runs as | `1000` (named `starbase` inside the container; change with `--user`, see below) |
 
 **`sudo` or not:** the commands below use `sudo` where they need root. If you are already root
