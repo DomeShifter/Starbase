@@ -2279,6 +2279,10 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         }
         // A document's picture comes from StarDocs (put_thumb); none for this version yet.
         if store::is_doc(&path) {
+            // The last picture is kept until the new one arrives (card 266).
+            if let Some((png, old)) = thumbs::stale_look(&app.store, &f2, dark) {
+                return Ok(Got::Have(png, old));
+            }
             return Err(error(404, "no picture of this version yet"));
         }
         if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > thumbs::MAX_READ {
@@ -4768,9 +4772,17 @@ mod tests {
         assert_eq!((g.status, &g.bytes), (200, &pic));
         let etag = g.headers[header::ETAG].to_str().unwrap().to_string();
         assert_eq!(send(&app, &ip, "GET", &url, "", &[("if-none-match", &etag)], vec![]).await.status, 304);
-        // Saved again (StarDocs hasn't sent the new picture yet): the old one isn't shown.
+        // Saved again (StarDocs hasn't sent the new picture yet): the old one stays until it does
+        // (card 266), and is not mistaken for the new one (a different etag).
         std::fs::write(&full, b"a longer document").unwrap();
-        assert_eq!(send(&app, &ip, "GET", &url, "", &[], vec![]).await.status, 404);
+        let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+        assert_eq!((g.status, &g.bytes), (200, &pic));
+        let v2 = app.store.version_of(&full).unwrap();
+        let newer = tiny_skia::Pixmap::new(thumbs::WIDTH, thumbs::HEIGHT / 2).unwrap().encode_png().unwrap();
+        let g = send(&app, &ip, "PUT", &format!("{url}?version={v2}"), "", &[], newer).await;
+        assert_eq!(g.status, 200);
+        let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
+        assert_ne!(g.bytes, pic, "the new picture replaces the old one");
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 
