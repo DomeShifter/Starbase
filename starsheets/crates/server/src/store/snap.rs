@@ -79,7 +79,9 @@ impl<T> Cache<T> {
         let v = Arc::new(read());
         // The stamp read before the file was: a write racing the read leaves a stamp that no
         // longer matches, so the next call reads again rather than trusting a half-old copy.
-        if let Some(s) = now {
+        if let Some(s) = now
+            && !super::read_failed(path)
+        {
             self.lock().insert(path.to_path_buf(), (s, v.clone()));
         }
         v
@@ -102,6 +104,8 @@ impl<T> Cache<T> {
     pub(super) fn put(&self, path: &Path, v: Arc<T>) {
         let mut all = self.lock();
         match stamp(path) {
+            // Built on a read that failed (card 276 re-review N1): never kept.
+            Some(_) if super::read_failed(path) => all.remove(path),
             Some(s) => all.insert(path.to_path_buf(), (s, v)),
             None => all.remove(path),
         };

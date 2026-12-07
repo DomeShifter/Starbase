@@ -733,6 +733,33 @@ enum Side {
     Some(SideGen),
 }
 
+/// Map files a read of which failed (not "missing": an I/O error, too many open files, a
+/// network share reconnecting) since this server last wrote them whole. The empty map such a read
+/// gives is never kept in memory, and the next whole write is checked against the file
+/// ([`Store::write_json`]): card 276 re-review N1.
+static READ_FAILED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: the next read of this file fails once, as a network share blip does.
+    static FAIL_READ: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A read of `path` failed since the last whole write: its map is not kept in memory (snap.rs).
+fn read_failed(path: &Path) -> bool {
+    READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
+}
+
+/// `fs::read`, with the test hook above.
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if FAIL_READ.with(|f| f.borrow().as_deref() == Some(path)) {
+        FAIL_READ.with(|f| f.borrow_mut().take());
+        return Err(io::Error::other("injected read failure"));
+    }
+    fs::read(path)
+}
+
 /// A whole file's identity: its length and FNV-1a hash (stable across Rust versions).
 fn mark(bytes: &[u8]) -> (u64, u64) {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
@@ -775,7 +802,7 @@ fn write_side(path: &Path, s: &SideGen) -> io::Result<()> {
     }
     let tmp = beside(path, ".gen.tmp");
     write_synced(&tmp, text.as_bytes())?;
-    fs::rename(&tmp, beside(path, ".gen"))
+    fs::rename(&tmp, beside(path, ".gen")).inspect_err(|_| remove_any(&tmp))
 }
 
 /// Moves the next generation on, keeping what is trusted (tests: a crash before the rename).
@@ -803,9 +830,11 @@ fn event(_e: &'static str) {
 /// file still in the page cache can leave an empty file after a power cut).
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
     use std::io::Write;
-    let mut f = fs::File::create(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()?;
+    let done = fs::File::create(path).and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()));
+    if let Err(e) = done {
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
     event("sync tmp");
     Ok(())
 }
@@ -1036,7 +1065,18 @@ impl Store {
             _ => None,
         };
         let exists = fs::symlink_metadata(path).is_ok();
-        let mut bytes = fs::read(path).unwrap_or_default();
+        let failed = |why: &io::Error| {
+            eprintln!("Could not read {} ({why}): treated as unreadable, not as empty.", path.display());
+            READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            // A copy stamped before this read no longer matches: the empty map is never kept.
+            snap::changed(path);
+            Loaded { map: Map::new(), bytes: Vec::new(), trusted: false, upper: 0, refused: true }
+        };
+        let mut bytes = match read_file(path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return failed(&e),
+        };
         let mut map = parse(&bytes);
         let side = read_side(path);
         let journaled = !matches!(side, Side::None);
@@ -1055,6 +1095,7 @@ impl Store {
                 path.display()
             );
             REFUSED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+            snap::changed(path);
             return Loaded { map: Map::new(), bytes, trusted: false, upper: 0, refused: true };
         }
         REFUSED.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
@@ -1073,7 +1114,11 @@ impl Store {
                 if g < file_gen || g > upper {
                     continue;
                 }
-                let Ok(j) = fs::read(&j) else { continue };
+                let j = match read_file(&j) {
+                    Ok(j) => j,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                    Err(e) => return failed(&e),
+                };
                 for line in j.split(|b| *b == b'\n') {
                     // A line cut short by a crash mid-write is skipped; the next line starts clean.
                     if let Ok(Value::Array(kv)) = serde_json::from_slice::<Value>(line)
@@ -1147,7 +1192,7 @@ impl Store {
             let tmp = beside(path, ".tmp");
             write_synced(&tmp, &bytes)?;
             snap::forget(path);
-            fs::rename(&tmp, path)?;
+            fs::rename(&tmp, path).inspect_err(|_| remove_any(&tmp))?;
             sync_dir(&self.meta());
             snap::changed(path);
         }
@@ -1211,9 +1256,30 @@ impl Store {
 
     fn write_json(&self, path: &Path, data: &Value) -> io::Result<()> {
         fs::create_dir_all(self.meta())?;
-        // Refused earlier: only once it reads cleanly again (mended by hand).
+        // Refused earlier: only once it reads cleanly again (mended by hand). The copy in memory
+        // is dropped, so the caller's next try starts from the file.
         if REFUSED.lock().unwrap_or_else(|e| e.into_inner()).contains(path) && self.load_full(path).refused {
+            snap::forget(path);
             return Err(io::Error::other(format!("{} is damaged with journal lines beside it; refusing to overwrite it", path.display())));
+        }
+        // A read of it failed since the last whole write: `data` may have been built from the
+        // empty map that read gave. The file must read now, and a map may not shrink below half.
+        if READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).remove(path) {
+            snap::forget(path);
+            let now = self.load_full(path);
+            if now.refused {
+                return Err(io::Error::other(format!("{} could not be read; not writing over it", path.display())));
+            }
+            if let Value::Object(m) = data
+                && m.len() < now.map.len() / 2
+            {
+                return Err(io::Error::other(format!(
+                    "refusing to shrink {} from {} to {} entries right after a failed read",
+                    path.display(),
+                    now.map.len(),
+                    m.len()
+                )));
+            }
         }
         let tmp = beside(path, ".tmp");
         // A journaled map (card 276) records its generation inside the file, so the file and the
@@ -1236,6 +1302,12 @@ impl Store {
         };
         let bytes = bytes.unwrap_or_default();
         write_synced(&tmp, &bytes)?;
+        // From here an error leaves no `.tmp` behind (a later load could take it for a whole
+        // write a crash cut off).
+        let undo = |e: io::Error| {
+            remove_any(&tmp);
+            e
+        };
         // Lines from now on go to generation n+1, and `.gen` vouches for both the old file and
         // the new one ([`Self::load_full`] replays from either's generation on), so a crash
         // between here and the rename loses no line.
@@ -1245,12 +1317,12 @@ impl Store {
                 trusted.push(mark(&o.bytes));
             }
             trusted.push(mark(&bytes));
-            write_side(path, &SideGen { generation: n + 1, trusted })?;
+            write_side(path, &SideGen { generation: n + 1, trusted }).map_err(undo)?;
         }
         // Every saved setting (shares, Locked, extra folders, accounts, the id maps) may change
         // what someone may see: cached permission views built before it are not used again.
         snap::forget(path);
-        fs::rename(&tmp, path)?;
+        fs::rename(&tmp, path).map_err(undo)?;
         event("rename");
         // The rename is on disk before any journal goes.
         sync_dir(&self.meta());
@@ -1293,7 +1365,7 @@ impl Store {
             let tmp = beside(&path, ".tmp");
             write_synced(&tmp, &serde_json::to_vec_pretty(&Value::Object(old.map.clone()))?)?;
             snap::forget(&path);
-            fs::rename(&tmp, &path)?;
+            fs::rename(&tmp, &path).inspect_err(|_| remove_any(&tmp))?;
             sync_dir(&self.meta());
             snap::changed(&path);
             #[cfg(test)]

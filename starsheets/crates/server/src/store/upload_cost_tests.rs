@@ -542,3 +542,50 @@ fn a_line_after_the_stop_fold_is_written_whole() {
     assert!(raw.contains_key(&id) && raw.get(GEN_KEY).is_none());
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Re-review N1: one read of the id list fails (a network share blip). The empty map it gave is
+/// not kept, and a whole write built on it (a move, a rename) is refused: every id survives.
+#[test]
+fn a_failed_read_of_the_id_list_never_replaces_it_with_an_empty_one() {
+    let (dir, store) = big(1_000);
+    let path = store.index_path();
+    let ids: Vec<String> = (0..20).map(|i| upload(&store, &format!("n{i}.txt"))).collect();
+    snap::forget(&path);
+    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.clone()));
+    assert!(store.index().is_empty(), "the injected failure reads as nothing");
+    // The empty copy was not kept: the next read is the real list.
+    assert_eq!(store.index().len(), 1_020);
+    // A whole write built on the failed read is refused.
+    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.clone()));
+    let empty = store.load_index();
+    assert!(store.save_index(&empty).is_err(), "an empty map went over the id list");
+    // A rename right after a failed read: refused or done, never losing ids.
+    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.clone()));
+    let q: HashMap<String, String> = [("name".to_string(), "renamed.txt".to_string())].into();
+    let _ = store.route("POST", &["files".into(), ids[0].clone(), "rename".into()], &q, None, b"");
+    snap::forget(&path);
+    let all = store.index();
+    assert!(all.len() >= 1_020 && ids.iter().all(|id| all.contains_key(id)), "ids lost: {}", all.len());
+    // Once the list reads again, a rename works.
+    let r = store.route("POST", &["files".into(), ids[1].clone(), "rename".into()], &q, None, b"");
+    assert!(r.is_ok(), "rename after the blip: {:?}", r.map(|_| ()));
+    snap::forget(&path);
+    assert!(store.index().len() >= 1_020);
+    let raw = store.load_json(&path);
+    assert!(ids.iter().all(|id| raw.contains_key(id)));
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Re-review N2: a whole write that fails after its `.tmp` was written leaves no `.tmp`.
+#[test]
+fn a_failed_whole_write_leaves_no_tmp() {
+    let (dir, store, path) = fresh("n2");
+    store.append_json(&path, "X", &json!("A")).unwrap();
+    // The rename fails: a folder with something in it sits where the file goes.
+    fs::create_dir_all(path.join("x")).unwrap();
+    assert!(store.save_json_unrelated(&path, &json!({"X": "B"})).is_err());
+    assert!(!beside(&path, ".tmp").exists(), "a .tmp was left behind");
+    assert!(store.fold_journals().is_err() || !beside(&path, ".tmp").exists());
+    assert!(!beside(&path, ".tmp").exists());
+    let _ = fs::remove_dir_all(dir);
+}
