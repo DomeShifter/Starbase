@@ -17,6 +17,8 @@ use crate::note::{Block, Kind, Note, Run, Style};
 pub mod format;
 #[path = "link.rs"]
 pub mod link;
+#[path = "paste.rs"]
+pub mod paste;
 #[path = "toolbar.rs"]
 pub mod toolbar;
 use crate::ui::Look;
@@ -856,10 +858,15 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                     changed = true;
                 }
                 egui::Event::Paste(t) if !t.is_empty() => {
-                    // Slice 2: pasted text goes in exactly as it is (rich paste is slice 5).
+                    // Slice 5: web/mail/Docs HTML keeps its look (allowlist); text without HTML goes in exactly as it is.
+                    let rich = paste::take_html(&t).map(|h| crate::note::html::blocks_from_html(&h)).filter(|b| !b.is_empty());
                     st.history.record(&st.note, st.caret, st.anchor, false);
                     let url = t.trim();
-                    if sel_now && st.caret.block == st.anchor.block && safe_url_token(url) {
+                    if let Some(blocks) = rich {
+                        let at = delete_range(&mut st.note, st.anchor, st.caret);
+                        st.caret = paste::paste_blocks(&mut st.note, at, blocks);
+                        st.anchor = st.caret;
+                    } else if sel_now && st.caret.block == st.anchor.block && safe_url_token(url) {
                         // A web address pasted over selected words makes them a link (one undo step).
                         link::set_link(&mut st.note, st.anchor, st.caret, url);
                     } else {
@@ -871,7 +878,9 @@ pub fn rich_note_edit(ui: &mut Ui, salt: &str, src: &mut String, look: &Look, hi
                     changed = true;
                 }
                 egui::Event::Copy | egui::Event::Cut if st.caret != st.anchor => {
-                    ui.ctx().copy_text(text_between(&st.note, st.anchor, st.caret));
+                    let (text, html) = paste::copy_forms(&paste::slice(&st.note, st.anchor, st.caret), &text_between(&st.note, st.anchor, st.caret));
+                    ui.ctx().copy_text(text.clone());
+                    paste::set_copy(&text, &html);
                     if matches!(ev, egui::Event::Cut) {
                         st.history.record(&st.note, st.caret, st.anchor, false);
                         st.caret = delete_range(&mut st.note, st.anchor, st.caret);

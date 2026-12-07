@@ -136,11 +136,7 @@ fn google_docs_sample() {
 <ul style="margin-top:0;"><li dir="ltr" style="list-style-type:disc;"><p dir="ltr" role="presentation"><span style="font-size:11pt;">Pack bags</span></p></li><li dir="ltr"><p dir="ltr"><span>Book <a href="https://example.com/ferry" style="text-decoration:none"><span style="color:#1155cc;text-decoration:underline;">ferry</span></a></span></p></li></ul>
 <img src="https://lh3.googleusercontent.com/x" width="10"></b>"#;
     let out = md(h);
-    same!(
-        out,
-        "# Trip plan\n**Bold start** then plain, *italic*~~ struck~~\n\n- Pack bags\n- Book [ferry](https://example.com/ferry)"
-            .replace("\n**Bold", "\n\n**Bold")
-    );
+    same!(out, "# Trip plan\n**Bold start** then plain, *italic* ~~struck~~\n\n- Pack bags\n- Book [ferry](https://example.com/ferry)");
 }
 
 #[test]
