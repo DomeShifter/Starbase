@@ -357,7 +357,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
     let mut close_rect = Rect::NOTHING;
     let mut keep_focus: Vec<egui::Id> = Vec::new();
-    let modal = egui::Modal::new(egui::Id::new("starbase_new_dialog")).frame(frame).backdrop_color(super::scrim()).show(ctx, |ui| {
+    let modal = egui::Modal::new(egui::Id::unique("starbase_new_dialog")).frame(frame).backdrop_color(super::scrim()).show(ctx, |ui| {
         ui.set_width(inner_w);
         if narrow {
             ui.set_min_height(screen.height() - 2.0 * pad);
@@ -488,7 +488,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
             });
         });
         // ✕ last in Tab order.
-        let x = ui.interact(close_rect, ui.id().with("new_close"), Sense::click());
+        let x = ui.interact(close_rect, ui.scope_id().with("new_close"), Sense::click());
         x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !creating, "Close"));
         if let Some(img) = icon("close", look.dim) {
             img.paint_at(ui, Rect::from_center_size(close_rect.center(), vec2(20.0, 20.0)));
