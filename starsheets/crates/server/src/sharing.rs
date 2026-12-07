@@ -215,6 +215,7 @@ pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
 
 /// Notebook shares (card 311). The record is {people, link, owner}: `owner` = the account whose
 /// Notes store holds the notebook, written by the server when the notebook is shared.
+#[cfg(test)]
 pub fn notebook_owner(store: &Store, id: &str) -> Option<String> {
     load(store).get("notebooks")?.get(id)?.get("owner")?.as_str().map(str::to_string)
 }
