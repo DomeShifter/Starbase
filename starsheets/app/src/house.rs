@@ -43,8 +43,6 @@ pub const CAPS: f32 = d::text::CAPS;
 pub const GREEN: Color32 = rgb(d::house::GREEN);
 /// Google's blue: the Share dialog's buttons and Starbase Drive's accent (as in Starbase Docs).
 pub const BLUE: Color32 = rgb(d::house::BLUE);
-/// The soft blue behind a selected item (a chosen list row, a picked chip).
-pub const SELECTED: Color32 = rgb(d::house::SELECTED);
 /// The scroll bar handle (and egui's resting widget fill outside forms).
 pub const SCROLL_HANDLE: Color32 = rgb(d::house::SCROLL_HANDLE);
 /// The scroll bar handle and resting widget fill in the dark look (Photos), dark enough that a
