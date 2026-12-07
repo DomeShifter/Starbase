@@ -181,6 +181,12 @@ mod tests {
         }
     }
 
+    fn shell_started() -> crate::shell::Shell {
+        let mut s = crate::shell::Shell::default();
+        s.started = true;
+        s
+    }
+
     /// Card 308: a formula that can't be read is typed in, Enter keeps it (no warning box), the
     /// cell shows #ERROR!, and hovering it gives the reason.
     #[test]
@@ -198,7 +204,7 @@ mod tests {
                 }
                 tip.ui(app, ui.ctx());
             },
-            (app, crate::shell::Shell { started: true, ..Default::default() }, Default::default(), ErrorTip),
+            (app, shell_started(), Default::default(), ErrorTip),
         );
         h.run();
         let a1 = CellRef::parse("B2").unwrap();
