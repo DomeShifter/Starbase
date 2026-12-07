@@ -158,7 +158,8 @@ impl ShareDialog {
             ui.horizontal(|ui| {
                 let mut url = p.now.url.clone();
                 let w = (ui.available_width() - 72.0 - space::S).max(80.0);
-                ui.add_sized(vec2(w, 28.0), egui::TextEdit::singleline(&mut url));
+                let field = ui.add_sized(vec2(w, 28.0), egui::TextEdit::singleline(&mut url));
+                ui.ctx().accesskit_node_builder(field.id, |node| node.set_label("Public link address"));
                 let c = ui.add(secondary_button(look, "Copy"));
                 out.copy_public = Some(c.rect);
                 if c.clicked() {
