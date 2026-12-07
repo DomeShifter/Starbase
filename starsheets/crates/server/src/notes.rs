@@ -69,6 +69,9 @@ fn unavailable() -> Answer {
 pub static CLOCK_SHIFT: std::sync::Mutex<Vec<(PathBuf, i64)>> = std::sync::Mutex::new(Vec::new());
 #[cfg(test)]
 pub static CRASH_BEFORE_RENAME: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Folders where a delete stops after the file moved into the Bin, before the index is saved.
+#[cfg(test)]
+pub static CRASH_AFTER_BIN_MOVE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Server time in seconds (tests can move it for one notebook folder).
 #[allow(unused_variables)]
@@ -268,7 +271,15 @@ fn display_name(raw: Option<&str>) -> String {
 }
 
 fn file_name(name: &str, id: &str) -> String {
-    let stem: String = name.chars().take(100).collect();
+    // Cut by characters AND bytes (a disk name holds 255 bytes; the " – <id>.notes" ending needs ~25).
+    let mut stem = String::new();
+    for c in name.chars().take(100) {
+        if stem.len() + c.len_utf8() > 200 {
+            break;
+        }
+        stem.push(c);
+    }
+    let stem = stem.trim_end_matches(|c| c == '.' || c == ' ');
     format!("{stem} – {id}.notes")
 }
 
@@ -479,15 +490,13 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
         (["bin"], "DELETE") => {
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
             let ids: Vec<String> = items(&mut bin).keys().cloned().collect();
-            // Confirmed with the count the person was shown: anything binned since then stays.
-            if q.get("count").and_then(|c| c.parse::<usize>().ok()) != Some(ids.len()) {
-                return Answer {
-                    code: 409,
-                    json: json!({ "error": "The Bin changed. Look again before emptying it.", "count": ids.len() }),
-                    bytes: None,
-                    etag: None,
-                };
+            // Only the keys the person was shown (`?ids=a,b`): anything binned since then stays.
+            let Some(shown) = q.get("ids") else { return bad(400, "Say which items to delete (ids=...).") };
+            let shown: Vec<&str> = shown.split(',').filter(|s| !s.is_empty()).collect();
+            if shown.iter().any(|s| !valid_id(s)) {
+                return bad(400, "Which item? Use its key from the Bin list.");
             }
+            let ids: Vec<String> = ids.into_iter().filter(|id| shown.contains(&id.as_str())).collect();
             for id in &ids {
                 if pl.bin.join(format!("{id}.notes")).is_file()
                     && let Err(e) = forget(&pl, &mut bin, id)
@@ -511,12 +520,16 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             }
             match (rest, m) {
                 (["restore"], "POST") => {
-                    let Some((mut ix, _)) = joined(&pl) else { return unavailable() };
-                    if ix.notebooks.contains_key(*key) {
+                    let Some((mut ix, files)) = joined(&pl) else { return unavailable() };
+                    // An index entry whose file is gone (a delete that stopped after the move) is
+                    // replaced; one whose file is there means it is already back.
+                    if let Some(e) = ix.notebooks.get(*key)
+                        && files.iter().any(|f| Some(f.as_str()) == e.get("file").and_then(Value::as_str))
+                    {
                         return bad(409, "That notebook is already back.");
                     }
                     let rec = items(&mut bin)[*key].clone();
-                    let name = unique(&display_name(rec.get("name").and_then(Value::as_str)), &names(&ix, ""));
+                    let name = unique(&display_name(rec.get("name").and_then(Value::as_str)), &names(&ix, key));
                     let old = rec.get("file").and_then(Value::as_str).unwrap_or("");
                     let free = |f: &str| !f.is_empty() && !f.contains('/') && !f.starts_with('.') && fs::symlink_metadata(pl.dir.join(f)).is_err();
                     let file = if free(old) { old.to_string() } else { file_name(&name, key) };
@@ -626,6 +639,10 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     }
                     if let Err(e) = fs::rename(&full, &item) {
                         return io_err(e);
+                    }
+                    #[cfg(test)]
+                    if CRASH_AFTER_BIN_MOVE.lock().unwrap().iter().any(|d| *d == pl.dir) {
+                        return bad(500, "crash after the move (test)");
                     }
                     ix.notebooks.remove(*id);
                     if let Err(e) = save_index(&pl, &ix) {
