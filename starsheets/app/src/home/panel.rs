@@ -316,17 +316,14 @@ impl Home {
                         ui.add_space(house::S);
                     };
                     if share.link != "none" {
-                        let sub = format!("{} · needs an account here", role_word(&share.link));
+                        let mut sub = format!("{} · needs an account here", role_word(&share.link));
+                        if let Some(on) = shared_on(&share.link_since) {
+                            sub = format!("{sub} · {on}");
+                        }
                         link_row(ui, "Anyone signed in with the link", sub, "sharing:linkoff", ShareAct::LinkOff);
                     }
                     if share.public {
-                        link_row(
-                            ui,
-                            "Public link",
-                            "Anyone on the internet with the address · no sign-in".into(),
-                            "sharing:publicoff",
-                            ShareAct::PublicOff,
-                        );
+                        link_row(ui, "Public link", public_sub(share), "sharing:publicoff", ShareAct::PublicOff);
                     }
                     if !share.people.is_empty() {
                         heading(ui, &format!("People ({})", share.people.len()));
@@ -337,8 +334,13 @@ impl Home {
                         ui.horizontal(|ui| {
                             starbase_design::ui::avatar(ui, &name, "", 28.0);
                             let room = (ui.available_width() - ROW_BUTTON).max(ROW_BUTTON);
-                            ui.allocate_ui_with_layout(vec2(room, 28.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let on = share.since.get(u).and_then(|d| shared_on(d));
+                            ui.allocate_ui_with_layout(vec2(room, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(RichText::new(&name).size(house::BODY).color(theme::text())).truncate());
+                                // Only when the server recorded it: older shares show nothing here.
+                                if let Some(on) = on {
+                                    ui.add(egui::Label::new(RichText::new(on).size(house::NOTE).color(theme::text_dim())).truncate());
+                                }
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if !may {
@@ -413,6 +415,26 @@ impl Home {
     }
 }
 
+/// "Shared 4 Dec", or None when the day was never recorded.
+fn shared_on(day: &str) -> Option<String> {
+    let d = starbase_design::ui::version_client::iso_day_words(day);
+    (!d.is_empty()).then(|| format!("Shared {d}"))
+}
+
+/// The public link's line: who can open it, when it was made and when it ends.
+fn public_sub(share: &MyShare) -> String {
+    use starbase_design::ui::version_client::iso_day_words as words;
+    let mut s = String::from("Anyone on the internet with the address · no sign-in");
+    if let Some(on) = shared_on(&share.public_since) {
+        s = format!("{s} · {on}");
+    }
+    let ends = words(&share.public_ends);
+    if !ends.is_empty() {
+        s = format!("{s} · Link ends {ends}");
+    }
+    s
+}
+
 fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(house::S);
     ui.label(RichText::new(text).size(house::BODY).strong().color(theme::text()));
@@ -425,7 +447,12 @@ mod tests {
     use serde_json::json;
 
     fn share() -> MyShare {
-        MyShare { people: vec![("sam".into(), "edit".into()), ("ann".into(), "view".into())], link: "view".into(), public: true }
+        MyShare {
+            people: vec![("sam".into(), "edit".into()), ("ann".into(), "view".into())],
+            link: "view".into(),
+            public: true,
+            ..Default::default()
+        }
     }
 
     /// Every role for a person: only that person is sent, and Undo sends their old role back.
@@ -482,6 +509,42 @@ mod tests {
             let r = r.unwrap_or_else(|| panic!("{t} drawn"));
             assert!(r.left() >= 0.0 && r.right() <= W, "{t} at {r:?} is outside the {W} px panel");
         }
+    }
+
+    /// kittest (card 237): the Sharing tab says when each person, the link and the public link
+    /// were shared and when the public link ends; an older share with no dates shows no date.
+    #[test]
+    fn kittest_sharing_tab_shows_shared_and_link_end_dates() {
+        use egui_kittest::kittest::Queryable;
+        let draw = |share: MyShare| {
+            let mut home = Home::default();
+            home.files = vec![FileRow { id: "f1".into(), name: "plan.txt".into(), folder: "ada".into(), ..Default::default() }];
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(420.0, 600.0)).build_ui_state(
+                move |ui, home: &mut Home| {
+                    ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+                    home.sharing_tab(ui, &Item::File("f1".into()), "f1", &share, true, &mut None);
+                },
+                home,
+            );
+            h.run();
+            h
+        };
+        let dated = MyShare {
+            since: [("sam".to_string(), "2020-12-04".to_string())].into(),
+            link_since: "2021-01-02".into(),
+            public_since: "2022-03-09".into(),
+            public_ends: "2099-12-31".into(),
+            ..share()
+        };
+        let h = draw(dated);
+        h.get_by_label("Shared 4 Dec 2020");
+        h.get_by_label_contains("Shared 2 Jan 2021");
+        h.get_by_label_contains("Shared 9 Mar 2022");
+        h.get_by_label_contains("Link ends 31 Dec 2099");
+        assert_eq!(h.query_all_by_label_contains("Shared ").count(), 3, "ann has no recorded date: nothing is shown for her");
+        let h = draw(share());
+        assert_eq!(h.query_all_by_label_contains("Shared ").count(), 0, "an old share shows no made-up date");
+        assert_eq!(h.query_all_by_label_contains("Link ends").count(), 0);
     }
 
     #[test]

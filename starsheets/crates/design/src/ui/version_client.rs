@@ -420,6 +420,23 @@ fn when_at(secs: i64, now: i64) -> String {
     if y == local(now).0 { format!("{d} {month}, {h:02}:{mi:02}") } else { format!("{d} {month} {y}, {h:02}:{mi:02}") }
 }
 
+/// A server day ("2026-12-04") as "4 Dec", with the year too when it isn't this one ("4 Dec 2025").
+/// Empty when the day is not there or not a date: callers show nothing, never a guess (card 237).
+pub fn iso_day_words(iso: &str) -> String {
+    iso_day_words_at(iso, local(now()).0)
+}
+
+pub fn iso_day_words_at(iso: &str, this_year: i64) -> String {
+    let mut it = iso.split('-').map(|p| p.parse::<i64>().ok());
+    let (Some(Some(y)), Some(Some(m)), Some(Some(d)), None) = (it.next(), it.next(), it.next(), it.next()) else { return String::new() };
+    let Some(month) = usize::try_from(m - 1).ok().and_then(|i| MONTHS.get(i)) else { return String::new() };
+    if !(1..=31).contains(&d) {
+        return String::new();
+    }
+    let month = &month[..3];
+    if y == this_year { format!("{d} {month}") } else { format!("{d} {month} {y}") }
+}
+
 /// The heading a version is grouped under: "Today", "Yesterday", else its month ("November 2026").
 pub fn day_heading(secs: i64, now: i64) -> String {
     let day = |s: i64| {

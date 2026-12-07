@@ -243,8 +243,12 @@ async fn shared_downloads_leave_the_location_out() {
     });
     let folder = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
     let share = |keep: bool| {
-        sharing::set(&app.store, sharing::Item::Folder(&folder), &sharing::Share { people: vec![], link: sharing::Role::View, keep_location: keep })
-            .unwrap()
+        sharing::set(
+            &app.store,
+            sharing::Item::Folder(&folder),
+            &sharing::Share { people: vec![], link: sharing::Role::View, keep_location: keep, ..Default::default() },
+        )
+        .unwrap()
     };
     let (a, b) = (&ids["ann/Trip/a.jpg"], &ids["ann/Trip/b.png"]);
     let gps = |bytes: &[u8]| {
