@@ -2215,6 +2215,7 @@ impl Store {
     /// store lock for minutes and could fill the server's disk). The record is written BEFORE
     /// the move: a crash can leave a record without an item (dropped later), never an item
     /// without a record. The one-item call of [`Self::to_bin_many`].
+    #[cfg(test)]
     fn to_bin(&self, relpath: &str, index: &mut Index) -> io::Result<String> {
         self.to_bin_by(relpath, index, "")
     }
@@ -2232,6 +2233,7 @@ impl Store {
     /// folders.json are saved once each. So the permission count moves 3 times per chunk, not
     /// 3 times per item. Each item keeps its own Bin record: one can be restored on its own.
     /// An item inside another item of the same call is refused (it goes with its folder).
+    #[cfg(test)]
     fn to_bin_many(&self, relpaths: &[String], index: &mut Index) -> Vec<io::Result<String>> {
         self.to_bin_many_by(relpaths, index, "")
     }
@@ -2375,6 +2377,7 @@ impl Store {
 
     /// The bin's name for what was just binned, and whose bin it is: an Undo puts it back with
     /// `POST /api/bin/restore?name=…&expect=<original>&exact=1`.
+    #[cfg(test)]
     fn binned(&self, relpath: &str, name: String) -> Value {
         self.binned_for(relpath, name, "", &std::cell::OnceCell::new())
     }
