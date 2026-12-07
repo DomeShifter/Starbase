@@ -18,17 +18,17 @@ fn tmp() -> PathBuf {
 
 /// A NAS file without `serverino` (production): no usable inode.
 fn fp(size: u64, mtime: i64, quick: &str) -> Fingerprint {
-    Fingerprint { size, mtime, inode: Some(7), real_inode: false, dev: Some(1), born: None, quick: Some(quick.into()) }
+    Fingerprint { size, mtime: Some(mtime), inode: Some(7), real_inode: false, dev: Some(1), born: None, quick: Some(quick.into()) }
 }
 
 /// A real-inode file on device `dev`, born at `born`.
 fn real_fp(inode: u64, dev: u64, born: Option<i64>, size: u64, quick: &str) -> Fingerprint {
-    Fingerprint { size, mtime: T0, inode: Some(inode), real_inode: true, dev: Some(dev), born, quick: Some(quick.into()) }
+    Fingerprint { size, mtime: Some(T0), inode: Some(inode), real_inode: true, dev: Some(dev), born, quick: Some(quick.into()) }
 }
 
 /// One missing file on its own (callers always go through `match_all`).
 fn match_file(m: &Missing, cands: &[Candidate]) -> Verdict {
-    match_all(std::slice::from_ref(m), cands).remove(0)
+    match_all(std::slice::from_ref(m), &[], cands).remove(0)
 }
 
 fn missing(path: &str, fp: Fingerprint) -> Missing {
@@ -36,7 +36,7 @@ fn missing(path: &str, fp: Fingerprint) -> Missing {
 }
 
 fn cand(path: &str, appeared: i64, fp: Fingerprint) -> Candidate {
-    Candidate { owner: "ann".into(), path: path.into(), appeared, same_pass: false, anchored: false, fp }
+    Candidate { owner: "ann".into(), path: path.into(), appeared: Some(appeared), same_pass: false, anchored: false, fp }
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn fingerprint_record_round_trips_and_reads_old_records() {
 
 fn folder(path: &str, kids: &[&str]) -> FolderSeen {
     let children: BTreeSet<String> = kids.iter().map(|k| k.to_string()).collect();
-    FolderSeen { owner: "ann".into(), path: path.into(), children, appeared: T0 + 30, ..Default::default() }
+    FolderSeen { owner: "ann".into(), path: path.into(), children, appeared: Some(T0 + 30), ..Default::default() }
 }
 
 fn gone_folder(path: &str, kids: &[&str]) -> MissingFolder {
@@ -283,18 +283,18 @@ fn folders_follow_the_time_window() {
     // never takes a deleted folder's identity.
     let old = gone_folder("Work/Projects", &["a", "b", "c", "d", "e"]);
     let mut backup = folder("Backup/Projects", &["a", "b", "c", "d", "e"]);
-    backup.appeared = T0 - 3 * 365 * 86_400;
+    backup.appeared = Some(T0 - 3 * 365 * 86_400);
     assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::NotFound(Why::NoneSure));
-    backup.appeared = T0 - WINDOW_SECS - 1;
+    backup.appeared = Some(T0 - WINDOW_SECS - 1);
     assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::NotFound(Why::NoneSure));
-    backup.appeared = T0 + WINDOW_SECS + 1;
+    backup.appeared = Some(T0 + WINDOW_SECS + 1);
     assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::NotFound(Why::NoneSure));
-    backup.appeared = T0 + WINDOW_SECS;
+    backup.appeared = Some(T0 + WINDOW_SECS);
     assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::Same(0));
     // Adopted files do not lift the window either.
     let mut moved = folder("Z/Anything", &["a", "b", "c"]);
     adopt(&mut moved, &["a", "b", "c"]);
-    moved.appeared = T0 - 7200;
+    moved.appeared = Some(T0 - 7200);
     assert_eq!(match_folder(&old, &[moved]), Verdict::NotFound(Why::NoneSure));
 }
 
@@ -331,10 +331,37 @@ fn reused_inode_never_matches() {
     assert_eq!(match_file(&m, &[cand("B/Budget.xlsx", T0 + 20, real_fp(9, 3, None, 60_000, "h2"))]), Verdict::NotFound(Why::NoneSure));
 }
 
+/// A folder for disk tests that is not tmpfs (tmpfs never reuses an inode number, so a reuse
+/// test there proves nothing). `None` when only tmpfs is at hand.
+#[cfg(target_os = "linux")]
+fn disk_dir() -> Option<PathBuf> {
+    const TMPFS_MAGIC: u64 = 0x0102_1994;
+    let is_tmpfs = |d: &std::path::Path| {
+        let c = std::ffi::CString::new(d.as_os_str().as_encoded_bytes()).unwrap();
+        let mut st: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: c is a valid C string and st a properly sized out-parameter.
+        unsafe { libc::statfs(c.as_ptr(), &mut st) == 0 && st.f_type as u64 == TMPFS_MAGIC }
+    };
+    for base in [std::env::temp_dir(), std::env::current_dir().ok()?] {
+        if !is_tmpfs(&base) {
+            let dir = base.join(format!(".c177-identity-{}", random_hex(6)));
+            if fs::create_dir_all(&dir).is_ok() {
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn reused_inode_on_this_disk_is_told_apart() {
-    // The same on a real file system: delete, create, and see whether the number came back.
-    let dir = tmp();
+    // Review of #668: delete a file, create files until the file system really hands the same
+    // inode number out again (checked), and see that the new file is not taken for the old one.
+    let Some(dir) = disk_dir() else {
+        eprintln!("SKIP: only tmpfs here, inode numbers are never reused");
+        return;
+    };
     let a = dir.join("Budget.xlsx");
     fs::write(&a, b"").unwrap();
     let old = Fingerprint::stat(&a, true).unwrap();
@@ -346,10 +373,22 @@ fn reused_inode_on_this_disk_is_told_apart() {
     assert_eq!(match_file(&m, &[cand("A/Budget 2.xlsx", T0 + 5, renamed)]), want);
     fs::remove_file(dir.join("Budget 2.xlsx")).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
-    let b = dir.join("Notes.docx");
-    fs::write(&b, b"").unwrap();
-    let new = Fingerprint::stat(&b, true).unwrap();
-    eprintln!("inode reused: {}, btime known: {}", old.inode == new.inode, old.born.is_some());
+    let mut reused = None;
+    for i in 0..64 {
+        let b = dir.join(format!("Notes {i}.docx"));
+        fs::write(&b, b"").unwrap();
+        let new = Fingerprint::stat(&b, true).unwrap();
+        if new.inode == old.inode {
+            reused = Some(new);
+            break;
+        }
+    }
+    let Some(new) = reused else {
+        let _ = fs::remove_dir_all(&dir);
+        eprintln!("SKIP: this file system did not reuse the inode number in 64 tries");
+        return;
+    };
+    assert_eq!((new.inode, new.dev), (old.inode, old.dev), "the number really was reused");
     assert_eq!(match_file(&m, &[cand("A/Notes.docx", T0 + 5, new)]), Verdict::NotFound(Why::NoneSure));
     let _ = fs::remove_dir_all(&dir);
 }
@@ -378,12 +417,12 @@ fn one_candidate_wanted_by_two_missing_files_is_a_tie() {
     let mut b = missing("B/Plan.xlsx", fp(9_000, T0, "h"));
     b.id = "e5f6".into();
     let c = cand("C/Plan.xlsx", T0 + 10, fp(9_000, T0, "h"));
-    assert_eq!(match_all(&[a.clone(), b.clone()], std::slice::from_ref(&c)), vec![Verdict::NotFound(Why::Tie); 2]);
+    assert_eq!(match_all(&[a.clone(), b.clone()], &[], std::slice::from_ref(&c)), vec![Verdict::NotFound(Why::Tie); 2]);
     // A different file alongside is still matched to its own missing item.
     let mut other = missing("A/Other.xlsx", fp(70_000, T0, "o"));
     other.id = "0707".into();
     let oc = cand("C/Other.xlsx", T0 + 10, fp(70_000, T0, "o"));
-    assert_eq!(match_all(&[a, other, b], &[c, oc]), vec![Verdict::NotFound(Why::Tie), Verdict::Same(1), Verdict::NotFound(Why::Tie)]);
+    assert_eq!(match_all(&[a, other, b], &[], &[c, oc]), vec![Verdict::NotFound(Why::Tie), Verdict::Same(1), Verdict::NotFound(Why::Tie)]);
 }
 
 #[test]
@@ -392,4 +431,126 @@ fn early_edge_of_the_window() {
     let m = missing("A/Form.docx", fp(30_000, T0 - 999, "h"));
     assert_eq!(match_file(&m, &[cand("B/Form.docx", T0 - WINDOW_SECS - 1, fp(30_000, T0 - 999, "h"))]), Verdict::NotFound(Why::NoneSure));
     assert_eq!(match_file(&m, &[cand("B/Form.docx", T0 - WINDOW_SECS, fp(30_000, T0 - 999, "h"))]), Verdict::Same(0));
+}
+
+#[test]
+fn late_edge_of_the_window() {
+    // Review of #668: +600 s matches, +601 s does not (files).
+    let m = missing("A/Form.docx", fp(30_000, T0 - 999, "h"));
+    assert_eq!(match_file(&m, &[cand("B/Form.docx", T0 + WINDOW_SECS, fp(30_000, T0 - 999, "h"))]), Verdict::Same(0));
+    assert_eq!(match_file(&m, &[cand("B/Form.docx", T0 + WINDOW_SECS + 1, fp(30_000, T0 - 999, "h"))]), Verdict::NotFound(Why::NoneSure));
+}
+
+#[test]
+fn extreme_times_never_pass_the_window() {
+    // Review of #668: `(a - b).abs()` overflowed; abs_diff does not.
+    let mut m = missing("A/x.bin", fp(9_000, T0, "h"));
+    m.gone_since = i64::MIN;
+    assert_eq!(match_file(&m, &[cand("B/x.bin", i64::MAX, fp(9_000, T0, "h"))]), Verdict::NotFound(Why::NoneSure));
+    m.gone_since = i64::MAX;
+    assert_eq!(match_file(&m, &[cand("B/x.bin", i64::MIN, fp(9_000, T0, "h"))]), Verdict::NotFound(Why::NoneSure));
+}
+
+#[test]
+fn unknown_modified_time_never_counts_as_equal() {
+    // Review of #668: a time before 1970 is unknown, never 0.
+    let mut old = fp(9_000, 0, "h");
+    old.mtime = None;
+    let m = missing("A/x.bin", old.clone());
+    assert_eq!(match_file(&m, &[cand("B/x.bin", T0 + 10, old)]), Verdict::NotFound(Why::NoneSure));
+    let dir = tmp();
+    let p = dir.join("old.bin");
+    fs::write(&p, b"x").unwrap();
+    let f = fs::File::options().write(true).open(&p).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH - std::time::Duration::from_secs(100)).unwrap();
+    assert_eq!(Fingerprint::stat(&p, false).unwrap().mtime, None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unconfirmed_twin_makes_a_tie() {
+    // Blocker B1 of the second review: A/Plan.xlsx (shared with Bob) and S/Plan.xlsx (a server
+    // folder, shared with Carol) are identical. A is confirmed gone; S has had one "gone" answer
+    // (or its folder was never listed). C/Plan.xlsx appears: it may be S, so no match.
+    let a = missing("A/Plan.xlsx", fp(9_000, T0, "h"));
+    let s_twin = fp(9_000, T0, "h");
+    let c = cand("C/Plan.xlsx", T0 + 10, fp(9_000, T0, "h"));
+    assert_eq!(match_all(std::slice::from_ref(&a), std::slice::from_ref(&s_twin), std::slice::from_ref(&c)), vec![Verdict::NotFound(Why::Tie)]);
+    // Without the twin (S confirmed present) it is A.
+    assert_eq!(match_all(std::slice::from_ref(&a), &[], std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
+    // An unconfirmed item with other content changes nothing.
+    assert_eq!(match_all(std::slice::from_ref(&a), &[fp(9_000, T0, "other")], std::slice::from_ref(&c)), vec![Verdict::Same(0)]);
+}
+
+#[test]
+fn the_same_path_twice_is_not_a_tie() {
+    // Review of #668: a doubled candidate entry never blocks the match.
+    let m = missing("A/x.bin", fp(9_000, T0, "h"));
+    let c = cand("B/x.bin", T0 + 10, fp(9_000, T0, "h"));
+    assert_eq!(match_file(&m, &[c.clone(), c]), Verdict::Same(0));
+    let old = gone_folder("Work/Projects", &["a", "b", "c", "d", "e"]);
+    let f = folder("Archive/Projects", &["a", "b", "c", "d", "e"]);
+    assert_eq!(match_folder(&old, &[f.clone(), f]), Verdict::Same(0));
+}
+
+#[test]
+fn appeared_means_first_seen_in_a_folder_listed_before() {
+    // Threat T3: a server folder opened for the first time lists a months-old Budget.xlsx. Its
+    // appearance time is unknown (None), so it is never matched, not even in the same pass.
+    let m = missing("Money/Budget.xlsx", fp(50_000, T0 - 99, "h1"));
+    let mut c = cand("Server/Budget.xlsx", T0, fp(50_000, T0 - 99, "h1"));
+    c.appeared = None;
+    c.same_pass = true;
+    assert_eq!(match_file(&m, &[c]), Verdict::NotFound(Why::NoneSure));
+    // A rename seen by a later listing of a folder listed before: first seen now, same pass.
+    let mut r = cand("Money/Budget 2026.xlsx", T0 + 5, fp(50_000, T0 - 99, "h1"));
+    r.same_pass = true;
+    assert_eq!(match_file(&m, &[r]), Verdict::Same(0));
+    // Folders too.
+    let old = gone_folder("Work/Projects", &["a", "b", "c", "d", "e"]);
+    let mut f = folder("Server/Projects", &["a", "b", "c", "d", "e"]);
+    f.appeared = None;
+    f.same_pass = true;
+    assert_eq!(match_folder(&old, &[f]), Verdict::NotFound(Why::NoneSure));
+}
+
+#[test]
+fn folder_rule_b_needs_three_children_or_a_moved_file() {
+    // Review of #668: Clients/2024 with one child Invoice.pdf never matches Old/2024 on names.
+    let old = gone_folder("Clients/2024", &["Invoice.pdf"]);
+    assert_eq!(match_folder(&old, &[folder("Old/2024", &["Invoice.pdf"])]), Verdict::NotFound(Why::NoneSure));
+    let two = gone_folder("Clients/2024", &["a", "b"]);
+    assert_eq!(match_folder(&two, &[folder("Old/2024", &["a", "b"])]), Verdict::NotFound(Why::NoneSure));
+    // With the anchored file's id moved in, it is that folder.
+    let mut moved = folder("Old/2024", &["Invoice.pdf"]);
+    adopt(&mut moved, &["Invoice.pdf"]);
+    assert_eq!(match_folder(&old, &[moved]), Verdict::Same(0));
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_fifos_and_devices_are_refused() {
+    // Review of #668: a symlink candidate pointing at the moved file must not borrow its inode,
+    // device and birth time; a FIFO must not block; a device must not be read without limit.
+    let dir = tmp();
+    let real = dir.join("real.bin");
+    fs::write(&real, vec![3u8; 10_000]).unwrap();
+    let link = dir.join("link.bin");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(Fingerprint::stat(&link, true).is_err(), "symlink stat");
+    assert!(quick_hash(&link).is_err(), "symlink hash");
+    let fifo = dir.join("pipe");
+    let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: c is a valid C string.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    assert!(Fingerprint::stat(&fifo, true).is_err(), "fifo stat");
+    assert!(quick_hash(&fifo).is_err(), "fifo hash");
+    assert!(Fingerprint::stat(std::path::Path::new("/dev/zero"), true).is_err(), "device stat");
+    assert!(quick_hash(std::path::Path::new("/dev/zero")).is_err(), "device hash");
+    assert!(quick_hash(&dir).is_err(), "folder hash");
+    assert!(Fingerprint::stat(&dir, true).is_ok(), "folders are fine");
+    // The real file still works, and a link in the candidates never matches it.
+    let m = missing("A/real.bin", Fingerprint::stat(&real, true).unwrap());
+    assert_eq!(Fingerprint::stat(&real, true).unwrap().inode, m.fp.inode);
+    let _ = fs::remove_dir_all(&dir);
 }

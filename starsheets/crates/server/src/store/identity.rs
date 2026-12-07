@@ -13,10 +13,32 @@
 //!
 //! # Caller contract (step C part 2 must keep all of these; data review of PR #668)
 //!
-//! - **`appeared` is when the item really appeared**, not when Starbase first listed it. Server
-//!   folders are listed lazily: a months-old file in a folder opened for the first time is not
-//!   new. Where the real time is not known, pass the file's own birth or change time, never "now",
-//!   and never set `same_pass` for it. The same holds for [`FolderSeen::appeared`].
+//! - **`appeared` (one rule, threat T3):** the server's clock when Starbase first saw this path in
+//!   a listing, and ONLY if the folder it is in had been listed before without it (watcher, My
+//!   files walk, or an earlier lazy listing). Everything in a folder listed for the first time
+//!   gets `None`: there is no evidence of when it appeared, so it is never matched (a months-old
+//!   file in a server folder opened for the first time is not new). Never the file's own birth
+//!   time (a rename keeps it, so renames would be missed) or change time (chmod, xattr and DOS
+//!   attribute writes bump it, so an old copy would look new). `same_pass` is set only when that
+//!   same listing also saw the old path gone; it has no effect when `appeared` is `None`. The
+//!   same holds for [`FolderSeen::appeared`]. Cost: a file moved into a never-listed folder stays
+//!   missing until the user finds it (Find it, step E).
+//! - **Unconfirmed twins (blocker B1).** Pass to [`match_all`] the fingerprint of every OTHER
+//!   anchored item whose path is not confirmed present in this pass: one "gone" answer so far,
+//!   unknown, unavailable, or in a folder never listed. A candidate that also passes against one
+//!   of those is a tie: which of two identical files came back can't be known until the other one
+//!   is settled.
+//! - **No duplicate candidates.** Pass each path once; [`match_all`] and [`match_all_folders`]
+//!   also ignore later copies of the same owner + path, so a doubled entry never makes a tie.
+//! - **`real_inode` and `dev` from the live mount on every stat cycle.** `real_inode` comes from
+//!   the mount's options read at that moment (CIFS can switch `serverino` off by itself at run
+//!   time), never from config. `dev` is the raw `st_dev`, which a remount can change or give to
+//!   another mount: re-stat stored fingerprints after a remount. This fails safe: a changed
+//!   device makes the inode "can't tell" (content decides), and a reused device number can only
+//!   say "same" with an equal inode AND an equal birth time.
+//! - **Links and odd files.** [`Fingerprint::stat`] never follows a symlink and refuses anything
+//!   but a regular file or folder; [`quick_hash`] refuses a final symlink, FIFO or device and reads
+//!   at most 128 KiB. Walkers still check every folder they enter for links themselves.
 //! - **Every candidate in one call.** [`match_all`] / [`match_all_folders`] must see every missing
 //!   item and every candidate of the pass together, so the tie rules (same name, one candidate
 //!   wanted by two missing items) can run. The D5 limit of 20 hashed candidates per pass is applied
@@ -45,15 +67,19 @@ pub const SMALL_FILE: u64 = 4 * 1024;
 pub const WINDOW_SECS: i64 = 10 * 60;
 /// Share of child names two folders must have in common to be the same folder (D6 b, c).
 pub const FOLDER_SHARE: f64 = 0.8;
-/// A folder renamed in place needs at least this many children to be matched (D6 c).
+/// A folder renamed in place needs at least this many children to be matched (D6 c); a folder
+/// moved under the same name needs this many children in common, or one file whose id moved in
+/// (D6 b, safe option pending James's decision).
 pub const FOLDER_MIN_CHILDREN: usize = 3;
 
 /// What is remembered about an anchored file (D2), kept in `.starsheets/fingerprints.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint {
     pub size: u64,
-    /// Modified time, whole seconds since 1970.
-    pub mtime: i64,
+    /// Modified time, whole seconds since 1970. `None` = unknown (a time before 1970 or not
+    /// readable): it never counts as equal.
+    #[serde(default)]
+    pub mtime: Option<i64>,
     /// The file number the file system gave, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inode: Option<u64>,
@@ -76,10 +102,15 @@ pub struct Fingerprint {
 }
 
 impl Fingerprint {
-    /// The stat-only part of a fingerprint (no content read).
+    /// The stat-only part of a fingerprint (no content read). Never follows a symlink: a link,
+    /// FIFO, socket or device is refused (`InvalidInput`), so it can never borrow its target's
+    /// inode, device and birth time. `real_inode` must come from the live mount (contract).
     pub fn stat(path: &Path, real_inode: bool) -> io::Result<Fingerprint> {
-        let md = fs::metadata(path)?;
-        let mtime = md.modified()?.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
+        let md = fs::symlink_metadata(path)?;
+        if !(md.file_type().is_file() || md.file_type().is_dir()) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file or folder"));
+        }
+        let mtime = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).and_then(|d| i64::try_from(d.as_secs()).ok());
         #[cfg(unix)]
         let (inode, dev) = {
             use std::os::unix::fs::MetadataExt;
@@ -125,16 +156,29 @@ impl Fingerprint {
 }
 
 /// D2 quick hash: SHA-256 of the size, the first 64 KiB and the last 64 KiB; a file under
-/// 128 KiB is hashed whole. Reads at most 128 KiB. Never call it under the store lock.
+/// 128 KiB is hashed whole. Reads at most 128 KiB, even if the file grows meanwhile. Only a
+/// regular file: a symlink as the last part of the path is not followed, and a FIFO is opened
+/// without blocking and then refused, like a device. Never call it under the store lock.
 pub fn quick_hash(path: &Path) -> io::Result<String> {
     use sha2::{Digest, Sha256};
-    let mut f = fs::File::open(path)?;
-    let size = f.metadata()?.len();
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut f = opts.open(path)?;
+    let md = f.metadata()?;
+    if !md.file_type().is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    let size = md.len();
     let mut h = Sha256::new();
     h.update(size.to_le_bytes());
     let mut buf = Vec::new();
     if size < 2 * QUICK_EDGE {
-        f.read_to_end(&mut buf)?;
+        (&mut f).take(2 * QUICK_EDGE).read_to_end(&mut buf)?;
         h.update(&buf);
     } else {
         (&mut f).take(QUICK_EDGE).read_to_end(&mut buf)?;
@@ -164,8 +208,9 @@ pub struct Missing {
 pub struct Candidate {
     pub owner: String,
     pub path: String,
-    /// When it was first seen (seconds since 1970).
-    pub appeared: i64,
+    /// When Starbase first saw it in a folder listed before (seconds since 1970); `None` when
+    /// that is not known. See the caller contract.
+    pub appeared: Option<i64>,
     /// Seen by the same pass that saw the old path vanish.
     pub same_pass: bool,
     /// It already has its own share, star, versions or the like (D3a iii).
@@ -195,9 +240,46 @@ fn file_name(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
 }
 
-/// D3a ii, for files and folders: within [`WINDOW_SECS`] of the vanish, either side.
-fn in_window(appeared: i64, gone_since: i64, same_pass: bool) -> bool {
-    same_pass || (appeared - gone_since).abs() <= WINDOW_SECS
+/// D3a ii, for files and folders: within [`WINDOW_SECS`] of the vanish, either side. An unknown
+/// appearance time never passes, not even in the same pass.
+fn in_window(appeared: Option<i64>, gone_since: i64, same_pass: bool) -> bool {
+    match appeared {
+        None => false,
+        Some(a) => same_pass || a.abs_diff(gone_since) <= WINDOW_SECS.unsigned_abs(),
+    }
+}
+
+/// The fingerprint part of D3.3: do these two fingerprints say "the same file"?
+fn same_file(old: &Fingerprint, new: &Fingerprint) -> bool {
+    match old.same_real_inode(new) {
+        // Same real inode: the same file, even if edited before the move (D3.3).
+        Some(true) => return true,
+        // A real-inode mount says it is another file.
+        Some(false) => return false,
+        None => {}
+    }
+    // D3a i: small files (empty ones too) never by content.
+    if old.size < SMALL_FILE {
+        return false;
+    }
+    old.size == new.size && old.mtime.is_some() && old.mtime == new.mtime && old.quick.is_some() && old.quick == new.quick
+}
+
+/// Keeps the first of each owner + path (contract: no duplicate candidates). Returns the kept
+/// indices into the caller's list.
+fn first_of_each<'a>(keys: impl Iterator<Item = (&'a str, &'a str)>) -> Vec<usize> {
+    let mut seen = BTreeSet::new();
+    keys.enumerate().filter(|(_, k)| seen.insert(*k)).map(|(i, _)| i).collect()
+}
+
+/// Maps verdicts over a de-duplicated list back to the caller's indices.
+fn back_to(kept: &[usize], v: Vec<Verdict>) -> Vec<Verdict> {
+    v.into_iter()
+        .map(|v| match v {
+            Verdict::Same(k) => Verdict::Same(kept[k]),
+            v => v,
+        })
+        .collect()
 }
 
 /// Does this one candidate pass every check for this missing file (D3.3, D3a, D8)?
@@ -211,19 +293,7 @@ pub fn passes(m: &Missing, c: &Candidate) -> bool {
     if !in_window(c.appeared, m.gone_since, c.same_pass) {
         return false;
     }
-    let (old, new) = (&m.fp, &c.fp);
-    match old.same_real_inode(new) {
-        // Same real inode: the same file, even if edited before the move (D3.3).
-        Some(true) => return true,
-        // A real-inode mount says it is another file.
-        Some(false) => return false,
-        None => {}
-    }
-    // D3a i: small files (empty ones too) never by content.
-    if old.size < SMALL_FILE {
-        return false;
-    }
-    old.size == new.size && old.mtime == new.mtime && old.quick.is_some() && old.quick == new.quick
+    same_file(&m.fp, &c.fp)
 }
 
 /// D3 for one missing file, ignoring the other missing files. Private: callers use
@@ -258,18 +328,21 @@ fn refuse_shared_claims(verdicts: Vec<Verdict>, claims: &[usize]) -> Vec<Verdict
         .collect()
 }
 
-/// D3 over a whole pass: one verdict per missing file, in order. Hashes must already be in the
-/// candidates' fingerprints (read outside the lock, D5). See the caller contract at the top.
-pub fn match_all(missing: &[Missing], cands: &[Candidate]) -> Vec<Verdict> {
+/// D3 over a whole pass: one verdict per missing file, in order. `unconfirmed` holds the
+/// fingerprints of the other anchored items whose path is not confirmed present (contract, B1):
+/// a candidate that is also one of those is a tie. Hashes must already be in the candidates'
+/// fingerprints (read outside the lock, D5). See the caller contract at the top.
+pub fn match_all(missing: &[Missing], unconfirmed: &[Fingerprint], cands: &[Candidate]) -> Vec<Verdict> {
+    let kept = first_of_each(cands.iter().map(|c| (c.owner.as_str(), c.path.as_str())));
+    let cands: Vec<Candidate> = kept.iter().map(|&i| cands[i].clone()).collect();
     let mut claims = vec![0usize; cands.len()];
-    for m in missing {
-        for (j, c) in cands.iter().enumerate() {
-            if passes(m, c) {
-                claims[j] += 1;
-            }
-        }
+    for (j, c) in cands.iter().enumerate() {
+        claims[j] += missing.iter().filter(|m| passes(m, c)).count();
+        // An unsettled twin counts as one more claim whatever its owner or time: it may be the
+        // file that came back.
+        claims[j] += usize::from(unconfirmed.iter().any(|u| same_file(u, &c.fp)));
     }
-    refuse_shared_claims(missing.iter().map(|m| match_one(m, cands)).collect(), &claims)
+    back_to(&kept, refuse_shared_claims(missing.iter().map(|m| match_one(m, &cands)).collect(), &claims))
 }
 
 /// A folder in the comparison of D6: where it is and the names of its children.
@@ -281,8 +354,9 @@ pub struct FolderSeen {
     pub children: BTreeSet<String>,
     /// It already has its own share or star (D3a iii, for folders).
     pub anchored: bool,
-    /// When the folder was first seen (seconds since 1970); see the caller contract.
-    pub appeared: i64,
+    /// When the folder was first seen in a parent listed before (seconds since 1970); `None` when
+    /// not known. See the caller contract.
+    pub appeared: Option<i64>,
     /// Seen by the same pass that saw the missing folder vanish.
     pub same_pass: bool,
     /// D6 a: per missing folder id, the names (as they were in that missing folder) of its
@@ -340,8 +414,13 @@ fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen]) -> Vec<usize> {
                 return false;
             }
             let (c_name, c_parent) = (file_name(&c.path), parent_of(&c.path));
-            // (b) same name under another parent, (c) renamed in the same parent with enough children.
-            (c_name == name && c_parent != parent) || (c_parent == parent && c_name != name && o.children.len() >= FOLDER_MIN_CHILDREN)
+            // (b) same name under another parent, with at least FOLDER_MIN_CHILDREN children in
+            // common or one anchored file whose id moved in (never on one shared name alone);
+            // (c) renamed in the same parent with enough children.
+            let common = o.children.intersection(&c.children).count();
+            let moved_in = c.adopted.get(&old.id).is_some_and(|a| !a.is_empty());
+            (c_name == name && c_parent != parent && (common >= FOLDER_MIN_CHILDREN || moved_in))
+                || (c_parent == parent && c_name != name && o.children.len() >= FOLDER_MIN_CHILDREN)
         })
         .collect()
 }
@@ -349,6 +428,9 @@ fn folder_qualifiers(old: &MissingFolder, cands: &[FolderSeen]) -> Vec<usize> {
 /// D6 over a whole pass: one verdict per missing folder, in order. More than one qualifying
 /// candidate, or a candidate that qualifies for two missing folders, means no match.
 pub fn match_all_folders(missing: &[MissingFolder], cands: &[FolderSeen]) -> Vec<Verdict> {
+    let kept = first_of_each(cands.iter().map(|c| (c.owner.as_str(), c.path.as_str())));
+    let cands: Vec<FolderSeen> = kept.iter().map(|&i| cands[i].clone()).collect();
+    let cands = &cands[..];
     let mut claims = vec![0usize; cands.len()];
     let verdicts = missing
         .iter()
@@ -364,5 +446,5 @@ pub fn match_all_folders(missing: &[MissingFolder], cands: &[FolderSeen]) -> Vec
             }
         })
         .collect();
-    refuse_shared_claims(verdicts, &claims)
+    back_to(&kept, refuse_shared_claims(verdicts, &claims))
 }
