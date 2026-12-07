@@ -778,3 +778,15 @@ mod tests {
         assert_eq!(columns(&[], 3, 0.0), vec![Vec::<usize>::new(); 3]);
     }
 }
+
+#[cfg(test)]
+mod blank_notebook_tests {
+    use super::*;
+
+    /// Card 293 test 28: the notebook the server makes (`api/new?kind=notes`) is today's new one.
+    #[test]
+    fn the_servers_blank_notebook_is_the_default_notebook() {
+        assert_eq!(Notebook::parse(starbase_templates::BLANK_NOTEBOOK.as_bytes()).unwrap(), Notebook::default());
+        assert_eq!(Notebook::default().to_bytes().unwrap(), starbase_templates::BLANK_NOTEBOOK.as_bytes());
+    }
+}
