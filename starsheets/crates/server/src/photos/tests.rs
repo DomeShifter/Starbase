@@ -629,8 +629,6 @@ fn inotify_sees_a_new_picture() {
 mod albums_tests;
 #[path = "dups_tests.rs"]
 mod dups_tests;
-#[path = "shared_view_tests.rs"]
-mod shared_view_tests;
 #[path = "edits_tests.rs"]
 mod edits_tests;
 #[path = "export_tests.rs"]
@@ -663,6 +661,8 @@ mod progress_route_tests;
 mod scan_now_tests;
 #[path = "shared_albums_tests.rs"]
 mod shared_albums_tests;
+#[path = "shared_view_tests.rs"]
+mod shared_view_tests;
 #[path = "sidecar_meta_tests.rs"]
 mod sidecar_meta_tests;
 #[path = "tags_api_tests.rs"]
