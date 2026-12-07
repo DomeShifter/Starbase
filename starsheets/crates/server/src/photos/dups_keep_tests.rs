@@ -436,3 +436,192 @@ async fn exact_single_keep_is_proven() {
     assert!(root.join("ann/C/g.jpg").exists(), "a different file is left");
     assert!(r.json["left_say"].as_str().unwrap().contains("not the same file"), "{}", r.json);
 }
+
+/// Data review 4 B1: Undo's `binned` list comes from the client. Bob (Can edit on Ann's Home) and
+/// the server owner each send an Undo naming an item in Ann's Bin: it stays in her Bin. Ann's own
+/// Undo still brings it back.
+#[tokio::test]
+async fn undo_never_takes_from_someone_elses_bin() {
+    use crate::sharing::{Item, Role, Share};
+    let root = tmp("dups-keep302-unbin-theirs");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let px = jpeg(&halves(60, 40));
+    let files = ["ann/Keep/x.jpg", "ann/Home/x.jpg"];
+    for p in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &px).unwrap();
+    }
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let home = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Home").unwrap().0;
+    let edit = Share { people: vec![("bob".into(), Role::Edit)], link: Role::None, ..Default::default() };
+    crate::sharing::set(&s, Item::Folder(&home), &edit).unwrap();
+    let app = app_of(root.clone(), s);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    indexed(&app, &files).await;
+    let (kept, other) = (&ids["ann/Keep/x.jpg"], &ids["ann/Home/x.jpg"]);
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &json!({"keep": kept, "others": [other]}).to_string()).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(!root.join("ann/Home/x.jpg").exists(), "Ann binned her copy");
+    let undo = json!({"keep": kept, "binned": r.json["binned"]}).to_string();
+    for who in ["bob", "boss"] {
+        let u = send(&app, "POST", "/api/photos/duplicates/undo", Some(who), &[], &undo).await;
+        assert_eq!(u.status, 200, "{who}: {}", u.json);
+        assert_eq!(u.json["unbinned"], json!([]), "{who}: {}", u.json);
+        assert!(u.json["not_unbinned"][0]["error"].as_str().unwrap().contains("belongs to ann"), "{who}: {}", u.json);
+        assert!(!root.join("ann/Home/x.jpg").exists(), "{who}'s Undo left it in Ann's Bin");
+    }
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    assert!(root.join("ann/Home/x.jpg").exists(), "Ann's own Undo brings it back: {}", u.json);
+}
+
+/// Data review 4 B2: a server folder in Bob's space that is also given to Ann is Bob's (his Bin,
+/// his stars). Bob stars a copy there; Ann's Clear many leaves it and says whose it is.
+#[tokio::test]
+async fn clear_many_leaves_a_shared_server_folder_in_another_space() {
+    use crate::mounts;
+    let root = tmp("dups-keep302-given");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
+    let key = mounts::account_key(&s, &ann).unwrap();
+    std::fs::create_dir_all(s.meta()).unwrap();
+    std::fs::write(s.meta().join("mounts.json"), json!({ (key.as_str()): { "bobfiles": "bob/starbase-mounts/X" } }).to_string()).unwrap();
+    let ps = jpeg(&halves(60, 40));
+    let files = ["ann/Home/s.jpg", "bob/starbase-mounts/X/s.jpg"];
+    for p in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &ps).unwrap();
+    }
+    mounts::fake_mount(&s, "bob/starbase-mounts/X");
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app = app_of(root.clone(), s);
+    let svc = service(&app.store).unwrap();
+    svc.enable("ann/Home", "ann").unwrap();
+    svc.enable("bob/starbase-mounts/X", "bob").unwrap();
+    indexed(&app, &files).await;
+    let (mine, bobs) = (&ids["ann/Home/s.jpg"], &ids["bob/starbase-mounts/X/s.jpg"]);
+    // Ann can reach Bob's copy (the folder is given to her) ...
+    assert_eq!(get(&app, &format!("/api/photos/edits/{bobs}"), Some("ann"), &[]).await.status, 200);
+    let star = send(&app, "POST", &format!("/api/files/{bobs}/star"), Some("bob"), &[], r#"{"on":true}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    // ... but her Clear many leaves it.
+    let body = json!({"groups": [{"keep": mine, "others": [bobs], "files": {}}]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some("ann"), &[], &body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(r.json["refused"][0]["error"].as_str().unwrap().contains("belongs to bob"), "{}", r.json);
+    assert!(root.join("bob/starbase-mounts/X/s.jpg").exists(), "Bob's starred copy stays");
+}
+
+/// Data review 4 L1: Keep never bins the kept file under a second name (a hard link: same
+/// dev+inode), with or without `exact`.
+#[tokio::test]
+async fn keep_never_bins_the_kept_file_under_a_second_name() {
+    let root = tmp("dups-keep302-link");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    std::fs::create_dir_all(s.full("ann/A")).unwrap();
+    std::fs::create_dir_all(s.full("ann/B")).unwrap();
+    std::fs::write(s.full("ann/A/h.jpg"), jpeg(&halves(60, 40))).unwrap();
+    std::fs::hard_link(s.full("ann/A/h.jpg"), s.full("ann/B/h.jpg")).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app = app_of(root.clone(), s);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    indexed(&app, &["ann/A/h.jpg", "ann/B/h.jpg"]).await;
+    let (a, b) = (&ids["ann/A/h.jpg"], &ids["ann/B/h.jpg"]);
+    for body in [json!({"keep": a, "others": [b]}), json!({"keep": a, "others": [b], "exact": true})] {
+        let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
+        assert_eq!(r.status, 409, "{body}: {}", r.json);
+        assert!(r.json["error"].as_str().unwrap().contains("second name"), "{body}: {}", r.json);
+        assert!(root.join("ann/B/h.jpg").exists(), "{body}: the second name stays");
+    }
+}
+
+const RATED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/></rdf:RDF></x:xmpmeta>"#;
+
+/// Data review 4 L2: an Exact Keep (here without the client's `exact` flag: the server sees the
+/// group is byte-identical) leaves a copy edited in Starbase and a rated copy, like Look-alikes.
+#[tokio::test]
+async fn exact_keep_leaves_edited_and_rated_copies() {
+    let root = tmp("dups-keep302-edited");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let pe = jpeg(&halves(60, 40));
+    let files = ["ann/A/e.jpg", "ann/B/e.jpg", "ann/C/e.jpg", "ann/D/e.jpg"];
+    for p in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &pe).unwrap();
+    }
+    std::fs::write(s.full("ann/B/e.jpg.xmp"), RATED).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app = app_of(root.clone(), s);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    indexed(&app, &files).await;
+    let ed = send(
+        &app,
+        "PUT",
+        &format!("/api/photos/edits/{}", ids["ann/C/e.jpg"]),
+        Some("ann"),
+        &[(axum::http::header::IF_MATCH, "none")],
+        r#"{"exposure": 1.0}"#,
+    )
+    .await;
+    assert_eq!(ed.status, 200, "{}", ed.json);
+    let body = json!({"keep": ids["ann/A/e.jpg"], "others": [ids["ann/B/e.jpg"], ids["ann/C/e.jpg"], ids["ann/D/e.jpg"]]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(!root.join("ann/D/e.jpg").exists(), "the plain copy is binned");
+    assert!(root.join("ann/B/e.jpg").exists() && root.join("ann/C/e.jpg").exists(), "rated and edited copies stay: {}", r.json);
+    let say = r.json["left_say"].as_str().unwrap();
+    assert!(say.contains("has a rating") && say.contains("edited in Starbase"), "{}", r.json);
+}
+
+const CAMERA: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:tiff="http://ns.adobe.com/tiff/1.0/" tiff:Make="Canon" tiff:Model="EOS R5"/></rdf:RDF></x:xmpmeta>"#;
+
+/// Data review 4 (route level): an old keep_id replayed after a newer Keep on the same kept copy
+/// takes nothing out; the newest one's Undo does, and replaying it again changes nothing.
+#[tokio::test]
+async fn old_keep_id_after_a_newer_keep_changes_nothing() {
+    let root = tmp("dups-keep302-replay");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let pr = jpeg(&halves(60, 40));
+    let files = ["ann/A/r.jpg", "ann/B/r.jpg", "ann/C/r.jpg"];
+    for p in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), &pr).unwrap();
+    }
+    std::fs::write(s.full("ann/B/r.jpg.xmp"), PLACE).unwrap();
+    std::fs::write(s.full("ann/C/r.jpg.xmp"), CAMERA).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app = app_of(root.clone(), s);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    indexed(&app, &files).await;
+    let kept = &ids["ann/A/r.jpg"];
+    let keep = |other: &str| json!({"keep": kept, "others": [ids[other]]}).to_string();
+    let k1 = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &keep("ann/B/r.jpg")).await;
+    assert_eq!(k1.status, 200, "{}", k1.json);
+    let k2 = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &keep("ann/C/r.jpg")).await;
+    assert_eq!(k2.status, 200, "{}", k2.json);
+    assert!(k1.json["keep_id"].is_string() && k2.json["keep_id"].is_string() && k1.json["keep_id"] != k2.json["keep_id"], "{} {}", k1.json, k2.json);
+    let side = root.join("ann/A/r.jpg.xmp");
+    let both = std::fs::read(&side).unwrap();
+    let undo = |k: &Value| json!({"keep": kept, "keep_id": k["keep_id"], "binned": k["binned"]}).to_string();
+    // The older Keep's Undo: its copy comes back, the kept copy's details stay byte-identical.
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&k1.json)).await;
+    assert_eq!((u.status, &u.json["restored"]), (200, &json!([])), "{}", u.json);
+    assert!(root.join("ann/B/r.jpg").exists());
+    assert_eq!(std::fs::read(&side).unwrap(), both, "old id took nothing out");
+    // The newer Keep's Undo takes its camera out; replaying it changes nothing more.
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&k2.json)).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    assert!(!u.json["restored"].as_array().unwrap().is_empty(), "{}", u.json);
+    let after = std::fs::read(&side).unwrap();
+    assert!(!String::from_utf8_lossy(&after).contains("Canon"), "camera taken out");
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&k2.json)).await;
+    assert_eq!((u.status, &u.json["restored"]), (200, &json!([])), "{}", u.json);
+    assert_eq!(std::fs::read(&side).unwrap(), after, "replay changed nothing");
+}

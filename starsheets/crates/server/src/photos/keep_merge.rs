@@ -524,7 +524,8 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     let done = blocking(app, move |a| match what.as_str() {
         "undo" => undo_now(a, me.as_ref(), &keep, &v),
         "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
-        _ if v["exact"] == true => super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v),
+        // An Exact group gets the server's byte proof whether or not the client says `exact` (L1).
+        _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v),
         _ => keep_now(a, me.as_ref(), &keep, &v),
     })
     .await
@@ -675,12 +676,17 @@ fn bin_one(a: &App, id: &str) -> Result<Value, String> {
 }
 
 /// Puts one copy this Keep binned back exactly where it was (an Undo). Only where the person may
-/// still edit that folder; the bin entry must be the one binned from `original`.
+/// still edit that folder; the bin entry must be the one binned from `original`. Never into another
+/// person's space (data review 4, B1): `binned` comes from the client, so an item in someone else's
+/// Bin (a Can-edit share, or any account for the server owner) is refused; Keep never bins those.
 /// `exact` false (tried only after an exact put-back failed): a free name in the same folder when the
 /// old name was taken since; never another folder (the folder must still be there).
-fn unbin_one(a: &App, acc: &sharing::Access, item: &Value, exact: bool) -> Result<Value, String> {
+fn unbin_one(a: &App, acc: &sharing::Access, protect: &super::dups_keep::Protect, item: &Value, exact: bool) -> Result<Value, String> {
     let (Some(name), Some(original)) = (item["bin"].as_str(), item["original"].as_str()) else { return Err("Not a binned copy.".into()) };
     let original = store::rel(Some(original)).map_err(|e| e.msg)?;
+    if let Some(why) = protect.not_mine(&original) {
+        return Err(format!("It wasn't put back: it {why}."));
+    }
     if acc.folder_role(&store::parent_of(&original)) < sharing::Role::Edit {
         return Err("You can't put files back in that folder.".into());
     }
@@ -713,6 +719,7 @@ pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
 pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
+    let kept_file = file_id(l.file.as_ref());
     let mut others = Vec::new();
     let mut ids = Vec::new();
     let mut skipped = Vec::new();
@@ -731,6 +738,11 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         }
         if let Some(why) = protect.not_mine(&o.path) {
             skipped.push(json!({"id": id, "why": why}));
+            continue;
+        }
+        // The kept file itself under a second name (hard link, bind mount): never binned (L1).
+        if kept_file.is_some() && file_id(o.file.as_ref()) == kept_file {
+            skipped.push(json!({"id": id, "why": super::dups_keep::SECOND_NAME}));
             continue;
         }
         others.push(copy_of(&o, id));
@@ -783,6 +795,12 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     Ok((reply, saved))
 }
 
+/// The file's dev+inode (None: it couldn't be opened).
+fn file_id(f: Option<&std::fs::File>) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    f.and_then(|f| f.metadata().ok()).map(|m| (m.dev(), m.ino()))
+}
+
 /// The copies put back are read into the Photos index now, on this thread, before Undo replies,
 /// so the Duplicates list asked straight after shows the group again. Not left to the readers:
 /// on a busy server they can take longer than any wait (card 260: the group was missing after
@@ -810,7 +828,7 @@ pub(super) fn undo_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     let acc = sharing::Access::new(&a.store, a.auth, me);
     let (mut back_copies, mut not_back) = (Vec::new(), Vec::new());
     for item in v["binned"].as_array().into_iter().flatten().take(MAX_COPIES) {
-        match unbin_one(a, &acc, item, true).or_else(|e| unbin_one(a, &acc, item, false).map_err(|_| e)) {
+        match unbin_one(a, &acc, protect, item, true).or_else(|e| unbin_one(a, &acc, protect, item, false).map_err(|_| e)) {
             Ok(b) => back_copies.push(b),
             Err(why) => not_back.push(json!({"bin": item["bin"], "error": why})),
         }

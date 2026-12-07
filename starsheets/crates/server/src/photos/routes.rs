@@ -374,8 +374,6 @@ pub(super) struct Library {
     pub ids: HashMap<String, String>,
     /// Ids I may bin (Edit in their folder); the same ones may show their place (GPS).
     pub bin: HashSet<String>,
-    /// Ids in server folders given to me (card 116).
-    pub given: HashSet<String>,
     /// Folder -> as the Drive shows it to me.
     pub shown: HashMap<String, String>,
     /// Whether I have any Photos folder at all.
@@ -395,9 +393,6 @@ pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
         lib.ids.insert(p.clone(), id.clone());
         if edit {
             lib.bin.insert(id.clone());
-        }
-        if acc.in_given_folder(p) {
-            lib.given.insert(id.clone());
         }
     }
     lib.shown = seen.into_iter().filter(|(_, ok)| ok.is_some()).map(|(f, _)| (acc.shown_folder(&f), f)).map(|(s, f)| (f, s)).collect();
@@ -472,10 +467,9 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 let id = &lib.ids[&r.path];
                 let can_bin = lib.bin.contains(id);
                 let mut j = photo_json(r, id, can_bin);
-                // Keep and Clear many bin only my own copies (my space or a server folder given to
-                // me), never another person's, even with Edit rights (data review 7 Dec).
-                let space = crate::store::space_of(&r.path);
-                let mine = me_name.is_empty() || space == me_name || lib.given.contains(id);
+                // Keep and Clear many bin only my own copies (my own space), never another
+                // person's, even with Edit rights (data review 7 Dec + 4).
+                let mine = super::dups_keep::theirs(&me_name, &r.path).is_none();
                 j["can_bin"] = json!(can_bin && mine);
                 // The folder only as the Drive shows it to me: never another person's own path.
                 let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();

@@ -220,14 +220,15 @@ fn body_error(r: Response<Body>) -> Option<String> {
 
 /// What Keep must leave out of the Bin until card 267 carries stars and albums to the kept copy
 /// (lead decision 7 Dec, safe default): starred copies and copies in one of my albums.
-/// Also: only my own copies are binned (data review 7 Dec): a copy in my own space or in a server
-/// folder given to me. Another person's copy (a folder they shared with me as Can edit, or, for
-/// the server owner, any other account's files) is left, whatever my rights to it.
+/// Also: only my own copies are binned (data review 7 Dec): a copy in my own space (a server folder
+/// given to me that sits there included). Another person's copy (a folder they shared with me as
+/// Can edit, for the server owner any other account's files, and a server folder in another
+/// account's space even when it is given to me too: data review 4, its Bin, stars and albums are
+/// that account's) is left, whatever my rights to it.
 pub(super) struct Protect {
     albums: HashSet<String>,
     stars: HashSet<String>,
     me: String,
-    acc: crate::sharing::Access,
 }
 
 impl Protect {
@@ -235,14 +236,11 @@ impl Protect {
         let who = me.map(|u| u.username.clone()).unwrap_or_default();
         let albums = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
         let stars = me.map(|u| crate::spaces::starred(&a.store, u).into_iter().collect()).unwrap_or_default();
-        let acc = crate::sharing::Access::new(&a.store, a.auth, me);
-        Protect { albums, stars, me: who, acc }
+        Protect { albums, stars, me: who }
     }
     /// Why the copy at `path` stays because it isn't mine (None: it is mine to bin).
     pub(super) fn not_mine(&self, path: &str) -> Option<String> {
-        let space = crate::store::space_of(path);
-        // No accounts (sign-in off): one person, every file is theirs.
-        if self.me.is_empty() || space == self.me || self.acc.in_given_folder(path) { None } else { Some(format!("belongs to {space}")) }
+        theirs(&self.me, path)
     }
     /// Why copy `id` stays (None: it may be binned).
     pub(super) fn why(&self, id: &str) -> Option<&'static str> {
@@ -256,7 +254,19 @@ impl Protect {
     }
 }
 
+/// "belongs to <name>" when `path` is not in `me`'s own space (None: mine). The one ownership
+/// rule for Keep, Clear many, Undo and the Duplicates / Look-alikes lists (data review 4: a server
+/// folder in another account's space is that account's, even when it is given to me too).
+pub fn theirs(me: &str, path: &str) -> Option<String> {
+    let space = crate::store::space_of(path);
+    // No accounts (sign-in off): one person, every file is theirs.
+    if me.is_empty() || space == me { None } else { Some(format!("belongs to {space}")) }
+}
+
 pub const IN_ALBUM: &str = "in an album";
+pub const EDITED: &str = "edited in Starbase";
+pub const RATED: &str = "has a rating";
+pub const SECOND_NAME: &str = "the kept file under a second name";
 pub const STARRED: &str = "starred";
 
 /// "2 copies left: starred or in an album" for the copies a Keep left (`skipped`: `{id, why}`).
@@ -283,11 +293,53 @@ struct Proven {
     hash: String,
     file: (u64, u64),
     path: String,
+    /// Why it stays whatever the bytes say: Starbase edits or a rating in its sidecar (L2).
+    keep_for: Option<&'static str>,
 }
 
 fn mtime_ns(m: &std::fs::Metadata) -> i64 {
     use std::os::unix::fs::MetadataExt;
     m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec())
+}
+
+/// A sidecar holding Starbase edits ("edited in Starbase") or a rating other than 0 ("has a
+/// rating"). A sidecar that can't be read counts as edited (the safe side).
+pub(super) fn edited_or_rated(side: &[u8]) -> Option<&'static str> {
+    match super::sidecar::read(side) {
+        Ok(p) if p.edits.is_identity() => {}
+        _ => return Some(EDITED),
+    }
+    rated(side).then_some(RATED)
+}
+
+/// `xmp:Rating` (attribute or element, any prefix) set to something other than 0.
+fn rated(side: &[u8]) -> bool {
+    const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+    let text = String::from_utf8_lossy(side);
+    let text = text.trim_start_matches('\u{feff}');
+    if !text.contains("Rating") {
+        return false;
+    }
+    let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 100_000 };
+    let Ok(doc) = roxmltree::Document::parse_with_options(text, opts) else { return true };
+    let set = |v: &str| !matches!(v.trim(), "" | "0");
+    doc.descendants().filter(roxmltree::Node::is_element).any(|n| {
+        n.attributes().any(|a| a.namespace() == Some(XMP) && a.name() == "Rating" && set(a.value()))
+            || (n.tag_name().namespace() == Some(XMP) && n.tag_name().name() == "Rating" && set(n.text().unwrap_or_default()))
+    })
+}
+
+/// True when every other copy's index row has the kept copy's content hash: an Exact group, so
+/// the route gives it the server's byte proof whatever the client's `exact` flag says (L1).
+pub(super) fn exact_group(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> bool {
+    let Some(svc) = service(&a.store) else { return false };
+    let hash = |id: &str| {
+        let path = super::edits::look(a, me, id).ok()?.path;
+        svc.with_db(|ix| ix.get(&path).ok().flatten()).and_then(|r| r.hash)
+    };
+    let Some(kept) = hash(keep) else { return false };
+    let others: Vec<&str> = v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES).collect();
+    !others.is_empty() && others.iter().all(|id| hash(id).as_ref() == Some(&kept))
 }
 
 fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
@@ -298,7 +350,9 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
     let row =
         service(&a.store).and_then(|svc| svc.with_db(|ix| ix.get(&path).ok().flatten())).ok_or_else(|| "Photos hasn't read it yet".to_string())?;
     match row.hash {
-        Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => Ok(Proven { hash, file: (md.dev(), md.ino()), path }),
+        Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => {
+            Ok(Proven { hash, file: (md.dev(), md.ino()), path, keep_for: l.bytes().and_then(edited_or_rated) })
+        }
         _ => Err("it changed since Photos last read it".into()),
     }
 }
@@ -322,7 +376,9 @@ fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &P
             Err(why) => Some(why),
             Ok(p) if protect.not_mine(&p.path).is_some() => protect.not_mine(&p.path),
             Ok(p) if p.hash != kept.hash => Some("not the same file as the kept copy".into()),
-            Ok(p) if p.file == kept.file => Some("the kept file under a second name".into()),
+            Ok(p) if p.file == kept.file => Some(SECOND_NAME.into()),
+            // Like Look-alikes: a copy edited in Starbase or rated stays (its sidecar would go to the Bin with it).
+            Ok(p) if p.keep_for.is_some() => p.keep_for.map(str::to_string),
             Ok(_) => protect.why(id).map(str::to_string),
         };
         match why {
