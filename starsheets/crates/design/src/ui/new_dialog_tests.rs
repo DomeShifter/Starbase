@@ -363,7 +363,8 @@ fn text_is_12px_or_more_every_control_is_labelled_and_the_fill_is_the_token() {
             assert!(*size >= 12.0, "{s:?} is {size} px");
         }
         for l in ["Name", "Change…", "Cancel", "Create", "Close", "Blank", "CV", "Letter", "Meeting notes", "Opens in a new tab"] {
-            h.get_by_label(l);
+            // "Name" is both the heading and the field's label, so ask for at least one.
+            assert!(h.query_all_by_label(l).next().is_some(), "no control labelled {l:?}");
         }
         let want = crate::ui::rgb(crate::deep_space::dialog_bg(dark));
         assert!(fills.iter().any(|(r, c)| *c == want && r.width() >= 500.0), "dialog filled with the token (dark={dark})");

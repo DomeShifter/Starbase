@@ -547,6 +547,10 @@ fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, ico
                     out.events.push(NewEvent::Picked(i));
                 }
                 if r.has_focus() {
+                    // Keep egui's own arrow-key focus walk off this card: we move the focus ourselves.
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(r.id, egui::EventFilter { horizontal_arrows: true, vertical_arrows: true, ..Default::default() })
+                    });
                     let step = ui.input_mut(|inp| {
                         let next = inp.consume_key(egui::Modifiers::NONE, Key::ArrowRight) || inp.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
                         let back = inp.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) || inp.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
