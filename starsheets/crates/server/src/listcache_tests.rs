@@ -42,10 +42,10 @@ async fn twelve_at_once_build_once() {
     for _ in 0..12 {
         let (k, builds) = (k.clone(), builds.clone());
         tasks.push(tokio::spawn(async move {
-            if let Some(b) = get(&k) {
+            if let Some(b) = get_since(&k, 0) {
                 return b;
             }
-            let came = start();
+            let came = 0; // the shared change count is bumped by other tests: only the gate is tested here
             let _turn = turn(&k).await;
             if let Some(b) = get_since(&k, came) {
                 return b;
@@ -272,6 +272,135 @@ async fn a_change_between_list_requests_is_always_seen() {
         for t in early {
             assert_eq!(t.await.unwrap().0, 200);
         }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Card 273 follow-up: a request that gives up while waiting for its turn leaves no gate behind.
+#[tokio::test]
+async fn a_waiter_that_gives_up_leaves_no_gate() {
+    let k = unique("cancel");
+    let t = turn(&k).await;
+    let waiting = tokio::time::timeout(Duration::from_millis(50), turn(&k)).await;
+    assert!(waiting.is_err(), "the second request is still waiting");
+    drop(t);
+    assert!(!TURNS.lock().unwrap().contains_key(&k), "the gate goes once nobody holds or waits for it");
+}
+
+/// Card 273 follow-up: a share removed while six lists are in flight. The other person's next
+/// list (asked for after the change's reply) never shows the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_removed_while_lists_are_in_flight_is_gone_for_the_other_person() {
+    let (dir, app, ann) = rig("starsheets-listcache-unshare", &[]);
+    crate::auth::add(&app.store, "bob", "Bob", "bobpassword").unwrap();
+    let bob = crate::auth::new_session(&app.store, "bob").unwrap();
+    for round in 0..4 {
+        let (st, up) = ask(&app, &ann, "POST", &format!("/api/files?folder=ann&name=Shared{round}.txt&as_is=1"), b"hello".to_vec()).await;
+        assert!(st == 200 || st == 201, "{st} {}", String::from_utf8_lossy(&up));
+        let id = serde_json::from_slice::<serde_json::Value>(&up).unwrap()["id"].as_str().unwrap().to_string();
+        let share = |who: &'static str| {
+            let body = serde_json::to_vec(&serde_json::json!({"people": {"bob": who}})).unwrap();
+            let (app, ann, uri) = (app.clone(), ann.clone(), format!("/api/files/{id}/sharing"));
+            async move { ask(&app, &ann, "POST", &uri, body).await }
+        };
+        let (st, b) = share("view").await;
+        assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+        let (_, seen) = ask(&app, &bob, "GET", "/api/files", Vec::new()).await;
+        let want = format!("ann/Shared{round}.txt");
+        assert!(list_names(&seen).contains(&want), "bob sees the shared file first: {:?}", list_names(&seen));
+        let early: Vec<_> = (0..6)
+            .map(|_| {
+                let (app, bob) = (app.clone(), bob.clone());
+                tokio::spawn(async move { ask(&app, &bob, "GET", "/api/files", Vec::new()).await })
+            })
+            .collect();
+        let (st, b) = share("remove").await;
+        assert_eq!(st, 200, "{}", String::from_utf8_lossy(&b));
+        let (st, after) = ask(&app, &bob, "GET", "/api/files", Vec::new()).await;
+        assert_eq!(st, 200);
+        assert!(!list_names(&after).contains(&want), "round {round}: bob still sees the removed share: {:?}", list_names(&after));
+        for t in early {
+            assert_eq!(t.await.unwrap().0, 200);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Card 273 follow-up: the first build fails; the requests waiting for it still get a correct 200
+/// (the next waiter tries again) and the failure is never kept as a list.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_first_build_still_gives_the_waiters_a_correct_list() {
+    let files: Vec<String> = (0..50).map(|i| format!("ann/F{}/f-{i}.txt", i % 5)).collect();
+    let (dir, app, token) = rig("starsheets-listcache-failfirst", &files.iter().map(String::as_str).collect::<Vec<_>>());
+    let key = key(&app.store.root, "ann", "GET", &["files".to_string()], &HashMap::new()).unwrap();
+    test_fault(&key, 1);
+    let tasks: Vec<_> = (0..6)
+        .map(|_| {
+            let (app, token) = (app.clone(), token.clone());
+            tokio::spawn(async move { ask(&app, &token, "GET", "/api/files", Vec::new()).await })
+        })
+        .collect();
+    let mut out = Vec::new();
+    for t in tasks {
+        out.push(t.await.unwrap());
+    }
+    assert_eq!(out.iter().filter(|(st, _)| *st == 500).count(), 1, "only the failed build's own request gets the error");
+    for (st, b) in out.iter().filter(|(st, _)| *st != 500) {
+        assert_eq!(*st, 200);
+        assert_eq!(list_names(b).len(), 50, "a correct, whole list");
+    }
+    let (st, later) = ask(&app, &token, "GET", "/api/files", Vec::new()).await;
+    assert_eq!((st, list_names(&later).len()), (200, 50), "the failure was not kept as the list");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Card 273 follow-up: when builds keep failing, the waiting requests give up quickly instead of
+/// each trying in turn (twelve tries of ~1 s on a big library): two tries at most.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn builds_that_keep_failing_are_not_retried_by_every_waiter() {
+    let (dir, app, token) = rig("starsheets-listcache-failall", &["ann/One.txt"]);
+    let key = key(&app.store.root, "ann", "GET", &["files".to_string()], &HashMap::new()).unwrap();
+    test_fault(&key, 1000);
+    let tasks: Vec<_> = (0..12)
+        .map(|_| {
+            let (app, token) = (app.clone(), token.clone());
+            tokio::spawn(async move { ask(&app, &token, "GET", "/api/files", Vec::new()).await })
+        })
+        .collect();
+    for t in tasks {
+        let (st, _) = t.await.unwrap();
+        assert!(st == 500 || st == 503, "an error, never a made-up list: {st}");
+    }
+    assert!(test_attempts(&key) <= 2, "twelve waiters tried {} builds", test_attempts(&key));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Card 273 follow-up: the holder lets go while a waiter is still queued, and only then does the
+/// waiter give up: the gate must still be removed.
+#[tokio::test]
+async fn a_waiter_cancelled_after_the_holder_released_leaves_no_gate() {
+    let k = unique("cancel-late");
+    let t = turn(&k).await;
+    let kk = k.clone();
+    let waiter = tokio::spawn(async move {
+        let _t = turn(&kk).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(t);
+    waiter.abort();
+    let _ = waiter.await;
+    assert!(!TURNS.lock().unwrap().contains_key(&k), "the gate goes once nobody holds or waits for it");
+}
+
+/// Card 273 follow-up: correct 404 answers are not build failures: the third identical request
+/// still gets the 404, never a 503.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn correct_not_found_answers_never_turn_into_503() {
+    let (dir, app, token) = rig("starsheets-listcache-404", &["ann/One.txt"]);
+    for i in 0..4 {
+        let (st, _) = ask(&app, &token, "GET", "/api/files?folder=nosuchfolder-m273b", Vec::new()).await;
+        assert_eq!(st, 404, "request {i}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
