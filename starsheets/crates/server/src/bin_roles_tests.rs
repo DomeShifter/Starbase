@@ -378,7 +378,8 @@ async fn a_co_editor_never_sees_the_owners_other_bin_items_or_the_folders_above(
         ("/api/bin/summary?space=ann", json!({"names": [format!("{OTHER}.txt"), "AnnBinned.txt"]})),
     ] {
         let g = post(&w.app, &w.ip, uri, &w.ben, body).await;
-        for secret in [MARK, "AnnBinned", "ann/Own"] {
+        for secret in [MARK, "ann/Own"] {
+            // the names the caller itself sent are echoed back
             assert_hidden(&g, secret, uri);
         }
         assert_eq!(g.status, 200, "{}", g.json);
