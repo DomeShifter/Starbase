@@ -300,8 +300,7 @@ fn s7_changed_name_after_a_lost_reply_uses_a_fresh_token() {
     settle(&mut h);
     h.get_by_label("Create").click();
     settle(&mut h);
-    h.get_by_label("Name").focus();
-    h.input_mut().events.push(egui::Event::Text("Plans".into()));
+    h.state_mut().new_popup.as_mut().unwrap().state.name = "Plans".into();
     settle(&mut h);
     h.get_by_label("Create").click();
     settle(&mut h);
