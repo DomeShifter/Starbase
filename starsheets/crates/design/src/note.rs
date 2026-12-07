@@ -121,6 +121,10 @@ impl Note {
     pub fn parse(src: &str) -> Self {
         Note { blocks: scan(src), newline_at_end: src.ends_with('\n') }
     }
+    /// A note made of these blocks (a copied or pasted piece).
+    pub fn from_blocks(blocks: Vec<Block>) -> Self {
+        Note { blocks, newline_at_end: false }
+    }
     pub fn blocks(&self) -> &[Block] {
         &self.blocks
     }
@@ -716,6 +720,8 @@ fn escape(t: &str) -> String {
     }
     out
 }
+
+pub mod html;
 
 #[cfg(test)]
 mod tests;

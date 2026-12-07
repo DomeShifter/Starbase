@@ -357,3 +357,46 @@ fn backspace_at_a_bullet_start_first_drops_the_bullet_then_joins() {
     let p = backspace(&mut n, Pos::new(1, 0));
     assert_eq!((p, n.to_markdown()), (Pos::new(0, 3), "- onetwo\n".to_string()));
 }
+
+#[test]
+fn pasted_html_keeps_its_look_and_plain_paste_goes_in_as_text() {
+    let mut h = editor("");
+    h.run();
+    let r = h.state().info.rect.unwrap();
+    click(&mut h, r.center());
+    paste::offer_html("Title\nsome bold text", "<h1>Title</h1><p>some <b>bold</b> text</p>".to_string());
+    h.input_mut().events.push(egui::Event::Paste("Title\nsome bold text".to_string()));
+    h.run();
+    let got = h.state().text.clone();
+    assert!(got.contains("# Title") && got.contains("**bold**"), "panicked: formatted paste {got:?}");
+    // No HTML offered (Ctrl+Shift+V): the text goes in exactly as it is.
+    h.input_mut().events.push(egui::Event::Paste("<b>x</b>".to_string()));
+    h.run();
+    assert!(h.state().text.contains("\\<b>x\\</b>"), "panicked: plain paste {:?}", h.state().text);
+    assert!(!h.state().text.contains("**x**"), "panicked: plain paste was formatted");
+}
+
+#[test]
+fn paste_blocks_inline_multi_block_and_list_tail() {
+    let b = |k: Kind, t: &str| Block::new(k, vec![Run::plain(t)]);
+    let mut n = note("hello world");
+    let p = paste::paste_blocks(&mut n, Pos::new(0, 5), vec![b(Kind::Paragraph, " big")]);
+    assert_eq!((plain(&n), p), ("hello big world".to_string(), Pos::new(0, 9)), "panicked: inline");
+    let mut n = note("ab");
+    paste::paste_blocks(&mut n, Pos::new(0, 1), vec![b(Kind::Heading(1), "H"), b(Kind::Paragraph, "P")]);
+    assert_eq!(n.to_markdown(), "a\n# H\nP\nb", "panicked: multi {:?}", n.to_markdown());
+    let mut n = note("");
+    paste::paste_blocks(&mut n, Pos::new(0, 0), vec![b(Kind::Bullet { indent: 0, marker: '-' }, "x"), b(Kind::Blank, "")]);
+    assert_eq!(n.to_markdown().trim_end(), "- x", "panicked: list tail blank dropped {:?}", n.to_markdown());
+}
+
+#[test]
+fn copy_forms_gives_markdown_and_html_only_when_formatted() {
+    let n = note("plain words\n\n# Head **bold**\n");
+    let all = paste::slice(&n, Pos::new(0, 0), end(&n));
+    let (t, html) = paste::copy_forms(&all, "x");
+    assert!(html.contains("<h1>") && html.contains("<b>") || html.contains("<strong>"), "panicked: html {html}");
+    assert!(t.contains("# Head"), "panicked: text {t}");
+    let one = paste::slice(&note("plain words"), Pos::new(0, 0), Pos::new(0, 5));
+    assert_eq!(paste::copy_forms(&one, "plain"), ("plain".to_string(), String::new()), "panicked: plain stays plain");
+}
