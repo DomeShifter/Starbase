@@ -4735,7 +4735,8 @@ mod tests {
         let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
         assert_eq!((g.status, &g.bytes), (200, &pic));
         let v2 = app.store.version_of(&full).unwrap();
-        let g = send(&app, &ip, "PUT", &format!("{url}?version={v2}"), "", &[], tiny_skia::Pixmap::new(thumbs::WIDTH, thumbs::HEIGHT / 2).unwrap().encode_png().unwrap()).await;
+        let newer = tiny_skia::Pixmap::new(thumbs::WIDTH, thumbs::HEIGHT / 2).unwrap().encode_png().unwrap();
+        let g = send(&app, &ip, "PUT", &format!("{url}?version={v2}"), "", &[], newer).await;
         assert_eq!(g.status, 200);
         let g = send(&app, &ip, "GET", &url, "", &[], vec![]).await;
         assert_ne!(g.bytes, pic, "the new picture replaces the old one");
