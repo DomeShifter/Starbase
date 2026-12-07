@@ -66,6 +66,26 @@ pub fn may_change(method: &str, p: &[String]) -> bool {
     method != "GET" || (p.first().is_some_and(|f| f == "files") && p.len() == 2)
 }
 
+/// Per store: how many times a folder in it changed outside the server (changesource.rs). It is
+/// part of every key of that store, so an answer worked out before the change (even one still
+/// being built when it came) is never found again; the global count is left alone, so other
+/// stores and the visibility cache keep theirs.
+static OUTSIDE: LazyLock<Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
+fn outside_count(root: &str) -> u64 {
+    OUTSIDE.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or(0)
+}
+
+/// A folder in the store at `root` changed outside the server. The list is still one answer per
+/// person for the whole store, so every answer of that store goes; `folder` is taken now so
+/// callers stay the same once the list is kept per folder (card 26, spec v2 step 1).
+pub fn folder_changed(root: &std::path::Path, _folder: &str) {
+    let root = root.display().to_string();
+    *OUTSIDE.lock().unwrap_or_else(|e| e.into_inner()).entry(root.clone()).or_insert(0) += 1;
+    let prefix = format!("{root}\u{0}");
+    CACHE.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !k.starts_with(&prefix));
+}
+
 /// The key for a cacheable request (the list or the storage total), None for any other.
 pub fn key(root: &std::path::Path, viewer: &str, method: &str, p: &[String], q: &HashMap<String, String>) -> Option<String> {
     if method != "GET" || p.len() != 1 || !matches!(p[0].as_str(), "files" | "usage") {
@@ -73,7 +93,9 @@ pub fn key(root: &std::path::Path, viewer: &str, method: &str, p: &[String], q: 
     }
     let mut query: Vec<(&String, &String)> = q.iter().collect();
     query.sort();
-    Some(format!("{}\u{0}{viewer}\u{0}{}\u{0}{query:?}", root.display(), p[0]))
+    let root = root.display().to_string();
+    let outside = outside_count(&root);
+    Some(format!("{root}\u{0}{outside}\u{0}{viewer}\u{0}{}\u{0}{query:?}", p[0]))
 }
 
 /// The count to read before working an answer out.
