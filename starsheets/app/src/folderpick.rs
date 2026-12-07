@@ -31,7 +31,6 @@ const LIST_MIN: f32 = 110.0;
 const CHROME: f32 = 330.0;
 const WIDTH: f32 = 560.0;
 
-
 /// The Drive's folder picker: the shared browsing state ([`FolderBrowse`], design crate) plus its drawing here.
 pub struct FolderPick {
     b: FolderBrowse,

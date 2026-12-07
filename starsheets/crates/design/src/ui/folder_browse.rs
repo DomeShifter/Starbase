@@ -2,7 +2,6 @@
 //! the main button's words, with no drawing and no network. The Drive's picker (app `folderpick.rs`) draws on
 //! top of it; Docs and Slides can use it too. The caller answers [`Ask::Browse`] with [`FolderBrowse::set_folders`].
 
-
 /// One top-level place you can pick from.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Place {
