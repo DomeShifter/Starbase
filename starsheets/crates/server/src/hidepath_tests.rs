@@ -117,7 +117,10 @@ async fn a_shared_folder_or_file_never_shows_the_owners_folders_above_it() {
 
 #[test]
 fn stand_ins_go_both_ways_and_leave_other_names_alone() {
-    let a = super::Aliases { pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], hidden: vec![] };
+    let a = super::Aliases {
+        pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
+        hidden: vec![],
+    };
     assert_eq!(a.to_real("~f1/Holiday 2026/Day1").as_deref(), Some("ada/Private/Holiday 2026/Day1"));
     assert_eq!(a.to_real("~f2").as_deref(), Some("ada/Private"));
     assert_eq!(a.to_real("~f1/Holiday 2026x"), None);
@@ -254,7 +257,10 @@ async fn an_editor_works_in_a_shared_folder_through_its_stand_in() {
 /// work whatever follows the path ('.', ' ', ':', "'").
 #[test]
 fn only_path_fields_are_swapped_and_prose_swaps_at_any_boundary() {
-    let a = super::Aliases { pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], hidden: vec![] };
+    let a = super::Aliases {
+        pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
+        hidden: vec![],
+    };
     let body = json!({
         "files": [{"id": "x", "folder": "ada/Private/Holiday 2026/Day1", "name": "ada/Private/Holiday 2026 plan.csv"}],
         "folders": ["ada/Private/Holiday 2026", "bob/Mine", {"path": "ada/Private/Holiday 2026/Day1"}],
@@ -434,13 +440,9 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     };
     let (ada, bob) = (login("ada").await, login("bob").await);
     let share = "ada/ZZPRIVATEPARENT/Holiday 2026";
-    for (at, name) in [
-        ("ada", SECRET),
-        ("ada/ZZPRIVATEPARENT", "Holiday 2026"),
-        ("ada/ZZPRIVATEPARENT", "Archive"),
-        (share, "Day1"),
-        (share, "Videos"),
-    ] {
+    for (at, name) in
+        [("ada", SECRET), ("ada/ZZPRIVATEPARENT", "Holiday 2026"), ("ada/ZZPRIVATEPARENT", "Archive"), (share, "Day1"), (share, "Videos")]
+    {
         let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(at), enc(name)), &ada, &[], vec![]).await;
         assert!(r.status < 300, "folder {name}: {}", r.json);
     }
@@ -527,7 +529,9 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     ] {
         hit(m, &url, vec![]).await;
     }
-    let mv = hit("POST", "/api/files/batch?refused=%7B%7D", serde_json::to_vec(&json!({"op": "move", "items": [{"id": id, "folder": root}]})).unwrap()).await;
+    let mv =
+        hit("POST", "/api/files/batch?refused=%7B%7D", serde_json::to_vec(&json!({"op": "move", "items": [{"id": id, "folder": root}]})).unwrap())
+            .await;
     let started = hit("POST", "/api/files/batch?refused=%7B%7D", serde_json::to_vec(&json!({"op": "bin", "ids": [id]})).unwrap()).await;
     for job in [&mv, &started].iter().filter_map(|r| r.json["job"].as_str().map(str::to_string)).collect::<Vec<_>>() {
         for _ in 0..400 {
