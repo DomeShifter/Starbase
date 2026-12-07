@@ -3132,3 +3132,148 @@ mod reconnect_tests {
         h.get_by_label(starbase_design::reconnect::RELOAD);
     }
 }
+
+#[cfg(test)]
+mod card286_new_folder_name_tests {
+    //! Card 286: Drive > New > New folder, type a name, Enter (or click away): the folder is named
+    //! what was typed; Escape keeps "New folder". The whole home screen runs against a fake server
+    //! that keeps the folder list, so the rename request and the list shown are both checked.
+    use super::*;
+    use crate::store::{Done, Store};
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+
+    #[derive(Default)]
+    struct Fake {
+        calls: RefCell<Vec<(Method, String)>>,
+        folders: RefCell<Vec<String>>,
+    }
+
+    fn query_name(url: &str) -> String {
+        let q = url.split("name=").nth(1).unwrap_or("");
+        q.split('&').next().unwrap_or("").replace("%20", " ")
+    }
+
+    impl Store for Fake {
+        fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
+            self.call_if(ctx, method, url, body, None, done);
+        }
+        fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
+            self.calls.borrow_mut().push((method, url.to_string()));
+            let a = if method == Method::Post && url.starts_with("api/folders/rename") {
+                let name = query_name(url);
+                let mut f = self.folders.borrow_mut();
+                f.retain(|p| p != "New folder");
+                f.push(name.clone());
+                serde_json::json!({"path": name}).to_string().into_bytes()
+            } else if method == Method::Post && url.starts_with("api/folders") {
+                self.folders.borrow_mut().push("New folder".into());
+                br#"{"path":"New folder"}"#.to_vec()
+            } else if method == Method::Get && url == "api/files" {
+                serde_json::json!({"files": [], "folders": *self.folders.borrow()}).to_string().into_bytes()
+            } else {
+                b"{}".to_vec()
+            };
+            done(Ok((200, a)));
+        }
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+    }
+
+    fn drive(fake: &Rc<Fake>) -> egui_kittest::Harness<'static, Home> {
+        let home = Home::with_store(Backend(fake.clone()));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, home: &mut Home| {
+                home.logic(ui.ctx());
+                home.ui(ui);
+            },
+            home,
+        );
+        for _ in 0..6 {
+            h.step();
+        }
+        h
+    }
+
+    /// New > New folder: the folder is made and its name box is open.
+    fn made(fake: &Rc<Fake>) -> egui_kittest::Harness<'static, Home> {
+        let mut h = drive(fake);
+        h.get_by_label("New").click();
+        h.step();
+        h.step();
+        // The empty page has its own "New folder" link: the menu's row is the one drawn last.
+        h.get_all_by_label("New folder").last().expect("the New menu's New folder row").click();
+        for _ in 0..8 {
+            h.step();
+        }
+        assert!(h.state().renaming.is_some(), "the name box is open on the new folder");
+        h
+    }
+
+    fn renames(fake: &Fake) -> Vec<String> {
+        fake.calls.borrow().iter().filter(|(m, u)| *m == Method::Post && u.starts_with("api/folders/rename")).map(|(_, u)| query_name(u)).collect()
+    }
+
+    fn settle(h: &mut egui_kittest::Harness<'static, Home>) {
+        for _ in 0..8 {
+            h.step();
+        }
+    }
+
+    #[test]
+    fn typing_a_name_and_pressing_enter_names_the_folder() {
+        let fake = Rc::new(Fake::default());
+        let mut h = made(&fake);
+        h.event(egui::Event::Text("Holiday".into()));
+        h.step();
+        h.key_press(egui::Key::Enter);
+        settle(&mut h);
+        assert_eq!(renames(&fake), ["Holiday"], "the server is asked to name it Holiday");
+        assert_eq!(*fake.folders.borrow(), ["Holiday"]);
+        assert!(h.state().folders.iter().any(|f| f.path == "Holiday"), "the list holds Holiday");
+    }
+
+    #[test]
+    fn typing_a_name_and_clicking_elsewhere_names_the_folder() {
+        let fake = Rc::new(Fake::default());
+        let mut h = made(&fake);
+        h.event(egui::Event::Text("Holiday".into()));
+        h.step();
+        let at = egui::pos2(1000.0, 700.0);
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.step();
+        }
+        settle(&mut h);
+        assert_eq!(renames(&fake), ["Holiday"], "the server is asked to name it Holiday");
+        assert!(h.state().folders.iter().any(|f| f.path == "Holiday"), "the list holds Holiday");
+    }
+
+    #[test]
+    fn escape_keeps_new_folder() {
+        let fake = Rc::new(Fake::default());
+        let mut h = made(&fake);
+        h.event(egui::Event::Text("Holiday".into()));
+        h.step();
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+        assert!(renames(&fake).is_empty(), "no rename is sent");
+        assert!(h.state().renaming.is_none(), "renaming: {:?}", h.state().renaming.as_ref().map(|r| (&r.1, r.2)));
+        assert_eq!(*fake.folders.borrow(), ["New folder"]);
+        assert!(h.state().folders.iter().any(|f| f.path == "New folder"), "the list still holds New folder");
+    }
+}

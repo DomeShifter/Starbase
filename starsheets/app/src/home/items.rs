@@ -607,7 +607,10 @@ impl Home {
         };
         // Ticked items (card 250): Esc clears them; row 2 becomes the selection bar.
         let ctx0 = ui.ctx().clone();
+        // Not while a name is being typed: that Esc cancels the rename (card 286; it cleared the
+        // selection first and left the name box open, unfocused).
         if !self.selected.is_empty()
+            && self.renaming.is_none()
             && ctx0.memory(|m| m.focused().is_none())
             && !egui::Popup::is_any_open(&ctx0)
             && ctx0.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))
