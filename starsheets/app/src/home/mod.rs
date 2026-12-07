@@ -2140,9 +2140,6 @@ impl Home {
         if self.open_app.is_some() {
             theme::sync_dark(&ctx, self.wants_dark(false));
             ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
-            ui.centered_and_justified(|ui| {
-                ui.add(egui::Spinner::new());
-            });
             return;
         }
         #[cfg(target_arch = "wasm32")]
