@@ -810,6 +810,20 @@ async fn accounts(
             let v = tokio::task::spawn_blocking(move || linkpreview::preview(&url)).await.unwrap_or_else(|_| json!({ "state": "none" }));
             send_json(&v, 200)
         }
+        // The hourly Bin clean-up (card 148 step 0), owner only: GET its state (`paused` after a
+        // clock jump), POST resumes it. Settings > Storage shows these in a later step.
+        (["bin-purge"], "GET" | "POST") => {
+            if me.as_ref().is_none_or(|u| !u.owner) {
+                return Some(error(403, "Only the owner can do that."));
+            }
+            let posting = m == "POST";
+            let r = blocking(app, move |app| if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) }).await;
+            match r {
+                Some(Ok(st)) => send_json(&Value::Object(st), 200),
+                Some(Err(e)) => error(500, &e.to_string()),
+                None => error(500, "server error"),
+            }
+        }
         (["signup", "settings"], "GET" | "POST") => {
             if me.as_ref().is_none_or(|u| !u.owner) {
                 return Some(error(403, "Only the owner can do that."));
