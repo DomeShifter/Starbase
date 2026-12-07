@@ -3,8 +3,8 @@
 //! that failed to open get it GREYED, with [`NOTE`] on hover and, because touch has no hover, for
 //! a few seconds after a click or tap. Sheets, Docs, Slides, Drive and Photos albums all use this.
 //!
-//! Photos albums are the one exception: only an album's Managers may share it, because the
-//! server refuses `members` changes from anyone else (server photos/shared_albums.rs, `change`).
+//! Albums follow the same rule: Editors ("Can add photos") and Managers share; Editors give up to
+//! Editor (card 159 F; the server, photos/shared_albums.rs, always did).
 //!
 //! Who may change WHAT in sharing (card 159 step A0, with card 164, James 2026-12-01) is decided
 //! here too, with no egui, so the server enforces the same rule the apps show: [`may_share`],

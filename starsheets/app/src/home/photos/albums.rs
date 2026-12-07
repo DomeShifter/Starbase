@@ -277,16 +277,17 @@ pub(super) enum More {
     Delete,
 }
 
-/// What an opened album offers (card 127 step 7): Share (the main button) for a manager,
+/// What an opened album offers (card 127 step 7): Share (the main button) for an editor or manager,
 /// Slideshow when it has pictures, Add photos for an editor; the ⋮ menu holds Rename (manager),
 /// Download all (my own album, with pictures) and Delete album (only the owner).
-/// Who may share an album: its managers (the album's owners); the server refuses everyone else,
-/// who see Share greyed with the note.
+/// Who may share an album: the same rule as everywhere (share_rule): Editors ("Can add photos")
+/// and Managers. The server (photos/shared_albums.rs) agrees: an Editor shares up to Editor,
+/// never a Manager. Viewers see Share greyed with the note.
 pub(super) fn album_share_allowed(role: &str) -> bool {
-    may(role).1
+    starbase_design::share_rule::can_share(role)
 }
 
-/// The album's Share pill: enabled for its Managers; greyed for everyone else, with the note on
+/// The album's Share pill: enabled for Editors and Managers; greyed for everyone else, with the note on
 /// hover and after a click or tap (starbase_design::share_rule). A greyed pill never reports a click.
 /// It is the two-part pill [Share | Shared with 2] (card 232): `others` is how many other people
 /// are in the album. Either half opens the share window; the result covers both halves.
@@ -308,7 +309,7 @@ fn album_access(others: usize) -> (&'static str, String) {
 
 pub(super) fn album_head(role: &str, mine: bool, has_pics: bool) -> (Vec<Head>, Vec<More>) {
     let (edit, manage) = may(role);
-    // Share is always shown, greyed for non-managers (starbase_design::share_rule, James 2026-11-30).
+    // Share is always shown, greyed for viewers (starbase_design::share_rule, James 2026-11-30).
     let head = [(Head::Share, true), (Head::Slideshow, has_pics), (Head::AddPhotos, edit)];
     let more = [(More::Rename, manage), (More::DownloadAll, mine && has_pics), (More::Delete, mine)];
     (head.into_iter().filter(|x| x.1).map(|x| x.0).collect(), more.into_iter().filter(|x| x.1).map(|x| x.0).collect())
@@ -1283,7 +1284,7 @@ mod tests {
             ("", false, true, &[Share, Slideshow], &[]),
         ];
         assert!(album_share_allowed("manager"), "manager enabled");
-        for (role, opens, note) in [("viewer", false, true), ("editor", false, true), ("manager", true, false)] {
+        for (role, opens, note) in [("viewer", false, true), ("editor", true, false), ("manager", true, false)] {
             let opened = std::rc::Rc::new(std::cell::Cell::new(false));
             let o = opened.clone();
             let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(300.0, 120.0)).build_ui(move |ui| {
@@ -1300,13 +1301,13 @@ mod tests {
                 assert_eq!(h.query_by_label(starbase_design::share_rule::NOTE).is_some(), note, "{role}: note");
             }
         }
-        assert!(!album_share_allowed("editor") && !album_share_allowed("viewer"), "others greyed");
-        // Card 159 E: the (role x owner) table, pinned on main. Albums differ from files: an
-        // Editor ("Can add photos") may NOT share, only a Manager (the album's owner) may.
+        assert!(album_share_allowed("editor") && !album_share_allowed("viewer"), "editor enabled, viewer greyed");
+        // Card 159 F: the (role x owner) table. Albums are like files: an Editor ("Can add
+        // photos") shares up to Editor, as the server allows (PR 411); a Viewer can't.
         for (role, owner, enabled) in [
             ("viewer", false, false),
             ("commenter", false, false),
-            ("editor", false, false),
+            ("editor", false, true),
             ("manager", false, true),
             ("owner", true, true),
             ("", false, false),
