@@ -489,7 +489,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         });
         // ✕ last in Tab order.
         let x = ui.interact(close_rect, ui.id().with("new_close"), Sense::click());
-        x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !creating, "Close"));
+        x.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, !creating, "Close"));
         if let Some(img) = icon("close", look.dim) {
             img.paint_at(ui, Rect::from_center_size(close_rect.center(), vec2(20.0, 20.0)));
         }
@@ -539,7 +539,7 @@ fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, ico
                 let i = row * per_row + j;
                 let (rect, r) = ui.allocate_exact_size(vec2(w, CARD_H), if creating { Sense::hover() } else { Sense::click() });
                 let picked = state.picked == i;
-                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, !creating, picked, &c.name));
+                r.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, !creating, picked, &c.name));
                 out.card_ids.push(r.id);
                 out.targets.push((format!("new:card:{}", c.name), rect));
                 paint_card(ui, look, icon, rect, c, i, picked, r.hovered() || r.has_focus());
