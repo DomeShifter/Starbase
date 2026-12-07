@@ -1430,7 +1430,9 @@ impl Room {
         let path = store.path_of(&self.file).map_err(|e| e.to_string())?.ok_or("the file is gone")?;
         let folder = crate::store::parent_of(&path);
         let (stem, _) = crate::store::split_name(&crate::store::base_of(&path));
-        let wanted = format!("{stem} (Starbase Sheets copy {})", crate::store::readable_stamp());
+        // A long name is cut before the suffix, so the copy's name always fits on the disk.
+        let suffix = format!(" (Starbase Sheets copy {})", crate::store::readable_stamp());
+        let wanted = crate::store::name_with_suffix(&stem, &suffix, ".xlsx");
         let name = store.claim_name(&folder, &wanted, ".xlsx", None).map_err(|e| e.msg)?;
         let bytes = gridcraft_engine::io::save_bytes(wb, &name).map_err(|e| e.to_string())?;
         store.write_file(&store.full(&crate::store::join(&folder, &name)), &bytes).map_err(|e| e.to_string())?;
@@ -1526,9 +1528,13 @@ pub(crate) mod tests {
 
     /// A test server with one file; `auth`: sign-in on (people and sharing apply).
     fn app_with(auth: bool) -> (Shared, String, std::path::PathBuf) {
+        app_named(auth, "t.csv")
+    }
+
+    fn app_named(auth: bool, file_name: &str) -> (Shared, String, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("starsheets-live-{}", crate::store::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("t.csv"), "a,b\n1,2\n").unwrap();
+        std::fs::write(dir.join(file_name), "a,b\n1,2\n").unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         let id = store.synced_index().unwrap().keys().next().unwrap().clone();
         let app = Arc::new(App {
@@ -1798,6 +1804,65 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(copies.len(), 1, "{copies:?}");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An outside change to `file_name` while an edit waits: the edit must land in a copy.
+    /// Returns the copies' names.
+    fn outside_change_copies(file_name: &str, times: usize) -> Vec<String> {
+        let (app, file, dir) = app_named(false, file_name);
+        let mut a = join(&app, &file, "a");
+        for i in 0..times {
+            edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": format!("ours{i}")}));
+            take_applied(&mut a);
+            std::fs::write(dir.join(file_name), format!("a,b\ntheirs,{i}\n")).unwrap();
+            assert!(matches!(next(&mut a), ToClient::Reset { .. }));
+            assert!(message(&mut a).contains("Starbase Sheets copy"), "kept, not lost");
+        }
+        app.rooms.send(&app, &file, RoomMsg::Leave { client: "a".into() });
+        let copies = |d: &std::path::Path| -> Vec<String> {
+            std::fs::read_dir(d)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.contains("Starbase Sheets copy"))
+                .collect()
+        };
+        wait_until(|| copies(&dir).len() == times);
+        let mut found = copies(&dir);
+        found.sort();
+        let _ = std::fs::remove_dir_all(dir);
+        found
+    }
+
+    #[test]
+    fn a_very_long_name_still_gets_its_copy() {
+        let name = format!("{}.csv", "a".repeat(225));
+        assert_eq!(name.len(), 229);
+        let copies = outside_change_copies(&name, 1);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert!(copies[0].ends_with(").xlsx") && copies[0].len() <= 240, "{copies:?}");
+    }
+
+    #[test]
+    fn a_long_name_of_wide_letters_is_cut_on_a_letter() {
+        let name = format!("{}.csv", "\u{6f22}".repeat(75)); // 225 bytes
+        let copies = outside_change_copies(&name, 1);
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert!(copies[0].ends_with(").xlsx") && copies[0].len() <= 240, "{copies:?}");
+        assert!(copies[0].starts_with('\u{6f22}'));
+    }
+
+    #[test]
+    fn two_copies_in_one_minute_get_a_number() {
+        let name = format!("{}.csv", "b".repeat(225));
+        let copies = outside_change_copies(&name, 2);
+        // (A minute change between the two would give two different stamps, no "(2)".)
+        assert_eq!(copies.len(), 2, "{copies:?}");
+        let stamps: std::collections::HashSet<_> = copies.iter().map(|c| c.split("copy ").nth(1).unwrap_or("")[..16].to_string()).collect();
+        if stamps.len() == 1 {
+            assert!(copies.iter().any(|c| c.ends_with(" (2).xlsx")), "{copies:?}");
+        }
+        assert!(copies.iter().all(|c| c.len() <= 240), "{copies:?}");
     }
 
     #[test]

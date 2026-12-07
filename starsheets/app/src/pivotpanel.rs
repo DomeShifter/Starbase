@@ -149,7 +149,7 @@ impl PivotPanel {
             ui,
             |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Pivot table editor").size(16.0).color(theme::TEXT));
+                    ui.label(RichText::new("Pivot table editor").size(16.0).color(theme::text()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if house::close_button(ui) {
                             self.closed_for = Some(name.clone());
@@ -231,7 +231,7 @@ impl PivotPanel {
         let caption = f["name"].as_str().map(str::to_string).unwrap_or_else(|| field.clone());
         let calculated = info["calculatedFields"].as_array().is_some_and(|c| c.iter().any(|c| c["name"].as_str() == Some(field.as_str())));
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&caption).size(house::LABEL).strong().color(theme::TEXT));
+            ui.label(RichText::new(&caption).size(house::LABEL).strong().color(theme::text()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if house::close_button(ui) {
                     let p = if key == "values" {

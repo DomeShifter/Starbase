@@ -90,7 +90,7 @@ impl CustomDate {
             ui.horizontal(|ui| {
                 let bar = ui.available_width() - 36.0 - house::S - 2.0 * house::S;
                 egui::Frame::NONE
-                    .stroke(Stroke::new(1.0, theme::BOX))
+                    .stroke(Stroke::new(1.0, theme::edge()))
                     .corner_radius(f32::from(house::FIELD_RADIUS))
                     .inner_margin(egui::Margin::same(house::S as i8))
                     .show(ui, |ui| {
