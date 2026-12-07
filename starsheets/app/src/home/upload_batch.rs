@@ -336,7 +336,13 @@ impl UploadBatch {
                 }
                 Step::Start => (
                     Method::Post,
-                    format!("api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1{tab}", enc(&u.folder), enc(&u.name), u.size, enc(&u.server_key)),
+                    format!(
+                        "api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1{tab}",
+                        enc(&u.folder),
+                        enc(&u.name),
+                        u.size,
+                        enc(&u.server_key)
+                    ),
                     Some(Vec::new()),
                 ),
                 Step::Piece(up, off) => {
