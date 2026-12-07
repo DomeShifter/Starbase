@@ -1393,7 +1393,8 @@ mod tests {
         for dark in [false, true] {
             crate::theme::set_photo_dark(dark);
             let h = starbase_design::deep_space::dialog_bg(dark);
-            assert_eq!(super::dialog_frame().fill, egui::Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8), "dark={dark}");
+            let f = super::dialog_frame().fill;
+            assert_eq!((f.r(), f.g(), f.b()), ((h >> 16) as u8, (h >> 8) as u8, h as u8), "dark={dark}");
         }
         crate::theme::set_photo_dark(false);
     }
