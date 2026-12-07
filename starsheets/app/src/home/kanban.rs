@@ -80,6 +80,8 @@ pub(super) struct Kanban {
     id: String,
     version: String,
     writable: bool,
+    /// Card 177 B4: the board's folder is being moved: the band shows, nothing can be changed.
+    moving: crate::moving::Watch,
     pending: bool,
     dirty: bool,
     error: Option<String>,
@@ -472,6 +474,7 @@ impl Kanban {
                 }
                 Response::Created(id, name, board, version) => {
                     self.writable = true;
+                    self.moving = Default::default();
                     // A new history entry, so Back returns to the Kanban home.
                     set_board_url(Some(&id), true);
                     self.id = id;
@@ -691,6 +694,11 @@ impl Kanban {
         })
     }
 
+    /// Whether the board can be changed: the person may, and its folder is not being moved.
+    fn editable(&self) -> bool {
+        !crate::moving::read_only(self.writable, self.moving.on())
+    }
+
     fn open(ctx: &egui::Context, id: &str, name: &str, writable: bool) -> Self {
         let mut app = Self { id: id.into(), name: name.into(), writable, ..Self::default() };
         app.request(ctx, Method::Get, format!("api/files/{}", enc(id)), None, None, |headers, bytes| {
@@ -733,7 +741,7 @@ impl Kanban {
 
     fn save_indicator(&self, ui: &mut Ui) -> bool {
         use starbase_savestate::{SaveInfo, SaveKind, SavePalette, disk_save_icon};
-        let kind = if !self.writable {
+        let kind = if !self.editable() {
             SaveKind::ViewOnly
         } else if self.pending {
             SaveKind::Saving
@@ -749,12 +757,12 @@ impl Kanban {
         let palette = SavePalette::house(theme::text_dim(), theme::page());
         let icon = disk_save_icon(ui, &info, &palette);
         house::target(ui.ctx(), &format!("kanban:save:{}", kind.word()), icon.response.rect);
-        icon.response.clicked() && self.writable && self.dirty && !self.pending
+        icon.response.clicked() && self.editable() && self.dirty && !self.pending
     }
 
     fn draw_board(&mut self, ui: &mut Ui) {
+        let writable = self.editable() && !self.pending;
         let Some(board) = self.board.as_mut() else { return };
-        let writable = self.writable && !self.pending;
         let query = self.filter.trim().to_lowercase();
         let pointer = ui.input(|input| input.pointer.interact_pos());
         let released = ui.input(|input| input.pointer.primary_released());
@@ -988,7 +996,7 @@ impl Kanban {
     /// The card window's save state, for the rules in `kanban_save` (card 94).
     fn save_state(&self) -> kanban_save::SaveState {
         kanban_save::SaveState {
-            writable: self.writable,
+            writable: self.editable(),
             gone: self.gone.is_some(),
             ask_unsaved: self.ask_unsaved,
             error: self.error.is_some(),
@@ -1007,7 +1015,7 @@ impl Kanban {
     /// it. Nothing happens when nothing changed, for viewers, and while the card is gone (someone
     /// else archived it: nothing is saved until the question is answered). Returns true if saved.
     fn commit_editor(&mut self) -> bool {
-        if self.gone.is_some() || !self.writable {
+        if self.gone.is_some() || !self.editable() {
             return false;
         }
         let (Some(board), Some(editor)) = (&mut self.board, &mut self.editor) else { return false };
@@ -1075,13 +1083,13 @@ impl Kanban {
         let note = self.save_note();
         let ask_unsaved = self.ask_unsaved;
         let first_frame = self.last_draft.is_none();
+        let writable = self.editable();
         let (Some(board), Some((_, index, to, card))) = (&mut self.board, &mut self.editor) else { return };
         if first_frame {
             self.opened = index.map(|_| card.clone());
             self.card_changed = false;
         }
         let has_remote = self.remote.is_some();
-        let writable = self.writable;
         let look = theme::look();
         let mut flow = CardFlow { board, card, index: *index, to, trash: false, reload: false, close: false, page_links: Vec::new(), opened: None };
         // done, retry, keep trying, copy my text
@@ -1346,6 +1354,7 @@ impl Kanban {
     }
 
     fn archive_ui(&mut self, ui: &mut Ui) {
+        let can_edit = self.editable() && !self.pending;
         let Some(board) = &mut self.board else { return };
         let look = theme::look();
         if board.archive.is_empty() {
@@ -1355,7 +1364,6 @@ impl Kanban {
             return;
         }
         let mut restore = None;
-        let can_edit = self.writable && !self.pending;
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (index, card) in board.archive.iter().enumerate() {
@@ -1413,6 +1421,8 @@ impl Kanban {
         let now = ctx.input(|i| i.time);
         self.poll(&ctx, now);
         if self.board.is_some() {
+            let id = self.id.clone();
+            self.moving.tick(&ctx, &id);
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         let mut exit = None;
@@ -1443,6 +1453,8 @@ impl Kanban {
                 ));
             });
 
+        // Card 177 B4: under the top bar while the board's folder is being moved.
+        blocks::message_bar::moving_bar(&ctx, theme::look(), self.moving.on(), ui.available_rect_before_wrap().top());
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
@@ -1477,8 +1489,9 @@ impl Kanban {
                 if self.board.is_some() {
                     ui.horizontal(|ui| {
                         ui.heading(self.name.strip_suffix(".kanban").unwrap_or(&self.name));
+                        let editable = self.editable();
                         let board = self.board.as_mut().unwrap();
-                        if !self.pending && self.writable {
+                        if !self.pending && editable {
                             // "Number cards" is a choice for this board: a ticked row in the board's "..." menu.
                             let look = theme::look();
                             let more = match crate::icons::icon("more_vert") {
