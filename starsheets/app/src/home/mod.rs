@@ -43,6 +43,7 @@ mod musicbar;
 mod notes;
 mod photo_edit;
 mod photos;
+pub(in crate::home) mod upload_batch;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::decode_web;
 #[cfg(target_arch = "wasm32")]
@@ -166,6 +167,10 @@ enum Reply {
     /// Storage figures: used, in the bin, free on the disk (None: unknown).
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
+    /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
+    Uploaded(usize, Result<bool, String>),
+    /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
+    UploadFiles(Vec<(String, String, Vec<u8>)>),
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
     NewFolder(String),
@@ -363,6 +368,8 @@ pub struct Home {
     fetching: usize,
     /// "View as photos" (photos.rs, viewer.rs).
     photos: photos::PhotoMode,
+    /// Drive's Upload and Upload folder: one overall progress (upload_batch.rs, shared with Photos).
+    uploads: upload_batch::UploadBatch,
     photo_nav: photos::shell::Navigation,
     /// The file preview over the Drive (filepreview.rs), when open.
     file_preview: Option<filepreview::FilePreview>,
@@ -1854,6 +1861,13 @@ impl Home {
                 }
                 Reply::Storage(u, b, f, t) => self.storage = Some((u, b, f, t)),
                 Reply::Refresh => self.refresh(ctx),
+                Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
+                Reply::UploadFiles(files) => {
+                    for (folder, name, bytes) in files {
+                        self.uploads.add(&folder, name, bytes, false);
+                    }
+                    ctx.request_repaint();
+                }
                 Reply::PhotosPasted => {
                     self.refresh(ctx);
                     self.photos.relist_until = ctx.input(|i| i.time) + photos::PASTE_RELIST_FOR;
@@ -2003,6 +2017,19 @@ impl Home {
         // Ctrl+V in the grid: make the browser fire its paste event (Firefox fires none on the canvas).
         self.store.paste_catch(folder.is_some() && self.photos.keys_free());
         self.photos.logic(ctx, &self.store, folder);
+        self.uploads_pump(ctx);
+    }
+
+    /// Drive's uploads: two at a time; one refresh when the batch is through.
+    fn uploads_pump(&mut self, ctx: &egui::Context) {
+        let (inbox, c2) = (self.inbox.clone(), ctx.clone());
+        self.uploads.pump(ctx, &self.store, ctx.input(|i| i.time), move |id, r| {
+            inbox.borrow_mut().push(Reply::Uploaded(id, r));
+            c2.request_repaint();
+        });
+        if self.uploads.take_saved() {
+            self.refresh(ctx);
+        }
     }
 
     /// Files dropped on the page or picked with Upload: saved into the folder shown, any type,
@@ -2024,15 +2051,8 @@ impl Home {
             self.error = Some("My files is unavailable.".into());
             return;
         };
-        call(
-            &self.store,
-            &self.inbox,
-            ctx,
-            Method::Post,
-            format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder)),
-            Some(bytes),
-            refresh_after,
-        );
+        self.uploads.add(&folder, name, bytes, false);
+        ctx.request_repaint();
     }
 
     fn want_thumb(&mut self, ctx: &egui::Context, f: &FileRow) {
