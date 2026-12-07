@@ -239,7 +239,8 @@ impl FolderPick {
                 };
                 house::target(ui.ctx(), &format!("{p}:crumb:{i}"), r.rect);
                 if i < last && r.clicked() {
-                    *ask = Some(self.go(self.place, self.at[..i].to_vec()));
+                    let (place, at) = (self.place, self.at[..i].to_vec());
+                    *ask = Some(self.go(place, at));
                 }
             }
         });
