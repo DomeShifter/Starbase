@@ -147,12 +147,12 @@ fn send_json(v: &Value, code: u16) -> Response<Body> {
 }
 
 /// JSON already written out (e.g. with kept text put in as it is).
-fn send_json_bytes(body: Vec<u8>, code: u16) -> Response<Body> {
+fn send_json_bytes(body: impl Into<axum::body::Bytes>, code: u16) -> Response<Body> {
     Response::builder()
         .status(code)
         .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(Body::from(body))
+        .body(Body::from(body.into()))
         .unwrap()
 }
 
@@ -2424,36 +2424,37 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
             list.extend(extra);
         }
     }
-    let files: Vec<Value> = v["files"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|mut f| {
-            let id = f["id"].as_str()?.to_string();
-            if !a.file_listed(&id) {
-                return None;
-            }
-            let folder = f["folder"].as_str().unwrap_or("").to_string();
-            f["owner"] = json!(store::space_of(&folder));
-            f["role"] = json!(a.file_role(&id).name());
-            f["starred"] = json!(starred.contains(&format!("f:{id}")));
-            f["shared"] = json!(a.file_shared(&id));
-            if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
-                f["sharing"] = mine;
-            }
-            if let Some(by) = changed.get(&id) {
-                f["changed_by"] = by.clone();
-            }
-            if let Some(t) = opened.get(&id) {
-                f["opened"] = t.clone();
-            }
-            if let Some(by) = mentioned.get(&id).and_then(|m| m.get("by")) {
-                f["mentioned_by"] = by.clone();
-            }
-            Some(f)
-        })
-        .collect();
+    // Taken, not copied: a 46k-file list is never held twice (card 273).
+    let files: Vec<Value> = match v["files"].take() {
+        Value::Array(a) => a,
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .filter_map(|mut f| {
+        let id = f["id"].as_str()?.to_string();
+        if !a.file_listed(&id) {
+            return None;
+        }
+        let folder = f["folder"].as_str().unwrap_or("").to_string();
+        f["owner"] = json!(store::space_of(&folder));
+        f["role"] = json!(a.file_role(&id).name());
+        f["starred"] = json!(starred.contains(&format!("f:{id}")));
+        f["shared"] = json!(a.file_shared(&id));
+        if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
+            f["sharing"] = mine;
+        }
+        if let Some(by) = changed.get(&id) {
+            f["changed_by"] = by.clone();
+        }
+        if let Some(t) = opened.get(&id) {
+            f["opened"] = t.clone();
+        }
+        if let Some(by) = mentioned.get(&id).and_then(|m| m.get("by")) {
+            f["mentioned_by"] = by.clone();
+        }
+        Some(f)
+    })
+    .collect();
     let folders: Vec<String> = v["folders"]
         .as_array()
         .cloned()
@@ -2852,10 +2853,20 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // The file list and the storage total: kept a few seconds per person (listcache.rs).
     let cache_key =
         (!app.auth || me.is_some()).then(|| listcache::key(&app.store.root, me.as_ref().map_or("", |u| u.username.as_str()), &m, &p, &q)).flatten();
-    let cache_gen = listcache::start();
-    if let Some(v) = cache_key.as_deref().and_then(listcache::get) {
-        return send_json(&v, 200);
+    if let Some(b) = cache_key.as_deref().and_then(listcache::get) {
+        return send_json_bytes(b, 200);
     }
+    // One build at a time per key: those that come meanwhile wait here (not on the store lock)
+    // and use its answer, which already has every change finished before they came.
+    let came_at = listcache::start();
+    let _turn = match cache_key.as_deref() {
+        Some(k) => Some(listcache::turn(k).await),
+        None => None,
+    };
+    if let Some(b) = cache_key.as_deref().and_then(|k| listcache::get_since(k, came_at)) {
+        return send_json_bytes(b, 200);
+    }
+    let cache_gen = listcache::start();
     if let Some(resp) = contentsearch::route(&app, &m, &p, &q, me.clone()).await {
         return resp;
     }
@@ -2997,6 +3008,15 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 return Err(store::Bad::new(404, "no such folder"));
             }
         }
+        // The full list (card 273): only the walk holds the store lock; reading 46k files' sizes
+        // and dates does not, so a new folder or a save never waits for a big library's list.
+        if m == "GET" && p.len() == 1 && p[0] == "files" && !q.contains_key("folder") {
+            let snap = {
+                let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
+                app2.store.list_snapshot(&mut app2.store.load_index())
+            };
+            return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
+        }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
     })
@@ -3073,10 +3093,20 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             if app.auth
                 && let Some(me) = me
             {
-                r = blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")));
+                // The list's sharing marks only read (files written whole, by rename): no store lock,
+                // so writers don't wait for 46k rows to be marked (card 273).
+                let a2 = app.clone();
+                r = if m2 == "GET" {
+                    tokio::task::spawn_blocking(move || after_files(&a2, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
+                } else {
+                    blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
+                };
             }
             if let (Some(k), Ok(Reply::Json(v, 200))) = (cache_key, &r) {
-                listcache::put(k, cache_gen, v.clone());
+                let b = axum::body::Bytes::from(serde_json::to_vec(v).unwrap_or_default());
+                drop(r);
+                listcache::put(k, cache_gen, b.clone());
+                return send_json_bytes(b, 200);
             }
             reply(r)
         }
