@@ -25,9 +25,11 @@ const ITEM_REQUEST: &str = "starsheets_share_item";
 const BAR: &str = "starsheets-share";
 
 /// Opens the Share dialog for a file (by id) or a folder (by path) from the home screen.
-pub fn share_item(ctx: &egui::Context, folder: bool, key: &str, name: &str) {
+/// `link_dir`: what a folder's link names it by (card 252: its id and own name, never its path;
+/// `Home::folder_link`); unused for a file.
+pub fn share_item(ctx: &egui::Context, folder: bool, key: &str, link_dir: &str, name: &str) {
     let (url, link) = if folder {
-        (format!("api/folders/sharing?path={}", crate::files::enc(key)), format!("?dir={}", crate::files::enc(key)))
+        (format!("api/folders/sharing?path={}", crate::files::enc(key)), format!("?dir={}", crate::files::enc(link_dir)))
     } else {
         (format!("api/files/{key}/sharing"), format!("?file={key}"))
     };

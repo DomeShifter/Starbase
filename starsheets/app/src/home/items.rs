@@ -754,7 +754,7 @@ impl Home {
             && let Some(top) = share_top.as_ref()
         {
             #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), true, top, &self.folder_label(top));
+            crate::share::share_item(ui.ctx(), true, top, &self.folder_link(top), &self.folder_label(top));
             #[cfg(not(target_arch = "wasm32"))]
             let _ = top;
         }
@@ -1761,7 +1761,7 @@ impl Home {
                     Item::File(id) => (false, id.clone()),
                 };
                 #[cfg(target_arch = "wasm32")]
-                crate::share::share_item(ctx, folder, &key, &self.label_of(&first));
+                crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &self.label_of(&first));
                 #[cfg(not(target_arch = "wasm32"))]
                 let _ = (folder, key);
             }

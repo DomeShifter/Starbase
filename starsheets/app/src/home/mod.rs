@@ -44,6 +44,8 @@ mod musicbar;
 mod notes;
 mod photo_edit;
 mod photos;
+#[cfg(test)]
+mod sharedpath_tests;
 pub(in crate::home) mod upload_batch;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::decode_web;
@@ -116,6 +118,8 @@ struct FileRow {
 #[derive(Clone, Debug, Default)]
 struct FolderRow {
     path: String,
+    /// The server's id for the folder (card 252: links name a folder by it, never by its path).
+    id: String,
     owner: String,
     role: String,
     starred: bool,
@@ -454,6 +458,7 @@ fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
             let i = info.get(p).cloned().unwrap_or_default();
             FolderRow {
                 path: p.into(),
+                id: s(&i, "id"),
                 owner: s(&i, "owner"),
                 role: i["role"].as_str().unwrap_or("owner").into(),
                 starred: i["starred"].as_bool().unwrap_or(false),
@@ -973,7 +978,50 @@ impl Home {
         if username == self.space && self.accounts {
             return "me".into();
         }
+        // Card 252: a shared folder's stand-in (`~<id>`) is never a person's name on screen.
+        if username.is_empty() || username.starts_with('~') {
+            return "someone".into();
+        }
         self.people.get(username).map_or_else(|| username.to_string(), |p| p.name.clone())
+    }
+
+    /// Whose account a path is in. A folder shared with me comes as a stand-in
+    /// (`~<id>/Holiday 2026/…`, card 252) that names nobody: its owner is the one the list gives
+    /// for the folder (or for a file in it); empty when the list doesn't say.
+    pub(super) fn owner_of(&self, path: &str) -> String {
+        if !path.starts_with('~') {
+            return space_of(path).to_string();
+        }
+        let by_folder =
+            self.folders.iter().filter(|f| !f.owner.is_empty() && under(path, &f.path)).max_by_key(|f| f.path.len()).map(|f| f.owner.clone());
+        by_folder
+            .or_else(|| {
+                let top = space_of(path);
+                self.files.iter().find(|f| !f.owner.is_empty() && under(&f.folder, top)).map(|f| f.owner.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    /// The `?dir=` a folder's link carries (card 252): the folder's id and its own name
+    /// (`~<id>/Holiday 2026`), the same stand-in the server gives the people it is shared with,
+    /// so the link never shows the folders above it. A stand-in already is one.
+    pub(super) fn folder_link(&self, path: &str) -> String {
+        if path.starts_with('~') {
+            return path.to_string();
+        }
+        match self.folder(path).filter(|f| !f.id.is_empty() && !f.id.contains('/')) {
+            Some(f) => format!("~{}/{}", f.id, name_of(path)),
+            None => path.to_string(),
+        }
+    }
+
+    /// A stand-in (`~<id>/<name>/…`) for one of my own folders, back to its real path (the
+    /// owner opening their own folder's link); None when it isn't one of mine.
+    fn own_folder_of_link(&self, path: &str) -> Option<String> {
+        let id = path.strip_prefix('~')?.split('/').next()?;
+        let rest: Vec<&str> = path.split('/').skip(2).collect();
+        let f = self.folders.iter().find(|f| !f.id.is_empty() && f.id == id && !f.path.starts_with('~'))?;
+        Some(if rest.is_empty() { f.path.clone() } else { format!("{}/{}", f.path, rest.join("/")) })
     }
 
     fn folder(&self, path: &str) -> Option<&FolderRow> {
@@ -1257,6 +1305,10 @@ impl Home {
 
     /// Shows a folder in the right place: mine, shared with me, or (the server's owner) anyone's.
     fn go_folder(&mut self, path: &str) {
+        // Card 252: a folder link names the folder by its id; my own folder opens where it is.
+        let real =
+            if path.starts_with('~') && !self.shared_folders.iter().any(|top| under(path, top)) { self.own_folder_of_link(path) } else { None };
+        let path = real.as_deref().unwrap_or(path);
         let v = if !self.accounts || (self.mine_root().is_some_and(|root| under(path, root)) && self.drive_path(path)) {
             View::Mine(path.to_string())
         } else if self.shared_folders.iter().any(|top| under(path, top)) {
@@ -2430,7 +2482,7 @@ impl Home {
     /// How a folder is called on screen: someone's own folder by their name.
     fn folder_label(&self, path: &str) -> String {
         if self.accounts && !path.contains('/') {
-            let p = self.person(path);
+            let p = self.person(&self.owner_of(path));
             return if p == "me" { "My files".into() } else { p };
         }
         name_of(path).to_string()

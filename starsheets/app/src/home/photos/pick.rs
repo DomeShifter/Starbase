@@ -430,7 +430,7 @@ impl PhotoMode {
             #[cfg(target_arch = "wasm32")]
             {
                 let name = self.pics.iter().find(|p| p.id == ids[0]).map(|p| p.name.clone()).unwrap_or_default();
-                crate::share::share_item(ctx, false, &ids[0], &name);
+                crate::share::share_item(ctx, false, &ids[0], "", &name);
             }
         } else {
             let name = share_album_name(ids.len());

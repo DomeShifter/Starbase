@@ -125,7 +125,7 @@ impl Home {
                 Item::File(id) => (false, id.clone()),
             };
             #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), folder, &key, &self.label_of(item));
+            crate::share::share_item(ui.ctx(), folder, &key, &self.folder_link(&key), &self.label_of(item));
             #[cfg(not(target_arch = "wasm32"))]
             let _ = (folder, key);
             ui.close();
@@ -389,10 +389,10 @@ impl Home {
             return;
         }
         if cut && self.accounts {
-            let to_owner = space_of(&folder).to_string();
+            let to_owner = self.owner_of(&folder);
             let owner_of = |i: &Item| match i {
                 Item::File(id) => self.file(id).map(|f| f.owner.clone()).unwrap_or_default(),
-                Item::Folder(p) => space_of(p).to_string(),
+                Item::Folder(p) => self.owner_of(p),
             };
             if items.iter().any(|i| owner_of(i) != to_owner) {
                 self.pending_move = Some(PendingMove { items, to: folder, owner: to_owner });
@@ -528,7 +528,7 @@ impl Home {
         let mut tops: Vec<(String, String)> = self.mine_root().map(|root| (root.to_string(), "My files".into())).into_iter().collect();
         for t in &self.shared_folders {
             if self.folder(t).is_some_and(|f| may_edit(&f.role)) {
-                tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(space_of(t)))));
+                tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
             }
         }
         if self.accounts && self.admin {
@@ -699,8 +699,8 @@ impl Home {
 
     /// Where a path is, in words: "My files › Budgets", "Ada's files › Team".
     pub(super) fn place(&self, folder: &str) -> String {
-        let top = space_of(folder);
-        let mut parts = vec![if !self.accounts || top == self.space { "My files".into() } else { format!("{}'s files", self.person(top)) }];
+        let top = self.owner_of(folder);
+        let mut parts = vec![if !self.accounts || top == self.space { "My files".into() } else { format!("{}'s files", self.person(&top)) }];
         parts.extend(folder.split('/').skip(usize::from(self.accounts)).filter(|p| !p.is_empty()).map(str::to_string));
         parts.join(" › ")
     }
