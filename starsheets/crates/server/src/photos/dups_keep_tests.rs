@@ -54,7 +54,8 @@ async fn list_until(app: &crate::Shared, what: &str, ok: impl Fn(&Value) -> bool
 /// Body for Clear many from the list as loaded (the client's own shape).
 fn many_of(g: &Value) -> Value {
     let p = g["photos"].as_array().unwrap();
-    let files: serde_json::Map<String, Value> = p.iter().map(|x| (x["id"].as_str().unwrap().to_string(), json!([x["size"], x["modified"]]))).collect();
+    let files: serde_json::Map<String, Value> =
+        p.iter().map(|x| (x["id"].as_str().unwrap().to_string(), json!([x["size"], x["modified"]]))).collect();
     json!({"keep": p[0]["id"], "others": p[1..].iter().map(|x| x["id"].clone()).collect::<Vec<_>>(), "files": files})
 }
 
@@ -80,7 +81,8 @@ async fn best_copy_keep_all_and_clear_many() {
     let app = app_of(root.clone(), s);
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
     let v = list_until(&app, "never grouped", |v| {
-        v["total"] == 2 && v["groups"].as_array().unwrap().iter().any(|g| g["photos"][0]["name"] == "a.jpg" && g["photos"][0]["reason"] == "Has place")
+        v["total"] == 2
+            && v["groups"].as_array().unwrap().iter().any(|g| g["photos"][0]["name"] == "a.jpg" && g["photos"][0]["reason"] == "Has place")
     })
     .await;
     let a = group(&v, "a.jpg");

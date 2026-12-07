@@ -34,6 +34,7 @@ pub mod decode;
 pub mod describe;
 #[cfg(test)]
 mod describe_tests;
+pub mod dups_keep;
 pub mod edits;
 mod events;
 mod everything;
@@ -49,7 +50,6 @@ pub mod index;
 pub mod index_copy;
 pub mod info;
 pub mod jxl;
-pub mod dups_keep;
 pub mod keep_merge;
 pub mod library;
 pub mod locked;
