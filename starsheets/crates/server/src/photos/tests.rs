@@ -635,6 +635,8 @@ mod edits_tests;
 mod export_tests;
 #[path = "forget_tests.rs"]
 mod forget_tests;
+#[path = "have_tests.rs"]
+mod have_tests;
 #[path = "info_tests.rs"]
 mod info_tests;
 #[path = "keep_merge_tests.rs"]
