@@ -332,6 +332,10 @@ fn the_old_single_upload_is_unchanged() {
     let _ = fs::remove_dir_all(dir);
 }
 
+fn fresh() -> (PathBuf, Store) {
+    store()
+}
+
 fn crash(step: &'static str) {
     CRASH_AT.with(|c| c.set(step));
 }
@@ -399,7 +403,7 @@ fn the_rename_way_never_overwrites_a_file_or_carries_on_from_nothing() {
         let _ = fs::remove_dir_all(dir);
     }
     // Someone saved a file under the claimed name before the retry: it stays as it is.
-    let (dir, store) = store();
+    let (dir, store) = fresh();
     let (id, _) = started(&store, "ann", "r.bin", bytes.len(), "k");
     put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
     crash("claimed");
@@ -413,7 +417,7 @@ fn the_rename_way_never_overwrites_a_file_or_carries_on_from_nothing() {
     assert_eq!(fs::read(store.full("ann/Up").join(&name)).unwrap(), bytes, "{name}");
     let _ = fs::remove_dir_all(dir);
     // The bytes so far went missing mid-upload: an error, not an empty file carried on.
-    let (dir, store) = store();
+    let (dir, store) = fresh();
     let (id, _) = started(&store, "ann", "m.bin", bytes.len(), "k");
     put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
     fs::remove_file(store.full("ann/Up").join(format!(".{id}.part.tmp"))).unwrap();
@@ -482,7 +486,7 @@ fn the_sweep_removes_a_part_left_in_a_moved_folder() {
     let _ = fs::remove_dir_all(dir);
 }
 
-/// Unfinished bytes never show: not in a listing or a search, and their name is one backups skip
+/// Unfinished bytes never show: not in the file list or the ids listings and searches read, and their name is one backups skip
 /// (`*.tmp`, backup.rs SKIP).
 #[test]
 fn parts_are_hidden_from_listing_search_and_backup() {
@@ -490,10 +494,14 @@ fn parts_are_hidden_from_listing_search_and_backup() {
     let (id, _) = started(&store, "ann", "secret plan.txt", 100, "k");
     put(&store, "ann", &id, 0, &[b'x'; 40]).unwrap();
     let names = |v: &Value| v.to_string();
-    let listed = json(store.route("GET", &path(&["files"]), &q(&[("folder", "ann/Up")]), None, b""));
-    assert!(!names(&listed).contains(".part") && !names(&listed).contains(&id), "{listed}");
-    let found = json(store.route("GET", &path(&["files"]), &q(&[("folder", "ann/Up"), ("q", "part")]), None, b""));
-    assert!(!names(&found).contains(&id), "{found}");
+    let json = |r: R<Reply>| match r {
+        Ok(Reply::Json(v, _)) => v,
+        Ok(_) => panic!("a file, not a listing"),
+        Err(b) => panic!("{} {}", b.code, b.msg),
+    };
+    // The ids every listing and search reads from (a walk of the folders).
+    let ids = store.synced_index().unwrap();
+    assert!(ids.values().all(|p| !p.contains(".part")), "{ids:?}");
     let all = json(store.route("GET", &path(&["files"]), &q(&[]), None, b""));
     assert!(!names(&all).contains(&id), "{all}");
     let part = format!(".{id}.part.tmp");

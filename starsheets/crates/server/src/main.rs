@@ -3212,7 +3212,7 @@ async fn serve() {
         // Many-file jobs (card 189) carry on from the chunk a restart cut off.
         store.recover_batches();
         // Uploads in pieces nobody carried on for a day (card 193).
-        let n = store.sweep_uploads();
+        let n = store.sweep_upload_records();
         if n > 0 {
             println!("Removed {n} unfinished upload(s) left for over a day.");
         }
@@ -3303,6 +3303,28 @@ async fn serve() {
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
     }
     tokio::spawn(backup_schedule(app.clone()));
+    // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
+    // records under the store lock; the walk for part files left in moved folders without it).
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let n = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        a.store.sweep_upload_records()
+                    };
+                    let m = a.store.sweep_orphan_parts();
+                    if n + m > 0 {
+                        log::note(&a.store, &format!("uploads: removed {n} unfinished upload(s) and {m} left-over part file(s)"));
+                    }
+                })
+                .await;
+            }
+        });
+    }
     // Card 276: journal lines older than a minute go into their files (bounds what an older
     // version put back after a crash could miss).
     {

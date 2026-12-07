@@ -15,8 +15,9 @@
 //!   an existing file), so a crash leaves either nothing under that name or the whole file.
 //! - Only the person who started an upload can see, add to or give it up (others get 404, the
 //!   same answer as for an upload that doesn't exist).
-//! - Uploads untouched for [`STALE_AFTER`] are deleted ([`Store::sweep_uploads`]), only by the
-//!   names this module made.
+//! - Uploads untouched for [`STALE_AFTER`] are deleted ([`Store::sweep_upload_records`], at start
+//!   and daily), only by the names this module made; part files no upload points at any more (a
+//!   folder moved mid-upload) go a day later ([`Store::sweep_orphan_parts`]).
 
 use super::*;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -197,9 +198,18 @@ impl Store {
         out
     }
 
+    /// Both sweeps below (tests; the server runs the record sweep under the store lock and the
+    /// walk without it).
+    #[cfg(test)]
+    pub fn sweep_uploads(&self) -> usize {
+        let n = self.sweep_upload_records();
+        self.sweep_orphan_parts();
+        n
+    }
+
     /// Deletes uploads untouched for [`STALE_AFTER`] (their part files, then their records), and
     /// record copies a crash left half-written. Only names this module made are touched.
-    pub fn sweep_uploads(&self) -> usize {
+    pub fn sweep_upload_records(&self) -> usize {
         let now = std::time::SystemTime::now();
         let old = |t: std::time::SystemTime| now.duration_since(t).is_ok_and(|d| d > STALE_AFTER);
         let mut n = 0;
@@ -221,6 +231,62 @@ impl Store {
             }
         }
         n
+    }
+
+    /// Review 1 L6: part files no record points at any more (their folder was moved or put in the
+    /// Bin mid-upload), untouched for [`STALE_AFTER`]. Walks the whole store (daily, without the
+    /// store lock: it only ever removes `.<32 hex>.part.tmp` files no upload uses). Answers how
+    /// many went.
+    pub fn sweep_orphan_parts(&self) -> usize {
+        let now = std::time::SystemTime::now();
+        let mut n = 0;
+        let mut todo = vec![(self.root.clone(), 0usize)];
+        let meta = self.meta();
+        while let Some((dir, depth)) = todo.pop() {
+            let Ok(rd) = fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let Ok(t) = e.file_type() else { continue };
+                let path = e.path();
+                if t.is_dir() {
+                    if depth < 64 && path != meta {
+                        todo.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().to_string();
+                let Some(id) = name.strip_prefix('.').and_then(|x| x.strip_suffix(".part.tmp")).filter(|id| valid_id(id)) else { continue };
+                if !t.is_file() || self.upload_record(id).is_some_and(|u| self.part_path(&u) == path) {
+                    continue;
+                }
+                let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| now.duration_since(t).is_ok_and(|d| d > STALE_AFTER));
+                if old && fs::remove_file(&path).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
+    /// Review 1 M3: bytes the unfinished uploads on the same disk as `dir` still need, leaving
+    /// out `except`.
+    fn bytes_still_coming(&self, dir: &Path, except: &str) -> u64 {
+        let Ok(dev) = fs::metadata(dir).map(|m| m.dev()) else { return 0 };
+        self.all_uploads()
+            .into_iter()
+            .map(|(u, _)| u)
+            .filter(|u| u.id != except && u.placed.is_none())
+            .filter(|u| fs::metadata(self.full(&u.folder)).is_ok_and(|m| m.dev() == dev))
+            .map(|u| u.size.saturating_sub(u.done))
+            .sum()
+    }
+
+    /// 507 unless the disk holding `dir` has room for `more` bytes beside what the other open
+    /// uploads still need.
+    fn room_for(&self, dir: &Path, more: u64, except: &str) -> R<()> {
+        if disk_free(dir).is_some_and(|free| free < more.saturating_add(self.bytes_still_coming(dir, except))) {
+            return Err(Bad::new(507, "not enough space on the server"));
+        }
+        Ok(())
     }
 
     /// Bytes held by unfinished uploads into `space` (all of them with spaces off).
@@ -259,7 +325,7 @@ impl Store {
     }
 
     fn start_upload(&self, who: &str, q: &HashMap<String, String>) -> R<Reply> {
-        self.sweep_uploads();
+        self.sweep_upload_records();
         let folder = rel(qs(q, "folder"))?;
         self.need_folder(&folder)?;
         self.not_busy_into(&folder)?;
@@ -280,9 +346,15 @@ impl Store {
             && let Some(u) = mine.iter().find(|u| u.key == key)
         {
             if u.folder == folder && u.size == size && u.name == name && u.placed.is_none() {
-                let (_, have) = self.open_part(u)?;
-                self.save_upload(u)?;
-                return ok(json!({"upload": u.id, "offset": have, "size": size}));
+                match self.open_part(u) {
+                    Ok((_, have)) => {
+                        self.save_upload(u)?;
+                        return ok(json!({"upload": u.id, "offset": have, "size": size}));
+                    }
+                    // Its bytes went missing: it starts again as a new upload.
+                    Err(b) if b.code == 410 => {}
+                    Err(b) => return Err(b),
+                }
             }
             if u.placed.is_none() {
                 self.drop_upload(u);
@@ -291,10 +363,9 @@ impl Store {
         if mine.len() >= MAX_OPEN_PER_PERSON {
             return Err(Bad::new(429, "too many unfinished uploads"));
         }
-        // Room on the disk for the whole file, before anything is written.
-        if disk_free(&self.full(&folder)).is_some_and(|free| free < size) {
-            return Err(Bad::new(507, "not enough space on the server"));
-        }
+        // Room on the disk for the whole file and what the other open uploads still need,
+        // before anything is written.
+        self.room_for(&self.full(&folder), size, "")?;
         let u = Upload { id: random_hex(16), who: who.to_string(), key, folder, name, as_is, size, done: 0, placed: None, how: String::new() };
         // The record before the bytes: a part file always has a record the sweep can find.
         self.save_upload(&u)?;
@@ -308,7 +379,12 @@ impl Store {
         self.need_folder(&u.folder)?;
         let f = match fs::File::options().read(true).write(true).open(self.part_path(u)) {
             Ok(f) => f,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::File::options().read(true).write(true).create_new(true).open(self.part_path(u))?,
+            // Made again only while nothing was received (a crash between record and part file);
+            // bytes that went missing mid-upload are never carried on from an empty file.
+            Err(e) if e.kind() == io::ErrorKind::NotFound && u.done == 0 => {
+                fs::File::options().read(true).write(true).create_new(true).open(self.part_path(u))?
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Bad::new(410, "the bytes received so far are gone: start the upload again")),
             Err(e) => return Err(e.into()),
         };
         let len = f.metadata()?.len();
@@ -320,7 +396,7 @@ impl Store {
     }
 
     fn add_piece(&self, mut u: Upload, q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
-        if let Some(r) = self.already_placed(&u, index)? {
+        if let Some(r) = self.already_placed(&mut u, index)? {
             return Ok(r);
         }
         let offset: u64 = qs(q, "offset").and_then(|s| s.parse().ok()).ok_or_else(|| Bad::new(400, "offset needed"))?;
@@ -346,6 +422,8 @@ impl Store {
             }
         }
         if overlap < body.len() {
+            // Room for the rest of this file beside what the other open uploads still need.
+            self.room_for(&self.full(&u.folder), u.size - have, &u.id)?;
             f.seek(SeekFrom::Start(have))?;
             f.write_all(&body[overlap..])?;
             f.sync_data()?;
@@ -363,30 +441,43 @@ impl Store {
         self.finish_upload(u, index)
     }
 
-    /// A retry after a crash in the finish: the file it already put in place, if any.
-    fn already_placed(&self, u: &Upload, index: &mut Index) -> R<Option<Reply>> {
-        let Some(path) = &u.placed else { return Ok(None) };
-        let (full, part) = (self.full(path), self.part_path(u));
-        let whole = fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() == u.size);
-        let placed = if part.exists() {
-            if u.how == "rename" && fs::symlink_metadata(&full).is_ok_and(|m| m.is_file()) {
-                // The claimed name was still empty when it stopped: put the bytes there now.
-                fs::rename(&part, &full)?;
-                sync_dir(&self.full(&u.folder));
-                true
-            } else {
-                same_file(&full, &part)
-            }
-        } else {
-            whole
+    /// A retry after a crash in the finish: the file it already put in place, if any. If the
+    /// name it wrote down doesn't hold its bytes, that name is forgotten and the finish runs
+    /// again under a free name (never over what is there).
+    fn already_placed(&self, u: &mut Upload, index: &mut Index) -> R<Option<Reply>> {
+        let Some(path) = u.placed.clone() else { return Ok(None) };
+        let (full, part) = (self.full(&path), self.part_path(u));
+        let placed = match fs::symlink_metadata(&part) {
+            Ok(pm) => match u.how.as_str() {
+                // The link was made iff the name is the part file itself.
+                "link" => same_file(&full, &part),
+                // The claimed name is still the empty file it made and the bytes are all there:
+                // put them in place now.
+                "rename" => {
+                    let empty = fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() == 0);
+                    if empty && pm.is_file() && pm.len() == u.size && u.done == u.size {
+                        fs::rename(&part, &full)?;
+                        sync_dir(&self.full(&u.folder));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
+            // The bytes already moved (rename) or the part was let go after the link.
+            Err(_) => fs::symlink_metadata(&full).is_ok_and(|m| m.is_file() && m.len() == u.size),
         };
         if !placed {
+            u.placed = None;
+            u.how.clear();
             return Ok(None);
         }
-        self.register_upload(u, path.clone(), index).map(Some)
+        self.register_upload(u, path, index).map(Some)
     }
 
     /// The last piece is in: the file goes in place under a free name, never over another file.
+    /// Where it goes is written down before it goes there (a retry after a crash finds it).
     fn finish_upload(&self, mut u: Upload, index: &mut Index) -> R<Reply> {
         let part = self.part_path(&u);
         self.need_folder(&u.folder)?;
@@ -394,18 +485,22 @@ impl Store {
         let cleaned = Some(u.name.as_str());
         let (stem, ext) = if u.as_is { split_existing(&clean_name(cleaned)) } else { split_name(&clean_name(cleaned)) };
         let dir = self.full(&u.folder);
-        let mut placed = None;
+        let mut linked = None;
         for n in 1..10000 {
             let name = numbered(&stem, n, &ext);
             let target = dir.join(&name);
             // A left-over sidecar would be taken for this picture's edits (as claim_name).
-            if fs::symlink_metadata(sidecar_of(&target)).is_ok() {
+            if fs::symlink_metadata(sidecar_of(&target)).is_ok() || fs::symlink_metadata(&target).is_ok() {
                 continue;
             }
+            u.placed = Some(join(&u.folder, &name));
+            u.how = "link".to_string();
+            self.save_upload(&u)?;
+            crash_point("claimed")?;
             match hard_link(&part, &target) {
                 Ok(()) => {
                     crash_point("linked")?;
-                    placed = Some((name, "link"));
+                    linked = Some(name);
                     break;
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -413,25 +508,21 @@ impl Store {
                 Err(_) => break,
             }
         }
-        let (name, how) = match placed {
-            Some(p) => p,
-            None => (self.claim_name(&u.folder, &stem, &ext, None)?, "rename"),
+        let name = match linked {
+            Some(name) => name,
+            None => {
+                let name = self.claim_name(&u.folder, &stem, &ext, None)?;
+                u.placed = Some(join(&u.folder, &name));
+                u.how = "rename".to_string();
+                self.save_upload(&u)?;
+                crash_point("claimed")?;
+                fs::rename(&part, dir.join(&name))?;
+                name
+            }
         };
-        let path = join(&u.folder, &name);
-        u.placed = Some(path.clone());
-        u.how = how.to_string();
-        if how == "rename" {
-            // Where it goes is written down before the bytes move (a retry finds it).
-            self.save_upload(&u)?;
-            crash_point("claimed")?;
-            fs::rename(&part, dir.join(&name))?;
-        }
         sync_dir(&dir);
-        if how == "link" {
-            self.save_upload(&u)?;
-        }
         crash_point("placed")?;
-        self.register_upload(&u, path, index)
+        self.register_upload(&u, join(&u.folder, &name), index)
     }
 
     /// Gives the placed file its id (one journal line; the same id again if a crash came after
