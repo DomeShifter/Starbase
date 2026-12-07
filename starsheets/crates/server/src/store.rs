@@ -2787,9 +2787,11 @@ impl Store {
         }
         if !leftovers.is_empty() {
             // Deletions a restart cut off: finished without the store lock.
-            std::thread::spawn(move || leftovers.into_iter().for_each(|p| {
-                purge::remove_aside(p);
-            }));
+            std::thread::spawn(move || {
+                leftovers.into_iter().for_each(|p| {
+                    purge::remove_aside(p);
+                })
+            });
         }
         let now_s = now_s;
         let rel_of = |dir: &Path| dir.strip_prefix(&self.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
