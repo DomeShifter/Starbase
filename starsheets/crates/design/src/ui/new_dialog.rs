@@ -507,9 +507,8 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         state.try_create(view, now, &mut out.events);
     }
     if !picker_open && !creating {
-        if esc {
-            out.events.push(NewEvent::Cancel);
-        } else if modal.backdrop_response.clicked() && !state.name_touched {
+        // Esc always; a click on the dimmed page only while the name is untouched.
+        if esc || (modal.backdrop_response.clicked() && !state.name_touched) {
             out.events.push(NewEvent::Cancel);
         }
     }
