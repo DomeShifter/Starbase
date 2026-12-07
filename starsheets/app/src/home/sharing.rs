@@ -13,6 +13,26 @@ pub(super) struct MyShare {
     pub link: String,
     /// A public link (no sign-in) that still works.
     pub public: bool,
+    /// The day each person was given access ("2026-12-04"); no entry for shares made before it was recorded.
+    pub since: std::collections::BTreeMap<String, String>,
+    /// The day "anyone signed in with the link" was turned on ("" = not recorded).
+    pub link_since: String,
+    /// The day the public link was made, and the day it ends ("" = not recorded / no end).
+    pub public_since: String,
+    pub public_ends: String,
+}
+
+fn since_of(v: &Json) -> std::collections::BTreeMap<String, String> {
+    v["people"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| Some((p["username"].as_str()?.to_string(), p["since"].as_str().filter(|d| !d.is_empty())?.to_string())))
+        .collect()
+}
+
+fn text_of(v: &Json) -> String {
+    v.as_str().unwrap_or("").to_string()
 }
 
 fn can(role: &str) -> &'static str {
@@ -35,6 +55,10 @@ impl MyShare {
                 .collect(),
             link: v["link"].as_str().filter(|l| matches!(*l, "view" | "comment" | "edit")).unwrap_or("none").to_string(),
             public: v["public"].as_bool().unwrap_or(false),
+            since: since_of(v),
+            link_since: text_of(&v["link_since"]),
+            public_since: text_of(&v["public_since"]),
+            public_ends: text_of(&v["public_ends"]),
         };
         (!s.people.is_empty() || s.link != "none" || s.public).then_some(s)
     }
@@ -52,6 +76,10 @@ impl MyShare {
                 .collect(),
             link: v["link"].as_str().filter(|l| matches!(*l, "view" | "comment" | "edit")).unwrap_or("none").to_string(),
             public: v["public"].as_bool().or_else(|| v["public"]["on"].as_bool()).unwrap_or(false),
+            since: since_of(v),
+            link_since: text_of(&v["link_since"]),
+            public_since: text_of(&v["public"]["since"]),
+            public_ends: text_of(&v["public"]["expires"]),
         }
     }
 
@@ -262,7 +290,7 @@ mod tests {
 
     /// Opens the Stop sharing dialog for one shared file and presses `button`; returns what is left.
     fn answer(button: &str) -> Home {
-        let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "none".into(), public: false };
+        let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "none".into(), public: false, ..Default::default() };
         let mut home = Home::default();
         home.confirm_stop = Some(Item::File("f1".into()));
         let mut h = Harness::builder()
@@ -287,7 +315,7 @@ mod tests {
     #[test]
     fn kittest_sharing_rows_have_no_buttons_and_a_click_opens_the_panel() {
         let mut home = Home { view: Some(View::Sharing), ..Default::default() };
-        let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "view".into(), public: false };
+        let share = MyShare { people: vec![("bob".into(), "edit".into())], link: "view".into(), public: false, ..Default::default() };
         home.files = vec![FileRow { id: "f1".into(), name: "plan.txt".into(), folder: "ada".into(), sharing: Some(share), ..Default::default() }];
         let mut h = Harness::builder().with_size(egui::vec2(1100.0, 500.0)).build_ui_state(|ui, home: &mut Home| home.sharing_ui(ui), home);
         h.run();
@@ -329,6 +357,15 @@ mod tests {
         assert_eq!(s.people, vec![("bob".to_string(), "edit".to_string())]);
         assert!(MyShare::parse(&json!({ "people": [], "link": "view" })).is_some());
         assert!(MyShare::parse(&json!({ "public": true })).is_some());
+        let d =
+            MyShare::parse(&json!({ "people": [{ "username": "bob", "role": "edit", "since": "2026-12-04" }, { "username": "ann", "role": "view" }],
+            "link": "view", "link_since": "2026-12-05", "public": true, "public_since": "2026-12-06", "public_ends": "2026-12-31" }))
+            .unwrap();
+        assert_eq!((d.since.len(), d.since["bob"].as_str(), d.link_since.as_str()), (1, "2026-12-04", "2026-12-05"));
+        assert_eq!((d.public_since.as_str(), d.public_ends.as_str()), ("2026-12-06", "2026-12-31"));
+        let a = MyShare::from_access(&json!({ "people": [{ "username": "bob", "role": "edit", "since": "2026-12-04" }], "link": "none",
+            "public": { "on": true, "since": "2026-12-06", "expires": "2026-12-31" } }));
+        assert_eq!((a.since["bob"].as_str(), a.public_since.as_str(), a.public_ends.as_str()), ("2026-12-04", "2026-12-06", "2026-12-31"));
     }
 
     /// Every role for a person and for the link, with and without a public link.
@@ -336,23 +373,33 @@ mod tests {
     fn the_summary_says_who_has_it_for_every_choice() {
         let name = |u: &str| if u == "bob" { "Bob".to_string() } else { u.to_string() };
         for (role, words) in [("view", "can view"), ("comment", "can comment"), ("edit", "can change")] {
-            let one = MyShare { people: vec![("bob".into(), role.into())], link: "none".into(), public: false };
+            let one = MyShare { people: vec![("bob".into(), role.into())], link: "none".into(), public: false, ..Default::default() };
             assert_eq!(one.summary(name), format!("Bob ({words})"));
-            let link = MyShare { people: vec![], link: role.into(), public: false };
+            let link = MyShare { people: vec![], link: role.into(), public: false, ..Default::default() };
             assert_eq!(link.summary(name), format!("Anyone signed in with the link {words}"));
-            let all = MyShare { people: vec![("bob".into(), role.into()), ("ann".into(), "view".into())], link: role.into(), public: true };
+            let all = MyShare {
+                people: vec![("bob".into(), role.into()), ("ann".into(), "view".into())],
+                link: role.into(),
+                public: true,
+                ..Default::default()
+            };
             assert_eq!(
                 all.summary(name),
                 format!("Bob ({words}), ann (can view) · Anyone signed in with the link {words} · Public link (no sign-in needed)")
             );
         }
-        let public = MyShare { people: vec![], link: "none".into(), public: true };
+        let public = MyShare { people: vec![], link: "none".into(), public: true, ..Default::default() };
         assert_eq!(public.summary(name), "Public link (no sign-in needed)");
     }
 
     #[test]
     fn stop_sharing_takes_everyone_and_both_links_off() {
-        let s = MyShare { people: vec![("bob".into(), "edit".into()), ("ann".into(), "view".into())], link: "edit".into(), public: true };
+        let s = MyShare {
+            people: vec![("bob".into(), "edit".into()), ("ann".into(), "view".into())],
+            link: "edit".into(),
+            public: true,
+            ..Default::default()
+        };
         assert_eq!(s.stop_body(), json!({ "people": { "bob": "remove", "ann": "remove" }, "link": "none", "public": { "on": false } }));
     }
 }
