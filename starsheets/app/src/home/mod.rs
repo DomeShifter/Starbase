@@ -542,12 +542,6 @@ pub(super) const SEARCH_SHOWN: usize = 300;
 /// How long the search box must be still (ms) before the server is asked which files hold the words.
 const TEXT_ASK_MS: f64 = 250.0;
 
-#[cfg(target_arch = "wasm32")]
-fn query(name: &str) -> Option<String> {
-    let search = web_sys::window()?.location().search().ok()?;
-    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
-}
-
 /// Whether this page should be the home screen: no file, new spreadsheet or folder asked for.
 #[cfg(target_arch = "wasm32")]
 pub fn wanted() -> bool {
