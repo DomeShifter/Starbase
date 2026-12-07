@@ -277,11 +277,7 @@ fn one_app_switcher_call_site_outside_the_design_crate() {
 }
 
 /// Card 159 step E: sharing roles live in ONE place (`share_rule` and `ui::share_dialog::Kind`).
-/// An app that defines its own `ROLES` / `ROLE_NAMES` list for sharing fails here. Slides' own
-/// Share window still has them until card 159 step C (Slides onto the shared dialog) merges;
-/// then delete it from `OWN_ROLES_UNTIL_SLIDES_MOVES`.
-const OWN_ROLES_UNTIL_SLIDES_MOVES: [&str; 1] = ["slides/app/src/dialogs.rs"];
-
+/// An app that defines its own `ROLES` / `ROLE_NAMES` list for sharing fails here (card 159).
 /// The own-role definitions on one line of code (`const ROLES: ...`, `static ROLE_NAMES: ...`).
 fn own_role_lists(code: &str) -> Vec<&'static str> {
     let code = code.trim_start();
@@ -308,9 +304,6 @@ fn no_app_defines_its_own_sharing_roles() {
         rust_files(&root.join(dir), &mut files);
         for f in files {
             let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
-            if OWN_ROLES_UNTIL_SLIDES_MOVES.contains(&rel.as_str()) {
-                continue;
-            }
             let src = std::fs::read_to_string(&f).unwrap_or_default();
             for (n, line) in src.lines().enumerate() {
                 if line.trim_start().starts_with("//") {

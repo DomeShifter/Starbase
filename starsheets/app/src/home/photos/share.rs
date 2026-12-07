@@ -284,7 +284,7 @@ mod tests {
         assert!(!under.get(), "Esc reached the page under the Share dialog");
     }
 
-    /// A member's album page: Viewers only look, Editors add and remove, Managers also share.
+    /// A member's album page: Viewers only look, Editors add and remove, Editors and Managers share.
     #[test]
     fn what_each_role_may_do() {
         use super::super::albums::may;

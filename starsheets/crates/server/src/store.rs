@@ -2358,6 +2358,7 @@ impl Store {
     pub fn list_rows(&self, snap: ListSnap) -> Value {
         let ListSnap { files, folders, ids, folder_ids } = snap;
         let mut out = Vec::with_capacity(files.len());
+        let mut kept_paths = Vec::with_capacity(files.len());
         for path in &files {
             let Ok(m) = fs::metadata(self.full(path)) else { continue };
             let (secs, ns) = mtime(&m);
@@ -2370,7 +2371,20 @@ impl Store {
             // card 125: the full list (Drive, Notes side menu) carries the count too, not only the lazy one
             add_notebook_count(&mut row, path, &self.full(path), &version, m.len());
             out.push(row);
+            kept_paths.push(path);
         }
+        // Size and date were read after the lock was let go: a file renamed and another uploaded
+        // under the old name since the walk would pair the old id with the new file. Rows whose
+        // id no longer points at their path (in the index as it is now) are left out; the change
+        // that did it has already made this answer one that is not kept (listcache.rs).
+        let now = self.index();
+        let mut at = 0;
+        out.retain(|row| {
+            let path = kept_paths[at];
+            at += 1;
+            let id = row["id"].as_str().unwrap_or("");
+            id.is_empty() || now.get(id).is_some_and(|p| p == path)
+        });
         if let Some(ids) = folder_ids {
             let by_path: HashMap<String, String> = ids.into_iter().map(|(id, path)| (path, id)).collect();
             return json!({"files": out, "folders": folders, "folder_ids": by_path});
@@ -3144,6 +3158,36 @@ mod tests {
         assert_eq!(notebook_count(&file, "v1", 1), Some(2), "same version: the remembered count");
         assert_eq!(notebook_count(&file, "v2", 1), Some(0), "a new version is counted again");
         assert_eq!(notebook_count(&file, "v3", NOTEBOOK_MAX + 1), None, "too big to open: no count");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Card 273 follow-up: the list reads sizes after the lock is let go. A file renamed, and another
+    /// uploaded under the old name, between the walk and that read must not give the old id the new
+    /// file's size and version.
+    #[test]
+    fn list_rows_skips_a_row_whose_id_moved_since_the_walk() {
+        let dir = std::env::temp_dir().join(format!("card273b-rows-{}", random_hex(6)));
+        let s = Store { root: dir.clone(), keep: 2, spaces: true };
+        fs::create_dir_all(s.meta()).unwrap();
+        fs::create_dir_all(s.full("ann")).unwrap();
+        fs::write(s.full("ann/a.txt"), "old").unwrap();
+        fs::write(s.full("ann/keep.txt"), "k").unwrap();
+        let snap = s.list_snapshot(&mut s.load_index()).unwrap();
+        let old_id = s.load_index().iter().find(|(_, p)| *p == "ann/a.txt").map(|(k, _)| k.clone()).unwrap();
+        // After the walk: a.txt is renamed to b.txt, and a new a.txt is uploaded.
+        fs::rename(s.full("ann/a.txt"), s.full("ann/b.txt")).unwrap();
+        fs::write(s.full("ann/a.txt"), "a much longer new file").unwrap();
+        let mut idx = s.load_index();
+        idx.insert(old_id.clone(), "ann/b.txt".into());
+        idx.insert("newid".into(), "ann/a.txt".into());
+        s.save_index(&idx).unwrap();
+        let rows = s.list_rows(snap);
+        let files = rows["files"].as_array().unwrap();
+        assert!(
+            !files.iter().any(|f| f["id"] == old_id.as_str() && f["name"] == "a.txt"),
+            "the old id must not be paired with the new a.txt: {files:?}"
+        );
+        assert!(files.iter().any(|f| f["name"] == "keep.txt"), "untouched files stay: {files:?}");
         fs::remove_dir_all(&dir).ok();
     }
 

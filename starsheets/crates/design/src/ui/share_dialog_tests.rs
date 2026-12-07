@@ -142,7 +142,7 @@ fn a_co_editor_cannot_touch_the_owner_or_give_more_than_their_own_role() {
 
 /// Draws the dialog and keeps the last event.
 fn harness(d: ShareDialog, size: egui::Vec2, look: &'static Look) -> Harness<'static, (ShareDialog, ShareOut)> {
-    let mut h = Harness::builder().with_size(size).with_accessibility_check(false).build_ui_state(
+    let mut h = Harness::builder().with_size(size).build_ui_state(
         move |ui, st: &mut (ShareDialog, ShareOut)| {
             let ctx = ui.ctx().clone();
             let keep = st.1.event.clone();
