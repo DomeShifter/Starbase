@@ -454,6 +454,8 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
                     j["folder"] = json!(shown);
                     j["where"] = json!(shown);
+                    // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
+                    j["pixels"] = json!([r.meta.width, r.meta.height]);
                     j
                 })
                 .collect();
