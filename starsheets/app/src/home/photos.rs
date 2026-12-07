@@ -756,6 +756,9 @@ impl PhotoMode {
     }
 
     fn push(inbox: &Arc<Mutex<Vec<Got>>>, ctx: &egui::Context, g: Got) {
+        if matches!(g, Got::Image(..) | Got::NotYet(_)) {
+            stats::reply_arrived();
+        }
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push(g);
         ctx.request_repaint();
     }

@@ -75,10 +75,9 @@ impl Stats {
     }
     /// A request went out: the gap since the reply that freed its slot.
     pub fn sent(&mut self, now: f64) {
-        if let Some(t) = self.reply_ms.take() {
-            if self.gaps.len() < GAPS_KEPT {
-                self.gaps.push((now - t).max(0.0));
-            }
+        let t = self.reply_ms.take();
+        if let (Some(t), true) = (t, self.gaps.len() < GAPS_KEPT) {
+            self.gaps.push((now - t).max(0.0));
         }
     }
     pub fn drew_small(&mut self) {
