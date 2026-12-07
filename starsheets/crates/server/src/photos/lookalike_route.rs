@@ -254,15 +254,18 @@ pub fn edited(reason: &str) -> bool {
 }
 
 /// Why a copy is not ticked for the Bin (None: ticked).
-pub fn why_not(can_bin: bool, in_album: bool, starred: bool, _labels: bool, edits: bool, given: bool) -> Option<&'static str> {
-    if !can_bin || given {
-        Some("Stays: shared with you")
+pub fn why_not(can_bin: bool, in_album: bool, starred: bool, _labels: bool, edits: bool, theirs: Option<&str>) -> Option<String> {
+    // `theirs`: "belongs to <name>" when the copy isn't in my space or a folder given to me (card 302).
+    if let Some(t) = theirs {
+        Some(format!("Stays: {t}"))
+    } else if !can_bin {
+        Some("Stays: shared with you".into())
     } else if in_album {
-        Some("Left: in an album")
+        Some("Left: in an album".into())
     } else if starred {
-        Some("Left: starred")
+        Some("Left: starred".into())
     } else if edits {
-        Some("Left: edited in Starbase")
+        Some("Left: edited in Starbase".into())
     } else {
         None
     }
@@ -340,6 +343,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     };
     let (ids, bin, given) = (&lib.ids, &lib.bin, &lib.given);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+    let who = user.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool);
     let got: Option<Got> = off(move || {
@@ -478,7 +482,13 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         for &u in std::iter::once(&best).chain(members) {
             let r = &units[u].rows[0];
             let id = ids[&r.path].clone();
-            let can_bin = bin.contains(&id);
+            // Only my own copies are binned: my space or a server folder given to me (data review 7 Dec).
+            let theirs_of = |path: &str, id: &str| -> Option<String> {
+                let space = crate::store::space_of(path);
+                if who.is_empty() || space == who || given.contains(id) { None } else { Some(format!("belongs to {space}")) }
+            };
+            let theirs = theirs_of(&r.path, &id);
+            let can_bin = bin.contains(&id) && theirs.is_none();
             let (reason, crop) = if u == best { (String::new(), 0) } else { reason_of(u, best) };
             kind_edited |= edited(&reason);
             let wn = if u == best {
@@ -490,12 +500,13 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| stars_on.contains(&format!("f:{i}")))),
                     units[u].rows.iter().any(|r| r.labels.as_deref().is_some_and(|l| !l.trim().is_empty())),
                     units[u].rows.iter().any(|r| r.edits.is_some()),
-                    given.contains(&id),
+                    theirs.as_deref(),
                 )
             };
             let ticked = u != best && wn.is_none();
-            let copies: Vec<String> = units[u].rows[1..].iter().filter_map(|c| ids.get(&c.path).cloned()).filter(|i| bin.contains(i)).collect();
-            let size: u64 = units[u].rows.iter().map(|c| c.size).sum();
+            let mine_copies = units[u].rows[1..].iter().filter(|c| ids.get(&c.path).is_some_and(|i| theirs_of(&c.path, i).is_none()));
+            let copies: Vec<String> = mine_copies.clone().filter_map(|c| ids.get(&c.path).cloned()).filter(|i| bin.contains(i)).collect();
+            let size: u64 = r.size + mine_copies.map(|c| c.size).sum::<u64>();
             if ticked {
                 free += size;
                 bin_n += 1 + copies.len();
@@ -507,7 +518,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             j["where"] = json!(shown);
             j["best"] = json!(u == best);
             j["ticked"] = json!(ticked);
-            j["can_bin"] = json!(can_bin && !given.contains(&id));
+            j["can_bin"] = json!(can_bin);
             j["why_not"] = json!(wn);
             j["reason"] = json!(if u == best {
                 best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>())

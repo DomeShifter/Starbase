@@ -271,3 +271,40 @@ async fn keep_bins_only_my_own_copies() {
         assert_eq!(p["can_bin"], p["id"] == json!(boss_c), "{g}");
     }
 }
+
+#[tokio::test]
+async fn keep_adds_no_details_to_someone_elses_copy() {
+    // Data review 7 Dec: the owner may keep Ann's copy (kept copies are not binned), but Keep must
+    // not write details (the other copy's place) into Ann's sidecar, and says so.
+    let root = tmp("dups-keep302-theirs");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let pd = jpeg(&halves(60, 40));
+    let files = [("ann/Kept/d.jpg", &pd), ("boss/Mine/d.jpg", &pd)];
+    for (p, b) in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    std::fs::write(s.full("boss/Mine/d.jpg.xmp"), PLACE).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app = app_of(root.clone(), s);
+    for u in ["boss", "ann"] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
+    }
+    let t = Instant::now();
+    let svc = service(&app.store).unwrap();
+    while !files.iter().all(|(p, _)| svc.read_now(p) || svc.with_db(|ix| ix.get(p).ok().flatten()).is_some_and(|r| r.hash.is_some())) {
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let (kept, mine) = (&ids["ann/Kept/d.jpg"], &ids["boss/Mine/d.jpg"]);
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("boss"), &[], &json!({"keep": kept, "others": [mine]}).to_string()).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(r.json["say"].as_str().unwrap().contains("belongs to ann"), "{}", r.json);
+    assert!(r.json["added"].as_array().unwrap().is_empty(), "{}", r.json);
+    assert!(!root.join("ann/Kept/d.jpg.xmp").exists(), "nothing written next to Ann's copy");
+    assert!(!root.join("boss/Mine/d.jpg").exists(), "Boss's own copy was binned");
+    assert!(root.join("ann/Kept/d.jpg").exists());
+}

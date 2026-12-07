@@ -73,13 +73,13 @@ fn best_copy_says_why() {
 
 #[test]
 fn ticks_and_labels() {
-    assert_eq!(why_not(true, false, false, false, false, false), None);
-    assert_eq!(why_not(false, false, false, false, false, false), Some("Stays: shared with you"));
-    assert!(why_not(true, true, false, false, false, false).unwrap().contains("album"));
-    assert!(why_not(true, false, true, false, false, false).unwrap().contains("starred"));
-    assert_eq!(why_not(true, false, false, true, false, false), None, "labels no longer keep a copy out of the Bin");
-    assert!(why_not(true, false, false, false, true, false).unwrap().contains("edited"));
-    assert!(why_not(true, false, false, false, false, true).unwrap().contains("shared"));
+    assert_eq!(why_not(true, false, false, false, false, None), None);
+    assert_eq!(why_not(false, false, false, false, false, None).as_deref(), Some("Stays: shared with you"));
+    assert!(why_not(true, true, false, false, false, None).unwrap().contains("album"));
+    assert!(why_not(true, false, true, false, false, None).unwrap().contains("starred"));
+    assert_eq!(why_not(true, false, false, true, false, None), None, "labels no longer keep a copy out of the Bin");
+    assert!(why_not(true, false, false, false, true, None).unwrap().contains("edited"));
+    assert!(why_not(true, false, false, false, false, Some("belongs to ann")).unwrap().contains("belongs to ann"));
     assert_eq!(label("smaller", 0), "Smaller copy");
     assert_eq!(label("cropped", 30), "Cropped (about 30% cut)");
     assert_eq!(label("cropped bw", 30), "Cropped (about 30% cut), black and white");
@@ -198,4 +198,74 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
     assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
+}
+
+#[tokio::test]
+async fn lookalikes_never_tick_or_count_someone_elses_copy() {
+    // Card 302 data review 7 Dec: the owner sees every account's files, but the Bin ticks, "belongs
+    // to <name>" and the space freed cover only copies in his own space (or a folder given to him).
+    let root = tmp("lookalikes-mine");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let (big, small) = (jpeg(&halves(80, 60)), jpeg(&halves(60, 40)));
+    let files = [("boss/Mine/a.jpg", &big), ("ann/Trip/b.jpg", &small), ("ann/Trip/b2.jpg", &small), ("boss/Mine/c.jpg", &small)];
+    for (p, b) in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    for u in ["boss", "ann"] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
+    }
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        let _ = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
+        let svc = service(&app.store).unwrap();
+        let m: HashMap<String, String> = svc.rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == 4 {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        let (ta, tb) = (thumbs["boss/Mine/a.jpg"].clone(), thumbs["ann/Trip/b.jpg"].clone());
+        let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+        ix.conn()
+            .execute(
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, 'cropped', 30)",
+                rusqlite::params![ta, tb],
+            )
+            .unwrap();
+    });
+    let g = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    let ph = groups[0]["photos"].as_array().unwrap();
+    assert_eq!(ph.len(), 2, "{}", g.json);
+    // Rows sort by path: the small picture is shown as Ann's ann/Trip/b.jpg; its identical copies
+    // are Ann's b2.jpg and Boss's own c.jpg.
+    let b = ph.iter().find(|p| p["best"] == false).unwrap();
+    assert_eq!(b["name"], "b.jpg", "{}", g.json);
+    assert_eq!(b["can_bin"], false, "the owner sees Ann's copy but may not bin it: {}", g.json);
+    assert_eq!(b["ticked"], false, "{}", g.json);
+    assert!(b["why_not"].as_str().unwrap().contains("belongs to ann"), "{}", g.json);
+    assert_eq!(b["copies"].as_array().unwrap().len(), 1, "only Boss's own identical copy is offered, not Ann's b2: {}", g.json);
+    assert_eq!(b["copies_size"], small.len(), "{}", g.json);
+    assert_eq!(groups[0]["bin_n"], 0, "nothing of Ann's is counted as freed: {}", g.json);
+    assert_eq!(groups[0]["free"], 0, "{}", g.json);
 }

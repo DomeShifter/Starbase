@@ -727,10 +727,21 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
     let shared = sharing::Access::new(&a.store, a.auth, me).folder_people(&kept.folder);
-    let p = plan(&kept, &others, &choose, shared);
+    let mut p = plan(&kept, &others, &choose, shared);
+    // Never write details into someone else's copy (data review 7 Dec): the others are still binned.
+    let theirs = protect.not_mine(&l.path);
+    if theirs.is_some() {
+        p.added.clear();
+    }
     let added: Vec<Value> = p.added.iter().map(|x| json!({"field": x.field, "from": x.from, "replaced": x.replaced, "count": x.count})).collect();
     let mut reply = json!({"added": added, "say": say(&p.added), "place_withheld": p.place_withheld, "etag": l.etag()});
-    let out = keep_bytes(l.bytes(), &p).map_err(|e| error(409, &format!("{NOT_ADDED} (its sidecar couldn't be merged: {e})")))?;
+    let out = if theirs.is_some() {
+        reply["say"] = json!(format!("No details were added to the kept copy: it {}.", theirs.as_deref().unwrap_or_default()));
+        reply["details_skipped"] = json!(theirs);
+        None
+    } else {
+        keep_bytes(l.bytes(), &p).map_err(|e| error(409, &format!("{NOT_ADDED} (its sidecar couldn't be merged: {e})")))?
+    };
     let saved = match out {
         Some(out) => {
             let (etag, side) = write(&l, Some(out))?;
