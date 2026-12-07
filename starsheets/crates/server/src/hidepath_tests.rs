@@ -486,6 +486,9 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     pause_next(&app.store);
     let job = move_as_job(&app.store, &format!("folders/move?path={share}/Videos&to=ada/ZZPRIVATEPARENT/Archive"));
     crate::store::job_test::wait_job_copying(&app.store, &job);
+    // Started straight on the store, so the HTTP layer's list-cache bump (main.rs, may_change ->
+    // listcache::changed) never ran: without it bob's next list is his cached pre-move reply.
+    crate::listcache::changed();
     for url in ["/api/files".to_string(), format!("/api/files?folder={}", enc(&root))] {
         let r = hit("GET", &url, vec![]).await;
         let moving = r.json["moving"].as_object().unwrap_or_else(|| panic!("no moving: {}", r.json));
