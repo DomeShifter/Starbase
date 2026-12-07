@@ -72,7 +72,7 @@ impl TestHook {
             return None;
         }
         // GridCraft's test-only readouts (the Add rows line's colours, card 309).
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new("gridcraft.probe"), true));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique("gridcraft.probe"), true));
         let queue: Queue = Rc::default();
         let results: Results = Rc::default();
         let next = Rc::new(RefCell::new(0u32));
@@ -434,7 +434,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "namedRanges": wb.names.iter().filter(|n| !n.hidden && !n.name.starts_with("_sc_") && !n.name.starts_with("_gc_")).map(|n| n.name.as_str()).collect::<Vec<_>>(),
         "targets": crate::house::targets(ctx),
         // Card 309: the Add rows line's look and painted colours (gridcraft add_rows_probe).
-        "addRowsProbe": ctx.data(|m| m.get_temp::<String>(egui::Id::new("gridcraft.add_rows_probe"))),
+        "addRowsProbe": ctx.data(|m| m.get_temp::<String>(egui::Id::unique("gridcraft.add_rows_probe"))),
         "typing": starbase_design::typing::is_typing(ctx),
         // Card 216: where the shared top bar drew the logo, search box and account picture.
         "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
