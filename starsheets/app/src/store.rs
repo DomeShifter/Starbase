@@ -90,11 +90,6 @@ pub(crate) trait Store {
     fn poll(&self) {}
     /// Opens a listed file: a spreadsheet in Starbase Sheets, a document in Starbase Docs.
     fn open(&self, id: &str, name: &str) -> Result<(), String>;
-    /// Opens a file just made from a template (`fresh` = the version it was created with). The
-    /// file stays even if its tab is closed or refreshed untouched (card 305).
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
-        self.open(id, name)
-    }
     /// Opens a file just made with the New popup from Drive or an app home (card 293 Q5): on the
     /// web in this same tab, so Back returns to Drive; elsewhere as [`Store::open`].
     fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
@@ -321,18 +316,6 @@ impl Store for ServerStore {
         // Files always open in a new tab, as from Google Drive, so the home screen stays where it was.
         if let Some(w) = web_sys::window() {
             let _ = w.open_with_url_and_target(&crate::files::file_url(id, name), "_blank");
-        }
-        Ok(())
-    }
-
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
-        if let Some(w) = web_sys::window() {
-            // `test` is carried over so a click test can drive the new tab through its test hook.
-            // Card 305: no `fresh`/`was` any more; a new file stays even if closed or refreshed
-            // untouched (James, card 293 Q2), so its tab has nothing to discard.
-            let test = w.location().search().ok().and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).is_some_and(|q| q.has("test"));
-            let url = format!("{}{}", crate::files::file_url(id, name), if test { "&test" } else { "" });
-            let _ = w.open_with_url_and_target(&url, "_blank");
         }
         Ok(())
     }
