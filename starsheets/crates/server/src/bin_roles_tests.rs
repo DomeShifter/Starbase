@@ -389,7 +389,9 @@ async fn a_co_editor_never_sees_the_owners_other_bin_items_or_the_folders_above(
     // The items that were Ann's own are still in her Bin, untouched.
     let mut n = names(&w.go(&w.ann, "GET", "/api/bin").await);
     n.sort();
-    assert_eq!(n, ["AnnBinned.txt", format!("{OTHER}.txt").as_str(), "Batch.txt", "Theirs.txt"].map(String::from), "ann sees all");
+    let mut want = ["AnnBinned.txt", format!("{OTHER}.txt").as_str(), "Batch.txt", "Theirs.txt"].map(String::from);
+    want.sort();
+    assert_eq!(n, want, "ann sees all");
     // Ben restores only his own two (the Undo above is spelled in the shown form).
     assert_eq!(names(&w.go(&w.ben, "GET", "/api/bin?space=ann").await).len(), 2);
     assert_eq!(w.go(&w.ben, "POST", &format!("{theirs_row}&exact=1")).await.status, 200);
