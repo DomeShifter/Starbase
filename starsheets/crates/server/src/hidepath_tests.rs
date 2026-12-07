@@ -122,8 +122,11 @@ fn stand_ins_go_both_ways_and_leave_other_names_alone() {
     assert_eq!(a.to_real("~f2").as_deref(), Some("ada/Private"));
     assert_eq!(a.to_real("~f1/Holiday 2026x"), None);
     assert_eq!(a.to_real("bob/Mine"), None);
-    let out = a.outbound(br#"{"a":"ada/Private/Holiday 2026/Day1","b":"ada/Private","c":"ada/Private/Holiday 2026 old/x","d":"ada"}"#).unwrap();
-    assert_eq!(String::from_utf8(out).unwrap(), r#"{"a":"~f1/Holiday 2026/Day1","b":"~f2","c":"~f2/Holiday 2026 old/x","d":"ada"}"#);
+    let out = a
+        .outbound(br#"{"folder":"ada/Private/Holiday 2026/Day1","path":"ada/Private","dir":"ada/Private/Holiday 2026 old/x","owner":"ada"}"#)
+        .unwrap();
+    let out: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(out, json!({"folder":"~f1/Holiday 2026/Day1","path":"~f2","dir":"~f2/Holiday 2026 old/x","owner":"ada"}));
     let back = a.inbound_json(br#"{"folder":"~f1/Holiday 2026/Day1","name":"~f1 note"}"#).unwrap();
     assert_eq!(String::from_utf8(back).unwrap(), r#"{"folder":"ada/Private/Holiday 2026/Day1","name":"~f1 note"}"#);
     let uri: axum::http::Uri = "/api/zip?folders=%7Ef1%2FHoliday+2026%0A%7Ef2&x=1".parse().unwrap();
@@ -219,4 +222,93 @@ async fn an_editor_works_in_a_shared_folder_through_its_stand_in() {
     assert!(x.contains("~") && x.ends_with("/Linked\""), "{x}");
     let opened = send(&app, &ip, "GET", &format!("/api/files/{lid}"), &ada, &[], vec![]).await;
     assert_eq!(opened.headers.get("x-folder").unwrap().to_str().unwrap(), "\"ada/Private/Linked\"");
+}
+
+/// Card 252 review (A): answers are changed only in path FIELDS (whole value or leading path),
+/// map keys that are paths, and the server's own error text; people's own text (comments,
+/// search snippets, names) is never rewritten, so it can't be saved back changed. Prose swaps
+/// work whatever follows the path ('.', ' ', ':', "'").
+#[test]
+fn only_path_fields_are_swapped_and_prose_swaps_at_any_boundary() {
+    let a = super::Aliases { pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())] };
+    let body = json!({
+        "files": [{"id": "x", "folder": "ada/Private/Holiday 2026/Day1", "name": "ada/Private/Holiday 2026 plan.csv"}],
+        "folders": ["ada/Private/Holiday 2026", "bob/Mine", {"path": "ada/Private/Holiday 2026/Day1"}],
+        "shared": {"folders": ["ada/Private/Holiday 2026"], "roles": {"ada/Private/Holiday 2026": "view"}},
+        "move": {"from": "ada/Private/Holiday 2026/A", "to": "ada/Private/Holiday 2026/B", "into": "ada/Private/Holiday 2026", "parent": "ada/Private"},
+        "comments": [{"text": "see ada/Private/Holiday 2026/Day1 and ada/Private/Holiday 2026."}],
+        "hits": [{"snippet": "…ada/Private/Holiday 2026…", "folder": "ada/Private/Holiday 2026"}],
+        "error": "Couldn't move it to ada/Private/Holiday 2026. Try again",
+    });
+    let out: Value = serde_json::from_slice(&a.outbound(&serde_json::to_vec(&body).unwrap()).unwrap()).unwrap();
+    assert_eq!(out["files"][0]["folder"], json!("~f1/Holiday 2026/Day1"));
+    assert_eq!(out["files"][0]["name"], body["files"][0]["name"], "a name is the person's own text");
+    assert_eq!(out["folders"], json!(["~f1/Holiday 2026", "bob/Mine", {"path": "~f1/Holiday 2026/Day1"}]));
+    assert_eq!(out["shared"], json!({"folders": ["~f1/Holiday 2026"], "roles": {"~f1/Holiday 2026": "view"}}));
+    assert_eq!(out["move"], json!({"from": "~f1/Holiday 2026/A", "to": "~f1/Holiday 2026/B", "into": "~f1/Holiday 2026", "parent": "~f2"}));
+    assert_eq!(out["comments"], body["comments"], "comments are never rewritten");
+    assert_eq!(out["hits"][0]["snippet"], body["hits"][0]["snippet"], "search snippets are never rewritten");
+    assert_eq!(out["error"], json!("Couldn't move it to ~f1/Holiday 2026. Try again"));
+    // Nothing to swap: no new body at all.
+    assert!(a.outbound(br#"{"folder":"bob/Mine","text":"hello"}"#).is_none());
+    assert!(a.outbound(b"not json ada/Private").is_none(), "a body that is not JSON is left alone");
+    for (tail, want) in
+        [(".", "~f1/Holiday 2026."), (" is full", "~f1/Holiday 2026 is full"), (": locked", "~f1/Holiday 2026: locked"), ("'", "~f1/Holiday 2026'")]
+    {
+        assert_eq!(a.outbound_text(&format!("ada/Private/Holiday 2026{tail}")).as_deref(), Some(want), "prose followed by {tail:?}");
+    }
+    assert_eq!(a.outbound_text("'ada/Private'").as_deref(), Some("'~f2'"));
+    assert_eq!(a.outbound_text("nothing here"), None);
+}
+
+/// Card 252 review (C): a "moved" entry in a file's activity whose folder bob can't see (ada
+/// moved it to ada/Private/Archive and back) shows "a folder you can't see", never the path;
+/// the move back into the share shows the stand-in; ada still sees her real folders.
+/// (B) An answer is never sent unhidden: a request whose body can't be read gets an error.
+#[tokio::test]
+async fn activity_hides_folders_the_viewer_cant_see_and_the_layer_fails_closed() {
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let login = |u: &'static str| {
+        let (app, ip) = (app.clone(), ip.clone());
+        async move { cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": format!("{u}password1")})).await) }
+    };
+    let (ada, bob) = (login("ada").await, login("bob").await);
+    for (at, name) in [("ada", "Private"), ("ada/Private", "Holiday 2026"), ("ada/Private", "Archive")] {
+        let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(at), enc(name)), &ada, &[], vec![]).await;
+        assert!(r.status < 300, "folder {name}: {}", r.json);
+    }
+    let share = "ada/Private/Holiday 2026";
+    let r = send(&app, &ip, "POST", &format!("/api/files?name=Beach.csv&as_is=1&folder={}", enc(share)), &ada, &[], b"a\n".to_vec()).await;
+    let id = r.json["id"].as_str().unwrap_or_else(|| panic!("upload: {}", r.json)).to_string();
+    let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(share)), &ada, json!({"people": {"bob": "view"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    for to in ["ada/Private/Archive", share] {
+        let r = send(&app, &ip, "POST", &format!("/api/files/{id}/move?folder={}", enc(to)), &ada, &[], vec![]).await;
+        assert!(r.status < 300, "move to {to}: {} {}", r.status, r.json);
+    }
+    let seen = send(&app, &ip, "GET", &format!("/api/files/{id}/activity"), &bob, &[], vec![]).await;
+    assert_eq!(seen.status, 200, "{}", seen.json);
+    no_leak(&seen, "bob's activity");
+    let details: Vec<String> = seen.json["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == json!("moved"))
+        .map(|e| e["detail"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert!(details.iter().any(|d| d == "a folder you can't see"), "{details:?}");
+    assert!(details.iter().any(|d| d.starts_with('~') && d.ends_with("/Holiday 2026")), "{details:?}");
+    let mine = send(&app, &ip, "GET", &format!("/api/files/{id}/activity"), &ada, &[], vec![]).await;
+    assert!(String::from_utf8_lossy(&mine.bytes).contains("ada/Private/Archive"), "ada sees her own folders: {}", mine.json);
+
+    // (B) A body that can't be read (longer than it says, past the limit): an error answer,
+    // never bob's list with ada's real paths in it.
+    let big = vec![b' '; 5 << 20];
+    let r = send(&app, &ip, "GET", "/api/files", &bob, &[("content-type", "application/json"), ("content-length", "10")], big).await;
+    assert!(r.status >= 400, "unreadable body: {} {}", r.status, String::from_utf8_lossy(&r.bytes[..r.bytes.len().min(300)]));
+    no_leak(&r, "an unreadable request");
 }

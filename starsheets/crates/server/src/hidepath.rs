@@ -162,20 +162,112 @@ impl Aliases {
         (out != body).then_some(out)
     }
 
-    /// Any answer (JSON, text, a header): every real path swapped for its stand-in.
-    pub fn outbound(&self, body: &[u8]) -> Option<Vec<u8>> {
-        let mut out: Option<Vec<u8>> = None;
-        for (real, alias) in &self.pairs {
-            for (from, to) in [(json_text(real), json_text(alias)), (real.clone(), alias.clone())] {
-                let cur = out.as_deref().unwrap_or(body);
-                if find(cur, from.as_bytes()).is_some() {
-                    out = Some(replace_bounded(cur, from.as_bytes(), to.as_bytes()));
-                }
+    /// The server's own words (an error, a live message, a header): every real path swapped for
+    /// its stand-in wherever it appears, whatever follows it. Only for text the server wrote,
+    /// never for people's own text. One pass, longest real path first at each place.
+    pub fn outbound_text(&self, s: &str) -> Option<String> {
+        if !self.pairs.iter().any(|(real, _)| s.contains(real.as_str())) {
+            return None;
+        }
+        let mut out = String::with_capacity(s.len());
+        let mut i = 0;
+        while i < s.len() {
+            if let Some((real, alias)) = self.pairs.iter().find(|(real, _)| s[i..].starts_with(real.as_str())) {
+                out.push_str(alias);
+                i += real.len();
+            } else {
+                let c = s[i..].chars().next().unwrap_or('\0');
+                out.push(c);
+                i += c.len_utf8().max(1);
             }
         }
-        out
+        Some(out)
+    }
+
+    /// A JSON answer: only path FIELDS are swapped (see [`PATH_KEYS`]: the whole value or its
+    /// leading path), every object key that is a path (a map of folder -> role), and the
+    /// server's own `error` text. People's own text (names, comments, search snippets) is never
+    /// touched. A body that isn't JSON is left as it is (text answers are not rewritten: the only
+    /// ones are file previews, which show the file's own content). None: nothing changed, so the
+    /// body is sent as it came, without a copy.
+    pub fn outbound(&self, body: &[u8]) -> Option<Vec<u8>> {
+        // Cheap test first: most answers name none of the shared paths.
+        if !self.pairs.iter().any(|(real, _)| find(body, json_text(real).as_bytes()).is_some()) {
+            return None;
+        }
+        let mut v: serde_json::Value = serde_json::from_slice(body).ok()?;
+        self.walk(&mut v, false).then(|| serde_json::to_vec(&v).ok()).flatten()
+    }
+
+    /// Swaps in place; `path` = this value sits under a path key. True if anything changed.
+    fn walk(&self, v: &mut serde_json::Value, path: bool) -> bool {
+        use serde_json::Value;
+        match v {
+            Value::String(s) if path => match self.to_shown(s) {
+                Some(n) => {
+                    *s = n;
+                    true
+                }
+                None => false,
+            },
+            Value::Array(items) => items.iter_mut().fold(false, |ch, x| self.walk(x, path) | ch),
+            Value::Object(map) => {
+                let mut changed = false;
+                if map.keys().any(|k| self.to_shown(k).is_some()) {
+                    let old = std::mem::take(map);
+                    for (k, x) in old {
+                        let k = self.to_shown(&k).unwrap_or(k);
+                        map.insert(k, x);
+                    }
+                    changed = true;
+                }
+                for (k, x) in map.iter_mut() {
+                    if k == "error" {
+                        if let Value::String(s) = x
+                            && let Some(n) = self.outbound_text(s)
+                        {
+                            *s = n;
+                            changed = true;
+                        }
+                    } else {
+                        changed |= self.walk(x, PATH_KEYS.contains(&k.as_str()));
+                    }
+                }
+                changed
+            }
+            _ => false,
+        }
     }
 }
+
+/// The JSON fields whose values are paths (or lists of paths) in the server's answers: a
+/// file's or photo's folder, folder lists, the shared roots, move/copy/zip from/to/into,
+/// mounts and library folders. Anything else (names, text, snippets, comments) is the
+/// person's own words and is never rewritten.
+pub const PATH_KEYS: &[&str] = &[
+    "folder",
+    "folders",
+    "extra_folders",
+    "synced_folders",
+    "path",
+    "paths",
+    "library_paths",
+    "dir",
+    "dirs",
+    "linkdir",
+    "parent",
+    "dest",
+    "from",
+    "to",
+    "into",
+    "target",
+    "root",
+    "roots",
+    "library_roots",
+    "where",
+    "location",
+    "shared_roots",
+];
 
 /// How serde_json writes a string, without the quotes.
 fn json_text(s: &str) -> String {
@@ -187,34 +279,7 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || hay.len() < needle.len() {
         return None;
     }
-    let first = needle[0];
-    let mut i = 0;
-    while i + needle.len() <= hay.len() {
-        let off = hay[i..=hay.len() - needle.len()].iter().position(|&b| b == first)?;
-        let at = i + off;
-        if &hay[at..at + needle.len()] == needle {
-            return Some(at);
-        }
-        i = at + 1;
-    }
-    None
-}
-
-/// As `replace_all`, only where the match ends the name: followed by `/`, a quote, the end, or
-/// anything that cannot be inside a folder name in these answers. "Holiday 2026 old" is another
-/// folder and stays as it is.
-fn replace_bounded(hay: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(hay.len());
-    let mut rest = hay;
-    while let Some(at) = find(rest, from) {
-        let end = at + from.len();
-        let ok = rest.get(end).is_none_or(|b| matches!(b, b'/' | b'"' | b'\\' | b';' | b'\n' | b'\r' | b'<' | b')' | b','));
-        out.extend_from_slice(&rest[..at]);
-        out.extend_from_slice(if ok { to } else { from });
-        rest = &rest[end..];
-    }
-    out.extend_from_slice(rest);
-    out
+    hay.windows(needle.len()).position(|w| w == needle)
 }
 
 fn replace_all(hay: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
@@ -244,9 +309,7 @@ pub fn shown_folder(store: &Store, user: Option<&crate::auth::User>, folder: &st
 /// Card 252, live rooms: a message's text with the owner's folders swapped for stand-ins.
 pub fn shown_text(store: &Store, user: Option<&crate::auth::User>, text: &str) -> String {
     let Some(u) = user else { return text.to_string() };
-    Aliases::for_user(store, u)
-        .and_then(|x| x.outbound(text.as_bytes()))
-        .map_or_else(|| text.to_string(), |b| String::from_utf8_lossy(&b).into_owned())
+    Aliases::for_user(store, u).and_then(|x| x.outbound_text(text)).unwrap_or_else(|| text.to_string())
 }
 
 #[cfg(test)]

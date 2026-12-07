@@ -1651,7 +1651,10 @@ async fn gate(
                     // Activity: anyone who can see the file may read what happened to it.
                     (["activity"], "GET") => {
                         need(role, Role::View)?;
-                        return Err(send_json(&activity::list(store, id), 200));
+                        // Card 252: a folder it was moved to that this person can't see is not named.
+                        let mut all = activity::list(store, id);
+                        activity::hide_moves(&mut all, |f| hidepath::shown_folder(store, Some(&me), f));
+                        return Err(send_json(&all, 200));
                     }
                     (["sharing"], "GET") => {
                         need(role, Role::View)?;
@@ -2727,7 +2730,12 @@ async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) 
 /// list cache once it is done (listcache.rs).
 async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     // Card 252: someone who was shared a folder or file never sees the owner's folders above it.
-    let (req, aliases) = hide_paths_in(&app, req).await;
+    // Card 252 (fail closed): when the stand-ins can't be worked out or the request can't be
+    // read, the answer is an error, never an unhidden one.
+    let (req, aliases) = match hide_paths_in(&app, req).await {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
     let out = handle_paths(State(app), req).await;
     match aliases {
         Some(a) => hide_paths_out(a, out).await,
@@ -2738,17 +2746,16 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
 /// Card 252: who is asking, and (when they are not the server's owner and something is shared
 /// with them) the stand-ins for the shared items' real paths; the request with every stand-in
 /// it carries swapped back to the real path (hidepath.rs).
-async fn hide_paths_in(app: &Shared, req: Request) -> (Request, Option<Arc<hidepath::Aliases>>) {
+async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Arc<hidepath::Aliases>>), Response<Body>> {
     if !app.auth || !req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/api/public/") {
-        return (req, None);
+        return Ok((req, None));
     }
     let a2 = app.clone();
     let headers = req.headers().clone();
     let aliases = tokio::task::spawn_blocking(move || current_user(&a2, &headers).and_then(|u| hidepath::Aliases::for_user(&a2.store, &u)))
         .await
-        .ok()
-        .flatten();
-    let Some(aliases) = aliases else { return (req, None) };
+        .map_err(|_| error(500, "server error"))?;
+    let Some(aliases) = aliases else { return Ok((req, None)) };
     let (mut parts, body) = req.into_parts();
     if let Some(uri) = aliases.inbound_uri(&parts.uri) {
         parts.uri = uri;
@@ -2765,12 +2772,12 @@ async fn hide_paths_in(app: &Shared, req: Request) -> (Request, Option<Arc<hidep
                 }
                 None => Body::from(b),
             },
-            Err(_) => return (Request::from_parts(parts, Body::empty()), None),
+            Err(_) => return Err(error(400, "the request couldn't be read")),
         }
     } else {
         body
     };
-    (Request::from_parts(parts, body), Some(Arc::new(aliases)))
+    Ok((Request::from_parts(parts, body), Some(Arc::new(aliases))))
 }
 
 /// Card 252: an answer to someone shared a folder or file: the real paths of what was shared
@@ -2779,8 +2786,8 @@ async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -
     let (mut parts, body) = resp.into_parts();
     for name in [header::CONTENT_DISPOSITION, header::LOCATION] {
         if let Some(v) = parts.headers.get(&name).and_then(|v| v.to_str().ok()).map(str::to_string)
-            && let Some(nv) = aliases.outbound(v.as_bytes())
-            && let Ok(h) = header::HeaderValue::from_bytes(&nv)
+            && let Some(nv) = aliases.outbound_text(&v)
+            && let Ok(h) = header::HeaderValue::from_str(&nv)
         {
             parts.headers.insert(name, h);
         }
@@ -2794,12 +2801,13 @@ async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -
         parts.headers.insert("x-folder", h);
     }
     let kind = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
-    let texty = kind.contains("json") || kind.starts_with("text/");
-    if !texty || parts.headers.contains_key(header::CONTENT_ENCODING) || parts.status == axum::http::StatusCode::SWITCHING_PROTOCOLS {
+    // Only JSON answers carry paths in fields; text answers (file previews) are the file's own
+    // content and are sent as they are.
+    if !kind.contains("json") || parts.headers.contains_key(header::CONTENT_ENCODING) || parts.status == axum::http::StatusCode::SWITCHING_PROTOCOLS {
         return Response::from_parts(parts, body);
     }
     let Ok(b) = axum::body::to_bytes(body, usize::MAX).await else {
-        return Response::from_parts(parts, Body::empty());
+        return error(500, "server error");
     };
     match tokio::task::spawn_blocking(move || aliases.outbound(&b).map(Bytes::from).unwrap_or(b)).await {
         Ok(nb) => {
