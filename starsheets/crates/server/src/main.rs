@@ -37,6 +37,7 @@ mod live;
 mod log;
 mod mounts;
 mod newfile;
+mod notes;
 mod oidc;
 mod photos;
 mod playable;
@@ -2717,10 +2718,26 @@ fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
 // ---------------------------------------------------------------- requests
 
 /// Requests whose body can be a whole file (up to MAX_BYTES); every other body is small JSON.
+/// A Notes answer as a response: JSON, or a notebook's bytes with its version (ETag).
+fn notes_reply(a: Option<notes::Answer>) -> Response<Body> {
+    let Some(a) = a else { return error(500, "server error") };
+    let mut b = Response::builder().status(a.code).header(header::CACHE_CONTROL, "no-store");
+    if let Some(v) = &a.etag {
+        b = b.header(header::ETAG, format!("\"{v}\""));
+    }
+    match a.bytes {
+        Some(bytes) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(bytes)).unwrap(),
+        None => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(a.json.to_string())).unwrap(),
+    }
+}
+
 fn takes_a_file(m: &str, p: &[String]) -> bool {
     let p: Vec<&str> = p.iter().map(String::as_str).collect();
     // A piece of an upload (card 193) is at most this big too.
-    matches!((m, p.as_slice()), ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]))
+    matches!(
+        (m, p.as_slice()),
+        ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
+    )
 }
 
 /// Paths answered before (or without) sign-in: accounts (single sign-on too) and, while
@@ -3010,6 +3027,18 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return send_json(&json!({ "roots": changesource::status() }), 200);
     }
     let me = current_user(&app, &headers);
+    // Notes' own store (card 311): never through Drive's routes.
+    if p.first().map(String::as_str) == Some("notes") {
+        let space = match (&me, app.auth) {
+            (Some(u), true) => u.username.clone(),
+            (None, true) => return please_sign_in(&app, &headers),
+            _ => String::new(),
+        };
+        let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
+        let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
+        return notes_reply(a);
+    }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
         return resp;
@@ -5589,6 +5618,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod notes_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;
