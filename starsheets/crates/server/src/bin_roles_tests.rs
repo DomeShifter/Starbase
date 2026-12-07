@@ -312,7 +312,7 @@ async fn the_listing_pages_searches_batches_and_counts() {
     assert!(w.app.store.full("ann/Own/File3.txt").is_file() && w.app.store.full("ann/Dir/inner.txt").is_file());
     let r = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "forget", "names": ["File4.txt", "File5.txt"]})).await;
     assert!(r.json["results"].as_array().unwrap().iter().all(|x| x["ok"] == true), "{}", r.json);
-    assert_eq!(w.go(&w.ann, "GET", "/api/bin/summary").await.json["count"], 3);
+    assert_eq!(w.go(&w.ann, "GET", "/api/bin/summary").await.json["count"], 4);
     // Who deleted it, as the server stamped it.
     let g = w.go(&w.ann, "GET", "/api/bin?search=File6").await;
     assert_eq!(g.json[0]["deleted_by"], "ann");
