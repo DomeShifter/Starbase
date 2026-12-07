@@ -228,7 +228,10 @@ mod tests {
             }
         }
         let (mut fill, mut texts) = (None, Vec::new());
-        ctx.graphics_mut(|g| g.entry(layer).all_entries().for_each(|c| walk(&c.shape, &mut fill, &mut texts)));
+        ctx.graphics_mut(|g| {
+            let list = g.entry(layer);
+            list.all_entries().for_each(|c| walk(&c.shape, &mut fill, &mut texts));
+        });
         (fill.expect("the card's fill"), texts)
     }
 
@@ -243,14 +246,16 @@ mod tests {
         };
         for dark in [false, true] {
             crate::theme::set_photo_dark(dark);
-            let mut layer = None;
+            let seen = std::cell::RefCell::new(None);
             let mut harness = egui_kittest::Harness::new_ui(|ui| {
-                layer = Some(ui.layer_id());
+                ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
                 house::card_frame().show(ui, |ui| card_body(ui, &s, &mut false, &mut false));
+                // The frame's shapes are still in this pass's paint list (they are drained when the pass ends).
+                *seen.borrow_mut() = Some(painted(ui.ctx(), ui.layer_id()));
             });
             harness.run();
             drop(harness.get_by_label("Smart Fill"));
-            let (fill, texts) = painted(&harness.ctx, layer.unwrap());
+            let (fill, texts) = seen.borrow_mut().take().expect("the card was painted");
             let hex = |c: egui::Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
             for want in ["Smart Fill", "Fill 2 cells following the pattern:", "South Leicester", "North Leicester"] {
                 let (_, colour) = texts.iter().find(|(t, _)| t == want).unwrap_or_else(|| panic!("{want:?} not painted (dark={dark})"));
