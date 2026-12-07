@@ -2772,7 +2772,7 @@ impl Store {
         // Every item in the space's bins (its own and its server folders'), and which bin holds it.
         let mut where_: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut leftovers = Vec::new();
-        for dir in self.bins_of(&space) {
+        for dir in self.bins_of(space) {
             for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if n.starts_with(".purging-") && !n.starts_with(&format!(".purging-{}-", BOOT.as_str())) {
@@ -2793,13 +2793,12 @@ impl Store {
                 })
             });
         }
-        let now_s = now_s;
         let rel_of = |dir: &Path| dir.strip_prefix(&self.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
         // Something in a bin without a record (put there by hand, or cut off by a crash) counts
         // from when it was first seen, never from its own modified time: a rename keeps an old
         // file's time, which would delete it at once.
         for (n, dir) in &where_ {
-            let k = self.bin_key(&space, n);
+            let k = self.bin_key(space, n);
             if !bins.contains_key(&k) {
                 bins.insert(k, json!({"original": n, "deleted": now_s, "files": {}, "folders": {}, "first_seen": true, "bin": rel_of(dir)}));
                 changed = true;
@@ -2814,7 +2813,7 @@ impl Store {
                     && !where_.contains_key(&k[if self.spaces { prefix.len() } else { 0 }..])
                     && info.get("restoring").is_none()
                     && info.get("deleted").and_then(Value::as_i64).is_some_and(|d| d < now_s - 300)
-                    && self.record_bin(&space, info).is_dir()
+                    && self.record_bin(space, info).is_dir()
             })
             .map(|(k, _)| k.clone())
             .collect();
