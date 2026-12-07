@@ -60,14 +60,19 @@ def remote(br, base):
         back_to_drive()
         got = s.wait_for(lambda: f"{name}.docx" in files(), secs=20)
         check("2 CV file created", bool(got), sorted(set(files()) - before))
-        cv_size = (files().get(f"{name}.docx") or {}).get("size")
+        def size_of(fn):
+            f = files().get(fn) or {}
+            fid = f.get("id")
+            r = s.ctx.request.get(s.base + f"/api/files/{fid}") if fid else None
+            return len(r.body()) if r is not None and r.status == 200 else None
+        cv_size = size_of(f"{name}.docx")
         # blank for comparison
         time.sleep(1)
         check("2 popup closed", "new:create" not in tg())
         blank = s.unique("blank")
         open_popup(); set_name(blank); s.click_text("new:create"); back_to_drive()
         s.wait_for(lambda: f"{blank}.docx" in files(), secs=20)
-        bl_size = (files().get(f"{blank}.docx") or {}).get("size")
+        bl_size = size_of(f"{blank}.docx")
         check("2 CV bigger than blank", bool(cv_size and bl_size and cv_size > bl_size), f"cv={cv_size} blank={bl_size}")
         # 3. dots
         time.sleep(1)
