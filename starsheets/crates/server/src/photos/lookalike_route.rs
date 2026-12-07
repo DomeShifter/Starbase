@@ -137,7 +137,8 @@ pub fn dismiss(ix: &Index, user: &str, pairs: &[(String, String)], on: bool) -> 
 /// unused-thumbnail sweep).
 pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
     ix.conn().execute_batch(
-        "DELETE FROM lookalike_dismissed WHERE a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash);",
+        // Exact copies' "Keep all" rows (`x:<group key>`, file id) aren't thumbnail pairs.
+        "DELETE FROM lookalike_dismissed WHERE a NOT LIKE 'x:%' AND (a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash));",
     )
 }
 

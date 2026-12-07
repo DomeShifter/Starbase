@@ -525,7 +525,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     send_json(&reply, 200)
 }
 
-type Done = Result<(Value, Option<(String, Side)>), Response<Body>>;
+pub(super) type Done = Result<(Value, Option<(String, Side)>), Response<Body>>;
 
 /// A copy's details: its sidecar first, then the file's EXIF (a real taken date only).
 fn copy_of(l: &Look, id: &str) -> Dup {
@@ -682,7 +682,7 @@ fn unbin_one(a: &App, acc: &sharing::Access, item: &Value) -> Result<Value, Stri
 /// Keep (spec 260 section 5): one route, in this order. Every other copy is checked first (one
 /// the person can't bin = refused, nothing written); then the kept copy's sidecar is written
 /// (etag-checked); then the other copies are binned. A failed write bins nothing.
-fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
+pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
     let mut others = Vec::new();
@@ -739,7 +739,7 @@ fn index_back(a: &App, back: &[Value]) {
 
 /// Undo: the copies this Keep binned (`binned`, from its reply) come back exactly where they were,
 /// and the details we added are taken out (only fields that still hold our value).
-fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
+pub(super) fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let acc = sharing::Access::new(&a.store, a.auth, me);
     let (mut back_copies, mut not_back) = (Vec::new(), Vec::new());

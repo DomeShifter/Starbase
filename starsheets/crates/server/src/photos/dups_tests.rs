@@ -102,7 +102,9 @@ async fn whole_library_and_only_mine() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     assert_eq!(ann["total"], 1, "{ann}");
-    let wheres: Vec<&str> = ann["groups"][0]["photos"].as_array().unwrap().iter().map(|p| p["where"].as_str().unwrap()).collect();
+    // Best copy first by the keep rule (card 302), so compare the folders sorted.
+    let mut wheres: Vec<&str> = ann["groups"][0]["photos"].as_array().unwrap().iter().map(|p| p["where"].as_str().unwrap()).collect();
+    wheres.sort();
     assert_eq!(wheres, ["ann/Home", "ann/Linked", "ann/Trip"], "{ann}");
     assert!(ann["groups"][0]["photos"].as_array().unwrap().iter().all(|p| p["can_bin"] == true), "{ann}");
     // No folder at all gives the same answer (older apps sent one; it is ignored now).
