@@ -81,6 +81,13 @@ pub async fn route(
     if p.len() >= 2 && p[1] == "tags" {
         return Some(super::tags_api::route(app, m, p, me, body).await);
     }
+    if p.len() == 2 && p[1] == "have" {
+        // Card 193 slice 2: which of these hashes are already my pictures (have.rs).
+        if m != "POST" {
+            return Some(error(405, "use POST"));
+        }
+        return Some(super::have::route(app, me, body).await);
+    }
     if p.len() == 3 && p[1] == "edits" {
         return Some(super::edits::route(app, m, p[2].clone(), me, headers, body).await);
     }
