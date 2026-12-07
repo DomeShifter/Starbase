@@ -47,6 +47,15 @@ async fn poll(app: &Shared, who: &str, stamp: &str) -> Got {
     g
 }
 
+/// A picture gone for real: its file and its row, together under the store lock. A row removed
+/// alone is put back by the next scan (Photos' own background scanner runs through the whole
+/// test, and a starved machine lets it come late), which made the counts below flake.
+fn gone(app: &Shared, svc: &Photos, path: &str) {
+    let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::remove_file(app.store.full(path)).unwrap();
+    svc.with_db(|ix| ix.remove(path).unwrap());
+}
+
 #[tokio::test]
 async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let root = tmp("library-since");
@@ -103,7 +112,7 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     assert_eq!(g.json["changed"][0]["labels"], json!(["beach"]));
     merge(&mut have, &g);
     stamp = g.json["gen"].as_str().unwrap().to_string();
-    svc.with_db(|ix| ix.remove("ada/Pics/b.jpg").unwrap());
+    gone(&app, &svc, "ada/Pics/b.jpg");
     let g = poll(&app, "ada", &stamp).await;
     if g.json["full"] == false {
         assert_eq!(g.json["removed"], json!([b]), "{}", g.json);
@@ -158,7 +167,7 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let mut have = by_id(&base.json["photos"]);
     let stamp = base.json["gen"].as_str().unwrap().to_string();
     library::drop_kept();
-    svc.with_db(|ix| ix.remove("ada/Pics/Old/c.jpg").unwrap());
+    gone(&app, &svc, "ada/Pics/Old/c.jpg");
     let g = poll(&app, "ada", &stamp).await;
     assert_eq!(g.json["full"], true, "an evicted list can't send removals: {}", g.json);
     merge(&mut have, &g);
@@ -188,12 +197,15 @@ async fn a_poll_sends_only_the_changes_and_merges_to_the_full_list() {
     let mut have = by_id(&base.json["photos"]);
     let stamp = base.json["gen"].as_str().unwrap().to_string();
     let a_id = have.values().find(|p| p["name"] == "a.jpg").unwrap()["id"].as_str().unwrap().to_string();
+    let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    std::fs::remove_file(app.store.full("ada/Pics/a.jpg")).unwrap();
     svc.with_db(|ix| {
         let c = ix.conn();
         let rowid: i64 = c.query_row("SELECT id FROM photos WHERE path = 'ada/Pics/a.jpg'", [], |r| r.get(0)).unwrap();
         c.execute("DELETE FROM photos WHERE id = ?1", [rowid]).unwrap();
         c.execute("UPDATE photos SET id = ?1 WHERE path = 'ada/Pics/z.jpg'", [rowid]).unwrap();
     });
+    drop(_g);
     let g = poll(&app, "ada", &stamp).await;
     if g.json["full"] == false {
         assert!(g.json["removed"].as_array().unwrap().iter().any(|r| r == a_id.as_str()), "the old picture is removed: {}", g.json);
