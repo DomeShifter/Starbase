@@ -3098,6 +3098,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             };
             return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
         }
+        // The Bin page: its bins (server folders may be slow shares) are listed before the store
+        // lock, with a time limit per share, so a hung share never holds up everyone's files.
+        if m == "GET"
+            && p.len() == 1
+            && p[0] == "bin"
+            && let Some(listing) = app2.store.bin_page_listing(&q)
+        {
+            let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
+            return app2.store.bin_page(&q, listing);
+        }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
     })

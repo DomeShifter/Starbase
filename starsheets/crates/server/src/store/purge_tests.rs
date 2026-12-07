@@ -436,3 +436,57 @@ fn records_go_only_for_a_bin_listed_this_run_never_a_linked_one() {
     assert!(!store.load_json(&store.bin_index_path()).contains_key("ann/nas.txt"));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_item_swapped_or_put_back_after_the_listing_is_never_deleted() {
+    let (dir, store, share_bin, t) = share_binned();
+    // Two old items in ann's own Bin, both due.
+    fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+    let own = dir.join("ann/.bin");
+    let mut bins = store.load_json(&store.bin_index_path());
+    for n in ["own.txt", "back.txt", "renamed.txt"] {
+        fs::write(own.join(n), b"old").unwrap();
+        bins.insert(format!("ann/{n}"), json!({"original": n, "deleted": t - 40 * DAY, "files": {}, "folders": {}}));
+    }
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    warmed(&store, t);
+    // The share's bin hangs, so the job sits between listing ann's own Bin and its locked step.
+    HANGING.lock().unwrap().insert(share_bin.clone());
+    let s2 = Store { root: dir.clone(), keep: 3, spaces: true };
+    let job = std::thread::spawn(move || s2.purge_bins(t));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    // Meanwhile: own.txt is replaced by a different item of the same name (a new inode, made
+    // before the old one goes so the number can't be reused), back.txt is put back, and
+    // renamed.txt is renamed away and something else takes its name.
+    fs::write(own.join(".new"), b"new").unwrap();
+    fs::rename(own.join(".new"), own.join("own.txt")).unwrap();
+    fs::rename(own.join("back.txt"), dir.join("ann/back.txt")).unwrap();
+    fs::rename(own.join("renamed.txt"), own.join("renamed-2.txt")).unwrap();
+    fs::write(own.join(".new"), b"other").unwrap();
+    fs::rename(own.join(".new"), own.join("renamed.txt")).unwrap();
+    let run = job.join().unwrap();
+    HANGING.lock().unwrap().remove(&share_bin);
+    assert!(run.purged.is_empty(), "nothing deleted: {run:?}");
+    assert_eq!(fs::read(own.join("own.txt")).unwrap(), b"new");
+    assert_eq!(fs::read(dir.join("ann/back.txt")).unwrap(), b"old");
+    assert_eq!(fs::read(own.join("renamed.txt")).unwrap(), b"other");
+    assert_eq!(fs::read(own.join("renamed-2.txt")).unwrap(), b"old");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_listed_inode_is_lstats_so_a_share_item_still_matches_and_goes() {
+    // A CIFS share without serverino reports a d_ino in listings that differs from lstat's
+    // st_ino; the listing takes lstat's (the re-check's source), so both sides always agree.
+    let (dir, store, share_bin, t) = share_binned();
+    let listing = store.list_space_bins("ann");
+    let (bin, ino) = listing.where_.get("nas.txt").cloned().expect("listed");
+    assert_eq!(bin, share_bin);
+    use std::os::unix::fs::MetadataExt;
+    assert_eq!(ino, fs::symlink_metadata(share_bin.join("nas.txt")).unwrap().ino());
+    assert_eq!(ino, crate::store::item_ino(&share_bin.join("nas.txt")));
+    warmed(&store, t);
+    assert_eq!(store.purge_bins(t).purged, vec!["ann/nas.txt".to_string()]);
+    assert!(!share_bin.join("nas.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}

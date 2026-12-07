@@ -101,3 +101,30 @@ async fn a_hung_share_doesnt_block_requests_while_the_job_runs() {
     assert!(share_bin.join("old.txt").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_bin_page_lists_a_hung_share_without_holding_the_store_lock() {
+    let (dir, app, token, _) = setup();
+    let share_bin = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library").join(store::SHARE_BIN).join("ann");
+    std::fs::create_dir_all(&share_bin).unwrap();
+    std::fs::write(share_bin.join("nas.txt"), b"n").unwrap();
+    std::fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+    std::fs::write(dir.join("ann/.bin/own.txt"), b"o").unwrap();
+    store::HANGING.lock().unwrap().insert(share_bin.clone());
+    let (a, tk) = (app.clone(), token.clone());
+    let page = tokio::spawn(async move { ask(&a, &tk, "GET", "/api/bin").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The Bin page waits on the share; the store lock is free, so other requests answer at once.
+    let started = std::time::Instant::now();
+    let (st, _) = ask(&app, &token, "GET", "/api/files").await;
+    assert_eq!(st, 200);
+    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    assert!(!page.is_finished(), "the Bin page was still waiting on the share");
+    let (st, v) = page.await.unwrap();
+    store::HANGING.lock().unwrap().remove(&share_bin);
+    assert_eq!(st, 200, "{v}");
+    let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
+    assert_eq!(names, vec!["own.txt"], "the hung share is left out, the page still answers");
+    assert!(share_bin.join("nas.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}

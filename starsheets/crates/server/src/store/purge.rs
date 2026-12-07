@@ -209,9 +209,8 @@ impl Store {
                         skip.insert(name.clone());
                         // Re-checked under the lock: still the same item (same inode) in the same
                         // bin as when listed; its record was just read under the lock above.
-                        use std::os::unix::fs::MetadataExt;
                         let listed_ino = listing.where_.get(name).map(|(_, i)| *i);
-                        if fs::symlink_metadata(where_[name].join(name)).map(|m| m.ino()).ok() != listed_ino {
+                        if fs::symlink_metadata(where_[name].join(name)).is_err() || Some(super::item_ino(&where_[name].join(name))) != listed_ino {
                             continue;
                         }
                         match self.forget_aside(&where_[name], &space, name, &mut bins) {

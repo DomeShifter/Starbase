@@ -1070,12 +1070,14 @@ impl Store {
             let root = self.root.clone();
             let d = dir.clone();
             let got = timed(&dir, move || -> io::Result<Option<Vec<(String, u64)>>> {
-                use std::os::unix::fs::DirEntryExt;
                 // A bin that is a link, or sits behind one, is never read.
                 if !plain_under(&root, &d) {
                     return Ok(None);
                 }
-                Ok(Self::list_bin(&d)?.map(|l| l.into_iter().map(|e| (e.file_name().to_string_lossy().into_owned(), e.ino())).collect()))
+                // The inode from lstat, the same call the purge's re-check under the lock makes:
+                // never the listing's d_ino, which a CIFS share mounted without serverino reports
+                // differently (its items would never match, and never be cleaned).
+                Ok(Self::list_bin(&d)?.map(|l| l.into_iter().map(|e| (e.file_name().to_string_lossy().into_owned(), item_ino(&e.path()))).collect()))
             });
             match got {
                 None => {
@@ -2401,7 +2403,7 @@ impl Store {
         match head {
             Some("files") => self.route_files(method, p, q, if_match, body, &mut index),
             Some("folders") => self.route_folders(method, p, q, &mut index),
-            Some("bin") => self.route_bin(method, p, q, &mut index),
+            Some("bin") => self.route_bin(method, p, q, &mut index, None),
             Some("transfers") => self.route_transfers(method, p, q),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(q),
             _ => Err(Bad::new(404, "not found")),
@@ -2886,6 +2888,8 @@ impl Store {
                     && info.get("restoring").is_none()
                     && info.get("deleted").and_then(Value::as_i64).is_some_and(|d| d < now_s - 300)
                     && listing.listed.contains(&self.record_bin(space, info))
+                    // The listing was made before the lock: still missing now.
+                    && fs::symlink_metadata(self.record_bin(space, info).join(&k[if self.spaces { prefix.len() } else { 0 }..])).is_err()
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -2896,14 +2900,31 @@ impl Store {
         (where_, changed)
     }
 
-    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index) -> R<Reply> {
+    /// The Bin page's listing (GET /api/bin), made by the caller WITHOUT the store lock (bins on
+    /// server folders may be slow shares); None for a request that isn't a valid Bin page.
+    pub(crate) fn bin_page_listing(&self, q: &HashMap<String, String>) -> Option<BinListing> {
+        let space = if self.spaces { rel(qs(q, "space")).ok()? } else { String::new() };
+        if self.spaces && (space.is_empty() || space.contains('/')) {
+            return None;
+        }
+        Some(self.list_space_bins(&space))
+    }
+
+    /// GET /api/bin with a listing made before the store lock ([`Self::bin_page_listing`]); the
+    /// caller holds the lock now.
+    pub(crate) fn bin_page(&self, q: &HashMap<String, String>, listing: BinListing) -> R<Reply> {
+        fs::create_dir_all(self.meta())?;
+        self.route_bin("GET", &["bin".to_string()], q, &mut self.load_index(), Some(listing))
+    }
+
+    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
         let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
         }
         let mut bins = self.load_json(&self.bin_index_path());
         let now_s = now() as i64;
-        let listing = self.list_space_bins(&space);
+        let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
         let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
         if changed {
             self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
@@ -4236,6 +4257,12 @@ fn plain_under(root: &Path, dir: &Path) -> bool {
         }
     }
     true
+}
+
+/// The inode of a Bin item as lstat sees it (0 if it is gone: then it matches nothing).
+pub(crate) fn item_ino(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(p).map(|m| m.ino()).unwrap_or(0)
 }
 
 /// Listings that timed out and are still running (a hung share's thread): not started again
