@@ -799,15 +799,20 @@ impl Home {
         Some((title, rows, access_lines))
     }
 
-    pub(super) fn pending_move_ui(&mut self, ctx: &egui::Context) {
-        let Some(pm) = &self.pending_move else { return };
+    /// The question shown by "Change who owns it?" (None when no move is waiting); also read by the test hook.
+    pub(super) fn move_ask_text(&self) -> Option<String> {
+        let pm = self.pending_move.as_ref()?;
         let who = self.person(&pm.owner);
         let what = if pm.items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&pm.items[0])) } else { format!("{} items", pm.items.len()) };
-        let text = if who == "me" {
+        Some(if who == "me" {
             format!("Move {what} into your own folder? You'll own it, and the people it was shared with through its old folder lose access.")
         } else {
             format!("Move {what} into {who}'s folder? {who} will own it and decide who else can open it.")
-        };
+        })
+    }
+
+    pub(super) fn pending_move_ui(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.move_ask_text() else { return };
         let mut close = false;
         let mut choice = None;
         house::dialog(ctx, "home_move_ask", 420.0, "Change who owns it?", Some(&mut close), |ui| {
