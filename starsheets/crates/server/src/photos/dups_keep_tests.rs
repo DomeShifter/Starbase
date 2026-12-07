@@ -486,10 +486,12 @@ async fn clear_many_leaves_a_shared_server_folder_in_another_space() {
     let root = tmp("dups-keep302-given");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     let ann = auth::add(&s, "ann", "Ann", "annpassword").unwrap();
-    auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
-    let key = mounts::account_key(&s, &ann).unwrap();
+    let bob = auth::add(&s, "bob", "Bob", "bobpassword").unwrap();
+    // One server folder in Bob's space, given to Bob and to Ann.
+    let (key, bkey) = (mounts::account_key(&s, &ann).unwrap(), mounts::account_key(&s, &bob).unwrap());
+    let given = json!({ (key.as_str()): { "bobfiles": "bob/starbase-mounts/X" }, (bkey.as_str()): { "x": "bob/starbase-mounts/X" } });
     std::fs::create_dir_all(s.meta()).unwrap();
-    std::fs::write(s.meta().join("mounts.json"), json!({ (key.as_str()): { "bobfiles": "bob/starbase-mounts/X" } }).to_string()).unwrap();
+    std::fs::write(s.meta().join("mounts.json"), given.to_string()).unwrap();
     let ps = jpeg(&halves(60, 40));
     let files = ["ann/Home/s.jpg", "bob/starbase-mounts/X/s.jpg"];
     for p in files {
