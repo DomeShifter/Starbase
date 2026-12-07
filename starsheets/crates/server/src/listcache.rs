@@ -97,6 +97,7 @@ pub fn get_since(key: &str, since: u64) -> Option<Bytes> {
 /// Keeps a finished answer. It is kept even when something changed while it was worked out:
 /// [`get`] then skips it, but requests that were already waiting for it may still use it.
 pub fn put(key: String, gen_at_start: u64, b: Bytes) {
+    healed(&key);
     let now = GEN.load(Ordering::SeqCst);
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if cache.len() >= MAX_ENTRIES {
@@ -121,8 +122,63 @@ pub struct Turn {
 
 pub async fn turn(key: &str) -> Turn {
     let gate = TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.to_string()).or_default().clone();
-    let guard = gate.clone().lock_owned().await;
-    Turn { key: key.to_string(), gate, _guard: Some(guard) }
+    // The Turn exists before the wait, so a request dropped while it waits still cleans up the
+    // gate (nobody else needs it by then).
+    let mut t = Turn { key: key.to_string(), gate: gate.clone(), _guard: None };
+    t._guard = Some(gate.lock_owned().await);
+    t
+}
+
+/// How long a run of failed builds makes the requests that wait for the same list give up at once.
+const FAIL_FOR: Duration = Duration::from_secs(3);
+/// Builds that failed one after another, per key: (how many, when the last one failed).
+static FAILS: LazyLock<Mutex<HashMap<String, (u32, Instant)>>> = LazyLock::new(Default::default);
+
+/// A build for this key failed. Never kept as an answer: only counted, so that when a second one
+/// fails too, the requests still waiting give up quickly instead of each trying (and failing) in turn.
+pub fn failed(key: &str) {
+    let mut f = FAILS.lock().unwrap_or_else(|e| e.into_inner());
+    if f.len() >= MAX_ENTRIES {
+        f.retain(|_, (_, at)| at.elapsed() < FAIL_FOR);
+    }
+    let n = f.get(key).filter(|(_, at)| at.elapsed() < FAIL_FOR).map_or(0, |(n, _)| *n);
+    f.insert(key.to_string(), (n + 1, Instant::now()));
+}
+
+/// Whether two builds in a row have just failed for this key (a single failure is retried by the
+/// next waiter: it may have been a one-off).
+pub fn failing(key: &str) -> bool {
+    FAILS.lock().unwrap_or_else(|e| e.into_inner()).get(key).is_some_and(|(n, at)| *n >= 2 && at.elapsed() < FAIL_FOR)
+}
+
+/// A build worked: forget earlier failures.
+fn healed(key: &str) {
+    FAILS.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+}
+
+/// Tests only: make the next `n` builds of this key fail; counts the builds tried.
+#[cfg(test)]
+static FAULTS: LazyLock<Mutex<HashMap<String, (usize, usize)>>> = LazyLock::new(Default::default);
+#[cfg(test)]
+pub fn test_fault(key: &str, fail_n: usize) {
+    FAULTS.lock().unwrap().insert(key.to_string(), (fail_n, 0));
+}
+/// Tests only: how many builds were tried for this key since [`test_fault`].
+#[cfg(test)]
+pub fn test_attempts(key: &str) -> usize {
+    FAULTS.lock().unwrap().get(key).map_or(0, |(_, n)| *n)
+}
+/// Tests only: whether this build must fail (and the try is counted).
+#[cfg(test)]
+pub fn test_should_fail(key: &str) -> bool {
+    let mut f = FAULTS.lock().unwrap();
+    let Some((left, tried)) = f.get_mut(key) else { return false };
+    *tried += 1;
+    if *left > 0 {
+        *left -= 1;
+        return true;
+    }
+    false
 }
 
 impl Drop for Turn {
