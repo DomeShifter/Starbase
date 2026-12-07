@@ -149,7 +149,7 @@ impl Store for RemoteStore {
         self.open(id, made)
     }
 
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_files(&self, got: crate::store::GotFile) {
         self.local.pick_files(got);
     }
 

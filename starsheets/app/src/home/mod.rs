@@ -51,7 +51,9 @@ pub(crate) use photos::said;
 /// "Scan for new photos now", run by Settings > Photos (account.rs).
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::scan::ScanNow as PhotosScan;
-pub(crate) use upload_batch::note_modified;
+/// Files dropped on the window for the home screen, each with its last-modified time (ms; 0 =
+/// unknown), taken by [`Home::upload`] (card 193 S4 data review 3: the date goes with the bytes).
+pub(crate) type Drops = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>, u64)>>>;
 mod animated;
 mod commands;
 mod panel;
@@ -171,7 +173,8 @@ enum Reply {
     /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
     Uploaded(usize, crate::store::Answer),
     /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
-    UploadFiles(Vec<(String, String, Vec<u8>)>),
+    /// Files to upload: folder, name, bytes, last-modified time (ms; 0 = unknown).
+    UploadFiles(Vec<(String, String, Vec<u8>, u64)>),
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
     NewFolder(String),
@@ -1864,8 +1867,8 @@ impl Home {
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
                 Reply::UploadFiles(files) => {
-                    for (folder, name, bytes) in files {
-                        self.uploads.add(&folder, name, bytes, false);
+                    for (folder, name, bytes, modified) in files {
+                        self.uploads.add(&folder, name, bytes, modified, false);
                     }
                     ctx.request_repaint();
                 }
@@ -2032,7 +2035,7 @@ impl Home {
             self.refresh(ctx);
         }
         // Resume after a reload: the same files picked again carry on from the server's offset
-        // (they find their upload by name and size, whatever folder is shown).
+        // (only in their own folder, with the same name + size + modified date; card 193 Q2).
         if self.uploads.take_want_pick()
             && let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string))
         {
@@ -2041,12 +2044,14 @@ impl Home {
     }
 
     /// Files dropped on the page or picked with Upload: saved into the folder shown, any type,
-    /// under their own name (`as_is`: photo.jpg stays photo.jpg).
-    pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
+    /// under their own name (`as_is`: photo.jpg stays photo.jpg). `modified` (ms; 0 = unknown) is
+    /// the file's own last-modified time, handed over with its bytes (card 193 S4 data review 3):
+    /// a refused file's date goes with it, never to a later file.
+    pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>, modified: u64) {
         if self.photos.alb.tab.folder_grid()
             && let Some(folder) = self.photo_folder()
         {
-            self.photos.upload_add(&folder, name, bytes);
+            self.photos.upload_add(&folder, name, bytes, modified);
             ctx.request_repaint();
             return;
         }
@@ -2059,7 +2064,7 @@ impl Home {
             self.error = Some("My files is unavailable.".into());
             return;
         };
-        self.uploads.add(&folder, name, bytes, false);
+        self.uploads.add(&folder, name, bytes, modified, false);
         ctx.request_repaint();
     }
 
@@ -2532,7 +2537,7 @@ mod info_save_keeps_viewer_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }
@@ -3082,7 +3087,7 @@ mod reconnect_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }
@@ -3228,7 +3233,7 @@ mod card286_new_folder_name_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }

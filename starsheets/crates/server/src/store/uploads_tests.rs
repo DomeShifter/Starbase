@@ -816,3 +816,74 @@ fn the_same_tab_never_resumes_a_different_file_onto_the_part() {
     assert_eq!(fs::read(store.full("ann/Up/DSC00001.ARW")).unwrap(), card2, "card 2 whole, no mix");
     let _ = fs::remove_dir_all(dir);
 }
+
+// ---- Card 193 S4 data review 3.
+
+/// Item 1: a part that is also a placed file's second name (a crash between the hard link and
+/// the journal line, then James moved the file) is never cut or written: the piece is refused
+/// with 410, and the next start begins a new part. The moved file keeps its bytes.
+#[test]
+fn a_part_with_a_second_name_is_never_cut_or_written() {
+    let (dir, store) = store();
+    let bytes = data(3_000);
+    let id = json(start_tab(&store, "t1", 3_000))["upload"].as_str().unwrap().to_string();
+    assert_eq!(code(&put_tab(&store, "t1", &id, 0, &bytes[..1_000], false)), 200);
+    let part = store.full("ann/Up").join(format!(".{id}.part.tmp"));
+    let moved = store.full("ann/Up/moved.ARW");
+    fs::hard_link(&part, &moved).unwrap();
+    // A later piece would have been written into the moved file.
+    assert_eq!(code(&put_tab(&store, "t1", &id, 1_000, &bytes[1_000..2_000], false)), 410);
+    assert_eq!(fs::read(&moved).unwrap(), bytes[..1_000], "the moved file is untouched");
+    // A record that holds fewer safe bytes than the file would have cut it short.
+    let rec = record_of(&store, &id);
+    let mut v: Value = serde_json::from_slice(&fs::read(&rec).unwrap()).unwrap();
+    v["done"] = json!(500);
+    fs::write(&rec, v.to_string()).unwrap();
+    let v = json(start_tab(&store, "t1", 3_000));
+    assert_eq!((v["offset"].as_u64(), checks(&v).len()), (Some(0), 0), "a new part from 0: {v}");
+    assert_ne!(v["upload"].as_str(), Some(id.as_str()));
+    assert_eq!(fs::read(&moved).unwrap(), bytes[..1_000], "never cut short");
+    assert!(!part.exists(), "only the part's own name went");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// A difference in the middle range, or only in the last range, also deletes the part and
+/// starts the file again from 0 (the first ranges matched).
+#[test]
+fn a_difference_in_the_middle_or_last_range_starts_again() {
+    for bad in [1usize, 2] {
+        let (dir, store) = store();
+        let n = 4 * CHECK_LEN as usize;
+        let have = 3 * CHECK_LEN;
+        let old = data(n);
+        let (id, rec) = {
+            let id = json(start_tab(&store, "t1", n))["upload"].as_str().unwrap().to_string();
+            assert_eq!(code(&put_tab(&store, "t1", &id, 0, &old[..have as usize], false)), 200);
+            let rec = record_of(&store, &id);
+            let mut v: Value = serde_json::from_slice(&fs::read(&rec).unwrap()).unwrap();
+            v["seen"] = json!(0);
+            fs::write(&rec, v.to_string()).unwrap();
+            (id, rec)
+        };
+        // The new file equals the old one except inside check range `bad`.
+        let v = json(start_tab(&store, "t2", n));
+        let c = checks(&v);
+        assert_eq!(c.len(), 3);
+        let mut new = old.clone();
+        let (at, len) = c[bad];
+        new[(at + len / 2) as usize] ^= 0xff;
+        for (i, (at, len)) in c.iter().copied().enumerate() {
+            let r = json(put_tab(&store, "t2", &id, at, &new[at as usize..(at + len) as usize], true));
+            if i < bad {
+                assert_eq!((r["restart"].as_bool(), r["offset"].as_u64()), (None, Some(have)), "range {i} matched: {r}");
+            } else {
+                assert_eq!((r["restart"].as_bool(), r["offset"].as_u64()), (Some(true), Some(0)), "range {i} differs: {r}");
+                break;
+            }
+        }
+        assert!(!rec.exists(), "the part is deleted (bad range {bad})");
+        let v = json(start_tab(&store, "t2", n));
+        assert_eq!((v["offset"].as_u64(), checks(&v).len()), (Some(0), 0));
+        let _ = fs::remove_dir_all(dir);
+    }
+}

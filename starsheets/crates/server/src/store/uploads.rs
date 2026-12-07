@@ -501,7 +501,15 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(Bad::new(410, "the bytes received so far are gone: start the upload again")),
             Err(e) => return Err(e.into()),
         };
-        let len = f.metadata()?.len();
+        let meta = f.metadata()?;
+        // Card 193 S4 data review 3, item 1: a part with a second name may be a placed file under
+        // that name (a crash between the hard link and the journal line, then the file moved or
+        // renamed). It is never cut or written: this upload starts again under a new part (the
+        // start drops only the `.part.tmp` name; the other name keeps its bytes).
+        if meta.nlink() > 1 {
+            return Err(Bad::new(410, "the bytes received so far are also a placed file: start the upload again"));
+        }
+        let len = meta.len();
         let have = u.done.min(len);
         if len != have {
             f.set_len(have)?;

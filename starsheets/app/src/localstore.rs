@@ -652,14 +652,13 @@ impl Store for LocalStore {
         launch("starslides", &["--new".as_ref(), dir.as_os_str()])
     }
 
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_files(&self, got: crate::store::GotFile) {
         // The Drive keeps any kind of file, as on a server.
         let picked = rfd::FileDialog::new().pick_files().unwrap_or_default();
         for p in picked {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if let Ok(bytes) = fs::read(&p) {
-                note_modified_of(&p, &name, bytes.len());
-                got(name, bytes);
+                got(name, bytes, modified_of(&p));
             }
         }
     }
@@ -1231,9 +1230,8 @@ mod tests {
     }
 }
 
-/// Card 193: a picked file's last-modified time is part of "the same file" when an upload resumes.
-pub(crate) fn note_modified_of(p: &Path, name: &str, len: usize) {
-    if let Some(ms) = fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
-        crate::home::note_modified(name, len as u64, ms.as_millis() as u64);
-    }
+/// Card 193: a picked or dropped file's last-modified time (ms; 0 = unknown), part of "the same
+/// file" when an upload resumes. It is handed over with the file's bytes.
+pub(crate) fn modified_of(p: &Path) -> u64 {
+    fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }

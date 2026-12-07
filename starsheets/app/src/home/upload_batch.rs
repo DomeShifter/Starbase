@@ -7,7 +7,8 @@
 //! Slice 4 (resume): a file bigger than one piece ([`CHUNK`]) goes in pieces through the server's
 //! resumable uploads (`POST api/files/uploads` -> `{upload, offset, size}`, `PUT
 //! api/files/uploads/ID?offset=N`, crates/server/src/store/uploads.rs), named by a key made from its
-//! folder, name and size. After a dropped connection the file asks the server again how far it
+//! folder, name + size + modified date (the date comes with the file's bytes from the picker or
+//! the drop, never from a shared list). After a dropped connection the file asks the server again how far it
 //! got and carries on from there (never from what this device thinks it sent). Before adding to a
 //! part the server's size must match the file's; a 409 that says the bytes there differ, or any
 //! other mismatch, drops the server's part and starts that file again from 0. After a page reload
@@ -40,7 +41,6 @@ const RESTARTS: u32 = 2;
 const PARKED_RETRY: f64 = 30.0;
 /// Answer ids of the calls that are not one file's: the list of unfinished uploads, a Cancel's delete.
 const LIST: usize = usize::MAX;
-const DROPPED: usize = usize::MAX - 1;
 
 /// The next request for a file.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,33 +78,6 @@ fn base_key(k: &str) -> &str {
         Some(c) => k[c..].find('~').map_or(k, |t| &k[..c + t]),
         None => k,
     }
-}
-
-thread_local! {
-    /// Last-modified times (ms since 1970) of picked or dropped files on their way in, by name
-    /// and size, oldest first: the pickers hand over only name + bytes. Each is TAKEN by the file
-    /// it belongs to ([`take_modified`]) and then lives on that upload item, never shared or kept
-    /// (card 193 S4 data review 2, blocker 2).
-    static MODIFIED: std::cell::RefCell<std::collections::HashMap<(String, u64), std::collections::VecDeque<u64>>> = Default::default();
-}
-
-/// A picker or a drop notes a file's last-modified time (ms) just before handing its bytes over
-/// (in the same order, so two files with the same name and size each get their own).
-pub(crate) fn note_modified(name: &str, size: u64, ms: u64) {
-    MODIFIED.with(|m| m.borrow_mut().entry((name.to_string(), size)).or_default().push_back(ms));
-}
-
-/// The date noted for this file, taken (0 = none known: such a file never resumes).
-fn take_modified(name: &str, size: u64) -> u64 {
-    MODIFIED.with(|m| {
-        let mut m = m.borrow_mut();
-        let k = (name.to_string(), size);
-        let ms = m.get_mut(&k).and_then(std::collections::VecDeque::pop_front).unwrap_or(0);
-        if m.get(&k).is_some_and(std::collections::VecDeque::is_empty) {
-            m.remove(&k);
-        }
-        ms
-    })
 }
 
 /// This page's own name for itself: the server lets only the tab that claimed a part add to it.
@@ -165,6 +138,23 @@ pub(in crate::home) struct Send {
     pub body: Option<Vec<u8>>,
 }
 
+/// A server part to delete. After a reload the old page's lease (120 s on the server) still
+/// holds it, and the server answers 423: the delete is tried again later (card 193 S4 data
+/// review 3, item 2), never silently left behind.
+#[derive(Debug, Clone)]
+struct PartDrop {
+    up: String,
+    at: f64,
+    tries: u32,
+}
+
+/// Said when a cancelled upload's part could not be deleted yet.
+pub(in crate::home) const DROP_FAILED: &str =
+    "Some cancelled uploads could not be removed yet (another page was still sending them). They are removed by themselves within a day.";
+/// Seconds between tries of a refused delete, and how many tries (together past the lease).
+const DROP_WAIT: f64 = 45.0;
+const DROP_TRIES: u32 = 5;
+
 #[derive(Default)]
 pub(in crate::home) struct UploadBatch {
     pub items: Vec<Item>,
@@ -174,7 +164,11 @@ pub(in crate::home) struct UploadBatch {
     /// The server's list of unfinished uploads was asked for (once, after the page opened).
     listed: bool,
     /// Server parts a Cancel gave up, still to be deleted.
-    drops: Vec<String>,
+    drops: Vec<PartDrop>,
+    /// Deletes sent and not answered yet, by request id.
+    dropping: Vec<(usize, PartDrop)>,
+    /// A Cancel's delete was still refused after [`DROP_TRIES`] (another page held the part).
+    pub drop_failed: bool,
     /// Files left out because they are over [`MAX_FILE`].
     pub refused: Vec<String>,
     /// Resume was pressed for files this page no longer has: the caller opens the picker.
@@ -189,21 +183,22 @@ impl UploadBatch {
     /// Lines a file up. `skip_dup`: the server reports (and does not save) a copy already in the
     /// folder (single-POST files only). A file over [`MAX_FILE`] is left out with a message; the
     /// same file as one waiting to resume (picked again after a reload) carries that one on.
-    pub fn add(&mut self, folder: &str, name: String, bytes: Vec<u8>, skip_dup: bool) {
+    /// `modified` is the file's own last-modified time (ms; 0 = unknown), handed over with its
+    /// bytes by the picker or the drop (card 193 S4 data review 3).
+    pub fn add(&mut self, folder: &str, name: String, bytes: Vec<u8>, modified: u64, skip_dup: bool) {
         let size = bytes.len() as u64;
-        self.add_item(folder, name, size, Some(Rc::new(bytes)), skip_dup);
+        self.add_item(folder, name, size, modified, Some(Rc::new(bytes)), skip_dup);
     }
 
     fn piece(&self) -> usize {
         if self.chunk == 0 { CHUNK } else { self.chunk }
     }
 
-    fn add_item(&mut self, folder: &str, name: String, size: u64, bytes: Option<Rc<Vec<u8>>>, skip_dup: bool) {
+    fn add_item(&mut self, folder: &str, name: String, size: u64, modified: u64, bytes: Option<Rc<Vec<u8>>>, skip_dup: bool) {
         if size > MAX_FILE {
             self.refused.push(name);
             return;
         }
-        let modified = take_modified(&name, size);
         let key = key_of(folder, &name, size, modified);
         // Only the same key (same folder, name, size and date) carries a waiting upload on. A
         // file whose date is unknown never resumes: the byte check alone cannot tell a same-size
@@ -219,9 +214,13 @@ impl UploadBatch {
             return;
         }
         // The same name and size in that folder with another date: the file changed, so it quietly
-        // starts again from 0 and the old part goes (James, card 193 Q2).
-        let same_but_date = format!("{folder}/{name}:{size}:");
-        self.drop_where(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key.starts_with(&same_but_date) && u.key != key);
+        // starts again from 0 and the old part goes (James, card 193 Q2). A file whose date is
+        // unknown proves nothing about a dated one: it leaves that part alone and starts fresh
+        // under its own key (card 193 S4 data review 3, item 3).
+        if modified != 0 {
+            let same_but_date = format!("{folder}/{name}:{size}:");
+            self.drop_where(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key.starts_with(&same_but_date) && u.key != key);
+        }
         let id = self.next_id;
         self.next_id += 1;
         let step = if size <= self.piece() as u64 { Step::Whole } else { Step::Start };
@@ -299,13 +298,13 @@ impl UploadBatch {
             self.listed = true;
             out.push(Send { id: LIST, method: Method::Get, url: format!("api/files/uploads{}", tab.replacen('&', "?", 1)), body: None });
         }
-        for up in self.drops.drain(..) {
-            out.push(Send {
-                id: DROPPED,
-                method: Method::Delete,
-                url: format!("api/files/uploads/{}{}", enc(&up), tab.replacen('&', "?", 1)),
-                body: None,
-            });
+        let (due, later): (Vec<PartDrop>, Vec<PartDrop>) = std::mem::take(&mut self.drops).into_iter().partition(|d| d.at <= now);
+        self.drops = later;
+        for d in due {
+            let id = self.next_id;
+            self.next_id += 1;
+            out.push(Send { id, method: Method::Delete, url: format!("api/files/uploads/{}{}", enc(&d.up), tab.replacen('&', "?", 1)), body: None });
+            self.dropping.push((id, d));
         }
         let piece = self.piece();
         let mut sending = self.count(|s| *s == Status::Sending);
@@ -366,12 +365,28 @@ impl UploadBatch {
     /// A file waits for its next try (so the caller keeps asking).
     pub fn retry_pending(&self, now: f64) -> bool {
         self.items.iter().any(|u| matches!(u.status, Status::Waiting | Status::WaitingToResume) && u.retry_at > now)
+            || self.drops.iter().any(|d| d.at > now)
     }
 
     /// The server's answer to request `id` (see [`UploadBatch::next_to_send`]).
     pub fn answer(&mut self, id: usize, a: Answer, now: f64) {
         if id == LIST {
             self.listed_answer(a);
+            return;
+        }
+        if let Some(i) = self.dropping.iter().position(|(d, _)| *d == id) {
+            let (_, mut d) = self.dropping.remove(i);
+            // 423: another page still holds the part (its lease runs out by itself); no answer or
+            // a server error: try again later. Anything else (deleted, or already gone) is done.
+            if matches!(a, Err(_) | Ok((423 | 500.., _))) {
+                d.tries += 1;
+                if d.tries < DROP_TRIES {
+                    d.at = now + DROP_WAIT;
+                    self.drops.push(d);
+                } else {
+                    self.drop_failed = true;
+                }
+            }
             return;
         }
         let Some(u) = self.items.iter_mut().find(|u| u.id == id) else { return };
@@ -595,7 +610,7 @@ impl UploadBatch {
         self.items.retain(|u| {
             let go = gone(u);
             if go && let Some(up) = &u.upload {
-                drops.push(up.clone());
+                drops.push(PartDrop { up: up.clone(), at: 0.0, tries: 0 });
             }
             !go
         });
@@ -617,6 +632,7 @@ impl UploadBatch {
     pub fn clear(&mut self) {
         self.items.retain(|u| matches!(u.status, Status::Failed(_) | Status::WaitingToResume));
         self.refused.clear();
+        self.drop_failed = false;
     }
 
     /// True once after files were saved and nothing is left going: the caller lists the folder again.
@@ -646,7 +662,7 @@ impl UploadBatch {
     /// The one progress bar, used by Photos and Drive alike: "Uploading 4,210 of 15,000", the bar by
     /// bytes, only the files being sent and the failed ones by name (never 15,000 rows).
     pub fn show(&mut self, ui: &mut Ui) {
-        if self.items.is_empty() && self.refused.is_empty() {
+        if self.items.is_empty() && self.refused.is_empty() && !self.drop_failed {
             return;
         }
         let (total, resumable) = (self.total(), self.resumable());
@@ -697,6 +713,9 @@ impl UploadBatch {
             if !self.refused.is_empty() {
                 let words = format!("Left out (over 20 GB, the largest file that can be uploaded): {}", self.refused.join(", "));
                 ui.label(RichText::new(words).size(house::NOTE).color(house::ERROR));
+            }
+            if self.drop_failed {
+                ui.label(RichText::new(DROP_FAILED).size(house::NOTE).color(house::ERROR));
             }
             if resumable > 0 {
                 let words = if resumable == 1 {
@@ -813,7 +832,7 @@ mod tests {
     fn batch(n: usize, size: usize) -> UploadBatch {
         let mut b = UploadBatch { listed: true, ..Default::default() };
         for i in 0..n {
-            b.add("ann/Trip", format!("p{i}.jpg"), vec![0; size], true);
+            b.add("ann/Trip", format!("p{i}.jpg"), vec![0; size], 0, true);
         }
         b
     }
@@ -944,7 +963,7 @@ mod tests {
             let again = b.next_to_send(t);
             b.answer(again[0].id, Err("the server said 500".into()), t);
         }
-        b.add("ann/Trip", "late.jpg".into(), vec![0; 10], true);
+        b.add("ann/Trip", "late.jpg".into(), vec![0; 10], 0, true);
         let mut h = harness(b);
         h.run();
         h.get_by_label_contains("1 failed");
@@ -975,15 +994,15 @@ mod tests {
     fn drive_shows_the_bar_for_upload_and_upload_folder() {
         let ctx = egui::Context::default();
         let mut home = super::super::Home { view: Some(super::super::View::Mine("ann".into())), ..Default::default() };
-        home.upload(&ctx, "a.txt".into(), vec![1; 10]);
-        home.upload(&ctx, "b.txt".into(), vec![1; 10]);
+        home.upload(&ctx, "a.txt".into(), vec![1; 10], 0);
+        home.upload(&ctx, "b.txt".into(), vec![1; 10], 0);
         // Upload folder hands its files over the same way (its folder part decides the Drive folder).
-        home.inbox.borrow_mut().push(super::super::Reply::UploadFiles(vec![("ann/Pics".into(), "c.jpg".into(), vec![1; 5])]));
+        home.inbox.borrow_mut().push(super::super::Reply::UploadFiles(vec![("ann/Pics".into(), "c.jpg".into(), vec![1; 5], 0)]));
         let replies: Vec<_> = std::mem::take(&mut *home.inbox.borrow_mut());
         for r in replies {
             if let super::super::Reply::UploadFiles(files) = r {
-                for (folder, name, bytes) in files {
-                    home.uploads.add(&folder, name, bytes, false);
+                for (folder, name, bytes, modified) in files {
+                    home.uploads.add(&folder, name, bytes, modified, false);
                 }
             }
         }
@@ -1006,7 +1025,7 @@ mod tests {
     /// A batch with 4-byte pieces holding one 10-byte file "big.bin" in "ann/Up".
     fn big() -> (UploadBatch, usize) {
         let mut b = UploadBatch { listed: true, chunk: 4, ..Default::default() };
-        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), 0, false);
         let id = b.items[0].id;
         (b, id)
     }
@@ -1118,8 +1137,7 @@ mod tests {
         assert!(h.state_mut().take_want_pick(), "Resume opens the picker");
         // The same file picked again in its own folder: it carries on that upload.
         let mut b = std::mem::take(h.state_mut());
-        note_modified("big.bin", 10, 5);
-        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), 5, false);
         assert_eq!((b.total(), b.resumable()), (2, 1));
         let s = one(&mut b, 0.0);
         assert!(
@@ -1158,8 +1176,8 @@ mod tests {
     #[test]
     fn a_file_over_20_gb_is_refused_before_sending() {
         let mut b = batch(1, 10);
-        b.add_item("ann", "huge.mkv".into(), MAX_FILE + 1, None, false);
-        b.add_item("ann", "exactly.mkv".into(), MAX_FILE, None, false);
+        b.add_item("ann", "huge.mkv".into(), MAX_FILE + 1, 0, None, false);
+        b.add_item("ann", "exactly.mkv".into(), MAX_FILE, 0, None, false);
         assert_eq!(b.total(), 2, "huge.mkv is not lined up; 20 GB itself is allowed");
         assert_eq!(b.refused, vec!["huge.mkv".to_string()]);
         let s = b.next_to_send(0.0);
@@ -1232,7 +1250,7 @@ mod tests {
             {"upload": "u1", "key": "ann/Trip/big.bin:10:0", "folder": "ann/Trip", "name": "big.bin", "size": 10, "offset": 8},
         ]});
         b.answer(s[0].id, reply(200, list), 0.0);
-        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), 0, false);
         assert_eq!((b.total(), b.resumable()), (2, 1));
         let s = one(&mut b, 0.0);
         assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&"), "{}", s.url);
@@ -1249,7 +1267,7 @@ mod tests {
             {"upload": "u1", "key": "ann/Up/big.bin:10:0~old.1", "folder": "ann/Up", "name": "big.bin", "size": 10, "offset": 8},
         ]});
         b.answer(s[0].id, reply(200, list), 0.0);
-        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), 0, false);
         assert_eq!((b.total(), b.resumable()), (2, 1), "a new upload, the waiting one untouched");
         let s = one(&mut b, 0.0);
         assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&"), "{}", s.url);
@@ -1265,13 +1283,10 @@ mod tests {
             let mut b = UploadBatch { chunk: 4, tab: "t1".into(), ..Default::default() };
             let s = b.next_to_send(0.0);
             b.answer(s[0].id, reply(200, serde_json::json!({"uploads": []})), 0.0);
-            note_modified("DSC00001.ARW", 10, d1);
-            note_modified("DSC00001.ARW", 10, d2);
-            b.add("ann/Trip", "DSC00001.ARW".into(), vec![1; 10], false);
-            b.add("ann/Trip", "DSC00001.ARW".into(), vec![2; 10], false);
+            b.add("ann/Trip", "DSC00001.ARW".into(), vec![1; 10], d1, false);
+            b.add("ann/Trip", "DSC00001.ARW".into(), vec![2; 10], d2, false);
             let dates: Vec<u64> = b.items.iter().map(|u| u.modified).collect();
             assert_eq!(dates, vec![d1, d2], "each file keeps its own date");
-            assert_eq!(take_modified("DSC00001.ARW", 10), 0, "nothing left behind");
             let urls: Vec<String> = b.next_to_send(0.0).into_iter().map(|s| s.url).filter(|u| u.starts_with("api/files/uploads?folder")).collect();
             assert_eq!(urls.len(), 2, "{urls:?}");
             assert_ne!(urls[0], urls[1], "two parts, never one");
@@ -1289,10 +1304,8 @@ mod tests {
             {"upload": "u2", "key": "ann/Up/b.bin:10:222", "folder": "ann/Up", "name": "b.bin", "size": 10, "offset": 8},
         ]});
         b.answer(s[0].id, reply(200, list), 0.0);
-        note_modified("a.bin", 10, 999);
-        note_modified("b.bin", 10, 222);
-        b.add("ann/Up", "a.bin".into(), (0..10u8).collect(), false);
-        b.add("ann/Up", "b.bin".into(), (0..10u8).collect(), false);
+        b.add("ann/Up", "a.bin".into(), (0..10u8).collect(), 999, false);
+        b.add("ann/Up", "b.bin".into(), (0..10u8).collect(), 222, false);
         assert_eq!((b.total(), b.resumable()), (2, 0));
         let urls: Vec<String> = b.next_to_send(0.0).into_iter().map(|s| s.url).collect();
         assert!(urls.contains(&"api/files/uploads/u1".to_string()), "the changed file's old part goes: {urls:?}");
@@ -1313,5 +1326,104 @@ mod tests {
         assert!(b.next_to_send(0.5).is_empty(), "waits");
         assert_eq!((b.failed(), b.done()), (0, 0));
         assert!(one(&mut b, 10.0).url.starts_with("api/files/uploads?"));
+    }
+
+    // ---- Card 193 S4 data review 3: the date goes with the bytes, never through a shared list.
+
+    /// A batch whose server lists one waiting part of "big.bin" (10 bytes, dated 111) in "ann".
+    fn waiting_big() -> UploadBatch {
+        let mut b = UploadBatch { chunk: 4, tab: "t1".into(), ..Default::default() };
+        let s = b.next_to_send(0.0);
+        let list = serde_json::json!({"uploads": [
+            {"upload": "u1", "key": "ann/big.bin:10:111~old.1", "folder": "ann", "name": "big.bin", "size": 10, "offset": 8},
+        ]});
+        b.answer(s[0].id, reply(200, list), 0.0);
+        b
+    }
+
+    /// A refused drop (no folder to put it in) takes its date with it: the next file with the
+    /// same name and size, dateless or with its own date, never gets it.
+    #[test]
+    fn a_refused_drops_date_never_reaches_the_next_same_file() {
+        let ctx = egui::Context::default();
+        let mut home = super::super::Home::default();
+        home.upload(&ctx, "big.bin".into(), (0..10u8).collect(), 111);
+        assert!(home.error.is_some(), "refused: nowhere to put it");
+        assert_eq!(home.uploads.total(), 0);
+        home.view = Some(super::super::View::Mine("ann".into()));
+        home.uploads = waiting_big();
+        // A pasted (dateless) file and a file with its own date: neither resumes the waiting part.
+        home.upload(&ctx, "big.bin".into(), (0..10u8).collect(), 0);
+        home.upload(&ctx, "big.bin".into(), (0..10u8).collect(), 222);
+        let dates: Vec<u64> = home.uploads.items.iter().filter(|u| u.status == Status::Waiting).map(|u| u.modified).collect();
+        assert_eq!(dates, vec![0, 222], "each its own date, never 111");
+        let urls: Vec<String> = home.uploads.next_to_send(0.0).into_iter().map(|s| s.url).collect();
+        assert!(urls.iter().all(|u| !u.contains("%3A10%3A111")), "{urls:?}");
+    }
+
+    /// Each path hands over its own file's date: a drop (Home::upload), the Drive picker and
+    /// Upload folder (Reply::UploadFiles) and the Photos picker; two same-name, same-size files
+    /// arriving in one frame by different paths keep their own dates.
+    #[test]
+    fn each_path_passes_its_own_date_and_one_frame_keeps_them_apart() {
+        let ctx = egui::Context::default();
+        let mut home = super::super::Home { view: Some(super::super::View::Mine("ann".into())), ..Default::default() };
+        home.inbox.borrow_mut().push(super::super::Reply::UploadFiles(vec![("ann".into(), "a.bin".into(), vec![1; 10], 7)]));
+        home.upload(&ctx, "a.bin".into(), vec![2; 10], 9);
+        let replies: Vec<_> = std::mem::take(&mut *home.inbox.borrow_mut());
+        for r in replies {
+            if let super::super::Reply::UploadFiles(files) = r {
+                for (folder, name, bytes, modified) in files {
+                    home.uploads.add(&folder, name, bytes, modified, false);
+                }
+            }
+        }
+        let dates: Vec<(Vec<u8>, u64)> = home.uploads.items.iter().map(|u| (u.bytes.as_deref().unwrap()[..1].to_vec(), u.modified)).collect();
+        assert_eq!(dates, vec![(vec![2], 9), (vec![1], 7)]);
+        let mut p = super::super::photos::PhotoMode::default();
+        p.upload_add("ann/Trip", "a.jpg".into(), vec![0; 10], 5);
+        assert_eq!(p.up.batch.items[0].modified, 5);
+    }
+
+    /// Item 3: a dateless file leaves a dated file's waiting part alone and starts fresh.
+    #[test]
+    fn a_dateless_file_never_deletes_a_dated_waiting_part() {
+        let mut b = waiting_big();
+        b.add("ann", "big.bin".into(), (0..10u8).collect(), 0, false);
+        assert_eq!((b.total(), b.resumable()), (2, 1), "the waiting one stays");
+        let s = b.next_to_send(0.0);
+        assert!(s.iter().all(|s| !matches!(s.method, Method::Delete)), "nothing deleted");
+        assert!(s.iter().any(|s| s.url.contains("key=ann%2Fbig.bin%3A10%3A0~")), "its own key");
+    }
+
+    /// Item 2: Cancel right after a reload gets 423 while the old page's lease runs: the delete is
+    /// tried again later; if it is still refused, the bar says so (never silently left).
+    #[test]
+    fn a_refused_cancel_is_tried_again_then_told() {
+        let mut b = waiting_big();
+        b.cancel_waiting_to_resume();
+        let busy = || reply(423, serde_json::json!({"error": "this file is being sent from another tab"}));
+        let s = b.next_to_send(0.0);
+        assert_eq!((s.len(), s[0].url.as_str()), (1, "api/files/uploads/u1?tab=t1"));
+        b.answer(s[0].id, busy(), 0.0);
+        assert!(b.next_to_send(1.0).is_empty() && b.retry_pending(1.0), "waits for the lease");
+        let s = b.next_to_send(DROP_WAIT);
+        assert_eq!(s.len(), 1, "tried again");
+        b.answer(s[0].id, reply(200, serde_json::json!({})), DROP_WAIT);
+        assert!(!b.retry_pending(DROP_WAIT * 10.0) && !b.drop_failed, "deleted");
+        // Refused every time: told.
+        let mut b = waiting_big();
+        b.cancel_waiting_to_resume();
+        let mut now = 0.0;
+        for _ in 0..DROP_TRIES {
+            let s = b.next_to_send(now);
+            assert_eq!(s.len(), 1);
+            b.answer(s[0].id, busy(), now);
+            now += DROP_WAIT;
+        }
+        assert!(b.drop_failed && b.next_to_send(now * 2.0).is_empty());
+        let mut h = harness(b);
+        h.run();
+        h.get_by_label(DROP_FAILED);
     }
 }

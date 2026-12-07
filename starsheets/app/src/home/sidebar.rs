@@ -34,8 +34,8 @@ impl Home {
     /// upload bar (card 193: one bar, big files in pieces that resume after a break).
     pub(super) fn upload_files_to(&self, ctx: &egui::Context, folder: &str) {
         let (inbox, ctx, folder) = (self.inbox.clone(), ctx.clone(), folder.to_string());
-        self.store.pick_files(Box::new(move |name, bytes| {
-            inbox.borrow_mut().push(Reply::UploadFiles(vec![(folder.clone(), name, bytes)]));
+        self.store.pick_files(Box::new(move |name, bytes, modified| {
+            inbox.borrow_mut().push(Reply::UploadFiles(vec![(folder.clone(), name, bytes, modified)]));
             ctx.request_repaint();
         }));
     }
@@ -615,7 +615,7 @@ pub(in crate::home) mod tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }

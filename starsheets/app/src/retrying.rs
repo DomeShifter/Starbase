@@ -162,13 +162,13 @@ impl Store for Retrying {
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
         self.inner.new_file(folder, document)
     }
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_files(&self, got: crate::store::GotFile) {
         self.inner.pick_files(got);
     }
     fn pick_folder(&self, got: Box<dyn Fn(PickedFolder)>) {
         self.inner.pick_folder(got);
     }
-    fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_media(&self, got: crate::store::GotFile) {
         self.inner.pick_media(got);
     }
     fn paste_pictures(&self, from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
