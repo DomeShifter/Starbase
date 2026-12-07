@@ -473,7 +473,10 @@ mod tests {
         assert_eq!(of(&ann, &private), None, "not shared");
         assert_eq!(of(&ann, &q1), None, "shared WITH me is not my share");
         let folder = |u: &auth::User, p: &str| sharing::Access::new(&s, true, Some(u)).my_folder_share(p);
-        assert_eq!(folder(&ann, "ann/Team"), Some(json!({"people": [{"username": "bob", "role": "view"}], "link": "none", "public": false})));
+        assert_eq!(
+            folder(&ann, "ann/Team"),
+            Some(json!({"people": [{"username": "bob", "role": "view", "since": d}], "link": "none", "public": false}))
+        );
         assert_eq!(folder(&ann, "ann"), None);
 
         // Nobody else gets them: not the person it's shared with, not the server's owner.
