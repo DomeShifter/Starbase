@@ -164,10 +164,17 @@ impl Store {
             let mut skip: BTreeSet<String> = BTreeSet::new();
             loop {
                 let mut asides: Vec<(String, PathBuf)> = Vec::new();
+                // The slow part, reading the bin folders (server folders may be network shares),
+                // runs WITHOUT the store lock, with a time limit per share: a hung share is skipped
+                // as unavailable (nothing in it deleted, none of its records dropped).
+                let listing = self.list_space_bins(&space);
+                for (d, why) in &listing.unavailable {
+                    run.failed.push((format!("bin {}", d.display()), format!("unavailable ({why}); skipped this run")));
+                }
                 let more = {
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
                     let mut bins = self.load_json(&self.bin_index_path());
-                    let (where_, mut changed) = self.bin_tidy(&space, &mut bins, now_s);
+                    let (where_, mut changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
                     let mut todo = Vec::new();
                     let mut wrong = Vec::new();
                     for name in where_.keys().filter(|n| !skip.contains(*n)) {
@@ -200,6 +207,13 @@ impl Store {
                     todo.truncate(BATCH);
                     for name in &todo {
                         skip.insert(name.clone());
+                        // Re-checked under the lock: still the same item (same inode) in the same
+                        // bin as when listed; its record was just read under the lock above.
+                        use std::os::unix::fs::MetadataExt;
+                        let listed_ino = listing.where_.get(name).map(|(_, i)| *i);
+                        if fs::symlink_metadata(where_[name].join(name)).map(|m| m.ino()).ok() != listed_ino {
+                            continue;
+                        }
                         match self.forget_aside(&where_[name], &space, name, &mut bins) {
                             Ok(aside) => {
                                 changed = true;
@@ -210,13 +224,11 @@ impl Store {
                     }
                     // Tombstones an earlier run (or a Delete forever) couldn't delete: tried again.
                     if !more {
-                        for dir in self.bins_of(&space) {
-                            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-                                let n = e.file_name().to_string_lossy().into_owned();
-                                if n.starts_with(".purging-") && !removing(&e.path()) && !asides.iter().any(|(_, a)| *a == e.path()) {
-                                    mark(&e.path());
-                                    asides.push((format!("tombstone {n}"), e.path()));
-                                }
+                        for t in &listing.tombs {
+                            let n = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            if fs::symlink_metadata(t).is_ok() && !removing(t) && !asides.iter().any(|(_, a)| a == t) {
+                                mark(t);
+                                asides.push((format!("tombstone {n}"), t.clone()));
                             }
                         }
                     }

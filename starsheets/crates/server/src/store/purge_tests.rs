@@ -359,3 +359,80 @@ fn an_item_is_deleted_only_from_the_bin_its_record_names() {
     assert_eq!(fs::read(dir.join("ann/.bin/nas.txt")).unwrap(), b"other", "the hand-placed file stays");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// ann's server folder "Library" with `nas.txt` binned into its hidden Bin, 40 days ago.
+fn share_binned() -> (PathBuf, Store, PathBuf, i64) {
+    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let store = Store { root: dir.clone(), keep: 3, spaces: true };
+    let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("nas.txt"), b"n").unwrap();
+    store.to_bin(&format!("ann/{}/Library/nas.txt", crate::mounts::DIRECTORY), &mut store.synced_index().unwrap()).unwrap();
+    let t = now() as i64;
+    age(&store, "nas.txt", t, 40);
+    (dir, store, library.join(SHARE_BIN).join("ann"), t)
+}
+
+#[test]
+fn a_hung_share_is_skipped_without_holding_the_store_lock() {
+    let (dir, store, share_bin, t) = share_binned();
+    // A record of an item missing from the hung share (its record must not be dropped either).
+    let mut bins = store.load_json(&store.bin_index_path());
+    let mut gone = bins["ann/nas.txt"].clone();
+    gone["original"] = json!("gone.txt");
+    bins.insert("ann/gone.txt".into(), gone);
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    // And an old item in ann's own Bin, which still goes.
+    fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+    fs::write(dir.join("ann/.bin/own.txt"), b"o").unwrap();
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins.insert("ann/own.txt".into(), json!({"original": "own.txt", "deleted": t - 40 * DAY, "files": {}, "folders": {}}));
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    warmed(&store, t);
+    HANGING.lock().unwrap().insert(share_bin.clone());
+    let s2 = Store { root: dir.clone(), keep: 3, spaces: true };
+    let job = std::thread::spawn(move || s2.purge_bins(t));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    // While the job waits on the share, the store lock is free for everyone else.
+    let started = std::time::Instant::now();
+    drop(LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+    assert!(started.elapsed() < std::time::Duration::from_secs(1), "{:?}", started.elapsed());
+    let run = job.join().unwrap();
+    HANGING.lock().unwrap().remove(&share_bin);
+    assert_eq!(run.purged, vec!["ann/own.txt".to_string()], "{run:?}");
+    assert!(run.failed.iter().any(|(w, why)| w.contains(SHARE_BIN) && why.contains("unavailable")), "{run:?}");
+    assert!(share_bin.join("nas.txt").exists(), "nothing deleted from the hung share");
+    let bins = store.load_json(&store.bin_index_path());
+    assert!(bins.contains_key("ann/nas.txt") && bins.contains_key("ann/gone.txt"), "nothing forgotten: {bins:?}");
+    // Answering again: the old item goes on its own date.
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(store.purge_bins(t + 3600).purged.contains(&"ann/nas.txt".to_string()));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn records_go_only_for_a_bin_listed_this_run_never_a_linked_one() {
+    let (dir, store, share_bin, t) = share_binned();
+    // The share's Bin folder becomes a link to an empty folder elsewhere: a missing item there
+    // must not count as "never arrived" (the record is the item's only restore place and file ids).
+    let elsewhere = dir.join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    fs::rename(share_bin.join("nas.txt"), dir.join("kept-aside.txt")).unwrap();
+    fs::remove_dir(&share_bin).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &share_bin).unwrap();
+    warmed(&store, t);
+    store.purge_bins(t);
+    store.purge_bins(t + 3600);
+    assert!(store.load_json(&store.bin_index_path()).contains_key("ann/nas.txt"), "record kept for a linked bin");
+    // A bin that can't be listed keeps its records too.
+    fs::remove_file(&share_bin).unwrap();
+    fs::create_dir_all(&share_bin).unwrap();
+    UNLISTABLE.lock().unwrap().insert(share_bin.clone());
+    store.purge_bins(t + 7200);
+    UNLISTABLE.lock().unwrap().remove(&share_bin);
+    assert!(store.load_json(&store.bin_index_path()).contains_key("ann/nas.txt"), "record kept for an unreadable bin");
+    // Listed without error and the item really missing: now the record goes.
+    store.purge_bins(t + 10800);
+    assert!(!store.load_json(&store.bin_index_path()).contains_key("ann/nas.txt"));
+    let _ = fs::remove_dir_all(&dir);
+}
