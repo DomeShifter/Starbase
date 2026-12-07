@@ -759,6 +759,7 @@ fn read_side(path: &Path) -> Side {
 }
 
 /// The journal generation new lines go to; `None` = never journaled (or `.gen` unreadable).
+#[cfg(test)]
 fn side_gen(path: &Path) -> Option<u64> {
     match read_side(path) {
         Side::Some(s) => Some(s.generation),
