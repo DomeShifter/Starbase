@@ -1123,7 +1123,7 @@ mod tests {
         assert_eq!((b.total(), b.resumable()), (2, 1));
         let s = one(&mut b, 0.0);
         assert!(
-            s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0~")
+            s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A5~")
                 && s.url.ends_with("&as_is=1"),
             "{}",
             s.url
