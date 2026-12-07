@@ -2,6 +2,6 @@
 # one commit per StarSheets change (docs/upstream.md). Bump `commit` after pushing to the fork.
 repo = "https://github.com/DomeShifter/gridcraft.git"
 branch = "c309b-work"
-commit = "8327adf3b0ea0fd5877b2fcd55479e8c03e0d042"
+commit = "5fedd5164bd0e1842808b05cd5092af55eb750fd"
 base = "v0.19.1"
 upstream = "https://github.com/storytold/gridcraft.git"

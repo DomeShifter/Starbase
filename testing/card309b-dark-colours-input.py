@@ -13,8 +13,11 @@ with Session(outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
     k = s.pg.keyboard
     s.pg.mouse.click(300, 300); time.sleep(0.5)
     k.press("Control+Home")
-    for row in ("Name\tScore", "Ada\t3", "Bo\t9"):
-        k.type(row.split("\t")[0]); k.press("Tab"); k.type(row.split("\t")[1]); k.press("Enter"); k.press("Home")
+    # One key at a time with a pause, so each cell edit commits before the next key (a fast burst scrambled the cells).
+    def key(name): k.press(name); time.sleep(0.35)
+    for a, b in (("Name", "Score"), ("Ada", "3"), ("Bo", "9")):
+        k.type(a, delay=60); key("Tab"); k.type(b, delay=60); key("Enter"); key("Home")
+    print("selection", s.snapshot().get("selection"), flush=True)
     k.press("Control+Home"); k.press("Shift+ArrowRight"); k.press("Shift+ArrowDown"); k.press("Shift+ArrowDown")
     k.press("Control+Shift+l"); time.sleep(1); k.press("Control+Home")
     # No registered target exists for the grid's filter arrow (the hook's targets list has none), so click where
@@ -34,3 +37,4 @@ with Session(outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
         s.pg.mouse.move(640, 500); s.pg.mouse.wheel(0, 2000); time.sleep(0.4)
     time.sleep(1)
     s.pg.screenshot(path=os.path.join(s.outdir, f"add-rows-{s.br}.png")); print("shot add-rows", flush=True)
+    print("PROBE", s.snapshot().get("addRowsProbe"), flush=True)
