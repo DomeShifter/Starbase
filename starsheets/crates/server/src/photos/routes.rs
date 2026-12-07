@@ -237,7 +237,9 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         };
         let ids = acc.file_paths.iter().filter(|(_, p)| inside(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
         // A server folder given to me as "Can view" shows its pictures without asking (card 116).
-        let given_view = acc.view_only(&folder);
+        // Same for a folder another account shared with me by name (card 292): the owner never
+        // turned Photos on for it, and I can't, so it read as an empty folder.
+        let given_view = acc.view_only(&folder) || (named && role == sharing::Role::View);
         // My files under "all of My files" (Settings > Folders) is chosen already: no asking (card 170).
         let chosen = me.as_ref().filter(|u| crate::mounts::photos_whole_space(&a.store, u, &folder)).map(|u| u.username.clone());
         Ok((folder, ids, role, named, given_view, chosen))

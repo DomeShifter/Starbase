@@ -20,61 +20,9 @@ use starbase_design::current::{space, text};
 use starbase_design::ui as blocks;
 
 use crate::{house, theme};
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_imports))]
+pub use starbase_design::ui::folder_browse::{Ask, Folder, FolderBrowse, Place, Press, short_name};
 
-/// One top-level place you can pick from.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Place {
-    /// What the caller knows the place by ("" = your own My files in Settings).
-    pub id: String,
-    /// What the strip and the breadcrumb show.
-    pub label: String,
-}
-
-/// One folder in the list.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Folder {
-    pub name: String,
-    /// A dim note at the right ("in use", "shared"), or "".
-    pub note: String,
-    /// Shows the ▸ arrow (it may have folders inside).
-    pub inside: bool,
-    /// Why it can't be chosen (greyed out, the reason on hover). You can still go inside.
-    pub blocked: Option<String>,
-}
-
-impl Folder {
-    /// A plain folder that may have folders inside.
-    pub fn named(name: impl Into<String>) -> Self {
-        Folder { name: name.into(), inside: true, ..Folder::default() }
-    }
-}
-
-/// What the picker wants from its caller.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Ask {
-    /// List the folders inside `at` ("a/b", "" = the top) of `place`, then call `set_folders`.
-    Browse { place: String, at: String },
-    /// The main button: use this folder.
-    Use { place: String, at: String },
-    /// Cancel, ✕ or Esc: close without choosing.
-    Cancel,
-}
-
-/// A key the picker reacts to (kept apart from egui so the tests can press them).
-#[derive(Clone, Debug, PartialEq)]
-pub enum Press {
-    Up,
-    Down,
-    In,
-    Out,
-    Main,
-    Cancel,
-    /// Typed letters, with the time (seconds) they came.
-    Typed(String, f64),
-}
-
-/// Typed letters within this many seconds of each other add up ("ho" → Holidays).
-const TYPE_AHEAD: f64 = 1.0;
 /// Height of the folder list: about nine rows.
 const LIST_HEIGHT: f32 = 360.0;
 /// The list never gets smaller than about three rows, however short the window.
@@ -84,221 +32,29 @@ const LIST_MIN: f32 = 110.0;
 const CHROME: f32 = 330.0;
 const WIDTH: f32 = 560.0;
 
-/// A place shown by its last path part ("<user>/starbase-mounts/Work" -> "Work"). When two places end
-/// in the same name, the folder it sits in is added ("Work · Photos") so they can be told apart.
-pub fn short_name(path: &str) -> &str {
-    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path)
-}
-
-fn short_places(mut places: Vec<Place>) -> Vec<Place> {
-    let names: Vec<String> = places.iter().map(|p| short_name(&p.label).to_string()).collect();
-    for (i, place) in places.iter_mut().enumerate() {
-        let twice = names.iter().filter(|n| **n == names[i]).count() > 1;
-        let path = place.label.trim_end_matches('/');
-        let parent = path.rsplit('/').nth(1).filter(|p| !p.is_empty());
-        place.label = match (twice, parent) {
-            (true, Some(parent)) => format!("{} · {parent}", names[i]),
-            _ => names[i].clone(),
-        };
-    }
-    places
-}
-
+/// The Drive's folder picker: the shared browsing state ([`FolderBrowse`], design crate) plus its drawing here.
 pub struct FolderPick {
-    title: String,
-    /// First word of the main button: "Use", "Add", "Move to".
-    verb: String,
-    /// Prefix of every test target, e.g. "settings:folders:drive".
-    prefix: String,
-    places: Vec<Place>,
-    place: usize,
-    at: Vec<String>,
-    folders: Vec<Folder>,
-    loading: bool,
-    selected: Option<usize>,
-    /// Why the folder you are in can't be used itself (see [`Self::block_here`]).
-    here_blocked: Option<String>,
-    typed: String,
-    typed_at: f64,
+    b: FolderBrowse,
+}
+
+impl std::ops::Deref for FolderPick {
+    type Target = FolderBrowse;
+    fn deref(&self) -> &FolderBrowse {
+        &self.b
+    }
+}
+
+impl std::ops::DerefMut for FolderPick {
+    fn deref_mut(&mut self) -> &mut FolderBrowse {
+        &mut self.b
+    }
 }
 
 impl FolderPick {
     /// A picker looking at `at` ("a/b") in the place with id `place` (the first place when
-    /// unknown). Call [`Self::browse`] to get its first [`Ask::Browse`].
+    /// unknown). Call [`FolderBrowse::browse`] to get its first [`Ask::Browse`].
     pub fn new(title: &str, verb: &str, prefix: &str, places: Vec<Place>, place: &str, at: &str) -> Self {
-        let index = places.iter().position(|p| p.id == place).unwrap_or(0);
-        let places = short_places(places);
-        FolderPick {
-            title: title.to_string(),
-            verb: verb.to_string(),
-            prefix: prefix.to_string(),
-            places,
-            place: index,
-            at: at.split('/').filter(|s| !s.is_empty()).map(str::to_string).collect(),
-            folders: Vec::new(),
-            loading: true,
-            selected: None,
-            here_blocked: None,
-            typed: String::new(),
-            typed_at: f64::NEG_INFINITY,
-        }
-    }
-
-    /// Swap in a fresh list of places (the account's folders arrived after the picker opened,
-    /// e.g. right after the owner gave this account a server folder). Stays in the same place
-    /// when it is still there; true when the list changed.
-    pub fn set_places(&mut self, places: Vec<Place>) -> bool {
-        let places = short_places(places);
-        if places.iter().map(|p| &p.id).eq(self.places.iter().map(|p| &p.id)) {
-            return false;
-        }
-        let id = self.place_id().to_string();
-        self.place = places.iter().position(|p| p.id == id).unwrap_or(0);
-        self.places = places;
-        true
-    }
-
-    pub fn place_id(&self) -> &str {
-        self.places.get(self.place).map_or("", |p| p.id.as_str())
-    }
-
-    fn place_label(&self) -> &str {
-        self.places.get(self.place).map_or("", |p| p.label.as_str())
-    }
-
-    /// The folder you are in, "a/b" ("" = the top of the place).
-    pub fn at(&self) -> String {
-        self.at.join("/")
-    }
-
-    /// Asks for the folders where the picker is looking now.
-    pub fn browse(&self) -> Ask {
-        Ask::Browse { place: self.place_id().to_string(), at: self.at() }
-    }
-
-    /// The answer to a [`Ask::Browse`]. An answer for somewhere the picker has since left is
-    /// dropped, so a slow reply can't fill the wrong list.
-    pub fn set_folders(&mut self, place: &str, at: &str, folders: Vec<Folder>) {
-        if place == self.place_id() && at == self.at() {
-            self.folders = folders;
-            self.loading = false;
-            self.selected = None;
-        }
-    }
-
-    /// Marks the folder you are in as unusable (`Some(why)`), e.g. a view-only shared folder or
-    /// the folder being moved: with no row selected the main button is then off. Call it right
-    /// after [`Self::set_folders`]; going elsewhere clears it.
-    pub fn block_here(&mut self, place: &str, at: &str, why: Option<String>) {
-        if place == self.place_id() && at == self.at() {
-            self.here_blocked = why;
-        }
-    }
-
-    fn go(&mut self, place: usize, at: Vec<String>) -> Ask {
-        (self.place, self.at) = (place, at);
-        (self.folders, self.loading, self.selected, self.here_blocked) = (Vec::new(), true, None, None);
-        self.browse()
-    }
-
-    /// Goes inside folder `i` of the list.
-    fn enter(&mut self, i: usize) -> Option<Ask> {
-        let name = self.folders.get(i)?.name.clone();
-        let mut at = self.at.clone();
-        at.push(name);
-        Some(self.go(self.place, at))
-    }
-
-    /// Goes up one level (nothing at the top of a place).
-    fn up(&mut self) -> Option<Ask> {
-        let mut at = self.at.clone();
-        at.pop()?;
-        Some(self.go(self.place, at))
-    }
-
-    /// The breadcrumb: the place, then each folder down to where you are.
-    pub fn crumbs(&self) -> Vec<String> {
-        std::iter::once(self.place_label().to_string()).chain(self.at.iter().cloned()).collect()
-    }
-
-    /// The folder the main button would use: the selected row, else the folder you are in.
-    fn target(&self) -> Vec<String> {
-        let mut at = self.at.clone();
-        if let Some(f) = self.selected.and_then(|i| self.folders.get(i)) {
-            at.push(f.name.clone());
-        }
-        at
-    }
-
-    /// The main button's words: "Use 2026", "Use My files".
-    pub fn main_label(&self) -> String {
-        let target = self.target();
-        format!("{} {}", self.verb, target.last().map_or(self.place_label(), String::as_str))
-    }
-
-    /// Whether the main button works: not while loading, not on a greyed-out row.
-    pub fn main_on(&self) -> bool {
-        !self.loading
-            && match self.selected.and_then(|i| self.folders.get(i)) {
-                Some(f) => f.blocked.is_none(),
-                None => self.here_blocked.is_none(),
-            }
-    }
-
-    /// "Will use: My files › Pictures › 2026".
-    pub fn will_use(&self) -> String {
-        let parts: Vec<String> = std::iter::once(self.place_label().to_string()).chain(self.target()).collect();
-        format!("Will use: {}", parts.join(" › "))
-    }
-
-    fn chosen(&self) -> Option<Ask> {
-        self.main_on().then(|| Ask::Use { place: self.place_id().to_string(), at: self.target().join("/") })
-    }
-
-    /// Selects row `i` (a greyed-out row can't be selected).
-    fn select(&mut self, i: usize) {
-        if self.folders.get(i).is_some_and(|f| f.blocked.is_none()) {
-            self.selected = Some(i);
-        }
-    }
-
-    /// A key press (see the module docs).
-    pub fn press(&mut self, key: Press) -> Option<Ask> {
-        let open: Vec<usize> = (0..self.folders.len()).filter(|&i| self.folders[i].blocked.is_none()).collect();
-        match key {
-            Press::Down => {
-                let next = match self.selected {
-                    None => open.first(),
-                    Some(s) => open.iter().find(|&&i| i > s).or(open.last()),
-                };
-                self.selected = next.copied();
-                None
-            }
-            Press::Up => {
-                let next = match self.selected {
-                    None => open.last(),
-                    Some(s) => open.iter().rev().find(|&&i| i < s).or(open.first()),
-                };
-                self.selected = next.copied();
-                None
-            }
-            Press::In => self.selected.and_then(|i| self.enter(i)),
-            Press::Out => self.up(),
-            Press::Main => self.chosen(),
-            Press::Cancel => Some(Ask::Cancel),
-            Press::Typed(letters, now) => {
-                if now - self.typed_at > TYPE_AHEAD {
-                    self.typed.clear();
-                }
-                self.typed_at = now;
-                self.typed.push_str(&letters.to_lowercase());
-                let hit = open.iter().find(|&&i| self.folders[i].name.to_lowercase().starts_with(&self.typed));
-                if let Some(&i) = hit {
-                    self.selected = Some(i);
-                }
-                None
-            }
-        }
+        FolderPick { b: FolderBrowse::new(title, verb, prefix, places, place, at) }
     }
 
     /// The state for the test hook.
@@ -484,7 +240,8 @@ impl FolderPick {
                 };
                 house::target(ui.ctx(), &format!("{p}:crumb:{i}"), r.rect);
                 if i < last && r.clicked() {
-                    *ask = Some(self.go(self.place, self.at[..i].to_vec()));
+                    let (place, at) = (self.place, self.at[..i].to_vec());
+                    *ask = Some(self.go(place, at));
                 }
             }
         });
@@ -557,6 +314,7 @@ impl FolderPick {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use starbase_design::ui::folder_browse::short_places;
 
     fn places() -> Vec<Place> {
         vec![Place { id: String::new(), label: "My files".into() }, Place { id: "m1".into(), label: "Media".into() }]
