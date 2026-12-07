@@ -1,6 +1,6 @@
 //! Smart Fill, as in Google Sheets: after you type a few entries in a column next to data
 //! ("Ada" beside "Ada Lovelace", "Alan" beside "Alan Turing"), the rest of the column shows the
-//! suggested values in grey and a small card beside the next cell offers to fill them. Accept (or Ctrl+Shift+Y) fills it as one
+//! suggested values in grey and a small card beside the next cell offers to fill them. Accept (or Ctrl+Alt+Y) fills it as one
 //! undo step; ✕ hides it for that column. Tools › Suggestion controls turns the card off.
 //! The pattern is GridCraft's Flash Fill (`fill::flash_fill_preview`, StarSheets 0097).
 
@@ -141,29 +141,7 @@ impl SmartFill {
             .pivot(Align2::LEFT_TOP)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                house::card_frame().show(ui, |ui| {
-                    ui.set_max_width(300.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Smart Fill").size(house::LABEL).strong().color(theme::TEXT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            close = ui.add(Button::new(RichText::new("✕").size(14.0)).frame(false)).on_hover_text("Dismiss").clicked();
-                        });
-                    });
-                    let n = s.cells.len();
-                    house::note(ui, &format!("Fill {n} {} following the pattern:", if n == 1 { "cell" } else { "cells" }));
-                    ui.add_space(house::XS);
-                    for (_, text) in s.cells.iter().take(SHOWN) {
-                        ui.label(RichText::new(text).size(house::BODY).color(theme::TEXT_DIM).italics());
-                    }
-                    if n > SHOWN {
-                        house::note(ui, "…");
-                    }
-                    ui.add_space(house::S);
-                    ui.horizontal(|ui| {
-                        fill = ui.add(house::primary("Accept")).on_hover_text("Ctrl+Shift+Y").clicked();
-                        house::note(ui, "Ctrl+Shift+Y");
-                    });
-                });
+                house::card_frame().show(ui, |ui| card_body(ui, &s, &mut close, &mut fill));
             });
         if close || starbase_design::typing::escape_pressed(ctx) {
             self.dismissed.push((sheet, s.at.col));
@@ -175,9 +153,36 @@ impl SmartFill {
     }
 }
 
+/// What the card shows: title, note, the suggested values, Accept. Every colour comes from the same theme
+/// source as the card's fill (`theme::card()`), so it reads in the light and the dark look (card 306).
+fn card_body(ui: &mut egui::Ui, s: &Suggestion, close: &mut bool, fill: &mut bool) {
+    ui.set_max_width(300.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Smart Fill").size(house::LABEL).strong().color(theme::text()));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            *close = ui.add(Button::new(RichText::new("✕").size(14.0)).frame(false)).on_hover_text("Dismiss").clicked();
+        });
+    });
+    let n = s.cells.len();
+    house::note(ui, &format!("Fill {n} {} following the pattern:", if n == 1 { "cell" } else { "cells" }));
+    ui.add_space(house::XS);
+    for (_, text) in s.cells.iter().take(SHOWN) {
+        ui.label(RichText::new(text).size(house::BODY).color(theme::text()));
+    }
+    if n > SHOWN {
+        house::note(ui, "…");
+    }
+    ui.add_space(house::S);
+    ui.horizontal(|ui| {
+        *fill = ui.add(house::primary("Accept")).on_hover_text("Ctrl+Alt+Y").clicked();
+        house::note(ui, "Ctrl+Alt+Y");
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_kittest::kittest::Queryable;
 
     fn app(cells: &[(&str, &str)], at: &str) -> SheetApp {
         let mut app = SheetApp::new(gridcraft_engine::Session::new(), gridcraft_ui_egui::Services::default());
@@ -207,5 +212,54 @@ mod tests {
         assert!(suggestion(&typed).is_none(), "the active cell isn't empty");
         let no_left = app(&[("B1", "x"), ("B2", "y")], "B3");
         assert!(suggestion(&no_left).is_none(), "nothing to the left");
+    }
+
+    /// Every text colour in the shapes the card painted, with the card's own fill (first opaque rectangle).
+    fn painted(ctx: &egui::Context, layer: egui::LayerId) -> (egui::Color32, Vec<(String, egui::Color32)>) {
+        fn walk(shape: &egui::Shape, fill: &mut Option<egui::Color32>, texts: &mut Vec<(String, egui::Color32)>) {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, fill, texts)),
+                egui::Shape::Rect(r) if fill.is_none() && r.fill.a() == 255 => *fill = Some(r.fill),
+                egui::Shape::Text(t) => {
+                    let colour = t.override_text_color.unwrap_or_else(|| t.galley.job.sections[0].format.color);
+                    texts.push((t.galley.text().to_string(), colour));
+                }
+                _ => {}
+            }
+        }
+        let (mut fill, mut texts) = (None, Vec::new());
+        ctx.graphics_mut(|g| g.entry(layer).all_entries().for_each(|c| walk(&c.shape, &mut fill, &mut texts)));
+        (fill.expect("the card's fill"), texts)
+    }
+
+    /// Card 306: the title, the note and the suggested values read against the card's fill (4.5:1) in the
+    /// light and the dark look (the card went dark with the system scheme while its text stayed light-theme).
+    /// Real input: kittest (colours checked against the box fill).
+    #[test]
+    fn the_box_text_reads_against_its_fill_in_light_and_dark() {
+        let s = Suggestion {
+            at: CellRef::parse("B3").unwrap(),
+            cells: vec![(CellRef::parse("B3").unwrap(), "South Leicester".into()), (CellRef::parse("B4").unwrap(), "North Leicester".into())],
+        };
+        for dark in [false, true] {
+            crate::theme::set_photo_dark(dark);
+            let mut layer = None;
+            let mut harness = egui_kittest::Harness::new_ui(|ui| {
+                layer = Some(ui.layer_id());
+                house::card_frame().show(ui, |ui| card_body(ui, &s, &mut false, &mut false));
+            });
+            harness.run();
+            drop(harness.get_by_label("Smart Fill"));
+            let (fill, texts) = painted(&harness.ctx, layer.unwrap());
+            let hex = |c: egui::Color32| u32::from_be_bytes([0, c.r(), c.g(), c.b()]);
+            for want in ["Smart Fill", "Fill 2 cells following the pattern:", "South Leicester", "North Leicester"] {
+                let (_, colour) = texts.iter().find(|(t, _)| t == want).unwrap_or_else(|| panic!("{want:?} not painted (dark={dark})"));
+                let r = starbase_design::contrast(hex(*colour), hex(fill));
+                assert!(r >= 4.5, "{want:?} is {r:.2}:1 on the card (dark={dark})");
+            }
+            let (_, value) = texts.iter().find(|(t, _)| t == "South Leicester").unwrap();
+            assert_eq!(*value, crate::theme::text(), "values use the body text colour (dark={dark})");
+        }
+        crate::theme::set_photo_dark(false);
     }
 }

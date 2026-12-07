@@ -319,7 +319,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sub("Spelling", &[Cmd("Spell check", "review.spelling", "")]),
             Sub(
                 "Suggestion controls",
-                &[Cmd("Smart Fill", "panel:smartFill", "Ctrl+Shift+Y"), Cmd("Turn off Smart Fill suggestions", "panel:smartFillToggle", "")],
+                &[Cmd("Smart Fill", "panel:smartFill", "Ctrl+Alt+Y"), Cmd("Turn off Smart Fill suggestions", "panel:smartFillToggle", "")],
             ),
             Sub("Calculation controls", &[CmdWith("Calculate now", "formulas.calculateNow", "", "{}")]),
             Sep,
@@ -1683,7 +1683,7 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 }
 
 /// Sheets' keys that GridCraft doesn't have, taken before the grid sees them: Ctrl+/ (keyboard
-/// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Shift+Y (Smart Fill) and
+/// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and
 /// Ctrl+Shift+V (paste values only).
 fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
@@ -1692,7 +1692,7 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash)),
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::Slash)),
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::M)),
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y)),
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Y)),
         )
     });
     if smart && app.editor.is_none() {
