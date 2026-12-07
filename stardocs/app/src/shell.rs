@@ -688,6 +688,8 @@ struct Flags {
     restart: bool,
     /// Asks for Insert › Emoji.
     emoji: bool,
+    /// Asks for File › New document: the New popup, in this document's folder (card 293 S8).
+    new_here: bool,
     /// Asks for File › Version history: the panel, or the Name current version dialog.
     history: bool,
     name_version: bool,
@@ -1061,10 +1063,7 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
         // File › New document: the shared New popup in the browser (card 293 S8); the desktop
         // program keeps its own New.
-        ("file.new", Some(link)) => match link.new_place() {
-            Some((folder, root)) => self.open_new(&folder, &root),
-            None => link.new_document(),
-        },
+        ("file.new", Some(_)) => flags.new_here = true,
         ("file.new", None) => {
             run(app, "file.new", p);
             let mut doc = app.session.doc.clone();
@@ -1481,6 +1480,17 @@ impl Shell {
         self.restart_numbering(app, ui.ctx());
         if std::mem::take(&mut self.flags.emoji) {
             self.emoji.open = true;
+        }
+        if std::mem::take(&mut self.flags.new_here)
+            && let Some(link) = link
+        {
+            match link.new_place() {
+                Some((folder, root)) => self.open_new(&folder, &root),
+                #[cfg(not(target_arch = "wasm32"))]
+                None => link.new_document(),
+                #[cfg(target_arch = "wasm32")]
+                None => {}
+            }
         }
         self.emoji.ui(app, ui.ctx());
         self.shortcuts.ui(ui.ctx(), MENUS);
