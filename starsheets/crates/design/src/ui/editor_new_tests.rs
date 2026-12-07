@@ -75,8 +75,14 @@ fn t23_change_lists_the_folders_inside() {
     for _ in 0..4 {
         h.step();
     }
-    h.get_by_label("Home projects");
-    h.get_by_label("Tax");
+    // The picker's rows are painted, not labelled: walk them through the picker's own model.
+    let b = h.state_mut().n.state.picker.as_mut().expect("the picker is open");
+    let Some(Ask::Browse { at, .. }) = b.enter(0) else { panic!("first folder opens") };
+    assert_eq!(at, "Home projects");
+    b.up();
+    let Some(Ask::Browse { at, .. }) = b.enter(1) else { panic!("second folder opens") };
+    assert_eq!(at, "Tax");
+    assert!(b.enter(2).is_none(), "only two folders at the top");
 }
 
 /// 23: a name already in the folder shows the "(2)" note, from the editor's file list.
