@@ -75,6 +75,8 @@ async fn best_copy_keep_all_and_clear_many() {
     put("ann/B/a.jpg", &pa);
     put("ann/Z/a.jpg", &pa);
     put("ann/Z/a.jpg.xmp", PLACE.as_bytes());
+    std::fs::create_dir_all(s.full("ann/H")).unwrap();
+    std::fs::hard_link(s.full("ann/Z/a.jpg"), s.full("ann/H/a.jpg")).unwrap();
     put("ann/B/b.jpg", &pb);
     put("ann/Phone Inbox/b.jpg", &pb);
     let _ = s.synced_index().unwrap();
@@ -101,6 +103,7 @@ async fn best_copy_keep_all_and_clear_many() {
     assert_eq!(v["total"], 1, "{v}");
     assert_eq!(v["hidden"].as_array().unwrap().len(), 1, "{v}");
     assert_eq!(v["hidden"][0]["key"], b["key"], "{v}");
+    assert_eq!((v["hidden_total"].clone(), v["hidden_offset"].clone()), (json!(1), json!(0)), "{v}");
     assert_eq!(send(&app, "POST", "/api/photos/duplicates/unkeepall", Some("ann"), &[], &body).await.status, 200);
     let v = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await.json;
     assert_eq!((v["total"].clone(), v["hidden"].as_array().unwrap().len()), (json!(2), 0), "Undo shows it again: {v}");
@@ -115,26 +118,55 @@ async fn best_copy_keep_all_and_clear_many() {
     assert_eq!(group(&v, "b.jpg")["photos"].as_array().unwrap().len(), 3, "{v}");
     assert!(v["hidden"].as_array().unwrap().is_empty(), "{v}");
 
-    // Clear many: group b's list is stale (a copy changed since loading): refused, left alone;
-    // group a is kept (best copy stays), the others go to the Bin; one Undo brings them back.
-    let mut stale = many_of(group(&v, "b.jpg"));
-    let bid = stale["others"][0].as_str().unwrap().to_string();
-    stale["files"][&bid][1] = json!(1);
-    let body = json!({"groups": [many_of(group(&v, "a.jpg")), stale]}).to_string();
+    // Clear many (data review 7 Dec). The server proves every copy it bins itself:
+    // - a group whose "others" names a DIFFERENT picture (a mixed-up client) bins nothing;
+    // - a hard link of the kept file (same dev+inode) is never binned;
+    // - starred copies and copies in an album are left, and the reply says so.
+    let a = group(&v, "a.jpg");
+    let b = group(&v, "b.jpg");
+    let id_at = |g: &Value, w: &str| -> String {
+        g["photos"].as_array().unwrap().iter().find(|p| p["where"] == w).unwrap_or_else(|| panic!("no {w}: {g}"))["id"].as_str().unwrap().to_string()
+    };
+    assert_eq!(a["photos"].as_array().unwrap().len(), 4, "the hard link is listed as a copy: {a}");
+    let star = send(&app, "POST", &format!("/api/files/{}/star", id_at(a, "ann/B")), Some("ann"), &[], r#"{"on":true}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let al = send(&app, "POST", "/api/photos/albums", Some("ann"), &[], r#"{"name":"S"}"#).await;
+    let add = json!({"files": [id_at(b, "ann/C")]}).to_string();
+    let al = send(&app, "POST", &format!("/api/photos/albums/{}/add", al.json["id"].as_str().unwrap()), Some("ann"), &[], &add).await;
+    assert_eq!(al.status, 200, "{}", al.json);
+    let mixed = json!({"keep": b["photos"][0]["id"], "others": [id_at(a, "ann/A Inbox")], "files": {}});
+    let body = json!({"groups": [mixed, many_of(a), many_of(b)]}).to_string();
     let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some("ann"), &[], &body).await;
     assert_eq!(r.status, 200, "{}", r.json);
-    assert_eq!(r.json["done"].as_array().unwrap().len(), 1, "{}", r.json);
-    assert!(r.json["refused"][0]["error"].as_str().unwrap().contains("changed since the list was loaded"), "{}", r.json);
-    assert!(root.join("ann/Z/a.jpg").exists(), "the best copy is never binned");
-    assert!(!root.join("ann/B/a.jpg").exists() && !root.join("ann/A Inbox/a.jpg").exists(), "others binned");
-    assert!(root.join("ann/B/b.jpg").exists() && root.join("ann/Phone Inbox/b.jpg").exists() && root.join("ann/C/b.jpg").exists());
-    let reply = &r.json["done"][0]["reply"];
-    assert_eq!(reply["binned"].as_array().unwrap().len(), 2, "{reply}");
-    let undo = json!({"groups": [{"keep": r.json["done"][0]["keep"], "etag": reply["etag"], "binned": reply["binned"]}]}).to_string();
+    assert_eq!(r.json["done"].as_array().unwrap().len(), 2, "{}", r.json);
+    assert!(r.json["refused"][0]["error"].as_str().unwrap().contains("not the same file"), "{}", r.json);
+    assert!(root.join("ann/Z/a.jpg").exists() && root.join("ann/H/a.jpg").exists(), "kept copy and its hard link stay");
+    assert!(root.join("ann/B/a.jpg").exists(), "the starred copy stays");
+    assert!(!root.join("ann/A Inbox/a.jpg").exists(), "the plain copy is binned");
+    assert!(root.join("ann/C/b.jpg").exists() && !root.join("ann/Phone Inbox/b.jpg").exists(), "album copy stays, other binned");
+    let ra = &r.json["done"][0]["reply"];
+    assert_eq!(ra["binned"].as_array().unwrap().len(), 1, "{ra}");
+    let say = ra["left_say"].as_str().unwrap();
+    assert!(say.starts_with("2 copies left: ") && say.contains("starred") && say.contains("second name"), "{ra}");
+    assert_eq!(r.json["done"][1]["reply"]["left_say"], "1 copy left: in an album", "{}", r.json);
+    let v = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await.json;
+    assert_eq!(v["total"], 2, "groups with copies left stay in the list: {v}");
+    // Keep best on one group where every other copy is starred or in an album: nothing binned.
+    let only = json!({"keep": id_at(b, "ann/B"), "others": [id_at(b, "ann/C")], "choose": {}}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &only).await;
+    assert_eq!(k.status, 409, "{}", k.json);
+    assert_eq!(k.json["left_say"], "1 copy left: in an album", "{}", k.json);
+    assert!(root.join("ann/C/b.jpg").exists());
+
+    // Undo after the kept copy's sidecar changed: every binned copy still comes back.
+    std::fs::write(root.join("ann/Z/a.jpg.xmp"), PLACE.replace("51,30.0N", "52,30.0N")).unwrap();
+    let undo_of = |d: &Value| json!({"keep": d["keep"], "etag": d["reply"]["etag"], "binned": d["reply"]["binned"]});
+    let undo = json!({"groups": [undo_of(&r.json["done"][0]), undo_of(&r.json["done"][1])]}).to_string();
     let u = send(&app, "POST", "/api/photos/duplicates/undomany", Some("ann"), &[], &undo).await;
     assert_eq!(u.status, 200, "{}", u.json);
     assert!(u.json["refused"].as_array().unwrap().is_empty(), "{}", u.json);
-    assert!(root.join("ann/B/a.jpg").exists() && root.join("ann/A Inbox/a.jpg").exists(), "Undo restores every file");
+    assert!(u.json["done"][0]["reply"]["say"].as_str().unwrap().contains("details added to it were left"), "{}", u.json);
+    assert!(root.join("ann/A Inbox/a.jpg").exists() && root.join("ann/Phone Inbox/b.jpg").exists(), "Undo restores every file");
     // Too many groups at once is refused whole.
     let lots = json!({"groups": vec![json!({"keep": "x"}); 101]}).to_string();
     assert_eq!(send(&app, "POST", "/api/photos/duplicates/keepmany", Some("ann"), &[], &lots).await.status, 400);

@@ -35,7 +35,7 @@ pub const KEEP: &str = "https://github.com/DomeShifter/Starbase/ns/keep/1.0/";
 const CLASH: &str = "The details were changed somewhere else since you opened them.";
 const NOT_ADDED: &str = "Couldn't add the details, so nothing was binned. Try again.";
 /// The most copies one Keep reads.
-const MAX_COPIES: usize = 50;
+pub(super) const MAX_COPIES: usize = 50;
 /// How much of each copy is read for its EXIF.
 const MAX_READ: u64 = 32 << 20;
 
@@ -660,14 +660,20 @@ fn bin_one(a: &App, id: &str) -> Result<Value, String> {
 
 /// Puts one copy this Keep binned back exactly where it was (an Undo). Only where the person may
 /// still edit that folder; the bin entry must be the one binned from `original`.
-fn unbin_one(a: &App, acc: &sharing::Access, item: &Value) -> Result<Value, String> {
+/// `exact` false (tried only after an exact put-back failed): a free name in the same folder when the
+/// old name was taken since; never another folder (the folder must still be there).
+fn unbin_one(a: &App, acc: &sharing::Access, item: &Value, exact: bool) -> Result<Value, String> {
     let (Some(name), Some(original)) = (item["bin"].as_str(), item["original"].as_str()) else { return Err("Not a binned copy.".into()) };
     let original = store::rel(Some(original)).map_err(|e| e.msg)?;
     if acc.folder_role(&store::parent_of(&original)) < sharing::Role::Edit {
         return Err("You can't put files back in that folder.".into());
     }
     let space = if a.store.spaces { store::space_of(&original).to_string() } else { String::new() };
-    let q: HashMap<String, String> = [("space", space), ("name", name.to_string()), ("expect", original.clone()), ("exact", "1".into())]
+    if !exact && !a.store.full(&store::parent_of(&original)).is_dir() {
+        return Err("Its folder isn't there any more.".into());
+    }
+    let exact = if exact { "1" } else { "0" };
+    let q: HashMap<String, String> = [("space", space), ("name", name.to_string()), ("expect", original.clone()), ("exact", exact.into())]
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
@@ -682,12 +688,23 @@ fn unbin_one(a: &App, acc: &sharing::Access, item: &Value) -> Result<Value, Stri
 /// Keep (spec 260 section 5): one route, in this order. Every other copy is checked first (one
 /// the person can't bin = refused, nothing written); then the kept copy's sidecar is written
 /// (etag-checked); then the other copies are binned. A failed write bins nothing.
+/// Starred copies and copies in an album are left (card 302 lead decision, until card 267 moves
+/// stars and albums to the kept copy): the reply lists them in `skipped` and says so in `left_say`.
 pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
+    keep_with(a, me, keep, v, &super::dups_keep::Protect::load(a, me))
+}
+
+pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
     let mut others = Vec::new();
     let mut ids = Vec::new();
+    let mut skipped = Vec::new();
     for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
+        if let Some(why) = protect.why(id) {
+            skipped.push(json!({"id": id, "why": why}));
+            continue;
+        }
         let o = look(a, me, id)?;
         if !o.may_edit || o.read_only.is_some() {
             let name = store::base_of(&o.path);
@@ -698,6 +715,10 @@ pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
         }
         others.push(copy_of(&o, id));
         ids.push(id.to_string());
+    }
+    let left = super::dups_keep::left_say(&skipped);
+    if ids.is_empty() && !skipped.is_empty() {
+        return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
     }
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
@@ -723,6 +744,8 @@ pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
     }
     reply["binned"] = json!(binned);
     reply["not_binned"] = json!(not_binned);
+    reply["skipped"] = json!(skipped);
+    reply["left_say"] = json!(left);
     Ok((reply, saved))
 }
 
@@ -737,26 +760,41 @@ fn index_back(a: &App, back: &[Value]) {
     eprintln!("Photos: Undo read {n} copies back into the index in {} ms", t.elapsed().as_millis());
 }
 
-/// Undo: the copies this Keep binned (`binned`, from its reply) come back exactly where they were,
-/// and the details we added are taken out (only fields that still hold our value).
+/// Undo: the copies this Keep binned (`binned`, from its reply) come back first, each where it was
+/// (or under a free name next to it when that name was taken since), whatever happened to the kept
+/// copy since. Then the details we added are taken out (only fields that still hold our value);
+/// when the kept copy changed or moved since, its details are left and the reply says so: the
+/// copies still come back (card 302 data review).
 pub(super) fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
-    let l = kept_look(a, me, keep, v)?;
     let acc = sharing::Access::new(&a.store, a.auth, me);
     let (mut back_copies, mut not_back) = (Vec::new(), Vec::new());
     for item in v["binned"].as_array().into_iter().flatten().take(MAX_COPIES) {
-        match unbin_one(a, &acc, item) {
+        match unbin_one(a, &acc, item, true).or_else(|e| unbin_one(a, &acc, item, false).map_err(|_| e)) {
             Ok(b) => back_copies.push(b),
             Err(why) => not_back.push(json!({"bin": item["bin"], "error": why})),
         }
     }
     index_back(a, &back_copies);
-    let Some((out, back, left)) = undo_bytes(l.bytes()).map_err(|e| error(409, &format!("The added details couldn't be taken out ({e}).")))? else {
-        return Ok((json!({"restored": [], "left": [], "say": "", "etag": l.etag(), "unbinned": back_copies, "not_unbinned": not_back}), None));
+    let copies = |say: &str, etag: Value| {
+        json!({"restored": [], "left": [], "say": say, "etag": etag, "unbinned": back_copies, "not_unbinned": not_back})
+    };
+    let l = match kept_look(a, me, keep, v) {
+        Ok(l) => l,
+        Err(_) => return Ok((copies(DETAILS_LEFT, Value::Null), None)),
+    };
+    let Ok(parts) = undo_bytes(l.bytes()) else { return Ok((copies(DETAILS_LEFT, json!(l.etag())), None)) };
+    let Some((out, back, left)) = parts else {
+        return Ok((copies("", json!(l.etag())), None));
     };
     let say = if left.is_empty() { "" } else { "Some added details were changed since, so they were left." };
-    let (etag, side) = write(&l, out)?;
+    let (etag, side) = match write(&l, out) {
+        Ok(w) => w,
+        Err(_) => return Ok((copies(DETAILS_LEFT, json!(l.etag())), None)),
+    };
     Ok((
         json!({"restored": back, "left": left, "say": say, "etag": etag, "unbinned": back_copies, "not_unbinned": not_back}),
         Some((l.path.clone(), side)),
     ))
 }
+
+const DETAILS_LEFT: &str = "The copies are back. The kept copy changed or moved since, so the details added to it were left.";

@@ -427,8 +427,14 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let a = app.clone();
     let Some((rows, kept)) = off(move || {
         service(&a.store).map(|svc| {
-            let kept = svc.with_db(|ix| super::dups_keep::kept_all(ix, &user).unwrap_or_default());
-            (library_rows(&svc), kept)
+            let rows = library_rows(&svc);
+            let kept = svc.with_db(|ix| {
+                // Keep-all rows whose group no longer has any file in the index are swept.
+                let have: HashSet<&str> = rows.iter().filter_map(|r| r.hash.as_deref()).map(tag).collect();
+                let _ = super::dups_keep::sweep(ix, &user, &have);
+                super::dups_keep::kept_all(ix, &user).unwrap_or_default()
+            });
+            (rows, kept)
         })
     })
     .await
@@ -476,8 +482,15 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         json!({ "key": tag(&h), "wasted": w, "photos": photos })
     };
     let page: Vec<Value> = groups.into_iter().skip(offset).take(PAGE).map(json_of).collect();
-    let hidden: Vec<Value> = hidden.into_iter().take(PAGE).map(json_of).collect();
-    send_json(&json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page, "hidden": hidden }), 200)
+    // The groups kept on purpose page like the list (`hidden_offset`), with their own total.
+    let hidden_total = hidden.len();
+    let h_off = q.get("hidden_offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let hidden: Vec<Value> = hidden.into_iter().skip(h_off).take(PAGE).map(json_of).collect();
+    send_json(
+        &json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page, "hidden": hidden,
+            "hidden_total": hidden_total, "hidden_offset": h_off }),
+        200,
+    )
 }
 
 /// `me`'s starred files (`f:<file id>`), to mark pictures in a listing with [`mark_stars`].

@@ -21,6 +21,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::index::{Index, Row, Side};
+use super::keep_merge::MAX_COPIES;
 use super::service;
 use crate::{App, Shared, auth, blocking, error, send_json};
 
@@ -122,9 +123,27 @@ pub fn keep_all(ix: &Index, user: &str, key: &str, ids: &[String], on: bool) -> 
     if !on {
         return ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, mark(key)]);
     }
+    let marked: i64 = ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed WHERE user = ?1 AND a LIKE 'x:%'", [user], |r| r.get(0))?;
+    if marked as usize + ids.len() > MAX_KEPT_ROWS {
+        return Err(rusqlite::Error::InvalidParameterName(TOO_MANY.into()));
+    }
     let mut n = 0;
     for id in ids {
         n += ix.conn().execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES (?1, ?2, ?3)", params![user, mark(key), id])?;
+    }
+    Ok(n)
+}
+
+/// At most this many Keep-all rows (one per copy) per person.
+pub const MAX_KEPT_ROWS: usize = 20_000;
+const TOO_MANY: &str = "Too many groups are kept on purpose already. Show some again first.";
+
+/// Drops `user`'s Keep-all rows whose group key no longer matches any picture in the index.
+pub fn sweep(ix: &Index, user: &str, have: &HashSet<&str>) -> rusqlite::Result<usize> {
+    let kept = kept_all(ix, user)?;
+    let mut n = 0;
+    for key in kept.keys().filter(|k| !have.contains(k.as_str())) {
+        n += ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, mark(key)])?;
     }
     Ok(n)
 }
@@ -156,6 +175,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
             let a = app.clone();
             match super::routes::off(move || service(&a.store).map(|svc| svc.with_db(|ix| keep_all(ix, &who, &key, &ids, on)))).await.flatten() {
                 Some(Ok(n)) => send_json(&json!({ "changed": n }), 200),
+                Some(Err(rusqlite::Error::InvalidParameterName(m))) if m == TOO_MANY => error(409, TOO_MANY),
                 Some(Err(_)) => error(500, "server error"),
                 None => error(503, super::NOT_SET_UP),
             }
@@ -198,44 +218,132 @@ fn body_error(r: Response<Body>) -> Option<String> {
     v["error"].as_str().map(str::to_string)
 }
 
-/// Copy `id` is still the file the list showed: same size, same modified second.
-fn unchanged(a: &App, me: Option<&auth::User>, id: &str, want: &Value) -> Result<(), String> {
-    let l = super::edits::look(a, me, id).map_err(refusal)?;
-    let name = crate::store::base_of(&l.path).to_string();
-    let md = l.file.as_ref().and_then(|f| f.metadata().ok()).ok_or_else(|| format!("{name} can't be read any more."))?;
-    use std::os::unix::fs::MetadataExt;
-    let (size, secs) = (md.len(), md.mtime());
-    if want[0].as_u64() != Some(size) || want[1].as_i64() != Some(secs) {
-        return Err(format!("{name} changed since the list was loaded, so this group was left as it was."));
+/// What Keep must leave out of the Bin until card 267 carries stars and albums to the kept copy
+/// (lead decision 7 Dec, safe default): starred copies and copies in one of my albums.
+pub(super) struct Protect {
+    albums: HashSet<String>,
+    stars: HashSet<String>,
+}
+
+impl Protect {
+    pub(super) fn load(a: &App, me: Option<&auth::User>) -> Protect {
+        let who = me.map(|u| u.username.clone()).unwrap_or_default();
+        let albums = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
+        let stars = me.map(|u| crate::spaces::starred(&a.store, u).into_iter().collect()).unwrap_or_default();
+        Protect { albums, stars }
     }
-    Ok(())
+    /// Why copy `id` stays (None: it may be binned).
+    pub(super) fn why(&self, id: &str) -> Option<&'static str> {
+        if self.albums.contains(id) {
+            Some(IN_ALBUM)
+        } else if self.stars.contains(&format!("f:{id}")) {
+            Some(STARRED)
+        } else {
+            None
+        }
+    }
+}
+
+pub const IN_ALBUM: &str = "in an album";
+pub const STARRED: &str = "starred";
+
+/// "2 copies left: starred or in an album" for the copies a Keep left (`skipped`: `{id, why}`).
+pub fn left_say(skipped: &[Value]) -> String {
+    if skipped.is_empty() {
+        return String::new();
+    }
+    let mut whys: Vec<&str> = Vec::new();
+    for w in skipped.iter().filter_map(|s| s["why"].as_str()) {
+        if !whys.contains(&w) {
+            whys.push(w);
+        }
+    }
+    let protected = whys.iter().all(|w| *w == IN_ALBUM || *w == STARRED);
+    let why = if protected && whys.len() > 1 { format!("{STARRED} or {IN_ALBUM}") } else { whys.join("; ") };
+    let n = skipped.len();
+    format!("{n} {} left: {why}", if n == 1 { "copy" } else { "copies" })
+}
+
+/// A copy as the server itself proves it for Clear many: its content hash from an index row that is
+/// up to date (size and modified time in ns match the file on disk now) and the file's dev+inode.
+/// Nothing the client sent is trusted for this.
+struct Proven {
+    hash: String,
+    file: (u64, u64),
+}
+
+fn mtime_ns(m: &std::fs::Metadata) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec())
+}
+
+fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
+    use std::os::unix::fs::MetadataExt;
+    let l = super::edits::look(a, me, id).map_err(refusal)?;
+    let md = l.file.as_ref().and_then(|f| f.metadata().ok()).filter(|m| m.is_file()).ok_or_else(|| "it can't be read any more".to_string())?;
+    let path = l.path.clone();
+    let row = service(&a.store).and_then(|svc| svc.with_db(|ix| ix.get(&path).ok().flatten())).ok_or_else(|| "Photos hasn't read it yet".to_string())?;
+    match row.hash {
+        Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => Ok(Proven { hash, file: (md.dev(), md.ino()) }),
+        _ => Err("it changed since Photos last read it".into()),
+    }
+}
+
+/// Clear many, one group: the kept copy must be proven; each other copy is binned only when it is
+/// proven byte-identical to it (same hash), is not the kept file under a second name (same
+/// dev+inode), and is not starred or in an album. Copies that fail are left and reported.
+fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &Protect) -> Result<(Value, Saved), String> {
+    let kept = prove(a, me, keep).map_err(|why| format!("The copy to keep was left as it was: {why}."))?;
+    let (mut bin, mut skipped) = (Vec::new(), Vec::new());
+    for id in g["others"].as_array().into_iter().flatten().filter_map(Value::as_str).take(MAX_COPIES) {
+        if id == keep || bin.contains(&id) {
+            continue;
+        }
+        let why = match prove(a, me, id) {
+            Err(why) => Some(why),
+            Ok(p) if p.hash != kept.hash => Some("not the same file as the kept copy".into()),
+            Ok(p) if p.file == kept.file => Some("the kept file under a second name".into()),
+            Ok(_) => protect.why(id).map(str::to_string),
+        };
+        match why {
+            Some(why) => skipped.push(json!({"id": id, "why": why})),
+            None => bin.push(id),
+        }
+    }
+    if bin.is_empty() {
+        let say = left_say(&skipped);
+        return Err(if say.is_empty() { "Nothing to bin in this group.".into() } else { format!("Nothing was binned: {say}.") });
+    }
+    let mut v = g.clone();
+    v["others"] = json!(bin);
+    let (mut reply, saved) = super::keep_merge::keep_with(a, me, keep, &v, protect).map_err(refusal)?;
+    if let Some(more) = reply["skipped"].as_array().cloned() {
+        skipped.extend(more);
+    }
+    reply["left_say"] = json!(left_say(&skipped));
+    reply["skipped"] = json!(skipped);
+    Ok((reply, saved.into_iter().collect()))
 }
 
 type Saved = Vec<(String, Side)>;
 
 fn many(a: &App, me: Option<&auth::User>, groups: &[Value], undo: bool) -> (Value, Saved) {
     let (mut done, mut refused, mut saved) = (Vec::new(), Vec::new(), Vec::new());
+    let protect = Protect::load(a, me);
     for g in groups {
         let Some(keep) = g["keep"].as_str() else {
             refused.push(json!({"keep": null, "error": "Say which copy to keep."}));
             continue;
         };
         let result = if undo {
-            super::keep_merge::undo_now(a, me, keep, g)
+            super::keep_merge::undo_now(a, me, keep, g).map(|(r, s)| (r, s.into_iter().collect()))
         } else {
-            let others: Vec<&str> = g["others"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            // The best copy is never binned; every copy (kept too) must be as the list showed it.
-            let check = if others.is_empty() || others.contains(&keep) {
-                Err("Nothing to bin in this group.".to_string())
-            } else {
-                std::iter::once(keep).chain(others.iter().copied()).try_for_each(|id| unchanged(a, me, id, &g["files"][id]))
-            };
-            match check {
+            match keep_one(a, me, keep, g, &protect) {
+                Ok(d) => Ok(d),
                 Err(why) => {
                     refused.push(json!({"keep": keep, "error": why}));
                     continue;
                 }
-                Ok(()) => super::keep_merge::keep_now(a, me, keep, g),
             }
         };
         match result {
