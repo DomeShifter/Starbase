@@ -23,12 +23,7 @@ pub(super) struct MyShare {
 }
 
 fn since_of(v: &Json) -> std::collections::BTreeMap<String, f64> {
-    v["people"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|p| Some((p["username"].as_str()?.to_string(), p["since"].as_f64()?)))
-        .collect()
+    v["people"].as_array().into_iter().flatten().filter_map(|p| Some((p["username"].as_str()?.to_string(), p["since"].as_f64()?))).collect()
 }
 
 fn text_of(v: &Json) -> String {
@@ -357,9 +352,10 @@ mod tests {
         assert_eq!(s.people, vec![("bob".to_string(), "edit".to_string())]);
         assert!(MyShare::parse(&json!({ "people": [], "link": "view" })).is_some());
         assert!(MyShare::parse(&json!({ "public": true })).is_some());
-        let d = MyShare::parse(&json!({ "people": [{ "username": "bob", "role": "edit", "since": 1607083200.0 }, { "username": "ann", "role": "view" }],
+        let d =
+            MyShare::parse(&json!({ "people": [{ "username": "bob", "role": "edit", "since": 1607083200.0 }, { "username": "ann", "role": "view" }],
             "link": "view", "link_since": 1609588800.0, "public": true, "public_since": 1646827200.0, "public_ends": "2026-12-31" }))
-        .unwrap();
+            .unwrap();
         assert_eq!((d.since.len(), d.since["bob"], d.link_since), (1, 1607083200.0, Some(1609588800.0)));
         assert_eq!((d.public_since, d.public_ends.as_str()), (Some(1646827200.0), "2026-12-31"));
         let x = MyShare::from_access(&json!({ "people": [{ "username": "bob", "role": "edit", "since": 1607083200.0 }], "link": "none",
