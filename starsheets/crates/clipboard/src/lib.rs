@@ -284,6 +284,35 @@ pub fn install_copy_bridge() {
     }
 }
 
+thread_local! {
+    /// (plain text, html) of the last paste event that carried HTML (card 171 slice 5).
+    static PASTE_HTML: RefCell<Option<(String, String)>> = const { RefCell::new(None) };
+}
+
+/// Rich paste (card 171 slice 5): notes keep the look of pasted web/mail/Docs text. A capture-phase
+/// paste listener (it runs before eframe's) remembers the event's `text/html` with its `text/plain`;
+/// the app hands both to the note editor with [`take_paste_html`]. Browsers send no HTML for
+/// Ctrl+Shift+V, so that stays plain. Call once at start.
+#[cfg(target_arch = "wasm32")]
+pub fn install_html_paste() {
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::closure::Closure;
+    let Some(w) = web_sys::window() else { return };
+    let on = Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(|e: web_sys::ClipboardEvent| {
+        let Some(d) = e.clipboard_data() else { return };
+        let html = d.get_data("text/html").unwrap_or_default();
+        let plain = d.get_data("text/plain").unwrap_or_default();
+        PASTE_HTML.with(|c| *c.borrow_mut() = if html.is_empty() { None } else { Some((plain, html)) });
+    });
+    let _ = w.add_event_listener_with_callback_and_bool("paste", on.as_ref().unchecked_ref(), true);
+    on.forget();
+}
+
+/// The (plain, html) of the last paste that had HTML, once.
+pub fn take_paste_html() -> Option<(String, String)> {
+    PASTE_HTML.with(|c| c.borrow_mut().take())
+}
+
 /// Puts `text` (and `html`, if any) on the clipboard without the async clipboard API, so it
 /// works on plain http too: inside a copy/cut event it fills that event; otherwise (a menu Copy)
 /// it runs `document.execCommand("copy")`, which browsers allow shortly after a click or key,
