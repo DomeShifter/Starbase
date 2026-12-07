@@ -6,7 +6,8 @@
 //!   so the file format, NAS copies and backups are unchanged.
 //! - A copy is trusted only while the file on disk has the size and modification time it had when
 //!   the copy was made: a file written by anything else (a restore, a copy made by hand) is read
-//!   again. That costs one `stat`, not a walk.
+//!   again. That costs one `stat`, not a walk. The stamp also counts this server's own changes
+//!   ([`changed`]), as a journal line does not change the file.
 //! - Files added or removed outside Starbase are picked up by the Drive list (which walks anyway)
 //!   and by a background walk every few minutes ([`super::Store::rewalk`]).
 use std::collections::BTreeMap;
@@ -19,7 +20,24 @@ use serde_json::{Map, Value};
 
 use super::Index;
 
-type Stamp = (u64, Option<SystemTime>);
+/// Size, modified time, and how many times this server changed the map since it started
+/// ([`changed`]): a journal line (card 276) leaves the file's size and time as they were.
+type Stamp = (u64, Option<SystemTime>, u64);
+
+/// Per file: bumped after every journal line and whole write by this server.
+static VERSIONS: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+/// This server just changed what `path` reads as (a journal line written, or a whole write
+/// renamed in): a copy stamped before it no longer matches. Without it, a reader that took its
+/// stamp and read the map just before an upload's line could store its copy after the upload's
+/// [`put`], and the next whole write would drop the new id (card 276 review).
+pub(super) fn changed(path: &Path) {
+    *VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_default() += 1;
+}
+
+fn version(path: &Path) -> u64 {
+    VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied().unwrap_or(0)
+}
 
 /// Files kept in memory, each with the file stamp it was read at.
 pub(super) struct Cache<T>(Mutex<BTreeMap<PathBuf, (Stamp, Arc<T>)>>);
@@ -38,7 +56,8 @@ thread_local! {
 }
 
 fn stamp(path: &Path) -> Option<Stamp> {
-    fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok()))
+    let v = version(path);
+    fs::metadata(path).ok().map(|m| (m.len(), m.modified().ok(), v))
 }
 
 impl<T> Cache<T> {
@@ -60,7 +79,9 @@ impl<T> Cache<T> {
         let v = Arc::new(read());
         // The stamp read before the file was: a write racing the read leaves a stamp that no
         // longer matches, so the next call reads again rather than trusting a half-old copy.
-        if let Some(s) = now {
+        if let Some(s) = now
+            && !super::read_failed(path)
+        {
             self.lock().insert(path.to_path_buf(), (s, v.clone()));
         }
         v
@@ -83,6 +104,8 @@ impl<T> Cache<T> {
     pub(super) fn put(&self, path: &Path, v: Arc<T>) {
         let mut all = self.lock();
         match stamp(path) {
+            // Built on a read that failed (card 276 re-review N1): never kept.
+            Some(_) if super::read_failed(path) => all.remove(path),
             Some(s) => all.insert(path.to_path_buf(), (s, v)),
             None => all.remove(path),
         };
@@ -96,6 +119,12 @@ impl<T> Cache<T> {
 /// The map saved at `path`, from memory when the file has not changed since; `read` loads it.
 pub(super) fn get(path: &Path, read: impl FnOnce() -> Index) -> Arc<Index> {
     MAPS.get(path, read)
+}
+
+/// The map saved at `path`, taken out of memory to change (no copy unless a reader holds it);
+/// hand it back with [`put`].
+pub(super) fn take(path: &Path, read: impl FnOnce() -> Index) -> Index {
+    MAPS.take(path, read)
 }
 
 /// `map` was just written to `path`: remember it under the file's new stamp.
