@@ -4,10 +4,17 @@
 //! it is tested without a screen. Two at a time, a failed file is tried again a few times and then
 //! waits for "Retry".
 //!
-//! Slices 4 and 5 plug in here: resume parks the files that did not finish as
-//! [`Status::WaitingToResume`] (shown as "n uploads waiting to resume" with Cancel, not counted in
-//! Storage used) and `set_sent` feeds the byte progress chunk by chunk; the duplicate check marks
-//! files [`Status::Skipped`] through `answer`.
+//! Slice 4 (resume): a file bigger than one piece ([`CHUNK`]) goes in pieces through the server's
+//! resumable uploads (`POST api/files/uploads` -> `{upload, offset, size}`, `PUT
+//! api/files/uploads/ID?offset=N`, crates/server/src/store/uploads.rs), named by a key made from its
+//! folder, name and size. After a dropped connection the file asks the server again how far it
+//! got and carries on from there (never from what this device thinks it sent). Before adding to a
+//! part the server's size must match the file's; a 409 that says the bytes there differ, or any
+//! other mismatch, drops the server's part and starts that file again from 0. After a page reload
+//! the server's list of unfinished uploads shows as "n uploads waiting to resume" with Resume
+//! (pick the same files again) and Cancel (the server's parts are deleted). Files over
+//! [`MAX_FILE`] are left out before anything is sent, with a plain message. Smaller files keep
+//! the single POST (with the duplicate check). Slice 5 marks duplicates [`Status::Skipped`].
 
 use std::rc::Rc;
 
@@ -15,13 +22,43 @@ use egui::{RichText, Ui};
 use serde_json::Value as Json;
 
 use crate::house;
-use crate::store::{Backend, Method, enc};
+use crate::store::{Answer, Backend, Method, enc};
 use crate::theme;
 
 const AT_ONCE: usize = 2;
 const TRIES: u32 = 3;
 /// Most failed files listed by name; the rest are counted ("and 40 more").
 const FAILED_SHOWN: usize = 20;
+/// One piece of a big file (the server takes up to 200 MB per request; small pieces keep each
+/// write short and a break costs little).
+pub(in crate::home) const CHUNK: usize = 8 * 1024 * 1024;
+/// The largest file (James, card 193 Q5: every type; the server's `MAX_UPLOAD_BYTES`).
+pub(in crate::home) const MAX_FILE: u64 = 20 * 1000 * 1000 * 1000;
+/// How often a file starts again from 0 after the server's part did not match, before it fails.
+const RESTARTS: u32 = 2;
+/// A big file whose tries ran out waits this long, then carries on by itself.
+const PARKED_RETRY: f64 = 30.0;
+/// Answer ids of the calls that are not one file's: the list of unfinished uploads, a Cancel's delete.
+const LIST: usize = usize::MAX;
+const DROPPED: usize = usize::MAX - 1;
+
+/// The next request for a file.
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    /// The old single POST (a file of one piece or less).
+    Whole,
+    /// Ask the server for this key's upload and how far it got.
+    Start,
+    /// Send the piece at this offset of this upload.
+    Piece(String, u64),
+    /// Delete the server's part (it did not match), then start again from 0.
+    Drop(String),
+}
+
+/// The key the server finds a file's upload by again (also after a reload): folder, name, size.
+pub(in crate::home) fn key_of(folder: &str, name: &str, size: u64) -> String {
+    format!("{folder}/{name}:{size}")
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::home) enum Status {
@@ -50,15 +87,19 @@ pub(in crate::home) struct Item {
     pub status: Status,
     pub tries: u32,
     retry_at: f64,
+    key: String,
+    /// The server's upload, once it named one.
+    upload: Option<String>,
+    step: Step,
+    restarts: u32,
 }
 
-/// What the caller must now send.
+/// What the caller must now send (`id` comes back with the answer).
 pub(in crate::home) struct Send {
     pub id: usize,
-    pub name: String,
-    pub folder: String,
-    pub bytes: Rc<Vec<u8>>,
-    pub skip_dup: bool,
+    pub method: Method,
+    pub url: String,
+    pub body: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -67,25 +108,66 @@ pub(in crate::home) struct UploadBatch {
     next_id: usize,
     /// Something was saved since the caller last looked at the folder.
     dirty: bool,
+    /// The server's list of unfinished uploads was asked for (once, after the page opened).
+    listed: bool,
+    /// Server parts a Cancel gave up, still to be deleted.
+    drops: Vec<String>,
+    /// Files left out because they are over [`MAX_FILE`].
+    pub refused: Vec<String>,
+    /// Resume was pressed for files this page no longer has: the caller opens the picker.
+    want_pick: bool,
+    /// Piece size (tests use a small one).
+    chunk: usize,
 }
 
 impl UploadBatch {
-    /// Lines a file up. `skip_dup`: the server reports (and does not save) a copy already in the folder.
+    /// Lines a file up. `skip_dup`: the server reports (and does not save) a copy already in the
+    /// folder (single-POST files only). A file over [`MAX_FILE`] is left out with a message; the
+    /// same file as one waiting to resume (picked again after a reload) carries that one on.
     pub fn add(&mut self, folder: &str, name: String, bytes: Vec<u8>, skip_dup: bool) {
+        let size = bytes.len() as u64;
+        self.add_item(folder, name, size, Some(Rc::new(bytes)), skip_dup);
+    }
+
+    fn piece(&self) -> usize {
+        if self.chunk == 0 { CHUNK } else { self.chunk }
+    }
+
+    fn add_item(&mut self, folder: &str, name: String, size: u64, bytes: Option<Rc<Vec<u8>>>, skip_dup: bool) {
+        if size > MAX_FILE {
+            self.refused.push(name);
+            return;
+        }
+        let key = key_of(folder, &name, size);
+        if let Some(u) = self
+            .items
+            .iter_mut()
+            .find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && (u.key == key || (u.name == name && u.size == size)))
+        {
+            u.bytes = bytes;
+            u.status = Status::Waiting;
+            u.step = Step::Start;
+            (u.tries, u.retry_at, u.restarts) = (0, 0.0, 0);
+            return;
+        }
         let id = self.next_id;
         self.next_id += 1;
-        let size = bytes.len() as u64;
+        let step = if size <= self.piece() as u64 { Step::Whole } else { Step::Start };
         self.items.push(Item {
             id,
             name,
             folder: folder.to_string(),
             size,
             sent: 0,
-            bytes: Some(Rc::new(bytes)),
+            bytes,
             skip_dup,
             status: Status::Waiting,
             tries: 0,
             retry_at: 0.0,
+            key,
+            upload: None,
+            step,
+            restarts: 0,
         });
     }
 
@@ -134,50 +216,221 @@ impl UploadBatch {
         (self.bytes_done() as f64 / total as f64) as f32
     }
 
-    /// Takes the files that may start now (two at a time), marking them as sending.
+    /// Takes the requests that may start now (two files at a time), marking those files as
+    /// sending; also a Cancel's deletes and, once, the list of unfinished uploads.
     pub fn next_to_send(&mut self, now: f64) -> Vec<Send> {
-        let mut sending = self.count(|s| *s == Status::Sending);
         let mut out = Vec::new();
+        if !self.listed {
+            self.listed = true;
+            out.push(Send { id: LIST, method: Method::Get, url: "api/files/uploads".into(), body: None });
+        }
+        for up in self.drops.drain(..) {
+            out.push(Send { id: DROPPED, method: Method::Delete, url: format!("api/files/uploads/{}", enc(&up)), body: None });
+        }
+        let piece = self.piece();
+        let mut sending = self.count(|s| *s == Status::Sending);
         for u in &mut self.items {
             if sending >= AT_ONCE {
                 break;
             }
-            if u.status != Status::Waiting || u.retry_at > now {
+            let ready = match u.status {
+                Status::Waiting => true,
+                // A big file whose tries ran out carries on by itself after a while.
+                Status::WaitingToResume => u.retry_at > 0.0,
+                _ => false,
+            };
+            if !ready || u.retry_at > now {
                 continue;
             }
             let Some(bytes) = u.bytes.clone() else { continue };
             u.status = Status::Sending;
             u.tries += 1;
             sending += 1;
-            out.push(Send { id: u.id, name: u.name.clone(), folder: u.folder.clone(), bytes, skip_dup: u.skip_dup });
+            let (method, url, body) = match &u.step {
+                Step::Whole => {
+                    let mut url = format!("api/files?name={}&folder={}&as_is=1", enc(&u.name), enc(&u.folder));
+                    if u.skip_dup {
+                        url.push_str("&skip_dup=1");
+                    }
+                    (Method::Post, url, Some((*bytes).clone()))
+                }
+                Step::Start => (
+                    Method::Post,
+                    format!("api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1", enc(&u.folder), enc(&u.name), u.size, enc(&u.key)),
+                    Some(Vec::new()),
+                ),
+                Step::Piece(up, off) => {
+                    let from = (*off as usize).min(bytes.len());
+                    let to = (from + piece).min(bytes.len());
+                    (Method::Put, format!("api/files/uploads/{}?offset={off}", enc(up)), Some(bytes[from..to].to_vec()))
+                }
+                Step::Drop(up) => (Method::Delete, format!("api/files/uploads/{}", enc(up)), None),
+            };
+            out.push(Send { id: u.id, method, url, body });
         }
         out
     }
 
     /// A file waits for its next try (so the caller keeps asking).
     pub fn retry_pending(&self, now: f64) -> bool {
-        self.items.iter().any(|u| u.status == Status::Waiting && u.retry_at > now)
+        self.items.iter().any(|u| matches!(u.status, Status::Waiting | Status::WaitingToResume) && u.retry_at > now)
     }
 
-    /// The answer for file `id`: Ok(true) = the server already had it, Ok(false) = saved.
-    pub fn answer(&mut self, id: usize, r: Result<bool, String>, now: f64) {
+    /// The server's answer to request `id` (see [`UploadBatch::next_to_send`]).
+    pub fn answer(&mut self, id: usize, a: Answer, now: f64) {
+        if id == LIST {
+            self.listed_answer(a);
+            return;
+        }
         let Some(u) = self.items.iter_mut().find(|u| u.id == id) else { return };
-        match r {
-            Ok(dup) => {
+        if u.status != Status::Sending {
+            return;
+        }
+        enum Next {
+            Finished(bool),
+            Go(Step),
+            Restart,
+            Error(String),
+            Fail(String),
+        }
+        let json = |b: &[u8]| serde_json::from_slice::<Json>(b).unwrap_or(Json::Null);
+        let said = |c: u16, b: &[u8]| json(b)["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("the server said {c}"));
+        let size = u.size;
+        let next = match (&u.step, a) {
+            (Step::Whole, Ok((200, b))) if json(&b)["duplicate"] == true => Next::Finished(true),
+            (Step::Whole, Ok((200 | 201, _))) => Next::Finished(false),
+            (Step::Start, Ok((200, b))) => {
+                let v = json(&b);
+                match (v["upload"].as_str(), v["offset"].as_u64(), v["size"].as_u64()) {
+                    // The server's part must be this file's size so far, never more.
+                    (Some(up), Some(off), Some(s)) if s == size && off <= size => {
+                        u.upload = Some(up.to_string());
+                        Next::Go(Step::Piece(up.to_string(), off))
+                    }
+                    (Some(up), ..) => {
+                        u.upload = Some(up.to_string());
+                        Next::Restart
+                    }
+                    _ => Next::Error("the server's answer was not understood".into()),
+                }
+            }
+            (Step::Piece(..), Ok((200 | 201, b))) => {
+                let v = json(&b);
+                match v["offset"].as_u64() {
+                    _ if v["id"].is_string() => Next::Finished(false),
+                    Some(off) if off <= size => Next::Go(Step::Piece(u.upload.clone().unwrap_or_default(), off)),
+                    Some(_) => Next::Restart,
+                    None => Next::Error("the server's answer was not understood".into()),
+                }
+            }
+            (Step::Piece(up, sent), Ok((409, b))) => {
+                let v = json(&b);
+                match v["offset"].as_u64() {
+                    // A piece before this one is missing there: send from where the server is.
+                    Some(off) if off < *sent => Next::Go(Step::Piece(up.clone(), off)),
+                    // The bytes there differ from this file: start this file again.
+                    Some(_) => Next::Restart,
+                    None => Next::Error(said(409, &b)),
+                }
+            }
+            // The server's upload is gone (cleared after 24 h): a fresh one from 0.
+            (Step::Piece(..), Ok((404 | 410, _))) => {
+                u.upload = None;
+                Next::Go(Step::Start)
+            }
+            (_, Ok((413, _))) => Next::Fail("over 20 GB".into()),
+            (Step::Drop(_), Ok((200 | 404, _))) => {
+                u.upload = None;
+                Next::Go(Step::Start)
+            }
+            (_, Ok((c, b))) => Next::Error(said(c, &b)),
+            (_, Err(e)) => Next::Error(e),
+        };
+        match next {
+            Next::Finished(dup) => {
                 u.status = if dup { Status::Skipped } else { Status::Done };
                 u.sent = u.size;
                 u.bytes = None;
+                u.upload = None;
                 self.dirty |= !dup;
             }
-            Err(_) if u.tries < TRIES => {
+            Next::Go(step) => {
+                let off = if let Step::Piece(_, off) = &step { *off } else { 0 };
+                if off > u.sent {
+                    // It got further: the tries count again from here.
+                    u.tries = 0;
+                }
+                u.sent = off;
+                u.step = step;
                 u.status = Status::Waiting;
-                u.retry_at = now + 2.0 * u.tries as f64;
+                u.retry_at = 0.0;
             }
-            Err(e) => u.status = Status::Failed(e),
+            Next::Restart if u.restarts >= RESTARTS => {
+                u.status = Status::Failed("the server's copy did not match this file".into());
+            }
+            Next::Restart => {
+                u.restarts += 1;
+                u.sent = 0;
+                u.step = match u.upload.clone() {
+                    Some(up) => Step::Drop(up),
+                    None => Step::Start,
+                };
+                u.status = Status::Waiting;
+                u.retry_at = 0.0;
+            }
+            Next::Error(e) => {
+                // A big file asks the server again how far it got (a dropped connection may have
+                // lost the answer, not the bytes).
+                if matches!(u.step, Step::Piece(..)) {
+                    u.step = Step::Start;
+                }
+                if u.tries < TRIES {
+                    u.status = Status::Waiting;
+                    u.retry_at = now + 2.0 * u.tries as f64;
+                } else if u.step != Step::Whole && u.bytes.is_some() {
+                    u.status = Status::WaitingToResume;
+                    u.tries = 0;
+                    u.retry_at = now + PARKED_RETRY;
+                } else {
+                    u.status = Status::Failed(e);
+                }
+            }
+            Next::Fail(e) => u.status = Status::Failed(e),
         }
     }
 
-    /// Bytes of file `id` that reached the server so far (slice 4: after each chunk).
+    /// The server's unfinished uploads (after a reload): each waits to resume, unless it is here.
+    fn listed_answer(&mut self, a: Answer) {
+        let Ok((200, b)) = a else { return };
+        let Ok(v) = serde_json::from_slice::<Json>(&b) else { return };
+        for x in v["uploads"].as_array().into_iter().flatten() {
+            let (Some(up), Some(size)) = (x["upload"].as_str(), x["size"].as_u64()) else { continue };
+            let key = x["key"].as_str().unwrap_or("").to_string();
+            if self.items.iter().any(|u| u.upload.as_deref() == Some(up) || (!key.is_empty() && u.key == key)) {
+                continue;
+            }
+            let id = self.next_id;
+            self.next_id += 1;
+            self.items.push(Item {
+                id,
+                name: x["name"].as_str().unwrap_or("").to_string(),
+                folder: x["folder"].as_str().unwrap_or("").to_string(),
+                size,
+                sent: x["offset"].as_u64().unwrap_or(0).min(size),
+                bytes: None,
+                skip_dup: false,
+                status: Status::WaitingToResume,
+                tries: 0,
+                retry_at: 0.0,
+                key,
+                upload: Some(up.to_string()),
+                step: Step::Start,
+                restarts: 0,
+            });
+        }
+    }
+
+    /// Bytes of file `id` that reached the server so far.
     #[allow(dead_code)]
     pub fn set_sent(&mut self, id: usize, sent: u64) {
         if let Some(u) = self.items.iter_mut().find(|u| u.id == id) {
@@ -185,14 +438,35 @@ impl UploadBatch {
         }
     }
 
-    /// Slice 4: the page was closed, so what did not finish waits for the same files to be picked again.
+    /// What did not finish waits for Resume (or carries on when the same files are picked again).
     #[allow(dead_code)]
     pub fn park_unfinished(&mut self) {
         for u in &mut self.items {
             if matches!(u.status, Status::Waiting | Status::Sending) {
                 u.status = Status::WaitingToResume;
+                u.retry_at = 0.0;
             }
         }
+    }
+
+    /// Resume: files this page still holds carry on now; for the others the picker opens (the
+    /// same files picked again carry on from where the server got to).
+    pub fn resume(&mut self) {
+        for u in &mut self.items {
+            if u.status == Status::WaitingToResume {
+                if u.bytes.is_some() {
+                    u.status = Status::Waiting;
+                    (u.tries, u.retry_at) = (0, 0.0);
+                } else {
+                    self.want_pick = true;
+                }
+            }
+        }
+    }
+
+    /// True once after Resume found files the page no longer has.
+    pub fn take_want_pick(&mut self) -> bool {
+        std::mem::take(&mut self.want_pick)
     }
 
     /// Back to waiting for a failed file.
@@ -201,17 +475,38 @@ impl UploadBatch {
             u.status = Status::Waiting;
             u.tries = 0;
             u.retry_at = 0.0;
+            u.restarts = 0;
         }
     }
 
-    /// Cancel: files not started and files waiting to resume are dropped; a file being sent finishes.
-    pub fn cancel(&mut self) {
-        self.items.retain(|u| !matches!(u.status, Status::Waiting | Status::WaitingToResume));
+    /// Drops the files `gone` picks; their parts on the server are deleted.
+    fn drop_where(&mut self, gone: impl Fn(&Status) -> bool) {
+        let mut drops = Vec::new();
+        self.items.retain(|u| {
+            let go = gone(&u.status);
+            if go && let Some(up) = &u.upload {
+                drops.push(up.clone());
+            }
+            !go
+        });
+        self.drops.extend(drops);
     }
 
-    /// Clear: the finished lines go, failed files and unfinished uploads stay.
+    /// Cancel: files not started and files waiting to resume are dropped (with their server
+    /// parts); a file being sent finishes.
+    pub fn cancel(&mut self) {
+        self.drop_where(|s| matches!(s, Status::Waiting | Status::WaitingToResume));
+    }
+
+    /// The Cancel on the "waiting to resume" line: only those (their server parts are deleted).
+    pub fn cancel_waiting_to_resume(&mut self) {
+        self.drop_where(|s| *s == Status::WaitingToResume);
+    }
+
+    /// Clear: the finished lines and the left-out message go, failed files and unfinished uploads stay.
     pub fn clear(&mut self) {
         self.items.retain(|u| matches!(u.status, Status::Failed(_) | Status::WaitingToResume));
+        self.refused.clear();
     }
 
     /// True once after files were saved and nothing is left going: the caller lists the folder again.
@@ -223,32 +518,12 @@ impl UploadBatch {
         false
     }
 
-    /// Starts what can start. `answer` is called (later, from the network's callback) with the file's
-    /// id and the result, and must hand it to [`UploadBatch::answer`].
-    pub fn pump(&mut self, ctx: &egui::Context, store: &Backend, now: f64, answer: impl Fn(usize, Result<bool, String>) + Clone + 'static) {
+    /// Starts what can start. `answer` is called (later, from the network's callback) with the
+    /// request's id and the server's answer, and must hand both to [`UploadBatch::answer`].
+    pub fn pump(&mut self, ctx: &egui::Context, store: &Backend, now: f64, answer: impl Fn(usize, Answer) + Clone + 'static) {
         for s in self.next_to_send(now) {
-            let mut url = format!("api/files?name={}&folder={}&as_is=1", enc(&s.name), enc(&s.folder));
-            if s.skip_dup {
-                url.push_str("&skip_dup=1");
-            }
             let (answer, id) = (answer.clone(), s.id);
-            store.call(
-                ctx,
-                Method::Post,
-                &url,
-                Some((*s.bytes).clone()),
-                Box::new(move |a| {
-                    answer(
-                        id,
-                        match a {
-                            Ok((200, b)) if serde_json::from_slice::<Json>(&b).is_ok_and(|v| v["duplicate"] == true) => Ok(true),
-                            Ok((200 | 201, _)) => Ok(false),
-                            Ok((c, _)) => Err(format!("the server said {c}")),
-                            Err(e) => Err(e),
-                        },
-                    );
-                }),
-            );
+            store.call(ctx, s.method, &s.url, s.body, Box::new(move |a| answer(id, a)));
         }
         if self.retry_pending(now) {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -258,13 +533,14 @@ impl UploadBatch {
     /// The one progress bar, used by Photos and Drive alike: "Uploading 4,210 of 15,000", the bar by
     /// bytes, only the files being sent and the failed ones by name (never 15,000 rows).
     pub fn show(&mut self, ui: &mut Ui) {
-        if self.items.is_empty() {
+        if self.items.is_empty() && self.refused.is_empty() {
             return;
         }
         let (total, resumable) = (self.total(), self.resumable());
         let (done, skipped, failed) = (self.done(), self.skipped(), self.failed());
         let busy = self.busy();
         let (mut retry, mut clear, mut cancel) = (None, false, false);
+        let (mut resume, mut cancel_resume) = (false, false);
         ui.add_space(house::S);
         house::card_frame().show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -305,16 +581,28 @@ impl UploadBatch {
             if failed > FAILED_SHOWN {
                 ui.label(RichText::new(format!("and {} more failed", commas(failed - FAILED_SHOWN))).size(house::NOTE).color(house::ERROR));
             }
+            if !self.refused.is_empty() {
+                let words = format!("Left out (over 20 GB, the largest file that can be uploaded): {}", self.refused.join(", "));
+                ui.label(RichText::new(words).size(house::NOTE).color(house::ERROR));
+            }
             if resumable > 0 {
                 let words = if resumable == 1 {
                     "1 upload waiting to resume".to_string()
                 } else {
                     format!("{} uploads waiting to resume", commas(resumable))
                 };
-                ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
+                    if ui.add(house::link("Resume")).clicked() {
+                        resume = true;
+                    }
+                    if ui.add(house::link("Cancel")).clicked() {
+                        cancel_resume = true;
+                    }
+                });
             }
             ui.horizontal(|ui| {
-                if (busy || resumable > 0) && ui.add(house::link("Cancel")).clicked() {
+                if busy && ui.add(house::link("Cancel")).clicked() {
                     cancel = true;
                 }
                 if !busy && ui.add(house::link("Clear")).clicked() {
@@ -322,6 +610,12 @@ impl UploadBatch {
                 }
             });
         });
+        if resume {
+            self.resume();
+        }
+        if cancel_resume {
+            self.cancel_waiting_to_resume();
+        }
         if let Some(id) = retry {
             self.retry(id);
         }
@@ -379,8 +673,18 @@ mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
 
+    fn saved() -> Answer {
+        Ok((201, b"{}".to_vec()))
+    }
+    fn dup() -> Answer {
+        Ok((200, br#"{"duplicate":true}"#.to_vec()))
+    }
+    fn reply(code: u16, v: serde_json::Value) -> Answer {
+        Ok((code, v.to_string().into_bytes()))
+    }
+
     fn batch(n: usize, size: usize) -> UploadBatch {
-        let mut b = UploadBatch::default();
+        let mut b = UploadBatch { listed: true, ..Default::default() };
         for i in 0..n {
             b.add("ann/Trip", format!("p{i}.jpg"), vec![0; size], true);
         }
@@ -394,7 +698,7 @@ mod tests {
         let first = b.next_to_send(0.0);
         assert_eq!(first.len(), 2);
         assert!(b.next_to_send(0.0).is_empty(), "never more than two in flight");
-        b.answer(first[0].id, Ok(false), 1.0);
+        b.answer(first[0].id, saved(), 1.0);
         assert_eq!(b.done(), 1);
         assert_eq!(b.next_to_send(1.0).len(), 1, "a free place is filled at once");
         assert_eq!(commas(15000), "15,000");
@@ -407,15 +711,15 @@ mod tests {
         let s = b.next_to_send(0.0);
         assert_eq!(b.bytes_total(), 300);
         assert_eq!(b.bytes_done(), 0);
-        b.answer(s[0].id, Ok(false), 0.0);
-        b.answer(s[1].id, Ok(true), 0.0);
+        b.answer(s[0].id, saved(), 0.0);
+        b.answer(s[1].id, dup(), 0.0);
         assert_eq!((b.done(), b.skipped(), b.bytes_done()), (1, 1, 200));
         let last = b.next_to_send(0.0);
         b.set_sent(last[0].id, 50);
         assert_eq!(b.bytes_done(), 250);
         assert!((b.fraction() - 250.0 / 300.0).abs() < 1e-6);
         assert!(!b.take_saved(), "still busy: no refresh yet");
-        b.answer(last[0].id, Ok(false), 0.0);
+        b.answer(last[0].id, saved(), 0.0);
         assert!(b.take_saved() && !b.take_saved(), "one refresh when the batch is through");
     }
 
@@ -447,8 +751,8 @@ mod tests {
         b.park_unfinished_waiting_only();
         b.cancel();
         assert_eq!(b.total(), 2, "the two being sent stay");
-        b.answer(s[0].id, Ok(false), 0.0);
-        b.answer(s[1].id, Ok(false), 0.0);
+        b.answer(s[0].id, saved(), 0.0);
+        b.answer(s[1].id, saved(), 0.0);
         assert_eq!((b.done(), b.busy(), b.resumable()), (2, false, 0));
         b.clear();
         assert_eq!(b.total(), 0);
@@ -491,7 +795,7 @@ mod tests {
     fn the_bar_says_how_many_of_how_many_and_lists_no_15000_rows() {
         let mut b = batch(15_000, 1);
         let s = b.next_to_send(0.0);
-        b.answer(s[0].id, Ok(false), 0.0);
+        b.answer(s[0].id, saved(), 0.0);
         let mut h = harness(b);
         h.run();
         h.get_by_label("Uploading 1 of 15,000");
@@ -506,7 +810,7 @@ mod tests {
     fn a_failed_file_shows_with_retry_and_cancel_clears_the_waiting_ones() {
         let mut b = batch(2, 10);
         let s = b.next_to_send(0.0);
-        b.answer(s[1].id, Ok(false), 0.0);
+        b.answer(s[1].id, saved(), 0.0);
         b.answer(s[0].id, Err("the server said 500".into()), 0.0);
         for r in 1..3 {
             let t = 100.0 * r as f64;
@@ -570,5 +874,169 @@ mod tests {
         h.get_by_label("Uploading 0 of 3");
         h.get_by_label("0 B of 25 B");
         h.get_by_label("Cancel");
+    }
+
+    /// A batch with 4-byte pieces holding one 10-byte file "big.bin" in "ann/Up".
+    fn big() -> (UploadBatch, usize) {
+        let mut b = UploadBatch { listed: true, chunk: 4, ..Default::default() };
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
+        let id = b.items[0].id;
+        (b, id)
+    }
+
+    fn one(b: &mut UploadBatch, now: f64) -> Send {
+        let mut s = b.next_to_send(now);
+        assert_eq!(s.len(), 1, "{:?}", s.iter().map(|s| s.url.clone()).collect::<Vec<_>>());
+        s.remove(0)
+    }
+
+    /// A connection dropped mid-file: the file asks the server how far it got and carries on from
+    /// the server's offset (not from what it thinks it sent), then finishes once.
+    #[test]
+    fn a_drop_mid_file_resumes_from_the_servers_offset() {
+        let (mut b, id) = big();
+        let s = one(&mut b, 0.0);
+        assert!(matches!(s.method, Method::Post));
+        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10&as_is=1");
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 0, "size": 10})), 0.0);
+        let s = one(&mut b, 0.0);
+        assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=0", Some(&[0u8, 1, 2, 3][..])));
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 4, "size": 10})), 0.0);
+        assert_eq!(b.bytes_done(), 4);
+        let s = one(&mut b, 0.0);
+        assert_eq!(s.url, "api/files/uploads/u1?offset=4");
+        // The connection drops: the answer is lost (the piece did arrive at the server).
+        b.answer(id, Err("network down".into()), 1.0);
+        assert!(b.next_to_send(1.5).is_empty(), "waits a moment");
+        let s = one(&mut b, 10.0);
+        assert!(s.url.starts_with("api/files/uploads?"), "asks again how far it got: {}", s.url);
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 10.0);
+        let s = one(&mut b, 10.0);
+        assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=8", Some(&[8u8, 9][..])));
+        b.answer(id, reply(201, serde_json::json!({"id": "f1", "name": "big.bin", "offset": 10, "size": 10})), 10.0);
+        assert_eq!((b.done(), b.busy(), b.bytes_done()), (1, false, 10));
+        assert!(b.take_saved());
+    }
+
+    /// A dropped connection that does not come back: after the tries the file waits to resume
+    /// (not failed) and carries on by itself later.
+    #[test]
+    fn a_long_break_parks_the_file_and_it_carries_on_by_itself() {
+        let (mut b, id) = big();
+        for round in 0..TRIES {
+            let s = one(&mut b, 100.0 * round as f64);
+            assert!(s.url.starts_with("api/files/uploads?"));
+            b.answer(id, Err("offline".into()), 100.0 * round as f64);
+        }
+        assert_eq!((b.resumable(), b.failed()), (1, 0));
+        let t = 100.0 * (TRIES - 1) as f64;
+        assert!(b.next_to_send(t + 1.0).is_empty(), "waits");
+        assert!(one(&mut b, t + PARKED_RETRY + 1.0).url.starts_with("api/files/uploads?"));
+    }
+
+    /// The server's part does not match (its bytes differ, or another size): that part is deleted
+    /// and the file starts again from 0; a piece missing at the server is sent again instead.
+    #[test]
+    fn a_mismatch_restarts_the_file_and_a_missing_piece_is_sent_again() {
+        let (mut b, id) = big();
+        one(&mut b, 0.0);
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 4, "size": 10})), 0.0);
+        assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u1?offset=4");
+        // The server has fewer bytes than that (a piece went missing): from its offset.
+        b.answer(id, reply(409, serde_json::json!({"error": "a piece is missing before this one", "upload": "u1", "offset": 0, "size": 10})), 0.0);
+        assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u1?offset=0");
+        // Its bytes differ from this file: never appended to; the part goes, the file starts again.
+        b.answer(id, reply(409, serde_json::json!({"error": "this piece differs", "upload": "u1", "offset": 4, "size": 10})), 0.0);
+        assert_eq!(b.bytes_done(), 0);
+        let s = one(&mut b, 0.0);
+        assert!(matches!(s.method, Method::Delete));
+        assert_eq!(s.url, "api/files/uploads/u1");
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "deleted": true})), 0.0);
+        assert!(one(&mut b, 0.0).url.starts_with("api/files/uploads?"));
+        // The server's part is for another size: not resumed either.
+        b.answer(id, reply(200, serde_json::json!({"upload": "u2", "offset": 6, "size": 12})), 0.0);
+        assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u2");
+        b.answer(id, reply(404, serde_json::json!({})), 0.0);
+        one(&mut b, 0.0);
+        // A third mismatch: it stops with a plain reason instead of going round for ever.
+        b.answer(id, reply(200, serde_json::json!({"upload": "u3", "offset": 11, "size": 10})), 0.0);
+        assert_eq!(b.failed(), 1);
+    }
+
+    /// After a page reload the server's unfinished uploads show as "2 uploads waiting to resume"
+    /// with Resume and Cancel; picking the same file again carries it on from the server's offset.
+    #[test]
+    fn after_a_reload_the_waiting_line_shows_and_the_same_file_resumes() {
+        let mut b = UploadBatch { chunk: 4, ..Default::default() };
+        let s = b.next_to_send(0.0);
+        assert_eq!((s.len(), s[0].url.as_str()), (1, "api/files/uploads"));
+        let list = serde_json::json!({"uploads": [
+            {"upload": "u1", "key": "ann/Up/big.bin:10", "folder": "ann/Up", "name": "big.bin", "size": 10, "offset": 8},
+            {"upload": "u2", "key": "ann/Up/film.mp4:99", "folder": "ann/Up", "name": "film.mp4", "size": 99, "offset": 40},
+        ]});
+        b.answer(s[0].id, reply(200, list.clone()), 0.0);
+        b.answer(s[0].id, reply(200, list), 0.0);
+        assert_eq!((b.total(), b.resumable(), b.busy(), b.done()), (2, 2, false, 0), "listed once, not counted as done");
+        assert!(b.next_to_send(0.0).is_empty(), "nothing to send without the file");
+        let mut h = harness(b);
+        h.run();
+        h.get_by_label("2 uploads waiting to resume");
+        h.get_by_label("Resume").click();
+        h.run();
+        assert!(h.state_mut().take_want_pick(), "Resume opens the picker");
+        // The same file picked again (another folder shown): it carries on that upload.
+        let mut b = std::mem::take(h.state_mut());
+        b.add("ann", "big.bin".into(), (0..10u8).collect(), false);
+        assert_eq!((b.total(), b.resumable()), (2, 1));
+        let s = one(&mut b, 0.0);
+        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10&as_is=1");
+        b.answer(s.id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 0.0);
+        assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u1?offset=8");
+    }
+
+    /// Cancel on the waiting line removes them here and deletes their parts on the server.
+    #[test]
+    fn cancel_on_the_waiting_line_removes_the_server_parts() {
+        let mut b = UploadBatch::default();
+        let s = b.next_to_send(0.0);
+        let list = serde_json::json!({"uploads": [
+            {"upload": "u1", "key": "k1", "folder": "ann", "name": "a.bin", "size": 10, "offset": 8},
+            {"upload": "u2", "key": "k2", "folder": "ann", "name": "b.bin", "size": 10, "offset": 4},
+        ]});
+        b.answer(s[0].id, reply(200, list), 0.0);
+        let mut h = harness(b);
+        h.run();
+        h.get_by_label("Cancel").click();
+        h.run();
+        let b = h.state_mut();
+        assert_eq!(b.total(), 0);
+        let s = b.next_to_send(0.0);
+        let urls: Vec<_> = s.iter().filter(|s| matches!(s.method, Method::Delete)).map(|s| s.url.as_str()).collect();
+        assert_eq!(urls, vec!["api/files/uploads/u1", "api/files/uploads/u2"]);
+        assert!(b.next_to_send(0.0).is_empty(), "deleted once");
+    }
+
+    /// A file over 20 GB is left out before anything is sent, with a plain message; the rest go.
+    #[test]
+    fn a_file_over_20_gb_is_refused_before_sending() {
+        let mut b = batch(1, 10);
+        b.add_item("ann", "huge.mkv".into(), MAX_FILE + 1, None, false);
+        b.add_item("ann", "exactly.mkv".into(), MAX_FILE, None, false);
+        assert_eq!(b.total(), 2, "huge.mkv is not lined up; 20 GB itself is allowed");
+        assert_eq!(b.refused, vec!["huge.mkv".to_string()]);
+        let s = b.next_to_send(0.0);
+        assert!(s.iter().all(|s| !s.url.contains("huge")));
+        let mut h = harness(b);
+        h.run();
+        h.get_by_label("Left out (over 20 GB, the largest file that can be uploaded): huge.mkv");
+    }
+
+    /// A small file keeps the single POST (with the duplicate check).
+    #[test]
+    fn a_small_file_keeps_the_single_post() {
+        let mut b = batch(1, 10);
+        let s = one(&mut b, 0.0);
+        assert_eq!(s.url, "api/files?name=p0.jpg&folder=ann%2FTrip&as_is=1&skip_dup=1");
+        assert_eq!(s.body.map(|b| b.len()), Some(10));
     }
 }

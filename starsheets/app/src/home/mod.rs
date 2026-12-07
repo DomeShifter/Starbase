@@ -168,7 +168,7 @@ enum Reply {
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
     /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
-    Uploaded(usize, Result<bool, String>),
+    Uploaded(usize, crate::store::Answer),
     /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
     UploadFiles(Vec<(String, String, Vec<u8>)>),
     /// A picture pasted into the Photos folder shown: list it again.
@@ -2029,6 +2029,13 @@ impl Home {
         });
         if self.uploads.take_saved() {
             self.refresh(ctx);
+        }
+        // Resume after a reload: the same files picked again carry on from the server's offset
+        // (they find their upload by name and size, whatever folder is shown).
+        if self.uploads.take_want_pick()
+            && let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string))
+        {
+            self.upload_files_to(ctx, &folder);
         }
     }
 

@@ -598,3 +598,59 @@ fn after_a_410_at_the_link_the_same_key_starts_afresh_and_completes_once() {
     assert_eq!(visible(&store), vec!["again.bin"], "one file");
     let _ = fs::remove_dir_all(dir);
 }
+
+/// Card 193 S4 (S1 review follow-up a): after a crash between "claimed" and the link, starting
+/// again with the same key carries on from the complete part (offset = size), not from 0.
+#[test]
+fn a_crash_after_the_claim_resumes_from_the_part_not_from_zero() {
+    let (dir, store) = store();
+    let bytes = data(5_000);
+    let (id, _) = started(&store, "ann", "clip.mp4", bytes.len(), "kc");
+    put(&store, "ann", &id, 0, &bytes[..2_000]).unwrap();
+    crash("claimed");
+    let r = put(&store, "ann", &id, 2_000, &bytes[2_000..]);
+    crash("");
+    assert!(r.is_err(), "the simulated crash");
+    snap::forget(&store.index_path());
+    let (id2, off) = started(&store, "ann", "clip.mp4", bytes.len(), "kc");
+    assert_eq!((id2.as_str(), off), (id.as_str(), 5_000), "same upload, nothing to send again");
+    assert_eq!(code(&put(&store, "ann", &id, 5_000, b"")), 201);
+    assert_eq!(visible(&store), vec!["clip.mp4"], "one file");
+    assert_eq!(fs::read(store.full("ann/Up/clip.mp4")).unwrap(), bytes);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Follow-up b: a key reused for a different file drops its old record, which then no longer
+/// counts towards the limit (no wrong 429 at exactly the limit).
+#[test]
+fn a_dropped_record_does_not_count_towards_the_limit() {
+    let (dir, store) = store();
+    for i in 0..super::uploads::MAX_OPEN_PER_PERSON {
+        started(&store, "ann", &format!("f{i}.bin"), 10, &format!("k{i}"));
+    }
+    assert_eq!(code(&start(&store, "ann", "new.bin", 10, "fresh")), 429, "the limit holds");
+    let r = start(&store, "ann", "other.bin", 20, "k0");
+    assert_eq!(code(&r), 200, "the old k0 upload was dropped, so there is room");
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Card 193 S4: `GET files/uploads` lists the person's own unfinished uploads with their safe
+/// offset; another person's never show.
+#[test]
+fn the_list_shows_only_my_unfinished_uploads() {
+    let (dir, store) = store();
+    let bytes = data(3_000);
+    let (id, _) = started(&store, "ann", "a.bin", bytes.len(), "ka");
+    put(&store, "ann", &id, 0, &bytes[..1_000]).unwrap();
+    started(&store, "bob", "b.bin", 10, "kb");
+    let (done, _) = started(&store, "ann", "c.bin", 4, "kd");
+    assert_eq!(code(&put(&store, "ann", &done, 0, b"abcd")), 201);
+    let list = |who: &str| json(store.route("GET", &path(&["files", "uploads"]), &q(&[("who", who)]), None, b""));
+    let v = list("ann");
+    let ups = v["uploads"].as_array().unwrap();
+    assert_eq!(ups.len(), 1, "{v}");
+    assert_eq!((ups[0]["upload"].as_str(), ups[0]["key"].as_str(), ups[0]["offset"].as_u64()), (Some(id.as_str()), Some("ka"), Some(1_000)));
+    assert_eq!(list("bob")["uploads"].as_array().unwrap().len(), 1);
+    assert_eq!(list("cy")["uploads"].as_array().unwrap().len(), 0);
+    let _ = fs::remove_dir_all(dir);
+}

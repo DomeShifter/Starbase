@@ -50,7 +50,7 @@ impl PhotoMode {
     }
 
     /// One answer for file `id`.
-    pub(super) fn upload_answer(&mut self, id: usize, r: Result<bool, String>, now: f64) {
+    pub(super) fn upload_answer(&mut self, id: usize, r: crate::store::Answer, now: f64) {
         self.up.batch.answer(id, r, now);
     }
 
@@ -58,6 +58,10 @@ impl PhotoMode {
     pub(super) fn upload_pump(&mut self, ctx: &egui::Context, store: &Backend, folder: Option<&str>, now: f64) {
         let (inbox, c2) = (self.inbox.clone(), ctx.clone());
         self.up.batch.pump(ctx, store, now, move |id, r| PhotoMode::push(&inbox, &c2, Got::Uploaded(id, r)));
+        // Resume after a reload: the same files picked again carry on from the server's offset.
+        if self.up.batch.take_want_pick() {
+            self.upload_pick(ctx, store);
+        }
         if self.up.batch.take_saved() {
             // The new pictures reach the index a moment after the upload answers (the first listing
             // can still say 0 waiting): keep listing for a while, as after a paste.
@@ -87,7 +91,8 @@ mod tests {
         p.upload_add("ann/Trip", "a.jpg".into(), vec![0; 2048]);
         p.upload_add("ann/Trip", "b.jpg".into(), vec![0; 2048]);
         let first = p.up.batch.next_to_send(0.0);
-        p.upload_answer(first[0].id, Ok(false), 0.0);
+        let first = first.iter().find(|s| s.url.starts_with("api/files?")).unwrap();
+        p.upload_answer(first.id, Ok((201, b"{}".to_vec())), 0.0);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 700.0))
             .with_accessibility_check(false)

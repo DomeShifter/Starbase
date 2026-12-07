@@ -30,12 +30,13 @@ impl PhotoNew {
 }
 
 impl Home {
-    /// Picks files from this computer and uploads them into `folder` (as they are).
+    /// Picks files from this computer and uploads them into `folder` (as they are), on the shared
+    /// upload bar (card 193: one bar, big files in pieces that resume after a break).
     pub(super) fn upload_files_to(&self, ctx: &egui::Context, folder: &str) {
-        let (store, inbox, ctx, folder) = (self.store.clone(), self.inbox.clone(), ctx.clone(), folder.to_string());
+        let (inbox, ctx, folder) = (self.inbox.clone(), ctx.clone(), folder.to_string());
         self.store.pick_files(Box::new(move |name, bytes| {
-            let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder));
-            call(&store, &inbox, &ctx, Method::Post, url, Some(bytes), refresh_after);
+            inbox.borrow_mut().push(Reply::UploadFiles(vec![(folder.clone(), name, bytes)]));
+            ctx.request_repaint();
         }));
     }
 

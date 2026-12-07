@@ -378,7 +378,7 @@ pub(super) enum Got {
     Picked(String, Vec<u8>),
     /// What a Paste found on the computer's clipboard (pictures, or why none).
     OsPaste(crate::store::Pasted),
-    Uploaded(usize, Result<bool, String>),
+    Uploaded(usize, crate::store::Answer),
 }
 
 /// Textures within a budget of bytes, least recently drawn going first.

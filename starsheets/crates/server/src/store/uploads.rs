@@ -5,7 +5,8 @@
 //! `PUT api/files/uploads/ID?offset=N` adds the next piece; a piece at the wrong place is refused
 //! with 409 and the right `offset`, a piece sent twice changes nothing. The last piece puts the
 //! file in place and gives it its id (one journal line, card 276), answering like `POST api/files`.
-//! `GET` tells how far it got; `DELETE` gives it up.
+//! `GET` tells how far it got; `DELETE` gives it up. `GET api/files/uploads` lists the person's
+//! own unfinished ones (card 193 S4: "n uploads waiting to resume" after a page reload).
 //!
 //! Safety of the person's data:
 //! - The bytes so far live in a hidden `.<upload>.part.tmp` beside the target (listings skip
@@ -314,6 +315,19 @@ impl Store {
         let who = qs(q, "who").unwrap_or("");
         match (p.len(), method) {
             (2, "POST") => self.start_upload(who, q),
+            // Card 193 S4: this person's unfinished uploads (after a page reload the app shows
+            // "n uploads waiting to resume" and can cancel them). Only their own.
+            (2, "GET") => {
+                let mut list: Vec<Value> = Vec::new();
+                for (u, _) in self.all_uploads() {
+                    if u.who != who || u.placed.is_some() {
+                        continue;
+                    }
+                    // The fsynced count (read only: nothing is made or cut here).
+                    list.push(json!({"upload": u.id, "key": u.key, "folder": u.folder, "name": u.name, "size": u.size, "offset": u.done}));
+                }
+                ok(json!({ "uploads": list }))
+            }
             (3, m) => {
                 let u = self.upload_record(&p[2]).filter(|u| u.who == who).ok_or_else(gone)?;
                 match m {
@@ -349,24 +363,32 @@ impl Store {
         let name = clean_name(qs(q, "name"));
         let as_is = qs(q, "as_is") == Some("1");
         let mine: Vec<Upload> = self.all_uploads().into_iter().map(|(u, _)| u).filter(|u| u.who == who).collect();
+        let mut open = mine.len();
         // The same person's same key: carry on where it got to (a different file under that key
         // starts again).
         if !key.is_empty()
-            && let Some(u) = mine.iter().find(|u| u.key == key)
+            && let Some(found) = mine.iter().find(|u| u.key == key)
         {
+            let mut u = found.clone();
+            let same = u.folder == folder && u.size == size && u.name == name;
             // Review 2 R2: its finish already put the file in place; the last piece sent again
             // completes it (never a second upload, never "film (2)").
-            if u.folder == folder && u.size == size && u.name == name && u.placed.is_some() {
-                if self.placement_holds(u) {
+            if same && u.placed.is_some() {
+                if self.placement_holds(&u) {
                     return ok(json!({"upload": u.id, "offset": size, "size": size}));
                 }
-                // The placement never happened (or is gone): forget the record, start afresh below.
-                self.drop_upload(u);
+                // The placement never happened (a crash between "claimed" and the link): the
+                // name is forgotten (as `already_placed` does) and the bytes received are carried
+                // on from below, instead of dropping a complete part and the client resending it
+                // all (card 193 S1 review follow-up a, S4).
+                u.placed = None;
+                u.how.clear();
+                self.save_upload(&u)?;
             }
-            if u.folder == folder && u.size == size && u.name == name && u.placed.is_none() {
-                match self.open_part(u) {
+            if same && u.placed.is_none() {
+                match self.open_part(&u) {
                     Ok((_, have)) => {
-                        self.save_upload(u)?;
+                        self.save_upload(&u)?;
                         return ok(json!({"upload": u.id, "offset": have, "size": size}));
                     }
                     // Its bytes went missing: it starts again as a new upload.
@@ -375,10 +397,12 @@ impl Store {
                 }
             }
             if u.placed.is_none() {
-                self.drop_upload(u);
+                self.drop_upload(&u);
+                // Follow-up b: a dropped record no longer counts towards the limit.
+                open -= 1;
             }
         }
-        if mine.len() >= MAX_OPEN_PER_PERSON {
+        if open >= MAX_OPEN_PER_PERSON {
             return Err(Bad::new(429, "too many unfinished uploads"));
         }
         // Room on the disk for the whole file and what the other open uploads still need,
