@@ -58,10 +58,8 @@ impl Home {
     /// The folders this tab looks at: the one shown, and the open ones in the left tree.
     pub(super) fn watched_folders(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        if let Some(View::Mine(p)) = &self.view {
-            if !p.is_empty() {
-                out.push(p.clone());
-            }
+        if let Some(View::Mine(p)) = self.view.as_ref().filter(|v| !matches!(v, View::Mine(p) if p.is_empty())) {
+            out.push(p.clone());
         }
         let mut open: Vec<&str> = self.ftree.expanded.iter().filter_map(|k| k.strip_prefix("m:")).collect();
         open.sort_unstable();
