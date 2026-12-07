@@ -1,0 +1,255 @@
+//! The hourly Bin clean-up (card 148 step 0, spec section A, acceptance 4-8).
+
+use super::*;
+
+const DAY: i64 = 86400;
+
+/// A store with spaces and ann's files `names` (each "x" bytes) already in her Bin.
+fn binned(names: &[&str]) -> (PathBuf, Store) {
+    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    fs::create_dir_all(dir.join("ann")).unwrap();
+    let store = Store { root: dir.clone(), keep: 3, spaces: true };
+    for n in names {
+        fs::write(dir.join("ann").join(n), b"x").unwrap();
+    }
+    for n in names {
+        store.to_bin(&format!("ann/{n}"), &mut store.synced_index().unwrap()).unwrap();
+    }
+    (dir, store)
+}
+
+/// Sets when ann's Bin item `name` was binned to `days` ago (from `t`).
+fn age(store: &Store, name: &str, t: i64, days: i64) {
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins[&format!("ann/{name}")]["deleted"] = json!(t - days * DAY);
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+}
+
+fn in_bin(dir: &Path, name: &str) -> bool {
+    dir.join("ann/.bin").join(name).exists()
+}
+
+/// The job has run once an hour before `t` (its first run ever only notes the time).
+fn warmed(store: &Store, t: i64) {
+    assert!(store.purge_bins(t - 3600).first);
+}
+
+#[test]
+fn a_31_day_old_item_goes_without_anyone_opening_the_bin_and_a_29_day_one_stays() {
+    let (dir, store) = binned(&["old.txt", "young.txt"]);
+    let t = now() as i64;
+    age(&store, "old.txt", t, 31);
+    age(&store, "young.txt", t, 29);
+    warmed(&store, t);
+    let run = store.purge_bins(t);
+    assert_eq!(run.purged, vec!["ann/old.txt".to_string()], "{run:?}");
+    assert!(run.failed.is_empty(), "{run:?}");
+    assert!(!in_bin(&dir, "old.txt") && in_bin(&dir, "young.txt"));
+    let bins = store.load_json(&store.bin_index_path());
+    assert!(!bins.contains_key("ann/old.txt") && bins.contains_key("ann/young.txt"));
+    // No tombstone left behind.
+    assert_eq!(fs::read_dir(dir.join("ann/.bin")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".purging-")).count(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_first_run_ever_deletes_nothing() {
+    let (dir, store) = binned(&["old.txt"]);
+    let t = now() as i64;
+    age(&store, "old.txt", t, 40);
+    let run = store.purge_bins(t);
+    assert!(run.first && run.purged.is_empty(), "{run:?}");
+    assert!(in_bin(&dir, "old.txt"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_item_with_no_record_and_a_two_year_old_mtime_gets_30_days_from_first_seen() {
+    let (dir, store) = binned(&[]);
+    fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+    let stray = dir.join("ann/.bin/stray.txt");
+    fs::write(&stray, b"s").unwrap();
+    let two_years = SystemTime::now() - std::time::Duration::from_secs(730 * 86400);
+    fs::File::options().write(true).open(&stray).unwrap().set_modified(two_years).unwrap();
+    let t = now() as i64;
+    warmed(&store, t);
+    assert!(store.purge_bins(t).purged.is_empty());
+    assert!(stray.exists(), "never dated by its modified time");
+    let rec = store.load_json(&store.bin_index_path())["ann/stray.txt"].clone();
+    assert_eq!((rec["deleted"].as_i64(), rec["first_seen"].as_bool()), (Some(t), Some(true)), "{rec}");
+    // 29 days later (runs every day): still there; 31 days: gone.
+    for d in 1..=29 {
+        assert!(store.purge_bins(t + d * DAY).purged.is_empty(), "day {d}");
+    }
+    assert!(stray.exists());
+    assert!(store.purge_bins(t + 30 * DAY).purged.is_empty(), "30 full days");
+    assert_eq!(store.purge_bins(t + 31 * DAY).purged, vec!["ann/stray.txt".to_string()]);
+    assert!(!stray.exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_clock_jump_pauses_the_clean_up_until_the_owner_resumes_it() {
+    let (dir, store) = binned(&["old.txt"]);
+    let t = now() as i64;
+    age(&store, "old.txt", t, 31);
+    warmed(&store, t - 3 * DAY);
+    // Forward 3 days since the last run: nothing deleted, paused.
+    let run = store.purge_bins(t);
+    assert!(run.paused && run.purged.is_empty(), "{run:?}");
+    assert!(in_bin(&dir, "old.txt"));
+    assert_eq!(store.purge_status().get("paused"), Some(&json!(true)));
+    // Still paused an hour later, though the clock is steady again.
+    assert!(store.purge_bins(t + 3600).paused);
+    assert!(in_bin(&dir, "old.txt"));
+    // Resume: the next run deletes normally.
+    store.resume_purge().unwrap();
+    let run = store.purge_bins(now() as i64 + 60);
+    assert!(!run.paused && run.purged == vec!["ann/old.txt".to_string()], "{run:?}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_backward_jump_pauses_and_a_one_day_step_does_not() {
+    let (dir, store) = binned(&["a.txt", "b.txt"]);
+    let t = now() as i64;
+    age(&store, "a.txt", t, 31);
+    warmed(&store, t);
+    // A one-day step: normal.
+    let run = store.purge_bins(t + DAY);
+    assert!(!run.paused && run.purged == vec!["ann/a.txt".to_string()], "{run:?}");
+    age(&store, "b.txt", t, 40);
+    // Back 3 days: paused.
+    let run = store.purge_bins(t - 2 * DAY);
+    assert!(run.paused && run.purged.is_empty(), "{run:?}");
+    assert!(in_bin(&dir, "b.txt"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_record_dated_by_a_clock_stuck_in_1970_is_redated_not_purged() {
+    let (dir, store) = binned(&["early.txt"]);
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins["ann/early.txt"]["deleted"] = json!(1000);
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    let t = now() as i64;
+    warmed(&store, t);
+    assert!(store.purge_bins(t).purged.is_empty());
+    assert!(in_bin(&dir, "early.txt"));
+    assert_eq!(store.load_json(&store.bin_index_path())["ann/early.txt"]["deleted"].as_i64(), Some(t));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_record_whose_item_never_moved_is_dropped_and_the_item_is_untouched() {
+    // A crash between writing the record and the move: the file is still in its place.
+    let (dir, store) = binned(&[]);
+    fs::write(dir.join("ann/kept.txt"), b"k").unwrap();
+    fs::create_dir_all(dir.join("ann/.bin")).unwrap();
+    let t = now() as i64;
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins.insert("ann/kept.txt".into(), json!({"original": "ann/kept.txt", "deleted": t - 40 * DAY, "files": {}, "folders": {}, "bin": "ann/.bin"}));
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    warmed(&store, t);
+    let run = store.purge_bins(t);
+    assert!(run.purged.is_empty(), "{run:?}");
+    assert_eq!(fs::read(dir.join("ann/kept.txt")).unwrap(), b"k");
+    assert!(!store.load_json(&store.bin_index_path()).contains_key("ann/kept.txt"), "record and disk agree");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_item_being_put_back_is_skipped() {
+    let (dir, store) = binned(&["busy.txt"]);
+    let t = now() as i64;
+    age(&store, "busy.txt", t, 40);
+    let mut bins = store.load_json(&store.bin_index_path());
+    bins["ann/busy.txt"]["restoring"] = json!(true);
+    bins["ann/busy.txt"]["boot"] = json!(BOOT.as_str());
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    warmed(&store, t);
+    assert!(store.purge_bins(t).purged.is_empty());
+    assert!(in_bin(&dir, "busy.txt"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unmounted_server_folder_purges_nothing_and_keeps_its_records() {
+    let dir = std::env::temp_dir().join(format!("starsheets-purge-{}", random_hex(6)));
+    let store = Store { root: dir.clone(), keep: 3, spaces: true };
+    let library = dir.join("ann").join(crate::mounts::DIRECTORY).join("Library");
+    fs::create_dir_all(&library).unwrap();
+    fs::write(library.join("nas.txt"), b"n").unwrap();
+    store.to_bin(&format!("ann/{}/Library/nas.txt", crate::mounts::DIRECTORY), &mut store.synced_index().unwrap()).unwrap();
+    let t = now() as i64;
+    age(&store, "nas.txt", t, 40);
+    // The share is unmounted: its mount point is an empty folder.
+    let away = dir.join("away");
+    fs::rename(&library, &away).unwrap();
+    fs::create_dir_all(&library).unwrap();
+    warmed(&store, t);
+    assert!(store.purge_bins(t).purged.is_empty());
+    assert!(store.load_json(&store.bin_index_path()).contains_key("ann/nas.txt"), "record kept");
+    // Mounted again: the 40-day-old item goes from the share's own Bin.
+    fs::remove_dir(&library).unwrap();
+    fs::rename(&away, &library).unwrap();
+    assert_eq!(store.purge_bins(t + 3600).purged, vec!["ann/nas.txt".to_string()]);
+    assert!(!library.join(SHARE_BIN).join("ann").join("nas.txt").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn many_old_items_go_in_batches() {
+    let names: Vec<String> = (0..250).map(|i| format!("f{i}.txt")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (dir, store) = binned(&refs);
+    let t = now() as i64;
+    let mut bins = store.load_json(&store.bin_index_path());
+    for n in &names {
+        bins[&format!("ann/{n}")]["deleted"] = json!(t - 31 * DAY);
+    }
+    store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+    warmed(&store, t);
+    let run = store.purge_bins(t);
+    assert_eq!(run.purged.len(), 250, "{:?}", run.failed);
+    assert_eq!(fs::read_dir(dir.join("ann/.bin")).unwrap().count(), 0);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_item_that_cant_be_removed_stays_as_a_tombstone_and_is_retried() {
+    // SAFETY: geteuid only reads the process's user id.
+    if unsafe { libc::geteuid() } == 0 {
+        eprintln!("skipped: root ignores folder permissions");
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let (dir, store) = binned(&["ok.txt"]);
+    fs::create_dir_all(dir.join("ann/Stuck/locked")).unwrap();
+    fs::write(dir.join("ann/Stuck/locked/f.txt"), b"f").unwrap();
+    store.to_bin("ann/Stuck", &mut store.synced_index().unwrap()).unwrap();
+    let t = now() as i64;
+    age(&store, "ok.txt", t, 31);
+    age(&store, "Stuck", t, 31);
+    let locked = dir.join("ann/.bin/Stuck/locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    warmed(&store, t);
+    let run = store.purge_bins(t);
+    assert!(run.purged.contains(&"ann/ok.txt".to_string()) && !in_bin(&dir, "ok.txt"), "others still go: {run:?}");
+    assert!(!run.failed.is_empty(), "the failure is reported: {run:?}");
+    let tomb: Vec<PathBuf> =
+        fs::read_dir(dir.join("ann/.bin")).unwrap().flatten().map(|e| e.path()).filter(|p| p.to_string_lossy().contains(".purging-")).collect();
+    assert_eq!(tomb.len(), 1, "it stays as a .purging tombstone");
+    // The Bin page still loads, and it can't be put back half-deleted.
+    let p = |s: &str| s.split('/').map(str::to_string).collect::<Vec<_>>();
+    let q = |s: &[(&str, &str)]| s.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect::<HashMap<_, _>>();
+    assert!(store.route("GET", &p("bin"), &q(&[("space", "ann")]), None, b"").is_ok());
+    let r = store.route("POST", &p("bin/restore"), &q(&[("space", "ann"), ("name", "Stuck")]), None, b"");
+    assert!(r.is_err_and(|b| b.code == 404));
+    // Fixed: the next run finishes it.
+    fs::set_permissions(tomb[0].join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+    let run = store.purge_bins(t + 3600);
+    assert!(run.failed.is_empty(), "{run:?}");
+    assert!(!tomb[0].exists());
+    let _ = fs::remove_dir_all(&dir);
+}

@@ -478,6 +478,9 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 mod batch;
+pub(crate) mod purge;
+#[cfg(test)]
+mod purge_tests;
 mod snap;
 mod transfer;
 #[cfg(test)]
@@ -2750,12 +2753,12 @@ impl Store {
     }
 
     /// The bin of `space` (q "space"; "" without spaces). Old things are cleared out first.
-    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index) -> R<Reply> {
-        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
-        if self.spaces && (space.is_empty() || space.contains('/')) {
-            return Err(Bad::new(400, "which bin?"));
-        }
-        let mut bins = self.load_json(&self.bin_index_path());
+    /// Brings `space`'s Bin records in line with its bin folders (the listing and the hourly job
+    /// both start here): an interrupted put-back is undone, an item with no record is dated from
+    /// now ("first seen", never its modified time), a record whose item never arrived goes after a
+    /// few minutes (only while its bin is there: an unmounted share keeps its records), and
+    /// deletions a restart cut off are finished. Returns each item's bin, and whether `bins` changed.
+    fn bin_tidy(&self, space: &str, bins: &mut Map<String, Value>, now_s: i64) -> (BTreeMap<String, PathBuf>, bool) {
         let prefix = format!("{space}/");
         let mine = |k: &str| -> bool { if self.spaces { k.strip_prefix(&prefix).is_some_and(|r| !r.contains('/')) } else { !k.contains('/') } };
         let mut changed = false;
@@ -2773,7 +2776,10 @@ impl Store {
             for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
                 let n = e.file_name().to_string_lossy().into_owned();
                 if n.starts_with(".purging-") && !n.starts_with(&format!(".purging-{}-", BOOT.as_str())) {
-                    leftovers.push(e.path());
+                    if !purge::removing(&e.path()) {
+                        purge::mark(&e.path());
+                        leftovers.push(e.path());
+                    }
                 } else if !n.starts_with('.') {
                     where_.entry(n).or_insert_with(|| dir.clone());
                 }
@@ -2781,9 +2787,11 @@ impl Store {
         }
         if !leftovers.is_empty() {
             // Deletions a restart cut off: finished without the store lock.
-            std::thread::spawn(move || leftovers.iter().for_each(|p| remove_any(p)));
+            std::thread::spawn(move || leftovers.into_iter().for_each(|p| {
+                purge::remove_aside(p);
+            }));
         }
-        let now_s = now() as i64;
+        let now_s = now_s;
         let rel_of = |dir: &Path| dir.strip_prefix(&self.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
         // Something in a bin without a record (put there by hand, or cut off by a crash) counts
         // from when it was first seen, never from its own modified time: a rename keeps an old
@@ -2812,28 +2820,29 @@ impl Store {
             bins.remove(&k);
             changed = true;
         }
+        (where_, changed)
+    }
+
+    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index) -> R<Reply> {
+        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
+        if self.spaces && (space.is_empty() || space.contains('/')) {
+            return Err(Bad::new(400, "which bin?"));
+        }
+        let mut bins = self.load_json(&self.bin_index_path());
+        let now_s = now() as i64;
+        let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s);
         if changed {
             self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
         }
-        let mut present: Vec<String> = where_.keys().cloned().collect();
+        let present: Vec<String> = where_.keys().cloned().collect();
         let bin_of = |name: &str| -> PathBuf { where_.get(name).cloned().unwrap_or_else(|| self.bin(&space)) };
         let deleted_at = |bins: &Map<String, Value>, name: &str| -> i64 {
             bins.get(&self.bin_key(&space, name)).and_then(|i| i.get("deleted")).and_then(Value::as_i64).unwrap_or(0)
         };
         // Being put back (copying): never deleted meanwhile.
         let busy = |bins: &Map<String, Value>, name: &str| bins.get(&self.bin_key(&space, name)).is_some_and(|i| i.get("restoring").is_some());
-        // Things deleted more than BIN_DAYS ago go for good.
-        let too_old = now_s - BIN_DAYS * 86400;
-        let old: Vec<String> = present.iter().filter(|n| deleted_at(&bins, n) < too_old && !busy(&bins, n)).cloned().collect();
-        if !old.is_empty() {
-            for name in &old {
-                if let Err(e) = self.forget(&bin_of(name), &space, name, &mut bins) {
-                    eprintln!("bin: couldn't delete {name}: {e}");
-                }
-            }
-            present.retain(|n| !old.contains(n) || where_.get(n).is_some_and(|d| d.join(n).exists()));
-            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
-        }
+        // Nothing is deleted for good here (card 148 step 0): the hourly job does it, behind its
+        // clock guard ([`Store::purge_bins`]). The listing itself never fails on one item.
         let sub: Vec<&str> = p[1..].iter().map(String::as_str).collect();
         match (sub.as_slice(), method) {
             ([], "GET") => {
@@ -3109,13 +3118,22 @@ impl Store {
     /// Deletes something in a bin for good, with the versions of the files in it. Under the
     /// store lock it is only renamed aside (hidden, instant); the deleting runs on its own thread.
     fn forget(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<()> {
+        let aside = self.forget_aside(bin, space, name, bins)?;
+        std::thread::spawn(move || {
+            purge::remove_aside(aside);
+        });
+        Ok(())
+    }
+
+    /// The part of [`Self::forget`] under the store lock: the item is renamed to a hidden
+    /// `.purging-…` tombstone (instant; it is no longer in the Bin, so it can't be put back), its
+    /// record and its files' versions go. Returns the tombstone, which the caller deletes. A
+    /// tombstone that can't be deleted stays and is retried by the hourly job.
+    fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<PathBuf> {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
         fs::rename(bin.join(name), &aside)?;
-        let side = binned_sidecar(bin, name);
-        std::thread::spawn(move || {
-            remove_any(&aside);
-            let _ = fs::remove_file(side);
-        });
+        purge::mark(&aside);
+        let _ = fs::remove_file(binned_sidecar(bin, name));
         if let Some(info) = bins.remove(&self.bin_key(space, name))
             && let Some(ids) = info.get("files").and_then(Value::as_object)
         {
@@ -3125,7 +3143,7 @@ impl Store {
                 crate::commenting::forget_file(self, id);
             }
         }
-        Ok(())
+        Ok(aside)
     }
 }
 
@@ -3678,6 +3696,12 @@ mod tests {
         let mut bins = store.load_json(&store.bin_index_path());
         bins["ann/Old"]["deleted"] = json!(now() as i64 - (BIN_DAYS + 1) * 86400);
         store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+        // Opening the Bin deletes nothing (card 148 step 0): the hourly job does.
+        assert_eq!(call(&store, "GET", "bin?space=ann").0, 200);
+        assert!(library.join(SHARE_BIN).join("ann").join("Old").exists(), "listing never deletes");
+        let t = now() as i64;
+        assert!(store.purge_bins(t - 3600).first);
+        assert_eq!(store.purge_bins(t).purged, vec!["ann/Old".to_string()]);
         let (_, v) = call(&store, "GET", "bin?space=ann");
         let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
         assert_eq!((names.len(), names.contains(&"Big"), names.contains(&"stray.txt")), (2, true, true), "{v}");

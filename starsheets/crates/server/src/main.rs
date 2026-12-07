@@ -2185,6 +2185,23 @@ fn backup_unchanged(base: &Path, if_match: &Option<String>) -> Result<(), (u16, 
     }
 }
 
+/// Card 148 step 0: the Bin clean-up, once an hour (first at start-up), on its own thread so its
+/// idle disk priority never sticks to a shared worker. Each run is logged.
+async fn bin_purge_schedule(app: Shared) {
+    let mut tick = tokio::time::interval(store::purge::PURGE_EVERY);
+    loop {
+        tick.tick().await;
+        let app2 = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let run = app2.store.purge_bins(store::now() as i64);
+            if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
+                log::note(&app2.store, &run.summary());
+            }
+        })
+        .await;
+    }
+}
+
 /// Checks once a minute whether a scheduled backup is due (backup::due) and makes it.
 async fn backup_schedule(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -3333,6 +3350,7 @@ async fn serve() {
         println!("Photos: {} workers, {} MB each.", p.cfg.workers, p.cfg.child_memory / 1024 / 1024);
     }
     tokio::spawn(backup_schedule(app.clone()));
+    tokio::spawn(bin_purge_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).
     {
