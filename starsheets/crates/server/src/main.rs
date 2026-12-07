@@ -817,7 +817,11 @@ async fn accounts(
                 return Some(error(403, "Only the owner can do that."));
             }
             let posting = m == "POST";
-            let r = blocking(app, move |app| if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) }).await;
+            let r = blocking(
+                app,
+                move |app| if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) },
+            )
+            .await;
             match r {
                 Some(Ok(st)) => send_json(&Value::Object(st), 200),
                 Some(Err(e)) => error(500, &e.to_string()),
