@@ -30,10 +30,54 @@ pub(super) fn app_for_query(search: &str) -> Option<String> {
     get("app").or_else(|| get("board").map(|_| "kanban".to_string())).or_else(|| get("notes").map(|_| "notes".to_string()))
 }
 
-/// Puts `?app=<slug>` in the address bar without reloading. `push` (a real switch) adds a history
+/// How an app switch changes the browser's history (card 295: each switch is ONE entry).
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(super) enum Step {
+    /// A new entry, so Back returns to the app before.
+    Push,
+    /// The current entry takes the new address (start-up, Back/Forward, or the entry is index.html's
+    /// folder-history guard: a second entry there made Back stop on a page of the old app).
+    Replace,
+}
+
+/// `push`: a real switch by the user. `guarded`: the top entry is index.html's guard (`__ssGuarded`).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(super) fn step(push: bool, guarded: bool) -> Step {
+    if push && !guarded { Step::Push } else { Step::Replace }
+}
+
+/// The app an address shows, `drive` when it names none.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(super) fn app_or_drive(search: &str) -> String {
+    app_for_query(search).unwrap_or_else(|| "drive".into())
+}
+
+/// After Back/Forward: the app to switch to, or `None` when the address still names the app on
+/// screen (`shown`, the app whose address was written last; "" = never written = Drive). Back
+/// through folders inside one app lands on that app's own address, so it never switches app.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(super) fn app_after_pop(shown: &str, search: &str) -> Option<String> {
+    let shown = if shown.is_empty() { "drive" } else { shown };
+    Some(app_or_drive(search)).filter(|app| app != shown)
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static SHOWN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// The app whose address was written last (card 295).
+#[cfg(target_arch = "wasm32")]
+pub(super) fn shown() -> String {
+    SHOWN.with(|s| s.borrow().clone())
+}
+
+/// Puts `?app=<slug>` in the address bar without reloading. `push` (a real switch) adds one history
 /// entry so Back returns; otherwise the entry is replaced (start-up, Back/Forward).
 #[cfg(target_arch = "wasm32")]
 pub(super) fn write(slug: &str, push: bool) {
+    SHOWN.with(|s| *s.borrow_mut() = slug.to_string());
     let Some(w) = web_sys::window() else { return };
     let search = w.location().search().unwrap_or_default();
     let path = w.location().pathname().unwrap_or_else(|_| "/".into());
@@ -41,9 +85,17 @@ pub(super) fn write(slug: &str, push: bool) {
     if url == format!("{path}{search}") {
         return;
     }
+    let guarded = js_sys::Reflect::get(&w, &"__ssGuarded".into()).ok().and_then(|v| v.as_bool()).unwrap_or(false);
     if let Ok(h) = w.history() {
         let null = wasm_bindgen::JsValue::NULL;
-        let _ = if push { h.push_state_with_url(&null, "", Some(&url)) } else { h.replace_state_with_url(&null, "", Some(&url)) };
+        let _ = match step(push, guarded) {
+            Step::Push => h.push_state_with_url(&null, "", Some(&url)),
+            Step::Replace => h.replace_state_with_url(&null, "", Some(&url)),
+        };
+    }
+    if guarded {
+        // The guard entry is now this app's own entry: index.html must not treat it as a guard.
+        let _ = js_sys::Reflect::set(&w, &"__ssGuarded".into(), &false.into());
     }
 }
 
@@ -103,5 +155,30 @@ mod tests {
         assert_eq!(app_for_query("?dir=Pics"), None);
         assert_eq!(app_for_query("?app="), None);
         assert_eq!(app_for_query(""), None);
+    }
+
+    #[test]
+    fn each_app_switch_adds_exactly_one_history_entry() {
+        assert_eq!(step(true, false), Step::Push);
+        // index.html already pushed its folder guard: the switch takes that entry, no second one.
+        assert_eq!(step(true, true), Step::Replace);
+        // Start-up and Back/Forward never add an entry.
+        assert_eq!(step(false, false), Step::Replace);
+        assert_eq!(step(false, true), Step::Replace);
+    }
+
+    #[test]
+    fn back_and_forward_show_the_app_the_address_names() {
+        // Drive > Sheets > Docs, Back: the address says Sheets while Docs is shown: switch to Sheets.
+        assert_eq!(app_after_pop("docs", "?app=sheets"), Some("sheets".into()));
+        // Back again to the first entry, which had no ?app=: Drive.
+        assert_eq!(app_after_pop("sheets", ""), Some("drive".into()));
+        assert_eq!(app_after_pop("sheets", "?test=1"), Some("drive".into()));
+        // Forward to Docs.
+        assert_eq!(app_after_pop("drive", "?app=docs&test=1"), Some("docs".into()));
+        // Back through folders inside one app: the address names the app on screen, so no switch.
+        assert_eq!(app_after_pop("sheets", "?app=sheets"), None);
+        assert_eq!(app_after_pop("", "?dir=Pics"), None);
+        assert_eq!(app_after_pop("kanban", "?app=kanban&board=b1"), None);
     }
 }

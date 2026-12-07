@@ -423,8 +423,11 @@
     function ssWake() { if (window.__ssWake) window.__ssWake(); else window.dispatchEvent(new Event('resize')); }
     (function () {
       window.__ssHomeUp = 0; window.__ssHomeFwd = 0; window.__ssAtTop = true; window.__ssHomeActive = false;
-      var lastPress = 0, guarded = false;
-      function guard() { if (!guarded) { history.pushState({ ssGuard: 1 }, ''); guarded = true; } }
+      var lastPress = 0;
+      // __ssGuarded: the top history entry is the guard. An app switch (appurl.rs) replaces that
+      // entry with its own address and clears this, so each switch is one entry (card 295).
+      window.__ssGuarded = false;
+      function guard() { if (!window.__ssGuarded) { history.pushState({ ssGuard: 1 }, ''); window.__ssGuarded = true; } }
       ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'auxclick'].forEach(function (t) {
         window.addEventListener(t, function (e) {
           if (!window.__ssHomeActive || (e.button !== 3 && e.button !== 4)) return;
@@ -433,8 +436,8 @@
         }, true);
       });
       window.addEventListener('popstate', function () {
-        if (!window.__ssHomeActive || !guarded) return;
-        guarded = false;
+        if (!window.__ssHomeActive || !window.__ssGuarded) return;
+        window.__ssGuarded = false;
         if (Date.now() - lastPress < 600) { guard(); return; }
         if (window.__ssAtTop) { history.back(); return; }
         window.__ssHomeUp++; guard();

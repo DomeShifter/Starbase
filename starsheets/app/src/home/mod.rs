@@ -2332,13 +2332,14 @@ impl Home {
     #[cfg(target_arch = "wasm32")]
     fn switch_workspace_url(&mut self, ctx: &egui::Context, next: header::Workspace, push: bool) {
         use header::Workspace;
-        appurl::write(next.slug(), push);
+        // Photos without a reachable library cannot open: write no address for a page not shown.
         let root = if next == Workspace::Photos {
             let Some(root) = self.photos_root() else { return };
             Some(root.to_string())
         } else {
             None
         };
+        appurl::write(next.slug(), push);
         self.search.clear();
         self.photos.set_on(&self.store, root.is_some());
         if let Some(root) = root {
@@ -2363,37 +2364,36 @@ impl Home {
         {
             self.navigate(View::Mine(root));
         }
+        // Each app starts its own Back/Forward through folders: going back to the app before is the
+        // browser's entry (one per switch). Left over, index.html saw "not at the top" and pushed a
+        // second entry for the same switch, and its Back then went to a folder view of the old app.
+        self.back.clear();
+        self.forward.clear();
+        // Said at once, not next frame: index.html's 300 ms timer must not push a guard in between.
+        if let Some(w) = web_sys::window() {
+            let _ = js_sys::Reflect::set(&w, &"__ssAtTop".into(), &true.into());
+        }
         ctx.request_repaint();
     }
 
-    /// The app now showing (card 295).
-    #[cfg(target_arch = "wasm32")]
-    fn current_workspace(&self) -> header::Workspace {
-        use header::Workspace;
-        if self.kanban.is_some() {
-            Workspace::Kanban
-        } else if self.notes.is_some() {
-            Workspace::Notes
-        } else if self.photos.on {
-            Workspace::Photos
-        } else if let Some(View::Kind(kind)) = self.view {
-            Workspace::of_kind(kind).unwrap_or(Workspace::Drive)
-        } else {
-            Workspace::Drive
-        }
-    }
-
-    /// Back/Forward: show the app the address now names (card 295).
+    /// Back/Forward: show the app the address now names (card 295). Compared with the app whose
+    /// address was written last, not with the page's view: a folder opened inside an app is still
+    /// that app, and Back through its folders (index.html's guard) must not switch app.
     #[cfg(target_arch = "wasm32")]
     fn follow_app_history(&mut self, ctx: &egui::Context) {
         if !appurl::take_popped() || self.view.is_none() {
             return;
         }
-        let slug = appurl::app_for_query(&appurl::current_search()).unwrap_or_else(|| "drive".into());
-        if let Some(next) = header::Workspace::of_slug(&slug)
-            && next != self.current_workspace()
-        {
+        let shown = appurl::shown();
+        let Some(slug) = appurl::app_after_pop(&shown, &appurl::current_search()) else { return };
+        if let Some(next) = header::Workspace::of_slug(&slug) {
             self.switch_workspace_url(ctx, next, false);
+        }
+        // The app could not open (Photos with its library unavailable): the address goes back to the
+        // app still on screen, so it never names a page that is not shown.
+        if appurl::shown() != slug {
+            let on_screen = if shown.is_empty() { "drive" } else { shown.as_str() };
+            appurl::write(on_screen, false);
         }
     }
 
