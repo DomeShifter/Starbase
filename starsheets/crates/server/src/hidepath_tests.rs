@@ -556,5 +556,7 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
         hit("POST", &format!("/api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original)), vec![]).await;
     }
     hit("GET", "/api/files", vec![]).await;
-    assert!(seen >= 40, "the sweep asked {seen} routes");
+    // Every unconditional call above (34: lists, move, lazy, upload, the 21-route table, two
+    // batches, delete, two bins, the last list); batch polls and the restore come on top.
+    assert!(seen >= 34, "the sweep asked {seen} routes");
 }
