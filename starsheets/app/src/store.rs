@@ -39,6 +39,13 @@ pub(crate) type Answer = Result<(u16, Vec<u8>), String>;
 pub(crate) type PickedFolder = Vec<(String, Vec<u8>)>;
 pub(crate) type Done = Box<dyn FnOnce(Answer)>;
 
+/// `?a=1&new=doc&dir=X` without `key`: `?a=1&dir=X` ("" when nothing is left).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn without_param(search: &str, key: &str) -> String {
+    let kept: Vec<&str> = search.trim_start_matches('?').split('&').filter(|p| !p.is_empty() && p.split('=').next() != Some(key)).collect();
+    if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) }
+}
+
 pub(crate) trait Store {
     /// One call to the files API, `url` relative to the app (`api/files?…`).
     fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done);
@@ -54,6 +61,11 @@ pub(crate) trait Store {
     /// Opens a file just made from a template. On the web the new tab asks the server to remove
     /// it again when closed without a change (`fresh` = the version it was created with).
     fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
+        self.open(id, name)
+    }
+    /// Opens a file just made with the New popup from Drive or an app home (card 293 Q5): on the
+    /// web in this same tab, so Back returns to Drive; elsewhere as [`Store::open`].
+    fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
         self.open(id, name)
     }
     /// Starts a new spreadsheet, or a new document, saved in `folder`.
@@ -99,6 +111,11 @@ pub(crate) trait Store {
     /// File › New from a template…).
     fn start_templates(&self) -> bool {
         false
+    }
+    /// The New popup to open at once (`?new=<doc|sheet|slides>` on the web, card 293), taken
+    /// from the address so Back or a reload never opens it again.
+    fn start_new(&self) -> Option<String> {
+        None
     }
     /// Whether presentations can be made here ("New presentation"): in the browser, and on the
     /// desktop with Starbase Slides beside the Drive.
@@ -368,6 +385,24 @@ impl Store for ServerStore {
     fn start_app(&self) -> Option<String> {
         let search = web_sys::window()?.location().search().ok()?;
         web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("app").filter(|d| !d.is_empty())
+    }
+
+    fn start_new(&self) -> Option<String> {
+        let w = web_sys::window()?;
+        let search = w.location().search().ok()?;
+        let kind = web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("new").filter(|k| !k.is_empty())?;
+        let path = w.location().pathname().unwrap_or_else(|_| "/".into());
+        if let Ok(h) = w.history() {
+            let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("{path}{}", without_param(&search, "new"))));
+        }
+        Some(kind)
+    }
+
+    fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().set_href(&crate::files::file_url(id, name));
+        }
+        Ok(())
     }
 
     fn start_templates(&self) -> bool {

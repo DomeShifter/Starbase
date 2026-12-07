@@ -214,16 +214,13 @@ impl Home {
                 let here = self.here();
                 let Some(into) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else { return };
                 if house::menu_row(ui, Some("note_add"), "New spreadsheet", "", true) {
-                    self.new_file(&into, false);
+                    self.open_new(ui.ctx(), NewKind::Spreadsheet, &into);
                 }
                 if house::menu_row(ui, Some("description"), "New document", "", true) {
-                    self.new_file(&into, true);
+                    self.open_new(ui.ctx(), NewKind::Document, &into);
                 }
-                if self.store.has_slides()
-                    && house::menu_row(ui, Some("slideshow"), "New presentation", "", true)
-                    && let Err(e) = self.store.new_presentation(&into)
-                {
-                    self.error = Some(e);
+                if self.store.has_slides() && house::menu_row(ui, Some("slideshow"), "New presentation", "", true) {
+                    self.open_new(ui.ctx(), NewKind::Presentation, &into);
                 }
                 if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
                     if here.is_none() {
@@ -706,7 +703,7 @@ impl Home {
         if out.new
             && let Some(View::Kind(kind)) = self.view
         {
-            self.kind_new(kind);
+            self.kind_new(&ctx, kind);
         }
         if out.back {
             self.go_back();
@@ -1433,18 +1430,17 @@ impl Home {
     /// The top of a file-type page (app selector, card 68): a button that makes a new file of this
     /// type in My files; the list below holds every one I can open, newest first.
     /// An app home's New pill was pressed: make one in My files.
-    fn kind_new(&mut self, kind: &'static str) {
+    /// Card 293: documents, spreadsheets and presentations through the shared New popup.
+    fn kind_new(&mut self, ctx: &egui::Context, kind: &'static str) {
         let Some(root) = self.mine_root().map(str::to_string) else { return };
         match kind {
-            "sheet" => self.new_file(&root, false),
-            "doc" => self.new_file(&root, true),
             #[cfg(target_arch = "wasm32")]
             "board" => self.new_kanban(&root),
             #[cfg(not(target_arch = "wasm32"))]
             "board" => {}
             _ => {
-                if let Err(e) = self.store.new_presentation(&root) {
-                    self.error = Some(e);
+                if let Some(k) = super::newfile::kind_of(kind) {
+                    self.open_new(ctx, k, &root);
                 }
             }
         }
