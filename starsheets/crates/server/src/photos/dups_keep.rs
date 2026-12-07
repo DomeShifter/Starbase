@@ -338,7 +338,8 @@ pub(super) fn exact_group(a: &App, me: Option<&auth::User>, keep: &str, v: &Valu
         svc.with_db(|ix| ix.get(&path).ok().flatten()).and_then(|r| r.hash)
     };
     let Some(kept) = hash(keep) else { return false };
-    let others: Vec<&str> = v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES).collect();
+    let others: Vec<&str> =
+        v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES).collect();
     !others.is_empty() && others.iter().all(|id| hash(id).as_ref() == Some(&kept))
 }
 

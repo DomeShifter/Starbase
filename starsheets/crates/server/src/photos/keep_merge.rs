@@ -525,7 +525,9 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         "undo" => undo_now(a, me.as_ref(), &keep, &v),
         "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
         // An Exact group gets the server's byte proof whether or not the client says `exact` (L1).
-        _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v),
+        _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
+            super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v)
+        }
         _ => keep_now(a, me.as_ref(), &keep, &v),
     })
     .await
