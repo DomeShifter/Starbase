@@ -69,6 +69,7 @@ mod localstore;
 mod menuactions;
 mod merge;
 mod messages;
+mod moving;
 mod namespanel;
 #[cfg(not(target_arch = "wasm32"))]
 mod native;

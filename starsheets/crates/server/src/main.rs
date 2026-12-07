@@ -1646,7 +1646,12 @@ async fn gate(
                     }
                     (["sharing"], "GET") => {
                         need(role, Role::View)?;
-                        return Err(send_json(&sharing::describe(store, Item::File(id), &path, role), 200));
+                        let mut reply = sharing::describe(store, Item::File(id), &path, role);
+                        // Card 177 B4: a file inside a folder being moved: editors pause and say so.
+                        if store.moving_to(&path).is_some() {
+                            reply["moving"] = json!(true);
+                        }
+                        return Err(send_json(&reply, 200));
                     }
                     // "@Name" in a comment: the people named who may open the file get a marker.
                     (["mentions"], "POST") => {
