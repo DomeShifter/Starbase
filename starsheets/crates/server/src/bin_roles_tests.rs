@@ -325,7 +325,7 @@ async fn a_co_editor_never_sees_the_owners_other_bin_items_or_the_folders_above(
     let w = world().await;
     let shared = format!("ann/{MARK}/Shared");
     let theirs = w.upload(&w.ann, &shared, "Theirs.txt", b"t").await;
-    let secret = w.upload(&w.ann, &format!("ann/Own"), &format!("{OTHER}.txt"), b"s").await;
+    let secret = w.upload(&w.ann, "ann/Own", &format!("{OTHER}.txt"), b"s").await;
     let annshared = w.upload(&w.ann, &shared, "AnnBinned.txt", b"a").await;
     bin_it(&w, &w.ann, &secret).await;
     bin_it(&w, &w.ann, &annshared).await;
