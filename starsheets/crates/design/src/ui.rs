@@ -321,7 +321,7 @@ impl Pill {
 
     /// The width this button will take in `ui` (to decide whether a row of buttons still fits).
     pub fn width(&self, ui: &Ui) -> f32 {
-        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
+        let font = self.font.clone().unwrap_or_else(|| ui_font(ui.style(), text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let icon = if self.icon.is_some() || self.painted.is_some() { ICON_SIZE + space::XS } else { 0.0 };
@@ -331,7 +331,7 @@ impl Pill {
 
 impl egui::Widget for Pill {
     fn ui(self, ui: &mut Ui) -> Response {
-        let font = self.font.clone().unwrap_or_else(|| egui::FontId::proportional(text::BODY));
+        let font = self.font.clone().unwrap_or_else(|| ui_font(ui.style(), text::BODY));
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let width = self.width(ui);
@@ -406,7 +406,7 @@ fn framed_field_icon(
         .show(ui, |ui| {
             ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
             if icon.is_none() && paint.is_none() {
-                return named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, look, hint)), hint);
+                return named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, ui_font(ui.style(), font).family, look, hint)), hint);
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
@@ -416,7 +416,7 @@ fn framed_field_icon(
                     let (r, _) = ui.allocate_exact_size(vec2(ICON_SIZE, ICON_SIZE), Sense::hover());
                     paint(ui, r, look.dim);
                 }
-                named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, look, hint)), hint)
+                named(&ui.ctx().clone(), ui.add(edit_of(edit, id, font, ui_font(ui.style(), font).family, look, hint)), hint)
             })
             .inner
         })
@@ -431,10 +431,10 @@ fn named(ctx: &egui::Context, response: Response, hint: &str) -> Response {
     response
 }
 
-fn edit_of<'t>(edit: egui::TextEdit<'t>, id: egui::Id, font: f32, look: &Look, hint: &str) -> egui::TextEdit<'t> {
+fn edit_of<'t>(edit: egui::TextEdit<'t>, id: egui::Id, font: f32, family: egui::FontFamily, look: &Look, hint: &str) -> egui::TextEdit<'t> {
     edit.id(id)
         .frame(Frame::NONE)
-        .font(egui::FontId::proportional(font))
+        .font(egui::FontId::new(font, family))
         .text_color(look.text)
         .hint_text(RichText::new(hint).size(font).color(look.dim))
         .desired_width(f32::INFINITY)
@@ -472,7 +472,7 @@ pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<
     let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
-    let mut r = named(&ui.ctx().clone(), child.add(edit_of(edit, id, font, look, hint).margin(Margin::ZERO).desired_width(inner.width())), hint);
+    let mut r = named(&ui.ctx().clone(), child.add(edit_of(edit, id, font, ui_font(child.style(), font).family, look, hint).margin(Margin::ZERO).desired_width(inner.width())), hint);
     r.rect = rect;
     r.interact_rect = rect;
     r
@@ -538,7 +538,7 @@ pub fn segmented_dots(
     chosen: usize,
     widths: &[f32],
 ) -> (Option<usize>, Vec<Response>) {
-    let font = egui::FontId::proportional(text::BODY);
+    let font = ui_font(ui.style(), text::BODY);
     let dot = |i: usize| dots.get(i).copied().flatten();
     let extra = |i: usize| if dot(i).is_some() { SEGMENT_DOT + space::XS + 2.0 } else { 0.0 };
     let galleys: Vec<_> = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), look.text)).collect();
@@ -618,7 +618,7 @@ pub fn share_pill_width_opt(ui: &Ui, access: &str, word: bool) -> f32 {
 
 /// The least width of each half of a [`share_pill`]: the Share half, then the access half.
 fn share_pill_parts_opt(ui: &Ui, access: &str, word: bool) -> (f32, f32) {
-    let font = egui::FontId::proportional(text::BODY);
+    let font = ui_font(ui.style(), text::BODY);
     let w = |t: &str| ui.painter().layout_no_wrap(t.to_string(), font.clone(), Color32::WHITE).size().x + ICON_SIZE + space::XS + 2.0 * space::L;
     (if word { w(SHARE_WORD) } else { ICON_SIZE + 2.0 * space::M }, w(access))
 }
@@ -657,7 +657,7 @@ pub fn share_pill_opt(
     let (rect, _) = ui.allocate_exact_size(vec2(ws + wa, size::BUTTON_HEIGHT), Sense::hover());
     let live = can_share && ui.is_enabled();
     let r = radius::BUTTON;
-    let font = egui::FontId::proportional(text::BODY);
+    let font = ui_font(ui.style(), text::BODY);
     let parts = [
         (
             egui::Rect::from_min_size(rect.min, vec2(ws, rect.height())),
@@ -740,12 +740,12 @@ pub fn list_row(ui: &mut Ui, look: &Look, label: &str, detail: Option<&str>, sel
             let y = rect.bottom() - 0.5;
             painter.hline((rect.left() + space::L)..=(rect.right() - space::L), y, Stroke::new(1.0, look.edge.gamma_multiply(0.6)));
         }
-        let font = egui::FontId::proportional(text::BODY);
+        let font = ui_font(ui.style(), text::BODY);
         let left = rect.left_center() + vec2(space::L, 0.0);
         painter.text(left, egui::Align2::LEFT_CENTER, label, font, look.text);
         if let Some(detail) = detail {
             let right = rect.right_center() - vec2(space::L, 0.0);
-            painter.text(right, egui::Align2::RIGHT_CENTER, detail, egui::FontId::proportional(text::NOTE), look.dim);
+            painter.text(right, egui::Align2::RIGHT_CENTER, detail, ui_font(ui.style(), text::NOTE), look.dim);
         }
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -829,7 +829,7 @@ pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
     }
     let text_x = x + 46.0;
     let right = rect.right() - 10.0;
-    let small = egui::FontId::proportional(text::NOTE);
+    let small = ui_font(ui.style(), text::NOTE);
     let mut end = right;
     if let Some(c) = row.count {
         let g = painter.layout_no_wrap(c.to_owned(), small.clone(), look.dim);
@@ -853,7 +853,7 @@ pub fn side_row(ui: &mut Ui, look: &Look, row: SideRow<'_>) -> SideRowOut {
         painter.galley(egui::pos2(end, name_y - g.size().y / 2.0), g, colour);
         end -= 8.0;
     }
-    let (g, cut) = one_line(&painter, row.name, egui::FontId::proportional(text::BODY), name_colour, end - text_x);
+    let (g, cut) = one_line(&painter, row.name, ui_font(ui.style(), text::BODY), name_colour, end - text_x);
     painter.galley(egui::pos2(text_x, name_y - g.size().y / 2.0), g, name_colour);
     if let Some(sub) = row.sub {
         let (g, _) = one_line(&painter, sub, small, look.dim, right - text_x);
@@ -915,7 +915,7 @@ pub const SIDE_HEAD_H: f32 = 28.0;
 /// the right end of the row (returned, so the app can hang its action on it).
 pub fn side_heading(ui: &mut Ui, look: &Look, word: &str, add: Option<egui::Image<'_>>) -> Option<Response> {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), SIDE_HEAD_H), Sense::hover());
-    let font = egui::FontId::proportional(text::NOTE);
+    let font = ui_font(ui.style(), text::NOTE);
     let g = ui.painter().layout_no_wrap(word.to_string(), font, look.dim);
     ui.painter().galley(egui::pos2(rect.left() + 18.0, rect.center().y - g.size().y / 2.0), g, look.dim);
     let img = add?;
@@ -949,7 +949,7 @@ pub const SIDE_TOP_ICON: f32 = 18.0;
 pub fn side_top_button(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, word: &str) -> Response {
     ui.add_space(2.0);
     let enabled = ui.is_enabled();
-    let font = egui::FontId::proportional(text::BODY);
+    let font = ui_font(ui.style(), text::BODY);
     let galley = ui.painter().layout_no_wrap(word.to_string(), font, look.text);
     let icon_w = if icon.is_some() { SIDE_TOP_ICON + space::S } else { 0.0 };
     let width = 20.0 + icon_w + galley.size().x + 20.0;
@@ -1138,7 +1138,7 @@ fn status_body(ui: &mut Ui, look: &Look, icon: Option<impl FnOnce(&mut Ui)>, hea
 
 /// How wide a [`Pill`] lays out: its text plus padding, at least [`BUTTON_MIN_WIDTH`].
 fn pill_width(ui: &Ui, p: &Pill) -> f32 {
-    let w = ui.painter().layout_no_wrap(p.label.clone(), egui::FontId::proportional(text::BODY), Color32::WHITE).size().x;
+    let w = ui.painter().layout_no_wrap(p.label.clone(), ui_font(ui.style(), text::BODY), Color32::WHITE).size().x;
     (w + 2.0 * space::L).max(BUTTON_MIN_WIDTH).max(p.min.map_or(0.0, |m| m.x))
 }
 
@@ -1178,6 +1178,79 @@ pub fn dropdown_button(look: &Look, icon: Option<egui::Image<'static>>, label: &
 /// The arrow [`dropdown_button`] ends with.
 pub const DROPDOWN_ARROW: &str = "\u{25be}";
 
+// ---------------------------------------------------------------- shared text and tick box (card 294)
+
+/// The proportional font at `size` for a shared widget: the design crate's own face inside a window
+/// that asked for it with [`shared_style`], the app's proportional font everywhere else.
+pub fn ui_font(style: &egui::Style, size: f32) -> egui::FontId {
+    match &style.override_font_id {
+        Some(f) => egui::FontId::new(size, f.family.clone()),
+        None => egui::FontId::proportional(size),
+    }
+}
+
+/// Makes `ui` draw the same in every app (card 294): every text in the design crate's face
+/// ([`crate::header::FAMILY`], Roboto) at egui's standard text sizes, and egui's standard spacing
+/// (icon and control sizes), whatever font and style the app installed (Docs and Slides install
+/// Inter as their proportional font). The Share window looked different in Docs than in Drive and
+/// Photos because it inherited these. Colours still come from the app's theme.
+pub fn shared_style(ui: &mut Ui) {
+    let f = crate::header::font(ui.ctx(), text::BODY);
+    let st = ui.style_mut();
+    st.text_styles = egui::Style::default().text_styles;
+    for id in st.text_styles.values_mut() {
+        if id.family == egui::FontFamily::Proportional {
+            id.family = f.family.clone();
+        }
+    }
+    st.override_font_id = Some(f);
+    st.spacing = egui::style::Spacing::default();
+}
+
+/// The side of [`tick_box`]'s square.
+pub const TICK_SIZE: f32 = 16.0;
+
+/// The one tick box of the shared windows (card 294): a rounded square outlined in [`Look::edge`],
+/// filled with [`Look::accent`] and an [`Look::on_accent`] tick when on, the label after it. Painted
+/// here from the Look, never by `egui::Checkbox`, so no app's own egui style changes it. An empty
+/// `label` gives the square alone (name it with `widget_info` afterwards).
+pub fn tick_box(ui: &mut Ui, look: &Look, on: &mut bool, label: impl Into<egui::WidgetText>) -> Response {
+    let label: egui::WidgetText = label.into();
+    let galley = (!label.is_empty()).then(|| label.into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body));
+    let gap = if galley.is_some() { space::S } else { 0.0 };
+    let w = TICK_SIZE + gap + galley.as_ref().map_or(0.0, |g| g.size().x);
+    let h = TICK_SIZE.max(galley.as_ref().map_or(0.0, |g| g.size().y));
+    let (rect, mut r) = ui.allocate_exact_size(vec2(w, h), Sense::click());
+    if r.clicked() {
+        *on = !*on;
+        r.mark_changed();
+    }
+    let (enabled, checked) = (ui.is_enabled(), *on);
+    let words = galley.as_ref().map_or(String::new(), |g| g.text().to_string());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, enabled, checked, &words));
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let square = Rect::from_min_size(egui::pos2(rect.min.x, rect.center().y - TICK_SIZE / 2.0), vec2(TICK_SIZE, TICK_SIZE));
+        let fade = |c: Color32| if enabled { c } else { c.gamma_multiply(0.5) };
+        let corner = CornerRadius::same(3);
+        if checked {
+            p.rect_filled(square, corner, fade(look.accent));
+            let s = Stroke::new(2.0, fade(look.on_accent));
+            let (a, b, c) = (square.lerp_inside(vec2(0.22, 0.52)), square.lerp_inside(vec2(0.42, 0.72)), square.lerp_inside(vec2(0.78, 0.30)));
+            p.line_segment([a, b], s);
+            p.line_segment([b, c], s);
+        } else {
+            let edge = if r.hovered() && enabled { look.accent } else { look.dim };
+            p.rect_stroke(square, corner, Stroke::new(1.5, fade(edge)), egui::StrokeKind::Inside);
+        }
+        if let Some(g) = galley {
+            let at = egui::pos2(square.max.x + gap, rect.center().y - g.size().y / 2.0);
+            p.galley(at, g, fade(look.text));
+        }
+    }
+    r
+}
+
 // ---------------------------------------------------------------- menus (guide section 8)
 
 /// Sets a menu's `Ui` up the guide's way: flat full-width rows [`MENU_INSET`] from the sides,
@@ -1213,7 +1286,7 @@ fn row(ui: &mut Ui, look: &Look, icon: Option<egui::Image<'_>>, label: &str, key
     // and the whole name shows on hover.
     let b = b.wrap_mode(egui::TextWrapMode::Truncate);
     let room = ui.available_width() - 2.0 * MENU_INSET - if has_icon { ICON_SIZE + 14.0 } else { 0.0 };
-    let full = ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(text::BODY), colour).size().x;
+    let full = ui.painter().layout_no_wrap(label.to_owned(), ui_font(ui.style(), text::BODY), colour).size().x;
     // The shortcut column: grey, at the right edge of the row.
     let b = if keys.is_empty() { b } else { b.shortcut_text(RichText::new(keys).size(text::NOTE).color(look.dim)) };
     let r = ui.add_enabled(enabled, b.min_size(vec2(ui.available_width(), MENU_ROW_HEIGHT)));
@@ -1654,7 +1727,7 @@ pub fn dialog_footer_rich(
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             let mut job = egui::text::LayoutJob::default();
-            let plain = egui::FontId::proportional(text::NOTE);
+            let plain = ui_font(ui.style(), text::NOTE);
             for (i, part) in note.iter().enumerate() {
                 if part.is_empty() {
                     continue;
@@ -2125,7 +2198,7 @@ pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
         rect.center(),
         egui::Align2::CENTER_CENTER,
         crate::people::initial(name),
-        egui::FontId::proportional(size * 0.5),
+        ui_font(ui.style(), size * 0.5),
         rgb(crate::people::INITIALS),
     );
     let label = format!("Avatar {name}");
@@ -2201,8 +2274,8 @@ pub fn drill_row(ui: &mut Ui, look: &Look, icon: fn(&Ui, Rect, Color32), label: 
         icon(ui, Rect::from_center_size(egui::pos2(x + ICON_SIZE / 2.0, rect.center().y), vec2(ICON_SIZE, ICON_SIZE) * 0.8), look.dim);
         let tx = x + ICON_SIZE + space::S;
         let p = ui.painter();
-        p.text(egui::pos2(tx, rect.center().y - 1.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(text::BODY), look.text);
-        p.text(egui::pos2(tx, rect.center().y + 1.0), egui::Align2::LEFT_TOP, sub, egui::FontId::proportional(text::NOTE), look.dim);
+        p.text(egui::pos2(tx, rect.center().y - 1.0), egui::Align2::LEFT_BOTTOM, label, ui_font(ui.style(), text::BODY), look.text);
+        p.text(egui::pos2(tx, rect.center().y + 1.0), egui::Align2::LEFT_TOP, sub, ui_font(ui.style(), text::NOTE), look.dim);
         let c = Rect::from_center_size(egui::pos2(rect.right() - space::S - 7.0, rect.center().y), vec2(14.0, 14.0));
         if open {
             chevron(ui, c, look.dim);
