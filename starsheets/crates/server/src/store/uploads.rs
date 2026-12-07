@@ -362,8 +362,12 @@ impl Store {
             (2, "GET") => {
                 let mut list: Vec<Value> = Vec::new();
                 for (u, _) in self.all_uploads() {
-                    // (Also one another tab is still sending: right after a reload that is this
-                    // page's old self; Cancel and Resume then wait for its lease, see `busy_tab`.)
+                    // Card 314: a part another open tab sent to within the lease is that tab's live
+                    // upload, not one waiting to resume: leave it out (the same rule as `busy_tab`;
+                    // it shows once the lease has lapsed).
+                    if held_by_other(&u, tab) {
+                        continue;
+                    }
                     if u.who != who || u.placed.is_some() {
                         continue;
                     }
