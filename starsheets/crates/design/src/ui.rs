@@ -45,7 +45,10 @@ mod info_card;
 pub mod inline_message;
 pub use inline_message::{MessageTone, inline_message, warning_colour};
 pub mod job_bar;
-pub use job_bar::{BigKind, JobBar, JobBarOut, JobKind, JobState, big_move_failure, big_move_words, gb_words, job_bar, job_bar_width, job_words};
+pub use job_bar::{
+    BigKind, JobBar, JobBarOut, JobKind, JobRow, JobState, big_move_failure, big_move_words, big_moves_bar, big_row_words, gb_words, job_bar,
+    job_bar_width, job_words,
+};
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;
