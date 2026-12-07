@@ -649,6 +649,8 @@ mod lookalike_route_tests;
 mod people_merge_tests;
 #[path = "people_page_tests.rs"]
 mod people_page_tests;
+#[path = "people_progress_tests.rs"]
+mod people_progress_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
 #[path = "perf257_tests.rs"]

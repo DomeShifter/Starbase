@@ -102,7 +102,10 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
     let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let owner = !app.auth || me.as_ref().is_some_and(|u| u.owner);
     let r = match (p[1].as_str(), m, p.len()) {
-        ("faces", "GET", 2) => blocking(app, move |a| Ok(state(a, owner))).await,
+        ("faces", "GET", 2) => {
+            let me = me.clone();
+            blocking(app, move |a| Ok(state_for(a, &me, owner))).await
+        }
         ("faces", "POST", 2) => blocking(app, move |a| toggle(a, owner, &b)).await,
         ("faces", "POST", 3) if p[2] == "delete" => {
             let me = me.clone();
@@ -199,6 +202,29 @@ fn state(a: &App, owner: bool) -> Value {
     let eta = s.ml.bg.per_minute(super::progress::Kind::Faces).and_then(|r| super::progress::minutes_left(left, r));
     v["progress"]["eta"] = json!(eta.map(super::progress::round_eta));
     v
+}
+
+/// [`state`] with the progress counted over the pictures `me` may see (card 245): another
+/// account's library never shows in the numbers.
+fn state_for(a: &App, me: &Option<auth::User>, owner: bool) -> Value {
+    let mut v = state(a, owner);
+    if let Some(s) = service(&a.store) {
+        let vis = visible(a, &s, me);
+        let model = crate::mounts::face_model(&a.store, me.as_ref(), s.face_model());
+        scope_progress(&s, &model, &vis, &mut v);
+    }
+    v
+}
+
+/// Replaces `v["progress"]` with the counts over the thumbnails in `vis` only.
+fn scope_progress(s: &super::Photos, model: &str, vis: &Vis, v: &mut Value) {
+    let thumbs = vis.keys().cloned().collect();
+    let Ok((done, all, found, rechecked)) = s.with_db(|ix| faces::progress_in(ix, model, &thumbs)) else { return };
+    v["progress"] = json!({"done": done, "all": all, "faces": found, "recheck": {"done": rechecked, "all": done}});
+    // The time left, from the same rate as the Photos home line (card 194).
+    let left = if done < all { all - done } else { done - rechecked };
+    let eta = s.ml.bg.per_minute(super::progress::Kind::Faces).and_then(|r| super::progress::minutes_left(left, r));
+    v["progress"]["eta"] = json!(eta.map(super::progress::round_eta));
 }
 
 fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
@@ -366,16 +392,7 @@ fn list(a: &App, me: Option<auth::User>, owner: bool, want: usize, qwant: usize)
         v_marks.push((key, list));
     }
     let mut v = state(a, owner);
-    if model.contains(':') {
-        let thumbs = vis.keys().cloned().collect();
-        let (done, all, found, rechecked) =
-            s.with_db(|ix| faces::progress_in(ix, &model, &thumbs)).map_err(|_| error(500, "couldn't count the faces"))?;
-        v["progress"] = json!({"done": done, "all": all, "faces": found, "recheck": {"done": rechecked, "all": done}});
-        // The time left, from the same rate as the Photos home line (card 194).
-        let left = if done < all { all - done } else { done - rechecked };
-        let eta = s.ml.bg.per_minute(super::progress::Kind::Faces).and_then(|r| super::progress::minutes_left(left, r));
-        v["progress"]["eta"] = json!(eta.map(super::progress::round_eta));
-    }
+    scope_progress(&s, &model, &vis, &mut v);
     for (key, mut list) in v_marks {
         v[format!("{key}_count")] = json!(list.len());
         list.truncate(MAX_MARKED);
