@@ -18,6 +18,8 @@ mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
+#[cfg(test)]
+mod binpurge_route_tests;
 mod changesource;
 mod commenting;
 mod compress;
@@ -812,6 +814,28 @@ async fn accounts(
             }
             let v = tokio::task::spawn_blocking(move || linkpreview::preview(&url)).await.unwrap_or_else(|_| json!({ "state": "none" }));
             send_json(&v, 200)
+        }
+        // The hourly Bin clean-up (card 148 step 0), owner only: GET its state (`paused` after a
+        // clock jump, `now` = server time), POST resumes it. Settings > Storage shows these in a later step.
+        (["bin-purge"], "GET" | "POST") => {
+            if me.as_ref().is_none_or(|u| !u.owner) {
+                return Some(error(403, "Only the owner can do that."));
+            }
+            let posting = m == "POST";
+            let r = blocking(app, move |app| {
+                let st = if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) };
+                // The server's own time, shown next to Resume (a clock still wrong is visible).
+                st.map(|mut st| {
+                    st.insert("now".into(), json!(store::now() as i64));
+                    st
+                })
+            })
+            .await;
+            match r {
+                Some(Ok(st)) => send_json(&Value::Object(st), 200),
+                Some(Err(e)) => error(500, &e.to_string()),
+                None => error(500, "server error"),
+            }
         }
         (["signup", "settings"], "GET" | "POST") => {
             if me.as_ref().is_none_or(|u| !u.owner) {
@@ -2184,6 +2208,23 @@ fn backup_unchanged(base: &Path, if_match: &Option<String>) -> Result<(), (u16, 
     }
 }
 
+/// Card 148 step 0: the Bin clean-up, once an hour (first at start-up), on its own thread so its
+/// idle disk priority never sticks to a shared worker. Each run is logged.
+async fn bin_purge_schedule(app: Shared) {
+    let mut tick = tokio::time::interval(store::purge::PURGE_EVERY);
+    loop {
+        tick.tick().await;
+        let app2 = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let run = app2.store.purge_bins(store::now() as i64);
+            if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
+                log::note(&app2.store, &run.summary());
+            }
+        })
+        .await;
+    }
+}
+
 /// Checks once a minute whether a scheduled backup is due (backup::due) and makes it.
 async fn backup_schedule(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -3153,6 +3194,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             };
             return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
         }
+        // The Bin page: its bins (server folders may be slow shares) are listed before the store
+        // lock, with a time limit per share, so a hung share never holds up everyone's files.
+        if m == "GET"
+            && p.len() == 1
+            && p[0] == "bin"
+            && let Some(listing) = app2.store.bin_page_listing(&q)
+        {
+            let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
+            return app2.store.bin_page(&q, listing);
+        }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
     })
@@ -3473,6 +3524,7 @@ async fn serve() {
     }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
+    tokio::spawn(bin_purge_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).
     {
@@ -5453,6 +5505,15 @@ mod tests {
             let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
+        // Baseline: the same list with no job running. A busy build machine slows every request, so
+        // the bound below scales with how slow this machine is right now (a fixed 1.5 s bound failed
+        // at 1.6 s under load on unrelated branches). A list blocked for the whole job still fails.
+        let mut baseline = std::time::Duration::ZERO;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            baseline = baseline.max(t.elapsed());
+        }
         let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
         assert_eq!(started.status, 202, "{}", started.json);
         let job = started.json["job"].as_str().unwrap().to_string();
@@ -5470,7 +5531,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(during >= 2, "the list was asked while the job ran ({during} times)");
-        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+        let bound = std::time::Duration::from_millis(1500).max(baseline * 8);
+        assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
     }
 
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.

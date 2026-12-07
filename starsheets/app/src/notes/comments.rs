@@ -276,9 +276,9 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
         starbase_design::ui::avatar(ui, name, &starbase_design::ui::account_css(author), AVATAR);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new(name).size(house::BODY).strong().color(theme::TEXT));
+            ui.label(RichText::new(name).size(house::BODY).strong().color(theme::text()));
             if let Some(t) = tag {
-                ui.label(RichText::new(t).size(house::NOTE).color(theme::TEXT_DIM));
+                ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
             }
         });
         if !controls {
@@ -286,7 +286,7 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let more = ui
-                .add(egui::Button::new(RichText::new("⋮").size(18.0).color(theme::TEXT_DIM)).frame_when_inactive(false))
+                .add(egui::Button::new(RichText::new("⋮").size(18.0).color(theme::text_dim())).frame_when_inactive(false))
                 .on_hover_text("More options");
             egui::Popup::menu(&more).id(egui::Id::unique("starsheets_comment_more")).show(|ui| {
                 crate::shell::menu_style_width(ui, 160.0);
@@ -309,7 +309,7 @@ fn header(ui: &mut Ui, author: &str, tag: Option<&str>, controls: bool) -> (bool
 
 /// An entry's text.
 fn body(ui: &mut Ui, text: &str) {
-    ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::TEXT)).wrap().selectable(true));
+    ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::text())).wrap().selectable(true));
 }
 
 #[cfg(test)]

@@ -235,7 +235,7 @@ impl Home {
                             if current == Some(*c) {
                                 p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::text()));
                             } else if resp.hovered() {
-                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::DIVIDER));
+                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::divider()));
                             }
                             if resp.on_hover_text(*name).clicked() {
                                 pick = Some(Some(*c));
@@ -538,6 +538,12 @@ impl Home {
             }
         }
         tops
+    }
+
+    /// The folders inside `full` for the New popup's Save in picker (card 293), and why `full`
+    /// itself can't be used (a folder I can only view).
+    pub(super) fn new_folders(&self, full: &str) -> (Vec<crate::folderpick::Folder>, Option<String>) {
+        move_folders(&self.folders, full, &[], false, |p| self.drive_path(p))
     }
 
     /// The folder an item is in now (from Drive's latest list).

@@ -60,10 +60,10 @@ fn keys_text(keys: &str) -> String {
 fn key_row(ui: &mut Ui, label: &str, keys: &str) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), house::ROW_HEIGHT), egui::Sense::hover());
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)), |ui| {
-        ui.label(RichText::new(label).size(house::BODY).color(theme::TEXT));
+        ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(house::S);
-            ui.label(RichText::new(keys_text(keys)).size(house::BODY).color(theme::TEXT_DIM));
+            ui.label(RichText::new(keys_text(keys)).size(house::BODY).color(theme::text_dim()));
         });
     });
 }
@@ -151,7 +151,7 @@ impl Help {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, (menu, rows)) in list.iter().enumerate() {
                     ui.add_space(if i > 0 { house::L } else { house::XS });
-                    ui.label(RichText::new(menu).font(gridcraft_ui_egui::theme::ui_bold(house::BODY + 2.0)).color(theme::TEXT));
+                    ui.label(RichText::new(menu).font(gridcraft_ui_egui::theme::ui_bold(house::BODY + 2.0)).color(theme::text()));
                     ui.add_space(house::XS);
                     for (label, keys) in rows {
                         key_row(ui, label, keys);
