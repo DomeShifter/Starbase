@@ -650,6 +650,30 @@ pub(crate) mod job_test {
     pub(crate) use super::transfer::tests::{MOVE_KILL_POINTS, move_as_job, move_killed_at, pause_next, resume_job, wait_job, wait_job_copying};
 }
 
+/// Tests through the HTTP routes (other threads, so not a thread-local): these Bin items count
+/// as on another disk.
+#[cfg(test)]
+static CROSS_AT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+fn lock_cross() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    CROSS_AT.lock().unwrap_or_else(|e| e.into_inner())
+}
+#[cfg(test)]
+impl Store {
+    /// Tests: `name` in `space`'s own bin is put back by copying (as from another disk), and its
+    /// record is `days` old.
+    pub(crate) fn test_old_cross_disk_bin_item(&self, space: &str, name: &str, days: i64) {
+        lock_cross().push(self.bin(space).join(name));
+        let mut bins = self.load_json(&self.bin_index_path());
+        bins[&self.bin_key(space, name)]["deleted"] = json!(now() as i64 - days * 86400);
+        self.save_json(&self.bin_index_path(), &Value::Object(bins)).unwrap();
+    }
+    /// Tests: the Bin records as saved.
+    pub(crate) fn test_bin_records(&self) -> Map<String, Value> {
+        self.load_json(&self.bin_index_path())
+    }
+}
+
 #[cfg(test)]
 fn test_grant() -> bool {
     GRANT_MOUNTS.with(std::cell::Cell::get)
@@ -663,7 +687,7 @@ fn test_grant() -> bool {
 fn same_disk(a: &Path, dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     #[cfg(test)]
-    if FORCE_CROSS.with(std::cell::Cell::get) {
+    if FORCE_CROSS.with(std::cell::Cell::get) || lock_cross().iter().any(|p| p == a) {
         return false;
     }
     match (fs::symlink_metadata(a), fs::metadata(dir)) {
@@ -3201,6 +3225,9 @@ impl Store {
             (e, _) => e,
         };
         let target = match self.back_target(space, name, bin, &info, expect, exact, foreign)? {
+            // Only the owner's own (pre-share-Bin) items are copied back; a co-editor would be told
+            // full paths in the reply and the transfer record, so never from someone else.
+            Back::Copy(..) if foreign => return Err(Bad::new(409, "That can't be put back from here.")),
             Back::Copy(folder, original) => {
                 return self.restore_by_copy(bins, &key, &info, bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
             }
@@ -3308,11 +3335,13 @@ impl Store {
     /// Puts back something in the account's own bin whose folder is on another disk (an item
     /// binned before server folders had their own Bin): the name is reserved and the record
     /// marked (with this process's id) now; the copy runs on its own thread WITHOUT the store
-    /// lock, and only the last step takes it. Answers at once with `"copying": true`.
+    /// lock, and only the last step takes it. Answers at once with `"copying": true`. The mark
+    /// goes into the caller's `bins` too, so a later save of that list in the same call (a batch
+    /// putting back the next item) keeps it.
     #[allow(clippy::too_many_arguments)]
     fn restore_by_copy(
         &self,
-        bins: &Map<String, Value>,
+        bins: &mut Map<String, Value>,
         key: &str,
         info: &Value,
         bin: &Path,
@@ -3342,9 +3371,15 @@ impl Store {
         entry["boot"] = json!(BOOT.as_str());
         entry["stage"] = json!(stage);
         entry["claim"] = json!(claim);
-        let mut bins = bins.clone();
-        bins.insert(key.to_string(), entry);
-        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        let before = bins.insert(key.to_string(), entry);
+        if let Err(e) = self.save_json(&self.bin_index_path(), &Value::Object(bins.clone())) {
+            // Not marked on disk: the caller's list must not carry the mark either.
+            match before {
+                Some(old) => bins.insert(key.to_string(), old),
+                None => bins.remove(key),
+            };
+            return Err(e.into());
+        }
         let id = format!("bin-{}", random_hex(6));
         self.save_transfer(
             &id,

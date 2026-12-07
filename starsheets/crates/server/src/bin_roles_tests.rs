@@ -425,3 +425,54 @@ async fn a_reused_account_name_gets_none_of_the_old_accounts_deletes() {
     let g = w.go(&w.ann, "GET", "/api/bin").await;
     assert_eq!((g.json[0]["name"].as_str(), g.json[0]["deleted_by"].as_str()), (Some("Old.txt"), Some("a former user")), "{}", g.json);
 }
+
+/// Review B1: a batch putting back [an old item that is copied back from another disk, a plain
+/// one] keeps the first one's "being put back" mark: while it copies, Delete forever, Empty Bin
+/// and the 30-day clean-up leave it alone; at the end both are back exactly once, with no
+/// placeholder or hidden copy left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_put_back_keeps_the_mark_of_an_item_still_copying() {
+    use crate::store::job_test::{pause_next, resume_job, wait_job};
+    let w = world().await;
+    let store = &w.app.store;
+    let old = w.upload(&w.ann, "ann/Own", "Old.txt", b"old words").await;
+    let new = w.upload(&w.ann, "ann/Own", "New.txt", b"new words").await;
+    bin_it(&w, &w.ann, &old).await;
+    bin_it(&w, &w.ann, &new).await;
+    let mut binned = names(&w.go(&w.ann, "GET", "/api/bin").await);
+    binned.sort();
+    assert_eq!(binned, ["New.txt", "Old.txt"]);
+    // Binned 40 days ago, before shares had their own Bin: it goes back by copying.
+    store.test_old_cross_disk_bin_item("ann", "Old.txt", 40);
+    pause_next(store);
+    let r = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "restore", "names": ["Old.txt", "New.txt"]})).await;
+    let res = r.json["results"].as_array().unwrap_or_else(|| panic!("{}", r.json)).clone();
+    assert_eq!((res[0]["ok"].as_bool(), res[0]["copying"].as_bool(), res[1]["ok"].as_bool()), (Some(true), Some(true), Some(true)), "{}", r.json);
+    assert!(res[1]["copying"].is_null(), "{}", r.json);
+    let job = res[0]["job"].as_str().expect("a job id").to_string();
+    // Mid-copy: the mark survived the plain put-back's save.
+    assert!(store.test_bin_records()["ann/Old.txt"].get("restoring").is_some(), "{:?}", store.test_bin_records());
+    let g = w.go(&w.ann, "GET", "/api/bin").await;
+    assert_eq!((names(&g), g.json[0]["restoring"].as_bool()), (vec!["Old.txt".to_string()], Some(true)), "{}", g.json);
+    let f = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "forget", "names": ["Old.txt"]})).await;
+    assert_eq!((f.json["results"][0]["ok"].as_bool(), f.json["results"][0]["code"].as_u64()), (Some(false), Some(409)), "{}", f.json);
+    assert_eq!(w.go(&w.ann, "DELETE", "/api/bin?name=Old.txt").await.status, 200);
+    assert_eq!(w.go(&w.ann, "DELETE", "/api/bin").await.status, 200);
+    let t = crate::store::now() as i64;
+    store.purge_bins(t - 3600);
+    let run = store.purge_bins(t);
+    assert!(!run.purged.iter().any(|p| p.contains("Old.txt")), "{run:?}");
+    assert_eq!(names(&w.go(&w.ann, "GET", "/api/bin").await), ["Old.txt"], "skipped, still there");
+    resume_job(&job);
+    assert_eq!(wait_job(store, &job)["state"], "done");
+    // Both back exactly once; nothing left in the Bin, no placeholder, no hidden copy.
+    let mut here: Vec<String> =
+        std::fs::read_dir(store.full("ann/Own")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    here.sort();
+    assert_eq!(here, ["New.txt", "Old.txt"], "no placeholder, '(restored)' copy or hidden copy");
+    assert_eq!(std::fs::read(store.full("ann/Own/Old.txt")).unwrap(), b"old words");
+    assert_eq!(std::fs::read(store.full("ann/Own/New.txt")).unwrap(), b"new words");
+    assert_eq!(w.go(&w.ann, "GET", "/api/bin").await.json, json!([]));
+    let recs = store.test_bin_records();
+    assert!(!recs.contains_key("ann/Old.txt") && !recs.contains_key("ann/New.txt"), "{recs:?}");
+}
