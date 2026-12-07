@@ -54,18 +54,18 @@ pub(crate) use photos::said;
 pub(crate) use photos::scan::ScanNow as PhotosScan;
 mod animated;
 mod commands;
+#[cfg(test)]
+mod driver;
+#[cfg(test)]
+mod new_folder_tests;
 mod panel;
+#[cfg(test)]
+mod reconnect_tests;
 mod sharing;
 mod sidebar;
 mod templates;
 #[cfg(target_arch = "wasm32")]
 mod test;
-#[cfg(test)]
-mod driver;
-#[cfg(test)]
-mod new_folder_tests;
-#[cfg(test)]
-mod reconnect_tests;
 pub(crate) mod textpreview;
 mod undo;
 mod video;
