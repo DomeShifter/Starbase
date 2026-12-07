@@ -553,7 +553,10 @@ fn the_walk_skips_shares_and_keeps_a_paused_upload() {
     fs::hard_link(&part, &second).unwrap();
     assert_eq!(store.sweep_orphan_parts(), 0);
     assert!(part.exists() && second.exists(), "paused upload kept");
-    assert_eq!(code(&put(&store, "ann", &id, 50, &[1; 50])), 201);
+    // With a second name the part is never written (data review 3, item 1): the client is told to
+    // start again, and both names keep their bytes.
+    assert_eq!(code(&put(&store, "ann", &id, 50, &[1; 50])), 410);
+    assert!(part.exists() && second.exists());
     let _ = fs::remove_dir_all(dir);
 }
 
