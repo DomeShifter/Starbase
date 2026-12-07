@@ -149,6 +149,13 @@ fn text_pairs(shapes: &[ClippedShape], base: Color32) -> Vec<(String, f32, Color
 
 /// Renders `show` in one look and returns every text pair.
 fn render(dark: bool, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, f32, Color32, Color32)> {
+    render_on(dark, None, show)
+}
+
+/// Like `render`, with the colour behind any text that has no opaque rect under it (`base`; the
+/// white sheet's cells are not an opaque rect shape, so without it such text is measured on the
+/// dark panel: the 2026-12-07 blind spot that hid the unreadable add-rows line).
+fn render_on(dark: bool, base: Option<Color32>, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, f32, Color32, Color32)> {
     let mut h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1280.0, 900.0))
         .allow_missing_glyphs()
@@ -157,7 +164,7 @@ fn render(dark: bool, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, f32, 
     crate::theme::set_photo_dark(!dark);
     crate::theme::sync_dark(&h.ctx, dark);
     h.run_steps(8);
-    let base = h.ctx.global_style().visuals.panel_fill;
+    let base = base.unwrap_or(h.ctx.global_style().visuals.panel_fill);
     let pairs = text_pairs(&h.output().shapes, base);
     drop(h);
     crate::theme::set_photo_dark(false);
@@ -209,11 +216,21 @@ fn app() -> gridcraft_ui_egui::SheetApp {
 
 /// Renders one surface in both looks; it must draw its words (0 measured = fail) and every one
 /// must pass.
-fn check(name: &str, must_show: &str, mut show: impl FnMut(&mut gridcraft_ui_egui::SheetApp, &mut egui::Ui, bool)) {
+fn check(name: &str, must_show: &str, show: impl FnMut(&mut gridcraft_ui_egui::SheetApp, &mut egui::Ui, bool)) {
+    check_on(name, must_show, None, show);
+}
+
+fn check_on(
+    name: &str,
+    must_show: &str,
+    base: Option<Color32>,
+    mut show: impl FnMut(&mut gridcraft_ui_egui::SheetApp, &mut egui::Ui, bool),
+) -> Vec<Vec<(String, f32, Color32, Color32)>> {
+    let mut all = Vec::new();
     for dark in [false, true] {
         let mut a = app();
         let mut first = true;
-        let pairs = render(dark, |ui| {
+        let pairs = render_on(dark, base, |ui| {
             show(&mut a, ui, first);
             first = false;
         });
@@ -227,7 +244,9 @@ fn check(name: &str, must_show: &str, mut show: impl FnMut(&mut gridcraft_ui_egu
             eprintln!("panicked FAINT {name} dark={dark}: {}", f.join(" || "));
         }
         assert!(f.is_empty(), "{name} dark={dark}: {} of {} texts too faint:\n{}", f.len(), pairs.len(), f.join("\n"));
+        all.push(pairs);
     }
+    all
 }
 
 #[test]
@@ -281,12 +300,19 @@ fn shortcuts_dialog_reads_in_both_looks() {
 /// white in both looks, so its button, number box and words must read on white.
 #[test]
 fn add_rows_line_below_the_last_row_reads_in_both_looks() {
-    check("add rows line", "more rows at the bottom", |app, ui, first| {
+    // The line sits on the sheet's white, which is not an opaque rect shape: measure on white.
+    let all = check_on("add rows line", "more rows at the bottom", Some(Color32::WHITE), |app, ui, first| {
         if first {
             app.session.execute("home.deleteRows", serde_json::json!({"rows": "21:2000"})).unwrap();
         }
         app.ui(ui);
     });
+    // The number box must be a light box too (a dark box with white text on the white sheet was
+    // what the browser showed while the meter, measuring on the dark panel, said fine).
+    for pairs in all {
+        let n = pairs.iter().find(|p| p.0 == "1000").expect("the number box shows 1000");
+        assert!(ratio(n.3, Color32::WHITE) < 1.5, "number box fill {:?} is not light", n.3);
+    }
 }
 
 /// The filter menu is a popup on the mode-aware menu fill: its links, counts, headings, list
