@@ -2271,6 +2271,10 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         }
         // A document's picture comes from StarDocs (put_thumb); none for this version yet.
         if store::is_doc(&path) {
+            // The last picture is kept until the new one arrives (card 266).
+            if let Some((png, old)) = thumbs::stale_look(&app.store, &f2, dark) {
+                return Ok(Got::Have(png, old));
+            }
             return Err(error(404, "no picture of this version yet"));
         }
         if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > thumbs::MAX_READ {
