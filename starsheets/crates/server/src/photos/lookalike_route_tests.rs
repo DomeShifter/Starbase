@@ -157,6 +157,11 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let best_why = why("a.jpg");
     assert!(best_why.as_str().is_some_and(|w| !w.is_empty() && w != "Best copy"), "the best copy says why: {}", g.json);
     assert_eq!(groups[0]["bin_n"], 2);
+    // Card 302: "free" is the total over EVERY group, also on a page past them (the page line uses it).
+    assert_eq!(g.json["free"], groups[0]["free"], "{}", g.json);
+    let past = get(&app, "/api/photos/lookalikes?folder=ann/Trip&offset=1", Some("ann"), &[]).await;
+    assert!(past.json["groups"].as_array().unwrap().is_empty(), "{}", past.json);
+    assert_eq!(past.json["free"], groups[0]["free"], "total free covers groups beyond this page: {}", past.json);
     // Someone with no access gets only their own library (card 218): nothing of Ann's, no counts.
     let b = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await;
     assert_eq!(b.status, 200, "{}", b.json);

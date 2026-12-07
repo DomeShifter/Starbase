@@ -477,6 +477,8 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 j["where"] = json!(shown);
                 j["best"] = json!(i == 0);
                 j["reason"] = json!(why);
+                // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
+                j["pixels"] = json!([r.meta.width, r.meta.height]);
                 j
             })
             .collect();

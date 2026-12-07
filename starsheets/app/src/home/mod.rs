@@ -2940,13 +2940,39 @@ mod search_speed_tests {
 #[cfg(test)]
 mod kanban_home_tests {
     use super::*;
+    use crate::store::{Done, Store};
+    use std::rc::Rc;
+
+    /// A store that never answers. `Home::default()` reads the real disk through a thread of its
+    /// own, whose list answer arrives at a random frame (a loaded CI box: after the first click
+    /// frames) and replaces the boards this test put in, so the click hit nothing.
+    struct Silent;
+
+    impl Store for Silent {
+        fn call(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Done) {}
+        fn call_if(&self, _: &egui::Context, _: Method, _: &str, _: Option<Vec<u8>>, _: Option<String>, _: Done) {}
+        fn open(&self, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
+            Ok(())
+        }
+        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
+            Ok(())
+        }
+        fn setting(&self, _: &str) -> Option<String> {
+            None
+        }
+        fn set_setting(&self, _: &str, _: &str) {}
+    }
 
     /// Card 235: Kanban's home is Drive's file-type page for boards, as for Sheets and Docs: boards
     /// only, newest first, drawn as cards with the board icon; one click opens the board.
     #[test]
     fn kanban_home_shows_boards_as_cards_and_one_click_opens() {
         let f = |id: &str, name: &str, modified| FileRow { id: id.into(), name: name.into(), folder: "ada".into(), modified, ..Default::default() };
-        let mut home = Home::default();
+        let mut home = Home::with_store(Backend(Rc::new(Silent)));
         home.files = vec![f("b1", "Old.kanban", 1), f("s1", "Plan.xlsx", 2), f("b2", "New.kanban", 3)];
         home.view = Some(View::Kind("board"));
         let names: Vec<String> = home.contents().1.into_iter().map(|r| r.name).collect();
