@@ -2861,6 +2861,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     if let Some(b) = cache_key.as_deref().and_then(|k| listcache::get_since(k, came_at)) {
         return send_json_bytes(b, 200);
     }
+    // Two builds in a row just failed: don't make every waiter try (and fail) in turn.
+    if cache_key.as_deref().is_some_and(listcache::failing) {
+        return error(503, "the list could not be worked out, try again in a moment");
+    }
     let cache_gen = listcache::start();
     if let Some(resp) = contentsearch::route(&app, &m, &p, &q, me.clone()).await {
         return resp;
@@ -2989,6 +2993,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let act_q = q.clone();
     let app2 = app.clone();
     let me2 = me.clone();
+    #[cfg(test)]
+    let inject_fault = cache_key.as_deref().is_some_and(listcache::test_should_fail);
     let out = tokio::task::spawn_blocking(move || {
         // A folder inside an extra folder is read only for someone that extra folder is granted to.
         if m == "GET" && p.len() == 1 && p[0] == "files" && q.contains_key("folder") && app2.store.spaces {
@@ -3006,6 +3012,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         // The full list (card 273): only the walk holds the store lock; reading 46k files' sizes
         // and dates does not, so a new folder or a save never waits for a big library's list.
         if m == "GET" && p.len() == 1 && p[0] == "files" && !q.contains_key("folder") {
+            #[cfg(test)]
+            if inject_fault {
+                return Err(store::Bad::new(500, "test: the build failed"));
+            }
             let snap = {
                 let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
                 app2.store.list_snapshot(&mut app2.store.load_index())
@@ -3097,11 +3107,15 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                     blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
                 };
             }
-            if let (Some(k), Ok(Reply::Json(v, 200))) = (cache_key, &r) {
+            if let (Some(k), Ok(Reply::Json(v, 200))) = (&cache_key, &r) {
                 let b = axum::body::Bytes::from(serde_json::to_vec(v).unwrap_or_default());
+                let k = k.clone();
                 drop(r);
                 listcache::put(k, cache_gen, b.clone());
                 return send_json_bytes(b, 200);
+            }
+            if let Some(k) = &cache_key {
+                listcache::failed(k);
             }
             reply(r)
         }
