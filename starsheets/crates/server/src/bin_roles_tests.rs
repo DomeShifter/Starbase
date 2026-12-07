@@ -389,12 +389,12 @@ async fn a_co_editor_never_sees_the_owners_other_bin_items_or_the_folders_above(
     // The items that were Ann's own are still in her Bin, untouched.
     let mut n = names(&w.go(&w.ann, "GET", "/api/bin").await);
     n.sort();
-    let mut want = ["AnnBinned.txt", format!("{OTHER}.txt").as_str(), "Batch.txt", "Theirs.txt"].map(String::from);
+    let mut want = ["AnnBinned.txt", format!("{OTHER}.txt").as_str(), "Batch.txt"].map(String::from);
     want.sort();
     assert_eq!(n, want, "ann sees all");
-    // Ben restores only his own two (the Undo above is spelled in the shown form).
-    assert_eq!(names(&w.go(&w.ben, "GET", "/api/bin?space=ann").await).len(), 2);
-    assert_eq!(w.go(&w.ben, "POST", &format!("{theirs_row}&exact=1")).await.status, 200);
+    // Ben's own Undo of Theirs.txt (above, in the routes) put it back; only his batch delete is left to see.
+    assert!(w.app.store.full(&format!("{shared}/Theirs.txt")).is_file(), "Ben's restore put it back");
+    assert_eq!(names(&w.go(&w.ben, "GET", "/api/bin?space=ann").await), ["Batch.txt"]);
 }
 
 /// A removed account's name given to a new person: the new Ben sees and restores none of the old
