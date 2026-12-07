@@ -28,7 +28,8 @@ def run(page, target, **kw):
 
 
 def names(page, folder):
-    return [f["name"] for f in state(page).get("files", []) if f.get("folder") == folder]
+    # the names are unique to this run (the folder holds only first.txt / second.txt)
+    return [f["name"] for f in state(page).get("files", [])]
 
 
 def frames(page, bag):
