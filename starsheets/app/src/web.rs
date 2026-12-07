@@ -97,6 +97,7 @@ pub fn start() {
                     install_wake(&cc.egui_ctx);
                     starbase_clipboard::watch_focus();
                     starbase_clipboard::install_copy_bridge();
+                    starbase_clipboard::install_html_paste();
                     // `?test`: window.starsheets for agents and scripts (testhook.rs, TESTING.md).
                     let test = crate::testhook::TestHook::install(&cc.egui_ctx);
                     Ok(Box::new(WebShell { test, ..WebShell::new(app, inbox, prefs) }))
@@ -338,6 +339,10 @@ impl eframe::App for WebShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Card 171 slice 5: the page's pasted HTML goes to the note editor (taken every frame, so it never goes stale).
+        if let Some((plain, html)) = starbase_clipboard::take_paste_html() {
+            starbase_design::rich_note::edit::paste::offer_html(&plain, html);
+        }
         if let Some(test) = &self.test {
             let parts = crate::testhook::Parts {
                 app: &mut self.app,
@@ -485,6 +490,12 @@ fn note_copies(ctx: &egui::Context) {
 }
 
 fn copy_without_https(ctx: &egui::Context) {
+    // A copy from a note with formatting puts the text and its HTML form on the clipboard (card 171 slice 5).
+    if let Some((text, html)) = starbase_design::rich_note::edit::paste::take_copy() {
+        ctx.output_mut(|o| o.commands.retain(|c| !matches!(c, egui::OutputCommand::CopyText(_))));
+        page_copy(&text, Some(&html));
+        return;
+    }
     if web_sys::window().is_none_or(|w| w.is_secure_context()) {
         return;
     }
