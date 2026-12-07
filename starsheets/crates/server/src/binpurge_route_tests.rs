@@ -34,8 +34,12 @@ async fn resume_through_the_route_finishes_and_the_store_still_works() {
         req.extensions_mut().insert(axum::extract::ConnectInfo(std::net::SocketAddr::new([10, 9, 8, 7].into(), 50000)));
         let app = app.clone();
         async move {
-            let resp =
-                tokio::time::timeout(Duration::from_secs(20), router(app).oneshot(req)).await.expect("the route finished (no deadlock)").unwrap();
+            let Ok(resp) = tokio::time::timeout(Duration::from_secs(20), router(app).oneshot(req)).await else {
+                // A deadlocked route keeps the store lock (and the runtime) forever: stop the run.
+                eprintln!("{method} {uri} never finished: the store lock is held twice (deadlock)");
+                std::process::exit(1);
+            };
+            let resp = resp.unwrap();
             let status = resp.status().as_u16();
             let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
             (status, serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null))
