@@ -258,3 +258,199 @@ async fn drive_and_its_walkers_never_see_the_notes_store() {
     // The change watcher reports nothing for a notebook save.
     assert_eq!(changesource::folder_of(&app.store.root, &dir(&app, "ann").join("x.notes")), None);
 }
+
+// ---- slice B: sharing, the access check, the hourly purge, account removal ----
+
+fn id_of(g: &Got) -> String {
+    g.json["id"].as_str().unwrap().to_string()
+}
+
+async fn share(app: &Shared, ip: &str, id: &str, c: &str, body: Value) -> Got {
+    send(app, ip, "PUT", &format!("/api/notes/{id}/share"), c, &[], body.to_string().into_bytes()).await
+}
+
+fn rows(g: &Got) -> Vec<Value> {
+    g.json["rows"].as_array().cloned().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn sharing_gives_exactly_view_or_edit_and_only_to_named_people() {
+    let (app, ip, boss, ann, bob) = three().await;
+    let id = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Plans"})).await);
+    // Nobody has it before it is shared; the server owner has no automatic access either.
+    for c in [&bob, &boss] {
+        assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), c).await.status, 404);
+    }
+    assert!(!rows(&get(&app, &ip, "/api/notes", &boss).await).iter().any(|r| r["id"] == json!(id)));
+    // No links, no public links, no comment role, no unknown people.
+    for bad in [json!({"link": "view"}), json!({"link": "edit"}), json!({"public": {"on": true}}), json!({"people": {"bob": "comment"}}), json!({"people": {"nobody": "view"}})] {
+        assert_eq!(share(&app, &ip, &id, &ann, bad.clone()).await.status, 400, "{bad}");
+    }
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &bob).await.status, 404, "refused shares gave nothing");
+    // Can view: reads, never writes, renames, deletes or shares.
+    assert_eq!(share(&app, &ip, &id, &ann, json!({"people": {"bob": "view"}})).await.status, 200);
+    let list = get(&app, &ip, "/api/notes", &bob).await;
+    let shared: Vec<Value> = rows(&list).into_iter().filter(|r| r["id"] == json!(id)).collect();
+    assert_eq!((shared.len(), shared[0]["role"].as_str(), shared[0]["owner"].as_str()), (1, Some("view"), Some("ann")), "{shared:?}");
+    let g = get(&app, &ip, &format!("/api/notes/{id}"), &bob).await;
+    assert_eq!(g.status, 200);
+    let tag = etag(&g);
+    assert_eq!(put(&app, &ip, &id, &bob, &tag, r#"{"format":1}"#).await.status, 403);
+    assert_eq!(post(&app, &ip, &format!("/api/notes/{id}/rename"), &bob, json!({"name": "X"})).await.status, 403);
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &bob, &[], vec![]).await.status, 403);
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{id}/share"), &bob).await.status, 403);
+    assert_eq!(share(&app, &ip, &id, &bob, json!({"people": {"boss": "view"}})).await.status, 403);
+    // Can edit: saves, but still no rename or delete; the owner's file is the one written.
+    assert_eq!(share(&app, &ip, &id, &ann, json!({"people": {"bob": "edit"}})).await.status, 200);
+    let body = r#"{"format":1,"by":"bob"}"#;
+    assert_eq!(put(&app, &ip, &id, &bob, &tag, body).await.status, 200);
+    assert!(String::from_utf8_lossy(&get(&app, &ip, &format!("/api/notes/{id}"), &ann).await.bytes).contains("\"by\":\"bob\""));
+    assert!(!dir(&app, "bob").read_dir().unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(&id)), "nothing was copied into bob's store");
+    assert_eq!(post(&app, &ip, &format!("/api/notes/{id}/rename"), &bob, json!({"name": "X"})).await.status, 403);
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &bob, &[], vec![]).await.status, 403);
+    assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?count=0", &bob, &[], vec![]).await.status, 200, "his own (empty) Bin only");
+    // The server owner still has no access; removing bob ends his access at once.
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &boss).await.status, 404);
+    assert_eq!(share(&app, &ip, &id, &ann, json!({"people": {"bob": "remove"}})).await.status, 200);
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &bob).await.status, 404);
+    assert!(!rows(&get(&app, &ip, "/api/notes", &bob).await).iter().any(|r| r["id"] == json!(id)));
+    // Signed out: no notebook route answers.
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{id}/share"), "").await.status, 401);
+}
+
+#[tokio::test]
+async fn a_binned_notebook_pauses_its_shares_and_forgetting_it_ends_them() {
+    let (app, ip, _boss, ann, bob) = three().await;
+    let id = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Shared one"})).await);
+    share(&app, &ip, &id, &ann, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &ann, &[], vec![]).await.status, 200);
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &bob).await.status, 404, "in the Bin: paused");
+    assert!(!rows(&get(&app, &ip, "/api/notes", &bob).await).iter().any(|r| r["id"] == json!(id)));
+    assert_eq!(post(&app, &ip, &format!("/api/notes/bin/{id}/restore"), &ann, json!({})).await.status, 200);
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &bob).await.status, 200, "restored: the share is back");
+    send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &ann, &[], vec![]).await;
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/bin/{id}"), &ann, &[], vec![]).await.status, 200);
+    assert_eq!(sharing::notebooks_for(&app.store, "bob"), vec![], "no record is left behind");
+}
+
+#[tokio::test]
+async fn the_hourly_job_purges_every_bin_at_30_days_and_ends_the_shares() {
+    let (app, ip, _boss, ann, bob) = three().await;
+    let keep = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Keep"})).await);
+    let gone = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Gone"})).await);
+    share(&app, &ip, &gone, &ann, json!({"people": {"bob": "view"}})).await;
+    let mine = id_of(&post(&app, &ip, "/api/notes", &bob, json!({"name": "Mine"})).await);
+    send(&app, &ip, "DELETE", &format!("/api/notes/{gone}"), &ann, &[], vec![]).await;
+    send(&app, &ip, "DELETE", &format!("/api/notes/{mine}"), &bob, &[], vec![]).await;
+    assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 1);
+    let keep_bytes = get(&app, &ip, &format!("/api/notes/{keep}"), &ann).await.bytes;
+    shift(&app, "ann", 29 * 86400);
+    shift(&app, "bob", 29 * 86400);
+    assert_eq!(notes::purge_all(&app.store), 0, "a clock that jumped pauses one pass");
+    assert_eq!(notes::purge_all(&app.store), 0, "day 29 kept");
+    shift(&app, "ann", 30 * 86400 + 60);
+    shift(&app, "bob", 30 * 86400 + 60);
+    assert_eq!(notes::purge_all(&app.store), 2, "both accounts' Bins");
+    assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 0);
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{keep}"), &ann).await.bytes, keep_bytes, "the live notebook is untouched");
+    assert_eq!(sharing::notebooks_for(&app.store, "bob"), vec![]);
+    // A store that can't be read is left alone, never emptied.
+    std::fs::write(dir(&app, "ann").join(".bin/bin.json"), "not json").unwrap();
+    assert_eq!(notes::purge_all(&app.store), 0);
+    assert_eq!(std::fs::read_to_string(dir(&app, "ann").join(".bin/bin.json")).unwrap(), "not json");
+    for w in ["ann", "bob"] {
+        notes::CLOCK_SHIFT.lock().unwrap().retain(|(d, _)| *d != dir(&app, w));
+    }
+}
+
+#[tokio::test]
+async fn a_marker_in_an_unshared_notebook_is_in_no_answer_bob_can_get() {
+    let (app, ip, _boss, ann, bob) = three().await;
+    const M: &str = "ZZPRIVATENOTE";
+    let secret = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": format!("{M} name")})).await);
+    let g = get(&app, &ip, &format!("/api/notes/{secret}"), &ann).await;
+    let text = format!(r#"{{"format":1,"notes":[{{"id":"n1","text":"{M} body"}}],"by":"{M}"}}"#);
+    assert_eq!(put(&app, &ip, &secret, &ann, &etag(&g), &text).await.status, 200);
+    send(&app, &ip, "DELETE", &format!("/api/notes/{}", id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": format!("{M} binned")})).await)), &ann, &[], vec![]).await;
+    // Ann shares a different notebook with bob: that one must not drag the others along.
+    let open = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Open one"})).await);
+    share(&app, &ip, &open, &ann, json!({"people": {"bob": "edit"}})).await;
+    let mut uris: Vec<(String, &str)> = Vec::new();
+    for u in ["/api/notes", "/api/notes/bin", "/api/files", "/api/files?folder=ann", "/api/files?q=ZZPRIVATE", "/api/recent", "/api/bin", "/api/notes/move"] {
+        uris.push((u.to_string(), "GET"));
+    }
+    for sub in ["", "/share"] {
+        uris.push((format!("/api/notes/{secret}{sub}"), "GET"));
+        uris.push((format!("/api/notes/{open}{sub}"), "GET"));
+    }
+    uris.push((format!("/api/notes/bin/{secret}/restore"), "POST"));
+    uris.push((format!("/api/notes/{secret}"), "DELETE"));
+    uris.push((format!("/api/notes/{secret}/rename"), "POST"));
+    uris.push((format!("/api/notes/{secret}/share"), "PUT"));
+    uris.push(("/api/notes/ZZPRIVATENOTE".to_string(), "GET"));
+    for (uri, m) in &uris {
+        let g = send(&app, &ip, m, uri, &bob, &[], b"{}".to_vec()).await;
+        let all = format!("{:?} {:?} {}", g.headers, String::from_utf8_lossy(&g.bytes), g.json);
+        assert!(!all.contains(M), "{m} {uri}: {all}");
+    }
+    // The unshared id and a random id answer the same.
+    let a = get(&app, &ip, &format!("/api/notes/{secret}"), &bob).await;
+    let b = get(&app, &ip, "/api/notes/ffffffffffff", &bob).await;
+    assert_eq!((a.status, a.json), (b.status, b.json));
+    // Ann's own view does show it (the marker is really there).
+    assert!(get(&app, &ip, "/api/notes", &ann).await.json.to_string().contains(M));
+}
+
+#[tokio::test]
+async fn removing_an_account_hands_its_notebooks_to_the_owner_and_keeps_shares() {
+    let (app, ip, boss, ann, bob) = three().await;
+    let a1 = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Recipes"})).await);
+    let g = get(&app, &ip, &format!("/api/notes/{a1}"), &ann).await;
+    let text = r#"{"format":1,"notes":[{"id":"n1","text":"soup"}]}"#;
+    put(&app, &ip, &a1, &ann, &etag(&g), text).await;
+    let a2 = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Old"})).await);
+    send(&app, &ip, "DELETE", &format!("/api/notes/{a2}"), &ann, &[], vec![]).await;
+    share(&app, &ip, &a1, &ann, json!({"people": {"bob": "edit"}})).await;
+    // A notebook of bob's shared with ann: only ann's access to it goes.
+    let b1 = id_of(&post(&app, &ip, "/api/notes", &bob, json!({"name": "Bobs"})).await);
+    share(&app, &ip, &b1, &bob, json!({"people": {"ann": "view"}})).await;
+
+    // The hand-over can't finish (the owner's list is damaged): the removal stops, nothing is renamed.
+    let owner_dir = dir(&app, "boss");
+    send(&app, &ip, "GET", "/api/notes", &boss, &[], vec![]).await;
+    let index = owner_dir.join("notebooks.json");
+    let good = std::fs::read(&index).unwrap();
+    std::fs::write(&index, "garbage").unwrap();
+    let r = send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await;
+    assert_eq!(r.status, 400, "{:?}", r.json);
+    assert!(r.json.to_string().contains("couldn't be handed over") && r.json.to_string().contains("Nothing was changed"), "{:?}", r.json);
+    assert!(app.store.root.join("ann").is_dir() && !app.store.root.join("boss/Removed – ann").exists());
+    assert!(crate::auth::users(&app.store).iter().any(|u| u.username == "ann"), "the account is still there");
+    assert_eq!(get(&app, &ip, &format!("/api/notes/{a1}"), &bob).await.status, 200, "bob's access untouched");
+    std::fs::write(&index, good).unwrap();
+
+    let before = tree(&dir(&app, "ann"));
+    assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await.status, 200);
+    // The owner now has the notebook, byte for byte, and the one in the Bin with its days left.
+    let list = get(&app, &ip, "/api/notes", &boss).await;
+    let copy = rows(&list).into_iter().find(|r| r["name"] == json!("Recipes (from ann)")).unwrap_or_else(|| panic!("{:?}", list.json));
+    let got = get(&app, &ip, &format!("/api/notes/{}", copy["id"].as_str().unwrap()), &boss).await;
+    assert_eq!(String::from_utf8_lossy(&got.bytes), text);
+    let bin = get(&app, &ip, "/api/notes/bin", &boss).await;
+    assert_eq!((bin.json["count"].as_u64(), bin.json["items"][0]["name"].as_str(), bin.json["items"][0]["days_left"].as_u64()), (Some(1), Some("Old (from ann)"), Some(30)), "{:?}", bin.json);
+    // Bob's share works and now points at the owner's copy; the owner is never listed as a sharer.
+    let again = get(&app, &ip, &format!("/api/notes/{a1}"), &bob).await;
+    assert_eq!((again.status, String::from_utf8_lossy(&again.bytes).into_owned()), (200, text.to_string()));
+    let row = rows(&get(&app, &ip, "/api/notes", &bob).await).into_iter().find(|r| r["id"] == json!(a1)).unwrap();
+    assert_eq!((row["role"].as_str(), row["owner"].as_str()), (Some("edit"), Some("boss")));
+    // Nobody got more: carol-like outsiders still nothing, and no record names ann or points at her.
+    assert_eq!(sharing::notebooks_for(&app.store, "ann"), vec![]);
+    assert_eq!(sharing::notebook_owner(&app.store, &b1).as_deref(), Some("bob"));
+    assert!(!sharing::get(&app.store, sharing::Item::Notebook(&b1)).people.iter().any(|(u, _)| u == "ann"));
+    // Her own store went along, untouched, inside the owner's folder.
+    let kept = app.store.root.join("boss/Removed – ann").join(notes::DIR);
+    assert_eq!(tree(&kept).into_iter().map(|(p, b)| (p.replace(kept.to_str().unwrap(), ""), b)).collect::<Vec<_>>(), before.into_iter().map(|(p, b)| (p.replace(dir(&app, "ann").to_str().unwrap(), ""), b)).collect::<Vec<_>>());
+    // Running the hand-over again makes no second copy.
+    notes::hand_over(&app.store, "ann", "boss").unwrap();
+    assert_eq!(rows(&get(&app, &ip, "/api/notes", &boss).await).iter().filter(|r| r["name"].as_str().unwrap_or("").starts_with("Recipes")).count(), 1);
+}

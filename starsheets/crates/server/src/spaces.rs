@@ -117,6 +117,10 @@ pub fn migrate(store: &Store) -> io::Result<usize> {
 /// off every share, and their stars and recent list go. A new account with the same name then
 /// starts empty. Returns where the folder went.
 pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
+    // Their notebooks come to the server owner first (card 311); if that can't be done, nothing
+    // else here happens (the route has already handed them over before removing the account, so
+    // this is a second, harmless pass).
+    notes_to_owner(store, username)?;
     sharing::forget_person(store, username)?;
     crate::commenting::forget_person(store, username);
     crate::photos::shared_albums::forget_person(store, username);
@@ -142,6 +146,11 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
         store.save_json(&bin_index, &Value::Object(bins))?;
     }
     Ok(Some(to))
+}
+
+/// Hands `username`'s notebooks to the server owner ([`crate::notes::hand_over`]).
+pub fn notes_to_owner(store: &Store, username: &str) -> io::Result<()> {
+    crate::notes::hand_over(store, username, &sharing::server_owner(store)).map_err(io::Error::other)
 }
 
 fn free_name(store: &Store, space: &str, name: &str, is_dir: bool) -> io::Result<String> {
