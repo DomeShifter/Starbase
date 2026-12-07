@@ -36,6 +36,14 @@ def remote(br, base):
             s.click_text("New document")
             return s.wait_for(lambda: "new:create" in tg(), secs=15)
 
+        def back_to_drive():
+            # Create opens the new file in its editor: wait for that, then return to Drive.
+            time.sleep(6)
+            for pg in list(s.ctx.pages):
+                if pg is not s.pg:
+                    pg.close()
+            s.open("drive"); time.sleep(3)
+
         def set_name(txt):
             s.click_text("new:name"); s.key("Control+a"); s.pg.keyboard.type(txt); time.sleep(0.8)
 
@@ -49,6 +57,7 @@ def remote(br, base):
         s.click_text("new:card:CV"); time.sleep(0.8)
         set_name(name)
         s.click_text("new:create")
+        back_to_drive()
         got = s.wait_for(lambda: f"{name}.docx" in files(), secs=20)
         check("2 CV file created", bool(got), sorted(set(files()) - before))
         cv_size = (files().get(f"{name}.docx") or {}).get("size")
@@ -56,14 +65,14 @@ def remote(br, base):
         time.sleep(1)
         check("2 popup closed", "new:create" not in tg())
         blank = s.unique("blank")
-        open_popup(); set_name(blank); s.click_text("new:create")
+        open_popup(); set_name(blank); s.click_text("new:create"); back_to_drive()
         s.wait_for(lambda: f"{blank}.docx" in files(), secs=20)
         bl_size = (files().get(f"{blank}.docx") or {}).get("size")
         check("2 CV bigger than blank", bool(cv_size and bl_size and cv_size > bl_size), f"cv={cv_size} blank={bl_size}")
         # 3. dots
         time.sleep(1)
         b3 = set(files())
-        open_popup(); set_name("."); s.shot(f"{br}-3-dots"); s.click_text("new:create")
+        open_popup(); set_name("."); s.shot(f"{br}-3-dots"); s.click_text("new:create"); back_to_drive()
         got = s.wait_for(lambda: any(n.startswith("Untitled document") for n in set(files()) - b3), secs=20)
         check("3 '.' gets the default name", bool(got), sorted(set(files()) - b3))
         # 4. cancel
