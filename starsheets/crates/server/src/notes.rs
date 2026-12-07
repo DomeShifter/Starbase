@@ -572,9 +572,6 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if body.len() as u64 > MAX {
                         return bad(413, "That notebook is too big to save (25 MB at most).");
                     }
-                    if !matches!(serde_json::from_slice::<Value>(body), Ok(Value::Object(_))) {
-                        return bad(400, "That isn't a notebook.");
-                    }
                     let Ok(now) = fs::read(&full) else { return unavailable() };
                     let current = version(&now);
                     let Some(want) = if_match.map(|s| s.trim().trim_matches('"').to_string()) else {
@@ -587,6 +584,10 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                             bytes: None,
                             etag: Some(current),
                         };
+                    }
+                    // The version check comes first: a stale tab is told "changed elsewhere" whatever it sent.
+                    if !matches!(serde_json::from_slice::<Value>(body), Ok(Value::Object(_))) {
+                        return bad(400, "That isn't a notebook.");
                     }
                     if let Err(e) = write_atomic(&pl.incoming, &full, body) {
                         return io_err(e);
