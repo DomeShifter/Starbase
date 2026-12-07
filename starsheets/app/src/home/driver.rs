@@ -434,10 +434,15 @@ mod tests {
 
     #[test]
     fn the_real_fonts_draw_the_dot_the_test_fonts_lacked() {
+        // The harness runs one frame as it is built: draw nothing until the real fonts are in.
+        let ready = Cell::new(false);
         let mut h = Harness::builder().build_ui(|ui| {
-            ui.label("● Saved");
+            if ready.get() {
+                ui.label("● Saved");
+            }
         });
         real_fonts(&h.ctx);
+        ready.set(true);
         h.run();
         h.get_by_label("● Saved");
     }
