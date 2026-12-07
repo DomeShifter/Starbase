@@ -154,7 +154,7 @@ fn swatch(ui: &mut Ui, rgb: u32, selected: bool) -> bool {
     let p = ui.painter();
     p.circle_filled(r.center(), 9.0, c32(rgb));
     if rgb > 0xE8E8E8 {
-        p.circle_stroke(r.center(), 9.0, Stroke::new(1.0, theme::DIVIDER));
+        p.circle_stroke(r.center(), 9.0, Stroke::new(1.0, theme::divider()));
     }
     if resp.hovered() {
         p.circle_stroke(r.center(), 10.0, Stroke::new(1.5, theme::BLUE));

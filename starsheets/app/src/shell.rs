@@ -319,7 +319,7 @@ pub const MENUS: &[(&str, &[Item])] = &[
             Sub("Spelling", &[Cmd("Spell check", "review.spelling", "")]),
             Sub(
                 "Suggestion controls",
-                &[Cmd("Smart Fill", "panel:smartFill", "Ctrl+Shift+Y"), Cmd("Turn off Smart Fill suggestions", "panel:smartFillToggle", "")],
+                &[Cmd("Smart Fill", "panel:smartFill", "Ctrl+Alt+Y"), Cmd("Turn off Smart Fill suggestions", "panel:smartFillToggle", "")],
             ),
             Sub("Calculation controls", &[CmdWith("Calculate now", "formulas.calculateNow", "", "{}")]),
             Sep,
@@ -971,7 +971,7 @@ impl Shell {
                 ui.vertical(|ui| {
                     // The colour button shows the colour in a bar under the pencil.
                     let colour =
-                        self.border_colour.map_or(theme::TEXT, |rgb| egui::Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
+                        self.border_colour.map_or(theme::text(), |rgb| egui::Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8));
                     let cr = match icons::icon("border_color_pen") {
                         Some(img) => ui.menu_button(img, |ui| match crate::colourpicker::palette_open(ui, self.border_colour, false, false) {
                             Some(crate::colourpicker::Choice::Colour(rgb)) => self.border_colour = Some(rgb),
@@ -1025,7 +1025,7 @@ impl Shell {
         let mut text = self.size_draft.clone().unwrap_or_else(|| shown.clone());
         // Sheets' size box: the number and its ▾ inside one thin grey box (to-do row 68).
         let (r, picked) = Frame::NONE
-            .stroke(Stroke::new(1.0, theme::BOX))
+            .stroke(Stroke::new(1.0, theme::edge()))
             .corner_radius(f32::from(crate::house::FIELD_RADIUS))
             .inner_margin(Margin { left: 2, right: 0, top: 0, bottom: 0 })
             .show(ui, |ui| {
@@ -1683,7 +1683,7 @@ pub fn run_entry_with(app: &mut SheetApp, ctx: &egui::Context, id: &str, params:
 }
 
 /// Sheets' keys that GridCraft doesn't have, taken before the grid sees them: Ctrl+/ (keyboard
-/// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Shift+Y (Smart Fill) and
+/// shortcuts), Alt+/ (search the menus), Ctrl+Alt+M (comment), Ctrl+Alt+Y (Smart Fill) and
 /// Ctrl+Shift+V (paste values only).
 fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
@@ -1692,7 +1692,7 @@ fn sheets_keys(app: &mut SheetApp, ctx: &egui::Context) {
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::Slash)),
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::Slash)),
             i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::M)),
-            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::Y)),
+            i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::ALT, Key::Y)),
         )
     });
     if smart && app.editor.is_none() {
