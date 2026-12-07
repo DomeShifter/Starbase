@@ -5392,12 +5392,13 @@ mod tests {
         let (app, ip, boss) = owned().await;
         assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
         let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
-        assert_eq!(send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await.status, 200);
         let mut ids = Vec::new();
         for i in 0..1500 {
             let r = send(&app, &ip, "POST", &format!("/api/files?name=m{i:04}.txt&as_is=1"), &ann, &[], b"m".to_vec()).await;
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
+        let made = send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await;
+        assert_eq!(made.status, 200, "{}", made.json);
         let in_box = |g: &Got| g.json["files"].as_array().unwrap().iter().filter(|f| f["folder"] == "ann/Box").count();
         assert_eq!(in_box(&send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await), 0);
         let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &ann, json!({"op": "move", "ids": ids, "folder": "ann/Box"})).await;
