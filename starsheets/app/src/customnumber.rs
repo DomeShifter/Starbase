@@ -68,7 +68,7 @@ impl CustomNumber {
             ui.add_space(house::XS);
             ui.horizontal(|ui| {
                 house::note(ui, "Sample:");
-                ui.label(RichText::new(sample(&value, code)).size(house::BODY).color(theme::TEXT));
+                ui.label(RichText::new(sample(&value, code)).size(house::BODY).color(theme::text()));
             });
             house::gap(ui);
             // The list's scroll handle keeps the house grey (the dialog's fields are white).

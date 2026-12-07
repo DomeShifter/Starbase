@@ -217,9 +217,9 @@ pub fn bar(ui: &mut Ui) {
     egui::Panel::top("starsheets_import_bar")
         .show_separator_line(false)
         .exact_size(36.0)
-        .frame(Frame::NONE.fill(theme::PAGE).inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 4 }))
+        .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 4 }))
         .show(ui, |ui| {
-            Frame::NONE.fill(house::SELECTED).corner_radius(house::PANEL_RADIUS).inner_margin(Margin::symmetric(house::M as i8, house::XS as i8)).show(ui, |ui| {
+            Frame::NONE.fill(theme::look().selected).corner_radius(house::PANEL_RADIUS).inner_margin(Margin::symmetric(house::M as i8, house::XS as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_centered(|ui| {
                     if let Some(img) = crate::icons::icon("link") {
@@ -235,18 +235,18 @@ pub fn bar(ui: &mut Ui) {
                         } else {
                             format!("Formulas here want to read {} other files ({})", pending.len(), names.join(", "))
                         };
-                        let l = ui.label(RichText::new(what).size(house::BODY).color(theme::TEXT)).on_hover_text(
+                        let l = ui.label(RichText::new(what).size(house::BODY).color(theme::text())).on_hover_text(
                             "IMPORTRANGE shows another file's data here. It stays #REF! until someone who can edit this spreadsheet and can open that file allows it: everyone who can open this spreadsheet will then see that data.",
                         );
                         house::target(ui.ctx(), "imports:text", l.rect);
-                        ui.label(RichText::new("·").size(house::BODY).color(theme::TEXT_DIM));
+                        ui.label(RichText::new("·").size(house::BODY).color(theme::text_dim()));
                         let b = ui.add(egui::Button::new(RichText::new("Allow").size(house::BODY).color(house::BLUE).strong()).frame(false));
                         house::target(ui.ctx(), "imports:allow", b.rect);
                         if b.on_hover_text("Let this spreadsheet read those files (remembered for this file, for everyone who opens it)").clicked() {
                             allow(&ctx);
                         }
                     } else if busy {
-                        let l = ui.label(RichText::new("Loading data from another file…").size(house::BODY).color(theme::TEXT));
+                        let l = ui.label(RichText::new("Loading data from another file…").size(house::BODY).color(theme::text()));
                         house::target(ui.ctx(), "imports:loading", l.rect);
                     }
                     if let Some(msg) = &refused {
