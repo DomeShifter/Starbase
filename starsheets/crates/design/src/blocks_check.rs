@@ -275,3 +275,56 @@ fn one_app_switcher_call_site_outside_the_design_crate() {
         assert!(!header.contains(gone), "Drive's own app grid / quick logos are gone: {gone}");
     }
 }
+
+/// Card 159 step E: sharing roles live in ONE place (`share_rule` and `ui::share_dialog::Kind`).
+/// An app that defines its own `ROLES` / `ROLE_NAMES` list for sharing fails here. Slides' own
+/// Share window still has them until card 159 step C (Slides onto the shared dialog) merges;
+/// then delete it from `OWN_ROLES_UNTIL_SLIDES_MOVES`.
+const OWN_ROLES_UNTIL_SLIDES_MOVES: [&str; 1] = ["slides/app/src/dialogs.rs"];
+
+/// The own-role definitions on one line of code (`const ROLES: ...`, `static ROLE_NAMES: ...`).
+fn own_role_lists(code: &str) -> Vec<&'static str> {
+    let code = code.trim_start();
+    let code = code.strip_prefix("pub(crate) ").or_else(|| code.strip_prefix("pub(super) ")).or_else(|| code.strip_prefix("pub ")).unwrap_or(code);
+    let Some(rest) = code.strip_prefix("const ").or_else(|| code.strip_prefix("static ")) else { return Vec::new() };
+    ["ROLE_NAMES", "ROLES"].into_iter().filter(|n| rest.strip_prefix(n).is_some_and(|r| r.starts_with(':') || r.starts_with(' '))).collect()
+}
+
+#[test]
+fn role_list_check_spots_own_lists_only() {
+    assert_eq!(own_role_lists("const ROLES: [&str; 4] = [\"Viewer\"];"), ["ROLES"]);
+    assert_eq!(own_role_lists("    pub(super) const ROLE_NAMES: [&str; 4] = [];"), ["ROLE_NAMES"]);
+    assert_eq!(own_role_lists("static ROLES : &[&str] = &[];"), ["ROLES"]);
+    assert!(own_role_lists("const ROLES_PER_PAGE: usize = 3;").is_empty());
+    assert!(own_role_lists("let n = ROLES.len();").is_empty());
+}
+
+#[test]
+fn no_app_defines_its_own_sharing_roles() {
+    let root = repo_root();
+    let mut bad = Vec::new();
+    for dir in APP_DIRS {
+        let mut files = Vec::new();
+        rust_files(&root.join(dir), &mut files);
+        for f in files {
+            let rel = f.strip_prefix(&root).unwrap_or(&f).to_string_lossy().replace('\\', "/");
+            if OWN_ROLES_UNTIL_SLIDES_MOVES.contains(&rel.as_str()) {
+                continue;
+            }
+            let src = std::fs::read_to_string(&f).unwrap_or_default();
+            for (n, line) in src.lines().enumerate() {
+                if line.trim_start().starts_with("//") {
+                    continue;
+                }
+                for name in own_role_lists(line) {
+                    bad.push(format!("{rel}:{}: {name}", n + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "own sharing role lists; use starbase_design::share_rule / ui::share_dialog::Kind (card 159):\n{}",
+        bad.join("\n")
+    );
+}

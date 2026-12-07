@@ -11,8 +11,9 @@
 //! [`may_set_person`], [`may_set_general`] and [`OwnerOnly`]. The server (sharing.rs,
 //! photos/shared_albums.rs) calls these for every sharing request.
 //!
-//! TODO(#384): make the apps' `Role::can_share` call [`may_share`] (card 159 step A2 greys Share
-//! by the item's kind).
+//! Every app's greying goes through [`can_share`], [`may_share`], [`enabled`] or [`button`] (card
+//! 159 step E): no app keeps its own copy. `Role::can_share` is NOT this rule: it means "is the
+//! owner" (an album's Manager counts as one), used for owner-only settings, so it stays.
 
 #[cfg(feature = "egui")]
 use egui::{Id, Rect, Response, Sense, Ui};
@@ -42,6 +43,12 @@ pub fn role_from(view_only: bool, comment_only: bool) -> Role {
     } else {
         Role::Editor
     }
+}
+
+/// Is the header Share enabled? From an app's two flags (view only / comment only) and whether the
+/// item can be shared right now (`available`: opened, on a server). Greyed, never hidden, when not.
+pub fn enabled(view_only: bool, comment_only: bool, available: bool) -> bool {
+    may_share(role_from(view_only, comment_only)) && available
 }
 
 /// The header Share button for Sheets, Docs and Slides: greyed (never hidden) unless `you` may
@@ -134,6 +141,20 @@ pub fn note_on(ui: &Ui, r: &Response, id: Id) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card 159 E: `enabled` is exactly "may_share of the flags' role, and available".
+    #[test]
+    fn enabled_follows_the_flags_and_availability() {
+        for (v, c, avail, want) in [
+            (true, false, true, false),
+            (false, true, true, false),
+            (false, false, true, true),
+            (false, false, false, false),
+            (true, true, true, false),
+        ] {
+            assert_eq!(enabled(v, c, avail), want, "view={v} comment={c} available={avail}");
+        }
+    }
 
     #[test]
     fn editors_and_owners_share_everyone_else_is_greyed() {

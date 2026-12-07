@@ -1150,7 +1150,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
     let viewer = info.kind == starbase_savestate::SaveKind::ViewOnly;
     #[cfg(target_arch = "wasm32")]
     // Greyed, never hidden, for viewers and commenters (share_rule, James 2026-11-30).
-    let share = Some(share_state(viewer, crate::share::can_share()));
+    let share = Some(starbase_design::share_rule::button(starbase_design::share_rule::role_from(viewer, false), crate::share::can_share()));
     #[cfg(not(target_arch = "wasm32"))]
     let share = None;
     #[cfg(target_arch = "wasm32")]
@@ -2226,17 +2226,10 @@ mod tests {
     }
 }
 
-/// The one Share rule (starbase_design::share_rule): greyed, never hidden, for viewers and
-/// commenters (their save state is View only) and files that can't be shared; enabled otherwise.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-fn share_state(viewer: bool, shareable: bool) -> starbase_design::header::Share {
-    starbase_design::share_rule::button(starbase_design::share_rule::role_from(viewer, false), shareable)
-}
-
 #[cfg(test)]
 mod share_rule_tests {
-    use super::share_state;
     use starbase_design::header::{ShareProbe, probe_share};
+    use starbase_design::share_rule::{button, role_from};
 
     /// Card 159 E: (role, owner, shareable file) -> Share enabled, pinned on main. Sheets' save state
     /// is View only for viewers AND commenters, so both pass `viewer = true`.
@@ -2251,14 +2244,14 @@ mod share_rule_tests {
             ("editor", false, false, false, false),
             ("owner", true, false, false, false),
         ] {
-            assert_eq!(share_state(viewer, shareable).enabled, enabled, "Sheets {role} owner={owner} shareable={shareable}");
+            assert_eq!(button(role_from(viewer, false), shareable).enabled, enabled, "Sheets {role} owner={owner} shareable={shareable}");
         }
     }
 
     /// Sheets' header: a viewer or commenter sees Share greyed and the note on click; an editor opens it.
     #[test]
     fn viewer_greyed_with_note_editor_enabled() {
-        assert_eq!(probe_share(Some(share_state(true, true))), ShareProbe { shown: true, opened: false, note: true });
-        assert_eq!(probe_share(Some(share_state(false, true))), ShareProbe { shown: true, opened: true, note: false });
+        assert_eq!(probe_share(Some(button(role_from(true, false), true))), ShareProbe { shown: true, opened: false, note: true });
+        assert_eq!(probe_share(Some(button(role_from(false, false), true))), ShareProbe { shown: true, opened: true, note: false });
     }
 }

@@ -2211,10 +2211,7 @@ impl Shell {
             // A document on this computer (the desktop program's local mode): no Share.
             Some(l) if !l.can_share() => None,
             // Viewers and commenters: greyed with the note, never hidden (share_rule, James 2026-11-30).
-            Some(l) if !starbase_design::share_rule::may_share(starbase_design::share_rule::role_from(l.view_only(), l.comment_only())) => {
-                Some(false)
-            }
-            Some(_) => Some(true),
+            Some(l) => Some(starbase_design::share_rule::enabled(l.view_only(), l.comment_only(), true)),
             None => Some(false),
         }
         .map(|enabled| starbase_design::header::Share { enabled, shared_with: None });
@@ -3013,10 +3010,8 @@ impl Shell {
 
 #[cfg(test)]
 mod share_rule_tests {
-    use starbase_design::share_rule::{may_share, role_from};
-
     fn share_allowed(view_only: bool, comment_only: bool) -> bool {
-        may_share(role_from(view_only, comment_only))
+        starbase_design::share_rule::enabled(view_only, comment_only, true)
     }
 
     #[test]
