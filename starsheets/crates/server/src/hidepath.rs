@@ -16,6 +16,10 @@ use crate::store::Store;
 /// The swaps for one person: (real path, stand-in), longest real path first.
 pub struct Aliases {
     pairs: Vec<(String, String)>,
+    /// The owner's folders above each shared item (`ada/Private` for `ada/Private/Holiday
+    /// 2026`): a path at or under one of these that no stand-in covers (a move's destination
+    /// outside the share) is never shown to this person.
+    hidden: Vec<String>,
 }
 
 /// FNV-1a: a stand-in that never changes between restarts, for a folder without an id.
@@ -61,7 +65,17 @@ impl Aliases {
             return None;
         }
         pairs.sort_by(|x, y| y.0.len().cmp(&x.0.len()).then_with(|| x.0.cmp(&y.0)));
-        Some(Aliases { pairs })
+        let mut hidden: Vec<String> = Vec::new();
+        for (real, _) in &pairs {
+            let mut up = crate::store::parent_of(real);
+            while up.contains('/') {
+                if !hidden.contains(&up) {
+                    hidden.push(up.clone());
+                }
+                up = crate::store::parent_of(&up);
+            }
+        }
+        Some(Aliases { pairs, hidden })
     }
 
     pub fn for_user(store: &Store, user: &crate::auth::User) -> Option<Aliases> {
@@ -93,6 +107,12 @@ impl Aliases {
                 s.strip_prefix(real.as_str()).and_then(|rest| rest.strip_prefix('/')).map(|rest| format!("{alias}/{rest}"))
             }
         })
+    }
+
+    /// True: `s` is one of the owner's hidden folders above a share, or inside one, and no
+    /// stand-in covers it.
+    fn is_hidden(&self, s: &str) -> bool {
+        self.to_shown(s).is_none() && self.hidden.iter().any(|h| s == h || s.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')))
     }
 
     /// A request's address with every stand-in in its path parameters swapped back: only the
@@ -212,15 +232,18 @@ impl Aliases {
     /// body is sent as it came, without a copy.
     pub fn outbound(&self, body: &[u8]) -> Option<Vec<u8>> {
         // Cheap test first: most answers name none of the shared paths.
-        if !self.pairs.iter().any(|(real, _)| find(body, json_text(real).as_bytes()).is_some()) {
+        if !self.pairs.iter().map(|(real, _)| real).chain(&self.hidden).any(|p| find(body, json_text(p).as_bytes()).is_some()) {
             return None;
         }
         let mut v: serde_json::Value = serde_json::from_slice(body).ok()?;
-        self.walk(&mut v, false).then(|| serde_json::to_vec(&v).ok()).flatten()
+        self.walk(&mut v, false, false).then(|| serde_json::to_vec(&v).ok()).flatten()
     }
 
-    /// Swaps in place; `path` = this value sits under a path key. True if anything changed.
-    fn walk(&self, v: &mut serde_json::Value, path: bool) -> bool {
+    /// Swaps in place; `path` = this value sits under a path key; `values` = this value is a map
+    /// whose values are paths (see [`PATH_MAPS`]). A path value or key no stand-in covers but
+    /// inside the owner's hidden folders is blanked (a value) or left out (a key). True if
+    /// anything changed.
+    fn walk(&self, v: &mut serde_json::Value, path: bool, values: bool) -> bool {
         use serde_json::Value;
         match v {
             Value::String(s) if path => match self.to_shown(s) {
@@ -228,14 +251,21 @@ impl Aliases {
                     *s = n;
                     true
                 }
+                None if self.is_hidden(s) => {
+                    s.clear();
+                    true
+                }
                 None => false,
             },
-            Value::Array(items) => items.iter_mut().fold(false, |ch, x| self.walk(x, path) | ch),
+            Value::Array(items) => items.iter_mut().fold(false, |ch, x| self.walk(x, path, false) | ch),
             Value::Object(map) => {
                 let mut changed = false;
-                if map.keys().any(|k| self.to_shown(k).is_some()) {
+                if map.keys().any(|k| self.to_shown(k).is_some() || self.is_hidden(k)) {
                     let old = std::mem::take(map);
                     for (k, x) in old {
+                        if self.is_hidden(&k) {
+                            continue;
+                        }
                         let k = self.to_shown(&k).unwrap_or(k);
                         map.insert(k, x);
                     }
@@ -243,14 +273,17 @@ impl Aliases {
                 }
                 for (k, x) in map.iter_mut() {
                     if k == "error" || k == "message" {
-                        if let Value::String(s) = x
-                            && let Some(n) = self.outbound_text(s)
-                        {
-                            *s = n;
-                            changed = true;
+                        match x {
+                            Value::String(s) => {
+                                if let Some(n) = self.outbound_text(s) {
+                                    *s = n;
+                                    changed = true;
+                                }
+                            }
+                            other => changed |= self.walk(other, false, false),
                         }
                     } else {
-                        changed |= self.walk(x, PATH_KEYS.contains(&k.as_str()));
+                        changed |= self.walk(x, values || PATH_KEYS.contains(&k.as_str()), PATH_MAPS.contains(&k.as_str()));
                     }
                 }
                 changed
@@ -259,6 +292,10 @@ impl Aliases {
         }
     }
 }
+
+/// The JSON fields whose value is a map of path -> path: `moving` (what is moving -> the folder
+/// it is going to). Their keys are swapped like every key; their values as paths too.
+pub const PATH_MAPS: &[&str] = &["moving"];
 
 /// The JSON fields whose values are paths (or lists of paths) in the server's answers: a
 /// file's or photo's folder, folder lists, the shared roots, move/copy/zip from/to/into,
@@ -288,6 +325,8 @@ pub const PATH_KEYS: &[&str] = &[
     "location",
     "shared_roots",
     "original",
+    "lazy",
+    "lazy_failed",
 ];
 
 /// The request parameters and JSON fields that carry a path the browser was shown: the answer

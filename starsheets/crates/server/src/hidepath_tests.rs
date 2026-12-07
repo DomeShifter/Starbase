@@ -117,7 +117,7 @@ async fn a_shared_folder_or_file_never_shows_the_owners_folders_above_it() {
 
 #[test]
 fn stand_ins_go_both_ways_and_leave_other_names_alone() {
-    let a = super::Aliases { pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())] };
+    let a = super::Aliases { pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], hidden: vec![] };
     assert_eq!(a.to_real("~f1/Holiday 2026/Day1").as_deref(), Some("ada/Private/Holiday 2026/Day1"));
     assert_eq!(a.to_real("~f2").as_deref(), Some("ada/Private"));
     assert_eq!(a.to_real("~f1/Holiday 2026x"), None);
@@ -254,7 +254,7 @@ async fn an_editor_works_in_a_shared_folder_through_its_stand_in() {
 /// work whatever follows the path ('.', ' ', ':', "'").
 #[test]
 fn only_path_fields_are_swapped_and_prose_swaps_at_any_boundary() {
-    let a = super::Aliases { pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())] };
+    let a = super::Aliases { pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())], hidden: vec![] };
     let body = json!({
         "files": [{"id": "x", "folder": "ada/Private/Holiday 2026/Day1", "name": "ada/Private/Holiday 2026 plan.csv"}],
         "folders": ["ada/Private/Holiday 2026", "bob/Mine", {"path": "ada/Private/Holiday 2026/Day1"}],
@@ -413,4 +413,138 @@ async fn an_editor_bins_and_names_things_without_learning_the_owners_path() {
     assert!(!act.json.to_string().contains("ada-Private"), "the activity keeps the typed name: {}", act.json);
     let act = send(&app, &ip, "GET", &format!("/api/files/{}/activity", ids[3]), &bob, &[], vec![]).await;
     no_leak(&act, "the renamed file's activity");
+}
+
+/// Card 252 round 5: ONE sweep over every route a recipient uses on a share, instead of one
+/// test per field found leaking. The owners keep their shares under a folder named
+/// `ZZPRIVATEPARENT` (and a linked folder under one); no answer bob gets (body or header) may
+/// carry that name, whatever the route, including a big move to a folder outside the share.
+#[tokio::test]
+async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
+    use crate::store::job_test::{move_as_job, pause_next, resume_job, wait_job};
+    const SECRET: &str = "ZZPRIVATEPARENT";
+    let (app, ip, boss) = owned().await;
+    for u in ["ada", "bob"] {
+        let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let login = |u: &'static str| {
+        let (app, ip) = (app.clone(), ip.clone());
+        async move { cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": u, "password": format!("{u}password1")})).await) }
+    };
+    let (ada, bob) = (login("ada").await, login("bob").await);
+    let share = "ada/ZZPRIVATEPARENT/Holiday 2026";
+    for (at, name) in [
+        ("ada", SECRET),
+        ("ada/ZZPRIVATEPARENT", "Holiday 2026"),
+        ("ada/ZZPRIVATEPARENT", "Archive"),
+        (share, "Day1"),
+        (share, "Videos"),
+    ] {
+        let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(at), enc(name)), &ada, &[], vec![]).await;
+        assert!(r.status < 300, "folder {name}: {}", r.json);
+    }
+    for (folder, name) in [(share.to_string(), "Beach.csv"), (format!("{share}/Videos"), "V1.csv"), (format!("{share}/Videos"), "V2.csv")] {
+        let r = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1&folder={}", enc(&folder)), &ada, &[], b"a,b\n".to_vec()).await;
+        assert!(r.status < 300, "upload {name}: {}", r.json);
+    }
+    let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(share)), &ada, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    // A linked folder (card 246, listed lazily) of the server's owner, with a folder in it shared.
+    let linked = "boss/starbase-mounts/ZZPRIVATEPARENT";
+    let photos = format!("{linked}/Photos");
+    std::fs::create_dir_all(app.store.full(&photos)).unwrap();
+    std::fs::write(app.store.full(&format!("{photos}/Pic.txt")), b"pic").unwrap();
+    let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "boss").unwrap();
+    let key = crate::mounts::account_key(&app.store, &me).unwrap();
+    app.store.save_json(&app.store.meta().join("mounts.json"), &json!({ key: { "zz": linked } })).unwrap();
+    crate::mounts::fake_mount(&app.store, linked);
+    let _ = send(&app, &ip, "GET", &format!("/api/files?folder={}", enc(linked)), &boss, &[], vec![]).await;
+    let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&photos)), &boss, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "share inside the linked folder: {}", g.json);
+
+    let mut seen = 0;
+    let mut hit = async |method: &str, url: &str, body: Vec<u8>| -> Got {
+        let r = send(&app, &ip, method, url, &bob, &[], body).await;
+        let mut all = String::from_utf8_lossy(&r.bytes).to_string();
+        for (k, v) in &r.headers {
+            all.push_str(&format!("\n{k}: {}", String::from_utf8_lossy(v.as_bytes())));
+        }
+        assert!(!all.contains(SECRET), "{method} {url} ({}) shows the owner's private parent: {}", r.status, &all[..all.len().min(800)]);
+        seen += 1;
+        r
+    };
+    let list = hit("GET", "/api/files", vec![]).await;
+    let roots: Vec<String> = list.json["shared"]["folders"].as_array().unwrap().iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
+    let root = roots.iter().find(|r| r.ends_with("/Holiday 2026")).unwrap_or_else(|| panic!("{}", list.json)).clone();
+    let pics = roots.iter().find(|r| r.ends_with("/Photos")).unwrap_or_else(|| panic!("{}", list.json)).clone();
+
+    // A big move by ada, out of the share into her private folder, while bob lists.
+    pause_next(&app.store);
+    let job = move_as_job(&app.store, &format!("folders/move?path={}&to={}", enc(&format!("{share}/Videos")), enc("ada/ZZPRIVATEPARENT/Archive")));
+    for url in ["/api/files".to_string(), format!("/api/files?folder={}", enc(&root))] {
+        let r = hit("GET", &url, vec![]).await;
+        let moving = r.json["moving"].as_object().unwrap_or_else(|| panic!("no moving: {}", r.json));
+        assert_eq!(moving.get(&format!("{root}/Videos")), Some(&json!("")), "the move shows, its destination doesn't: {}", r.json["moving"]);
+    }
+    hit("GET", &format!("/api/transfers/{job}"), vec![]).await;
+    resume_job(&job);
+    wait_job(&app.store, &job);
+
+    // The linked folder's share, listed lazily: `lazy` is the stand-in bob asked for, and the
+    // rows carry it too (the app's take_lazy matches the two).
+    let lz = hit("GET", &format!("/api/files?folder={}", enc(&pics)), vec![]).await;
+    assert_eq!(lz.json["lazy"], json!(pics), "{}", lz.json);
+    assert!(lz.json["files"].as_array().unwrap().iter().any(|f| f["folder"] == json!(pics)), "{}", lz.json);
+    hit("GET", &format!("/api/files?folder={}&q=Pic", enc(&pics)), vec![]).await;
+
+    // Every other route bob uses on the share.
+    let up = hit("POST", &format!("/api/files?name=Up.csv&as_is=1&folder={}", enc(&root)), b"x,y\n".to_vec()).await;
+    let id = up.json["id"].as_str().unwrap_or_else(|| panic!("upload: {}", up.json)).to_string();
+    let day = format!("{root}/Day1");
+    for (m, url) in [
+        ("GET", format!("/api/files?folder={}", enc(&day))),
+        ("GET", format!("/api/files?folder={}&q=Beach", enc(&root))),
+        ("GET", "/api/content-search?q=Beach".to_string()),
+        ("GET", format!("/api/find-path?path={}", enc(&format!("{root}/Beach.csv")))),
+        ("POST", format!("/api/files/{id}/star")),
+        ("GET", format!("/api/files/{id}")),
+        ("GET", format!("/api/files/{id}/activity")),
+        ("GET", format!("/api/files/{id}/versions")),
+        ("GET", format!("/api/files/{id}/sharing")),
+        ("POST", format!("/api/files/{id}/rename?name=Up2.csv")),
+        ("POST", format!("/api/files/{id}/copy?folder={}", enc(&day))),
+        ("POST", format!("/api/files/{id}/move?folder={}", enc(&day))),
+        ("GET", format!("/api/zip?folders={}", enc(&root))),
+        ("POST", format!("/api/new?kind=sheet&name=Fresh&token=sweep252&folder={}", enc(&root))),
+        ("POST", format!("/api/folders?path={}&name=Made", enc(&root))),
+        ("POST", format!("/api/folders/rename?path={}&name=Made2", enc(&format!("{root}/Made")))),
+        ("POST", format!("/api/folders/copy?path={}&to={}", enc(&format!("{root}/Made2")), enc(&day))),
+        ("POST", format!("/api/folders/move?path={}&to={}", enc(&format!("{root}/Made2")), enc(&day))),
+        ("GET", format!("/api/folders/sharing?path={}", enc(&root))),
+        ("GET", format!("/api/photos?folder={}", enc(&root))),
+        ("GET", "/api/files".to_string()),
+    ] {
+        hit(m, &url, vec![]).await;
+    }
+    let mv = hit("POST", "/api/files/batch?refused=%7B%7D", serde_json::to_vec(&json!({"op": "move", "items": [{"id": id, "folder": root}]})).unwrap()).await;
+    let started = hit("POST", "/api/files/batch?refused=%7B%7D", serde_json::to_vec(&json!({"op": "bin", "ids": [id]})).unwrap()).await;
+    for job in [&mv, &started].iter().filter_map(|r| r.json["job"].as_str().map(str::to_string)).collect::<Vec<_>>() {
+        for _ in 0..400 {
+            let st = hit("GET", &format!("/api/files/batch/{job}"), vec![]).await;
+            if st.json["state"] != json!("running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+    let del = hit("DELETE", &format!("/api/folders?path={}", enc(&day)), vec![]).await;
+    for url in ["/api/bin".to_string(), "/api/bin?space=ada".to_string()] {
+        hit("GET", &url, vec![]).await;
+    }
+    if let (Some(bin), Some(original)) = (del.json["bin"].as_str(), del.json["original"].as_str()) {
+        hit("POST", &format!("/api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original)), vec![]).await;
+    }
+    hit("GET", "/api/files", vec![]).await;
+    assert!(seen >= 40, "the sweep asked {seen} routes");
 }
