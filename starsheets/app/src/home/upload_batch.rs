@@ -592,10 +592,14 @@ mod tests {
         h.event(egui::Event::PointerMoved(egui::pos2(x, y)));
         h.run();
         for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: egui::pos2(x, y), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.event(egui::Event::PointerButton {
+                pos: egui::pos2(x, y),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
             h.run();
         }
         assert_eq!(h.state().total(), 0, "Cancel dropped the waiting uploads");
     }
-
 }
