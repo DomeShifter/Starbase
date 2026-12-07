@@ -65,19 +65,46 @@ pub(in crate::home) fn key_of(folder: &str, name: &str, size: u64, modified: u64
     format!("{folder}/{name}:{size}:{modified}")
 }
 
+/// The key a file's upload is kept under on the server: its [`key_of`] plus this item's own
+/// mark, so two files with the same key in one page never share a part (card 193 S4 data review
+/// 2, blocker 1). After a reload the listed upload is matched on the [`base_key`] part.
+fn server_key_of(key: &str, tab: &str, id: usize) -> String {
+    format!("{key}~{tab}.{id}")
+}
+
+/// The [`key_of`] part of a server key (the item mark after the date taken off).
+fn base_key(k: &str) -> &str {
+    match k.rfind(':') {
+        Some(c) => k[c..].find('~').map_or(k, |t| &k[..c + t]),
+        None => k,
+    }
+}
+
 thread_local! {
-    /// Last-modified times (ms since 1970) of picked or dropped files, by name and size: the
-    /// pickers hand over only name + bytes, so they note the time here ([`note_modified`]).
-    static MODIFIED: std::cell::RefCell<std::collections::HashMap<(String, u64), u64>> = Default::default();
+    /// Last-modified times (ms since 1970) of picked or dropped files on their way in, by name
+    /// and size, oldest first: the pickers hand over only name + bytes. Each is TAKEN by the file
+    /// it belongs to ([`take_modified`]) and then lives on that upload item, never shared or kept
+    /// (card 193 S4 data review 2, blocker 2).
+    static MODIFIED: std::cell::RefCell<std::collections::HashMap<(String, u64), std::collections::VecDeque<u64>>> = Default::default();
 }
 
-/// A picker or a drop notes a file's last-modified time (ms) before handing its bytes over.
+/// A picker or a drop notes a file's last-modified time (ms) just before handing its bytes over
+/// (in the same order, so two files with the same name and size each get their own).
 pub(crate) fn note_modified(name: &str, size: u64, ms: u64) {
-    MODIFIED.with(|m| m.borrow_mut().insert((name.to_string(), size), ms));
+    MODIFIED.with(|m| m.borrow_mut().entry((name.to_string(), size)).or_default().push_back(ms));
 }
 
-fn modified_of(name: &str, size: u64) -> u64 {
-    MODIFIED.with(|m| m.borrow().get(&(name.to_string(), size)).copied().unwrap_or(0))
+/// The date noted for this file, taken (0 = none known: such a file never resumes).
+fn take_modified(name: &str, size: u64) -> u64 {
+    MODIFIED.with(|m| {
+        let mut m = m.borrow_mut();
+        let k = (name.to_string(), size);
+        let ms = m.get_mut(&k).and_then(std::collections::VecDeque::pop_front).unwrap_or(0);
+        if m.get(&k).is_some_and(std::collections::VecDeque::is_empty) {
+            m.remove(&k);
+        }
+        ms
+    })
 }
 
 /// This page's own name for itself: the server lets only the tab that claimed a part add to it.
@@ -120,6 +147,10 @@ pub(in crate::home) struct Item {
     pub tries: u32,
     retry_at: f64,
     key: String,
+    /// The key sent to the server: `key` + this item's mark ([`server_key_of`]).
+    server_key: String,
+    /// The file's last-modified time (ms; 0 = unknown), carried with the file.
+    pub modified: u64,
     /// The server's upload, once it named one.
     upload: Option<String>,
     step: Step,
@@ -172,9 +203,15 @@ impl UploadBatch {
             self.refused.push(name);
             return;
         }
-        let key = key_of(folder, &name, size, modified_of(&name, size));
-        // Only the same key (same folder, name, size and date) carries a waiting upload on.
-        if let Some(u) = self.items.iter_mut().find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key == key) {
+        let modified = take_modified(&name, size);
+        let key = key_of(folder, &name, size, modified);
+        // Only the same key (same folder, name, size and date) carries a waiting upload on. A
+        // file whose date is unknown never resumes: the byte check alone cannot tell a same-size
+        // file edited in place (card 193 S4 data review 2, question 3).
+        if modified != 0
+            && let Some(u) = self.items.iter_mut().find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key == key)
+        {
+            u.modified = modified;
             u.bytes = bytes;
             u.status = Status::Waiting;
             u.step = Step::Start;
@@ -199,7 +236,9 @@ impl UploadBatch {
             status: Status::Waiting,
             tries: 0,
             retry_at: 0.0,
+            server_key: server_key_of(&key, &self.tab, id),
             key,
+            modified,
             upload: None,
             step,
             restarts: 0,
@@ -297,7 +336,7 @@ impl UploadBatch {
                 }
                 Step::Start => (
                     Method::Post,
-                    format!("api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1{tab}", enc(&u.folder), enc(&u.name), u.size, enc(&u.key)),
+                    format!("api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1{tab}", enc(&u.folder), enc(&u.name), u.size, enc(&u.server_key)),
                     Some(Vec::new()),
                 ),
                 Step::Piece(up, off) => {
@@ -468,8 +507,8 @@ impl UploadBatch {
         let Ok(v) = serde_json::from_slice::<Json>(&b) else { return };
         for x in v["uploads"].as_array().into_iter().flatten() {
             let (Some(up), Some(size)) = (x["upload"].as_str(), x["size"].as_u64()) else { continue };
-            let key = x["key"].as_str().unwrap_or("").to_string();
-            if self.items.iter().any(|u| u.upload.as_deref() == Some(up) || (!key.is_empty() && u.key == key)) {
+            let server_key = x["key"].as_str().unwrap_or("").to_string();
+            if self.items.iter().any(|u| u.upload.as_deref() == Some(up) || (!server_key.is_empty() && u.server_key == server_key)) {
                 continue;
             }
             let id = self.next_id;
@@ -485,7 +524,9 @@ impl UploadBatch {
                 status: Status::WaitingToResume,
                 tries: 0,
                 retry_at: 0.0,
-                key,
+                key: base_key(&server_key).to_string(),
+                server_key,
+                modified: 0,
                 upload: Some(up.to_string()),
                 step: Step::Start,
                 restarts: 0,
@@ -977,7 +1018,7 @@ mod tests {
         let (mut b, id) = big();
         let s = one(&mut b, 0.0);
         assert!(matches!(s.method, Method::Post));
-        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0&as_is=1");
+        assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0~") && s.url.ends_with("&as_is=1"), "{}", s.url);
         b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 0, "size": 10})), 0.0);
         let s = one(&mut b, 0.0);
         assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=0", Some(&[0u8, 1, 2, 3][..])));
@@ -1051,7 +1092,7 @@ mod tests {
         let s = b.next_to_send(0.0);
         assert_eq!((s.len(), s[0].url.as_str()), (1, "api/files/uploads"));
         let list = serde_json::json!({"uploads": [
-            {"upload": "u1", "key": "ann/Up/big.bin:10:0", "folder": "ann/Up", "name": "big.bin", "size": 10, "offset": 8},
+            {"upload": "u1", "key": "ann/Up/big.bin:10:5~old.1", "folder": "ann/Up", "name": "big.bin", "size": 10, "offset": 8},
             {"upload": "u2", "key": "ann/Up/film.mp4:99", "folder": "ann/Up", "name": "film.mp4", "size": 99, "offset": 40},
         ]});
         b.answer(s[0].id, reply(200, list.clone()), 0.0);
@@ -1066,10 +1107,11 @@ mod tests {
         assert!(h.state_mut().take_want_pick(), "Resume opens the picker");
         // The same file picked again in its own folder: it carries on that upload.
         let mut b = std::mem::take(h.state_mut());
+        note_modified("big.bin", 10, 5);
         b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
         assert_eq!((b.total(), b.resumable()), (2, 1));
         let s = one(&mut b, 0.0);
-        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0&as_is=1");
+        assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0~") && s.url.ends_with("&as_is=1"), "{}", s.url);
         b.answer(s.id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 0.0);
         assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u1?offset=8");
     }
@@ -1179,6 +1221,45 @@ mod tests {
         let s = one(&mut b, 0.0);
         assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&"), "{}", s.url);
         assert!(s.url.contains("key=ann%2FUp%2Fbig.bin%3A10%3A0"), "{}", s.url);
+    }
+
+    /// Card 193 S4 data review 2, question 3: a file whose modified date is unknown (0) never
+    /// resumes a waiting upload, even with the same folder, name and size: it starts from 0.
+    #[test]
+    fn a_file_with_no_date_never_resumes() {
+        let mut b = UploadBatch { chunk: 4, ..Default::default() };
+        let s = b.next_to_send(0.0);
+        let list = serde_json::json!({"uploads": [
+            {"upload": "u1", "key": "ann/Up/big.bin:10:0~old.1", "folder": "ann/Up", "name": "big.bin", "size": 10, "offset": 8},
+        ]});
+        b.answer(s[0].id, reply(200, list), 0.0);
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
+        assert_eq!((b.total(), b.resumable()), (2, 1), "a new upload, the waiting one untouched");
+        let s = one(&mut b, 0.0);
+        assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&name=big.bin&"), "{}", s.url);
+    }
+
+    /// Card 193 S4 data review 2, blockers 1 + 2: one drop with two same-name, same-size files
+    /// from different source folders. Each keeps its own date, and they never share a part on the
+    /// server (each item has its own server key), even when the dates are the same too. The
+    /// noted dates are taken, never left behind for a later file.
+    #[test]
+    fn two_same_name_same_size_files_in_one_drop_never_share_a_part() {
+        for (d1, d2) in [(111, 222), (111, 111)] {
+            let mut b = UploadBatch { chunk: 4, tab: "t1".into(), ..Default::default() };
+            let s = b.next_to_send(0.0);
+            b.answer(s[0].id, reply(200, serde_json::json!({"uploads": []})), 0.0);
+            note_modified("DSC00001.ARW", 10, d1);
+            note_modified("DSC00001.ARW", 10, d2);
+            b.add("ann/Trip", "DSC00001.ARW".into(), vec![1; 10], false);
+            b.add("ann/Trip", "DSC00001.ARW".into(), vec![2; 10], false);
+            let dates: Vec<u64> = b.items.iter().map(|u| u.modified).collect();
+            assert_eq!(dates, vec![d1, d2], "each file keeps its own date");
+            assert_eq!(take_modified("DSC00001.ARW", 10), 0, "nothing left behind");
+            let urls: Vec<String> = b.next_to_send(0.0).into_iter().map(|s| s.url).filter(|u| u.starts_with("api/files/uploads?folder")).collect();
+            assert_eq!(urls.len(), 2, "{urls:?}");
+            assert_ne!(urls[0], urls[1], "two parts, never one");
+        }
     }
 
     /// Same folder, name and size but another last-modified date: the file changed, so it starts

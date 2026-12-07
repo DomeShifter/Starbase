@@ -237,10 +237,17 @@ impl eframe::App for WebShell {
         for f in dropped {
             let inbox = self.inbox.clone();
             let ctx = ctx.clone();
+            // Card 193 S4 data review 2, blocker 2: a drop onto the home screen (an upload) notes
+            // the file's date like the pickers do; the fork's DroppedFile has no date, but its
+            // browser File does (`lastModified`).
+            let modified = if self.home.active { f.web_file().map(|w| w.last_modified() as u64) } else { None };
             wasm_bindgen_futures::spawn_local(async move {
                 let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "dropped.xlsx".into());
                 match f.bytes_async().await {
                     Ok(bytes) => {
+                        if let Some(ms) = modified {
+                            crate::home::note_modified(&name, bytes.len() as u64, ms);
+                        }
                         inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
                         ctx.request_repaint();
                     }
@@ -960,6 +967,7 @@ fn pick(accept: Option<&str>, id: Option<&str>, got: Box<dyn Fn(String, Vec<u8>)
         let _ = body.append_child(&input);
     }
     let got: std::rc::Rc<dyn Fn(String, Vec<u8>)> = std::rc::Rc::from(got);
+    let upload = id != Some("starbase_avatar_upload");
     let i2 = input.clone();
     let done = Closure::<dyn FnMut()>::new(move || {
         if let Some(files) = i2.files() {
@@ -969,7 +977,10 @@ fn pick(accept: Option<&str>, id: Option<&str>, got: Box<dyn Fn(String, Vec<u8>)
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
                         let bytes = js_sys::Uint8Array::new(&buf).to_vec();
-                        crate::home::note_modified(&file.name(), bytes.len() as u64, file.last_modified() as u64);
+                        // Only files that become uploads note a date (each is taken by its file).
+                        if upload {
+                            crate::home::note_modified(&file.name(), bytes.len() as u64, file.last_modified() as u64);
+                        }
                         got(file.name(), bytes);
                     }
                 });

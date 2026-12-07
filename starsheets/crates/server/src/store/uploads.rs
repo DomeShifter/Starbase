@@ -440,11 +440,11 @@ impl Store {
             if same && u.placed.is_none() {
                 match self.open_part(&u) {
                     Ok((_, have)) => {
-                        // A new sender (another page or tab) first proves the bytes there are
-                        // this file's: it sends the ranges named here again (card 193 S4 review).
-                        if u.tab != tab {
-                            u.checks = check_ranges(have);
-                        }
+                        // Every resume first proves the bytes there are this file's: it sends
+                        // the ranges named here again, from another tab AND from the same one
+                        // (two same-key files in one page; card 193 S4 data review 2, blocker 1).
+                        // Nothing is ever appended to held bytes without this comparison.
+                        u.checks = check_ranges(have);
                         (u.tab, u.seen) = (tab.to_string(), now_secs());
                         self.save_upload(&u)?;
                         return ok(json!({"upload": u.id, "offset": have, "size": size, "check": u.checks}));
