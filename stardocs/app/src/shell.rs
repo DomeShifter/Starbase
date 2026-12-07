@@ -1384,7 +1384,11 @@ impl Shell {
         let (folders, files): (Vec<String>, Vec<(String, String)>) = (Vec::new(), Vec::new());
         let l = EditorListing { folders: &folders, files: &files };
         let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
-        match n.show(ctx, look, &|name, _| crate::icons::icon(name), &l) {
+        let out = n.show(ctx, look, &|name, _| crate::icons::icon(name), &l);
+        for (name, rect) in &n.targets {
+            target(ctx, name, *rect);
+        }
+        match out {
             EditorOut::Cancel => return,
             #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser makes the file"))]
             EditorOut::Create(ask) => {

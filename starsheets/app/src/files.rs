@@ -720,6 +720,9 @@ impl Files {
         let files: Vec<(String, String)> = self.browser.files.iter().map(|f| (f.folder.clone(), f.name.clone())).collect();
         let l = EditorListing { folders: &self.browser.folders, files: &files };
         let out = n.show(ctx, crate::theme::look(), &|name, c| crate::icons::icon_in(name, c), &l);
+        for (name, rect) in &n.targets {
+            crate::house::target(ctx, name, *rect);
+        }
         match out {
             EditorOut::Cancel => return,
             EditorOut::Create(ask) => {

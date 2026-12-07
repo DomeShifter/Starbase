@@ -29,6 +29,8 @@ pub struct EditorNew {
     pub state: NewState,
     choices: Vec<Choice>,
     root: String,
+    /// The popup's controls by name and place, last frame: the host registers them for the test hook.
+    pub targets: Vec<(String, egui::Rect)>,
 }
 
 /// The templates offered for `kind` (Blank is added by the popup).
@@ -56,7 +58,7 @@ impl EditorNew {
         } else {
             (String::new(), folder.to_string())
         };
-        EditorNew { state: NewState::new(kind, &place, &at, token), choices: choices(kind), root: root.to_string() }
+        EditorNew { state: NewState::new(kind, &place, &at, token), choices: choices(kind), root: root.to_string(), targets: Vec::new() }
     }
 
     pub fn full_folder(&self) -> String {
@@ -118,6 +120,7 @@ impl EditorNew {
             new_tab: true,
         };
         let out = new_dialog(ctx, look, &mut self.state, &view, icon);
+        self.targets = out.targets;
         let mut result = EditorOut::Nothing;
         for e in out.events {
             match e {
