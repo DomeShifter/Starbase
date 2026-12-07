@@ -663,6 +663,8 @@ mod progress_route_tests;
 mod scan_now_tests;
 #[path = "shared_albums_tests.rs"]
 mod shared_albums_tests;
+#[path = "shared_view_tests.rs"]
+mod shared_view_tests;
 #[path = "sidecar_meta_tests.rs"]
 mod sidecar_meta_tests;
 #[path = "tags_api_tests.rs"]

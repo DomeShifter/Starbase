@@ -1,0 +1,84 @@
+//! Card 292: a folder shared with me (view) lists its pictures in Photos, an "-edited.jpg" too,
+//! and nothing outside the shared folder.
+
+use super::http::{get, send};
+use super::*;
+use crate::{Shared, auth};
+use serde_json::json;
+
+#[tokio::test]
+async fn a_viewer_lists_the_pictures_of_a_folder_shared_with_them() {
+    viewer_lists(false).await;
+}
+
+/// The owner has Photos on for the folder already.
+#[tokio::test]
+async fn a_viewer_lists_the_pictures_when_the_owner_has_photos_on() {
+    viewer_lists(true).await;
+}
+
+async fn viewer_lists(owner_on: bool) {
+    use crate::sharing::{self, Item};
+    let root = tmp("shared-view");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    for (p, b) in [
+        ("ann/Dupes/PXL_1-edited.jpg", jpeg(&halves(60, 40))),
+        ("ann/Dupes/plain.jpg", jpeg(&halves(40, 60))),
+        ("ann/Private/secret.jpg", jpeg(&halves(50, 50))),
+    ] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let _ = s.synced_index().unwrap();
+    let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Dupes").unwrap().0.clone();
+    sharing::update(&s, Item::Folder(&id), "ann/Dupes", &json!({"people": {"bob": "view"}}), sharing::Role::Owner).unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root,
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    if owner_on {
+        assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Dupes", Some("ann"), &[], "").await.status, 200);
+    }
+    let names = |j: &serde_json::Value| -> Vec<String> {
+        let mut v: Vec<String> = j["photos"].as_array().into_iter().flatten().filter_map(|f| f["name"].as_str().map(str::to_string)).collect();
+        v.sort();
+        v
+    };
+    let want = ["PXL_1-edited.jpg", "plain.jpg"];
+    let t = Instant::now();
+    let mut last = json!(null);
+    while t.elapsed() < Duration::from_secs(20) {
+        let g = get(&app, "/api/photos?folder=ann/Dupes", Some("bob"), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        last = g.json;
+        if names(&last) == want {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(names(&last), want, "viewer sees the shared folder's pictures: {last}");
+    // Asked again (a cached empty answer would stick).
+    let g = get(&app, "/api/photos?folder=ann/Dupes", Some("bob"), &[]).await;
+    assert_eq!(names(&g.json), want, "{}", g.json);
+    // Nothing outside it.
+    for f in ["ann/Private", "ann"] {
+        let g = get(&app, &format!("/api/photos?folder={f}"), Some("bob"), &[]).await;
+        assert!(!g.json.to_string().contains("secret.jpg"), "{f}: {}", g.json);
+    }
+    let g = get(&app, "/api/photos?all=1", Some("bob"), &[]).await;
+    assert!(!g.json.to_string().contains("secret.jpg"), "all: {}", g.json);
+    // Ann's own view is unchanged.
+    let _ = send(&app, "POST", "/api/photos/enable?folder=ann/Dupes", Some("ann"), &[], "").await;
+    let g = get(&app, "/api/photos?folder=ann/Dupes", Some("ann"), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+}
