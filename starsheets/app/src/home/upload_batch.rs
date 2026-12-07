@@ -725,10 +725,14 @@ impl UploadBatch {
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
-                    if ui.add(house::link("Resume")).clicked() {
+                    let r = ui.add(house::link("Resume"));
+                    house::target(ui.ctx(), "Resume", r.rect);
+                    if r.clicked() {
                         resume = true;
                     }
-                    if ui.add(house::link("Cancel")).clicked() {
+                    let r = ui.add(house::link("Cancel"));
+                    house::target(ui.ctx(), "Cancel", r.rect);
+                    if r.clicked() {
                         cancel_resume = true;
                     }
                 });
