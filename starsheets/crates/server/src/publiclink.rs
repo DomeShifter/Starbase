@@ -28,11 +28,6 @@ pub fn end_of_day(date: &str) -> Option<f64> {
     Some(((days + 1) * 86400) as f64)
 }
 
-/// The UTC day ("YYYY-MM-DD") of a moment.
-pub fn day_of(secs: f64) -> String {
-    date_of(secs + 1.0)
-}
-
 fn date_of(secs: f64) -> String {
     let days = ((secs - 1.0) / 86400.0).floor() as i64;
     let z = days + 719468;
@@ -57,22 +52,20 @@ fn find(all: &Map<String, Value>, id: &str) -> Option<(String, Value)> {
 }
 
 /// The files that have a public link that still works (not run out), for the "Sharing" view.
+#[cfg(test)]
 pub fn live_files(store: &Store) -> std::collections::HashSet<String> {
-    let t = now();
-    load(store).values().filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e)).filter_map(|v| v["file"].as_str().map(str::to_string)).collect()
+    dates(store).into_keys().collect()
 }
 
-/// For the Sharing list: per file with a working public link, (day made, day it ends), each empty
-/// when not recorded or not set (card 237).
-pub fn dates(store: &Store) -> std::collections::HashMap<String, (String, String)> {
+/// For the Sharing list: per file with a working public link, (seconds it was made, day it ends).
+/// The moment is sent as seconds so the app shows the person's own local day; none when not
+/// recorded, and the end day is empty when not set (card 237). One read of the file.
+pub fn dates(store: &Store) -> std::collections::HashMap<String, (Option<f64>, String)> {
     let t = now();
     load(store)
         .values()
         .filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e))
-        .filter_map(|v| {
-            let day = |k: &str, f: fn(f64) -> String| v[k].as_f64().map(f).unwrap_or_default();
-            Some((v["file"].as_str()?.to_string(), (day("created", day_of), day("expires", date_of))))
-        })
+        .filter_map(|v| Some((v["file"].as_str()?.to_string(), (v["created"].as_f64(), v["expires"].as_f64().map(date_of).unwrap_or_default()))))
         .collect()
 }
 
@@ -99,8 +92,8 @@ pub fn describe(store: &Store, id: &str) -> Value {
             "on": true,
             "token": token,
             "expires": v["expires"].as_f64().map(date_of).unwrap_or_default(),
-            // When the link was made; empty for links made before this was recorded (card 237).
-            "since": v["created"].as_f64().map(day_of).unwrap_or_default(),
+            // When the link was made (seconds); null for links made before this was recorded (card 237).
+            "since": v["created"].as_f64(),
             "no_download": v["no_download"].as_bool().unwrap_or(false),
             "has_password": v["password"].as_str().is_some(),
         }),
