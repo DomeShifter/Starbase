@@ -649,3 +649,18 @@ async fn a_same_id_copy_never_takes_over_or_ends_another_accounts_shares() {
     let b = get(&app, &ip, &format!("/api/notes/{x}"), &bob).await;
     assert_eq!(b.status, 200, "bob still reaches ann's notebook");
 }
+
+#[tokio::test]
+async fn an_owner_with_no_notes_folder_yet_still_receives_a_removed_accounts_notebook() {
+    let (app, ip, boss, ann, _bob) = three().await;
+    let a1 = id_of(&post(&app, &ip, "/api/notes", &ann, json!({"name": "Recipes"})).await);
+    // The owner has never used Notes: no Notes folder (the space itself is there and the store is mounted).
+    assert!(!dir(&app, "boss").exists());
+    let r = send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    assert!(dir(&app, "boss").is_dir(), "the owner's Notes folder was made");
+    assert!(!crate::auth::users(&app.store).iter().any(|u| u.username == "ann"));
+    let list = get(&app, &ip, "/api/notes", &boss).await;
+    assert!(rows(&list).iter().any(|r| r["name"] == json!("Recipes (from ann)")), "{:?}", list.json);
+    let _ = a1;
+}

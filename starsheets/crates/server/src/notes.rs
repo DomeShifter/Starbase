@@ -840,9 +840,12 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
     }
     let who = crate::auth::users(store).into_iter().find(|u| u.username == from).map_or(from.to_string(), |u| u.name);
     let refuse = |why: &str| format!("{who}'s notebooks couldn't be handed over: {why}. Nothing was changed.");
-    // The owner's store first: it checks the store root itself, so an unmounted share stops here
-    // instead of looking like an account with no notebooks.
-    let opl = place(store, to).ok_or_else(|| refuse("the owner's notebook folder can't be read"))?;
+    // The store root first: a root that isn't there (an unmounted share) stops here instead of
+    // looking like an account with no notebooks. A root that is there but has no folder yet for
+    // the owner or for their Notes is a normal, reachable store, not a failure.
+    if !fs::metadata(&store.root).is_ok_and(|m| m.is_dir()) {
+        return Err(refuse("the owner's notebook folder can't be read"));
+    }
     match fs::symlink_metadata(store.root.join(from)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         _ => {}
@@ -852,6 +855,18 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
         Ok(m) if m.is_dir() => {}
         _ => return Err(refuse("their notebook folder can't be read")),
     }
+    // Notebooks to hand over: the owner's folder is made if they have never used the server's
+    // space yet (`place` then makes their Notes folder); anything odd there still stops it.
+    if to.contains('/') || to.starts_with('.') {
+        return Err(refuse("the owner's notebook folder can't be read"));
+    }
+    match fs::symlink_metadata(store.root.join(to)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(store.root.join(to)).map_err(|_| refuse("the owner's folder couldn't be made"))?;
+        }
+        _ => {}
+    }
+    let opl = place(store, to).ok_or_else(|| refuse("the owner's notebook folder can't be read"))?;
     let spl = place(store, from).ok_or_else(|| refuse("their notebook folder can't be read"))?;
     let (six, sfiles) = joined(&spl).ok_or_else(|| refuse("their notebook list can't be read"))?;
     let sbin = load_bin(&spl).ok_or_else(|| refuse("their Bin list can't be read"))?;
