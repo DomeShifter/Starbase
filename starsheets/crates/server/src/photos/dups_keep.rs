@@ -31,6 +31,8 @@ pub const MAX_GROUPS: usize = 100;
 /// What the Exact copies keep rule looks at.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ExactRank {
+    /// In the caller's own space: my own copy always beats another person's (data review 5).
+    pub mine: bool,
     pub taken: bool,
     pub place: bool,
     pub camera: bool,
@@ -40,8 +42,9 @@ pub struct ExactRank {
 }
 
 impl ExactRank {
-    pub fn of(r: &Row) -> ExactRank {
+    pub fn of(r: &Row, me: &str) -> ExactRank {
         ExactRank {
+            mine: theirs(me, &r.path).is_none(),
             taken: r.meta.taken.is_some(),
             place: r.meta.lat.is_some() && r.meta.lon.is_some(),
             camera: r.meta.make.is_some() || r.meta.model.is_some(),
@@ -63,8 +66,10 @@ pub fn is_inbox(folder: &str) -> bool {
 
 /// `Less` when `a` is the better copy to keep (sorts best first).
 pub fn exact_order(a: &ExactRank, b: &ExactRank) -> Ordering {
-    b.details()
-        .cmp(&a.details())
+    // My own copy first: Keep never bins mine in favour of a copy I don't own (data review 5).
+    b.mine
+        .cmp(&a.mine)
+        .then(b.details().cmp(&a.details()))
         .then(a.mtime_ns.cmp(&b.mtime_ns))
         .then(is_inbox(&a.folder).cmp(&is_inbox(&b.folder)))
         .then_with(|| a.folder.cmp(&b.folder))
@@ -74,6 +79,9 @@ pub fn exact_order(a: &ExactRank, b: &ExactRank) -> Ordering {
 /// The best copy's reason line: what it has that the next copy lacks, else why it won.
 pub fn exact_reason(best: &ExactRank, next: Option<&ExactRank>) -> String {
     let Some(n) = next else { return "Only copy".into() };
+    if best.mine && !n.mine {
+        return "Your own copy".into();
+    }
     if best.details() > n.details() {
         if best.place && !n.place {
             return "Has place".into();
@@ -95,10 +103,11 @@ pub fn exact_reason(best: &ExactRank, next: Option<&ExactRank>) -> String {
     "Same as the others".into()
 }
 
-/// Sorts a group best first; returns each copy's reason line (best: why; others "Same file").
-pub fn rank_group(v: &mut [&Row]) -> Vec<String> {
-    v.sort_by(|a, b| exact_order(&ExactRank::of(a), &ExactRank::of(b)));
-    let ranks: Vec<ExactRank> = v.iter().map(|r| ExactRank::of(r)).collect();
+/// Sorts a group best first for `me` (my own copies first); returns each copy's reason line
+/// (best: why; others "Same file").
+pub fn rank_group(v: &mut [&Row], me: &str) -> Vec<String> {
+    v.sort_by(|a, b| exact_order(&ExactRank::of(a, me), &ExactRank::of(b, me)));
+    let ranks: Vec<ExactRank> = v.iter().map(|r| ExactRank::of(r, me)).collect();
     (0..v.len()).map(|i| if i == 0 { exact_reason(&ranks[0], ranks.get(1)) } else { "Same file".into() }).collect()
 }
 
@@ -310,6 +319,18 @@ pub(super) fn edited_or_rated(side: &[u8]) -> Option<&'static str> {
         _ => return Some(EDITED),
     }
     rated(side).then_some(RATED)
+}
+
+/// True when the picture at `path` has a sidecar with a rating other than 0 (Look-alikes' "Left: has
+/// a rating"). A sidecar that can't be read counts as rated (the safe side).
+pub(super) fn rated_at(store: &crate::store::Store, path: &str) -> bool {
+    let (folder, name) = super::index::split(path);
+    let Some(dir) = super::sidecar::Folder::open(store, folder) else { return false };
+    match dir.read(&super::sidecar::name_for(name)) {
+        Ok(Some(d)) => rated(&d.bytes),
+        Ok(None) => false,
+        Err(_) => true,
+    }
 }
 
 /// `xmp:Rating` (attribute or element, any prefix) set to something other than 0.

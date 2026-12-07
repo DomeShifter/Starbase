@@ -450,7 +450,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     type G<'r> = (u64, String, Vec<&'r super::index::Row>, Vec<String>);
     let (mut groups, mut hidden): (Vec<G>, Vec<G>) = (Vec::new(), Vec::new());
     for (h, mut v) in by.into_iter().filter(|(_, v)| v.len() > 1) {
-        let why = super::dups_keep::rank_group(&mut v);
+        let why = super::dups_keep::rank_group(&mut v, &me_name);
         let ids: Vec<&str> = v.iter().map(|r| lib.ids[&r.path].as_str()).collect();
         let g = (v[0].size * (v.len() as u64 - 1), h, v, why);
         if super::dups_keep::is_hidden(&kept, tag(&g.1), &ids) { hidden.push(g) } else { groups.push(g) }

@@ -10,7 +10,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 
 fn rank(details: (bool, bool, bool), mtime_ns: i64, folder: &str) -> ExactRank {
-    ExactRank { taken: details.0, place: details.1, camera: details.2, mtime_ns, folder: folder.into(), name: "a.jpg".into() }
+    ExactRank { mine: true, taken: details.0, place: details.1, camera: details.2, mtime_ns, folder: folder.into(), name: "a.jpg".into() }
 }
 
 #[test]
@@ -29,6 +29,11 @@ fn keep_rule_details_then_oldest_then_not_an_inbox() {
     // Same details and time: not an upload inbox.
     let (inbox, home) = (rank(none, 1, "ann/A Inbox"), rank(none, 1, "ann/Z"));
     assert_eq!(exact_order(&home, &inbox), Ordering::Less);
+    // Data review 5: my own copy beats another person's, even one with more details.
+    let theirs = ExactRank { mine: false, ..placed.clone() };
+    let bare_mine = rank((false, false, false), 9, "Pics");
+    assert_eq!(exact_order(&bare_mine, &theirs), Ordering::Less);
+    assert_eq!(exact_reason(&bare_mine, Some(&theirs)), "Your own copy");
     assert_eq!(exact_reason(&home, Some(&inbox)), "Not in an upload inbox");
     assert!(is_inbox("ann/Phone Inbox") && is_inbox("Inbox") && !is_inbox("ann/Inboxes") && !is_inbox("ann/Trip"));
 }
@@ -277,9 +282,9 @@ async fn keep_bins_only_my_own_copies() {
 }
 
 #[tokio::test]
-async fn keep_adds_no_details_to_someone_elses_copy() {
-    // Data review 7 Dec: the owner may keep Ann's copy (kept copies are not binned), but Keep must
-    // not write details (the other copy's place) into Ann's sidecar, and says so.
+async fn keep_refuses_to_bin_mine_for_someone_elses_copy() {
+    // Data review 5 (blocker): the owner may not keep Ann's copy and bin his own (she can delete or
+    // retire hers later). Nothing is written next to Ann's copy and his copy stays.
     let root = tmp("dups-keep302-theirs");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann")] {
@@ -304,13 +309,20 @@ async fn keep_adds_no_details_to_someone_elses_copy() {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let (kept, mine) = (&ids["ann/Kept/d.jpg"], &ids["boss/Mine/d.jpg"]);
-    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("boss"), &[], &json!({"keep": kept, "others": [mine]}).to_string()).await;
-    assert_eq!(r.status, 200, "{}", r.json);
-    assert!(r.json["say"].as_str().unwrap().contains("belongs to ann"), "{}", r.json);
-    assert!(r.json["added"].as_array().unwrap().is_empty(), "{}", r.json);
-    assert!(!root.join("ann/Kept/d.jpg.xmp").exists(), "nothing written next to Ann's copy");
-    assert!(!root.join("boss/Mine/d.jpg").exists(), "Boss's own copy was binned");
-    assert!(root.join("ann/Kept/d.jpg").exists());
+    for exact in [false, true] {
+        let body = json!({"keep": kept, "others": [mine], "exact": exact}).to_string();
+        let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("boss"), &[], &body).await;
+        assert_eq!(r.status, 409, "{}", r.json);
+        assert!(r.json["error"].as_str().unwrap().contains("belongs to ann"), "{}", r.json);
+        assert!(r.json["left_say"].is_string(), "{}", r.json);
+        assert!(!root.join("ann/Kept/d.jpg.xmp").exists(), "nothing written next to Ann's copy");
+        assert!(root.join("boss/Mine/d.jpg").exists(), "Boss's own copy stays");
+    }
+    // Clear many with Ann's copy as the kept one: refused the same way.
+    let body = json!({"groups": [{"keep": kept, "others": [mine], "files": {}}]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some("boss"), &[], &body).await;
+    assert!(r.json["refused"][0]["error"].as_str().unwrap().contains("belongs to ann"), "{}", r.json);
+    assert!(root.join("boss/Mine/d.jpg").exists() && root.join("ann/Kept/d.jpg").exists());
 }
 
 /// Waits until Photos has read every file in `files` (hash known).
@@ -347,22 +359,22 @@ async fn undo_never_touches_someone_elses_kept_copy() {
     let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &json!({"keep": kept, "others": [other]}).to_string()).await;
     assert_eq!(r.status, 200, "{}", r.json);
     let ann_id = r.json["keep_id"].clone();
+    let ann_etag = r.json["etag"].clone();
     assert!(ann_id.is_string(), "{}", r.json);
     let side = root.join("ann/Kept/d.jpg.xmp");
     let before = std::fs::read(&side).unwrap();
-    // The owner keeps Ann's copy and bins his own: nothing written, no id.
+    // The owner now keeps his own copy (data review 5): keeping Ann's and binning his is refused.
     let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("boss"), &[], &json!({"keep": kept, "others": [mine]}).to_string()).await;
-    assert_eq!(r.status, 200, "{}", r.json);
-    assert_eq!(r.json["keep_id"], Value::Null, "{}", r.json);
-    assert!(!root.join("boss/Mine/d.jpg").exists());
-    // His Undo (as the app sends it), then one carrying Ann's own Keep id: her sidecar is untouched.
+    assert_eq!(r.status, 409, "{}", r.json);
+    assert!(root.join("boss/Mine/d.jpg").exists());
+    // An Undo naming Ann's kept copy, plain and carrying Ann's own Keep id: her sidecar is untouched.
     for id in [Value::Null, ann_id] {
-        let body = json!({"keep": kept, "etag": r.json["etag"], "keep_id": id, "binned": r.json["binned"]}).to_string();
+        let body = json!({"keep": kept, "etag": ann_etag, "keep_id": id, "binned": []}).to_string();
         let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("boss"), &[], &body).await;
         assert_eq!((u.status, &u.json["restored"]), (200, &json!([])), "{}", u.json);
         assert_eq!(std::fs::read(&side).unwrap(), before, "Ann's sidecar is byte-identical");
     }
-    assert!(root.join("boss/Mine/d.jpg").exists(), "his copy is back");
+    assert!(root.join("boss/Mine/d.jpg").exists(), "his copy stays");
 }
 
 /// Clear many across groups, then Undo many: only this batch's records come out. Group e's kept
@@ -632,4 +644,86 @@ async fn old_keep_id_after_a_newer_keep_changes_nothing() {
     let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo(&k2.json)).await;
     assert_eq!((u.status, &u.json["restored"]), (200, &json!([])), "{}", u.json);
     assert_eq!(std::fs::read(&side).unwrap(), after, "replay changed nothing");
+}
+
+/// Waits for `who`'s Duplicates list to have a group named `name`.
+async fn group_as(app: &crate::Shared, who: &str, name: &str) -> Value {
+    let t = Instant::now();
+    loop {
+        let v = get(app, "/api/photos/duplicates", Some(who), &[]).await.json;
+        if let Some(g) = v["groups"].as_array().into_iter().flatten().find(|g| g["photos"][0]["name"] == name) {
+            return g.clone();
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "{who} never grouped {name}: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Data review 5 (blocker): the keep rule ranks the caller's own copy first, so neither the server
+/// owner nor a Can-edit recipient bins their own copy in favour of another person's, even one with
+/// more details. Clear many (the client's own body from the list) and Exact Keep both leave it.
+#[tokio::test]
+async fn my_own_copy_is_best_for_the_owner_and_a_can_edit_recipient() {
+    use crate::sharing::{Item, Role, Share};
+    let root = tmp("dups-keep302-mine-first");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let (pe, pf) = (jpeg(&halves(60, 40)), jpeg(&halves(40, 60)));
+    let files = [("ann/Old/e.jpg", &pe), ("boss/Mine/e.jpg", &pe), ("ann/Home/f.jpg", &pf), ("bob/Pics/f.jpg", &pf)];
+    for (p, b) in files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    // Ann's copies have a place: by details alone they would be kept.
+    std::fs::write(s.full("ann/Old/e.jpg.xmp"), PLACE).unwrap();
+    std::fs::write(s.full("ann/Home/f.jpg.xmp"), PLACE).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let home = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Home").unwrap().0;
+    let edit = Share { people: vec![("bob".into(), Role::Edit)], link: Role::None, ..Default::default() };
+    crate::sharing::set(&s, Item::Folder(&home), &edit).unwrap();
+    let app = app_of(root.clone(), s);
+    for u in ["boss", "ann", "bob"] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
+    }
+    indexed(&app, &files.map(|f| f.0)).await;
+    for (who, name, own, other) in [("boss", "e.jpg", "boss/Mine/e.jpg", "ann/Old/e.jpg"), ("bob", "f.jpg", "bob/Pics/f.jpg", "ann/Home/f.jpg")] {
+        let g = group_as(&app, who, name).await;
+        assert_eq!(g["photos"][0]["id"], json!(ids[own]), "{who}'s own copy is best: {g}");
+        assert_eq!(g["photos"][0]["reason"], "Your own copy", "{g}");
+        let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some(who), &[], &json!({"groups": [many_of(&g)]}).to_string()).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        assert!(root.join(own).exists() && root.join(other).exists(), "{who}'s Clear many bins nothing of either: {}", r.json);
+        // Exact Keep of the other person's copy, binning mine: refused, both stay.
+        let body = json!({"keep": ids[other], "others": [ids[own]], "exact": true}).to_string();
+        let r = send(&app, "POST", "/api/photos/duplicates/keep", Some(who), &[], &body).await;
+        assert_eq!(r.status, 409, "{}", r.json);
+        assert!(root.join(own).exists(), "{who}'s own copy stays: {}", r.json);
+    }
+}
+
+/// Data review 5 (a): on the non-Exact Keep route (Look-alikes) the server itself leaves edited and
+/// rated copies; it no longer trusts the app's ticks for that.
+#[tokio::test]
+async fn lookalike_keep_leaves_rated_copies() {
+    let root = tmp("dups-keep302-like-rated");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let files = [("ann/A/g.jpg", jpeg(&halves(80, 60))), ("ann/B/g.jpg", jpeg(&halves(60, 40))), ("ann/C/g.jpg", jpeg(&halves(40, 30)))];
+    for (p, b) in &files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    std::fs::write(s.full("ann/B/g.jpg.xmp"), RATED).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app = app_of(root.clone(), s);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    indexed(&app, &files.each_ref().map(|f| f.0)).await;
+    let body = json!({"keep": ids["ann/A/g.jpg"], "others": [ids["ann/B/g.jpg"], ids["ann/C/g.jpg"]]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(root.join("ann/B/g.jpg").exists() && root.join("ann/B/g.jpg.xmp").exists(), "the rated copy stays: {}", r.json);
+    assert!(!root.join("ann/C/g.jpg").exists(), "the plain copy is binned: {}", r.json);
+    assert!(r.json["left_say"].as_str().unwrap().contains("has a rating"), "{}", r.json);
 }

@@ -288,13 +288,38 @@ pub fn toast(reply: &Json) -> String {
     let n = reply["binned"].as_array().map(Vec::len).unwrap_or(0);
     let mut t = format!("Kept 1 copy, moved {n} to the bin.");
     if let Some(say) = reply["say"].as_str().filter(|s| !s.is_empty()) {
-        t.push_str(&format!(" {say} to the kept copy."));
+        // "Added place" gets "to the kept copy."; a whole sentence from the server is shown as sent.
+        if say.ends_with('.') { t.push_str(&format!(" {say}")) } else { t.push_str(&format!(" {say} to the kept copy.")) }
     }
     let left = reply["not_binned"].as_array().map(Vec::len).unwrap_or(0);
     if left > 0 {
         t.push_str(&format!(" {left} couldn't be binned."));
     }
+    // The copies Keep left on purpose: "Left 2: starred / edited / someone else's."
+    let skipped = reply["skipped"].as_array().map(Vec::as_slice).unwrap_or_default();
+    if !skipped.is_empty() {
+        let mut whys: Vec<&str> = Vec::new();
+        for w in skipped.iter().map(|s| left_why(s["why"].as_str().unwrap_or_default())) {
+            if !whys.contains(&w) {
+                whys.push(w);
+            }
+        }
+        t.push_str(&format!(" Left {}: {}.", skipped.len(), whys.join(" / ")));
+    }
     t
+}
+
+/// A short word for why Keep left a copy (the server's `skipped[].why`).
+fn left_why(why: &str) -> &str {
+    match why {
+        "starred" => "starred",
+        "in an album" => "in an album",
+        "edited in Starbase" => "edited",
+        "has a rating" => "rated",
+        "the kept file under a second name" => "same file as the kept one",
+        w if w.starts_with("belongs to") => "someone else's",
+        _ => "can't be binned",
+    }
 }
 
 /// After Undo: "Some added details were changed since, so they were left." when any were.
@@ -396,6 +421,12 @@ mod tests {
         assert_eq!(toast(&r), "Kept 1 copy, moved 2 to the bin. Added place, caption and 2 labels to the kept copy.");
         assert_eq!(toast(&json!({"binned": [{}], "say": ""})), "Kept 1 copy, moved 1 to the bin.");
         assert!(toast(&json!({"binned": [], "not_binned": [{}], "say": ""})).ends_with("1 couldn't be binned."));
+        // Data review 5 (f): a whole sentence is not garbled, and the copies left are named.
+        let r = json!({"binned": [], "say": "No details were added to the kept copy: it belongs to ann."});
+        assert_eq!(toast(&r), "Kept 1 copy, moved 0 to the bin. No details were added to the kept copy: it belongs to ann.");
+        let why = |w: &str| json!({"id": "x", "why": w});
+        let r = json!({"binned": [{}], "say": "", "skipped": [why("starred"), why("edited in Starbase"), why("belongs to ann"), why("starred")]});
+        assert_eq!(toast(&r), "Kept 1 copy, moved 1 to the bin. Left 4: starred / edited / someone else's.");
         assert!(undo_toast(&json!({"unbinned": [{}, {}], "left": [{"field": "place"}]})).contains("were left"));
         assert_eq!(added_note(&json!({"place": {"from": "james/Edits Small"}}), "place").as_deref(), Some("+ Added from Edits Small"));
         assert_eq!(added_note(&json!({}), "place"), None);

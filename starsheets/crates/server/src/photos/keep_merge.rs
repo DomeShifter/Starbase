@@ -742,6 +742,12 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
             skipped.push(json!({"id": id, "why": why}));
             continue;
         }
+        // Like Look-alikes' ticks, decided by the server: a copy edited in Starbase or rated stays
+        // (its sidecar would go to the Bin with it) (data review 5, a).
+        if let Some(why) = o.bytes().and_then(super::dups_keep::edited_or_rated) {
+            skipped.push(json!({"id": id, "why": why}));
+            continue;
+        }
         // The kept file itself under a second name (hard link, bind mount): never binned (L1).
         if kept_file.is_some() && file_id(o.file.as_ref()) == kept_file {
             skipped.push(json!({"id": id, "why": super::dups_keep::SECOND_NAME}));
@@ -754,12 +760,23 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     if ids.is_empty() && !skipped.is_empty() {
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
     }
+    // Never bin my copies in favour of a copy I don't own: it may be deleted or unshared later
+    // (data review 5, blocker). Nothing is written or binned.
+    let theirs = protect.not_mine(&l.path);
+    if let (false, Some(t)) = (ids.is_empty(), theirs.as_deref()) {
+        let error = format!("The copy to keep {t}, so nothing was binned. Keep one of your own copies.");
+        return Err(send_json(&json!({"error": error, "skipped": skipped, "left_say": left}), 409));
+    }
+    // Without the kept file's dev+inode the second-name check can't be made: refuse (data review 5, c).
+    if !ids.is_empty() && kept_file.is_none() {
+        let error = "The copy to keep couldn't be opened, so nothing was binned.";
+        return Err(send_json(&json!({"error": error, "skipped": skipped, "left_say": left}), 409));
+    }
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
     let shared = sharing::Access::new(&a.store, a.auth, me).folder_people(&kept.folder);
     let mut p = plan(&kept, &others, &choose, shared);
-    // Never write details into someone else's copy (data review 7 Dec): the others are still binned.
-    let theirs = protect.not_mine(&l.path);
+    // Never write details into someone else's copy (data review 7 Dec); with copies to bin it was refused above.
     let keep_id = new_keep_id();
     if theirs.is_some() {
         p.added.clear();

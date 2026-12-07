@@ -77,7 +77,7 @@ fn ticks_and_labels() {
     assert_eq!(why_not(false, false, false, false, false, None).as_deref(), Some("Stays: shared with you"));
     assert!(why_not(true, true, false, false, false, None).unwrap().contains("album"));
     assert!(why_not(true, false, true, false, false, None).unwrap().contains("starred"));
-    assert_eq!(why_not(true, false, false, true, false, None), None, "labels no longer keep a copy out of the Bin");
+    assert_eq!(why_not(true, false, false, true, false, None).as_deref(), Some("Left: has a rating"), "rated copies stay (data review 5)");
     assert!(why_not(true, false, false, false, true, None).unwrap().contains("edited"));
     assert!(why_not(true, false, false, false, false, Some("belongs to ann")).unwrap().contains("belongs to ann"));
     assert_eq!(label("smaller", 0), "Smaller copy");
@@ -268,4 +268,100 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
     assert_eq!(b["copies_size"], small.len(), "{}", g.json);
     assert_eq!(groups[0]["bin_n"], 0, "nothing of Ann's is counted as freed: {}", g.json);
     assert_eq!(groups[0]["free"], 0, "{}", g.json);
+}
+
+/// Card 302 data review 5 (blocker + a): Look-alikes rank the caller's own copy first, for the
+/// server owner and for a Can-edit recipient, so another person's copy is never best over mine;
+/// and a rated copy is never ticked.
+#[tokio::test]
+async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
+    use crate::sharing::{Item, Role, Share};
+    let root = tmp("lookalikes-mine-first");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    // Pairs (small, big): the big one is Ann's each time, so by pixels hers would be best.
+    let files = [
+        ("boss/Mine/a.jpg", jpeg(&halves(60, 40))),
+        ("ann/Trip/a.jpg", jpeg(&halves(80, 60))),
+        ("bob/Pics/c.jpg", jpeg(&halves(50, 30))),
+        ("ann/Trip/c.jpg", jpeg(&halves(90, 70))),
+        ("ann/Trip/r.jpg", jpeg(&halves(70, 50))),
+        ("ann/Trip/big.jpg", jpeg(&halves(100, 80))),
+    ];
+    for (p, b) in &files {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    std::fs::write(
+        s.full("ann/Trip/r.jpg.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let trip = s.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ann/Trip").unwrap().0;
+    let edit = Share { people: vec![("bob".into(), Role::Edit)], link: Role::None, ..Default::default() };
+    crate::sharing::set(&s, Item::Folder(&trip), &edit).unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    for u in ["boss", "ann", "bob"] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await.status, 200);
+    }
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        let _ = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
+        let svc = service(&app.store).unwrap();
+        let m: HashMap<String, String> = svc.rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == files.len() {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        for (x, y) in [("boss/Mine/a.jpg", "ann/Trip/a.jpg"), ("bob/Pics/c.jpg", "ann/Trip/c.jpg"), ("ann/Trip/r.jpg", "ann/Trip/big.jpg")] {
+            let (ta, tb) = (thumbs[x].clone(), thumbs[y].clone());
+            let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, 'smaller', 0)",
+                    rusqlite::params![ta, tb],
+                )
+                .unwrap();
+        }
+    });
+    let group_with = |v: &Value, id: &str| -> Value {
+        v["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["photos"].as_array().unwrap().iter().any(|p| p["id"] == id))
+            .cloned()
+            .unwrap_or_else(|| panic!("no group with {id}: {v}"))
+    };
+    for (who, own, other) in [("boss", "boss/Mine/a.jpg", "ann/Trip/a.jpg"), ("bob", "bob/Pics/c.jpg", "ann/Trip/c.jpg")] {
+        let g = get(&app, "/api/photos/lookalikes", Some(who), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        let grp = group_with(&g.json, &ids[own]);
+        let best = grp["photos"].as_array().unwrap().iter().find(|p| p["best"] == true).unwrap().clone();
+        assert_eq!(best["id"], json!(ids[own]), "{who}'s own copy is best, not Ann's bigger one: {grp}");
+        let theirs = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids[other])).unwrap().clone();
+        assert_eq!(theirs["ticked"], false, "{grp}");
+    }
+    let g = get(&app, "/api/photos/lookalikes", Some("ann"), &[]).await;
+    let grp = group_with(&g.json, &ids["ann/Trip/r.jpg"]);
+    let r = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids["ann/Trip/r.jpg"])).unwrap().clone();
+    assert_eq!((r["best"].clone(), r["ticked"].clone()), (json!(false), json!(false)), "{grp}");
+    assert_eq!(r["why_not"], "Left: has a rating", "{grp}");
 }
