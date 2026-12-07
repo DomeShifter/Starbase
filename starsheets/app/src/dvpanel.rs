@@ -303,21 +303,21 @@ impl DvPanel {
             let (r, resp) = ui.allocate_exact_size(vec2(PANEL_W, 60.0), Sense::click());
             let p = ui.painter();
             if resp.hovered() {
-                p.rect_filled(r, 0.0, theme::MENU_HOVER);
+                p.rect_filled(r, 0.0, theme::menu_hover());
             }
             p.text(
                 r.left_center() + vec2(12.0, -10.0),
                 egui::Align2::LEFT_CENTER,
                 &d.range,
                 egui::FontId::proportional(crate::house::BODY),
-                theme::TEXT,
+                theme::text(),
             );
             p.text(
                 r.left_center() + vec2(12.0, 10.0),
                 egui::Align2::LEFT_CENTER,
                 clip(&describe(&d), 44),
                 egui::FontId::proportional(crate::house::NOTE),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             let bin = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), vec2(28.0, 28.0));
             let b = ui.interact(bin, ui.scope_id().with(("dv_bin", i)), Sense::click());
@@ -337,7 +337,7 @@ impl DvPanel {
                 self.draft = Some(d);
                 self.tried = false;
             }
-            ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::DIVIDER));
+            ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::divider()));
         }
         if let Some(o) = remove_it {
             let mut h = h;
@@ -377,12 +377,12 @@ impl DvPanel {
                 crate::house::text_box(ui, "dv:help", &mut d.help, &hint);
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("If the data is invalid:").color(theme::TEXT_DIM));
+            ui.label(RichText::new("If the data is invalid:").color(theme::text_dim()));
             ui.radio_value(&mut d.reject, false, "Show a warning");
             ui.radio_value(&mut d.reject, true, "Reject the input");
             if matches!(d.crit(), Crit::Dropdown | Crit::DropdownRange) {
                 ui.add_space(6.0);
-                ui.label(RichText::new("Display style").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Display style").color(theme::text_dim()));
                 for (i, (label, _)) in DISPLAY.iter().enumerate() {
                     ui.radio_value(&mut d.display, i, *label);
                 }
@@ -520,11 +520,11 @@ fn criterion_inputs(ui: &mut Ui, d: &mut Draft) {
 fn chip_colour(ui: &mut Ui, i: usize, colour: &mut Option<u32>) {
     let (r, resp) = ui.allocate_exact_size(vec2(44.0, 30.0), Sense::click());
     let p = ui.painter();
-    p.rect(r, 4.0, if resp.hovered() { theme::MENU_HOVER } else { Color32::WHITE }, Stroke::new(1.0, theme::BOX), egui::StrokeKind::Inside);
+    p.rect(r, 4.0, if resp.hovered() { theme::menu_hover() } else { theme::card() }, Stroke::new(1.0, theme::edge()), egui::StrokeKind::Inside);
     let dot = r.left_center() + vec2(14.0, 0.0);
-    p.circle(dot, 9.0, c32(colour.unwrap_or(CHIP_LIGHT[0])), Stroke::new(1.0, theme::BOX));
+    p.circle(dot, 9.0, c32(colour.unwrap_or(CHIP_LIGHT[0])), Stroke::new(1.0, theme::edge()));
     let a = r.right_center() + vec2(-11.0, 0.0);
-    p.add(egui::Shape::convex_polygon(vec![a + vec2(-4.0, -2.0), a + vec2(4.0, -2.0), a + vec2(0.0, 3.0)], theme::TEXT, Stroke::NONE));
+    p.add(egui::Shape::convex_polygon(vec![a + vec2(-4.0, -2.0), a + vec2(4.0, -2.0), a + vec2(0.0, 3.0)], theme::text(), Stroke::NONE));
     let resp = resp.on_hover_text("Colour");
     egui::Popup::menu(&resp).id(egui::Id::unique(("dv_chip", i))).show(|ui| {
         for row in [&CHIP_LIGHT, &CHIP_DARK] {
@@ -535,9 +535,9 @@ fn chip_colour(ui: &mut Ui, i: usize, colour: &mut Option<u32>) {
                     let ring = if *colour == pick {
                         Stroke::new(2.0, GREEN)
                     } else if b.hovered() {
-                        Stroke::new(1.0, theme::TEXT_DIM)
+                        Stroke::new(1.0, theme::text_dim())
                     } else {
-                        Stroke::new(1.0, theme::BOX)
+                        Stroke::new(1.0, theme::edge())
                     };
                     ui.painter().circle(r.center(), 10.0, c32(*c), ring);
                     if b.clicked() {

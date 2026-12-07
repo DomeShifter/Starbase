@@ -237,7 +237,7 @@ impl CfPanel {
             let (r, resp) = ui.allocate_exact_size(vec2(PANEL_W, 60.0), Sense::click());
             let p = ui.painter();
             if resp.hovered() {
-                p.rect_filled(r, 0.0, theme::MENU_HOVER);
+                p.rect_filled(r, 0.0, theme::menu_hover());
             }
             let sw = egui::Rect::from_min_size(r.min + vec2(4.0, 8.0), vec2(44.0, 44.0));
             paint_swatch(p, sw, &cf.rule, &theme_colours);
@@ -246,14 +246,14 @@ impl CfPanel {
                 egui::Align2::LEFT_CENTER,
                 describe(&cf.rule),
                 egui::FontId::proportional(crate::house::BODY),
-                theme::TEXT,
+                theme::text(),
             );
             p.text(
                 sw.right_center() + vec2(12.0, 10.0),
                 egui::Align2::LEFT_CENTER,
                 ranges,
                 egui::FontId::proportional(crate::house::NOTE),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             // The bin always exists (so the pointer moving onto it doesn't make it vanish) and
             // shows while the card or the bin is hovered.
@@ -279,7 +279,7 @@ impl CfPanel {
                 self.shown = Some((i, cf.clone()));
                 self.key = None;
             }
-            ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::DIVIDER));
+            ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, theme::divider()));
         }
         if let Some(i) = delete {
             app.run_or_alert("home.manageRules", json!({ "delete": i }));
@@ -303,7 +303,7 @@ impl CfPanel {
                 let on = d.scale == scale;
                 let col = &mut cols[i];
                 let r = col.add(
-                    egui::Button::new(RichText::new(label).size(crate::house::BODY).color(if on { GREEN } else { theme::TEXT }))
+                    egui::Button::new(RichText::new(label).size(crate::house::BODY).color(if on { GREEN } else { theme::text() }))
                         .frame(false)
                         .min_size(vec2(col.available_width(), 32.0)),
                 );
@@ -471,7 +471,7 @@ pub(crate) fn colour_pick(ui: &mut Ui, id: &str, colour: Option<u32>, icon: &str
 }
 
 fn single_editor(ui: &mut Ui, d: &mut Draft) {
-    ui.label(RichText::new("Format cells if…").size(crate::house::NOTE).color(theme::TEXT_DIM));
+    ui.label(RichText::new("Format cells if…").size(crate::house::NOTE).color(theme::text_dim()));
     // The whole list at once, with Sheets' dividers.
     let labels: Vec<&str> = CONDITIONS.iter().map(|c| c.0).collect();
     crate::house::select(ui, "cf_condition", PANEL_W, &mut d.condition, &labels, &[6, 9, 17]);
@@ -495,7 +495,7 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
         crate::house::text_box(ui, "cf:value2", &mut d.value2, "and");
     }
     ui.add_space(10.0);
-    ui.label(RichText::new("Formatting style").size(crate::house::NOTE).color(theme::TEXT_DIM));
+    ui.label(RichText::new("Formatting style").size(crate::house::NOTE).color(theme::text_dim()));
     // Preview, as in Sheets: "Default" in the chosen style.
     // The style preview; click it for Sheets' preset styles.
     let (r, preview) = ui.allocate_exact_size(vec2(PANEL_W, 36.0), Sense::click());
@@ -519,7 +519,7 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
         ui.painter().galley(at + vec2(0.6, 0.0), galley.clone(), colour);
     }
     ui.painter().galley(at, galley, colour);
-    Frame::NONE.stroke(Stroke::new(1.0, theme::DIVIDER)).inner_margin(Margin::symmetric(6, 4)).show(ui, |ui| {
+    Frame::NONE.stroke(Stroke::new(1.0, theme::divider())).inner_margin(Margin::symmetric(6, 4)).show(ui, |ui| {
         ui.set_width(PANEL_W - 14.0);
         ui.horizontal(|ui| {
             for (flag, label, tip) in [
@@ -598,7 +598,7 @@ fn single_editor(ui: &mut Ui, d: &mut Draft) {
 }
 
 fn scale_editor(ui: &mut Ui, d: &mut Draft) {
-    ui.label(RichText::new("Preview").size(crate::house::NOTE).color(theme::TEXT_DIM));
+    ui.label(RichText::new("Preview").size(crate::house::NOTE).color(theme::text_dim()));
     let (r, resp) = ui.allocate_exact_size(vec2(PANEL_W, 36.0), Sense::click());
     paint_gradient(ui.painter(), r, &scale_colours(d));
     ui.painter().text(
@@ -634,7 +634,7 @@ fn scale_editor(ui: &mut Ui, d: &mut Draft) {
     });
     for (i, title) in ["Minpoint", "Midpoint", "Maxpoint"].into_iter().enumerate() {
         ui.add_space(8.0);
-        ui.label(RichText::new(title).size(crate::house::NOTE).color(theme::TEXT_DIM));
+        ui.label(RichText::new(title).size(crate::house::NOTE).color(theme::text_dim()));
         let p = &mut d.points[i];
         ui.horizontal(|ui| {
             // Min only offers min / number / percent / percentile; mid adds None; max offers max.

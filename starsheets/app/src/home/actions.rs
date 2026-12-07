@@ -235,7 +235,7 @@ impl Home {
                             if current == Some(*c) {
                                 p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::text()));
                             } else if resp.hovered() {
-                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::DIVIDER));
+                                p.circle_stroke(r.center(), 14.0, Stroke::new(2.0, theme::divider()));
                             }
                             if resp.on_hover_text(*name).clicked() {
                                 pick = Some(Some(*c));
