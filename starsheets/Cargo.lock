@@ -9230,6 +9230,7 @@ dependencies = [
  "pulldown-cmark",
  "serde_json",
  "starbase-savestate",
+ "starbase-templates",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
