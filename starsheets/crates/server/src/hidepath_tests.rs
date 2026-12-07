@@ -482,8 +482,9 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     let pics = roots.iter().find(|r| r.ends_with("/Photos")).unwrap_or_else(|| panic!("{}", list.json)).clone();
 
     // A big move by ada, out of the share into her private folder, while bob lists.
+    // The store takes its query raw (not percent-decoded), as transfer_tests.rs passes it.
     pause_next(&app.store);
-    let job = move_as_job(&app.store, &format!("folders/move?path={}&to={}", enc(&format!("{share}/Videos")), enc("ada/ZZPRIVATEPARENT/Archive")));
+    let job = move_as_job(&app.store, &format!("folders/move?path={share}/Videos&to=ada/ZZPRIVATEPARENT/Archive"));
     for url in ["/api/files".to_string(), format!("/api/files?folder={}", enc(&root))] {
         let r = hit("GET", &url, vec![]).await;
         let moving = r.json["moving"].as_object().unwrap_or_else(|| panic!("no moving: {}", r.json));
