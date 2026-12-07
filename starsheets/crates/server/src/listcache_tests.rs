@@ -374,3 +374,33 @@ async fn builds_that_keep_failing_are_not_retried_by_every_waiter() {
     assert!(test_attempts(&key) <= 2, "twelve waiters tried {} builds", test_attempts(&key));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Card 273 follow-up: the holder lets go while a waiter is still queued, and only then does the
+/// waiter give up: the gate must still be removed.
+#[tokio::test]
+async fn a_waiter_cancelled_after_the_holder_released_leaves_no_gate() {
+    let k = unique("cancel-late");
+    let t = turn(&k).await;
+    let kk = k.clone();
+    let waiter = tokio::spawn(async move {
+        let _t = turn(&kk).await;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    drop(t);
+    waiter.abort();
+    let _ = waiter.await;
+    assert!(!TURNS.lock().unwrap().contains_key(&k), "the gate goes once nobody holds or waits for it");
+}
+
+/// Card 273 follow-up: correct 404 answers are not build failures: the third identical request
+/// still gets the 404, never a 503.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn correct_not_found_answers_never_turn_into_503() {
+    let (dir, app, token) = rig("starsheets-listcache-404", &["ann/One.txt"]);
+    for i in 0..4 {
+        let (st, _) = ask(&app, &token, "GET", "/api/files?folder=nosuchfolder-m273b", Vec::new()).await;
+        assert_eq!(st, 404, "request {i}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

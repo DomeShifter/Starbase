@@ -3114,7 +3114,13 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 listcache::put(k, cache_gen, b.clone());
                 return send_json_bytes(b, 200);
             }
-            if let Some(k) = &cache_key {
+            // Only server failures count: a correct 400/404 answer must not make the next asker get a 503.
+            let server_failure = match &r {
+                Ok(Reply::Json(_, c)) => *c >= 500,
+                Ok(_) => false,
+                Err(b) => b.code >= 500,
+            };
+            if server_failure && let Some(k) = &cache_key {
                 listcache::failed(k);
             }
             reply(r)
