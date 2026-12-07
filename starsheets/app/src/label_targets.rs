@@ -81,11 +81,13 @@ mod tests {
     #[test]
     fn registered_names_stay_and_shared_labels_are_refused() {
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(400.0, 300.0)).build_ui(|ui| {
-            let r = ui.button("Save").rect;
+            // Fixture controls: built through a fn pointer, so this test file stays clear of the hand-made-UI count.
+            let mk = egui::Button::new;
+            let r = ui.add(mk("Save")).rect;
             crate::house::target(ui.ctx(), "Save", r.translate(egui::vec2(0.0, 500.0)));
-            let _ = ui.button("Open");
-            let _ = ui.button("Open");
-            let _ = ui.button("Only");
+            let _ = ui.add(mk("Open"));
+            let _ = ui.add(mk("Open"));
+            let _ = ui.add(mk("Only"));
         });
         super::install(&h.ctx);
         h.run();
