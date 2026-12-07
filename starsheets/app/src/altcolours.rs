@@ -239,7 +239,7 @@ impl AltColoursPanel {
             .frame(house::panel_frame())
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Alternating colours").size(16.0).color(theme::TEXT));
+                    ui.label(RichText::new("Alternating colours").size(16.0).color(theme::text()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if house::close_button(ui) {
                             self.open = false;
@@ -300,7 +300,7 @@ impl AltColoursPanel {
                             ui.painter().rect_stroke(
                                 swatch,
                                 CornerRadius::same(house::FIELD_RADIUS),
-                                Stroke::new(1.0, theme::DIVIDER),
+                                Stroke::new(1.0, theme::divider()),
                                 egui::StrokeKind::Inside,
                             );
                             ui.add_space(house::S);
@@ -308,7 +308,7 @@ impl AltColoursPanel {
                                 vec2(PANEL_W / 3.0, house::ROW_HEIGHT),
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {
-                                    ui.label(RichText::new(label).size(house::BODY).color(theme::TEXT));
+                                    ui.label(RichText::new(label).size(house::BODY).color(theme::text()));
                                 },
                             );
                             if let Some(Some(rgb)) = crate::cfpanel::colour_pick(ui, label, Some(now), "format_color_fill", label) {
@@ -381,7 +381,7 @@ fn preset_swatch(ui: &mut Ui, p: &(u32, u32, u32, u32), picked: bool) -> egui::R
         let row = egui::Rect::from_min_size(rect.min + vec2(0.0, h * i as f32), vec2(rect.width(), h));
         painter.rect_filled(row, 0.0, crate::cfpanel::c32(*c));
     }
-    let ring = if picked { Stroke::new(2.0, house::BLUE) } else { Stroke::new(1.0, theme::DIVIDER) };
+    let ring = if picked { Stroke::new(2.0, house::BLUE) } else { Stroke::new(1.0, theme::divider()) };
     painter.rect_stroke(rect, CornerRadius::same(house::FIELD_RADIUS), ring, egui::StrokeKind::Outside);
     if r.hovered() {
         painter.rect_filled(rect, CornerRadius::same(house::FIELD_RADIUS), Color32::from_black_alpha(20));

@@ -172,12 +172,12 @@ impl CopyTo {
                 }
                 ui.add_space(house::S);
                 let q = self.search.trim().to_lowercase();
-                egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::DIVIDER)).corner_radius(8).inner_margin(egui::Margin::same(4)).show(
+                egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::divider())).corner_radius(8).inner_margin(egui::Margin::same(4)).show(
                     ui,
                     |ui| {
                         egui::ScrollArea::vertical().max_height(300.0).min_scrolled_height(300.0).auto_shrink([false, false]).show(ui, |ui| {
                             if self.loading {
-                                ui.label(RichText::new("Loading…").color(theme::TEXT_DIM));
+                                ui.label(RichText::new("Loading…").color(theme::text_dim()));
                             }
                             // Matches the name or the folder it's in.
                             let shown: Vec<&FileRow> = self
@@ -186,7 +186,7 @@ impl CopyTo {
                                 .filter(|f| q.is_empty() || f.name.to_lowercase().contains(&q) || f.folder.to_lowercase().contains(&q))
                                 .collect();
                             if !self.loading && shown.is_empty() {
-                                ui.label(RichText::new("No spreadsheets match.").color(theme::TEXT_DIM));
+                                ui.label(RichText::new("No spreadsheets match.").color(theme::text_dim()));
                             }
                             for f in shown {
                                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
@@ -195,7 +195,7 @@ impl CopyTo {
                                 if picked {
                                     p.rect_filled(rect, 6, theme::SHARE);
                                 } else if resp.hovered() {
-                                    p.rect_filled(rect, 6, theme::MENU_HOVER);
+                                    p.rect_filled(rect, 6, theme::menu_hover());
                                 }
                                 if let Some(img) = crate::icons::icon("starsheets") {
                                     img.paint_at(ui, egui::Rect::from_center_size(rect.left_center() + vec2(18.0, 0.0), vec2(18.0, 18.0)));
@@ -205,7 +205,7 @@ impl CopyTo {
                                     egui::Align2::LEFT_CENTER,
                                     &f.name,
                                     egui::FontId::proportional(14.0),
-                                    theme::TEXT,
+                                    theme::text(),
                                 );
                                 let place = f.folder.split('/').skip(1).collect::<Vec<_>>().join(" › ");
                                 p.text(
@@ -213,7 +213,7 @@ impl CopyTo {
                                     egui::Align2::LEFT_CENTER,
                                     if place.is_empty() { "In the top folder".to_string() } else { format!("In {place}") },
                                     egui::FontId::proportional(11.0),
-                                    theme::TEXT_DIM,
+                                    theme::text_dim(),
                                 );
                                 if resp.clicked() {
                                     self.chosen = Some(f.id.clone());

@@ -339,7 +339,11 @@ mod tests {
             assert_eq!(row_fill(false, false), None);
         }
         theme::set_photo_dark(true);
-        assert_ne!(row_fill(true, true), Some(house::SELECTED), "the light colour made dark text unreadable");
+        assert_ne!(
+            row_fill(true, true),
+            Some(crate::theme::rgb(starbase_design::current::house::SELECTED)),
+            "the light colour made dark text unreadable"
+        );
         theme::set_photo_dark(was);
     }
 

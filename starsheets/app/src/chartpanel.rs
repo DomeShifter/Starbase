@@ -385,7 +385,7 @@ impl ChartPanel {
                 let colour = series_colour(app, c, i);
                 let (dot, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
                 ui.painter().circle_filled(dot.center(), 6.0, colour);
-                ui.label(RichText::new(series_name(app, s.name.as_deref(), i)).size(house::BODY).color(theme::TEXT));
+                ui.label(RichText::new(series_name(app, s.name.as_deref(), i)).size(house::BODY).color(theme::text()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if c.series.len() > 1 && ui.add(delete_button()).on_hover_text("Remove this series").clicked() {
                         remove = Some(i);
@@ -480,7 +480,7 @@ impl ChartPanel {
                         if let Some(rgb) = slice_swatch(ui, j, colour_of(j)) {
                             pick = Some((j, rgb));
                         }
-                        ui.label(RichText::new(name).size(house::BODY).color(theme::TEXT));
+                        ui.label(RichText::new(name).size(house::BODY).color(theme::text()));
                     });
                 }
                 if names.len() > SLICES_SHOWN {
@@ -635,7 +635,7 @@ const SLICES_SHOWN: usize = 12;
 fn slice_swatch(ui: &mut Ui, j: usize, now: Option<u32>) -> Option<u32> {
     let swatch = egui::Button::new("")
         .fill(now.map_or(Color32::WHITE, |rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)))
-        .stroke(Stroke::new(1.0, theme::BOX))
+        .stroke(Stroke::new(1.0, theme::edge()))
         .corner_radius(f32::from(house::FIELD_RADIUS))
         .min_size(vec2(32.0, 24.0));
     let r = ui.add(swatch).on_hover_text("Slice colour");
@@ -652,7 +652,7 @@ fn slice_swatch(ui: &mut Ui, j: usize, now: Option<u32>) -> Option<u32> {
 fn colour_button(ui: &mut Ui, id: &str, now: Option<u32>) -> Option<u32> {
     let swatch = egui::Button::new(RichText::new("   ").size(house::BODY))
         .fill(now.map_or(Color32::WHITE, |rgb| Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)))
-        .stroke(Stroke::new(1.0, theme::BOX))
+        .stroke(Stroke::new(1.0, theme::edge()))
         .corner_radius(f32::from(house::FIELD_RADIUS))
         .min_size(vec2(64.0, house::FIELD_HEIGHT));
     let r = ui.add(swatch).on_hover_text("Colour");
@@ -669,12 +669,12 @@ fn colour_button(ui: &mut Ui, id: &str, now: Option<u32>) -> Option<u32> {
 fn section(ui: &mut Ui, title: &str, open: &mut bool) -> bool {
     let arrow = if *open { "▴" } else { "▾" };
     let r = ui.add(
-        egui::Button::new(RichText::new(title).size(house::BODY).strong().color(theme::TEXT))
-            .right_text(RichText::new(arrow).size(house::BODY).color(theme::TEXT_DIM))
+        egui::Button::new(RichText::new(title).size(house::BODY).strong().color(theme::text()))
+            .right_text(RichText::new(arrow).size(house::BODY).color(theme::text_dim()))
             .frame(false)
             .min_size(vec2(PANEL_W, 44.0)),
     );
-    ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::DIVIDER));
+    ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::divider()));
     if r.clicked() {
         *open = !*open;
     }
