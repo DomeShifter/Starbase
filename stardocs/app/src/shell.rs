@@ -152,7 +152,6 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "File",
         &[
             Cmd("New document", "file.new", NO, ""),
-            Cmd("New from a template…", "stardocs.templates", NO, ""),
             Cmd("Open", "file.open", NO, "Ctrl+O"),
             Cmd("Make a copy", "stardocs.makeCopy", NO, ""),
             Sep,
@@ -630,6 +629,8 @@ pub struct Shell {
     /// Card 52: the header's state for the test hook: (chip words, menus shown, menus in all, gap).
     header: Option<(String, usize, usize, f32)>,
     share: crate::share::Share,
+    /// File › New document (card 293 S8): the shared New popup, while it is open.
+    new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
     flags: Flags,
     comments_given: CommentsGiven,
     /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
@@ -995,7 +996,6 @@ fn is_own(id: &str) -> bool {
             | "stardocs.download"
             | "stardocs.downloadAs"
             | "stardocs.makeCopy"
-            | "stardocs.templates"
             | "stardocs.rename"
             | "stardocs.bin"
             | "stardocs.settings"
@@ -1059,7 +1059,12 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         // Drive's Settings window (Drive opens it from the address).
         ("stardocs.settings", _) if cfg!(target_arch = "wasm32") => starbase_design::drive::go(&starbase_design::drive::settings_link("../")),
         ("stardocs.settings", _) => app.status("Settings are in Starbase Drive"),
-        ("file.new", Some(link)) => link.new_document(),
+        // File › New document: the shared New popup in the browser (card 293 S8); the desktop
+        // program keeps its own New.
+        ("file.new", Some(link)) => match link.new_place() {
+            Some((folder, root)) => self.open_new(&folder, &root),
+            None => link.new_document(),
+        },
         ("file.new", None) => {
             run(app, "file.new", p);
             let mut doc = app.session.doc.clone();
@@ -1069,11 +1074,6 @@ fn run_menu(app: &mut WordApp, ctx: &egui::Context, flags: &mut Flags, link: Opt
         ("file.open", Some(link)) => link.home(),
         // File › Make a copy: the server's copy (or, on this computer, the file's) in a new tab or
         // window; without either, a download of the copy.
-        // File › New from a template…: the Drive's gallery (in the browser; the desktop program
-        // hides the item, its Drive has the gallery).
-        #[cfg(target_arch = "wasm32")]
-        ("stardocs.templates", Some(link)) => link.templates(),
-        ("stardocs.templates", _) => {}
         ("stardocs.makeCopy", Some(link)) => link.make_copy(app),
         ("stardocs.makeCopy", None) => match crate::download::download_as(app, None, "docx", "Copy of ") {
             Ok(name) => app.status(format!("Downloaded \"{name}\"")),
@@ -1365,6 +1365,46 @@ impl Shell {
     }
 
     /// Draws the title row, menus and toolbar above the page. Call before `WordApp::ui`.
+    /// Opens the New popup for a document, saving in `folder` (the open file's folder); `root` is
+    /// the signed-in person's own folder.
+    pub(crate) fn open_new(&mut self, folder: &str, root: &str) {
+        use starbase_design::ui::new_dialog::NewKind;
+        let token = new_token();
+        self.new_popup = Some(starbase_design::ui::editor_new::EditorNew::open(NewKind::Document, folder, root, &token));
+    }
+
+    /// The New popup, each frame while it is open; Create goes to the server link (browser only).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser has a server to ask"))]
+    fn new_popup_ui(&mut self, ctx: &egui::Context, link: Option<&Link>) {
+        use starbase_design::ui::editor_new::{EditorListing, EditorOut};
+        let Some(mut n) = self.new_popup.take() else { return };
+        #[cfg(target_arch = "wasm32")]
+        let (folders, files) = link.map(Link::new_listing).unwrap_or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let (folders, files): (Vec<String>, Vec<(String, String)>) = (Vec::new(), Vec::new());
+        let l = EditorListing { folders: &folders, files: &files };
+        let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+        match n.show(ctx, look, &|name, _| crate::icons::icon(name), &l) {
+            EditorOut::Cancel => return,
+            #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser makes the file"))]
+            EditorOut::Create(ask) => {
+                #[cfg(target_arch = "wasm32")]
+                if let Some(link) = link {
+                    link.create_in_new_tab(ask);
+                }
+            }
+            EditorOut::Nothing => {}
+        }
+        #[cfg(target_arch = "wasm32")]
+        if let Some(r) = link.and_then(Link::take_new_result) {
+            match r {
+                Ok(_) => return,
+                Err(words) => n.failed(&words),
+            }
+        }
+        self.new_popup = Some(n);
+    }
+
     pub fn ui(&mut self, app: &mut WordApp, ui: &mut Ui, link: Option<&Link>) {
         self.ctx = Some(ui.ctx().clone());
         #[cfg(not(target_arch = "wasm32"))]
@@ -1424,6 +1464,7 @@ impl Shell {
         self.zoom_on_open(app, ui.available_width());
         app.session.view.max_page_cols = self.flags.pages.max_cols();
         self.share.ui(ui.ctx());
+        self.new_popup_ui(ui.ctx(), link);
         self.custom_colour(app, ui.ctx());
         if std::mem::take(&mut self.flags.shortcuts) {
             self.shortcuts.open = true;
@@ -2587,8 +2628,6 @@ fn menu_items(app: &mut WordApp, ui: &mut Ui, flags: &mut Flags, items: &[Item],
     for item in items {
         let (label, keys) = wording(app, flags, item);
         match item {
-            // Templates live in the Drive: only the browser can go there.
-            Cmd(_, "stardocs.templates", ..) if !cfg!(target_arch = "wasm32") || link.is_none() => {}
             Cmd(_, id, p, _) => {
                 let b = menu_row(icons::menu_icon_name(label), column, label, keys, width);
                 let r = ui.add_enabled(!greyed(app, id), b);
@@ -3058,6 +3097,18 @@ mod share_rule_tests {
         assert_eq!(probe_share(state(false, true)), greyed, "commenter");
         assert_eq!(probe_share(state(false, false)), ShareProbe { shown: true, opened: true, note: false }, "editor");
     }
+}
+
+/// 16 random hex digits: one New popup's token (kept across retries, so a retry makes no second file).
+fn new_token() -> String {
+    #[cfg(target_arch = "wasm32")]
+    let (a, b) = ((js_sys::Math::random() * 4_294_967_296.0) as u64, (js_sys::Math::random() * 4_294_967_296.0) as u64);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (a, b) = {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        (t & 0xffff_ffff, t >> 32)
+    };
+    format!("{:016x}", (a << 32) | (b & 0xffff_ffff))
 }
 
 #[cfg(test)]
