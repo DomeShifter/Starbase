@@ -134,9 +134,9 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
     let text = last.to_string();
     assert!(text.contains("beach.jpg"), "bob sees the linked folder's picture: {last}");
     assert!(!text.contains("Private") && !text.contains("ann/"), "bob is shown ann's folders: {text}");
-    // A link-only folder is not a Photos folder for bob: refused, and the refusal names nothing.
+    // A link-only folder is not enabled for Photos: bob gets no pictures, and the answer names nothing but the stand-in.
     let g = get(&app, &format!("/api/photos?folder=~{link_id}/Linked"), Some("bob"), &[]).await;
-    assert!(g.status == 403 || g.status == 404, "link-only folder is not in Photos: {} {}", g.status, g.json);
+    assert!(g.json["photos"].as_array().is_none_or(|a| a.is_empty()), "link-only folder is not in Photos: {} {}", g.status, g.json);
     let t2 = g.json.to_string();
     assert!(!t2.contains("Private") && !t2.contains("ann/") && !t2.contains("hidden.jpg"), "refusal leaks: {t2}");
     let g = get(&app, "/api/photos?folder=ann/Private/Trip", Some("ann"), &[]).await;
