@@ -748,7 +748,15 @@ impl Files {
                     Some(t) => {
                         let _ = t.location().set_href(&page_url(&id));
                     }
-                    None => app.message = Some(("Made your spreadsheet".into(), format!("The browser blocked the new tab. “{}” is saved: open it from File › Open, or allow pop-ups for this site.", stem(&name)))),
+                    None => {
+                        app.message = Some((
+                            "Made your spreadsheet".into(),
+                            format!(
+                                "The browser blocked the new tab. “{}” is saved: open it from File › Open, or allow pop-ups for this site.",
+                                stem(&name)
+                            ),
+                        ))
+                    }
                 }
             }
             Err(words) => {

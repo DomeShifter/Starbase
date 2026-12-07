@@ -1391,7 +1391,8 @@ impl Shell {
         match out {
             EditorOut::Cancel => return,
             #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser makes the file"))]
-            EditorOut::Create(ask) => {
+            EditorOut::Create(ask) =>
+            {
                 #[cfg(target_arch = "wasm32")]
                 if let Some(link) = link {
                     link.create_in_new_tab(ask);
