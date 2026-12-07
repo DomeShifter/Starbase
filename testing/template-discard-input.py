@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Real-input check: a file made from a template and closed untouched is removed; edited, it is kept.
+"""Real-input check (card 305, list E): a file made from a template stays when its tab is refreshed or
+closed untouched (James, card 293 Q2); edited, it is kept too.
 
 Run from a workstation: python3 testing/template-discard-input.py <base-url> [chromium|firefox ...]
 (ships itself + ~/.claude/tools/starbase_ui.py to the build box and runs there under Xvfb).
@@ -39,13 +40,15 @@ def from_template(s, home):
 def run(browser, base):
     with Session(browser, base=base, outdir=f"shots/{browser}") as s:
         s.sign_in("ada"); s.open("drive"); home = s.pg
-        # 1. untouched: Ctrl+W closes the tab -> the file is gone
+        # 1. untouched: F5 refreshes the tab, then Ctrl+W closes it -> the file stays both times
         tab, fid = from_template(s, home)
         assert exists(s, fid), "new file not on the server"
         s.shot("untouched-open")
-        s.key("ctrl+w", settle=3)
-        gone = s.wait_for(lambda: not exists(s, fid), secs=15)
-        print(f"{browser}: untouched {fid} -> {'removed' if gone else 'STILL THERE'}")
+        s.key("F5", settle=5); time.sleep(5)
+        after_refresh = exists(s, fid)
+        s.key("ctrl+w", settle=3); time.sleep(5)
+        kept_untouched = after_refresh and exists(s, fid)
+        print(f"{browser}: untouched {fid} refresh -> {'kept' if after_refresh else 'REMOVED'}, close -> {'kept' if kept_untouched else 'REMOVED'}")
         # 2. edited: type into a cell, wait for the save, Ctrl+W -> the file stays
         tab, fid2 = from_template(s, home)
         before = body(s, fid2)
@@ -56,7 +59,7 @@ def run(browser, base):
         kept = exists(s, fid2)
         print(f"{browser}: edited {fid2} saved={bool(saved)} -> {'kept' if kept else 'REMOVED'}")
         s.pg = home; s.shot("drive-after")
-        return bool(gone) and bool(saved) and kept
+        return kept_untouched and bool(saved) and kept
 
 
 if __name__ == "__main__":
