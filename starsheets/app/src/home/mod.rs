@@ -19,8 +19,8 @@ use serde_json::Value as Json;
 
 use crate::house;
 use crate::store::{Backend, Method, enc};
-use starbase_design::ui::new_dialog::NewKind;
 use crate::theme;
+use starbase_design::ui::new_dialog::NewKind;
 
 mod actions;
 mod activity;

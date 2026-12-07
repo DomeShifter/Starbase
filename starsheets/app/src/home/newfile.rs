@@ -91,8 +91,7 @@ impl Home {
             self.error = Some("My files is unavailable.".into());
             return;
         };
-        let (folder, fell_back_from) =
-            if self.may_make_in(folder) { (folder.to_string(), None) } else { (mine, Some(name_of(folder).to_string())) };
+        let (folder, fell_back_from) = if self.may_make_in(folder) { (folder.to_string(), None) } else { (mine, Some(name_of(folder).to_string())) };
         let (place, at) = self.place_of(&folder);
         self.new_popup = Some(NewPopup { state: NewState::new(kind, &place, &at, &token()), choices: choices(kind), fell_back_from });
         ctx.request_repaint();
@@ -200,3 +199,6 @@ impl Home {
     }
 }
 
+#[cfg(test)]
+#[path = "newfile_tests.rs"]
+mod tests;
