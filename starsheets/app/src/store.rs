@@ -69,6 +69,7 @@ pub(crate) trait Store {
         self.open(id, name)
     }
     /// Starts a new spreadsheet, or a new document, saved in `folder`.
+    #[allow(dead_code)] // card 293 S5: Drive uses the New popup now; the editors still use it until S8
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
     /// Asks which files to upload; `got` gets each one picked (name, bytes).
     fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>);
@@ -123,6 +124,7 @@ pub(crate) trait Store {
         false
     }
     /// Starts a new presentation (a named .pptx) in `folder`, in Starbase Slides.
+    #[allow(dead_code)] // card 293 S5: see new_file
     fn new_presentation(&self, _folder: &str) -> Result<(), String> {
         Err("Presentations can't be made here.".into())
     }
