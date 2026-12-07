@@ -1347,6 +1347,8 @@ mod tests {
     fn a_refused_drops_date_never_reaches_the_next_same_file() {
         let ctx = egui::Context::default();
         let mut home = super::super::Home::default();
+        // No My files folder for this account, and no folder shown: nowhere to put the file.
+        home.my_files_library = Some(None);
         home.upload(&ctx, "big.bin".into(), (0..10u8).collect(), 111);
         assert!(home.error.is_some(), "refused: nowhere to put it");
         assert_eq!(home.uploads.total(), 0);
