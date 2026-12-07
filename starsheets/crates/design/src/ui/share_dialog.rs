@@ -597,8 +597,10 @@ impl ShareDialog {
         let mut close = false;
         let shown = modal.show(ctx, |ui| {
             ui.set_width(width);
+            // Card 294: the design face, sizes and spacing, whatever the app installed.
+            super::shared_style(ui);
             let title = format!("Share \"{}\"", self.name);
-            let (g, _) = super::one_line(ui.painter(), &title, egui::FontId::proportional(text::TITLE), look.text, width);
+            let (g, _) = super::one_line(ui.painter(), &title, super::ui_font(ui.style(), text::TITLE), look.text, width);
             ui.label(RichText::new(g.text()).size(text::TITLE).color(look.text));
             if let Some(h) = self.kind.hint() {
                 ui.label(RichText::new(h).size(text::NOTE).color(look.dim));
@@ -668,7 +670,8 @@ impl ShareDialog {
                         let tick = if owner {
                             {
                                 // A lock, not a greyed tick: the owner can't be unticked (mockup).
-                                let side = ui.spacing().interact_size.y;
+                                // The tick box's square and a little: not the app's own egui sizes (card 294).
+                                let side = super::TICK_SIZE + 2.0;
                                 let (r, t) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
                                 lock_icon(ui, r.shrink(2.0), look.dim);
                                 t.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, false, "Owner (always has access)"));
@@ -676,7 +679,7 @@ impl ShareDialog {
                             }
                         } else {
                             let mut v = on;
-                            let t = ui.add_enabled(editable, egui::Checkbox::without_text(&mut v));
+                            let t = ui.add_enabled_ui(editable, |ui| super::tick_box(ui, look, &mut v, "")).inner;
                             let named = format!("Share with {}", p.shown());
                             t.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, editable, v, &named));
                             if t.clicked() {
@@ -725,6 +728,7 @@ impl ShareDialog {
                                     true,
                                     RichText::new(label).size(text::BODY).color(ink),
                                     |ui| {
+                                        super::shared_style(ui);
                                         for c in choices {
                                             let words = c.map_or("Remove access", |r| kind.label(r));
                                             let o = ui.selectable_label(role == c && on, words);
@@ -760,7 +764,7 @@ impl ShareDialog {
                 // The album's own link switch and notes, as before step D (no General access).
                 ui.label(RichText::new(ALBUM_FOLDERS).size(text::NOTE).color(look.dim));
                 let mut on = self.link.is_some();
-                let r = ui.checkbox(&mut on, RichText::new(ALBUM_LINK).size(text::BODY).color(look.text));
+                let r = super::tick_box(ui, look, &mut on, RichText::new(ALBUM_LINK).size(text::BODY));
                 out.general = Some(r.rect);
                 if r.changed() {
                     self.link = on.then_some(Role::Viewer);
@@ -800,6 +804,7 @@ impl ShareDialog {
                     ui.vertical(|ui| {
                         let words = RichText::new(link_label(self.link)).size(text::BODY).color(look.text);
                         let g = house_dropdown(ui, look, (id, "share_general"), 0.0, false, words, |ui| {
+                            super::shared_style(ui);
                             for c in choices.iter().copied() {
                                 let o = ui.selectable_label(self.link == c, link_label(c));
                                 out.general_options.push((link_word(c), o.rect));
