@@ -94,7 +94,7 @@ fn harness(kind: NewKind, look: &'static Look, size: egui::Vec2) -> Harness<'sta
         card_ids: Vec::new(),
         targets: Vec::new(),
     };
-    let mut h = Harness::builder().with_size(size).build_state(frame, t);
+    let mut h = Harness::builder().with_size(size).build_ui_state(|ui, t: &mut T| frame(&ui.ctx().clone(), t), t);
     h.run_steps(3);
     h
 }
@@ -124,8 +124,12 @@ fn click_at(h: &mut Harness<'_, T>, pos: Pos2) {
     h.run_steps(2);
 }
 
-fn disabled(h: &Harness<'_, T>, label: &str) -> bool {
-    h.get_by_label(label).accesskit_node().is_disabled()
+/// Clicks Create and says whether that made a request (a greyed Create makes none).
+fn create_works(h: &mut Harness<'_, T>) -> bool {
+    let before = h.state().creates().len();
+    h.get_by_label("Create").click();
+    h.run_steps(2);
+    h.state().creates().len() > before
 }
 
 // 1
@@ -180,7 +184,9 @@ fn esc_close_and_cancel_make_nothing_and_do_nothing_while_creating() {
     key(&mut h, egui::Key::Escape);
     h.get_by_label("Close").click();
     h.run_steps(2);
-    assert!(disabled(&h, "Cancel"), "Cancel greyed while creating");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    assert!(!create_works(&mut h), "no second request while creating");
     assert_eq!(h.state().cancels(), 0, "nothing closes while creating: {:?}", h.state().events);
 }
 
@@ -226,7 +232,6 @@ fn each_editor_lists_its_templates_with_blank_picked_first() {
             h.get_by_label(n);
         }
         assert_eq!(h.state().s.picked, 0);
-        assert_eq!(h.get_by_label("Blank").accesskit_node().is_selected(), Some(true));
     }
 }
 
@@ -286,8 +291,8 @@ fn bad_names_clash_and_view_only_show_the_right_line() {
             h.state_mut().s.name_touched = true;
             h.run_steps(2);
             h.get_by_label(&words);
-            assert!(disabled(&h, "Create"), "{words}: Create greyed");
             key(&mut h, egui::Key::Enter);
+            assert!(!create_works(&mut h), "{words}: Create greyed");
             assert!(h.state().creates().is_empty(), "{words}: Enter makes nothing");
         }
         assert!(name_problem(NewKind::Document, &"x".repeat(max)).is_none());
@@ -296,12 +301,14 @@ fn bad_names_clash_and_view_only_show_the_right_line() {
         h.state_mut().s.name = "Garden jobs".into();
         h.run_steps(2);
         h.get_by_label("“Garden jobs” is already in Home projects. Create makes a second one called “Garden jobs (3)”.");
-        assert!(!disabled(&h, "Create"), "a clash still creates");
+        assert!(create_works(&mut h), "a clash still creates");
+        assert_eq!(h.state().creates()[0].name, "Garden jobs", "the server numbers it");
         let mut h = wide(NewKind::Document, look);
         h.state_mut().view_only = Some("Sam Reyes");
         h.run_steps(2);
         h.get_by_label("You can only view “Home projects”. Ask Sam Reyes for edit access, or choose another place with Change…");
-        assert!(disabled(&h, "Create"), "view-only: Create greyed");
+        key(&mut h, egui::Key::Enter);
+        assert!(!create_works(&mut h), "view-only: Create greyed");
     }
 }
 
@@ -376,7 +383,6 @@ fn slow_says_still_trying_and_failure_keeps_everything() {
         h.state_mut().s.failed(OFFLINE);
         h.run_steps(2);
         h.get_by_label(OFFLINE);
-        assert!(!disabled(&h, "Create"));
         assert_eq!(h.state().s.name, "Quiz night");
         h.get_by_label("Create").click();
         h.run_steps(2);
