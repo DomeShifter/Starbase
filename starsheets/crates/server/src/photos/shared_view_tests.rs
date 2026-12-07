@@ -96,9 +96,16 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
     let p = "ann/Private/Trip/beach.jpg";
     std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
     std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
+    let q = "ann/Private/Linked/hidden.jpg";
+    std::fs::create_dir_all(s.full(q).parent().unwrap()).unwrap();
+    std::fs::write(s.full(q), jpeg(&halves(50, 30))).unwrap();
     let _ = s.synced_index().unwrap();
-    let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Private/Trip").unwrap().0.clone();
-    sharing::update(&s, Item::Folder(&id), "ann/Private/Trip", &json!({"link": "view"}), sharing::Role::Owner).unwrap();
+    let ids = s.synced_folders().unwrap();
+    let id_of = |p: &str| ids.iter().find(|(_, f)| f == p).unwrap().0.clone();
+    let (id, link_id) = (id_of("ann/Private/Trip"), id_of("ann/Private/Linked"));
+    // Photos lists folders shared by name (a link-only folder stays in Drive only, card 218/246).
+    sharing::update(&s, Item::Folder(&id), "ann/Private/Trip", &json!({"people": {"bob": "view"}, "link": "view"}), sharing::Role::Owner).unwrap();
+    sharing::update(&s, Item::Folder(&link_id), "ann/Private/Linked", &json!({"link": "view"}), sharing::Role::Owner).unwrap();
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root,
@@ -110,8 +117,9 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
         imports: Default::default(),
         oidc: None,
     });
-    // A link-only recipient only ever knows the folder by its stand-in (`~<id>/Trip`, as "Shared
-    // with me" lists it), never ann's real path.
+    // A recipient only ever knows the folder by its stand-in (`~<id>/Trip`, as "Shared with me"
+    // lists it), never ann's real path.
+    let _ = send(&app, "POST", "/api/photos/enable?folder=ann/Private/Trip", Some("ann"), &[], "").await;
     let stand_in = format!("~{id}/Trip");
     let t = Instant::now();
     let mut last = json!(null);
@@ -126,7 +134,11 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
     let text = last.to_string();
     assert!(text.contains("beach.jpg"), "bob sees the linked folder's picture: {last}");
     assert!(!text.contains("Private") && !text.contains("ann/"), "bob is shown ann's folders: {text}");
-    let _ = send(&app, "POST", "/api/photos/enable?folder=ann/Private/Trip", Some("ann"), &[], "").await;
+    // A link-only folder is not a Photos folder for bob: refused, and the refusal names nothing.
+    let g = get(&app, &format!("/api/photos?folder=~{link_id}/Linked"), Some("bob"), &[]).await;
+    assert!(g.status == 403 || g.status == 404, "link-only folder is not in Photos: {} {}", g.status, g.json);
+    let t2 = g.json.to_string();
+    assert!(!t2.contains("Private") && !t2.contains("ann/") && !t2.contains("hidden.jpg"), "refusal leaks: {t2}");
     let g = get(&app, "/api/photos?folder=ann/Private/Trip", Some("ann"), &[]).await;
     assert!(g.json.to_string().contains("ann/Private/Trip"), "ann's own answer is unchanged: {}", g.json);
 }
