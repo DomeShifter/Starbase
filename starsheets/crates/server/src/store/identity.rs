@@ -240,8 +240,7 @@ pub fn match_folder(old: &FolderSeen, cands: &[FolderSeen]) -> Verdict {
             }
             let (c_name, c_parent) = (file_name(&c.path), parent_of(&c.path));
             // (b) same name under another parent, (c) renamed in the same parent with enough children.
-            (c_name == name && c_parent != parent)
-                || (c_parent == parent && c_name != name && old.children.len() >= FOLDER_MIN_CHILDREN)
+            (c_name == name && c_parent != parent) || (c_parent == parent && c_name != name && old.children.len() >= FOLDER_MIN_CHILDREN)
         })
         .collect();
     pick(ok).unwrap_or(Verdict::NotFound(Why::NoneSure))

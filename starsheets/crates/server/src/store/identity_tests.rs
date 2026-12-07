@@ -200,7 +200,8 @@ fn fingerprint_record_round_trips_and_reads_old_records() {
 }
 
 fn folder(path: &str, kids: &[&str]) -> FolderSeen {
-    FolderSeen { owner: "ann".into(), path: path.into(), children: kids.iter().map(|k| k.to_string()).collect::<BTreeSet<_>>(), anchored: false, adopted: 0 }
+    let children: BTreeSet<String> = kids.iter().map(|k| k.to_string()).collect();
+    FolderSeen { owner: "ann".into(), path: path.into(), children, anchored: false, adopted: 0 }
 }
 
 #[test]
