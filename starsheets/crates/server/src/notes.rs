@@ -73,6 +73,9 @@ pub static CRASH_BEFORE_RENAME: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mute
 /// Folders where a delete stops after the file moved into the Bin, before the index is saved.
 #[cfg(test)]
 pub static CRASH_AFTER_BIN_MOVE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Hand-overs out of these notebook folders fail at the Nth copy (1 = the first).
+#[cfg(test)]
+pub static FAIL_HAND_OVER_AT: std::sync::Mutex<Vec<(PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
 
 /// Server time in seconds (tests can move it for one notebook folder).
 #[allow(unused_variables)]
@@ -188,6 +191,7 @@ fn save_obj(pl: &Place, path: &Path, m: &Map<String, Value>) -> io::Result<()> {
 }
 
 /// The index: notebooks and the create requests already answered.
+#[derive(Clone)]
 struct Index {
     notebooks: Map<String, Value>,
     requests: Map<String, Value>,
@@ -484,7 +488,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
             match purge(&pl, &mut bin) {
                 Ok((_, gone)) => {
-                    let _ = sharing::forget_notebooks(store, &gone);
+                    let _ = sharing::forget_notebooks(store, space, &gone);
                 }
                 Err(_) => return unavailable(),
             }
@@ -540,7 +544,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
             let paused = match purge(&pl, &mut bin) {
                 Ok((p, gone)) => {
-                    let _ = sharing::forget_notebooks(store, &gone);
+                    let _ = sharing::forget_notebooks(store, space, &gone);
                     p
                 }
                 Err(_) => return unavailable(),
@@ -582,7 +586,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             if let Err(e) = save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin) {
                 return io_err(e);
             }
-            let _ = sharing::forget_notebooks(store, &ids);
+            let _ = sharing::forget_notebooks(store, space, &ids);
             ok(json!({ "ok": true, "deleted": ids.len() }))
         }
         (["bin", key, rest @ ..], _) => {
@@ -632,7 +636,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if let Err(e) = forget(&pl, &mut bin, key).and_then(|_| save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin)) {
                         return io_err(e);
                     }
-                    let _ = sharing::forget_notebooks(store, &[key.to_string()]);
+                    let _ = sharing::forget_notebooks(store, space, &[key.to_string()]);
                     ok(json!({ "ok": true }))
                 }
                 _ => bad(404, "not found"),
@@ -648,6 +652,13 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             };
             let Some(entry) = ix.notebooks.get(*id).cloned() else { return bad(404, NOT_YOURS) };
             let only_owner = || bad(403, "Only the owner of this notebook can do that.");
+            // Share records are keyed by id: one recorded for another account's store belongs to
+            // that notebook, never to a same-id copy here (it is neither shown nor moved).
+            let not_this_share = || {
+                sharing::notebook_owner(store, id)
+                    .is_some_and(|o| o != owner)
+                    .then(|| bad(409, "This notebook's sharing can't be shown or changed here. Nothing has been changed."))
+            };
             let file = entry.get("file").and_then(Value::as_str).unwrap_or("").to_string();
             let full = pl.dir.join(&file);
             let present = files.contains(&file);
@@ -698,11 +709,17 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if role < Role::Edit {
                         return bad(403, starbase_design::share_rule::NOT_YOURS);
                     }
+                    if let Some(a) = not_this_share() {
+                        return a;
+                    }
                     ok(sharing::describe(store, Item::Notebook(id), &format!("{owner}/{file}"), role))
                 }
                 (["share"], "PUT") => {
                     if role < Role::Edit {
                         return bad(403, starbase_design::share_rule::NOT_YOURS);
+                    }
+                    if let Some(a) = not_this_share() {
+                        return a;
                     }
                     if let Err(why) = named_people_only(&json) {
                         return bad(400, why);
@@ -799,7 +816,7 @@ pub fn purge_all(store: &Store) -> usize {
         match purge(&pl, &mut bin) {
             Ok((_, gone)) => {
                 total += gone.len();
-                let _ = sharing::forget_notebooks(store, &gone);
+                let _ = sharing::forget_notebooks(store, &who, &gone);
             }
             Err(e) => eprintln!("notes bin: {who:?}: {e}"),
         }
@@ -808,11 +825,14 @@ pub fn purge_all(store: &Store) -> usize {
 }
 
 /// A removed account's notebooks (live ones and its Notes Bin, with the days they have left)
-/// come to the server owner `to`, named "<name> (from <person>)". Each is copied, flushed and read
-/// back byte for byte before anything else changes; shares other people had stay (the owner's
-/// record moves with the notebook). Their own store is left untouched. Anything that can't be
-/// done (a store that can't be read, a copy that doesn't match) is an error and the caller must
-/// stop the removal: nothing is renamed or forgotten until this returns Ok. Safe to run again.
+/// come to the server owner `to`, named "<name> (from <person>)". All or nothing: every notebook
+/// is copied, flushed and read back byte for byte first; only then are the owner's list and Bin
+/// list saved and the shares moved (the owner's record moves with the notebook). If anything
+/// fails (a store that can't be read, a copy that doesn't match, a list that can't be saved),
+/// every copy this run made is removed and the owner's lists are put back as they were, so the
+/// owner never holds a notebook of someone who is still there, and the caller must stop the
+/// removal. A store root that isn't there (an unmounted NAS) is "can't hand over", never
+/// "nothing to hand over". Their own store is left untouched. Safe to run again.
 /// Callers hold the store lock.
 pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
     if !store.spaces || from.is_empty() || to.is_empty() || from == to {
@@ -820,6 +840,9 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
     }
     let who = crate::auth::users(store).into_iter().find(|u| u.username == from).map_or(from.to_string(), |u| u.name);
     let refuse = |why: &str| format!("{who}'s notebooks couldn't be handed over: {why}. Nothing was changed.");
+    // The owner's store first: it checks the store root itself, so an unmounted share stops here
+    // instead of looking like an account with no notebooks.
+    let opl = place(store, to).ok_or_else(|| refuse("the owner's notebook folder can't be read"))?;
     match fs::symlink_metadata(store.root.join(from)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
         _ => {}
@@ -830,16 +853,86 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
         _ => return Err(refuse("their notebook folder can't be read")),
     }
     let spl = place(store, from).ok_or_else(|| refuse("their notebook folder can't be read"))?;
-    let opl = place(store, to).ok_or_else(|| refuse("the owner's notebook folder can't be read"))?;
     let (six, sfiles) = joined(&spl).ok_or_else(|| refuse("their notebook list can't be read"))?;
-    let mut sbin = load_bin(&spl).ok_or_else(|| refuse("their Bin list can't be read"))?;
-    let (mut oix, _) = joined(&opl).ok_or_else(|| refuse("the owner's notebook list can't be read"))?;
-    let mut obin = load_bin(&opl).ok_or_else(|| refuse("the owner's Bin list can't be read"))?;
+    let sbin = load_bin(&spl).ok_or_else(|| refuse("their Bin list can't be read"))?;
+    let (oix0, _) = joined(&opl).ok_or_else(|| refuse("the owner's notebook list can't be read"))?;
+    let obin0 = load_bin(&opl).ok_or_else(|| refuse("the owner's Bin list can't be read"))?;
+
+    let (mut oix, mut obin) = (oix0.clone(), obin0.clone());
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut saved = (false, false);
+    let done = copy_all(&spl, &opl, &six, &sfiles, sbin, &mut oix, &mut obin, &who, &mut written).map_err(|e| refuse(&e)).and_then(|moved| {
+        save_index(&opl, &oix).map_err(|e| refuse(&format!("the owner's list couldn't be saved ({e})")))?;
+        saved.0 = true;
+        save_obj(&opl, &opl.bin.join(BIN_INDEX), &obin).map_err(|e| refuse(&format!("the owner's Bin couldn't be saved ({e})")))?;
+        saved.1 = true;
+        sharing::hand_over_notebooks(store, from, to, &moved).map_err(|e| refuse(&format!("the shares couldn't be moved ({e})")))
+    });
+    if done.is_err() {
+        // Back as it was: the lists first (so nothing lists a removed copy), then the copies.
+        if saved.0 {
+            let _ = save_index(&opl, &oix0);
+        }
+        if saved.1 {
+            let _ = save_obj(&opl, &opl.bin.join(BIN_INDEX), &obin0);
+        }
+        for p in &written {
+            let _ = fs::remove_file(p);
+        }
+    }
+    done
+}
+
+/// Copies every notebook of `spl` (live, then its Bin) into `opl`'s folders and checks each copy,
+/// adding it to `oix`/`obin` in memory only. Every file it makes is pushed to `written` first.
+/// Returns old id -> id in the owner's store.
+#[allow(clippy::too_many_arguments)]
+fn copy_all(
+    spl: &Place,
+    opl: &Place,
+    six: &Index,
+    sfiles: &[String],
+    mut sbin: Map<String, Value>,
+    oix: &mut Index,
+    obin: &mut Map<String, Value>,
+    who: &str,
+    written: &mut Vec<PathBuf>,
+) -> Result<HashMap<String, String>, String> {
     let mut moved: HashMap<String, String> = HashMap::new();
-    let read = |p: &Path| fs::read(p).map_err(|e| refuse(&format!("a notebook couldn't be read ({e})")));
+    let read = |p: &Path| fs::read(p).map_err(|e| format!("a notebook couldn't be read ({e})"));
     let same = |p: &Path, bytes: &[u8]| fs::read(p).is_ok_and(|b| b == bytes);
     let fresh = |oix: &Index, obin: &Map<String, Value>, id: &str| {
         !oix.notebooks.contains_key(id) && !obin.get("items").and_then(Value::as_object).is_some_and(|i| i.contains_key(id))
+    };
+    let new_id = |oix: &Index, obin: &Map<String, Value>, id: &str| {
+        if fresh(oix, obin, id) {
+            return id.to_string();
+        }
+        loop {
+            let c = random_hex(6);
+            if fresh(oix, obin, &c) {
+                break c;
+            }
+        }
+    };
+    let _copies = std::cell::Cell::new(0usize);
+    let copy = |target: PathBuf, bytes: &[u8], written: &mut Vec<PathBuf>| -> Result<(), String> {
+        #[cfg(test)]
+        {
+            _copies.set(_copies.get() + 1);
+            if FAIL_HAND_OVER_AT.lock().unwrap().iter().any(|(d, n)| *d == spl.dir && *n == _copies.get()) {
+                return Err("a copy failed (test)".into());
+            }
+        }
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err("a file with that name is in the way".into());
+        }
+        written.push(target.clone());
+        write_atomic(&opl.incoming, &target, bytes).map_err(|e| format!("a copy failed ({e})"))?;
+        if !same(&target, bytes) {
+            return Err("a copy didn't match the original".into());
+        }
+        Ok(())
     };
 
     for (id, e) in six.notebooks.iter() {
@@ -857,35 +950,20 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
                 continue;
             }
         }
-        let new_id = if fresh(&oix, &obin, id) {
-            id.clone()
-        } else {
-            loop {
-                let c = random_hex(6);
-                if fresh(&oix, &obin, &c) {
-                    break c;
-                }
-            }
-        };
-        let name = unique(&format!("{base} (from {who})"), &names(&oix, ""));
-        let target = opl.dir.join(file_name(&name, &new_id));
-        write_atomic(&opl.incoming, &target, &bytes).map_err(|e| refuse(&format!("a copy failed ({e})")))?;
-        if !same(&target, &bytes) {
-            let _ = fs::remove_file(&target);
-            return Err(refuse("a copy didn't match the original"));
-        }
+        let nid = new_id(oix, obin, id);
+        let name = unique(&format!("{base} (from {who})"), &names(oix, ""));
+        copy(opl.dir.join(file_name(&name, &nid)), &bytes, written)?;
         oix.notebooks.insert(
-            new_id.clone(),
-            json!({ "file": file_name(&name, &new_id), "name": name, "created": e.get("created").cloned().unwrap_or(json!(now_s(&opl.dir))) }),
+            nid.clone(),
+            json!({ "file": file_name(&name, &nid), "name": name, "created": e.get("created").cloned().unwrap_or(json!(now_s(&opl.dir))) }),
         );
-        save_index(&opl, &oix).map_err(|e| refuse(&format!("the owner's list couldn't be saved ({e})")))?;
-        moved.insert(id.clone(), new_id);
+        moved.insert(id.clone(), nid);
     }
 
     // The Notes Bin: every item file, recorded or not (unrecorded ones count from now).
     let now = now_s(&spl.dir);
     let mut keys: Vec<String> = items(&mut sbin).keys().cloned().collect();
-    for e in fs::read_dir(&spl.bin).map_err(|e| refuse(&format!("their Bin can't be read ({e})")))?.flatten() {
+    for e in fs::read_dir(&spl.bin).map_err(|e| format!("their Bin can't be read ({e})"))?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
         if let Some(id) = n.strip_suffix(".notes").filter(|id| valid_id(id))
             && e.file_type().is_ok_and(|t| t.is_file())
@@ -901,33 +979,18 @@ pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
         }
         let bytes = read(&item)?;
         let rec = items(&mut sbin).get(&id).cloned().unwrap_or_else(|| json!({ "name": "Recovered notebook", "deleted": now }));
-        if items(&mut obin).contains_key(&id) && same(&opl.bin.join(format!("{id}.notes")), &bytes) {
+        if items(obin).contains_key(&id) && same(&opl.bin.join(format!("{id}.notes")), &bytes) {
             moved.insert(id.clone(), id);
             continue;
         }
-        let new_id = if fresh(&oix, &obin, &id) {
-            id.clone()
-        } else {
-            loop {
-                let c = random_hex(6);
-                if fresh(&oix, &obin, &c) {
-                    break c;
-                }
-            }
-        };
+        let nid = new_id(oix, obin, &id);
         let base = rec.get("name").and_then(Value::as_str).unwrap_or("Notebook");
-        let name = unique(&format!("{base} (from {who})"), &names(&oix, ""));
-        let target = opl.bin.join(format!("{new_id}.notes"));
-        write_atomic(&opl.incoming, &target, &bytes).map_err(|e| refuse(&format!("a copy failed ({e})")))?;
-        if !same(&target, &bytes) {
-            let _ = fs::remove_file(&target);
-            return Err(refuse("a copy didn't match the original"));
-        }
+        let name = unique(&format!("{base} (from {who})"), &names(oix, ""));
+        copy(opl.bin.join(format!("{nid}.notes")), &bytes, written)?;
         // The deleted date is kept, so it has the same days left.
         let deleted = rec.get("deleted").and_then(Value::as_i64).unwrap_or(now);
-        items(&mut obin).insert(new_id.clone(), json!({ "name": name, "file": file_name(&name, &new_id), "created": rec.get("created").cloned().unwrap_or(Value::Null), "deleted": deleted }));
-        save_obj(&opl, &opl.bin.join(BIN_INDEX), &obin).map_err(|e| refuse(&format!("the owner's Bin couldn't be saved ({e})")))?;
-        moved.insert(id, new_id);
+        items(obin).insert(nid.clone(), json!({ "name": name, "file": file_name(&name, &nid), "created": rec.get("created").cloned().unwrap_or(Value::Null), "deleted": deleted }));
+        moved.insert(id, nid);
     }
-    sharing::hand_over_notebooks(store, from, to, &moved).map_err(|e| refuse(&format!("the shares couldn't be moved ({e})")))
+    Ok(moved)
 }

@@ -215,7 +215,6 @@ pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
 
 /// Notebook shares (card 311). The record is {people, link, owner}: `owner` = the account whose
 /// Notes store holds the notebook, written by the server when the notebook is shared.
-#[cfg(test)]
 pub fn notebook_owner(store: &Store, id: &str) -> Option<String> {
     load(store).get("notebooks")?.get(id)?.get("owner")?.as_str().map(str::to_string)
 }
@@ -250,12 +249,13 @@ pub fn notebooks_for(store: &Store, username: &str) -> Vec<(String, String, Role
     out
 }
 
-/// Drops the share records of notebooks that are gone for good.
-pub fn forget_notebooks(store: &Store, ids: &[String]) -> std::io::Result<()> {
+/// Drops the share records of `owner`'s notebooks that are gone for good. Records are keyed by
+/// id only, so a record another account owns (the same id in someone else's store) is kept.
+pub fn forget_notebooks(store: &Store, owner: &str, ids: &[String]) -> std::io::Result<()> {
     let mut all = load(store);
     let Some(Value::Object(group)) = all.get_mut("notebooks") else { return Ok(()) };
     let before = group.len();
-    group.retain(|id, _| !ids.contains(id));
+    group.retain(|id, r| !ids.contains(id) || r.get("owner").and_then(Value::as_str).is_some_and(|o| o != owner));
     if group.len() == before {
         return Ok(());
     }
