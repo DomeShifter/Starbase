@@ -18,7 +18,17 @@ fn tmp() -> PathBuf {
 
 /// A NAS file without `serverino` (production): no usable inode.
 fn fp(size: u64, mtime: i64, quick: &str) -> Fingerprint {
-    Fingerprint { size, mtime, inode: Some(7), real_inode: false, quick: Some(quick.into()) }
+    Fingerprint { size, mtime, inode: Some(7), real_inode: false, dev: Some(1), born: None, quick: Some(quick.into()) }
+}
+
+/// A real-inode file on device `dev`, born at `born`.
+fn real_fp(inode: u64, dev: u64, born: Option<i64>, size: u64, quick: &str) -> Fingerprint {
+    Fingerprint { size, mtime: T0, inode: Some(inode), real_inode: true, dev: Some(dev), born, quick: Some(quick.into()) }
+}
+
+/// One missing file on its own (callers always go through `match_all`).
+fn match_file(m: &Missing, cands: &[Candidate]) -> Verdict {
+    match_all(std::slice::from_ref(m), cands).remove(0)
 }
 
 fn missing(path: &str, fp: Fingerprint) -> Missing {
@@ -85,7 +95,7 @@ fn client_made_inode_alone_never_matches() {
 #[test]
 fn real_inode_matches_an_edited_file_and_vetoes_a_lookalike() {
     // Acceptance 9: with `serverino`, edited then moved = same inode, other content: matched.
-    let real = |inode, size, quick: &str| Fingerprint { size, mtime: T0, inode: Some(inode), real_inode: true, quick: Some(quick.into()) };
+    let real = |inode, size, quick: &str| real_fp(inode, 3, Some(T0 * 1_000_000_000), size, quick);
     let m = missing("A/x.docx", real(42, 9_000, "old"));
     assert_eq!(match_file(&m, &[cand("B/x.docx", T0 + 10, real(42, 12_000, "new"))]), Verdict::Same(0));
     // Same content on a real-inode mount but another file number: a copy, not this file.
@@ -141,7 +151,7 @@ fn small_identical_copies_need_a_real_inode() {
     // Acceptance 30: under 4 KiB, only a real inode decides.
     let m = missing("A/note.txt", fp(SMALL_FILE - 1, T0, "h"));
     assert_eq!(match_file(&m, &[cand("B/note.txt", T0 + 10, fp(SMALL_FILE - 1, T0, "h"))]), Verdict::NotFound(Why::NoneSure));
-    let real = Fingerprint { size: 100, mtime: T0, inode: Some(5), real_inode: true, quick: Some("h".into()) };
+    let real = real_fp(5, 3, Some(T0 * 1_000_000_000), 100, "h");
     assert_eq!(match_file(&missing("A/note.txt", real.clone()), &[cand("B/note.txt", T0 + 10, real)]), Verdict::Same(0));
 }
 
@@ -192,22 +202,34 @@ fn routine_cycle_is_stat_only() {
 
 #[test]
 fn fingerprint_record_round_trips_and_reads_old_records() {
-    let f = Fingerprint { size: 5, mtime: T0, inode: Some(9), real_inode: true, quick: Some("ab".into()) };
+    let f = real_fp(9, 3, Some(77), 5, "ab");
     let back: Fingerprint = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
     assert_eq!(back, f);
     let bare: Fingerprint = serde_json::from_str(r#"{"size":5,"mtime":1}"#).unwrap();
-    assert_eq!((bare.inode, bare.real_inode, bare.quick), (None, false, None));
+    assert_eq!((bare.inode, bare.real_inode, bare.dev, bare.born, bare.quick), (None, false, None, None, None));
 }
 
 fn folder(path: &str, kids: &[&str]) -> FolderSeen {
     let children: BTreeSet<String> = kids.iter().map(|k| k.to_string()).collect();
-    FolderSeen { owner: "ann".into(), path: path.into(), children, anchored: false, adopted: 0 }
+    FolderSeen { owner: "ann".into(), path: path.into(), children, appeared: T0 + 30, ..Default::default() }
+}
+
+fn gone_folder(path: &str, kids: &[&str]) -> MissingFolder {
+    MissingFolder { id: "f00d".into(), seen: folder(path, kids), gone_since: T0 }
+}
+
+fn match_folder(old: &MissingFolder, cands: &[FolderSeen]) -> Verdict {
+    match_all_folders(std::slice::from_ref(old), cands).remove(0)
+}
+
+fn adopt(f: &mut FolderSeen, names: &[&str]) {
+    f.adopted.insert("f00d".into(), names.iter().map(|n| n.to_string()).collect());
 }
 
 #[test]
 fn folder_rules() {
     // Acceptance 4 and D6.
-    let old = folder("Work/Projects", &["a", "b", "c", "d", "e"]);
+    let old = gone_folder("Work/Projects", &["a", "b", "c", "d", "e"]);
     // (b) same name under another parent, 4 of 5 children the same.
     assert_eq!(match_folder(&old, &[folder("Archive/Projects", &["a", "b", "c", "d", "z"])]), Verdict::Same(0));
     // ... but only 3 of 5 is not enough.
@@ -215,20 +237,159 @@ fn folder_rules() {
     // (c) renamed in the same parent.
     assert_eq!(match_folder(&old, &[folder("Work/Projects 2026", &["a", "b", "c", "d", "e"])]), Verdict::Same(0));
     // (c) needs at least 3 children.
-    let tiny = folder("Work/T", &["a", "b"]);
+    let tiny = gone_folder("Work/T", &["a", "b"]);
     assert_eq!(match_folder(&tiny, &[folder("Work/T2", &["a", "b"])]), Verdict::NotFound(Why::NoneSure));
     // A renamed AND moved folder is not matched by names alone.
     assert_eq!(match_folder(&old, &[folder("Other/Renamed", &["a", "b", "c", "d", "e"])]), Verdict::NotFound(Why::NoneSure));
     // Two equally good: tie.
     let two = [folder("X/Projects", &["a", "b", "c", "d", "e"]), folder("Y/Projects", &["a", "b", "c", "d", "e"])];
     assert_eq!(match_folder(&old, &two), Verdict::NotFound(Why::Tie));
-    // (a) adopted files win over names; an anchored or other owner's folder never.
-    let mut adopted = folder("Z/Anything", &["q"]);
-    adopted.adopted = 2;
-    assert_eq!(match_folder(&old, &[two[0].clone(), adopted.clone()]), Verdict::Same(1));
+    // (a) renamed and moved, with its anchored files adopted: most children came along, so it wins
+    // over two name-only lookalikes.
+    let mut moved = folder("Z/Anything", &["a", "b", "c", "x"]);
+    adopt(&mut moved, &["a", "b"]);
+    assert_eq!(match_folder(&old, &[two[0].clone(), two[1].clone(), moved.clone()]), Verdict::Same(2));
+    // An anchored or other owner's folder never.
     let mut anchored = two[0].clone();
     anchored.anchored = true;
     assert_eq!(match_folder(&old, &[anchored]), Verdict::NotFound(Why::NoneSure));
-    adopted.owner = "bob".into();
-    assert_eq!(match_folder(&old, &[adopted]), Verdict::NotFound(Why::NoneSure));
+    moved.owner = "bob".into();
+    assert_eq!(match_folder(&old, &[moved]), Verdict::NotFound(Why::NoneSure));
+}
+
+#[test]
+fn one_adopted_file_does_not_hand_a_folder_share_to_archive() {
+    // Review of #668: a shared folder with 2 anchored files; one is moved into Archive, then the
+    // folder is deleted. Archive must not take the folder's identity (and its share). The old
+    // test asserted the opposite (any adopted file won); that was the unsafe reading.
+    let old = gone_folder("Shared/Team", &["plan.xlsx", "notes.docx"]);
+    let mut archive = folder("Archive", &["plan.xlsx", "old1", "old2", "old3", "old4"]);
+    adopt(&mut archive, &["plan.xlsx"]);
+    assert_eq!(match_folder(&old, &[archive]), Verdict::NotFound(Why::NoneSure));
+    // Even a small folder holding 1 of 2 known children is not "most".
+    let mut half = folder("Elsewhere", &["plan.xlsx"]);
+    adopt(&mut half, &["plan.xlsx"]);
+    assert_eq!(match_folder(&old, &[half]), Verdict::NotFound(Why::NoneSure));
+    // 2 adopted of 3 known, renamed on the way: most came, so it is the folder.
+    let old3 = gone_folder("Shared/Team", &["plan.xlsx", "notes.docx", "c.txt"]);
+    let mut moved = folder("Other/Team now", &["plan v2.xlsx", "notes.docx"]);
+    adopt(&mut moved, &["plan.xlsx", "notes.docx"]);
+    assert_eq!(match_folder(&old3, &[moved]), Verdict::Same(0));
+}
+
+#[test]
+fn folders_follow_the_time_window() {
+    // Review of #668: an old backup folder with the same name and children, there for years,
+    // never takes a deleted folder's identity.
+    let old = gone_folder("Work/Projects", &["a", "b", "c", "d", "e"]);
+    let mut backup = folder("Backup/Projects", &["a", "b", "c", "d", "e"]);
+    backup.appeared = T0 - 3 * 365 * 86_400;
+    assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::NotFound(Why::NoneSure));
+    backup.appeared = T0 - WINDOW_SECS - 1;
+    assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::NotFound(Why::NoneSure));
+    backup.appeared = T0 + WINDOW_SECS + 1;
+    assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::NotFound(Why::NoneSure));
+    backup.appeared = T0 + WINDOW_SECS;
+    assert_eq!(match_folder(&old, std::slice::from_ref(&backup)), Verdict::Same(0));
+    // Adopted files do not lift the window either.
+    let mut moved = folder("Z/Anything", &["a", "b", "c"]);
+    adopt(&mut moved, &["a", "b", "c"]);
+    moved.appeared = T0 - 7200;
+    assert_eq!(match_folder(&old, &[moved]), Verdict::NotFound(Why::NoneSure));
+}
+
+#[test]
+fn a_folder_wanted_by_two_missing_folders_is_a_tie() {
+    let a = gone_folder("A/Projects", &["a", "b", "c", "d", "e"]);
+    let mut b = gone_folder("B/Projects", &["a", "b", "c", "d", "e"]);
+    b.id = "beef".into();
+    let c = folder("C/Projects", &["a", "b", "c", "d", "e"]);
+    assert_eq!(match_all_folders(&[a, b], &[c]), vec![Verdict::NotFound(Why::Tie); 2]);
+}
+
+#[test]
+fn reused_inode_never_matches() {
+    // Review of #668: ext4 and ZFS hand a freed inode number out again at once. Budget.xlsx is
+    // deleted and an unrelated Notes.docx gets its number: no match, small, empty or large.
+    let born_old = Some(T0 * 1_000_000_000);
+    let born_new = Some((T0 + 20) * 1_000_000_000);
+    for size in [0, 100, 50_000] {
+        let m = missing("A/Budget.xlsx", real_fp(439_475, 3, born_old, size, "budget"));
+        let c = cand("A/Notes.docx", T0 + 20, real_fp(439_475, 3, born_new, size, "notes"));
+        assert_eq!(match_file(&m, std::slice::from_ref(&c)), Verdict::NotFound(Why::NoneSure), "size {size}");
+        // Birth time not known (old record or a file system without it): the inode alone never
+        // decides; small files stay unmatched, others need size, time and hash.
+        let mut m2 = m.clone();
+        m2.fp.born = None;
+        assert_eq!(match_file(&m2, &[c]), Verdict::NotFound(Why::NoneSure), "size {size}, no btime");
+    }
+    // No birth time, but a large file with the same size, time and hash: content decides.
+    let mut m = missing("A/Budget.xlsx", real_fp(9, 3, None, 50_000, "h"));
+    m.fp.born = None;
+    assert_eq!(match_file(&m, &[cand("B/Budget.xlsx", T0 + 20, real_fp(9, 3, None, 50_000, "h"))]), Verdict::Same(0));
+    // ... and an edited one (inode only) does not.
+    assert_eq!(match_file(&m, &[cand("B/Budget.xlsx", T0 + 20, real_fp(9, 3, None, 60_000, "h2"))]), Verdict::NotFound(Why::NoneSure));
+}
+
+#[test]
+fn reused_inode_on_this_disk_is_told_apart() {
+    // The same on a real file system: delete, create, and see whether the number came back.
+    let dir = tmp();
+    let a = dir.join("Budget.xlsx");
+    fs::write(&a, b"").unwrap();
+    let old = Fingerprint::stat(&a, true).unwrap();
+    // A rename keeps the inode, device and birth time: still the same file.
+    fs::rename(&a, dir.join("Budget 2.xlsx")).unwrap();
+    let renamed = Fingerprint::stat(&dir.join("Budget 2.xlsx"), true).unwrap();
+    let m = missing("A/Budget.xlsx", old.clone());
+    let want = if old.born.is_some() { Verdict::Same(0) } else { Verdict::NotFound(Why::NoneSure) };
+    assert_eq!(match_file(&m, &[cand("A/Budget 2.xlsx", T0 + 5, renamed)]), want);
+    fs::remove_file(dir.join("Budget 2.xlsx")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let b = dir.join("Notes.docx");
+    fs::write(&b, b"").unwrap();
+    let new = Fingerprint::stat(&b, true).unwrap();
+    eprintln!("inode reused: {}, btime known: {}", old.inode == new.inode, old.born.is_some());
+    assert_eq!(match_file(&m, &[cand("A/Notes.docx", T0 + 5, new)]), Verdict::NotFound(Why::NoneSure));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn equal_inode_numbers_on_two_devices_mean_nothing() {
+    // Review of #668: My files and each server folder are separate mounts; inode 12 on one is
+    // not inode 12 on the other, whatever the birth times say.
+    let born = Some(T0 * 1_000_000_000);
+    let m = missing("A/x.docx", real_fp(12, 1, born, 9_000, "old"));
+    assert_eq!(match_file(&m, &[cand("S/x.docx", T0 + 10, real_fp(12, 2, born, 12_000, "new"))]), Verdict::NotFound(Why::NoneSure));
+    // Small: never by content, so no match either.
+    let m = missing("A/n.txt", real_fp(12, 1, born, 100, "h"));
+    assert_eq!(match_file(&m, &[cand("S/n.txt", T0 + 10, real_fp(12, 2, born, 100, "h"))]), Verdict::NotFound(Why::NoneSure));
+    // Different numbers on two devices are no veto: a large file moved across mounts still matches
+    // by size, time and hash (acceptance 3).
+    let m = missing("A/x.docx", real_fp(12, 1, born, 9_000, "h"));
+    assert_eq!(match_file(&m, &[cand("S/x.docx", T0 + 10, real_fp(99, 2, Some(1), 9_000, "h"))]), Verdict::Same(0));
+}
+
+#[test]
+fn one_candidate_wanted_by_two_missing_files_is_a_tie() {
+    // Review of #668: A/Plan.xlsx (shared with Bob) and B/Plan.xlsx (shared with Carol) are
+    // identical; both go and one Plan.xlsx appears. Which one came back can't be known.
+    let a = missing("A/Plan.xlsx", fp(9_000, T0, "h"));
+    let mut b = missing("B/Plan.xlsx", fp(9_000, T0, "h"));
+    b.id = "e5f6".into();
+    let c = cand("C/Plan.xlsx", T0 + 10, fp(9_000, T0, "h"));
+    assert_eq!(match_all(&[a.clone(), b.clone()], std::slice::from_ref(&c)), vec![Verdict::NotFound(Why::Tie); 2]);
+    // A different file alongside is still matched to its own missing item.
+    let mut other = missing("A/Other.xlsx", fp(70_000, T0, "o"));
+    other.id = "0707".into();
+    let oc = cand("C/Other.xlsx", T0 + 10, fp(70_000, T0, "o"));
+    assert_eq!(match_all(&[a, other, b], &[c, oc]), vec![Verdict::NotFound(Why::Tie), Verdict::Same(1), Verdict::NotFound(Why::Tie)]);
+}
+
+#[test]
+fn early_edge_of_the_window() {
+    // Seen 10 minutes and 1 second before the file was first seen gone: no match; at 10 minutes: match.
+    let m = missing("A/Form.docx", fp(30_000, T0 - 999, "h"));
+    assert_eq!(match_file(&m, &[cand("B/Form.docx", T0 - WINDOW_SECS - 1, fp(30_000, T0 - 999, "h"))]), Verdict::NotFound(Why::NoneSure));
+    assert_eq!(match_file(&m, &[cand("B/Form.docx", T0 - WINDOW_SECS, fp(30_000, T0 - 999, "h"))]), Verdict::Same(0));
 }
