@@ -1,0 +1,1 @@
+Fixed: a Photos test (`a_poll_sends_only_the_changes_and_merges_to_the_full_list`) failed now and then on a slow machine: it removed a picture's row but left its file, so Photos' own scanner could put the row back. It now removes the file with the row.
