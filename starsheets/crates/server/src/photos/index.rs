@@ -436,6 +436,12 @@ impl Index {
         self.conn.query_row(&format!("SELECT {COLUMNS} FROM photos WHERE path = ?1"), params![path], row).optional()
     }
 
+    /// Every read picture with this content hash (the `photos_hash` index: no scan).
+    pub fn by_hash(&self, hash: &str) -> rusqlite::Result<Vec<Row>> {
+        let mut s = self.conn.prepare_cached(&format!("SELECT {COLUMNS} FROM photos WHERE hash = ?1 AND state = 1"))?;
+        s.query_map(params![hash], row)?.collect()
+    }
+
     /// The pictures in `folder` ("" = the top), and in every folder inside it with `deep`.
     pub fn in_folder(&self, folder: &str, deep: bool) -> rusqlite::Result<Vec<Row>> {
         if !deep {
