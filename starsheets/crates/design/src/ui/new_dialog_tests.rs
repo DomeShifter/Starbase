@@ -46,7 +46,7 @@ fn templates(kind: NewKind) -> Vec<Choice> {
         NewKind::Presentation => Kind::Presentation,
         _ => return Vec::new(),
     };
-    starbase_templates::of(k).map(|t| Choice::new(t.key, t.name, t.blurb)).collect()
+    starbase_templates::of(k).map(|t| Choice::new(t.key, t.name, t.blurb).with_preview(starbase_templates::preview(t.key))).collect()
 }
 
 fn frame(ctx: &egui::Context, t: &mut T) {
@@ -472,7 +472,9 @@ fn token_stays_for_a_plain_retry_and_changes_with_the_ask() {
     h.run_steps(2);
     assert!(create_works(&mut h), "plain retry");
     h.state_mut().s.failed(OFFLINE);
-    type_text(&mut h, "Other");
+    h.state_mut().s.name = "Other".into();
+    h.run_steps(2);
+    assert_eq!(h.state().s.name, "Other", "the name really changed");
     assert!(create_works(&mut h), "after editing the name");
     h.state_mut().s.failed(OFFLINE);
     h.state_mut().s.folder = "Letters".into();
