@@ -3,7 +3,7 @@
 use super::super::*;
 use crate::store::{Done, Store};
 use egui_kittest::kittest::Queryable;
-use starbase_design::ui::new_dialog::Phase;
+use starbase_design::ui::new_dialog::{OFFLINE, Phase};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
@@ -145,7 +145,7 @@ fn t16_create_posts_once_and_opens_the_file() {
         p.state.pick(1, &c);
     }
     settle(&mut h);
-    let template = h.state().new_popup.as_ref().map(|p| p.state.template.clone()).unwrap_or_default();
+    let template = h.state().new_popup.as_ref().map(|p| p.choices[p.state.picked - 1].key.clone()).unwrap_or_default();
     assert!(!template.is_empty(), "a template is picked");
     h.get_by_label("Create").click();
     settle(&mut h);

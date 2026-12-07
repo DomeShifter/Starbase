@@ -1431,7 +1431,7 @@ impl Home {
     /// type in My files; the list below holds every one I can open, newest first.
     /// An app home's New pill was pressed: make one in My files.
     /// Card 293: documents, spreadsheets and presentations through the shared New popup.
-    fn kind_new(&mut self, ctx: &egui::Context, kind: &'static str) {
+    pub(super) fn kind_new(&mut self, ctx: &egui::Context, kind: &'static str) {
         let Some(root) = self.mine_root().map(str::to_string) else { return };
         match kind {
             #[cfg(target_arch = "wasm32")]
