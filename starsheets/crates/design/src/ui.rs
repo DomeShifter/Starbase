@@ -472,7 +472,11 @@ pub fn text_field_at(ui: &mut Ui, look: &Look, rect: Rect, edit: egui::TextEdit<
     let layout = egui::Layout::centered_and_justified(egui::Direction::TopDown);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(layout));
     child.set_clip_rect(inner.intersect(ui.clip_rect()));
-    let mut r = named(&ui.ctx().clone(), child.add(edit_of(edit, id, font, ui_font(child.style(), font).family, look, hint).margin(Margin::ZERO).desired_width(inner.width())), hint);
+    let mut r = named(
+        &ui.ctx().clone(),
+        child.add(edit_of(edit, id, font, ui_font(child.style(), font).family, look, hint).margin(Margin::ZERO).desired_width(inner.width())),
+        hint,
+    );
     r.rect = rect;
     r.interact_rect = rect;
     r
@@ -2194,13 +2198,7 @@ pub fn avatar(ui: &mut Ui, name: &str, saved: &str, size: f32) -> Response {
     let (rect, r) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let p = ui.painter();
     p.circle_filled(rect.center(), size / 2.0, rgb(fill));
-    p.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        crate::people::initial(name),
-        ui_font(ui.style(), size * 0.5),
-        rgb(crate::people::INITIALS),
-    );
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, crate::people::initial(name), ui_font(ui.style(), size * 0.5), rgb(crate::people::INITIALS));
     let label = format!("Avatar {name}");
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     AVATARS.with(|a| a.borrow_mut().insert(name.to_string(), crate::people::css(fill)));
