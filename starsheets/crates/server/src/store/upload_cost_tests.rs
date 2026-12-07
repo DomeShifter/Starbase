@@ -580,7 +580,6 @@ fn a_failed_read_of_the_id_list_never_replaces_it_with_an_empty_one() {
 #[test]
 fn a_failed_whole_write_leaves_no_tmp() {
     let (dir, store, path) = fresh("n2");
-    store.append_json(&path, "X", &json!("A")).unwrap();
     // The rename fails: a folder with something in it sits where the file goes.
     fs::create_dir_all(path.join("x")).unwrap();
     assert!(store.save_json_unrelated(&path, &json!({"X": "B"})).is_err());
