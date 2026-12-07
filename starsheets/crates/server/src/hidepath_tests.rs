@@ -489,11 +489,12 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     // Started straight on the store, so the HTTP layer's list-cache bump (main.rs, may_change ->
     // listcache::changed) never ran: without it bob's next list is his cached pre-move reply.
     crate::listcache::changed();
-    for url in ["/api/files".to_string(), format!("/api/files?folder={}", enc(&root))] {
-        let r = hit("GET", &url, vec![]).await;
-        let moving = r.json["moving"].as_object().unwrap_or_else(|| panic!("no moving: {}", r.json));
-        assert_eq!(moving.get(&format!("{root}/Videos")), Some(&json!("")), "the move shows, its destination doesn't: {}", r.json["moving"]);
-    }
+    let r = hit("GET", "/api/files", vec![]).await;
+    let moving = r.json["moving"].as_object().unwrap_or_else(|| panic!("no moving: {}", r.json));
+    assert_eq!(moving.get(&format!("{root}/Videos")), Some(&json!("")), "the move shows, its destination doesn't: {}", r.json["moving"]);
+    // A folder in someone's own space is never listed with ?folder= (only linked/extra folders
+    // are, main.rs "no such folder"): the Drive reads it from the full list above. Still swept.
+    hit("GET", &format!("/api/files?folder={}", enc(&root)), vec![]).await;
     hit("GET", &format!("/api/transfers/{job}"), vec![]).await;
     resume_job(&job);
     wait_job(&app.store, &job);
