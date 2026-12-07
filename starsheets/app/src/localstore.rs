@@ -782,6 +782,40 @@ pub(crate) fn answer(root: &Path, data: &Path, method: Method, url: &str, body: 
         let url = format!("api/files?name={}&folder={}", enc(&starbase_templates::upload_name(t)), enc(&folder));
         return answer(root, data, method, &url, starbase_templates::bytes(t.key));
     }
+    // Card 293's New popup (`api/new`): the same naming and bytes as the server's, made here.
+    // One person on one computer: the popup's single request needs no token memory.
+    if let (Method::Post, ["api", "new"]) = (method, parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice()) {
+        use starbase_templates::Kind;
+        let qs = |k: &str| q.get(k).cloned().unwrap_or_default();
+        let (ending, kind): (&str, Option<Kind>) = match qs("kind").as_str() {
+            "doc" => (".docx", Some(Kind::Document)),
+            "sheet" => (".xlsx", Some(Kind::Spreadsheet)),
+            "slides" => (".pptx", Some(Kind::Presentation)),
+            "board" => (".kanban", None),
+            "notes" => (".notes", None),
+            _ => return refuse(400, "Choose what to make"),
+        };
+        let name = qs("name");
+        let stem = name.trim();
+        if stem.is_empty() {
+            return refuse(400, "Type a name");
+        }
+        if stem.contains(['/', '\\']) || stem.chars().any(char::is_control) {
+            return refuse(400, "A name can't contain / or \\");
+        }
+        let template = qs("template");
+        let bytes: &[u8] = match (template.as_str(), kind) {
+            ("", Some(k)) => starbase_templates::blank(k),
+            ("", None) if ending == ".kanban" => starbase_templates::BLANK_BOARD.as_bytes(),
+            ("", None) => starbase_templates::BLANK_NOTEBOOK.as_bytes(),
+            (key, k) => match starbase_templates::find(key) {
+                Some(t) if Some(t.kind) == k => starbase_templates::bytes(t.key).unwrap_or_default(),
+                _ => return refuse(404, "no such template"),
+            },
+        };
+        let url = format!("api/files?name={}&folder={}&as_is=1", enc(&format!("{stem}{ending}")), enc(&qs("folder")));
+        return answer(root, data, method, &url, Some(bytes));
+    }
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let qs = |k: &str| q.get(k).cloned().unwrap_or_default();
     macro_rules! place {

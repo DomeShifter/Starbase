@@ -159,6 +159,9 @@ impl Store for Retrying {
     fn open_new(&self, id: &str, name: &str, fresh: &str) -> Result<(), String> {
         self.inner.open_new(id, name, fresh)
     }
+    fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
+        self.inner.open_here(id, name)
+    }
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
         self.inner.new_file(folder, document)
     }
@@ -200,6 +203,9 @@ impl Store for Retrying {
     }
     fn start_templates(&self) -> bool {
         self.inner.start_templates()
+    }
+    fn start_new(&self) -> Option<String> {
+        self.inner.start_new()
     }
     fn has_slides(&self) -> bool {
         self.inner.has_slides()
