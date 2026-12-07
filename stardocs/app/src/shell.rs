@@ -3030,13 +3030,9 @@ mod share_rule_tests {
             "commenter" => (false, true),
             _ => (false, false),
         };
-        for (role, owner, enabled) in [
-            ("viewer", false, false),
-            ("commenter", false, false),
-            ("editor", false, true),
-            ("editor", true, true),
-            ("owner", true, true),
-        ] {
+        for (role, owner, enabled) in
+            [("viewer", false, false), ("commenter", false, false), ("editor", false, true), ("editor", true, true), ("owner", true, true)]
+        {
             let (v, c) = flags(role);
             assert_eq!(share_allowed(v, c), enabled, "Docs {role} owner={owner}");
         }
