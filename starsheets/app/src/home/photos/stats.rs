@@ -83,12 +83,15 @@ impl Stats {
     pub fn drew_small(&mut self) {
         self.drawing += 1;
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn onscreen(&self) -> usize {
         self.onscreen
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn gap_max(&self) -> f64 {
         self.gaps.iter().copied().fold(0.0, f64::max)
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn gap_p95(&self) -> f64 {
         if self.gaps.is_empty() {
             return 0.0;
@@ -97,6 +100,7 @@ impl Stats {
         g.sort_by(|a, b| a.total_cmp(b));
         g[((g.len() as f64 * 0.95).ceil() as usize).clamp(1, g.len()) - 1]
     }
+    #[cfg(any(test, target_arch = "wasm32"))]
     /// The test call `home:photos:reset_stats`.
     pub fn reset(&mut self) {
         *self = Self::default();
