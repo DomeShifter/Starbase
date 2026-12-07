@@ -58,14 +58,32 @@ pub struct JobBar {
     pub refused: Vec<(String, String)>,
     /// No known length yet (counting, waiting): a sliding stretch instead of a filling line.
     pub sweep: bool,
+    /// Card 177 B4: one line per move when several run together ("Moving 3 items"), each with its
+    /// own button. Empty: the bar is one job, as always.
+    pub rows: Vec<JobRow>,
+}
+
+/// One move on the combined card (mockup card177-b, picture 4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobRow {
+    /// "Big to Games".
+    pub label: String,
+    /// Dim, at the right: "2.1 of 5.2 GB" or "Waiting to move".
+    pub status: String,
+    /// "Cancel" (None once it can't be stopped any more).
+    pub action: Option<String>,
 }
 
 /// What [`job_bar`] drew (rects for the test hook's real clicks).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct JobBarOut {
     pub bar: Option<Rect>,
     pub action: Option<Rect>,
     pub action_clicked: bool,
+    /// The combined card's buttons: (row number, where).
+    pub row_actions: Vec<(usize, Rect)>,
+    /// The row whose button was clicked.
+    pub row_clicked: Option<usize>,
 }
 
 /// 5000 → "5,000".
@@ -128,6 +146,7 @@ pub fn job_words(
                 progress: Some(progress),
                 refused: vec![],
                 sweep: false,
+                rows: vec![],
             }
         }
         JobState::Cancelled => {
@@ -147,6 +166,7 @@ pub fn job_words(
                 progress: None,
                 refused: vec![],
                 sweep: false,
+                rows: vec![],
             }
         }
         JobState::Finished => {
@@ -164,7 +184,7 @@ pub fn job_words(
                 }
             });
             let undo = (moved > 0 && *kind != JobKind::Restore).then(|| "Undo".to_string());
-            JobBar { state, title, detail, warn: n > 0, action: undo, progress: None, refused: refused_rows, sweep: false }
+            JobBar { state, title, detail, warn: n > 0, action: undo, progress: None, refused: refused_rows, sweep: false, rows: vec![] }
         }
     }
 }
@@ -204,6 +224,7 @@ pub fn big_move_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u
         progress,
         refused: vec![],
         sweep,
+        rows: vec![],
     };
     match phase {
         "done" => match kind {
@@ -258,6 +279,43 @@ pub fn big_move_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u
                 }
             }
         }
+    }
+}
+
+/// One line of the combined card for a big move in `phase` (see [`big_move_words`] for the phases).
+pub fn big_row_words(kind: BigKind, phase: &str, name: &str, to: &str, bytes: u64, done: u64, cancelling: bool) -> JobRow {
+    let label = match kind {
+        BigKind::Back => format!("Putting {name} back"),
+        _ => format!("{name} to {to}"),
+    };
+    let status = match phase {
+        _ if cancelling => "Cancelling\u{2026}".to_string(),
+        "waiting" => "Waiting to move".to_string(),
+        "counting" => "Counting\u{2026}".to_string(),
+        "finishing" => "Finishing\u{2026}".to_string(),
+        _ => {
+            let (total, so_far) = (gb_words(bytes), gb_words(done.min(bytes)));
+            let unit = total.rsplit(' ').next().unwrap_or("");
+            format!("{} of {total}", so_far.strip_suffix(&format!(" {unit}")).unwrap_or(&so_far))
+        }
+    };
+    let action = (!cancelling && phase != "finishing").then(|| "Cancel".to_string());
+    JobRow { label, status, action }
+}
+
+/// The ONE card for several big moves at once (mockup picture 4): "Moving 3 items", why some wait,
+/// then a line per move.
+pub fn big_moves_bar(rows: Vec<JobRow>, copying: bool) -> JobBar {
+    JobBar {
+        state: JobState::Running,
+        title: format!("{} {} items", if copying { "Copying" } else { "Moving" }, rows.len()),
+        detail: Some("2 moves run at a time. The next one starts when one ends.".into()),
+        warn: false,
+        action: None,
+        progress: None,
+        refused: vec![],
+        sweep: false,
+        rows,
     }
 }
 
@@ -352,6 +410,35 @@ pub fn job_bar_in(ui: &mut Ui, width: f32, bar: &JobBar) -> JobBarOut {
                     if let Some(d) = &bar.detail {
                         let c = if bar.warn { amber } else { dim };
                         ui.add(egui::Label::new(RichText::new(d).size(13.0).color(c)).wrap());
+                    }
+                    if !bar.rows.is_empty() {
+                        ui.add_space(space::S);
+                        let (line, _) = ui.allocate_exact_size(vec2(text_w, 1.0), Sense::hover());
+                        ui.painter().rect_filled(line, CornerRadius::ZERO, rgb(house::TIP_HOVER));
+                        ui.add_space(space::XS);
+                        for (n, row) in bar.rows.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let font = egui::FontId::proportional(13.0);
+                                let wide = |ui: &Ui, t: &str| ui.fonts_mut(|f| f.layout_no_wrap(t.to_string(), font.clone(), dim).size().x);
+                                let act_w = row.action.as_ref().map_or(0.0, |a| wide(ui, a) + space::L);
+                                let status_w = wide(ui, &row.status) + space::S;
+                                let label_w = (text_w - act_w - status_w - space::S).max(40.0);
+                                ui.add_sized(
+                                    vec2(label_w, 28.0),
+                                    egui::Label::new(RichText::new(&row.label).size(13.0).color(fg)).truncate().halign(egui::Align::LEFT),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if let Some(a) = &row.action {
+                                        let b = ui.add(egui::Button::new(RichText::new(a).size(13.0).strong().color(link)).frame(false));
+                                        out.row_actions.push((n, b.rect));
+                                        if b.clicked() {
+                                            out.row_clicked = Some(n);
+                                        }
+                                    }
+                                    ui.label(RichText::new(&row.status).size(13.0).color(dim));
+                                });
+                            });
+                        }
                     }
                     if bar.sweep {
                         ui.add_space(space::S);

@@ -379,7 +379,7 @@ pub struct Home {
     /// Asked the server for a job left running (page reload) once.
     batch_checked: bool,
     /// The big move on the job bar (card 177, bigmove.rs) and its failure note.
-    big: Option<bigmove::BigJob>,
+    big: Vec<bigmove::BigJob>,
     big_checked: bool,
     big_message: Option<(starbase_design::ui::Message, bigmove::BigStart)>,
     /// Card 177 B2: big moves running now (server `moving`): what is moving -> the folder it goes to.
