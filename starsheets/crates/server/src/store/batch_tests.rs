@@ -86,7 +86,7 @@ fn five_thousand_of_fifty_thousand_go_in_25_chunks_of_three_saves() {
     let (fid, bin) = (first["id"].as_str().unwrap(), first["bin"].as_str().unwrap());
     let q: HashMap<String, String> = [("space".to_string(), "ann".to_string()), ("name".to_string(), bin.to_string())].into();
     let mut index = store.load_index();
-    let r = store.route_bin("POST", &["bin".into(), "restore".into()], &q, &mut index);
+    let r = store.route_bin("POST", &["bin".into(), "restore".into()], &q, &mut index, None);
     assert!(r.is_ok(), "restore one: {:?}", r.err().map(|b| b.msg));
     assert_eq!(store.load_index().get(fid).map(String::as_str), Some(first["original"].as_str().unwrap()));
     let _ = fs::remove_dir_all(dir);
@@ -297,7 +297,7 @@ fn a_taken_name_gets_the_numbered_name_and_refusals_fail_alone() {
     // The refused ones are still in the Bin, each still restorable on its own.
     let q: HashMap<String, String> = [("space".to_string(), "ann".to_string()), ("name".to_string(), items[2].0.clone())].into();
     let mut index = store.load_index();
-    let r = store.route_bin("POST", &["bin".into(), "restore".into()], &q, &mut index);
+    let r = store.route_bin("POST", &["bin".into(), "restore".into()], &q, &mut index, None);
     assert!(r.is_ok(), "restore one alone: {:?}", r.err().map(|b| b.msg));
     assert_eq!(store.load_index().get(&ids[2]).map(String::as_str), Some("ann/Pics/000/p2.jpg"));
     let _ = fs::remove_dir_all(dir);

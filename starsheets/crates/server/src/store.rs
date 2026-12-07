@@ -342,6 +342,24 @@ fn cut_keeping_ending(s: &str, max: usize) -> String {
     if cut.is_empty() { plain(s, max, MAX_NAME_BYTES) } else { format!("{cut}{ext}") }
 }
 
+/// `stem` + `suffix` + `ext` as a name that fits ([`MAX_NAME_CHARS`], [`MAX_NAME_BYTES`]): the
+/// part of `stem` that doesn't fit is cut (never inside a character), the suffix and the ending
+/// always stay whole. Room is left for a " (2)" number, like [`clean_name`].
+pub fn name_with_suffix(stem: &str, suffix: &str, ext: &str) -> String {
+    let chars = MAX_NAME_CHARS.saturating_sub(suffix.chars().count() + ext.chars().count());
+    let bytes = MAX_NAME_BYTES.saturating_sub(suffix.len() + ext.len());
+    let mut used = 0;
+    let kept: String = stem
+        .chars()
+        .take(chars)
+        .take_while(|c| {
+            used += c.len_utf8();
+            used <= bytes
+        })
+        .collect();
+    format!("{}{suffix}", kept.trim_end_matches(['.', ' ']))
+}
+
 /// Python's os.path.splitext for a bare name: leading dots don't start an extension.
 fn splitext(name: &str) -> (String, String) {
     if let Some(d) = name.rfind('.')
@@ -518,6 +536,9 @@ mod batch;
 pub(crate) mod identity;
 #[cfg(test)]
 mod identity_tests;
+pub(crate) mod purge;
+#[cfg(test)]
+mod purge_tests;
 mod snap;
 mod transfer;
 #[cfg(test)]
@@ -582,7 +603,7 @@ fn notebook_count(full: &Path, version: &str, len: u64) -> Option<usize> {
 
 /// Active notes in a notebook file's bytes: a note without a "state" is active (the app's
 /// default). None when it isn't a notebook.
-fn count_active_notes(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn count_active_notes(bytes: &[u8]) -> Option<usize> {
     #[derive(serde::Deserialize)]
     struct Note {
         #[serde(default)]
@@ -1021,19 +1042,44 @@ impl Store {
     fn plain_bin(&self, rel_bin: &str) -> io::Result<PathBuf> {
         let bin = self.full(rel_bin);
         fs::create_dir_all(&bin)?;
-        let mut p = self.root.clone();
-        let linked = rel_bin.split('/').filter(|x| !x.is_empty()).any(|part| {
-            p.push(part);
-            fs::symlink_metadata(&p).is_ok_and(|m| m.file_type().is_symlink())
-        });
-        if linked || !fs::symlink_metadata(&bin)?.is_dir() {
+        if !self.plain_dir(&bin) {
             return Err(io::Error::other("the Bin folder there isn't a plain folder"));
         }
         Ok(bin)
     }
+    /// `dir` is inside the store, a folder, and no part of it from the store's root on is a link
+    /// (or `..`). Every bin the Bin page or the hourly job reads must pass this.
+    fn plain_dir(&self, dir: &Path) -> bool {
+        plain_under(&self.root, dir)
+    }
+    /// `space` (from a folder listing or a Bin record key) is a plain account folder: not empty,
+    /// not hidden, no `/` or `..`, and a real folder, not a link.
+    pub(crate) fn plain_space(&self, space: &str) -> bool {
+        !space.is_empty() && !space.starts_with('.') && !space.contains('/') && !space.contains("..") && self.plain_dir(&self.root.join(space))
+    }
+    /// Lists a bin folder: `Ok(None)` when it isn't there, `Err` when it is there but can't be
+    /// read (no permission, a disk or share error): such a bin is unavailable, never empty.
+    fn list_bin(dir: &Path) -> io::Result<Option<Vec<fs::DirEntry>>> {
+        #[cfg(test)]
+        while HANGING.lock().unwrap_or_else(|e| e.into_inner()).contains(dir) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        #[cfg(test)]
+        if UNLISTABLE.lock().unwrap_or_else(|e| e.into_inner()).contains(dir) {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        match fs::read_dir(dir) {
+            Ok(rd) => rd.collect::<io::Result<Vec<_>>>().map(Some),
+            Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
     /// Every bin folder of `space`: its own, then its folder in each of its server folders' hidden
     /// Bins (never through a link). The Bin page lists them together.
     fn bins_of(&self, space: &str) -> Vec<PathBuf> {
+        if self.spaces && !self.plain_space(space) {
+            return Vec::new();
+        }
         let mut out = vec![self.bin(space)];
         if self.spaces && !space.is_empty() {
             let mut shares: Vec<PathBuf> = fs::read_dir(self.full(&crate::mounts::account_mount_dir(space)))
@@ -1048,6 +1094,72 @@ impl Store {
                 .unwrap_or_default();
             shares.sort();
             out.extend(shares);
+        }
+        // A bin that is a link, or sits behind one, is never read (nothing there is dated or deleted).
+        out.retain(|b| self.plain_dir(b));
+        out
+    }
+    /// Lists every bin of `space` WITHOUT the store lock (the hourly job; the Bin page under it):
+    /// the same bins as [`Self::bins_of`], but each server folder is checked and listed on its own
+    /// thread with a time limit ([`LIST_TIMEOUT`]), so a hung or slow share (an SMB/CIFS mount that
+    /// stopped answering) is skipped as unavailable instead of freezing the caller. A share still
+    /// hung from an earlier run is not tried again until that listing returns.
+    pub(crate) fn list_space_bins(&self, space: &str) -> BinListing {
+        let mut out = BinListing::default();
+        if self.spaces && !self.plain_space(space) {
+            return out;
+        }
+        let mut candidates = vec![self.bin(space)];
+        if self.spaces && !space.is_empty() {
+            // The account's mount folder: one entry per server folder (reading it doesn't enter the shares).
+            let mounts = self.full(&crate::mounts::account_mount_dir(space));
+            let space_ = space.to_string();
+            match timed(&mounts.clone(), move || -> Vec<PathBuf> {
+                let mut v: Vec<PathBuf> =
+                    fs::read_dir(&mounts).map(|rd| rd.flatten().map(|e| e.path().join(SHARE_BIN).join(&space_)).collect()).unwrap_or_default();
+                v.sort();
+                v
+            }) {
+                Some(v) => candidates.extend(v),
+                None => out.unavailable.push((self.full(&crate::mounts::account_mount_dir(space)), "timed out".into())),
+            }
+        }
+        for dir in candidates {
+            let root = self.root.clone();
+            let d = dir.clone();
+            let got = timed(&dir, move || -> io::Result<Option<Vec<(String, u64)>>> {
+                // A bin that is a link, or sits behind one, is never read.
+                if !plain_under(&root, &d) {
+                    return Ok(None);
+                }
+                // The inode from lstat, the same call the purge's re-check under the lock makes:
+                // never the listing's d_ino, which a CIFS share mounted without serverino reports
+                // differently (its items would never match, and never be cleaned).
+                Ok(Self::list_bin(&d)?.map(|l| l.into_iter().map(|e| (e.file_name().to_string_lossy().into_owned(), item_ino(&e.path()))).collect()))
+            });
+            match got {
+                None => {
+                    eprintln!("bin: {} didn't answer in {}s; skipped as unavailable", dir.display(), LIST_TIMEOUT.as_secs());
+                    out.unavailable.push((dir, "timed out".into()));
+                }
+                Some(Err(e)) => {
+                    // There but unreadable (permissions, a share's disk error): unavailable, not
+                    // empty. Its records stay and nothing in it is touched.
+                    eprintln!("bin: {} can't be read ({e}); its records are kept", dir.display());
+                    out.unavailable.push((dir, e.to_string()));
+                }
+                Some(Ok(None)) => {}
+                Some(Ok(Some(entries))) => {
+                    for (n, ino) in entries {
+                        if n.starts_with(".purging-") {
+                            out.tombs.push(dir.join(&n));
+                        } else if !n.starts_with('.') {
+                            out.where_.entry(n).or_insert_with(|| (dir.clone(), ino));
+                        }
+                    }
+                    out.listed.insert(dir);
+                }
+            }
         }
         out
     }
@@ -2351,7 +2463,7 @@ impl Store {
         match head {
             Some("files") => self.route_files(method, p, q, if_match, body, &mut index),
             Some("folders") => self.route_folders(method, p, q, &mut index),
-            Some("bin") => self.route_bin(method, p, q, &mut index),
+            Some("bin") => self.route_bin(method, p, q, &mut index, None),
             Some("transfers") => self.route_transfers(method, p, q),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(q),
             _ => Err(Bad::new(404, "not found")),
@@ -2776,12 +2888,12 @@ impl Store {
     }
 
     /// The bin of `space` (q "space"; "" without spaces). Old things are cleared out first.
-    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index) -> R<Reply> {
-        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
-        if self.spaces && (space.is_empty() || space.contains('/')) {
-            return Err(Bad::new(400, "which bin?"));
-        }
-        let mut bins = self.load_json(&self.bin_index_path());
+    /// Brings `space`'s Bin records in line with its bin folders (the listing and the hourly job
+    /// both start here): an interrupted put-back is undone, an item with no record is dated from
+    /// now ("first seen", never its modified time), a record whose item never arrived goes after a
+    /// few minutes (only while its bin is there: an unmounted share keeps its records), and
+    /// deletions a restart cut off are finished. Returns each item's bin, and whether `bins` changed.
+    fn bin_tidy(&self, space: &str, bins: &mut Map<String, Value>, now_s: i64, listing: &BinListing) -> (BTreeMap<String, PathBuf>, bool) {
         let prefix = format!("{space}/");
         let mine = |k: &str| -> bool { if self.spaces { k.strip_prefix(&prefix).is_some_and(|r| !r.contains('/')) } else { !k.contains('/') } };
         let mut changed = false;
@@ -2792,45 +2904,52 @@ impl Store {
                 changed = true;
             }
         }
-        // Every item in the space's bins (its own and its server folders'), and which bin holds it.
-        let mut where_: BTreeMap<String, PathBuf> = BTreeMap::new();
+        // Every item in the space's bins (its own and its server folders'), and which bin holds it,
+        // from the listing (made before the lock by the hourly job).
+        let where_: BTreeMap<String, PathBuf> = listing.where_.iter().map(|(n, (d, _))| (n.clone(), d.clone())).collect();
+        let unreadable = !listing.unavailable.is_empty();
         let mut leftovers = Vec::new();
-        for dir in self.bins_of(&space) {
-            for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with(".purging-") && !n.starts_with(&format!(".purging-{}-", BOOT.as_str())) {
-                    leftovers.push(e.path());
-                } else if !n.starts_with('.') {
-                    where_.entry(n).or_insert_with(|| dir.clone());
-                }
+        for t in &listing.tombs {
+            let n = t.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if !n.starts_with(&format!(".purging-{}-", BOOT.as_str())) && !purge::removing(t) {
+                purge::mark(t);
+                leftovers.push(t.clone());
             }
         }
         if !leftovers.is_empty() {
             // Deletions a restart cut off: finished without the store lock.
-            std::thread::spawn(move || leftovers.iter().for_each(|p| remove_any(p)));
+            std::thread::spawn(move || {
+                leftovers.into_iter().for_each(|p| {
+                    purge::remove_aside(p);
+                })
+            });
         }
-        let now_s = now() as i64;
         let rel_of = |dir: &Path| dir.strip_prefix(&self.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
         // Something in a bin without a record (put there by hand, or cut off by a crash) counts
         // from when it was first seen, never from its own modified time: a rename keeps an old
         // file's time, which would delete it at once.
         for (n, dir) in &where_ {
-            let k = self.bin_key(&space, n);
-            if !bins.contains_key(&k) {
+            let k = self.bin_key(space, n);
+            // (Still there: it may have been put back since the listing.)
+            if !bins.contains_key(&k) && fs::symlink_metadata(dir.join(n)).is_ok() {
                 bins.insert(k, json!({"original": n, "deleted": now_s, "files": {}, "folders": {}, "first_seen": true, "bin": rel_of(dir)}));
                 changed = true;
             }
         }
         // A record whose item never arrived (a crash between record and move): dropped after a few
-        // minutes, but only while its bin is there (an unmounted share keeps its records).
+        // minutes, but only when its own bin was listed without error just now (never a bin that
+        // is unmounted, unreadable, timed out, or a link): an unavailable bin keeps its records.
         let stale: Vec<String> = bins
             .iter()
             .filter(|(k, info)| {
                 mine(k)
+                    && !unreadable
                     && !where_.contains_key(&k[if self.spaces { prefix.len() } else { 0 }..])
                     && info.get("restoring").is_none()
                     && info.get("deleted").and_then(Value::as_i64).is_some_and(|d| d < now_s - 300)
-                    && self.record_bin(&space, info).is_dir()
+                    && listing.listed.contains(&self.record_bin(space, info))
+                    // The listing was made before the lock: still missing now.
+                    && fs::symlink_metadata(self.record_bin(space, info).join(&k[if self.spaces { prefix.len() } else { 0 }..])).is_err()
             })
             .map(|(k, _)| k.clone())
             .collect();
@@ -2838,28 +2957,47 @@ impl Store {
             bins.remove(&k);
             changed = true;
         }
+        (where_, changed)
+    }
+
+    /// The Bin page's listing (GET /api/bin), made by the caller WITHOUT the store lock (bins on
+    /// server folders may be slow shares); None for a request that isn't a valid Bin page.
+    pub(crate) fn bin_page_listing(&self, q: &HashMap<String, String>) -> Option<BinListing> {
+        let space = if self.spaces { rel(qs(q, "space")).ok()? } else { String::new() };
+        if self.spaces && (space.is_empty() || space.contains('/')) {
+            return None;
+        }
+        Some(self.list_space_bins(&space))
+    }
+
+    /// GET /api/bin with a listing made before the store lock ([`Self::bin_page_listing`]); the
+    /// caller holds the lock now.
+    pub(crate) fn bin_page(&self, q: &HashMap<String, String>, listing: BinListing) -> R<Reply> {
+        fs::create_dir_all(self.meta())?;
+        self.route_bin("GET", &["bin".to_string()], q, &mut self.load_index(), Some(listing))
+    }
+
+    fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
+        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
+        if self.spaces && (space.is_empty() || space.contains('/')) {
+            return Err(Bad::new(400, "which bin?"));
+        }
+        let mut bins = self.load_json(&self.bin_index_path());
+        let now_s = now() as i64;
+        let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
+        let (where_, changed) = self.bin_tidy(&space, &mut bins, now_s, &listing);
         if changed {
             self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
         }
-        let mut present: Vec<String> = where_.keys().cloned().collect();
+        let present: Vec<String> = where_.keys().cloned().collect();
         let bin_of = |name: &str| -> PathBuf { where_.get(name).cloned().unwrap_or_else(|| self.bin(&space)) };
         let deleted_at = |bins: &Map<String, Value>, name: &str| -> i64 {
             bins.get(&self.bin_key(&space, name)).and_then(|i| i.get("deleted")).and_then(Value::as_i64).unwrap_or(0)
         };
         // Being put back (copying): never deleted meanwhile.
         let busy = |bins: &Map<String, Value>, name: &str| bins.get(&self.bin_key(&space, name)).is_some_and(|i| i.get("restoring").is_some());
-        // Things deleted more than BIN_DAYS ago go for good.
-        let too_old = now_s - BIN_DAYS * 86400;
-        let old: Vec<String> = present.iter().filter(|n| deleted_at(&bins, n) < too_old && !busy(&bins, n)).cloned().collect();
-        if !old.is_empty() {
-            for name in &old {
-                if let Err(e) = self.forget(&bin_of(name), &space, name, &mut bins) {
-                    eprintln!("bin: couldn't delete {name}: {e}");
-                }
-            }
-            present.retain(|n| !old.contains(n) || where_.get(n).is_some_and(|d| d.join(n).exists()));
-            self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
-        }
+        // Nothing is deleted for good here (card 148 step 0): the hourly job does it, behind its
+        // clock guard ([`Store::purge_bins`]). The listing itself never fails on one item.
         let sub: Vec<&str> = p[1..].iter().map(String::as_str).collect();
         match (sub.as_slice(), method) {
             ([], "GET") => {
@@ -3135,13 +3273,22 @@ impl Store {
     /// Deletes something in a bin for good, with the versions of the files in it. Under the
     /// store lock it is only renamed aside (hidden, instant); the deleting runs on its own thread.
     fn forget(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<()> {
+        let aside = self.forget_aside(bin, space, name, bins)?;
+        std::thread::spawn(move || {
+            purge::remove_aside(aside);
+        });
+        Ok(())
+    }
+
+    /// The part of [`Self::forget`] under the store lock: the item is renamed to a hidden
+    /// `.purging-…` tombstone (instant; it is no longer in the Bin, so it can't be put back), its
+    /// record and its files' versions go. Returns the tombstone, which the caller deletes. A
+    /// tombstone that can't be deleted stays and is retried by the hourly job.
+    fn forget_aside(&self, bin: &Path, space: &str, name: &str, bins: &mut Map<String, Value>) -> io::Result<PathBuf> {
         let aside = bin.join(format!(".purging-{}-{}", BOOT.as_str(), random_hex(6)));
         fs::rename(bin.join(name), &aside)?;
-        let side = binned_sidecar(bin, name);
-        std::thread::spawn(move || {
-            remove_any(&aside);
-            let _ = fs::remove_file(side);
-        });
+        purge::mark(&aside);
+        let _ = fs::remove_file(binned_sidecar(bin, name));
         if let Some(info) = bins.remove(&self.bin_key(space, name))
             && let Some(ids) = info.get("files").and_then(Value::as_object)
         {
@@ -3151,7 +3298,7 @@ impl Store {
                 crate::commenting::forget_file(self, id);
             }
         }
-        Ok(())
+        Ok(aside)
     }
 }
 
@@ -3811,6 +3958,12 @@ mod tests {
         let mut bins = store.load_json(&store.bin_index_path());
         bins["ann/Old"]["deleted"] = json!(now() as i64 - (BIN_DAYS + 1) * 86400);
         store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
+        // Opening the Bin deletes nothing (card 148 step 0): the hourly job does.
+        assert_eq!(call(&store, "GET", "bin?space=ann").0, 200);
+        assert!(library.join(SHARE_BIN).join("ann").join("Old").exists(), "listing never deletes");
+        let t = now() as i64;
+        assert!(store.purge_bins(t - 3600).first);
+        assert_eq!(store.purge_bins(t).purged, vec!["ann/Old".to_string()]);
         let (_, v) = call(&store, "GET", "bin?space=ann");
         let names: Vec<&str> = v.as_array().unwrap().iter().filter_map(|i| i["name"].as_str()).collect();
         assert_eq!((names.len(), names.contains(&"Big"), names.contains(&"stray.txt")), (2, true, true), "{v}");
@@ -4239,3 +4392,84 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+/// How long one bin folder (one server folder) may take to list before it counts as unavailable.
+#[cfg(not(test))]
+pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+pub const LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What listing a space's bins found ([`Store::list_space_bins`]).
+#[derive(Debug, Default)]
+pub(crate) struct BinListing {
+    /// Each item's name -> the bin holding it (first bin wins) and its inode then.
+    pub where_: BTreeMap<String, (PathBuf, u64)>,
+    /// Bins listed without error this time: only these may lose records of missing items.
+    pub listed: BTreeSet<PathBuf>,
+    /// Bins that were there but couldn't be read or timed out, with why.
+    pub unavailable: Vec<(PathBuf, String)>,
+    /// `.purging-…` tombstones in the listed bins.
+    pub tombs: Vec<PathBuf>,
+}
+
+/// `dir` is inside `root`, a folder, and no part of it from `root` on is a link (or `..`).
+fn plain_under(root: &Path, dir: &Path) -> bool {
+    let Ok(rel) = dir.strip_prefix(root) else { return false };
+    let mut p = root.to_path_buf();
+    for c in rel.components() {
+        let std::path::Component::Normal(part) = c else { return false };
+        p.push(part);
+        if !fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The inode of a Bin item as lstat sees it (0 if it is gone: then it matches nothing).
+pub(crate) fn item_ino(p: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(p).map(|m| m.ino()).unwrap_or(0)
+}
+
+/// Listings that timed out and are still running (a hung share's thread): not started again
+/// until they return, so a share that stays hung costs one stuck thread, not one per run.
+static HUNG: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Runs `f` (disk work on `key`) on its own thread and waits at most [`LIST_TIMEOUT`]: `None`
+/// when it didn't finish (the thread is left to finish on its own) or is still hung from before.
+fn timed<T: Send + 'static>(key: &Path, f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    if HUNG.lock().unwrap_or_else(|e| e.into_inner()).contains(key) {
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let k = key.to_path_buf();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d = done.clone();
+    std::thread::spawn(move || {
+        let r = f();
+        let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
+        d.store(true, std::sync::atomic::Ordering::SeqCst);
+        hung.remove(&k);
+        drop(hung);
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(LIST_TIMEOUT) {
+        Ok(r) => Some(r),
+        Err(_) => {
+            let mut hung = HUNG.lock().unwrap_or_else(|e| e.into_inner());
+            if !done.load(std::sync::atomic::Ordering::SeqCst) {
+                hung.insert(key.to_path_buf());
+            }
+            None
+        }
+    }
+}
+
+/// Bin folders whose listing hangs until removed from here, for tests (a share that stopped answering).
+#[cfg(test)]
+pub(crate) static HANGING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
+/// Bin folders that fail to list, for tests (a permission or disk error while mounted).
+#[cfg(test)]
+pub(crate) static UNLISTABLE: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
