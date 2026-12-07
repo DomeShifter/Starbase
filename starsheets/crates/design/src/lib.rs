@@ -135,6 +135,8 @@ pub mod current {
     pub mod house {
         use super::Hex;
         pub const GREEN: Hex = 0x146C2E;
+        /// [`GREEN`] as text or a line on the dark look (the dark green is 2.6:1 on the dark card).
+        pub const GREEN_ON_DARK: Hex = 0x6DD58C;
         pub const BLUE: Hex = 0x0B57D0;
         pub const SELECTED: Hex = 0xE8F0FE;
         pub const SCROLL_HANDLE: Hex = 0xDADCE0;
@@ -714,6 +716,7 @@ pub mod vscroll;
 mod blocks_check;
 
 pub mod browser;
+pub mod browser_keys;
 pub mod drive;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod reconnect;

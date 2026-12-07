@@ -207,8 +207,8 @@ async fn delete_goes_to_the_notes_bin_and_restore_uses_the_server_key() {
     send(&app, &ip, "DELETE", &format!("/api/notes/{old}"), &ann, &[], vec![]).await;
     send(&app, &ip, "DELETE", &format!("/api/notes/{new}"), &ann, &[], vec![]).await;
     assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/bin/{old}"), &ann, &[], vec![]).await.status, 200);
-    assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?count=5", &ann, &[], vec![]).await.status, 409);
-    assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?count=1", &ann, &[], vec![]).await.status, 200);
+    assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin", &ann, &[], vec![]).await.status, 400, "no list of keys, nothing deleted");
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={new}"), &ann, &[], vec![]).await.status, 200);
     assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 0);
 }
 
@@ -257,6 +257,74 @@ async fn drive_and_its_walkers_never_see_the_notes_store() {
     assert!(part.exists(), "the sweep skipped the notes store");
     // The change watcher reports nothing for a notebook save.
     assert_eq!(changesource::folder_of(&app.store.root, &dir(&app, "ann").join("x.notes")), None);
+}
+
+#[tokio::test]
+async fn a_delete_that_stops_after_the_move_is_restored_whole() {
+    let (app, ip, _boss, ann, _bob) = three().await;
+    let id = post(&app, &ip, "/api/notes", &ann, json!({"name": "Crash"})).await.json["id"].as_str().unwrap().to_string();
+    let v = etag(&get(&app, &ip, &format!("/api/notes/{id}"), &ann).await);
+    let body = r#"{"format":1,"notes":[{"id":"a","text":"keep me"}]}"#;
+    assert_eq!(put(&app, &ip, &id, &ann, &v, body).await.status, 200);
+    notes::CRASH_AFTER_BIN_MOVE.lock().unwrap().push(dir(&app, "ann"));
+    let d = send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &ann, &[], vec![]).await;
+    notes::CRASH_AFTER_BIN_MOVE.lock().unwrap().retain(|x| *x != dir(&app, "ann"));
+    assert_eq!(d.status, 500);
+    // Stuck state: the index still holds the id, the file is in the Bin.
+    assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 1);
+    let r = post(&app, &ip, &format!("/api/notes/bin/{id}/restore"), &ann, json!({})).await;
+    assert_eq!((r.status, r.json["id"].as_str(), r.json["name"].as_str()), (200, Some(id.as_str()), Some("Crash")), "{:?}", r.json);
+    let g = get(&app, &ip, &format!("/api/notes/{id}"), &ann).await;
+    assert_eq!(g.status, 200);
+    assert_eq!(g.bytes, body.as_bytes(), "bytes are whole");
+    assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 0);
+    // Restoring again finds nothing in the Bin: no second copy.
+    assert_eq!(post(&app, &ip, &format!("/api/notes/bin/{id}/restore"), &ann, json!({})).await.status, 404);
+}
+
+#[tokio::test]
+async fn empty_bin_deletes_only_the_keys_that_were_shown() {
+    let (app, ip, _boss, ann, _bob) = three().await;
+    let mut ids = Vec::new();
+    for n in ["One", "Two"] {
+        let id = post(&app, &ip, "/api/notes", &ann, json!({"name": n})).await.json["id"].as_str().unwrap().to_string();
+        assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &ann, &[], vec![]).await.status, 200);
+        ids.push(id);
+    }
+    // The tab saw only the first; the second was binned since.
+    let d = send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={}", ids[0]), &ann, &[], vec![]).await;
+    assert_eq!((d.status, d.json["deleted"].as_i64()), (200, Some(1)));
+    let bin = get(&app, &ip, "/api/notes/bin", &ann).await;
+    assert_eq!((bin.json["count"].as_i64(), bin.json["items"][0]["key"].as_str()), (Some(1), Some(ids[1].as_str())));
+    assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?ids=../x", &ann, &[], vec![]).await.status, 400);
+}
+
+#[tokio::test]
+async fn a_very_long_name_still_creates() {
+    let (app, ip, _boss, ann, _bob) = three().await;
+    for name in ["😀".repeat(300), "漢".repeat(300), "a".repeat(400)] {
+        let c = post(&app, &ip, "/api/notes", &ann, json!({"name": name})).await;
+        assert_eq!(c.status, 200, "{:?}", c.json);
+        let id = c.json["id"].as_str().unwrap();
+        assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &ann).await.status, 200);
+    }
+}
+
+#[tokio::test]
+async fn the_25_mb_cap_saves_just_under_and_refuses_just_over() {
+    let (app, ip, _boss, ann, _bob) = three().await;
+    let id = post(&app, &ip, "/api/notes", &ann, json!({"name": "Big"})).await.json["id"].as_str().unwrap().to_string();
+    let v = etag(&get(&app, &ip, &format!("/api/notes/{id}"), &ann).await);
+    let sized = |n: usize| format!(r#"{{"format":1,"pad":"{}"}}"#, "x".repeat(n - 21));
+    let under = sized(notes::MAX as usize - 100_000);
+    let ok = put(&app, &ip, &id, &ann, &v, &under).await;
+    assert_eq!(ok.status, 200, "{:?}", ok.json);
+    let v2 = etag(&ok);
+    let over = sized(notes::MAX as usize + 1);
+    assert_eq!(over.len() as u64, notes::MAX + 1);
+    assert_eq!(put(&app, &ip, &id, &ann, &v2, &over).await.status, 413);
+    let g = get(&app, &ip, &format!("/api/notes/{id}"), &ann).await;
+    assert_eq!((g.bytes == under.as_bytes(), etag(&g)), (true, v2), "bytes unchanged after the refusal");
 }
 
 // ---- slice B: sharing, the access check, the hourly purge, account removal ----
