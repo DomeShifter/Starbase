@@ -218,7 +218,7 @@ mod tests {
         let (app, ..) = h.state();
         assert!(app.editor.is_none(), "Enter finished the edit");
         let sh = app.session.active().unwrap().wb.active().unwrap();
-        assert_eq!(sh.cell(a1).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("=IF(A1"), "the text is kept as typed");
+        assert_eq!(sh.cell(a1).map(|c| c.input_text()).as_deref(), Some("=IF(A1"), "the text is kept as typed");
         assert!(matches!(sh.value(a1), Value::Error(CellError::Parse)), "the cell shows #ERROR!");
         use egui_kittest::kittest::Queryable;
         assert!(h.query_by_label("There's a problem with this formula").is_none(), "no warning box");
