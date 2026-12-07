@@ -9,40 +9,8 @@ use crate::house;
 #[derive(Default)]
 pub struct Messages {
     showing: Option<(String, String)>,
-    /// A formula that can't be entered, while its cell is being edited: Sheets' message with
-    /// "Add '" (enter it as text) and "Keep working…".
-    formula: Option<String>,
     /// A GridCraft question was drawn as a house dialog (see `wake`).
     question_shown: bool,
-}
-
-/// Sheets' message for a formula that can't be entered.
-pub fn formula_message(formula: &str) -> String {
-    let mut depth = 0i32;
-    let mut in_string = false;
-    let mut extra_close = false;
-    for ch in formula.chars() {
-        match ch {
-            '"' => in_string = !in_string,
-            '(' if !in_string => depth += 1,
-            ')' if !in_string => {
-                depth -= 1;
-                extra_close |= depth < 0;
-                depth = depth.max(0);
-            }
-            _ => {}
-        }
-    }
-    let first = if extra_close {
-        "It looks as though your formula is missing one or more opening brackets."
-    } else if depth > 0 {
-        "It looks as though your formula is missing one or more closing brackets."
-    } else if in_string {
-        "It looks as though your formula is missing a quotation mark."
-    } else {
-        "There's a problem with this formula."
-    };
-    format!("{first} If you don't want to enter a formula, begin your text with an apostrophe (').")
 }
 
 /// What's wrong with a formula that can't be read, in plain words: the bracket or quotation
@@ -112,43 +80,9 @@ fn reword(title: &str, text: &str) -> (String, String) {
 impl Messages {
     pub fn ui(&mut self, app: &mut SheetApp, ctx: &egui::Context) {
         if self.showing.is_none()
-            && self.formula.is_none()
             && let Some((t, m)) = app.message.take()
         {
-            // While a formula is being typed, a message is about that formula.
-            match app.editor.as_ref().filter(|e| e.text.trim_start().starts_with('=') && !m.contains("protect")) {
-                Some(e) => self.formula = Some(e.text.clone()),
-                None => self.showing = Some(reword(&t, &m)),
-            }
-        }
-        if let Some(formula) = self.formula.clone() {
-            let mut choice = None;
-            let mut closed = false;
-            house::dialog(ctx, "starsheets_formula_problem", 440.0, "There's a problem with this formula", Some(&mut closed), |ui| {
-                house::text(ui, &formula_message(&formula));
-                if starbase_design::typing::escape_pressed(ui.ctx()) {
-                    choice = Some(1);
-                }
-                choice = choice.or(house::actions(ui, &["Add \"'\"", "Keep working…"]));
-            });
-            match (closed, choice) {
-                (_, Some(0)) => {
-                    // Entered as text, exactly as typed.
-                    self.formula = None;
-                    if let Some(e) = app.editor.as_mut() {
-                        e.text = format!("'{}", e.text);
-                    }
-                    app.commit_edit(1, 0, false, false);
-                }
-                (true, _) | (_, Some(_)) => {
-                    self.formula = None;
-                    if let Some(e) = app.editor.as_mut() {
-                        e.request_focus = true;
-                    }
-                }
-                _ => {}
-            }
-            return;
+            self.showing = Some(reword(&t, &m));
         }
         if self.showing.is_none() {
             self.question_ui(app, ctx);
@@ -223,13 +157,6 @@ mod tests {
         assert!(m.starts_with("Starbase Sheets can't read the formula =ISEVEN(ROW(), TRUE)). "), "{m}");
         assert!(super::formula_hint("SUM(A1:A3").contains("add \")\""));
         assert!(super::formula_hint("IF(A1=\"x,1)").contains("quotation mark"));
-    }
-
-    #[test]
-    fn sheets_words_for_a_broken_formula() {
-        assert!(super::formula_message("=\"THIS\")").starts_with("It looks as though your formula is missing one or more opening brackets."));
-        assert!(super::formula_message("=SUM(A1").contains("closing brackets"));
-        assert!(super::formula_message("=1+").starts_with("There's a problem"));
     }
 
     #[test]

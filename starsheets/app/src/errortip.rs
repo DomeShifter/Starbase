@@ -36,6 +36,7 @@ pub fn explain(e: &CellError) -> &'static str {
         CellError::Python => "The Python code in this cell stopped with an error.",
         CellError::Busy => "This cell's code is waiting to run.",
         CellError::Timeout => "This cell's code took too long and was stopped.",
+        CellError::Parse => "Starbase Sheets can't read this formula, so it is kept just as you typed it until you fix it.",
         CellError::Blocked => "This cell's code can't run here.",
     }
 }
@@ -118,6 +119,13 @@ impl ErrorTip {
                 title = "Loading";
             }
         }
+        if e == CellError::Parse
+            && let Some(f) = sh.cell(cell).and_then(|c| c.formula.as_ref())
+        {
+            // The reason, in plain words, beside what the engine reports.
+            let why = gridcraft_engine::cmd::edit::formula_problem(&f.text).unwrap_or_default();
+            text = format!("{text}\n\n{}\n{why}", crate::messages::formula_hint(&f.text));
+        }
         if let Some(f) = sh.cell(cell).and_then(|c| c.formula.as_ref())
             && import.is_none()
         {
@@ -171,5 +179,43 @@ mod tests {
         {
             assert!(explain(&e).len() > 20);
         }
+    }
+
+    /// Card 308: a formula that can't be read is typed in, Enter keeps it (no warning box), the
+    /// cell shows #ERROR!, and hovering it gives the reason.
+    #[test]
+    fn a_broken_formula_is_kept_and_the_hover_says_why() {
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        let mut app = SheetApp::new(Session::new(), Services::default());
+        app.session.execute("file.new", serde_json::json!({})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 600.0)).allow_missing_glyphs().build_ui_state(
+            |ui, (app, shell, msgs, tip): &mut (SheetApp, crate::shell::Shell, crate::messages::Messages, ErrorTip)| {
+                shell.ui(app, ui);
+                msgs.ui(app, ui.ctx());
+                if app.editor.is_none() {
+                    app.grid.hover_cell = Some(CellRef::parse("B2").unwrap());
+                }
+                tip.ui(app, ui.ctx());
+            },
+            (app, crate::shell::Shell { started: true, ..Default::default() }, Default::default(), ErrorTip),
+        );
+        h.run();
+        let a1 = CellRef::parse("B2").unwrap();
+        h.state_mut().0.session.execute("selection.set", serde_json::json!({"range": "B2"})).unwrap();
+        h.state_mut().0.begin_edit(Some("=IF(A1".to_string()), false);
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        let (app, ..) = h.state();
+        assert!(app.editor.is_none(), "Enter finished the edit");
+        let sh = app.session.active().unwrap().wb.active().unwrap();
+        assert_eq!(sh.cell(a1).and_then(|c| c.formula.as_ref()).map(|f| f.text.as_str()), Some("=IF(A1"), "the text is kept as typed");
+        assert!(matches!(sh.value(a1), Value::Error(CellError::Parse)), "the cell shows #ERROR!");
+        use egui_kittest::kittest::Queryable;
+        assert!(h.query_by_label("There's a problem with this formula").is_none(), "no warning box");
+        h.run_steps(3);
+        let tip = shown().expect("hovering gives a tip");
+        assert!(tip.contains("can't read this formula") && tip.contains("too few"), "{tip}");
     }
 }
