@@ -542,7 +542,7 @@ async fn removing_an_account_hands_its_notebooks_to_the_owner_and_keeps_shares()
     let again = get(&app, &ip, &format!("/api/notes/{a1}"), &bob).await;
     assert_eq!((again.status, String::from_utf8_lossy(&again.bytes).into_owned()), (200, text.to_string()));
     let row = rows(&get(&app, &ip, "/api/notes", &bob).await).into_iter().find(|r| r["id"] == json!(a1)).unwrap();
-    assert_eq!((row["role"].as_str(), row["owner"].as_str()), (Some("edit"), Some("boss")));
+    assert_eq!((row["role"].as_str(), row["owner"].as_str()), (Some("edit"), Some("Boss")));
     // Nobody got more: carol-like outsiders still nothing, and no record names ann or points at her.
     assert_eq!(sharing::notebooks_for(&app.store, "ann"), vec![]);
     assert_eq!(sharing::notebook_owner(&app.store, &b1).as_deref(), Some("bob"));
