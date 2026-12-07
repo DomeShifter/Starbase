@@ -841,7 +841,7 @@ fn window_title(home: bool, app: &SheetApp) -> String {
 
 impl eframe::App for NativeShell {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        crate::theme::PAGE.to_normalized_gamma_f32()
+        crate::theme::page().to_normalized_gamma_f32()
     }
 
     fn persist_egui_memory(&self) -> bool {

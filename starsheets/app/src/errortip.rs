@@ -155,7 +155,7 @@ impl ErrorTip {
                     ui.set_max_width(300.0);
                     ui.label(RichText::new(title).size(house::BODY).strong().color(house::ERROR));
                     ui.add_space(house::XS);
-                    ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::TEXT)).wrap());
+                    ui.add(egui::Label::new(RichText::new(text).size(house::BODY).color(theme::text())).wrap());
                 });
             },
         );
