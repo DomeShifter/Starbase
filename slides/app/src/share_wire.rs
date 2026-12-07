@@ -57,7 +57,7 @@ mod tests {
     }
 
     fn harness(d: ShareDialog) -> Harness<'static, (ShareDialog, ShareOut)> {
-        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).with_accessibility_check(false).build_ui_state(
+        let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
             |ui, st: &mut (ShareDialog, ShareOut)| {
                 let ctx = ui.ctx().clone();
                 st.1 = st.0.show(&ctx, &Look::LIGHT, "t");
