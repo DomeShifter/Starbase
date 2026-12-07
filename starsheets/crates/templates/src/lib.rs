@@ -92,6 +92,23 @@ pub fn bytes(key: &str) -> Option<&'static [u8]> {
     })
 }
 
+/// The blank file behind "New › Document / Spreadsheet / Presentation" (card 293): an empty
+/// page, an empty "Sheet1", one empty slide.
+pub fn blank(kind: Kind) -> &'static [u8] {
+    match kind {
+        Kind::Document => include_bytes!("../files/blank-document.docx"),
+        Kind::Spreadsheet => include_bytes!("../files/blank-spreadsheet.xlsx"),
+        Kind::Presentation => include_bytes!("../files/blank-deck.pptx"),
+    }
+}
+
+/// A new Kanban board: To do / In progress / Done, card numbering off (the app's
+/// `Board::default()`, which an app test holds this to).
+pub const BLANK_BOARD: &str = r#"{"columns":[{"name":"To do","limit":null,"cards":[]},{"name":"In progress","limit":null,"cards":[]},{"name":"Done","limit":null,"cards":[]}],"numbering":false,"last_number":0,"archive":[]}"#;
+
+/// A new notebook with no notes (the app's `Notebook::default()`).
+pub const BLANK_NOTEBOOK: &str = r#"{"format":1,"notes":[]}"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,6 +134,12 @@ mod tests {
             assert!(find(t.key).is_some());
         }
         assert!(bytes("../secret").is_none() && find("nope").is_none());
+        // The blanks too: real files of their kind, and not one of the templates.
+        for (kind, main) in [(Kind::Document, "word/document.xml"), (Kind::Spreadsheet, "xl/workbook.xml"), (Kind::Presentation, "ppt/presentation.xml")] {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(blank(kind))).unwrap();
+            assert!(z.by_name(main).is_ok(), "{kind:?}");
+            assert!(ALL.iter().all(|t| bytes(t.key) != Some(blank(kind))));
+        }
         assert_eq!(of(Kind::Document).count(), 3);
         assert_eq!(of(Kind::Spreadsheet).count(), 2);
         assert_eq!(of(Kind::Presentation).count(), 1);

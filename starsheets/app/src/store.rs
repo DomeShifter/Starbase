@@ -399,3 +399,15 @@ mod tests {
         assert_eq!([program_for("Talk.pptx"), program_for("Letter.docx"), program_for("Budget.xlsx")], ["starslides", "stardocs", "starsheets"]);
     }
 }
+
+#[cfg(test)]
+mod blank_sheet_tests {
+    /// Card 293 test 28 (Sheets part): the blank spreadsheet the server makes (`api/new?kind=sheet`)
+    /// opens with the same reader Sheets uses, as one empty sheet.
+    #[test]
+    fn the_servers_blank_spreadsheet_opens_in_sheets() {
+        let bytes = starbase_templates::blank(starbase_templates::Kind::Spreadsheet);
+        let (wb, _) = gridcraft_engine::io::open_bytes("Blank.xlsx", bytes).expect("blank .xlsx opens");
+        assert_eq!(wb.sheets.len(), 1, "one sheet");
+    }
+}
