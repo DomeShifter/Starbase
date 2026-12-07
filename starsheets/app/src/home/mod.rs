@@ -3046,6 +3046,8 @@ mod reconnect_tests {
         failed: Cell<u32>,
         commit: RefCell<String>,
         writes: RefCell<Vec<String>>,
+        /// Every load asked, in order.
+        asked: RefCell<Vec<String>>,
     }
 
     impl Store for Flaky {
@@ -3055,6 +3057,8 @@ mod reconnect_tests {
         fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
             if method != Method::Get {
                 self.writes.borrow_mut().push(url.to_string());
+            } else {
+                self.asked.borrow_mut().push(url.to_string());
             }
             if url == "build.json" {
                 return done(Ok((200, format!(r#"{{"commit":"{}"}}"#, self.commit.borrow()).into_bytes())));
@@ -3088,7 +3092,7 @@ mod reconnect_tests {
     }
 
     fn harness(down: u32) -> (egui_kittest::Harness<'static, Home>, Rc<Flaky>, Rc<Cell<f64>>) {
-        let fake = Rc::new(Flaky { down: Cell::new(down), failed: Cell::new(0), commit: RefCell::new("aaa".into()), writes: RefCell::default() });
+        let fake = Rc::new(Flaky { down: Cell::new(down), failed: Cell::new(0), commit: RefCell::new("aaa".into()), writes: RefCell::default(), asked: RefCell::default() });
         let now = Rc::new(Cell::new(0.0));
         let clock = now.clone();
         let store = Retrying::with_clock(fake.clone(), Rc::new(move || clock.get()));
@@ -3111,9 +3115,13 @@ mod reconnect_tests {
 
     #[test]
     fn a_list_that_failed_while_the_server_was_down_comes_by_itself() {
-        let (mut h, fake, now) = harness(4);
+        // Down for every load the page asks at start (however many: card 193 added the list of
+        // unfinished uploads), then for the first three retries (1, 3 and 7 s); the 15 s one answers.
+        let (mut h, fake, now) = harness(u32::MAX);
         frames(&mut h, 3);
         assert!(fake.failed.get() >= 1, "the server was down");
+        assert!(fake.asked.borrow().iter().any(|u| u == "api/files/uploads"), "the uploads list failed too: {:?}", fake.asked.borrow());
+        fake.down.set(3);
         assert!(h.state().files.is_empty(), "no list yet");
         assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 1, "one Reconnecting… bar, however many loads failed");
         assert!(h.state().error.is_none(), "no red error for a load that is being retried: {:?}", h.state().error);
