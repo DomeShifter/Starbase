@@ -128,7 +128,10 @@ pub fn probe(spec: &RootSpec) -> FsKind {
 /// when the path is outside the root or inside the server's own `.starsheets` folder.
 pub fn folder_of(root: &Path, path: &Path) -> Option<String> {
     let rel = path.strip_prefix(root).ok()?;
-    if rel.components().any(|c| !matches!(c, Component::Normal(_)) || c.as_os_str().to_str().is_some_and(|s| s.starts_with(".starsheets"))) {
+    if rel
+        .components()
+        .any(|c| !matches!(c, Component::Normal(_)) || c.as_os_str().to_str().is_some_and(|s| s.starts_with(".starsheets") || s == crate::notes::DIR))
+    {
         return None;
     }
     if rel.as_os_str().is_empty() {
@@ -242,7 +245,7 @@ fn watch_tree(root: &mut Root, dir: &Path, dev: u64, others: &[PathBuf]) -> Resu
         let Ok(rd) = std::fs::read_dir(&d) else { continue };
         for e in rd.flatten() {
             let Ok(ft) = e.file_type() else { continue };
-            if !ft.is_dir() || e.file_name().to_str().is_some_and(|n| n.starts_with(".starsheets")) {
+            if !ft.is_dir() || e.file_name().to_str().is_some_and(|n| n.starts_with(".starsheets") || n == crate::notes::DIR) {
                 continue;
             }
             let p = e.path();

@@ -542,7 +542,7 @@ fn notebook_count(full: &Path, version: &str, len: u64) -> Option<usize> {
 
 /// Active notes in a notebook file's bytes: a note without a "state" is active (the app's
 /// default). None when it isn't a notebook.
-fn count_active_notes(bytes: &[u8]) -> Option<usize> {
+pub(crate) fn count_active_notes(bytes: &[u8]) -> Option<usize> {
     #[derive(serde::Deserialize)]
     struct Note {
         #[serde(default)]

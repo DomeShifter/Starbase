@@ -1,0 +1,647 @@
+//! Notes' own store (card 311, slice A): notebooks live in `<account>/.starbase-notes/`, never in
+//! Drive. Drive's walkers skip dot names, so nothing here is listed, searched, zipped or shown in
+//! Recent; the uploads sweep and the change watcher skip this folder by name as well.
+//!
+//! ```text
+//! <account>/.starbase-notes/
+//!     notebooks.json                  {"notebooks": {id: {file, name, created}}, "requests": {request id: id}}
+//!     <name> – <id>.notes             the notebook ({"format":1,...}); file name fixed at creation
+//!     .incoming/<random>.copying      a write in progress (temp + fsync + rename); never listed
+//!     .bin/<id>.notes                 the Notes Bin (30 days), records in .bin/bin.json
+//! ```
+//! Truth = the files: a `.notes` file without an entry is listed as "Recovered notebook"; an entry
+//! without its file is listed as `cant_find` and kept. Anything that can't be read (the account
+//! folder missing, a link where a folder should be, a corrupt index) is "unavailable" (503), never
+//! "no notebooks", and nothing is written over it. Every path is built here from the signed-in
+//! account and a server-made id. Only the owner reaches their notebooks in this slice (sharing is
+//! slice B); anyone else gets the same 404 as for a notebook that doesn't exist.
+//! Callers hold the store lock (notebooks are small: at most 25 MB, like `api/files`).
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::store::{BIN_DAYS, Store, clean_name, random_hex};
+
+/// The notebook folder inside each account's own space (a dot name: Drive never shows it).
+pub const DIR: &str = ".starbase-notes";
+const INDEX: &str = "notebooks.json";
+const BIN: &str = ".bin";
+const BIN_INDEX: &str = "bin.json";
+const INCOMING: &str = ".incoming";
+/// The biggest notebook (as `api/files`).
+pub const MAX: u64 = 25 * 1024 * 1024;
+const NOT_YOURS: &str = "That notebook isn't available to you";
+const UNAVAILABLE: &str = "Your notebooks can't be reached right now. Nothing has been changed; try again in a moment.";
+/// A clock that jumped forward more than this since the last look pauses the purge once.
+const CLOCK_JUMP: i64 = 2 * 86400;
+/// An item restored or touched this recently is never purged in the same pass.
+const GRACE: i64 = 60;
+
+/// What a route answers: JSON, or a notebook's bytes with its version.
+#[derive(Debug)]
+pub struct Answer {
+    pub code: u16,
+    pub json: Value,
+    pub bytes: Option<Vec<u8>>,
+    pub etag: Option<String>,
+}
+
+fn ok(v: Value) -> Answer {
+    Answer { code: 200, json: v, bytes: None, etag: None }
+}
+
+fn bad(code: u16, msg: &str) -> Answer {
+    Answer { code, json: json!({ "error": msg }), bytes: None, etag: None }
+}
+
+fn unavailable() -> Answer {
+    Answer { code: 503, json: json!({ "error": UNAVAILABLE, "state": "unavailable" }), bytes: None, etag: None }
+}
+
+/// Test hooks, per notebook folder (tests run side by side): seconds added to the clock, and
+/// folders whose atomic writes fail after the temp file is flushed, before the rename.
+#[cfg(test)]
+pub static CLOCK_SHIFT: std::sync::Mutex<Vec<(PathBuf, i64)>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+pub static CRASH_BEFORE_RENAME: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Server time in seconds (tests can move it for one notebook folder).
+#[allow(unused_variables)]
+fn now_s(dir: &Path) -> i64 {
+    let t = crate::store::now() as i64;
+    #[cfg(test)]
+    let t = t + CLOCK_SHIFT.lock().unwrap().iter().filter(|(d, _)| d == dir).map(|(_, s)| *s).sum::<i64>();
+    t
+}
+
+/// A notebook's version: the sha256 of its bytes, as the server reads them (never the client's).
+pub fn version(bytes: &[u8]) -> String {
+    let d = Sha256::digest(bytes);
+    d.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 12 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+/// A folder that must be a plain folder (never a link, never a file).
+fn plain_dir(p: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(p) {
+        Ok(m) => Ok(m.file_type().is_dir()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Err(e),
+        Err(e) => Err(e),
+    }
+}
+
+/// The account's notebook folder, its Bin and its write area, each a plain folder (made when the
+/// account folder is there and they aren't yet). None = unavailable.
+struct Place {
+    dir: PathBuf,
+    bin: PathBuf,
+    incoming: PathBuf,
+}
+
+fn place(store: &Store, space: &str) -> Option<Place> {
+    if !plain_dir(&store.root).unwrap_or(false) && !fs::metadata(&store.root).is_ok_and(|m| m.is_dir()) {
+        return None;
+    }
+    let home = if store.spaces {
+        if space.is_empty() || space.contains('/') || space.starts_with('.') {
+            return None;
+        }
+        let home = store.root.join(space);
+        // The account folder must already be there (an unmounted or missing space is never
+        // replaced by a new empty one here) and must not be a link.
+        if !plain_dir(&home).ok()? {
+            return None;
+        }
+        home
+    } else {
+        store.root.clone()
+    };
+    let dir = home.join(DIR);
+    let made = |p: &Path| -> Option<()> {
+        match plain_dir(p) {
+            Ok(true) => Some(()),
+            Ok(false) => None,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => fs::create_dir(p).ok(),
+            Err(_) => None,
+        }
+    };
+    made(&dir)?;
+    let (bin, incoming) = (dir.join(BIN), dir.join(INCOMING));
+    made(&bin)?;
+    made(&incoming)?;
+    Some(Place { dir, bin, incoming })
+}
+
+/// Writes `bytes` to `target` whole or not at all: a temp file in `.incoming`, flushed to disk,
+/// renamed over, then the folder flushed.
+fn write_atomic(incoming: &Path, target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = incoming.join(format!("{}.copying", random_hex(8)));
+    let res = (|| {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        #[cfg(test)]
+        if incoming.parent().is_some_and(|d| CRASH_BEFORE_RENAME.lock().unwrap().iter().any(|x| x == d)) {
+            return Err(io::Error::other("test: crashed before the rename"));
+        }
+        fs::rename(&tmp, target)?;
+        if let Some(parent) = target.parent()
+            && let Ok(d) = fs::File::open(parent)
+        {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    })();
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Reads a JSON object; a missing file is an empty one, anything unreadable or not an object is None.
+fn read_obj(path: &Path) -> Option<Map<String, Value>> {
+    match fs::read(path) {
+        Ok(b) => match serde_json::from_slice::<Value>(&b) {
+            Ok(Value::Object(m)) => Some(m),
+            _ => None,
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Map::new()),
+        Err(_) => None,
+    }
+}
+
+fn save_obj(pl: &Place, path: &Path, m: &Map<String, Value>) -> io::Result<()> {
+    write_atomic(&pl.incoming, path, &serde_json::to_vec_pretty(&Value::Object(m.clone())).unwrap_or_default())
+}
+
+/// The index: notebooks and the create requests already answered.
+struct Index {
+    notebooks: Map<String, Value>,
+    requests: Map<String, Value>,
+}
+
+fn load_index(pl: &Place) -> Option<Index> {
+    let m = read_obj(&pl.dir.join(INDEX))?;
+    let get = |k: &str| -> Option<Map<String, Value>> {
+        match m.get(k) {
+            None => Some(Map::new()),
+            Some(Value::Object(o)) => Some(o.clone()),
+            Some(_) => None,
+        }
+    };
+    let notebooks = get("notebooks")?;
+    // Every entry must name a file of this folder (a plain name): anything else = unreadable.
+    for (id, e) in &notebooks {
+        let f = e.get("file").and_then(Value::as_str).unwrap_or("");
+        if !valid_id(id) || f.is_empty() || f.contains('/') || f.starts_with('.') || !f.ends_with(".notes") {
+            return None;
+        }
+    }
+    Some(Index { notebooks, requests: get("requests")? })
+}
+
+fn save_index(pl: &Place, ix: &Index) -> io::Result<()> {
+    let mut m = Map::new();
+    m.insert("notebooks".into(), Value::Object(ix.notebooks.clone()));
+    m.insert("requests".into(), Value::Object(ix.requests.clone()));
+    save_obj(pl, &pl.dir.join(INDEX), &m)
+}
+
+/// The Bin's records: {"items": {id: {name, file, deleted, first_seen?}}, "clock": last look}.
+fn load_bin(pl: &Place) -> Option<Map<String, Value>> {
+    let mut m = read_obj(&pl.bin.join(BIN_INDEX))?;
+    match m.get("items") {
+        None => {
+            m.insert("items".into(), json!({}));
+        }
+        Some(Value::Object(_)) => {}
+        Some(_) => return None,
+    }
+    Some(m)
+}
+
+fn items(bin: &mut Map<String, Value>) -> &mut Map<String, Value> {
+    bin.get_mut("items").and_then(Value::as_object_mut).expect("checked on load")
+}
+
+/// The `.notes` files in the folder (plain files only, never links or dot names).
+fn files_in(dir: &Path) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for e in fs::read_dir(dir).ok()? {
+        let e = e.ok()?;
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n.starts_with('.') || !n.ends_with(".notes") {
+            continue;
+        }
+        if e.file_type().ok()?.is_file() {
+            out.push(n);
+        }
+    }
+    out.sort();
+    Some(out)
+}
+
+fn names(ix: &Index, except: &str) -> Vec<String> {
+    ix.notebooks.iter().filter(|(id, _)| *id != except).filter_map(|(_, e)| e.get("name").and_then(Value::as_str)).map(str::to_lowercase).collect()
+}
+
+/// "Notes", then "Notes (2)", "Notes (3)"…: the first display name no other notebook has.
+fn unique(base: &str, taken: &[String]) -> String {
+    if !taken.contains(&base.to_lowercase()) {
+        return base.to_string();
+    }
+    (2..).map(|n| format!("{base} ({n})")).find(|c| !taken.contains(&c.to_lowercase())).unwrap_or_default()
+}
+
+fn display_name(raw: Option<&str>) -> String {
+    let raw = raw.unwrap_or("").trim();
+    if raw.is_empty() { "Notes".into() } else { clean_name(Some(raw)) }
+}
+
+fn file_name(name: &str, id: &str) -> String {
+    let stem: String = name.chars().take(100).collect();
+    format!("{stem} – {id}.notes")
+}
+
+/// The index joined with the files: files without an entry are adopted as "Recovered notebook"
+/// (saved, so the id stays the same next time). None = unavailable.
+fn joined(pl: &Place) -> Option<(Index, Vec<String>)> {
+    let mut ix = load_index(pl)?;
+    let files = files_in(&pl.dir)?;
+    let known: Vec<String> = ix.notebooks.values().filter_map(|e| e.get("file").and_then(Value::as_str)).map(str::to_string).collect();
+    let mut changed = false;
+    for f in files.iter().filter(|f| !known.contains(f)) {
+        let from_name = f.strip_suffix(".notes").and_then(|s| s.rsplit_once(" – ")).map(|(_, id)| id.to_string()).filter(|id| valid_id(id));
+        let id = from_name.filter(|id| !ix.notebooks.contains_key(id)).unwrap_or_else(|| random_hex(6));
+        let name = unique("Recovered notebook", &names(&ix, ""));
+        ix.notebooks.insert(id, json!({ "file": f, "name": name, "created": now_s(&pl.dir), "recovered": true }));
+        changed = true;
+    }
+    if changed {
+        save_index(pl, &ix).ok()?;
+    }
+    Some((ix, files))
+}
+
+/// Deletes for good what has been in the Bin for BIN_DAYS (by the server's own record), the same
+/// rules as the Drive Bin: unrecorded items count from when first seen, a `.purging-` name first
+/// so a crash can't leave a half-deleted item listed, never anything touched in the last minute,
+/// and a clock that jumped forward pauses one pass. Returns whether the clock paused it.
+fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<bool> {
+    let now = now_s(&pl.dir);
+    let mut changed = false;
+    let mut present = Vec::new();
+    for e in fs::read_dir(&pl.bin)?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        let Ok(t) = e.file_type() else { continue };
+        if n.starts_with(".purging-") && t.is_file() {
+            let _ = fs::remove_file(e.path());
+        } else if let Some(id) = n.strip_suffix(".notes").filter(|id| valid_id(id))
+            && t.is_file()
+        {
+            present.push(id.to_string());
+        }
+    }
+    for id in &present {
+        if !items(bin).contains_key(id) {
+            items(bin).insert(id.clone(), json!({ "name": "Recovered notebook", "file": "", "deleted": now, "first_seen": true }));
+            changed = true;
+        }
+    }
+    // A record whose file never arrived (a crash between record and move): dropped after a few minutes.
+    let stale: Vec<String> = items(bin)
+        .iter()
+        .filter(|(id, i)| !present.contains(id) && i.get("deleted").and_then(Value::as_i64).is_some_and(|d| d < now - 300))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for id in stale {
+        items(bin).remove(&id);
+        changed = true;
+    }
+    let last = bin.get("clock").and_then(Value::as_i64);
+    let jumped = last.is_some_and(|l| now - l > CLOCK_JUMP);
+    bin.insert("clock".into(), json!(now));
+    if jumped {
+        bin.insert("paused".into(), json!(now));
+        eprintln!("notes bin: the clock moved forward more than 2 days; nothing deleted this time");
+    } else {
+        let too_old = now - BIN_DAYS * 86400;
+        let old: Vec<String> = items(bin)
+            .iter()
+            .filter(|(id, i)| {
+                present.contains(id)
+                    && i.get("deleted").and_then(Value::as_i64).is_some_and(|d| d < too_old)
+                    && !i.get("touched").and_then(Value::as_i64).is_some_and(|t| t > now - GRACE)
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in old {
+            if let Err(e) = forget(pl, bin, &id) {
+                eprintln!("notes bin: couldn't delete {id}: {e}");
+            }
+        }
+    }
+    let _ = changed;
+    save_obj(pl, &pl.bin.join(BIN_INDEX), bin)?;
+    Ok(jumped)
+}
+
+/// Deletes one Bin item for good: renamed to `.purging-<id>` first, then removed, then its record.
+fn forget(pl: &Place, bin: &mut Map<String, Value>, id: &str) -> io::Result<()> {
+    let item = pl.bin.join(format!("{id}.notes"));
+    let tomb = pl.bin.join(format!(".purging-{id}"));
+    fs::rename(&item, &tomb)?;
+    fs::remove_file(&tomb)?;
+    items(bin).remove(id);
+    Ok(())
+}
+
+fn row(pl: &Place, id: &str, e: &Value, files: &[String]) -> Value {
+    let file = e.get("file").and_then(Value::as_str).unwrap_or("");
+    let mut r = json!({ "id": id, "name": e.get("name").cloned().unwrap_or(json!("Notebook")), "role": "owner" });
+    if files.iter().any(|f| f == file)
+        && let Ok(m) = fs::metadata(pl.dir.join(file))
+    {
+        r["state"] = json!(if m.len() > MAX { "too_big" } else { "ok" });
+        r["size"] = json!(m.len());
+        r["changed"] = json!(m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()));
+        if m.len() <= MAX
+            && let Some(n) = fs::read(pl.dir.join(file)).ok().and_then(|b| crate::store::count_active_notes(&b))
+        {
+            r["notes"] = json!(n);
+        }
+    } else {
+        r["state"] = json!("cant_find");
+    }
+    r
+}
+
+fn create(pl: &Place, ix: &mut Index, name: &str) -> io::Result<String> {
+    let id = random_hex(6);
+    let name = unique(name, &names(ix, ""));
+    let file = file_name(&name, &id);
+    let target = pl.dir.join(&file);
+    if fs::symlink_metadata(&target).is_ok() {
+        return Err(io::Error::other("that file is already there"));
+    }
+    write_atomic(&pl.incoming, &target, starbase_templates::BLANK_NOTEBOOK.as_bytes())?;
+    ix.notebooks.insert(id.clone(), json!({ "file": file, "name": name, "created": now_s(&pl.dir) }));
+    Ok(id)
+}
+
+/// Answers `api/notes/...` for `space` (the signed-in account; "" with sign-in off).
+pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<String, String>, if_match: Option<&str>, body: &[u8]) -> Answer {
+    let Some(pl) = place(store, space) else { return unavailable() };
+    let sub: Vec<&str> = p.iter().skip(1).map(String::as_str).collect();
+    let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    let io_err = |e: io::Error| {
+        eprintln!("notes: {e}");
+        bad(500, "That couldn't be saved. Nothing has been changed; try again.")
+    };
+    match (sub.as_slice(), m) {
+        ([], "GET") => {
+            let Some((mut ix, mut files)) = joined(&pl) else { return unavailable() };
+            let Some(mut bin) = load_bin(&pl) else { return unavailable() };
+            if purge(&pl, &mut bin).is_err() {
+                return unavailable();
+            }
+            // A first visit: the store answered, with no notebook and nothing in the Bin.
+            if ix.notebooks.is_empty() && files.is_empty() && items(&mut bin).is_empty() {
+                match create(&pl, &mut ix, "Notes").and_then(|id| save_index(&pl, &ix).map(|_| id)) {
+                    Ok(_) => files = files_in(&pl.dir).unwrap_or_default(),
+                    Err(e) => return io_err(e),
+                }
+            }
+            let mut rows: Vec<Value> = ix.notebooks.iter().map(|(id, e)| row(&pl, id, e, &files)).collect();
+            rows.sort_by(|a, b| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()));
+            ok(json!({ "state": "ok", "rows": rows }))
+        }
+        ([], "POST") => {
+            let Some((mut ix, _)) = joined(&pl) else { return unavailable() };
+            let request = json.get("request").and_then(Value::as_str).filter(|r| !r.is_empty() && r.len() <= 64).map(str::to_string);
+            if let Some(r) = &request
+                && let Some(id) = ix.requests.get(r).and_then(Value::as_str)
+                && ix.notebooks.contains_key(id)
+            {
+                return ok(json!({ "id": id, "name": ix.notebooks[id]["name"] }));
+            }
+            let name = display_name(json.get("name").and_then(Value::as_str));
+            let id = match create(&pl, &mut ix, &name) {
+                Ok(id) => id,
+                Err(e) => return io_err(e),
+            };
+            if let Some(r) = request {
+                // The newest 200 requests are remembered: enough for any retry.
+                if ix.requests.len() >= 200
+                    && let Some(k) = ix.requests.keys().next().cloned()
+                {
+                    ix.requests.remove(&k);
+                }
+                ix.requests.insert(r, json!(id));
+            }
+            if let Err(e) = save_index(&pl, &ix) {
+                return io_err(e);
+            }
+            ok(json!({ "id": id, "name": ix.notebooks[&id]["name"] }))
+        }
+        (["bin"], "GET") => {
+            let Some(mut bin) = load_bin(&pl) else { return unavailable() };
+            let paused = match purge(&pl, &mut bin) {
+                Ok(p) => p,
+                Err(_) => return unavailable(),
+            };
+            let now = now_s(&pl.dir);
+            let mut out: Vec<Value> = items(&mut bin)
+                .iter()
+                .map(|(id, i)| {
+                    let deleted = i.get("deleted").and_then(Value::as_i64).unwrap_or(now);
+                    let left = (deleted + BIN_DAYS * 86400 - now).max(0);
+                    json!({ "key": id, "name": i.get("name").cloned().unwrap_or(json!("Notebook")), "deleted": deleted, "days_left": (left + 86399) / 86400 })
+                })
+                .collect();
+            out.sort_by_key(|v| -v["deleted"].as_i64().unwrap_or(0));
+            let size: u64 = out
+                .iter()
+                .filter_map(|v| fs::metadata(pl.bin.join(format!("{}.notes", v["key"].as_str().unwrap_or("")))).ok())
+                .map(|m| m.len())
+                .sum();
+            ok(json!({ "state": "ok", "items": out, "count": out.len(), "size": size, "paused": paused }))
+        }
+        (["bin"], "DELETE") => {
+            let Some(mut bin) = load_bin(&pl) else { return unavailable() };
+            let ids: Vec<String> = items(&mut bin).keys().cloned().collect();
+            // Confirmed with the count the person was shown: anything binned since then stays.
+            if q.get("count").and_then(|c| c.parse::<usize>().ok()) != Some(ids.len()) {
+                return Answer {
+                    code: 409,
+                    json: json!({ "error": "The Bin changed. Look again before emptying it.", "count": ids.len() }),
+                    bytes: None,
+                    etag: None,
+                };
+            }
+            for id in &ids {
+                if pl.bin.join(format!("{id}.notes")).is_file()
+                    && let Err(e) = forget(&pl, &mut bin, id)
+                {
+                    return io_err(e);
+                }
+            }
+            if let Err(e) = save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin) {
+                return io_err(e);
+            }
+            ok(json!({ "ok": true, "deleted": ids.len() }))
+        }
+        (["bin", key, rest @ ..], _) => {
+            if !valid_id(key) {
+                return bad(400, "Which item? Use its key from the Bin list.");
+            }
+            let Some(mut bin) = load_bin(&pl) else { return unavailable() };
+            let item = pl.bin.join(format!("{key}.notes"));
+            if !items(&mut bin).contains_key(*key) || !fs::symlink_metadata(&item).is_ok_and(|m| m.is_file()) {
+                return bad(404, "That isn't in the Bin.");
+            }
+            match (rest, m) {
+                (["restore"], "POST") => {
+                    let Some((mut ix, _)) = joined(&pl) else { return unavailable() };
+                    if ix.notebooks.contains_key(*key) {
+                        return bad(409, "That notebook is already back.");
+                    }
+                    let rec = items(&mut bin)[*key].clone();
+                    let name = unique(&display_name(rec.get("name").and_then(Value::as_str)), &names(&ix, ""));
+                    let old = rec.get("file").and_then(Value::as_str).unwrap_or("");
+                    let free = |f: &str| !f.is_empty() && !f.contains('/') && !f.starts_with('.') && fs::symlink_metadata(pl.dir.join(f)).is_err();
+                    let file = if free(old) { old.to_string() } else { file_name(&name, key) };
+                    if !free(&file) {
+                        return bad(409, "A file with that name is in the way. Nothing has been changed.");
+                    }
+                    if let Err(e) = fs::rename(&item, pl.dir.join(&file)) {
+                        return io_err(e);
+                    }
+                    ix.notebooks.insert(
+                        key.to_string(),
+                        json!({ "file": file, "name": name, "created": rec.get("created").cloned().unwrap_or(json!(now_s(&pl.dir))) }),
+                    );
+                    if let Err(e) = save_index(&pl, &ix) {
+                        // Put it back in the Bin: never a notebook listed nowhere.
+                        let _ = fs::rename(pl.dir.join(&file), &item);
+                        return io_err(e);
+                    }
+                    items(&mut bin).remove(*key);
+                    let _ = save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin);
+                    ok(json!({ "id": key, "name": name }))
+                }
+                ([], "DELETE") => {
+                    if let Err(e) = forget(&pl, &mut bin, key).and_then(|_| save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin)) {
+                        return io_err(e);
+                    }
+                    ok(json!({ "ok": true }))
+                }
+                _ => bad(404, "not found"),
+            }
+        }
+        ([id, rest @ ..], _) => {
+            let Some((mut ix, files)) = joined(&pl) else { return unavailable() };
+            // Not mine, or not there: the same answer (never tells whether it exists elsewhere).
+            let Some(entry) = ix.notebooks.get(*id).cloned() else { return bad(404, NOT_YOURS) };
+            let file = entry.get("file").and_then(Value::as_str).unwrap_or("").to_string();
+            let full = pl.dir.join(&file);
+            let present = files.contains(&file);
+            match (rest, m) {
+                ([], "GET") => {
+                    if !present {
+                        return bad(404, "That notebook can't be found in its folder.");
+                    }
+                    match fs::read(&full) {
+                        Ok(b) => Answer { code: 200, json: Value::Null, etag: Some(version(&b)), bytes: Some(b) },
+                        Err(_) => unavailable(),
+                    }
+                }
+                ([], "PUT") => {
+                    if !present {
+                        return bad(404, "That notebook can't be found in its folder.");
+                    }
+                    if body.len() as u64 > MAX {
+                        return bad(413, "That notebook is too big to save (25 MB at most).");
+                    }
+                    if !matches!(serde_json::from_slice::<Value>(body), Ok(Value::Object(_))) {
+                        return bad(400, "That isn't a notebook.");
+                    }
+                    let Ok(now) = fs::read(&full) else { return unavailable() };
+                    let current = version(&now);
+                    let Some(want) = if_match.map(|s| s.trim().trim_matches('"').to_string()) else {
+                        return bad(428, "A save needs the version it started from (If-Match).");
+                    };
+                    if want != current {
+                        return Answer {
+                            code: 409,
+                            json: json!({ "error": "This notebook was changed somewhere else.", "etag": current }),
+                            bytes: None,
+                            etag: Some(current),
+                        };
+                    }
+                    if let Err(e) = write_atomic(&pl.incoming, &full, body) {
+                        return io_err(e);
+                    }
+                    let v = version(body);
+                    Answer { code: 200, json: json!({ "ok": true, "etag": v }), bytes: None, etag: Some(v) }
+                }
+                (["rename"], "POST") => {
+                    let name = display_name(json.get("name").and_then(Value::as_str));
+                    if names(&ix, id).contains(&name.to_lowercase()) {
+                        return bad(409, &format!("There's already a notebook called {name}"));
+                    }
+                    // Only the index changes: the file keeps its first name (one write, no half-renames).
+                    if let Some(e) = ix.notebooks.get_mut(*id) {
+                        e["name"] = json!(name);
+                    }
+                    if let Err(e) = save_index(&pl, &ix) {
+                        return io_err(e);
+                    }
+                    ok(json!({ "id": id, "name": name }))
+                }
+                ([], "DELETE") => {
+                    if !present {
+                        return bad(404, "That notebook can't be found in its folder.");
+                    }
+                    let Some(mut bin) = load_bin(&pl) else { return unavailable() };
+                    let item = pl.bin.join(format!("{id}.notes"));
+                    if fs::symlink_metadata(&item).is_ok() {
+                        return bad(409, "Something with that key is already in the Bin. Nothing has been changed.");
+                    }
+                    // The record first (server time), then the move, then the index.
+                    let rec = json!({ "name": entry["name"], "file": file, "created": entry.get("created").cloned().unwrap_or(Value::Null), "deleted": now_s(&pl.dir) });
+                    items(&mut bin).insert(id.to_string(), rec);
+                    if let Err(e) = save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin) {
+                        return io_err(e);
+                    }
+                    if let Err(e) = fs::rename(&full, &item) {
+                        return io_err(e);
+                    }
+                    ix.notebooks.remove(*id);
+                    if let Err(e) = save_index(&pl, &ix) {
+                        let _ = fs::rename(&item, &full);
+                        return io_err(e);
+                    }
+                    ok(json!({ "ok": true, "bin": id }))
+                }
+                _ => bad(404, "not found"),
+            }
+        }
+        _ => bad(404, "not found"),
+    }
+}
+
+/// Whether a path (relative to a store root) is inside a notebook folder: for walkers that
+/// enter dot folders (the uploads sweep, the change watcher).
+pub fn is_notes_dir(name: &std::ffi::OsStr) -> bool {
+    name == DIR
+}
