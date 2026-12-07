@@ -342,6 +342,24 @@ fn cut_keeping_ending(s: &str, max: usize) -> String {
     if cut.is_empty() { plain(s, max, MAX_NAME_BYTES) } else { format!("{cut}{ext}") }
 }
 
+/// `stem` + `suffix` + `ext` as a name that fits ([`MAX_NAME_CHARS`], [`MAX_NAME_BYTES`]): the
+/// part of `stem` that doesn't fit is cut (never inside a character), the suffix and the ending
+/// always stay whole. Room is left for a " (2)" number, like [`clean_name`].
+pub fn name_with_suffix(stem: &str, suffix: &str, ext: &str) -> String {
+    let chars = MAX_NAME_CHARS.saturating_sub(suffix.chars().count() + ext.chars().count());
+    let bytes = MAX_NAME_BYTES.saturating_sub(suffix.len() + ext.len());
+    let mut used = 0;
+    let kept: String = stem
+        .chars()
+        .take(chars)
+        .take_while(|c| {
+            used += c.len_utf8();
+            used <= bytes
+        })
+        .collect();
+    format!("{}{suffix}", kept.trim_end_matches(['.', ' ']))
+}
+
 /// Python's os.path.splitext for a bare name: leading dots don't start an extension.
 fn splitext(name: &str) -> (String, String) {
     if let Some(d) = name.rfind('.')
