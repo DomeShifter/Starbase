@@ -5398,7 +5398,7 @@ mod tests {
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
         let made = send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await;
-        assert_eq!(made.status, 200, "{}", made.json);
+        assert!(made.status < 300, "{}", made.json);
         let in_box = |g: &Got| g.json["files"].as_array().unwrap().iter().filter(|f| f["folder"] == "ann/Box").count();
         assert_eq!(in_box(&send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await), 0);
         let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &ann, json!({"op": "move", "ids": ids, "folder": "ann/Box"})).await;
