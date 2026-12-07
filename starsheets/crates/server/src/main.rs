@@ -5420,3 +5420,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 }
+
+#[cfg(test)]
+#[path = "storage_watch_tests.rs"]
+mod storage_watch_tests;
