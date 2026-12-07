@@ -385,7 +385,7 @@ async fn sharing_gives_exactly_view_or_edit_and_only_to_named_people() {
     );
     assert_eq!(post(&app, &ip, &format!("/api/notes/{id}/rename"), &bob, json!({"name": "X"})).await.status, 403);
     assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &bob, &[], vec![]).await.status, 403);
-    assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?count=0", &bob, &[], vec![]).await.status, 200, "his own (empty) Bin only");
+    assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?ids=aaaaaaaaaaaa", &bob, &[], vec![]).await.status, 200, "his own (empty) Bin only");
     // The server owner still has no access; removing bob ends his access at once.
     assert_eq!(get(&app, &ip, &format!("/api/notes/{id}"), &boss).await.status, 404);
     assert_eq!(share(&app, &ip, &id, &ann, json!({"people": {"bob": "remove"}})).await.status, 200);
