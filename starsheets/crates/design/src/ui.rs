@@ -52,6 +52,9 @@ pub use job_bar::{
 #[cfg(test)]
 mod dialog_fill_tests;
 pub mod folder_browse;
+pub mod new_dialog;
+#[cfg(test)]
+mod new_dialog_tests;
 pub mod people_picker;
 #[cfg(test)]
 mod shared_parts_f_tests;

@@ -1,0 +1,406 @@
+//! Card 293 S3: the shared New popup, one test per "Done when" line 1-13 of the spec (light AND dark
+//! where it draws), driven like a host: Change… opens the picker, its asks are answered at once.
+
+use super::folder_browse::{Ask, Folder, Place};
+use super::new_dialog::*;
+use super::*;
+use egui::{Pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+
+fn no_icon(_: &str, _: Color32) -> Option<egui::Image<'static>> {
+    None
+}
+
+struct T {
+    s: NewState,
+    look: &'static Look,
+    choices: Vec<Choice>,
+    taken: Vec<String>,
+    view_only: Option<&'static str>,
+    new_tab: bool,
+    events: Vec<NewEvent>,
+    name_id: Option<egui::Id>,
+    change_id: Option<egui::Id>,
+    card_ids: Vec<egui::Id>,
+    targets: Vec<(String, egui::Rect)>,
+}
+
+impl T {
+    fn creates(&self) -> Vec<&NewAsk> {
+        self.events.iter().filter_map(|e| if let NewEvent::Create(a) = e { Some(a) } else { None }).collect()
+    }
+    fn cancels(&self) -> usize {
+        self.events.iter().filter(|e| **e == NewEvent::Cancel).count()
+    }
+    fn target(&self, name: &str) -> egui::Rect {
+        self.targets.iter().find(|(n, _)| n == name).unwrap_or_else(|| panic!("no target {name}")).1
+    }
+}
+
+fn templates(kind: NewKind) -> Vec<Choice> {
+    use starbase_templates::Kind;
+    let k = match kind {
+        NewKind::Document => Kind::Document,
+        NewKind::Spreadsheet => Kind::Spreadsheet,
+        NewKind::Presentation => Kind::Presentation,
+        _ => return Vec::new(),
+    };
+    starbase_templates::of(k).map(|t| Choice::new(t.key, t.name, t.blurb)).collect()
+}
+
+fn frame(ctx: &egui::Context, t: &mut T) {
+    let view = NewView {
+        place_words: "My files › Home projects",
+        place_name: "Home projects",
+        taken: &t.taken,
+        view_only: t.view_only,
+        fell_back_from: None,
+        choices: &t.choices,
+        new_tab: t.new_tab,
+    };
+    let out = new_dialog(ctx, t.look, &mut t.s, &view, &no_icon);
+    (t.name_id, t.change_id, t.card_ids, t.targets) = (out.name_id, out.change_id, out.card_ids, out.targets);
+    for e in &out.events {
+        match e {
+            NewEvent::Change => {
+                let ask = t.s.open_picker(vec![Place { id: String::new(), label: "My files".into() }]);
+                if let (Ask::Browse { place, at }, Some(b)) = (ask, t.s.picker.as_mut()) {
+                    b.set_folders(&place, &at, vec![Folder::named("Home projects"), Folder::named("Letters")]);
+                }
+            }
+            NewEvent::Browse(Ask::Browse { place, at }) => {
+                if let Some(b) = t.s.picker.as_mut() {
+                    b.set_folders(place, at, Vec::new());
+                }
+            }
+            _ => {}
+        }
+    }
+    t.events.extend(out.events);
+}
+
+fn harness(kind: NewKind, look: &'static Look, size: egui::Vec2) -> Harness<'static, T> {
+    let t = T {
+        s: NewState::new(kind, "", "Home projects", "0123456789abcdef"),
+        look,
+        choices: templates(kind),
+        taken: Vec::new(),
+        view_only: None,
+        new_tab: false,
+        events: Vec::new(),
+        name_id: None,
+        change_id: None,
+        card_ids: Vec::new(),
+        targets: Vec::new(),
+    };
+    let mut h = Harness::builder().with_size(size).build_state(frame, t);
+    h.run_steps(3);
+    h
+}
+
+fn wide(kind: NewKind, look: &'static Look) -> Harness<'static, T> {
+    harness(kind, look, vec2(1280.0, 800.0))
+}
+
+const LOOKS: [&Look; 2] = [&Look::LIGHT, &Look::DARK];
+
+fn type_text(h: &mut Harness<'_, T>, s: &str) {
+    h.input_mut().events.push(egui::Event::Text(s.into()));
+    h.run_steps(2);
+}
+
+fn key(h: &mut Harness<'_, T>, k: egui::Key) {
+    h.key_press(k);
+    h.run_steps(2);
+}
+
+fn click_at(h: &mut Harness<'_, T>, pos: Pos2) {
+    let m = egui::Modifiers::NONE;
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    h.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: m });
+    h.run();
+    h.input_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: m });
+    h.run_steps(2);
+}
+
+fn disabled(h: &Harness<'_, T>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+// 1
+#[test]
+fn opens_with_focus_in_name_and_the_whole_name_selected() {
+    for look in LOOKS {
+        let mut h = wide(NewKind::Document, look);
+        let id = h.state().name_id.expect("name drawn");
+        assert_eq!(h.ctx.memory(|m| m.focused()), Some(id), "focus in Name");
+        let range = egui::TextEdit::load_state(&h.ctx, id).and_then(|s| s.cursor.char_range()).expect("a selection");
+        let (a, b) = (range.primary.index.min(range.secondary.index), range.primary.index.max(range.secondary.index));
+        assert_eq!((a, b), (0, "Untitled document".chars().count()), "whole name selected");
+        type_text(&mut h, "Garden");
+        assert_eq!(h.state().s.name, "Garden");
+        assert!(h.state().s.name_touched);
+    }
+}
+
+// 2
+#[test]
+fn enter_creates_exactly_once() {
+    let mut h = wide(NewKind::Spreadsheet, &Look::LIGHT);
+    key(&mut h, egui::Key::Enter);
+    key(&mut h, egui::Key::Enter);
+    let t = h.state();
+    assert_eq!(t.creates().len(), 1, "{:?}", t.events);
+    let a = t.creates()[0];
+    assert_eq!((a.kind, a.name.as_str(), a.folder.as_str(), a.template.as_str()), (NewKind::Spreadsheet, "Untitled spreadsheet", "Home projects", ""));
+    assert_eq!(a.query(), "api/new?kind=sheet&name=Untitled%20spreadsheet&folder=Home%20projects&token=0123456789abcdef");
+    assert!(t.s.creating());
+}
+
+// 3
+#[test]
+fn esc_close_and_cancel_make_nothing_and_do_nothing_while_creating() {
+    let mut h = wide(NewKind::Board, &Look::DARK);
+    type_text(&mut h, "Garden jobs");
+    key(&mut h, egui::Key::Escape);
+    assert_eq!(h.state().cancels(), 1, "Esc with a typed name cancels");
+    for label in ["Close", "Cancel"] {
+        let mut h = wide(NewKind::Board, &Look::DARK);
+        h.get_by_label(label).click();
+        h.run_steps(2);
+        assert_eq!(h.state().cancels(), 1, "{label} cancels");
+        assert!(h.state().creates().is_empty());
+    }
+    let mut h = wide(NewKind::Board, &Look::DARK);
+    key(&mut h, egui::Key::Enter);
+    key(&mut h, egui::Key::Escape);
+    h.get_by_label("Close").click();
+    h.run_steps(2);
+    assert!(disabled(&h, "Cancel"), "Cancel greyed while creating");
+    assert_eq!(h.state().cancels(), 0, "nothing closes while creating: {:?}", h.state().events);
+}
+
+// 4
+#[test]
+fn outside_click_closes_only_while_the_name_is_untouched() {
+    let mut h = wide(NewKind::Notebook, &Look::LIGHT);
+    click_at(&mut h, Pos2::new(10.0, 10.0));
+    assert_eq!(h.state().cancels(), 1);
+    let mut h = wide(NewKind::Notebook, &Look::LIGHT);
+    type_text(&mut h, "Shopping");
+    click_at(&mut h, Pos2::new(10.0, 10.0));
+    assert_eq!(h.state().cancels(), 0, "a typed name is kept");
+}
+
+// 5
+#[test]
+fn kanban_and_notes_have_no_start_from_and_no_tick() {
+    for kind in [NewKind::Board, NewKind::Notebook] {
+        for look in LOOKS {
+            let h = wide(kind, look);
+            assert!(h.query_by_label("Start from").is_none(), "{kind:?}");
+            assert!(h.query_by_label("Number cards").is_none(), "{kind:?}");
+            assert!(h.query_by_label("Blank").is_none(), "{kind:?}");
+            h.get_by_label(kind.title());
+        }
+    }
+}
+
+// 6
+#[test]
+fn each_editor_lists_its_templates_with_blank_picked_first() {
+    for (kind, names) in [
+        (NewKind::Document, &["Blank", "CV", "Letter", "Meeting notes"][..]),
+        (NewKind::Spreadsheet, &["Blank", "Monthly budget", "To-do tracker"][..]),
+        (NewKind::Presentation, &["Blank", "Plain deck"][..]),
+    ] {
+        let h = wide(kind, &Look::LIGHT);
+        h.get_by_label("Start from");
+        let shown: Vec<String> = h.state().targets.iter().filter_map(|(n, _)| n.strip_prefix("new:card:").map(str::to_string)).collect();
+        assert_eq!(shown, names, "{kind:?}");
+        for n in names {
+            h.get_by_label(n);
+        }
+        assert_eq!(h.state().s.picked, 0);
+        assert_eq!(h.get_by_label("Blank").accesskit_node().is_selected(), Some(true));
+    }
+}
+
+// 7
+#[test]
+fn picking_a_template_names_an_untouched_file_only() {
+    let mut h = wide(NewKind::Document, &Look::DARK);
+    h.get_by_label("CV").click();
+    h.run_steps(2);
+    assert_eq!(h.state().s.name, "CV");
+    h.get_by_label("Blank").click();
+    h.run_steps(2);
+    assert_eq!(h.state().s.name, "Untitled document");
+    h.state_mut().s.name_touched = true;
+    h.state_mut().s.name = "Letter to the council".into();
+    h.get_by_label("Letter").click();
+    h.run_steps(2);
+    assert_eq!(h.state().s.name, "Letter to the council");
+    key(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().creates()[0].template, "letter");
+}
+
+// 8
+#[test]
+fn keys_on_a_card_pick_it_and_arrows_move_between_cards() {
+    let mut h = wide(NewKind::Document, &Look::LIGHT);
+    let cards = h.state().card_ids.clone();
+    h.ctx.memory_mut(|m| m.request_focus(cards[0]));
+    h.run_steps(2);
+    key(&mut h, egui::Key::ArrowRight);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(cards[1]), "arrow moves to CV");
+    key(&mut h, egui::Key::Enter);
+    assert_eq!(h.state().s.picked, 1);
+    key(&mut h, egui::Key::ArrowRight);
+    key(&mut h, egui::Key::Space);
+    assert_eq!(h.state().s.picked, 2);
+    key(&mut h, egui::Key::ArrowLeft);
+    assert_eq!(h.ctx.memory(|m| m.focused()), Some(cards[1]));
+    assert!(h.state().creates().is_empty(), "keys on cards never create: {:?}", h.state().events);
+}
+
+// 9
+#[test]
+fn bad_names_clash_and_view_only_show_the_right_line() {
+    for look in LOOKS {
+        let long = "x".repeat(201);
+        let max = NewKind::Document.max_name();
+        assert_eq!(max + ".docx".len() + 5, SERVER_NAME_MAX, "the ending and a clash number always fit the server's cut");
+        let cases = [("", "Type a name".to_string()), ("a/b", "A name can't contain / or \\".to_string()), (long.as_str(), format!("That name is too long ({max} characters at most)"))];
+        for (name, words) in cases {
+            let mut h = wide(NewKind::Document, look);
+            h.state_mut().s.name = name.into();
+            h.state_mut().s.name_touched = true;
+            h.run_steps(2);
+            h.get_by_label(&words);
+            assert!(disabled(&h, "Create"), "{words}: Create greyed");
+            key(&mut h, egui::Key::Enter);
+            assert!(h.state().creates().is_empty(), "{words}: Enter makes nothing");
+        }
+        assert!(name_problem(NewKind::Document, &"x".repeat(max)).is_none());
+        let mut h = wide(NewKind::Document, look);
+        h.state_mut().taken = vec!["garden jobs.docx".into(), "Garden jobs (2).docx".into()];
+        h.state_mut().s.name = "Garden jobs".into();
+        h.run_steps(2);
+        h.get_by_label("“Garden jobs” is already in Home projects. Create makes a second one called “Garden jobs (3)”.");
+        assert!(!disabled(&h, "Create"), "a clash still creates");
+        let mut h = wide(NewKind::Document, look);
+        h.state_mut().view_only = Some("Sam Reyes");
+        h.run_steps(2);
+        h.get_by_label("You can only view “Home projects”. Ask Sam Reyes for edit access, or choose another place with Change…");
+        assert!(disabled(&h, "Create"), "view-only: Create greyed");
+    }
+}
+
+// 10
+#[test]
+fn narrow_fills_the_window_wide_is_540_centred() {
+    for look in LOOKS {
+        let h = harness(NewKind::Document, look, vec2(390.0, 780.0));
+        let t = h.state();
+        let d = t.target("new:dialog");
+        assert!((d.left() - 16.0).abs() < 1.5 && (d.right() - 374.0).abs() < 1.5, "16 px gutters: {d:?}");
+        for b in ["new:create", "new:cancel"] {
+            let r = t.target(b);
+            assert!(r.top() >= 780.0 - 72.0 && r.bottom() <= 780.0, "{b} pinned at the bottom: {r:?}");
+        }
+        let (blank, cv, letter) = (t.target("new:card:Blank"), t.target("new:card:CV"), t.target("new:card:Letter"));
+        assert!((blank.top() - cv.top()).abs() < 0.5 && letter.top() > cv.bottom(), "2 per row");
+        let h = wide(NewKind::Document, look);
+        let d = h.state().target("new:dialog");
+        assert!((d.width() + 48.0 - NEW_DIALOG_WIDTH).abs() < 1.5, "540 wide: {d:?}");
+        assert!((d.center().x - 640.0).abs() < 1.5, "centred: {d:?}");
+    }
+}
+
+fn walk(s: &egui::Shape, texts: &mut Vec<(String, f32)>, fills: &mut Vec<(egui::Rect, Color32)>) {
+    match s {
+        egui::Shape::Text(t) => {
+            for sec in &t.galley.job.sections {
+                texts.push((t.galley.job.text.clone(), sec.format.font_id.size));
+            }
+        }
+        egui::Shape::Rect(r) => fills.push((r.rect, r.fill)),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, texts, fills)),
+        _ => {}
+    }
+}
+
+// 11
+#[test]
+fn text_is_12px_or_more_every_control_is_labelled_and_the_fill_is_the_token() {
+    for (look, dark) in [(&Look::LIGHT, false), (&Look::DARK, true)] {
+        let mut h = wide(NewKind::Document, look);
+        h.state_mut().view_only = Some("");
+        h.state_mut().taken = vec!["Untitled document.docx".into()];
+        h.state_mut().new_tab = true;
+        h.run_steps(2);
+        let (mut texts, mut fills) = (Vec::new(), Vec::new());
+        h.output().shapes.iter().for_each(|c| walk(&c.shape, &mut texts, &mut fills));
+        assert!(texts.len() > 10, "walked the texts: {}", texts.len());
+        for (s, size) in &texts {
+            assert!(*size >= 12.0, "{s:?} is {size} px");
+        }
+        for l in ["Name", "Change…", "Cancel", "Create", "Close", "Blank", "CV", "Letter", "Meeting notes", "Opens in a new tab"] {
+            h.get_by_label(l);
+        }
+        let want = crate::ui::rgb(crate::deep_space::dialog_bg(dark));
+        assert!(fills.iter().any(|(r, c)| *c == want && r.width() >= 500.0), "dialog filled with the token (dark={dark})");
+    }
+}
+
+// 12
+#[test]
+fn slow_says_still_trying_and_failure_keeps_everything() {
+    for look in LOOKS {
+        let mut h = wide(NewKind::Presentation, look);
+        type_text(&mut h, "Quiz night");
+        key(&mut h, egui::Key::Enter);
+        assert!(h.query_by_label(SLOW).is_none(), "not slow yet");
+        h.state_mut().s.phase = Phase::Creating { since: -100.0 };
+        h.run_steps(2);
+        h.get_by_label(SLOW);
+        h.state_mut().s.failed(OFFLINE);
+        h.run_steps(2);
+        h.get_by_label(OFFLINE);
+        assert!(!disabled(&h, "Create"));
+        assert_eq!(h.state().s.name, "Quiz night");
+        h.get_by_label("Create").click();
+        h.run_steps(2);
+        let asks = h.state().creates();
+        assert_eq!(asks.len(), 2);
+        assert_eq!(asks[0], asks[1], "the retry is the same request, same token");
+    }
+}
+
+// 13
+#[test]
+fn change_opens_save_in_picker_and_esc_closes_only_the_picker() {
+    for look in LOOKS {
+        let mut h = wide(NewKind::Board, look);
+        h.get_by_label("Change…").click();
+        h.run_steps(3);
+        assert!(h.state().s.picker.is_some());
+        assert!(h.query_all_by_label("Save in").count() >= 2, "picker titled Save in");
+        h.get_by_label("Save here");
+        key(&mut h, egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().s.picker.is_none(), "picker closed");
+        assert_eq!(h.state().cancels(), 0, "the popup stays");
+        h.get_by_label("New board");
+        assert_eq!(h.ctx.memory(|m| m.focused()), h.state().change_id, "focus back on Change…");
+        // Save here moves the popup's place.
+        h.get_by_label("Change…").click();
+        h.run_steps(3);
+        h.get_by_label("Save here").click();
+        h.run_steps(2);
+        assert!(h.state().events.contains(&NewEvent::Chosen { place: String::new(), folder: "Home projects".into() }));
+        assert!(h.state().s.picker.is_none());
+    }
+}

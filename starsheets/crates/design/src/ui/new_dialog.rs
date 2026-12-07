@@ -1,0 +1,638 @@
+//! Card 293 S3: the one "New" popup every app uses to make a file (Kanban board, notebook,
+//! document, spreadsheet, presentation). Name (pre-filled and selected, Enter creates), Save in +
+//! Change… (the shared folder picker), Start from (template cards, only where the host gives
+//! some), a clash note, a view-only note, Cancel / ✕ / Esc that make nothing, and Create.
+//!
+//! Like the Share window it does no network: it draws [`NewState`] and reports [`NewEvent`]s. The
+//! host sends [`NewAsk::query`] (`POST api/new`, card 293 S2) on [`NewEvent::Create`], then calls
+//! [`NewState::failed`] or closes the popup and opens the file. The idempotency token is the
+//! host's (random, made once per popup) and stays the same for every retry of this popup.
+
+use super::folder_browse::{Ask, FolderBrowse, Place};
+use super::{BIG_DIALOG_NARROW, DIALOG_RADIUS, Look, PickAction, PickRow, PickView, folder_picker, primary_button, secondary_button, text_field, warning_colour};
+use crate::current::{space, text};
+use egui::{Color32, CornerRadius, FontId, Frame, Key, Margin, Rect, RichText, Sense, Stroke, Ui, vec2};
+
+/// The server keeps at most this many characters of a whole name, ending included
+/// (`clean_name`, server store.rs). The popup caps the name below it so the ending is never cut.
+pub const SERVER_NAME_MAX: usize = 150;
+/// Room kept for the server's clash number (" (12)").
+const CLASH_ROOM: usize = 5;
+/// After this many seconds of Creating the popup says it is still trying.
+pub const SLOW_AFTER: f64 = 8.0;
+/// The host gives up on the request after this many seconds and calls [`NewState::failed`].
+pub const GIVE_UP_AFTER: f64 = 30.0;
+pub const SLOW: &str = "Starbase is slow to answer. Still trying…";
+pub const OFFLINE: &str = "Could not reach Starbase. Nothing was lost: press Create to try again.";
+pub const NEW_TAB: &str = "Opens in a new tab";
+/// The popup's width on a wide window; below [`BIG_DIALOG_NARROW`] it fills the window.
+pub const NEW_DIALOG_WIDTH: f32 = 540.0;
+const GUTTER: f32 = 16.0;
+const CARD_H: f32 = 140.0;
+const PREVIEW_H: f32 = 64.0;
+
+/// What is being made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewKind {
+    Board,
+    Notebook,
+    Document,
+    Spreadsheet,
+    Presentation,
+}
+
+impl NewKind {
+    pub const ALL: [NewKind; 5] = [NewKind::Board, NewKind::Notebook, NewKind::Document, NewKind::Spreadsheet, NewKind::Presentation];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            NewKind::Board => "New board",
+            NewKind::Notebook => "New notebook",
+            NewKind::Document => "New document",
+            NewKind::Spreadsheet => "New spreadsheet",
+            NewKind::Presentation => "New presentation",
+        }
+    }
+
+    pub fn default_name(self) -> &'static str {
+        match self {
+            NewKind::Board => "Untitled board",
+            NewKind::Notebook => "Untitled notebook",
+            NewKind::Document => "Untitled document",
+            NewKind::Spreadsheet => "Untitled spreadsheet",
+            NewKind::Presentation => "Untitled presentation",
+        }
+    }
+
+    /// `kind=` in `api/new`.
+    pub fn api(self) -> &'static str {
+        match self {
+            NewKind::Board => "board",
+            NewKind::Notebook => "notes",
+            NewKind::Document => "doc",
+            NewKind::Spreadsheet => "sheet",
+            NewKind::Presentation => "slides",
+        }
+    }
+
+    /// The ending the server adds.
+    pub fn ending(self) -> &'static str {
+        match self {
+            NewKind::Board => ".kanban",
+            NewKind::Notebook => ".notes",
+            NewKind::Document => ".docx",
+            NewKind::Spreadsheet => ".xlsx",
+            NewKind::Presentation => ".pptx",
+        }
+    }
+
+    /// Longest name the popup allows: the server's cut minus the ending and room for " (n)".
+    pub fn max_name(self) -> usize {
+        SERVER_NAME_MAX - self.ending().len() - CLASH_ROOM
+    }
+}
+
+/// One "Start from" card the host offers (a template). Blank is added by the popup itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    /// `template=` in `api/new`; "" = Blank.
+    pub key: String,
+    pub name: String,
+    pub blurb: String,
+}
+
+impl Choice {
+    pub fn new(key: &str, name: &str, blurb: &str) -> Self {
+        Choice { key: key.into(), name: name.into(), blurb: blurb.into() }
+    }
+
+    pub fn blank() -> Self {
+        Choice::new("", "Blank", "An empty page")
+    }
+}
+
+/// What the host knows about the place and the choices (redrawn every frame).
+pub struct NewView<'a> {
+    /// "My files › Home projects".
+    pub place_words: &'a str,
+    /// "Home projects" (for the notes).
+    pub place_name: &'a str,
+    /// Names already in that folder (from its listing), for the clash note.
+    pub taken: &'a [String],
+    /// The place is view-only: Some(owner's display name, "" when unknown).
+    pub view_only: Option<&'a str>,
+    /// The default place was view-only, so the popup fell back to My files: its name.
+    pub fell_back_from: Option<&'a str>,
+    /// Templates (Blank is added first). Empty = no "Start from" row (Kanban, Notes).
+    pub choices: &'a [Choice],
+    /// Show "Opens in a new tab" (opened from inside a file).
+    pub new_tab: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Phase {
+    Editing,
+    /// Create was pressed at this time (`ctx.input().time`).
+    Creating { since: f64 },
+    /// The request failed: the words show above the footer, Create works again.
+    Failed(String),
+}
+
+/// The request the host sends.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewAsk {
+    pub kind: NewKind,
+    /// The stem (no ending), trimmed.
+    pub name: String,
+    pub place: String,
+    pub folder: String,
+    /// "" = Blank.
+    pub template: String,
+    pub token: String,
+}
+
+impl NewAsk {
+    /// `api/new?kind=…&name=…&folder=…[&template=…]&token=…` (POST, no body).
+    pub fn query(&self) -> String {
+        let mut q = format!("api/new?kind={}&name={}&folder={}", self.kind.api(), enc(&self.name), enc(&self.folder));
+        if !self.template.is_empty() {
+            q += &format!("&template={}", enc(&self.template));
+        }
+        q + &format!("&token={}", enc(&self.token))
+    }
+}
+
+fn enc(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum NewEvent {
+    Create(NewAsk),
+    Cancel,
+    /// Change… was pressed: call [`NewState::open_picker`] and answer its [`Ask::Browse`].
+    Change,
+    /// The picker wants a folder listing: answer with `state.picker.set_folders`.
+    Browse(Ask),
+    /// "+ New folder" in the picker.
+    NewFolder,
+    /// Save here: the popup now saves in this place / folder (the host updates the view's words).
+    Chosen { place: String, folder: String },
+    Picked(usize),
+    NameEdited,
+}
+
+pub struct NewOut {
+    pub events: Vec<NewEvent>,
+    pub targets: Vec<(String, Rect)>,
+    pub name_id: Option<egui::Id>,
+    pub change_id: Option<egui::Id>,
+    pub card_ids: Vec<egui::Id>,
+}
+
+/// The popup's own state (the host keeps it while the popup is open).
+pub struct NewState {
+    pub kind: NewKind,
+    pub name: String,
+    pub name_touched: bool,
+    /// Index into Blank + the view's choices.
+    pub picked: usize,
+    pub token: String,
+    pub place: String,
+    pub folder: String,
+    pub phase: Phase,
+    pub picker: Option<FolderBrowse>,
+    pub picker_search: String,
+    opened: bool,
+    focus_change: bool,
+}
+
+impl NewState {
+    /// A popup for `kind` saving in `folder` of `place`, with the host's random `token`.
+    pub fn new(kind: NewKind, place: &str, folder: &str, token: &str) -> Self {
+        NewState {
+            kind,
+            name: kind.default_name().into(),
+            name_touched: false,
+            picked: 0,
+            token: token.into(),
+            place: place.into(),
+            folder: folder.into(),
+            phase: Phase::Editing,
+            picker: None,
+            picker_search: String::new(),
+            opened: false,
+            focus_change: false,
+        }
+    }
+
+    pub fn creating(&self) -> bool {
+        matches!(self.phase, Phase::Creating { .. })
+    }
+
+    /// The request failed (server words, or [`OFFLINE`]): name, place, template and token kept.
+    pub fn failed(&mut self, words: &str) {
+        self.phase = Phase::Failed(words.into());
+    }
+
+    /// Picks card `i` (0 = Blank). An untouched name follows the template's name.
+    pub fn pick(&mut self, i: usize, choices: &[Choice]) {
+        if i > choices.len() {
+            return;
+        }
+        self.picked = i;
+        if !self.name_touched {
+            self.name = if i == 0 { self.kind.default_name().into() } else { choices[i - 1].name.clone() };
+        }
+    }
+
+    /// Opens the folder picker ("Save in") at the current folder; answer the returned ask.
+    pub fn open_picker(&mut self, places: Vec<Place>) -> Ask {
+        let b = FolderBrowse::new("Save in", "Save in", "new:picker", places, &self.place, &self.folder);
+        let ask = b.browse();
+        self.picker = Some(b);
+        self.picker_search.clear();
+        ask
+    }
+
+    /// The red words for a bad name, if any.
+    pub fn name_problem(&self) -> Option<String> {
+        name_problem(self.kind, &self.name)
+    }
+
+    fn ask(&self, choices: &[Choice]) -> NewAsk {
+        let template = if self.picked == 0 { String::new() } else { choices.get(self.picked - 1).map(|c| c.key.clone()).unwrap_or_default() };
+        NewAsk {
+            kind: self.kind,
+            name: self.name.trim().into(),
+            place: self.place.clone(),
+            folder: self.folder.clone(),
+            template,
+            token: self.token.clone(),
+        }
+    }
+
+    /// Create pressed: one request, then nothing more until it answers.
+    fn try_create(&mut self, view: &NewView<'_>, now: f64, events: &mut Vec<NewEvent>) {
+        if self.creating() || self.name_problem().is_some() || view.view_only.is_some() {
+            return;
+        }
+        self.phase = Phase::Creating { since: now };
+        events.push(NewEvent::Create(self.ask(view.choices)));
+    }
+}
+
+/// "Type a name", "A name can't contain / or \", "That name is too long (N characters at most)".
+pub fn name_problem(kind: NewKind, name: &str) -> Option<String> {
+    let t = name.trim();
+    if t.is_empty() {
+        Some("Type a name".into())
+    } else if t.contains(['/', '\\']) {
+        Some("A name can't contain / or \\".into())
+    } else if t.chars().count() > kind.max_name() {
+        Some(format!("That name is too long ({} characters at most)", kind.max_name()))
+    } else {
+        None
+    }
+}
+
+/// The name the server will give when `name` is already in the folder: "Garden jobs (2)".
+pub fn clash_name(kind: NewKind, name: &str, taken: &[String]) -> Option<String> {
+    let stem = name.trim();
+    let has = |s: &str| {
+        let full = format!("{s}{}", kind.ending()).to_lowercase();
+        taken.iter().any(|t| t.to_lowercase() == full)
+    };
+    if stem.is_empty() || !has(stem) {
+        return None;
+    }
+    (2..).map(|n| format!("{stem} ({n})")).find(|s| !has(s))
+}
+
+type Icon<'i> = &'i dyn Fn(&str, Color32) -> Option<egui::Image<'static>>;
+
+fn note_line(ui: &mut Ui, icon: Icon<'_>, name: &str, colour: Color32, words: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = space::XS;
+        if let Some(img) = icon(name, colour) {
+            ui.add(img.fit_to_exact_size(vec2(16.0, 16.0)));
+        }
+        ui.label(RichText::new(words).size(text::NOTE).color(colour));
+    });
+}
+
+/// Draws the popup (and its picker when open). `icon(name, colour)` gives "close", "folder",
+/// "check", "error", "warning", "info" and the picker's icons.
+pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: &NewView<'_>, icon: Icon<'_>) -> NewOut {
+    let mut out = NewOut { events: Vec::new(), targets: Vec::new(), name_id: None, change_id: None, card_ids: Vec::new() };
+    let screen = ctx.content_rect();
+    let narrow = screen.width() < BIG_DIALOG_NARROW;
+    let dark = look.dialog == Look::DARK.dialog;
+    let now = ctx.input(|i| i.time);
+    let picker_open = state.picker.is_some();
+    let esc = ctx.input(|i| i.key_pressed(Key::Escape));
+    let enter = !picker_open && ctx.input(|i| i.key_pressed(Key::Enter));
+    let creating = state.creating();
+    let problem = state.name_problem();
+    let can_create = problem.is_none() && view.view_only.is_none() && !creating;
+    let (pad, radius) = if narrow { (GUTTER, 0) } else { (space::XL, DIALOG_RADIUS) };
+    let inner_w = if narrow { screen.width() - 2.0 * pad } else { NEW_DIALOG_WIDTH - 2.0 * pad };
+    let frame = Frame::new()
+        .fill(look.dialog)
+        .inner_margin(Margin::same(pad as i8))
+        .corner_radius(CornerRadius::same(radius))
+        .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
+    let mut close_rect = Rect::NOTHING;
+    let mut keep_focus: Vec<egui::Id> = Vec::new();
+    let modal = egui::Modal::new(egui::Id::new("starbase_new_dialog")).frame(frame).backdrop_color(super::scrim()).show(ctx, |ui| {
+        ui.set_width(inner_w);
+        if narrow {
+            ui.set_min_height(screen.height() - 2.0 * pad);
+        }
+        let top = ui.cursor().min;
+        // Title, with room for ✕ at the right (drawn last so Tab reaches it last).
+        ui.horizontal(|ui| {
+            ui.set_min_height(32.0);
+            ui.label(RichText::new(state.kind.title()).size(text::TITLE).color(look.text));
+            close_rect = Rect::from_min_size(egui::pos2(top.x + inner_w - 32.0, top.y), vec2(32.0, 32.0));
+        });
+        ui.add_space(space::M);
+        ui.label(RichText::new("Name").size(text::LABEL).color(look.text));
+        ui.add_space(space::XS);
+        let r = ui.add_enabled_ui(!creating, |ui| text_field(ui, look, "new_name", &mut state.name, "Name")).inner;
+        out.name_id = Some(r.id);
+        out.targets.push(("new:name".into(), r.rect));
+        if r.changed() {
+            state.name_touched = true;
+            out.events.push(NewEvent::NameEdited);
+        }
+        if !state.opened {
+            state.opened = true;
+            r.request_focus();
+            let mut s = egui::TextEdit::load_state(ctx, r.id).unwrap_or_default();
+            let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(state.name.chars().count()));
+            s.cursor.set_char_range(Some(all));
+            s.store(ctx, r.id);
+        }
+        if let Some(words) = &problem {
+            ui.add_space(space::XS);
+            note_line(ui, icon, "error", look.danger, words);
+        } else if let Some(second) = clash_name(state.kind, &state.name, view.taken) {
+            ui.add_space(space::XS);
+            let words = format!("“{}” is already in {}. Create makes a second one called “{second}”.", state.name.trim(), view.place_name);
+            note_line(ui, icon, "warning", warning_colour(dark), &words);
+        }
+        ui.add_space(space::L);
+        ui.label(RichText::new("Save in").size(text::LABEL).color(look.text));
+        ui.add_space(space::XS);
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let c = ui.add_enabled(!creating, secondary_button(look, "Change…"));
+                out.change_id = Some(c.id);
+                out.targets.push(("new:change".into(), c.rect));
+                if state.focus_change {
+                    state.focus_change = false;
+                    c.request_focus();
+                }
+                if c.clicked() {
+                    out.events.push(NewEvent::Change);
+                }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = space::S;
+                    if let Some(img) = icon("folder", look.dim) {
+                        ui.add(img.fit_to_exact_size(vec2(18.0, 18.0)));
+                    }
+                    ui.add(egui::Label::new(RichText::new(view.place_words).size(text::BODY).color(look.text)).truncate());
+                });
+            });
+        });
+        if let Some(from) = view.fell_back_from {
+            ui.add_space(space::XS);
+            note_line(ui, icon, "info", look.dim, &format!("You can only view “{from}”, so this goes in My files."));
+        }
+        if let Some(owner) = view.view_only {
+            let owner = if owner.is_empty() { "the owner" } else { owner };
+            ui.add_space(space::XS);
+            let words = format!("You can only view “{}”. Ask {owner} for edit access, or choose another place with Change…", view.place_name);
+            note_line(ui, icon, "error", look.danger, &words);
+        }
+        if !view.choices.is_empty() {
+            ui.add_space(space::L);
+            ui.label(RichText::new("Start from").size(text::LABEL).color(look.text));
+            ui.add_space(space::XS);
+            cards(ui, look, state, view, icon, inner_w, narrow, &mut out);
+        }
+        // The error after Create, and the slow line.
+        if let Phase::Failed(words) = &state.phase {
+            ui.add_space(space::M);
+            Frame::new().stroke(Stroke::new(1.0, look.danger)).corner_radius(CornerRadius::same(8)).inner_margin(Margin::same(space::S as i8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                note_line(ui, icon, "error", look.danger, words);
+            });
+        }
+        if let Phase::Creating { since } = state.phase
+            && now - since >= SLOW_AFTER
+        {
+            ui.add_space(space::S);
+            note_line(ui, icon, "info", look.dim, SLOW);
+            ctx.request_repaint();
+        } else if creating {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        // Footer: pinned to the bottom on a narrow window.
+        let footer_h = rhythm_footer();
+        if narrow {
+            let room = top.y + screen.height() - 2.0 * pad - footer_h - ui.cursor().top();
+            ui.add_space(room.max(space::L));
+            ui.separator();
+        } else {
+            ui.add_space(space::L);
+        }
+        ui.horizontal(|ui| {
+            ui.set_min_height(40.0);
+            if view.new_tab {
+                ui.label(RichText::new(NEW_TAB).size(text::NOTE).color(look.dim));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = space::S;
+                let create = ui.add_enabled(can_create, primary_button(look, "Create"));
+                out.targets.push(("new:create".into(), create.rect));
+                if create.clicked() {
+                    state.try_create(view, now, &mut out.events);
+                }
+                if creating {
+                    ui.add(egui::Spinner::new().size(16.0).color(look.accent));
+                }
+                let cancel = ui.add_enabled(!creating, secondary_button(look, "Cancel"));
+                keep_focus.push(cancel.id);
+                out.targets.push(("new:cancel".into(), cancel.rect));
+                if cancel.clicked() {
+                    out.events.push(NewEvent::Cancel);
+                }
+            });
+        });
+        // ✕ last in Tab order.
+        let x = ui.interact(close_rect, ui.id().with("new_close"), Sense::click());
+        x.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !creating, "Close"));
+        if let Some(img) = icon("close", look.dim) {
+            img.paint_at(ui, Rect::from_center_size(close_rect.center(), vec2(20.0, 20.0)));
+        }
+        keep_focus.push(x.id);
+        out.targets.push(("new:close".into(), close_rect));
+        if x.clicked() && !creating {
+            out.events.push(NewEvent::Cancel);
+        }
+        out.targets.push(("new:dialog".into(), Rect::from_min_max(top, ui.min_rect().max)));
+    });
+    // Enter creates unless a card, Cancel or ✕ has the key (they act on it themselves).
+    let focused = ctx.memory(|m| m.focused());
+    let on_other = focused.is_some_and(|f| out.card_ids.contains(&f) || keep_focus.contains(&f) || Some(f) == out.change_id);
+    if enter && !on_other && !state.creating() {
+        state.try_create(view, now, &mut out.events);
+    }
+    if !picker_open && !creating {
+        if esc {
+            out.events.push(NewEvent::Cancel);
+        } else if modal.backdrop_response.clicked() && !state.name_touched {
+            out.events.push(NewEvent::Cancel);
+        }
+    }
+    out.events.dedup();
+    if picker_open {
+        picker(ctx, look, state, view, icon, esc, &mut out);
+    }
+    out
+}
+
+fn rhythm_footer() -> f32 {
+    40.0 + 2.0 * space::S
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cards(ui: &mut Ui, look: &Look, state: &mut NewState, view: &NewView<'_>, icon: Icon<'_>, inner_w: f32, narrow: bool, out: &mut NewOut) {
+    let all: Vec<Choice> = std::iter::once(Choice::blank()).chain(view.choices.iter().cloned()).collect();
+    let per_row = if narrow { 2 } else { 4 };
+    let gap = space::M;
+    let w = ((inner_w - gap * (per_row as f32 - 1.0)) / per_row as f32).floor();
+    let mut go: Option<usize> = None;
+    let creating = state.creating();
+    for (row, chunk) in all.chunks(per_row).enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            for (j, c) in chunk.iter().enumerate() {
+                let i = row * per_row + j;
+                let (rect, r) = ui.allocate_exact_size(vec2(w, CARD_H), if creating { Sense::hover() } else { Sense::click() });
+                let picked = state.picked == i;
+                r.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, !creating, picked, &c.name));
+                out.card_ids.push(r.id);
+                out.targets.push((format!("new:card:{}", c.name), rect));
+                paint_card(ui, look, icon, rect, c, i, picked, r.hovered() || r.has_focus());
+                if r.clicked() {
+                    state.pick(i, view.choices);
+                    out.events.push(NewEvent::Picked(i));
+                }
+                if r.has_focus() {
+                    let step = ui.input_mut(|inp| {
+                        let next = inp.consume_key(egui::Modifiers::NONE, Key::ArrowRight) || inp.consume_key(egui::Modifiers::NONE, Key::ArrowDown);
+                        let back = inp.consume_key(egui::Modifiers::NONE, Key::ArrowLeft) || inp.consume_key(egui::Modifiers::NONE, Key::ArrowUp);
+                        next as i32 - back as i32
+                    });
+                    if step != 0 {
+                        go = Some((i as i32 + step).clamp(0, all.len() as i32 - 1) as usize);
+                    }
+                }
+            }
+        });
+        ui.add_space(gap);
+    }
+    if let Some(g) = go {
+        ui.memory_mut(|m| m.request_focus(out.card_ids[g]));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: usize, picked: bool, hot: bool) {
+    let p = ui.painter();
+    let fill = if picked { look.selected } else if hot { look.hover } else { look.card };
+    let stroke = if picked { Stroke::new(2.0, look.accent) } else { Stroke::new(1.0, look.edge) };
+    p.rect(rect, CornerRadius::same(8), fill, stroke, egui::StrokeKind::Inside);
+    // The preview: a page with a few lines (Blank stays empty).
+    let page = Rect::from_min_size(rect.min + vec2(space::S, space::S), vec2(rect.width() - 2.0 * space::S, PREVIEW_H));
+    p.rect(page, CornerRadius::same(4), Color32::WHITE, Stroke::new(1.0, look.edge), egui::StrokeKind::Inside);
+    if i > 0 {
+        let ink = Color32::from_gray(150);
+        let mut y = page.top() + 12.0;
+        for (n, frac) in [0.4, 0.75, 0.6, 0.75, 0.5].iter().enumerate() {
+            let colour = if n == 0 { look.accent } else { ink };
+            p.rect_filled(Rect::from_min_size(egui::pos2(page.left() + 12.0, y), vec2((page.width() - 24.0) * frac, 4.0)), 2.0, colour);
+            y += 9.0;
+        }
+    }
+    if picked && let Some(img) = icon("check", look.accent) {
+        img.paint_at(ui, Rect::from_center_size(page.right_top() + vec2(-12.0, 12.0), vec2(18.0, 18.0)));
+    }
+    let x = rect.left() + space::S;
+    let name_y = page.bottom() + space::S;
+    let wrap = rect.width() - 2.0 * space::S;
+    let name = p.layout(c.name.clone(), FontId::proportional(text::BODY), look.text, wrap);
+    let name_h = name.size().y;
+    p.galley(egui::pos2(x, name_y), name, look.text);
+    let blurb = p.layout(c.blurb.clone(), FontId::proportional(text::NOTE), look.dim, wrap);
+    p.with_clip_rect(rect.shrink(1.0)).galley(egui::pos2(x, name_y + name_h + 2.0), blurb, look.dim);
+}
+
+fn picker(ctx: &egui::Context, look: &Look, state: &mut NewState, view: &NewView<'_>, icon: Icon<'_>, esc: bool, out: &mut NewOut) {
+    let Some(b) = &state.picker else { return };
+    let rows: Vec<PickRow> = b.folders.iter().map(|f| PickRow { name: f.name.clone(), current: false }).collect();
+    let here = b.crumbs().join(" › ");
+    let pv = PickView {
+        title: "Save in",
+        now_in: view.place_words,
+        here: &here,
+        can_back: !b.at.is_empty(),
+        rows: &rows,
+        loading: b.loading,
+        main: "Save here",
+        main_on: b.main_on(),
+        new_folder: true,
+    };
+    let mut search = std::mem::take(&mut state.picker_search);
+    let mut actions = folder_picker(ctx, look, &mut search, &pv, icon).actions;
+    state.picker_search = search;
+    if esc {
+        actions.push(PickAction::Cancel);
+    }
+    for a in actions {
+        let Some(b) = state.picker.as_mut() else { break };
+        match a {
+            PickAction::Back => {
+                if let Some(ask) = b.up() {
+                    out.events.push(NewEvent::Browse(ask));
+                }
+            }
+            PickAction::Enter(i) => {
+                if let Some(ask) = b.enter(i) {
+                    out.events.push(NewEvent::Browse(ask));
+                }
+            }
+            PickAction::NewFolder => out.events.push(NewEvent::NewFolder),
+            PickAction::Main => {
+                if let Some(Ask::Use { place, at }) = b.chosen() {
+                    (state.place, state.folder) = (place.clone(), at.clone());
+                    out.events.push(NewEvent::Chosen { place, folder: at });
+                    state.picker = None;
+                    state.focus_change = true;
+                }
+            }
+            PickAction::Cancel => {
+                state.picker = None;
+                state.focus_change = true;
+            }
+        }
+    }
+}
