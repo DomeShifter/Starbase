@@ -127,9 +127,9 @@ fn load(store: &Store) -> Map<String, Value> {
     store.load_json(&path(store))
 }
 
-/// The day `username` was given access, if it was recorded.
-fn s_since(share: Option<&Share>, username: &str) -> Option<String> {
-    share?.since.get(username).map(|d| crate::publiclink::day_of(*d))
+/// When `username` was given access (seconds), if it was recorded.
+fn s_since(share: Option<&Share>, username: &str) -> Option<f64> {
+    share?.since.get(username).copied()
 }
 
 fn parse(v: &Value) -> Share {
@@ -655,7 +655,7 @@ impl Access {
         }
         let mut v = json!({ "people": people, "link": link.name(), "public": public });
         if let Some(d) = share.and_then(|s| s.link_since).filter(|_| link != Role::None) {
-            v["link_since"] = json!(crate::publiclink::day_of(d));
+            v["link_since"] = json!(d);
         }
         Some(v)
     }
@@ -713,7 +713,7 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
         let u = users.iter().find(|u| u.username == username);
         let mut v = json!({ "username": username, "name": u.map_or(username, |u| u.name.as_str()), "colour": u.map_or("#5F6368", |u| u.colour.as_str()), "role": role });
         if let Some(d) = share.since.get(username) {
-            v["since"] = json!(crate::publiclink::day_of(*d));
+            v["since"] = json!(*d);
         }
         v
     };
@@ -724,8 +724,7 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
         Item::File(id) => crate::publiclink::describe(store, id),
         Item::Folder(_) => json!({ "on": false }),
     };
-    let link_since = share.link_since.map(crate::publiclink::day_of).unwrap_or_default();
-    json!({ "people": people, "link": share.link.name(), "link_since": link_since, "keep_location": share.keep_location, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
+    json!({ "people": people, "link": share.link.name(), "link_since": share.link_since, "keep_location": share.keep_location, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
 }
 
 /// Applies a sharing request from someone with access `you`, as a PER-PERSON DIFF (card 159):

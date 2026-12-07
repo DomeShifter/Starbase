@@ -2410,8 +2410,9 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     let colours = spaces::colours(&app.store, me);
     let changed = spaces::changed_by(&app.store);
     let mentioned = spaces::mentions(&app.store, me);
-    let public = publiclink::live_files(&app.store);
+    // One read of publiclinks.json per file list (card 237).
     let public_days = publiclink::dates(&app.store);
+    let public: std::collections::HashSet<String> = public_days.keys().cloned().collect();
     // card 246: a file shared with me from someone's linked folder is never in the walk; the full
     // list (not a folder listing) still carries its row, so "Shared with me" shows it.
     let mut v = v;

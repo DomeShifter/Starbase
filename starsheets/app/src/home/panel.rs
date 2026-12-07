@@ -317,7 +317,7 @@ impl Home {
                     };
                     if share.link != "none" {
                         let mut sub = format!("{} · needs an account here", role_word(&share.link));
-                        if let Some(on) = shared_on(&share.link_since) {
+                        if let Some(on) = shared_on(share.link_since) {
                             sub = format!("{sub} · {on}");
                         }
                         link_row(ui, "Anyone signed in with the link", sub, "sharing:linkoff", ShareAct::LinkOff);
@@ -334,7 +334,7 @@ impl Home {
                         ui.horizontal(|ui| {
                             starbase_design::ui::avatar(ui, &name, "", 28.0);
                             let room = (ui.available_width() - ROW_BUTTON).max(ROW_BUTTON);
-                            let on = share.since.get(u).and_then(|d| shared_on(d));
+                            let on = shared_on(share.since.get(u).copied());
                             ui.allocate_ui_with_layout(vec2(room, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                 ui.add(egui::Label::new(RichText::new(&name).size(house::BODY).color(theme::text())).truncate());
                                 // Only when the server recorded it: older shares show nothing here.
@@ -416,16 +416,16 @@ impl Home {
 }
 
 /// "Shared 4 Dec", or None when the day was never recorded.
-fn shared_on(day: &str) -> Option<String> {
-    let d = starbase_design::ui::version_client::iso_day_words(day);
-    (!d.is_empty()).then(|| format!("Shared {d}"))
+/// The day is the person's own local day (the server sends the moment, in seconds).
+fn shared_on(secs: Option<f64>) -> Option<String> {
+    secs.map(|s| format!("Shared {}", starbase_design::ui::version_client::secs_day_words(s)))
 }
 
 /// The public link's line: who can open it, when it was made and when it ends.
 fn public_sub(share: &MyShare) -> String {
     use starbase_design::ui::version_client::iso_day_words as words;
     let mut s = String::from("Anyone on the internet with the address · no sign-in");
-    if let Some(on) = shared_on(&share.public_since) {
+    if let Some(on) = shared_on(share.public_since) {
         s = format!("{s} · {on}");
     }
     let ends = words(&share.public_ends);
@@ -530,9 +530,9 @@ mod tests {
             h
         };
         let dated = MyShare {
-            since: [("sam".to_string(), "2020-12-04".to_string())].into(),
-            link_since: "2021-01-02".into(),
-            public_since: "2022-03-09".into(),
+            since: [("sam".to_string(), 1607083200.0)].into(),
+            link_since: Some(1609588800.0),
+            public_since: Some(1646827200.0),
             public_ends: "2099-12-31".into(),
             ..share()
         };
