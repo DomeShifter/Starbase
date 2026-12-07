@@ -6,6 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use egui_kittest::kittest::Queryable;
 use serde_json::json;
 
 use super::driver::{Driver, FakeServer, Reply};
