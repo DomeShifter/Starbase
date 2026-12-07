@@ -175,7 +175,10 @@ impl ChangeSource {
             let mut root = Root { spec: spec.clone(), path, status: RootStatus { label: spec.label.clone(), method, reason }, dev, watcher: None };
             if method == Method::Live {
                 let tx = tx.clone();
-                match notify::RecommendedWatcher::new(move |r| drop(tx.send(Msg::Event(i, r))), notify::Config::default().with_follow_symlinks(false)) {
+                let handler = move |r: notify::Result<notify::Event>| {
+                    let _ = tx.send(Msg::Event(i, r));
+                };
+                match notify::RecommendedWatcher::new(handler, notify::Config::default().with_follow_symlinks(false)) {
                     Ok(w) => root.watcher = Some(w),
                     Err(e) => fall_back(&mut root, &format!("can't start the change alerts ({e})")),
                 }
@@ -184,12 +187,12 @@ impl ChangeSource {
         }
         // Other roots inside a root are theirs alone: never watched twice.
         let all: Vec<PathBuf> = roots.iter().map(|r| r.path.clone()).collect();
-        for i in 0..roots.len() {
-            if roots[i].watcher.is_some() {
+        for (i, root) in roots.iter_mut().enumerate() {
+            if root.watcher.is_some() {
                 let others: Vec<PathBuf> = all.iter().enumerate().filter(|(j, _)| *j != i).map(|(_, p)| p.clone()).collect();
-                let (path, dev) = (roots[i].path.clone(), roots[i].dev);
-                if let Err(e) = watch_tree(&mut roots[i], &path, dev, &others) {
-                    fall_back(&mut roots[i], &e);
+                let (path, dev) = (root.path.clone(), root.dev);
+                if let Err(e) = watch_tree(root, &path, dev, &others) {
+                    fall_back(root, &e);
                 }
             }
         }
