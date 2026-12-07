@@ -20,6 +20,7 @@ use starbase_design::current::{space, text};
 use starbase_design::ui as blocks;
 
 use crate::{house, theme};
+#[cfg_attr(not(target_arch = "wasm32"), allow(unused_imports))]
 pub use starbase_design::ui::folder_browse::{Ask, Folder, FolderBrowse, Place, Press, short_name};
 
 /// Height of the folder list: about nine rows.
