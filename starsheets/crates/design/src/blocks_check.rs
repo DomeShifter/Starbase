@@ -322,9 +322,5 @@ fn no_app_defines_its_own_sharing_roles() {
             }
         }
     }
-    assert!(
-        bad.is_empty(),
-        "own sharing role lists; use starbase_design::share_rule / ui::share_dialog::Kind (card 159):\n{}",
-        bad.join("\n")
-    );
+    assert!(bad.is_empty(), "own sharing role lists; use starbase_design::share_rule / ui::share_dialog::Kind (card 159):\n{}", bad.join("\n"));
 }
