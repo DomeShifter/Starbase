@@ -100,7 +100,7 @@ pub struct Link {
     state: Rc<RefCell<State>>,
     ctx: egui::Context,
     /// The Share and Version history dialogs.
-    dialogs: Rc<RefCell<(crate::dialogs::Share, crate::history_web::Panel, crate::dialogs::Pick)>>,
+    dialogs: Rc<RefCell<(crate::share::Share, crate::history_web::Panel, crate::dialogs::Pick)>>,
 }
 
 fn query_param(key: &str) -> Option<String> {
@@ -538,7 +538,8 @@ impl crate::shell::Drive for Link {
     fn share(&self) {
         if let Some(id) = self.id() {
             let name = self.name();
-            self.dialogs.borrow_mut().0.start(&id, &name, &self.ctx);
+            let me = self.state.borrow().me.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+            self.dialogs.borrow_mut().0.start(&id, &name, &me, &self.ctx);
         }
     }
 
