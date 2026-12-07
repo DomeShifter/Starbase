@@ -1301,6 +1301,18 @@ mod tests {
             }
         }
         assert!(!album_share_allowed("editor") && !album_share_allowed("viewer"), "others greyed");
+        // Card 159 E: the (role x owner) table, pinned on main. Albums differ from files: an
+        // Editor ("Can add photos") may NOT share, only a Manager (the album's owner) may.
+        for (role, owner, enabled) in [
+            ("viewer", false, false),
+            ("commenter", false, false),
+            ("editor", false, false),
+            ("manager", false, true),
+            ("owner", true, true),
+            ("", false, false),
+        ] {
+            assert_eq!(album_share_allowed(role), enabled, "Album {role:?} owner={owner}");
+        }
         for (role, mine, pics, h, m) in cases {
             assert_eq!(album_head(role, mine, pics), (h.to_vec(), m.to_vec()), "{role} mine={mine} pics={pics}");
         }
