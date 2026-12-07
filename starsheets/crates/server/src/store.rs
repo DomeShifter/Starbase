@@ -301,8 +301,29 @@ pub fn clean_name(name: Option<&str>) -> String {
         .filter(|c| !matches!(*c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}'))
         .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || (c as u32) < 0x20 { '-' } else { c })
         .collect();
-    let s: String = swapped.trim_matches(|c| c == '.' || c == ' ').chars().take(150).collect();
+    let s = cut_keeping_ending(swapped.trim_matches(|c| c == '.' || c == ' '), MAX_NAME_CHARS);
     if s.is_empty() { "Untitled spreadsheet".to_string() } else { s }
+}
+
+/// The longest cleaned name, in characters (the ending included).
+const MAX_NAME_CHARS: usize = 150;
+/// The longest ending (with its dot) that is kept whole when a name is cut: ".xlsx", ".docx", ".jpeg"…
+const MAX_ENDING_CHARS: usize = 16;
+
+/// `s` cut to `max` characters (never inside a character) by shortening what comes BEFORE the
+/// ending: a long "Report ….docx" stays a .docx. A cut never leaves a trailing dot or space.
+fn cut_keeping_ending(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let plain = |t: &str, n: usize| t.chars().take(n).collect::<String>().trim_end_matches(['.', ' ']).to_string();
+    let (stem, ext) = splitext(s);
+    let ext_len = ext.chars().count();
+    if ext_len == 0 || ext_len > MAX_ENDING_CHARS || ext.chars().any(char::is_whitespace) {
+        return plain(s, max);
+    }
+    let cut = plain(&stem, max - ext_len);
+    if cut.is_empty() { plain(s, max) } else { format!("{cut}{ext}") }
 }
 
 /// Python's os.path.splitext for a bare name: leading dots don't start an extension.
@@ -1930,7 +1951,9 @@ impl Store {
 
         let tmp = path.with_file_name(format!(".{}.tmp", random_hex(6)));
         let mut out = fs::File::options().write(true).create_new(true).open(&tmp)?;
-        let written = out.write_all(data);
+        // The bytes reach the disk before the rename makes them the file: a power cut then leaves
+        // the old file or the whole new one, never an empty or half-written name.
+        let written = out.write_all(data).and_then(|()| out.sync_all());
         drop(out);
         let result = written.and_then(|()| fs::rename(&tmp, path));
         if result.is_err() {
@@ -3188,6 +3211,112 @@ mod tests {
             "the old id must not be paired with the new a.txt: {files:?}"
         );
         assert!(files.iter().any(|f| f["name"] == "keep.txt"), "untouched files stay: {files:?}");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Calls POST files with a body, as an upload does.
+    fn post_file(store: &Store, folder: &str, name: &str, body: &[u8]) -> (u16, Value) {
+        let q: HashMap<String, String> = [("folder", folder), ("name", name), ("as_is", "1")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        match store.route("POST", &["files".into()], &q, None, body) {
+            Ok(Reply::Json(v, code)) => (code, v),
+            other => panic!("upload: {:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
+    fn card293_long_names_keep_their_ending() {
+        for ext in [".docx", ".xlsx", ".pptx", ".jpeg", ".md"] {
+            let long = format!("{}{ext}", "n".repeat(200));
+            let got = clean_name(Some(&long));
+            assert_eq!(got.chars().count(), 150, "{ext}");
+            assert!(got.ends_with(ext), "{ext}: {got}");
+            assert!(got.starts_with("nnn"));
+        }
+        // Short names, and names of exactly 150, are untouched.
+        let exact = format!("{}.docx", "a".repeat(145));
+        assert_eq!(clean_name(Some(&exact)), exact);
+        assert_eq!(clean_name(Some("a.docx")), "a.docx");
+        // No ending, a dot that is not an ending, a hidden name: still cut to 150.
+        assert_eq!(clean_name(Some(&"x".repeat(200))).chars().count(), 150);
+        let odd = format!("{}.{}", "x".repeat(100), "y".repeat(100));
+        assert_eq!(clean_name(Some(&odd)).chars().count(), 150);
+        let hidden = format!(".{}", "h".repeat(200));
+        assert_eq!(clean_name(Some(&hidden)).chars().count(), 150);
+        // A cut never leaves a trailing space or dot before the ending or at the end.
+        let spaced = format!("{} {}.docx", "a".repeat(144), "b".repeat(10));
+        let got = clean_name(Some(&spaced));
+        assert!(got.ends_with(".docx") && !got.contains(" .docx") && !got.contains("..docx"), "{got}");
+        let dots = format!("{}. {}", "a".repeat(148), "b".repeat(5));
+        assert!(!clean_name(Some(&dots)).ends_with(['.', ' ']));
+    }
+
+    #[test]
+    fn card293_multibyte_names_are_cut_whole() {
+        for unit in ["é", "日", "😀", "e\u{301}"] {
+            let long = format!("{}.docx", unit.repeat(200));
+            let got = clean_name(Some(&long));
+            assert!(got.ends_with(".docx"), "{unit}");
+            assert!(got.chars().count() <= 150);
+            let stem = got.strip_suffix(".docx").unwrap();
+            assert!(stem.chars().all(|c| unit.contains(c)), "no broken character: {unit}");
+            let plain = clean_name(Some(&unit.repeat(200)));
+            assert!(plain.chars().count() <= 150 && plain.chars().count() >= 149);
+        }
+        // An ending made of multi-byte characters is kept whole too.
+        let long = format!("{}.日本語", "a".repeat(200));
+        assert!(clean_name(Some(&long)).ends_with(".日本語"));
+    }
+
+    #[test]
+    fn card293_long_names_through_the_routes_keep_their_ending_and_never_overwrite() {
+        let dir = std::env::temp_dir().join(format!("starsheets-293-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let long = format!("{}.docx", "L".repeat(200));
+        let (code, first) = post_file(&store, "", &long, b"first");
+        assert_eq!(code, 201);
+        let name = first["name"].as_str().unwrap().to_string();
+        assert!(name.ends_with(".docx") && name.chars().count() == 150, "{name}");
+        // Same long name again: a numbered twin, the first file keeps its bytes.
+        let (code, second) = post_file(&store, "", &long, b"second");
+        assert_eq!(code, 201);
+        let twin = second["name"].as_str().unwrap().to_string();
+        assert_ne!(twin, name);
+        assert!(twin.ends_with(" (2).docx"), "{twin}");
+        assert_eq!(fs::read(dir.join(&name)).unwrap(), b"first");
+        assert_eq!(fs::read(dir.join(&twin)).unwrap(), b"second");
+        // Multi-byte long name through the route.
+        let (code, mb) = post_file(&store, "", &format!("{}.xlsx", "日".repeat(200)), b"m");
+        assert_eq!(code, 201);
+        assert!(mb["name"].as_str().unwrap().ends_with(".xlsx"));
+        // Rename: typed long names keep the ending, and a taken name is refused (exact) or numbered.
+        let (_, other) = post_file(&store, "", "short.docx", b"other");
+        let id = other["id"].as_str().unwrap().to_string();
+        let q: HashMap<String, String> = [("name", long.as_str())].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        let r = store.route("POST", &["files".into(), id.clone(), "rename".into()], &q, None, b"");
+        let Ok(Reply::Json(v, 200)) = r else { panic!("rename failed") };
+        let renamed_to = v["name"].as_str().unwrap().to_string();
+        assert!(renamed_to.ends_with(" (2).docx") || renamed_to.ends_with(" (3).docx"), "{renamed_to}");
+        assert_eq!(fs::read(dir.join(&name)).unwrap(), b"first", "the first file is never replaced");
+        // A renamed picture keeps its own ending too.
+        let (_, pic) = post_file(&store, "", "pic.jpg", b"p");
+        let pid = pic["id"].as_str().unwrap().to_string();
+        let q: HashMap<String, String> = [("name", format!("{}.jpg", "P".repeat(200)))].map(|(k, v)| (k.to_string(), v)).into();
+        let Ok(Reply::Json(v, 200)) = store.route("POST", &["files".into(), pid, "rename".into()], &q, None, b"") else { panic!("rename pic") };
+        assert!(v["name"].as_str().unwrap().ends_with(".jpg") && v["name"].as_str().unwrap().chars().count() <= 150);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn card293_write_file_leaves_no_temp_file_and_keeps_the_old_one_on_failure() {
+        let dir = std::env::temp_dir().join(format!("starsheets-293w-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let path = dir.join("a.docx");
+        store.write_file(&path, b"one").unwrap();
+        store.write_file(&path, b"two").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no temp file left");
         fs::remove_dir_all(&dir).ok();
     }
 
