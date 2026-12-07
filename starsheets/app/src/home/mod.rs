@@ -1005,6 +1005,7 @@ impl Home {
     /// The `?dir=` a folder's link carries (card 252): the folder's id and its own name
     /// (`~<id>/Holiday 2026`), the same stand-in the server gives the people it is shared with,
     /// so the link never shows the folders above it. A stand-in already is one.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(super) fn folder_link(&self, path: &str) -> String {
         if path.starts_with('~') {
             return path.to_string();
