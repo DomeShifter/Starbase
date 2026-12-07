@@ -121,6 +121,7 @@ impl Notes {
             }
             Response::Created(id, name, book, version) => {
                 self.writable = true;
+                self.moving = Default::default();
                 self.newer = false;
                 set_notes_url(Some(&id), true);
                 remember(&id);
@@ -203,6 +204,10 @@ impl Notes {
     fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, books: &[BookRow]) -> Option<Leave> {
         self.accept_reply();
         let ctx = ui.ctx().clone();
+        if self.book.is_some() {
+            let id = self.id.clone();
+            self.moving.tick(&ctx, &id);
+        }
         let mut exit = self.leave.take();
         let save = std::mem::take(&mut self.retry);
         let w = ctx.content_rect().width();

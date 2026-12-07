@@ -403,6 +403,7 @@ impl eframe::App for WebShell {
         let focus_at_start = ui.ctx().memory(|m| m.focused());
         // Our panels first, so they sit above GridCraft's formula bar and grid.
         self.shell.ui(&mut self.app, ui);
+        crate::moving::band(ui.ctx(), self.live.moving());
         self.bottom.ui(&mut self.app, ui);
         // Conditional formatting opens our Sheets-style side panel, not GridCraft's dialogs.
         // Data validation likewise; only one side panel shows at a time.

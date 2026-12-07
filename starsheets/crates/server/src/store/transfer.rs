@@ -627,6 +627,12 @@ impl Store {
     pub fn moves_running(&self) -> Vec<(String, String)> {
         self.open_transfers().filter(|r| s(r, "kind") == "move").map(|r| (s(&r, "src").to_string(), parent_of(s(&r, "target")))).collect()
     }
+    /// Card 177 B4: the folder `path` (a file or folder) is going to while it, or something above
+    /// it, is being moved; `None` when it is not. The file's sharing reply carries this so an open
+    /// editor can pause itself.
+    pub fn moving_to(&self, path: &str) -> Option<String> {
+        self.moves_running().into_iter().find(|(src, _)| inside(path, src)).map(|(_, to)| to)
+    }
     /// For main.rs (sharing changes): the reason `path` is busy, if it is.
     pub fn being_moved(&self, path: &str) -> Option<String> {
         self.not_busy(path).err().map(|b| b.msg)

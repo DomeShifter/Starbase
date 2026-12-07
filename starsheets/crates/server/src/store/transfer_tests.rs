@@ -404,6 +404,23 @@ fn t23_the_item_is_read_only_while_it_moves() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Card 177 B4: an open file inside a moving folder can ask whether it is moving (its sharing reply
+/// carries it); it clears when the move ends.
+#[test]
+fn t23c_a_file_inside_a_moving_folder_knows_it_is_moving() {
+    let (dir, store) = fixture(20);
+    assert_eq!(store.moving_to("A/Big/Plan.xlsx"), None, "nothing moving yet");
+    set(&store, paused());
+    let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
+    assert_eq!(store.moving_to("A/Big/Plan.xlsx").as_deref(), Some("B"));
+    assert_eq!(store.moving_to("A/Big/sub").as_deref(), Some("B"));
+    assert_eq!(store.moving_to("A/Other.txt"), None, "beside it is not moving");
+    let _ = call(&store, "POST", &format!("transfers/{id}/cancel"));
+    wait(&store, &id);
+    assert_eq!(store.moving_to("A/Big/Plan.xlsx"), None, "clears when the move ends");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Card 177 B2: while a big move runs, the list says what is moving and where to, and the server
 /// (not only the screen) refuses every write inside it: saving a file, uploading, a new folder.
 #[test]
