@@ -51,8 +51,8 @@ pub(crate) trait Store {
     fn poll(&self) {}
     /// Opens a listed file: a spreadsheet in Starbase Sheets, a document in Starbase Docs.
     fn open(&self, id: &str, name: &str) -> Result<(), String>;
-    /// Opens a file just made from a template. On the web the new tab asks the server to remove
-    /// it again when closed without a change (`fresh` = the version it was created with).
+    /// Opens a file just made from a template (`fresh` = the version it was created with). The
+    /// file stays even if its tab is closed or refreshed untouched (card 305).
     fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
         self.open(id, name)
     }
@@ -279,11 +279,13 @@ impl Store for ServerStore {
         Ok(())
     }
 
-    fn open_new(&self, id: &str, name: &str, fresh: &str) -> Result<(), String> {
+    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
         if let Some(w) = web_sys::window() {
             // `test` is carried over so a click test can drive the new tab through its test hook.
+            // Card 305: no `fresh`/`was` any more; a new file stays even if closed or refreshed
+            // untouched (James, card 293 Q2), so its tab has nothing to discard.
             let test = w.location().search().ok().and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).is_some_and(|q| q.has("test"));
-            let url = format!("{}&fresh={}&was={}{}", crate::files::file_url(id, name), enc(fresh), enc(name), if test { "&test" } else { "" });
+            let url = format!("{}{}", crate::files::file_url(id, name), if test { "&test" } else { "" });
             let _ = w.open_with_url_and_target(&url, "_blank");
         }
         Ok(())
