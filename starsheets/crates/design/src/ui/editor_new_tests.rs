@@ -40,7 +40,7 @@ fn t23_popup_saves_in_the_open_files_folder_and_says_new_tab() {
     let h = harness(EditorNew::open(NewKind::Spreadsheet, "ann/Home projects", "ann", "tok"));
     h.get_by_label("New spreadsheet");
     h.get_by_label_contains("Home projects");
-    h.get_by_label(NEW_TAB);
+    h.get_by_label(super::new_dialog::NEW_TAB);
     assert_eq!(h.state().n.full_folder(), "ann/Home projects");
 }
 
