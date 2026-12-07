@@ -22,7 +22,7 @@ pub fn pick_dialog<R>(
     body: impl FnOnce(&mut Ui) -> R,
 ) -> PickDialogOut<R> {
     let frame = Frame::new()
-        .fill(look.card)
+        .fill(look.dialog)
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });

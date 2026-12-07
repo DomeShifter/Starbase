@@ -161,7 +161,7 @@ pub fn big_dialog<S>(
     let typing = crate::typing::is_typing(ctx);
     let (rect, narrow) = big_dialog_rect(ctx.content_rect());
     let radius = if narrow { 0 } else { DIALOG_RADIUS };
-    let frame = Frame::new().fill(look.card).inner_margin(Margin::ZERO).corner_radius(CornerRadius::same(radius)).shadow(egui::epaint::Shadow {
+    let frame = Frame::new().fill(look.dialog).inner_margin(Margin::ZERO).corner_radius(CornerRadius::same(radius)).shadow(egui::epaint::Shadow {
         offset: [0, 4],
         blur: 24,
         spread: 0,
@@ -247,7 +247,7 @@ pub fn big_dialog<S>(
 /// index, whether it was dismissed with Escape or a click outside, every button's rect for test hooks).
 pub fn choice_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, labels: &[&str]) -> (Option<usize>, bool, Vec<Rect>) {
     let frame = Frame::new()
-        .fill(look.card)
+        .fill(look.dialog)
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(60) });

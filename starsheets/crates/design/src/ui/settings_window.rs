@@ -49,7 +49,7 @@ pub fn settings_window<R>(ctx: &egui::Context, look: &Look, id: &str, save_enabl
     let screen = ctx.content_rect();
     let height = settings_height(screen.height());
     let frame = Frame::new()
-        .fill(look.card)
+        .fill(look.dialog)
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(super::shadow_of(crate::deep_space::shadow::DIALOG));
