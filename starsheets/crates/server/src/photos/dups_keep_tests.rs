@@ -161,7 +161,8 @@ async fn best_copy_keep_all_and_clear_many() {
 
     // Undo after the kept copy's sidecar changed: every binned copy still comes back.
     std::fs::write(root.join("ann/Z/a.jpg.xmp"), PLACE.replace("51,30.0N", "52,30.0N")).unwrap();
-    let undo_of = |d: &Value| json!({"keep": d["keep"], "etag": d["reply"]["etag"], "keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]});
+    let undo_of =
+        |d: &Value| json!({"keep": d["keep"], "etag": d["reply"]["etag"], "keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]});
     let z_before = std::fs::read(root.join("ann/Z/a.jpg.xmp")).unwrap();
     let undo = json!({"groups": [undo_of(&r.json["done"][0]), undo_of(&r.json["done"][1])]}).to_string();
     let u = send(&app, "POST", "/api/photos/duplicates/undomany", Some("ann"), &[], &undo).await;
@@ -401,7 +402,8 @@ async fn undo_many_takes_out_only_this_batchs_details() {
     assert_eq!(done[0]["reply"]["keep_id"], Value::Null, "nothing added to E1: {}", r.json);
     assert!(done[1]["reply"]["keep_id"].is_string(), "F1 got the place: {}", r.json);
     assert!(root.join("ann/F1/f.jpg.xmp").exists() && !root.join("ann/E2/e.jpg").exists() && !root.join("ann/F2/f.jpg").exists());
-    let undo_of = |d: &Value| json!({"keep": d["keep"], "etag": d["reply"]["etag"], "keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]});
+    let undo_of =
+        |d: &Value| json!({"keep": d["keep"], "etag": d["reply"]["etag"], "keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]});
     let undo = json!({"groups": done.iter().map(undo_of).collect::<Vec<_>>()}).to_string();
     let u = send(&app, "POST", "/api/photos/duplicates/undomany", Some("ann"), &[], &undo).await;
     assert_eq!(u.status, 200, "{}", u.json);
