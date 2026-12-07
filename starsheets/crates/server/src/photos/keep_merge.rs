@@ -775,9 +775,8 @@ pub(super) fn undo_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
         }
     }
     index_back(a, &back_copies);
-    let copies = |say: &str, etag: Value| {
-        json!({"restored": [], "left": [], "say": say, "etag": etag, "unbinned": back_copies, "not_unbinned": not_back})
-    };
+    let copies =
+        |say: &str, etag: Value| json!({"restored": [], "left": [], "say": say, "etag": etag, "unbinned": back_copies, "not_unbinned": not_back});
     let l = match kept_look(a, me, keep, v) {
         Ok(l) => l,
         Err(_) => return Ok((copies(DETAILS_LEFT, Value::Null), None)),

@@ -282,7 +282,8 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
     let l = super::edits::look(a, me, id).map_err(refusal)?;
     let md = l.file.as_ref().and_then(|f| f.metadata().ok()).filter(|m| m.is_file()).ok_or_else(|| "it can't be read any more".to_string())?;
     let path = l.path.clone();
-    let row = service(&a.store).and_then(|svc| svc.with_db(|ix| ix.get(&path).ok().flatten())).ok_or_else(|| "Photos hasn't read it yet".to_string())?;
+    let row =
+        service(&a.store).and_then(|svc| svc.with_db(|ix| ix.get(&path).ok().flatten())).ok_or_else(|| "Photos hasn't read it yet".to_string())?;
     match row.hash {
         Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => Ok(Proven { hash, file: (md.dev(), md.ino()) }),
         _ => Err("it changed since Photos last read it".into()),
