@@ -515,6 +515,9 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 mod batch;
+pub(crate) mod identity;
+#[cfg(test)]
+mod identity_tests;
 mod snap;
 mod transfer;
 #[cfg(test)]
