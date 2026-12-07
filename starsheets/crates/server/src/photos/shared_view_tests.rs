@@ -101,7 +101,7 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
     std::fs::write(s.full(q), jpeg(&halves(50, 30))).unwrap();
     let _ = s.synced_index().unwrap();
     let ids = s.synced_folders().unwrap();
-    let id_of = |p: &str| ids.iter().find(|(_, f)| f == p).unwrap().0.clone();
+    let id_of = |p: &str| ids.iter().find(|(_, f)| *f == p).unwrap().0.clone();
     let (id, link_id) = (id_of("ann/Private/Trip"), id_of("ann/Private/Linked"));
     // Photos lists folders shared by name (a link-only folder stays in Drive only, card 218/246).
     sharing::update(&s, Item::Folder(&id), "ann/Private/Trip", &json!({"people": {"bob": "view"}, "link": "view"}), sharing::Role::Owner).unwrap();
