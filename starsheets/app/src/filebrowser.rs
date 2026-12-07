@@ -12,7 +12,6 @@ use crate::theme;
 const W: f32 = 820.0;
 const ROW: f32 = 36.0;
 const GREEN: Color32 = crate::house::GREEN;
-const SELECTED: Color32 = crate::house::SELECTED;
 
 /// A file (by id) or a folder (by path).
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -234,10 +233,10 @@ impl Browser {
             let last = parts.len() - 1;
             for (i, (label, path)) in parts.into_iter().enumerate() {
                 if i > 0 {
-                    ui.label(RichText::new("›").color(theme::TEXT_DIM));
+                    ui.label(RichText::new("›").color(theme::text_dim()));
                 }
                 let r = ui.add(
-                    egui::Button::new(RichText::new(&label).size(15.0).color(if i == last { theme::TEXT } else { theme::TEXT_DIM })).frame(false),
+                    egui::Button::new(RichText::new(&label).size(15.0).color(if i == last { theme::text() } else { theme::text_dim() })).frame(false),
                 );
                 if dragging && r.contains_pointer() {
                     ui.painter().rect_stroke(r.rect, 4.0, Stroke::new(2.0, GREEN), egui::StrokeKind::Outside);
@@ -298,7 +297,7 @@ impl Browser {
                 Align2::LEFT_CENTER,
                 format!("{label}{arrow}"),
                 FontId::proportional(13.0),
-                theme::TEXT_DIM,
+                theme::text_dim(),
             );
             if resp.clicked() {
                 if self.by_date == date {
@@ -309,13 +308,13 @@ impl Browser {
                 }
             }
         }
-        ui.painter().text(h.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, "Size", FontId::proportional(13.0), theme::TEXT_DIM);
-        ui.painter().hline(h.x_range(), h.bottom(), Stroke::new(1.0, theme::DIVIDER));
+        ui.painter().text(h.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, "Size", FontId::proportional(13.0), theme::text_dim());
+        ui.painter().hline(h.x_range(), h.bottom(), Stroke::new(1.0, theme::divider()));
         let rows = self.rows();
         let mut clicked_empty = true;
         egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && rows.is_empty() {
-                ui.label(RichText::new("Loading…").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Loading…").color(theme::text_dim()));
             } else if rows.is_empty() {
                 ui.label(
                     RichText::new(if searching {
@@ -323,7 +322,7 @@ impl Browser {
                     } else {
                         "This folder is empty. A new spreadsheet saves itself as soon as you type in it."
                     })
-                    .color(theme::TEXT_DIM),
+                    .color(theme::text_dim()),
                 );
             }
             for (i, (item, name, folder, modified, size)) in rows.iter().enumerate() {
@@ -331,9 +330,9 @@ impl Browser {
                 let selected = self.selected.contains(item);
                 let p = ui.painter().clone();
                 if selected {
-                    p.rect_filled(r, 4.0, SELECTED);
+                    p.rect_filled(r, 4.0, theme::look().selected);
                 } else if resp.hovered() {
-                    p.rect_filled(r, 4.0, theme::MENU_HOVER);
+                    p.rect_filled(r, 4.0, theme::menu_hover());
                 }
                 let is_folder = matches!(item, Item::Folder(_));
                 if is_folder && dragging && resp.contains_pointer() && !self.dragging.as_ref().is_some_and(|d| d.contains(item)) {
@@ -347,7 +346,7 @@ impl Browser {
                     img.paint_at(ui, egui::Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(22.0, 22.0)));
                 }
                 let cut = self.clipboard.as_ref().is_some_and(|(c, cut)| *cut && c.contains(item));
-                let colour = if cut { theme::TEXT_DIM } else { theme::TEXT };
+                let colour = if cut { theme::text_dim() } else { theme::text() };
                 // Renaming happens in its own dialog (rename_ui), as in Drive.
                 p.text(
                     r.left_center() + vec2(44.0, if searching && !folder.is_empty() { -7.0 } else { 0.0 }),
@@ -362,7 +361,7 @@ impl Browser {
                         Align2::LEFT_CENTER,
                         format!("in {folder}"),
                         FontId::proportional(11.0),
-                        theme::TEXT_DIM,
+                        theme::text_dim(),
                     );
                 }
                 if *modified > 0 {
@@ -371,11 +370,11 @@ impl Browser {
                         Align2::LEFT_CENTER,
                         crate::files::date_text(*modified),
                         FontId::proportional(13.0),
-                        theme::TEXT_DIM,
+                        theme::text_dim(),
                     );
                 }
                 if let Some(s) = size {
-                    p.text(r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, size_text(*s), FontId::proportional(13.0), theme::TEXT_DIM);
+                    p.text(r.right_center() - vec2(16.0, 0.0), Align2::RIGHT_CENTER, size_text(*s), FontId::proportional(13.0), theme::text_dim());
                 }
                 // Selecting: click, Ctrl+click adds, Shift+click takes a range.
                 if resp.clicked() || resp.secondary_clicked() {
@@ -491,7 +490,7 @@ impl Browser {
         let mut cancel = false;
         let Some((_, text, focus)) = self.renaming.as_mut() else { return };
         crate::house::dialog(ctx, "starsheets_files_rename", 380.0, "Rename", Some(&mut close), |ui| {
-            let te = ui.add_sized(vec2(ui.available_width(), 36.0), crate::house::field(text, crate::house::BODY).text_color(theme::TEXT));
+            let te = ui.add_sized(vec2(ui.available_width(), 36.0), crate::house::field(text, crate::house::BODY).text_color(theme::text()));
             if *focus {
                 te.request_focus();
                 *focus = false;
@@ -668,9 +667,9 @@ impl Browser {
         ui.add_space(6.0);
         egui::ScrollArea::vertical().max_height(400.0).auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && self.bin.is_empty() {
-                ui.label(RichText::new("Loading…").color(theme::TEXT_DIM));
+                ui.label(RichText::new("Loading…").color(theme::text_dim()));
             } else if self.bin.is_empty() {
-                ui.label(RichText::new("The bin is empty.").color(theme::TEXT_DIM));
+                ui.label(RichText::new("The bin is empty.").color(theme::text_dim()));
             }
             for b in self.bin.clone() {
                 let (r, _) = ui.allocate_exact_size(vec2(W - 12.0, ROW), Sense::hover());
@@ -678,14 +677,14 @@ impl Browser {
                 if let Some(img) = crate::icons::icon(if b.folder { "folder_open" } else { "starsheets" }) {
                     img.paint_at(ui, egui::Rect::from_center_size(r.left_center() + vec2(20.0, 0.0), vec2(22.0, 22.0)));
                 }
-                p.text(r.left_center() + vec2(44.0, -7.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::TEXT);
+                p.text(r.left_center() + vec2(44.0, -7.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::text());
                 let from = if parent_of(&b.original).is_empty() { "My files".to_string() } else { parent_of(&b.original).to_string() };
                 p.text(
                     r.left_center() + vec2(44.0, 9.0),
                     Align2::LEFT_CENTER,
                     format!("from {from} · deleted {}", crate::files::date_text(b.deleted)),
                     FontId::proportional(11.0),
-                    theme::TEXT_DIM,
+                    theme::text_dim(),
                 );
                 let restore = egui::Rect::from_min_size(r.right_top() + vec2(-250.0, 4.0), vec2(90.0, ROW - 8.0));
                 let purge = egui::Rect::from_min_size(r.right_top() + vec2(-150.0, 4.0), vec2(140.0, ROW - 8.0));

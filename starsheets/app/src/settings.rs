@@ -379,16 +379,16 @@ fn style_tab(ui: &mut egui::Ui, d: &mut Prefs) {
         Some(_) => house::hex(now),
         None => "Default (pale blue)".to_string(),
     };
-    let field = egui::Button::new(egui::RichText::new(format!("      {shown}")).size(house::BODY).color(crate::theme::TEXT))
-        .right_text(egui::RichText::new("▾").size(house::BODY).color(crate::theme::TEXT_DIM))
+    let field = egui::Button::new(egui::RichText::new(format!("      {shown}")).size(house::BODY).color(crate::theme::text()))
+        .right_text(egui::RichText::new("▾").size(house::BODY).color(crate::theme::text_dim()))
         .fill(egui::Color32::WHITE)
-        .stroke(egui::Stroke::new(1.0, crate::theme::BOX))
+        .stroke(egui::Stroke::new(1.0, crate::theme::edge()))
         .corner_radius(egui::CornerRadius::same(house::FIELD_RADIUS))
         .min_size(egui::vec2(240.0, house::FIELD_HEIGHT));
     let r = ui.add(field);
     let swatch = egui::Rect::from_center_size(r.rect.left_center() + egui::vec2(house::M + 9.0, 0.0), egui::vec2(18.0, 18.0));
     ui.painter().rect_filled(swatch, 4, now);
-    ui.painter().rect_stroke(swatch, 4, egui::Stroke::new(1.0, crate::theme::DIVIDER), egui::StrokeKind::Inside);
+    ui.painter().rect_stroke(swatch, 4, egui::Stroke::new(1.0, crate::theme::divider()), egui::StrokeKind::Inside);
     egui::Popup::menu(&r).id(egui::Id::unique("set_toolbar_colour")).show(|ui| match crate::colourpicker::palette(ui, d.toolbar, false, false) {
         Some(crate::colourpicker::Choice::Colour(c)) => d.toolbar = Some(c),
         Some(crate::colourpicker::Choice::Reset) => d.toolbar = None,

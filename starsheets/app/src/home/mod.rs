@@ -20,6 +20,7 @@ use serde_json::Value as Json;
 use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
+use starbase_design::ui::new_dialog::NewKind;
 
 mod actions;
 mod activity;
@@ -41,6 +42,7 @@ mod kanban_model;
 mod kanban_save;
 mod kanban_spell;
 mod musicbar;
+mod newfile;
 mod notes;
 mod photo_edit;
 mod photos;
@@ -181,6 +183,8 @@ enum Reply {
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
     NewFolder(String),
+    /// `api/new` answered (card 293): the new file's (id, name), or the words for the popup.
+    Made(Result<(String, String), String>),
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
     /// Who has access to the item in Details.
@@ -371,6 +375,8 @@ pub struct Home {
     pending_move: Option<PendingMove>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
+    /// The shared New popup (card 293), open from New, a home pill or `?new=`.
+    new_popup: Option<newfile::NewPopup>,
     thumbs: HashMap<String, (String, Thumb)>,
     fetching: usize,
     /// "View as photos" (photos.rs, viewer.rs).
@@ -542,16 +548,18 @@ pub(super) const SEARCH_SHOWN: usize = 300;
 /// How long the search box must be still (ms) before the server is asked which files hold the words.
 const TEXT_ASK_MS: f64 = 250.0;
 
-#[cfg(target_arch = "wasm32")]
-fn query(name: &str) -> Option<String> {
-    let search = web_sys::window()?.location().search().ok()?;
-    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
-}
-
 /// Whether this page should be the home screen: no file, new spreadsheet or folder asked for.
 #[cfg(target_arch = "wasm32")]
 pub fn wanted() -> bool {
-    query("file").is_none() && query("new").is_none() && query("folder").is_none()
+    web_sys::window().and_then(|w| w.location().search().ok()).is_none_or(|s| wanted_for(&s))
+}
+
+/// `wanted` for an address: `?new=doc|sheet|slides` is the Drive's New popup (card 293), so still home;
+/// any other `new=` (the old `?new=1`) is a new spreadsheet.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn wanted_for(search: &str) -> bool {
+    use crate::store::param;
+    param(search, "file").is_none() && param(search, "folder").is_none() && param(search, "new").is_none_or(|k| newfile::kind_of(&k).is_some())
 }
 
 fn call(
@@ -1187,13 +1195,6 @@ impl Home {
         format!("api/zip?files={}&folders={}", enc(&files.join(",")), enc(&folders.join("\n")))
     }
 
-    /// A new spreadsheet or document in `folder` (it opens in its own tab or window).
-    fn new_file(&mut self, folder: &str, document: bool) {
-        if let Err(e) = self.store.new_file(folder, document) {
-            self.error = Some(e);
-        }
-    }
-
     /// Goes somewhere, remembering where you were for Back.
     fn navigate(&mut self, v: View) {
         if self.view.as_ref() == Some(&v) {
@@ -1824,6 +1825,7 @@ impl Home {
                 let folder = self.open_dir.clone().unwrap_or_else(|| self.space.clone());
                 templates::open(ctx, &folder);
             }
+            self.start_new(ctx);
             self.photos.boot(&self.store);
             self.refresh(ctx);
         }
@@ -1896,6 +1898,7 @@ impl Home {
                         self.photos.list(ctx, &self.store, &f);
                     }
                 }
+                Reply::Made(made) => self.new_made(made),
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
@@ -2181,6 +2184,7 @@ impl Home {
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.commands_ui(&ctx);
         self.templates_ui(&ctx);
+        self.new_popup_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
         egui::Panel::top("home_top")
