@@ -460,17 +460,23 @@ mod tests {
         assert_eq!(live.len(), 1, "one public link");
         let of = |u: &auth::User, f: &str| sharing::Access::new(&s, true, Some(u)).my_file_share(f, live.contains(f));
 
-        // Every kind of share, as its owner sees it.
+        // Every kind of share, as its owner sees it (new shares carry the day they were made, card 237).
+        let d = crate::publiclink::day_of(crate::store::now());
         assert_eq!(
             of(&ann, &plan),
-            Some(json!({"people": [{"username": "bob", "role": "edit"}, {"username": "boss", "role": "view"}], "link": "none", "public": false}))
+            Some(
+                json!({"people": [{"username": "bob", "role": "edit", "since": d}, {"username": "boss", "role": "view", "since": d}], "link": "none", "public": false})
+            )
         );
-        assert_eq!(of(&ann, &linked), Some(json!({"people": [], "link": "comment", "public": false})));
+        assert_eq!(of(&ann, &linked), Some(json!({"people": [], "link": "comment", "public": false, "link_since": d})));
         assert_eq!(of(&ann, &public), Some(json!({"people": [], "link": "none", "public": true})));
         assert_eq!(of(&ann, &private), None, "not shared");
         assert_eq!(of(&ann, &q1), None, "shared WITH me is not my share");
         let folder = |u: &auth::User, p: &str| sharing::Access::new(&s, true, Some(u)).my_folder_share(p);
-        assert_eq!(folder(&ann, "ann/Team"), Some(json!({"people": [{"username": "bob", "role": "view"}], "link": "none", "public": false})));
+        assert_eq!(
+            folder(&ann, "ann/Team"),
+            Some(json!({"people": [{"username": "bob", "role": "view", "since": d}], "link": "none", "public": false}))
+        );
         assert_eq!(folder(&ann, "ann"), None);
 
         // Nobody else gets them: not the person it's shared with, not the server's owner.

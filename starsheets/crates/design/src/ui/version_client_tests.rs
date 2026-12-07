@@ -175,3 +175,13 @@ fn the_size_of_each_version_is_read() {
     let l = Listing::parse(&json!({"current": {"saved": 5, "size": 3}, "versions": [{"v": "a", "saved": 3, "size": 2048}]}));
     assert_eq!(l.versions.iter().map(|v| v.size).collect::<Vec<_>>(), vec![3, 2048]);
 }
+
+#[test]
+fn a_server_day_reads_as_day_and_month() {
+    assert_eq!(iso_day_words_at("2026-12-04", 2026), "4 Dec");
+    assert_eq!(iso_day_words_at("2026-01-31", 2026), "31 Jan");
+    assert_eq!(iso_day_words_at("2025-06-09", 2026), "9 Jun 2025");
+    for bad in ["", "soon", "2026-13-01", "2026-12", "2026-12-04-1", "2026-00-10", "2026-05-40"] {
+        assert_eq!(iso_day_words_at(bad, 2026), "", "{bad:?} shows nothing");
+    }
+}
