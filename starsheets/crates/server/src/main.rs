@@ -32,6 +32,7 @@ mod listcache;
 mod live;
 mod log;
 mod mounts;
+mod newfile;
 mod oidc;
 mod photos;
 mod playable;
@@ -2760,6 +2761,10 @@ async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) 
 /// Every request but the live WebSocket. Whatever can change the Drive's file list tells the
 /// list cache once it is done (listcache.rs).
 async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
+    // A new file from the "New" popup (card 293): made through the upload path below.
+    if req.method() == Method::POST && req.uri().path() == "/api/new" {
+        return newfile::handle(app, req).await;
+    }
     let parts: Vec<String> = req.uri().path().split('/').filter(|x| !x.is_empty()).map(str::to_string).collect();
     let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
     let out = handle_inner(State(app), req).await;
@@ -2777,6 +2782,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let (parts, body) = req.into_parts();
     let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
     let peer = guard::peer(&parts.extensions);
+    // The inner upload of `api/new`: the server's own content (newfile.rs).
+    let made_here = parts.extensions.get::<newfile::MadeHere>().is_some();
     let ask = Ask { ip: guard::client_ip(peer, &headers, guard::config()), secure: guard::secure(peer, &headers, guard::config()) };
     let path = uri.path().to_string();
     if path == "/healthz" {
@@ -3045,11 +3052,12 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let replaced = ((m == "PUT" && p.len() == 2 && p[0] == "files") || restored).then(|| p[1].clone());
     // A file uploaded from this computer, or a copy, came from outside: its external content
     // stays blocked for the person who brought it in until they allow it.
-    let from_outside = (m == "POST"
-        && ((p.len() == 1 && p[0] == "files" && (q.get("as_is").is_some_and(|v| v == "1") || q.get("imported").is_some_and(|v| v == "1")))
-            || (p.len() == 3 && p[0] == "files" && p[2] == "copy")))
-        // The last piece of an upload in pieces (card 193): a file from outside, as an upload.
-        || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads");
+    let from_outside = !made_here
+        && ((m == "POST"
+            && ((p.len() == 1 && p[0] == "files" && (q.get("as_is").is_some_and(|v| v == "1") || q.get("imported").is_some_and(|v| v == "1")))
+                || (p.len() == 3 && p[0] == "files" && p[2] == "copy")))
+            // The last piece of an upload in pieces (card 193): a file from outside, as an upload.
+            || (m == "PUT" && p.len() == 3 && p[0] == "files" && p[1] == "uploads"));
     let (m2, p2) = (m.clone(), p.clone());
     let act_q = q.clone();
     let app2 = app.clone();
