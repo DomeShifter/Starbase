@@ -524,7 +524,8 @@ impl Home {
 
     /// The top places of Move to… / Copy to…: (folder path, label). Your files, folders shared
     /// with you that you can edit, and for the server's owner everyone's.
-    fn move_places(&self) -> Vec<(String, String)> {
+    // pub(crate): the shared-path kittests read the list the dialog shows.
+    pub(crate) fn move_places(&self) -> Vec<(String, String)> {
         let mut tops: Vec<(String, String)> = self.mine_root().map(|root| (root.to_string(), "My files".into())).into_iter().collect();
         for t in &self.shared_folders {
             if self.folder(t).is_some_and(|f| may_edit(&f.role)) {
