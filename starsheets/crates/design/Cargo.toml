@@ -11,6 +11,8 @@ publish = false
 # No egui and no app code: colours are plain 0xRRGGBB numbers, so Sheets (this workspace), Docs and
 # Slides (by path) can all use it whatever egui build they link. Each app turns them into Color32.
 [dependencies]
+# The editors' New popup (card 293) offers the real template list.
+starbase-templates = { path = "../templates" }
 egui = { workspace = true, optional = true }
 starbase-savestate = { path = "../savestate", optional = true }
 # Card notes (`note`, card #171): Markdown parsing of a line's inline text. Off by default so Docs and
@@ -34,8 +36,6 @@ wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
 web-sys = { version = "0.3", features = ["Window", "Document", "Element", "Storage", "EventTarget", "KeyboardEvent", "Location", "MediaQueryList", "Request", "RequestInit", "RequestCredentials", "Response"] }
 log = { workspace = true }
-# The editors' New popup (card 293) offers the real template list.
-starbase-templates = { path = "../templates" }
 
 # Native click tests of the menu pieces in `ui` (accessibility tree, no GPU).
 [dev-dependencies]
