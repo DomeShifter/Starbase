@@ -216,21 +216,11 @@ fn app() -> gridcraft_ui_egui::SheetApp {
 
 /// Renders one surface in both looks; it must draw its words (0 measured = fail) and every one
 /// must pass.
-fn check(name: &str, must_show: &str, show: impl FnMut(&mut gridcraft_ui_egui::SheetApp, &mut egui::Ui, bool)) {
-    check_on(name, must_show, None, show);
-}
-
-fn check_on(
-    name: &str,
-    must_show: &str,
-    base: Option<Color32>,
-    mut show: impl FnMut(&mut gridcraft_ui_egui::SheetApp, &mut egui::Ui, bool),
-) -> Vec<Vec<(String, f32, Color32, Color32)>> {
-    let mut all = Vec::new();
+fn check(name: &str, must_show: &str, mut show: impl FnMut(&mut gridcraft_ui_egui::SheetApp, &mut egui::Ui, bool)) {
     for dark in [false, true] {
         let mut a = app();
         let mut first = true;
-        let pairs = render_on(dark, base, |ui| {
+        let pairs = render(dark, |ui| {
             show(&mut a, ui, first);
             first = false;
         });
@@ -244,9 +234,7 @@ fn check_on(
             eprintln!("panicked FAINT {name} dark={dark}: {}", f.join(" || "));
         }
         assert!(f.is_empty(), "{name} dark={dark}: {} of {} texts too faint:\n{}", f.len(), pairs.len(), f.join("\n"));
-        all.push(pairs);
     }
-    all
 }
 
 #[test]
@@ -300,18 +288,30 @@ fn shortcuts_dialog_reads_in_both_looks() {
 /// white in both looks, so its button, number box and words must read on white.
 #[test]
 fn add_rows_line_below_the_last_row_reads_in_both_looks() {
-    // The line sits on the sheet's white, which is not an opaque rect shape: measure on white.
-    let all = check_on("add rows line", "more rows at the bottom", Some(Color32::WHITE), |app, ui, first| {
-        if first {
-            app.session.execute("home.deleteRows", serde_json::json!({"rows": "21:2000"})).unwrap();
-        }
-        app.ui(ui);
-    });
-    // The number box must be a light box too (a dark box with white text on the white sheet was
-    // what the browser showed while the meter, measuring on the dark panel, said fine).
-    for pairs in all {
-        let n = pairs.iter().find(|p| p.0 == "1000").expect("the number box shows 1000");
-        assert!(ratio(n.3, Color32::WHITE) < 1.5, "number box fill {:?} is not light", n.3);
+    for dark in [false, true] {
+        let mut a = app();
+        let mut first = true;
+        // Measured on white: the sheet's cells are not an opaque rect shape, so the generic meter
+        // would measure this line on the dark panel (the blind spot that hid the real bug).
+        let pairs = render_on(dark, Some(Color32::WHITE), |ui| {
+            if first {
+                a.session.execute("home.deleteRows", serde_json::json!({"rows": "21:2000"})).unwrap();
+                first = false;
+            }
+            a.ui(ui);
+        });
+        let line: Vec<_> = pairs.iter().filter(|p| ["Add", "1000", "more rows at the bottom"].contains(&p.0.as_str())).cloned().collect();
+        assert_eq!(
+            line.len(),
+            3,
+            "dark={dark}: the add-rows line draws Add, 1000 and its words; saw {:?}",
+            pairs.iter().map(|p| &p.0).collect::<Vec<_>>()
+        );
+        let f = failures(&line);
+        assert!(f.is_empty(), "dark={dark}: add-rows line unreadable:\n{}", f.join("\n"));
+        // The number box is a light box on the white sheet, not a dark one with white text.
+        let n = line.iter().find(|p| p.0 == "1000").unwrap();
+        assert!(ratio(n.3, Color32::WHITE) < 1.5, "dark={dark}: number box fill {:?} is not light", n.3);
     }
 }
 
