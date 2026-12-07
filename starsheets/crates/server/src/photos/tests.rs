@@ -651,6 +651,8 @@ mod people_merge_tests;
 mod people_page_tests;
 #[path = "people_tests.rs"]
 mod people_tests;
+#[path = "people_progress_tests.rs"]
+mod people_progress_tests;
 #[path = "perf257_tests.rs"]
 mod perf257_tests;
 #[path = "progress_route_tests.rs"]
