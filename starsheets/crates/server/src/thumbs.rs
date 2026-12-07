@@ -82,6 +82,17 @@ pub fn cached_look(store: &Store, file: &str, version: &str, dark: bool) -> Opti
     (std::fs::read_to_string(d.join(ver)).ok()?.trim() == format!("{DRAW_TAG}/{version}")).then(|| std::fs::read(d.join(png)).ok()).flatten()
 }
 
+/// The kept light or dark picture of `file` whatever version it shows, with that version: a
+/// document's old picture stays in Drive until the new one arrives (card 266), instead of the
+/// generic icon.
+pub fn stale_look(store: &Store, file: &str, dark: bool) -> Option<(Vec<u8>, String)> {
+    let d = dir(store);
+    let (png, ver) = names(file, dark);
+    let tag = std::fs::read_to_string(d.join(ver)).ok()?;
+    let version = tag.trim().strip_prefix(&format!("{DRAW_TAG}/"))?.to_string();
+    Some((std::fs::read(d.join(png)).ok()?, version))
+}
+
 /// Keeps a picture of `file` at `version`.
 pub fn keep(store: &Store, file: &str, version: &str, png: &[u8]) -> std::io::Result<()> {
     keep_look(store, file, version, png, false)
@@ -358,8 +369,13 @@ mod tests {
         let dark = png(4, 2);
         assert_eq!(super::take(&store, Role::Edit, "d1", "Letter.docx", &v, &dark, true).err().map(|b| b.code), None);
         assert_eq!(super::cached_look(&store, "d1", &v, true), Some(dark));
-        assert_eq!(super::cached(&store, "d1", &v), Some(pic), "light picture untouched");
+        assert_eq!(super::cached(&store, "d1", &v), Some(pic.clone()), "light picture untouched");
+        // Card 266: after a newer save the old picture is still there to show (stale), until the
+        // new one is sent.
+        assert_eq!(super::stale_look(&store, "d1", false), Some((pic.clone(), v.clone())));
+        assert_eq!(super::cached(&store, "d1", "9-9"), None, "not fresh for another version");
         super::forget(&store, "d1");
+        assert_eq!(super::stale_look(&store, "d1", false), None, "nothing kept, nothing stale");
         assert_eq!((super::cached(&store, "d1", &v), super::cached_look(&store, "d1", &v, true)), (None, None));
         assert_eq!(super::png_size(&png(3, 7)), Ok((3, 7)));
         let _ = std::fs::remove_dir_all(&dir);

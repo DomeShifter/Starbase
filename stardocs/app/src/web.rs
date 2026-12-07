@@ -45,6 +45,9 @@ pub fn start() {
         {
             log::error!("no unsaved-changes guard: {e}");
         }
+        if let Err(e) = send_preview_on_leave() {
+            log::error!("no preview send on leaving: {e}");
+        }
         if let Err(e) = keep_app_shortcuts() {
             log::error!("browser shortcuts not held back: {e}");
         }
@@ -694,6 +697,25 @@ fn guard_unload(dirty: Rc<Cell<bool>>, saves: AsyncSaves) -> Result<(), String> 
     window.add_event_listener_with_callback("beforeunload", on_unload.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
     // The listener lives as long as the page.
     on_unload.forget();
+    Ok(())
+}
+
+/// Leaving the page (tab closed, back to Drive) or hiding it sends a preview picture that is
+/// still waiting for its 30 s, so Drive never keeps the generic icon after a quick edit (card 266).
+fn send_preview_on_leave() -> Result<(), String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let on_hide = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(crate::server::flush_thumb);
+    window.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
+    on_hide.forget();
+    let on_change = wasm_bindgen::closure::Closure::<dyn FnMut()>::new(|| {
+        if web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden()) {
+            crate::server::flush_thumb();
+        }
+    });
+    if let Some(doc) = window.document() {
+        doc.add_event_listener_with_callback("visibilitychange", on_change.as_ref().unchecked_ref()).map_err(|e| format!("{e:?}"))?;
+    }
+    on_change.forget();
     Ok(())
 }
 

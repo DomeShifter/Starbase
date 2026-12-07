@@ -41,12 +41,61 @@ const RETRY_MS: f64 = 15_000.0;
 /// The name a new presentation gets (the server makes it free: "… (2).pptx").
 /// The home screen's preview picture: the first slide, this wide (the server takes up to 1440 x 960).
 const THUMB_W: f64 = 720.0;
-/// At most one new picture this often while someone keeps editing (milliseconds).
-const THUMB_MS: f64 = 30_000.0;
 pub const NEW_NAME: &str = "Untitled presentation.pptx";
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
+}
+
+/// The page is being left (tab closed or hidden, back to Drive): a preview picture still waiting
+/// for its 30 s is sent now (card 266). Nothing waiting, or its picture not drawn: nothing sent.
+pub fn flush_thumb() {
+    let state = CURRENT.with(|c| c.borrow().clone());
+    let Some(state) = state else { return };
+    let id = {
+        let s = state.borrow();
+        let saved = !(s.busy || s.waiting.is_some() || s.retry.is_some() || s.dirty);
+        if s.view_only || !saved || !s.thumb_hold.as_ref().is_some_and(|h| h.0 == s.version) {
+            return;
+        }
+        s.id.clone()
+    };
+    if let Some(id) = id
+        && state.borrow_mut().thumb.take(now(), true)
+    {
+        send_held_state(&state, &id);
+    }
+}
+
+/// Sends the kept picture (the version it was drawn for is in the address).
+fn send_held_state(state: &Rc<RefCell<State>>, id: &str) {
+    let Some((version, png)) = state.borrow().thumb_hold.clone() else { return };
+    let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
+    wasm_bindgen_futures::spawn_local(async move {
+        // 409: a newer save got there first; its own picture follows.
+        match put_kept(&url, &png).await {
+            Ok(200 | 409) => {}
+            Ok(code) => log::warn!("preview picture not kept: status {code}"),
+            Err(e) => log::warn!("preview picture not sent: {e}"),
+        }
+    });
+}
+
+/// A preview picture's PUT; `keepalive` lets the browser finish it while the page is being left.
+async fn put_kept(url: &str, png: &[u8]) -> Result<u16, String> {
+    let init = web_sys::RequestInit::new();
+    init.set_method("PUT");
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &true.into());
+    init.set_body(&js_sys::Uint8Array::from(png).into());
+    let req = web_sys::Request::new_with_str_and_init(url, &init).map_err(|e| format!("{e:?}"))?;
+    let window = web_sys::window().ok_or("no window")?;
+    let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_request(&req))
+        .await
+        .map_err(|_| "the network request failed".to_string())?
+        .dyn_into()
+        .map_err(|_| "bad reply")?;
+    Ok(resp.status())
 }
 
 /// Whether something is not on the server yet: a save on its way, waiting, or one that failed.
@@ -94,8 +143,10 @@ struct State {
     /// Files read from the server, waiting to open in the app on the next frame.
     opened: Vec<(String, Vec<u8>)>,
     /// When the first-slide preview picture is due (ms), and when the last one went.
-    thumb_due: Option<f64>,
-    thumb_last: f64,
+    thumb: starbase_design::thumb::ThumbPlan,
+    /// The picture drawn for the saved version, kept so leaving the page can send it without a
+    /// frame (card 266).
+    thumb_hold: Option<(String, Vec<u8>)>,
 }
 
 #[derive(Clone)]
@@ -185,22 +236,22 @@ impl Link {
         let url = api(&format!("api/files/{id}/thumb"));
         wasm_bindgen_futures::spawn_local(async move {
             if let Ok((404, ..)) = fetch("GET", &url, None, None).await {
-                link.state.borrow_mut().thumb_due = Some(now());
+                link.state.borrow_mut().thumb.ask_now(now());
                 link.ctx.request_repaint();
             }
         });
     }
 
-    /// Sends the preview picture (the first slide) once it is due and everything is saved, drawn
-    /// from what is open, which then matches the version the server has.
+    /// Draws the preview picture (the first slide) once everything is saved (from what is open,
+    /// which then matches the version the server has) and sends it once it is due. A picture still
+    /// waiting when the page is left goes at once ([`flush_thumb`]).
     fn maybe_thumb(&self, app: &SlideApp, ctx: &egui::Context, t: f64) {
         let (id, version) = {
             let s = self.state.borrow();
-            let Some(due) = s.thumb_due else { return };
-            if s.view_only {
+            if !s.thumb.pending() || s.view_only {
                 return;
             }
-            if due > t || s.busy || s.waiting.is_some() || s.retry.is_some() || s.dirty {
+            if s.busy || s.waiting.is_some() || s.retry.is_some() || s.dirty {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
                 return;
             }
@@ -209,29 +260,23 @@ impl Link {
                 _ => return,
             }
         };
-        {
-            let mut s = self.state.borrow_mut();
-            s.thumb_due = None;
-            s.thumb_last = t;
-        }
-        let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
-        if doc.slides.is_empty() {
-            return;
-        }
-        let scale = THUMB_W / doc.slide_size.width.max(1.0);
-        let png = deckcraft_render::render_slide(&doc, 0, &deckcraft_render::RenderOpts { scale, ..Default::default() }).to_png();
-        if png.is_empty() {
-            return;
-        }
-        let url = api(&format!("api/files/{id}/thumb?version={}", enc(&version)));
-        wasm_bindgen_futures::spawn_local(async move {
-            // 409: a newer save got there first; its own picture follows.
-            match fetch("PUT", &url, None, Some(&png)).await {
-                Ok((200 | 409, ..)) => {}
-                Ok((code, _, body)) => log::warn!("preview picture not kept: {}", reason(code, &body)),
-                Err(e) => log::warn!("preview picture not sent: {e}"),
+        if self.state.borrow().thumb_hold.as_ref().is_none_or(|h| h.0 != version) {
+            let Some(doc) = app.session.active().map(|d| d.doc.clone()) else { return };
+            if doc.slides.is_empty() {
+                return;
             }
-        });
+            let scale = THUMB_W / doc.slide_size.width.max(1.0);
+            let png = deckcraft_render::render_slide(&doc, 0, &deckcraft_render::RenderOpts { scale, ..Default::default() }).to_png();
+            if png.is_empty() {
+                return;
+            }
+            self.state.borrow_mut().thumb_hold = Some((version, png));
+        }
+        if self.state.borrow_mut().thumb.take(t, false) {
+            send_held_state(&self.state, &id);
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
     }
 
     /// Saves go to the server as .pptx; exports still download (`download` stays the browser's).
@@ -539,7 +584,7 @@ impl Link {
                 let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("?file={id}")));
             }
         }
-        s.thumb_due = Some((s.thumb_last + THUMB_MS).max(now()));
+        s.thumb.after_save(now());
         if let Saved::Failed(_) = s.saved {
             s.saved = Saved::Saving;
         }
