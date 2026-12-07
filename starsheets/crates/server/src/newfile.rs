@@ -24,6 +24,9 @@ const KEEP: Duration = Duration::from_secs(600);
 const PER_USER: usize = 64;
 /// The longest name (before the ending), in characters.
 const MAX_NAME: usize = 200;
+/// A file name on disk holds at most 255 bytes: leave room for the ending and a " (2)" number,
+/// so 200 accented letters (2 bytes each) are refused with the same words, not a failed write.
+const MAX_BYTES: usize = 240;
 /// How long a second request with a token waits for the first one to finish.
 const WAIT: Duration = Duration::from_secs(60);
 
@@ -82,7 +85,7 @@ pub(crate) fn name_problem(name: &str) -> Option<&'static str> {
         Some("Type a name")
     } else if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
         Some("A name can't contain / or \\")
-    } else if name.chars().count() > MAX_NAME {
+    } else if name.chars().count() > MAX_NAME || name.len() > MAX_BYTES {
         Some("That name is too long (200 characters at most)")
     } else {
         None

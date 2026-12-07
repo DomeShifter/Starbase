@@ -9,6 +9,7 @@ fn enc(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn new(app: &Shared, ip: &str, who: &str, kind: &str, name: &str, folder: &str, template: &str, token: &str) -> Got {
     let mut uri = format!("/api/new?kind={kind}&name={}&token={token}", enc(name));
     if !folder.is_empty() {
@@ -26,9 +27,11 @@ fn owner(app: &Shared) -> String {
 
 /// The names in a folder's listing.
 async fn names(app: &Shared, ip: &str, who: &str, folder: &str) -> Vec<String> {
-    let l = send(app, ip, "GET", &format!("/api/files?folder={}", enc(folder)), who, &[], vec![]).await;
+    let l = send(app, ip, "GET", "/api/files", who, &[], vec![]).await;
     assert_eq!(l.status, 200, "{}", l.json);
-    l.json["files"].as_array().unwrap().iter().filter_map(|f| f["name"].as_str().map(str::to_string)).collect()
+    let list = l.json.get("files").cloned().unwrap_or(l.json);
+    let here = |f: &&Value| f["folder"].as_str() == Some(folder);
+    list.as_array().unwrap().iter().filter(here).filter_map(|f| f["name"].as_str().map(str::to_string)).collect()
 }
 
 async fn bytes_of(app: &Shared, ip: &str, who: &str, id: &str) -> Vec<u8> {
@@ -49,7 +52,8 @@ async fn user(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
 async fn each_kind_makes_a_blank_file_in_the_folder() {
     let (app, ip, boss) = owned().await;
     let home = owner(&app);
-    for (i, (kind, ext)) in [("doc", "docx"), ("sheet", "xlsx"), ("slides", "pptx"), ("board", "kanban"), ("notes", "notes")].into_iter().enumerate() {
+    let kinds = [("doc", "docx"), ("sheet", "xlsx"), ("slides", "pptx"), ("board", "kanban"), ("notes", "notes")];
+    for (i, (kind, ext)) in kinds.into_iter().enumerate() {
         let g = new(&app, &ip, &boss, kind, "  Garden jobs ", &home, "", &format!("t{i}")).await;
         assert_eq!(g.status, 201, "{kind}: {}", g.json);
         let name = format!("Garden jobs.{ext}");
@@ -122,8 +126,12 @@ async fn bad_asks_are_refused() {
             assert_eq!(g.json["error"].as_str(), Some(w));
         }
     }
-    assert_eq!(new(&app, &ip, &boss, "doc", "Plan", &home, "", "t10").await.status, 201, "the 200-character rule counts characters, a good name passes");
-    assert_eq!(new(&app, &ip, &boss, "doc", &"é".repeat(200), &home, "", "t11").await.status, 201, "200 characters is allowed");
+    let good = new(&app, &ip, &boss, "doc", "Plan", &home, "", "t10").await.status;
+    assert_eq!(good, 201, "the 200-character rule counts characters, a good name passes");
+    let long = new(&app, &ip, &boss, "doc", &"a".repeat(200), &home, "", "t11").await.status;
+    assert_eq!(long, 201, "200 characters is allowed");
+    let wide = new(&app, &ip, &boss, "doc", &"é".repeat(200), &home, "", "t13").await;
+    assert_eq!((wide.status, wide.json["error"].as_str()), (400, Some("That name is too long (200 characters at most)")), "too long for the disk");
     assert_eq!(names(&app, &ip, &boss, &home).await.len(), 2, "only the two good ones were made");
     assert_eq!(new(&app, &ip, "", "doc", "Plan", &home, "", "t12").await.status, 401);
 }
