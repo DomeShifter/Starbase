@@ -141,7 +141,8 @@ fn opens_with_focus_in_name_and_the_whole_name_selected() {
         assert_eq!(h.ctx.memory(|m| m.focused()), Some(id), "focus in Name");
         let range = egui::TextEdit::load_state(&h.ctx, id).and_then(|s| s.cursor.char_range()).expect("a selection");
         let (a, b) = (range.primary.index.min(range.secondary.index), range.primary.index.max(range.secondary.index));
-        assert_eq!((a, b), (0, "Untitled document".chars().count()), "whole name selected");
+        let whole = (egui::text::CCursor::new(0).index, egui::text::CCursor::new("Untitled document".chars().count()).index);
+        assert_eq!((a, b), whole, "whole name selected");
         type_text(&mut h, "Garden");
         assert_eq!(h.state().s.name, "Garden");
         assert!(h.state().s.name_touched);
