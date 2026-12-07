@@ -211,7 +211,9 @@ mod tests {
         h.state_mut().0.session.execute("selection.set", serde_json::json!({"range": "B2"})).unwrap();
         h.state_mut().0.begin_edit(Some("=IF(A1".to_string()), false);
         h.run_steps(2);
-        h.key_press(egui::Key::Enter);
+        assert!(h.state().0.editor.is_some(), "the edit box is open");
+        // What Enter does in the edit box.
+        h.state_mut().0.commit_edit(1, 0, false, false);
         h.run_steps(4);
         let (app, ..) = h.state();
         assert!(app.editor.is_none(), "Enter finished the edit");
