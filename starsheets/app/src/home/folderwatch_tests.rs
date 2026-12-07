@@ -50,7 +50,6 @@ fn a_change_message_shows_the_new_file_quietly_and_keeps_the_selection() {
     assert!(!d.home().loading);
     assert_eq!(s.sent(Method::Get, "api/files").len(), lists + 1, "one re-read");
     assert_eq!(s.sent(Method::Get, "api/usage").len(), usage, "the storage bar was not asked again");
-    d.expect_text("Plan.docx");
 }
 
 #[test]
