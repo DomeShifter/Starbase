@@ -5356,6 +5356,15 @@ mod tests {
             let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
+        // Baseline: the same list with no job running. A busy build machine slows every request, so
+        // the bound below scales with how slow this machine is right now (a fixed 1.5 s bound failed
+        // at 1.6 s under load on unrelated branches). A list blocked for the whole job still fails.
+        let mut baseline = std::time::Duration::ZERO;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            baseline = baseline.max(t.elapsed());
+        }
         let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
         assert_eq!(started.status, 202, "{}", started.json);
         let job = started.json["job"].as_str().unwrap().to_string();
@@ -5373,7 +5382,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(during >= 2, "the list was asked while the job ran ({during} times)");
-        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+        let bound = std::time::Duration::from_millis(1500).max(baseline * 8);
+        assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
     }
 
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
