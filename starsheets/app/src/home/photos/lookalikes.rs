@@ -191,6 +191,8 @@ impl Looks {
         self.hidden = v["hidden"].as_array().into_iter().flatten().map(parse).collect();
     }
 
+    /// Space the loaded groups free (the page line uses the server's total; kept for the test hook).
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn free(&self) -> u64 {
         self.groups.iter().map(LGroup::free).sum()
     }
