@@ -51,13 +51,45 @@ enum Step {
     Start,
     /// Send the piece at this offset of this upload.
     Piece(String, u64),
+    /// Before adding at this offset, send these ranges of the bytes the server already holds
+    /// again (the server named them and compares them with its part; card 193 S4 review).
+    Check(String, u64, Vec<[u64; 2]>),
     /// Delete the server's part (it did not match), then start again from 0.
     Drop(String),
 }
 
-/// The key the server finds a file's upload by again (also after a reload): folder, name, size.
-pub(in crate::home) fn key_of(folder: &str, name: &str, size: u64) -> String {
-    format!("{folder}/{name}:{size}")
+/// The key the server finds a file's upload by again (also after a reload): folder, name, size
+/// and the file's last-modified time (James, card 193 Q2: "the same file" = all of these; 0 where
+/// the browser or system did not give one). A key is only ever resumed in its own folder.
+pub(in crate::home) fn key_of(folder: &str, name: &str, size: u64, modified: u64) -> String {
+    format!("{folder}/{name}:{size}:{modified}")
+}
+
+thread_local! {
+    /// Last-modified times (ms since 1970) of picked or dropped files, by name and size: the
+    /// pickers hand over only name + bytes, so they note the time here ([`note_modified`]).
+    static MODIFIED: std::cell::RefCell<std::collections::HashMap<(String, u64), u64>> = Default::default();
+}
+
+/// A picker or a drop notes a file's last-modified time (ms) before handing its bytes over.
+pub(crate) fn note_modified(name: &str, size: u64, ms: u64) {
+    MODIFIED.with(|m| m.borrow_mut().insert((name.to_string(), size), ms));
+}
+
+fn modified_of(name: &str, size: u64) -> u64 {
+    MODIFIED.with(|m| m.borrow().get(&(name.to_string(), size)).copied().unwrap_or(0))
+}
+
+/// This page's own name for itself: the server lets only the tab that claimed a part add to it.
+fn new_tab() -> String {
+    #[cfg(target_arch = "wasm32")]
+    let n = (js_sys::Math::random() * 2f64.powi(52)) as u64 ^ (js_sys::Date::now() as u64).rotate_left(40);
+    #[cfg(not(target_arch = "wasm32"))]
+    let n = {
+        use std::hash::{BuildHasher, Hasher};
+        std::collections::hash_map::RandomState::new().build_hasher().finish()
+    };
+    format!("{n:016x}")
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +150,8 @@ pub(in crate::home) struct UploadBatch {
     want_pick: bool,
     /// Piece size (tests use a small one).
     chunk: usize,
+    /// This page's name for the server ([`new_tab`]; empty in tests that send by hand).
+    tab: String,
 }
 
 impl UploadBatch {
@@ -138,18 +172,19 @@ impl UploadBatch {
             self.refused.push(name);
             return;
         }
-        let key = key_of(folder, &name, size);
-        if let Some(u) = self
-            .items
-            .iter_mut()
-            .find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && (u.key == key || (u.name == name && u.size == size)))
-        {
+        let key = key_of(folder, &name, size, modified_of(&name, size));
+        // Only the same key (same folder, name, size and date) carries a waiting upload on.
+        if let Some(u) = self.items.iter_mut().find(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key == key) {
             u.bytes = bytes;
             u.status = Status::Waiting;
             u.step = Step::Start;
             (u.tries, u.retry_at, u.restarts) = (0, 0.0, 0);
             return;
         }
+        // The same name and size in that folder with another date: the file changed, so it quietly
+        // starts again from 0 and the old part goes (James, card 193 Q2).
+        let same_but_date = format!("{folder}/{name}:{size}:");
+        self.drop_where(|u| u.status == Status::WaitingToResume && u.bytes.is_none() && u.key.starts_with(&same_but_date) && u.key != key);
         let id = self.next_id;
         self.next_id += 1;
         let step = if size <= self.piece() as u64 { Step::Whole } else { Step::Start };
@@ -220,12 +255,18 @@ impl UploadBatch {
     /// sending; also a Cancel's deletes and, once, the list of unfinished uploads.
     pub fn next_to_send(&mut self, now: f64) -> Vec<Send> {
         let mut out = Vec::new();
+        let tab = if self.tab.is_empty() { String::new() } else { format!("&tab={}", enc(&self.tab)) };
         if !self.listed {
             self.listed = true;
-            out.push(Send { id: LIST, method: Method::Get, url: "api/files/uploads".into(), body: None });
+            out.push(Send { id: LIST, method: Method::Get, url: format!("api/files/uploads{}", tab.replacen('&', "?", 1)), body: None });
         }
         for up in self.drops.drain(..) {
-            out.push(Send { id: DROPPED, method: Method::Delete, url: format!("api/files/uploads/{}", enc(&up)), body: None });
+            out.push(Send {
+                id: DROPPED,
+                method: Method::Delete,
+                url: format!("api/files/uploads/{}{}", enc(&up), tab.replacen('&', "?", 1)),
+                body: None,
+            });
         }
         let piece = self.piece();
         let mut sending = self.count(|s| *s == Status::Sending);
@@ -256,15 +297,21 @@ impl UploadBatch {
                 }
                 Step::Start => (
                     Method::Post,
-                    format!("api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1", enc(&u.folder), enc(&u.name), u.size, enc(&u.key)),
+                    format!("api/files/uploads?folder={}&name={}&size={}&key={}&as_is=1{tab}", enc(&u.folder), enc(&u.name), u.size, enc(&u.key)),
                     Some(Vec::new()),
                 ),
                 Step::Piece(up, off) => {
                     let from = (*off as usize).min(bytes.len());
                     let to = (from + piece).min(bytes.len());
-                    (Method::Put, format!("api/files/uploads/{}?offset={off}", enc(up)), Some(bytes[from..to].to_vec()))
+                    (Method::Put, format!("api/files/uploads/{}?offset={off}{tab}", enc(up)), Some(bytes[from..to].to_vec()))
                 }
-                Step::Drop(up) => (Method::Delete, format!("api/files/uploads/{}", enc(up)), None),
+                Step::Check(up, _, ranges) => {
+                    let [at, len] = ranges.first().copied().unwrap_or([0, 0]);
+                    let from = (at as usize).min(bytes.len());
+                    let to = (from + len as usize).min(bytes.len());
+                    (Method::Put, format!("api/files/uploads/{}?offset={at}&check=1{tab}", enc(up)), Some(bytes[from..to].to_vec()))
+                }
+                Step::Drop(up) => (Method::Delete, format!("api/files/uploads/{}{}", enc(up), tab.replacen('&', "?", 1)), None),
             };
             out.push(Send { id: u.id, method, url, body });
         }
@@ -305,7 +352,13 @@ impl UploadBatch {
                     // The server's part must be this file's size so far, never more.
                     (Some(up), Some(off), Some(s)) if s == size && off <= size => {
                         u.upload = Some(up.to_string());
-                        Next::Go(Step::Piece(up.to_string(), off))
+                        match ranges(&v, off) {
+                            // The server holds bytes from another page or tab: they are proved to
+                            // be this file's (the ranges it names, sent again) before anything is added.
+                            Some(r) if !r.is_empty() => Next::Go(Step::Check(up.to_string(), off, r)),
+                            Some(_) => Next::Go(Step::Piece(up.to_string(), off)),
+                            None => Next::Restart,
+                        }
                     }
                     (Some(up), ..) => {
                         u.upload = Some(up.to_string());
@@ -323,6 +376,13 @@ impl UploadBatch {
                     None => Next::Error("the server's answer was not understood".into()),
                 }
             }
+            (Step::Check(up, off, _), Ok((200, b))) => match ranges(&json(&b), *off) {
+                Some(r) if r.is_empty() => Next::Go(Step::Piece(up.clone(), *off)),
+                Some(r) => Next::Go(Step::Check(up.clone(), *off, r)),
+                None => Next::Restart,
+            },
+            // The bytes there are another file's (the server deleted that part): from 0.
+            (Step::Check(..), Ok((409, _))) => Next::Restart,
             (Step::Piece(up, sent), Ok((409, b))) => {
                 let v = json(&b);
                 match v["offset"].as_u64() {
@@ -355,7 +415,10 @@ impl UploadBatch {
                 self.dirty |= !dup;
             }
             Next::Go(step) => {
-                let off = if let Step::Piece(_, off) = &step { *off } else { 0 };
+                let off = match &step {
+                    Step::Piece(_, off) | Step::Check(_, off, _) => *off,
+                    _ => 0,
+                };
                 if off > u.sent {
                     // It got further: the tries count again from here.
                     u.tries = 0;
@@ -381,7 +444,7 @@ impl UploadBatch {
             Next::Error(e) => {
                 // A big file asks the server again how far it got (a dropped connection may have
                 // lost the answer, not the bytes).
-                if matches!(u.step, Step::Piece(..)) {
+                if matches!(u.step, Step::Piece(..) | Step::Check(..)) {
                     u.step = Step::Start;
                 }
                 if u.tries < TRIES {
@@ -480,10 +543,10 @@ impl UploadBatch {
     }
 
     /// Drops the files `gone` picks; their parts on the server are deleted.
-    fn drop_where(&mut self, gone: impl Fn(&Status) -> bool) {
+    fn drop_where(&mut self, gone: impl Fn(&Item) -> bool) {
         let mut drops = Vec::new();
         self.items.retain(|u| {
-            let go = gone(&u.status);
+            let go = gone(u);
             if go && let Some(up) = &u.upload {
                 drops.push(up.clone());
             }
@@ -495,12 +558,12 @@ impl UploadBatch {
     /// Cancel: files not started and files waiting to resume are dropped (with their server
     /// parts); a file being sent finishes.
     pub fn cancel(&mut self) {
-        self.drop_where(|s| matches!(s, Status::Waiting | Status::WaitingToResume));
+        self.drop_where(|u| matches!(u.status, Status::Waiting | Status::WaitingToResume));
     }
 
     /// The Cancel on the "waiting to resume" line: only those (their server parts are deleted).
     pub fn cancel_waiting_to_resume(&mut self) {
-        self.drop_where(|s| *s == Status::WaitingToResume);
+        self.drop_where(|u| u.status == Status::WaitingToResume);
     }
 
     /// Clear: the finished lines and the left-out message go, failed files and unfinished uploads stay.
@@ -521,6 +584,9 @@ impl UploadBatch {
     /// Starts what can start. `answer` is called (later, from the network's callback) with the
     /// request's id and the server's answer, and must hand both to [`UploadBatch::answer`].
     pub fn pump(&mut self, ctx: &egui::Context, store: &Backend, now: f64, answer: impl Fn(usize, Answer) + Clone + 'static) {
+        if self.tab.is_empty() {
+            self.tab = new_tab();
+        }
         for s in self.next_to_send(now) {
             let (answer, id) = (answer.clone(), s.id);
             store.call(ctx, s.method, &s.url, s.body, Box::new(move |a| answer(id, a)));
@@ -647,6 +713,20 @@ impl UploadBatch {
 }
 
 /// 15000 -> "15,000".
+/// The ranges (offset, length) the server asks to be sent again (`check`), each within the
+/// `off` bytes it holds; `None` when they make no sense (then the file starts again).
+fn ranges(v: &Json, off: u64) -> Option<Vec<[u64; 2]>> {
+    let mut out = Vec::new();
+    for r in v["check"].as_array().into_iter().flatten() {
+        let (at, len) = (r[0].as_u64()?, r[1].as_u64()?);
+        if len == 0 || at.checked_add(len)? > off {
+            return None;
+        }
+        out.push([at, len]);
+    }
+    Some(out)
+}
+
 fn commas(n: usize) -> String {
     let s = n.to_string();
     let mut out = String::new();
@@ -897,7 +977,7 @@ mod tests {
         let (mut b, id) = big();
         let s = one(&mut b, 0.0);
         assert!(matches!(s.method, Method::Post));
-        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10&as_is=1");
+        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0&as_is=1");
         b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 0, "size": 10})), 0.0);
         let s = one(&mut b, 0.0);
         assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=0", Some(&[0u8, 1, 2, 3][..])));
@@ -971,7 +1051,7 @@ mod tests {
         let s = b.next_to_send(0.0);
         assert_eq!((s.len(), s[0].url.as_str()), (1, "api/files/uploads"));
         let list = serde_json::json!({"uploads": [
-            {"upload": "u1", "key": "ann/Up/big.bin:10", "folder": "ann/Up", "name": "big.bin", "size": 10, "offset": 8},
+            {"upload": "u1", "key": "ann/Up/big.bin:10:0", "folder": "ann/Up", "name": "big.bin", "size": 10, "offset": 8},
             {"upload": "u2", "key": "ann/Up/film.mp4:99", "folder": "ann/Up", "name": "film.mp4", "size": 99, "offset": 40},
         ]});
         b.answer(s[0].id, reply(200, list.clone()), 0.0);
@@ -984,12 +1064,12 @@ mod tests {
         h.get_by_label("Resume").click();
         h.run();
         assert!(h.state_mut().take_want_pick(), "Resume opens the picker");
-        // The same file picked again (another folder shown): it carries on that upload.
+        // The same file picked again in its own folder: it carries on that upload.
         let mut b = std::mem::take(h.state_mut());
-        b.add("ann", "big.bin".into(), (0..10u8).collect(), false);
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
         assert_eq!((b.total(), b.resumable()), (2, 1));
         let s = one(&mut b, 0.0);
-        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10&as_is=1");
+        assert_eq!(s.url, "api/files/uploads?folder=ann%2FUp&name=big.bin&size=10&key=ann%2FUp%2Fbig.bin%3A10%3A0&as_is=1");
         b.answer(s.id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10})), 0.0);
         assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u1?offset=8");
     }
@@ -1038,5 +1118,103 @@ mod tests {
         let s = one(&mut b, 0.0);
         assert_eq!(s.url, "api/files?name=p0.jpg&folder=ann%2FTrip&as_is=1&skip_dup=1");
         assert_eq!(s.body.map(|b| b.len()), Some(10));
+    }
+
+    // ---- Card 193 S4 data review: never a different file onto another file's bytes.
+
+    /// The server holds bytes from an earlier page: the ranges it names are sent again first
+    /// (from this file); when they differ the file starts again from 0, never appended to.
+    #[test]
+    fn a_different_file_with_the_same_name_and_size_starts_again_from_zero() {
+        let (mut b, id) = big();
+        one(&mut b, 0.0);
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10, "check": [[0, 2], [6, 2]]})), 0.0);
+        assert_eq!(b.bytes_done(), 8);
+        let s = one(&mut b, 0.0);
+        assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=0&check=1", Some(&[0u8, 1][..])));
+        // The server's bytes there are another file's: it deleted that part.
+        b.answer(id, reply(409, serde_json::json!({"error": "different file", "upload": "u1", "offset": 0, "size": 10, "restart": true})), 0.0);
+        assert_eq!(b.bytes_done(), 0);
+        let s = one(&mut b, 0.0);
+        assert!(matches!(s.method, Method::Delete));
+        b.answer(id, reply(404, serde_json::json!({})), 0.0);
+        assert!(one(&mut b, 0.0).url.starts_with("api/files/uploads?"));
+        b.answer(id, reply(200, serde_json::json!({"upload": "u2", "offset": 0, "size": 10})), 0.0);
+        assert_eq!(one(&mut b, 0.0).url, "api/files/uploads/u2?offset=0", "from 0, nothing carried on");
+    }
+
+    /// The same file: each range the server asks for matches, then it carries on from the
+    /// server's offset. A range outside what the server holds is not trusted: start again.
+    #[test]
+    fn the_same_file_proves_the_held_bytes_then_carries_on() {
+        let (mut b, id) = big();
+        one(&mut b, 0.0);
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10, "check": [[0, 2], [6, 2]]})), 0.0);
+        one(&mut b, 0.0);
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10, "check": [[6, 2]]})), 0.0);
+        let s = one(&mut b, 0.0);
+        assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=6&check=1", Some(&[6u8, 7][..])));
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 8, "size": 10, "check": []})), 0.0);
+        let s = one(&mut b, 0.0);
+        assert_eq!((s.url.as_str(), s.body.as_deref()), ("api/files/uploads/u1?offset=8", Some(&[8u8, 9][..])));
+        // Another file: the server names a range past what it holds.
+        let (mut b, id) = big();
+        one(&mut b, 0.0);
+        b.answer(id, reply(200, serde_json::json!({"upload": "u1", "offset": 4, "size": 10, "check": [[2, 4]]})), 0.0);
+        assert!(matches!(one(&mut b, 0.0).method, Method::Delete));
+    }
+
+    /// A file picked in another folder never resumes a waiting upload of the same name and
+    /// size: it is a new upload into the folder shown, and the waiting one stays where it was.
+    #[test]
+    fn a_file_picked_in_another_folder_does_not_resume_a_waiting_one() {
+        let mut b = UploadBatch { chunk: 4, ..Default::default() };
+        let s = b.next_to_send(0.0);
+        let list = serde_json::json!({"uploads": [
+            {"upload": "u1", "key": "ann/Trip/big.bin:10:0", "folder": "ann/Trip", "name": "big.bin", "size": 10, "offset": 8},
+        ]});
+        b.answer(s[0].id, reply(200, list), 0.0);
+        b.add("ann/Up", "big.bin".into(), (0..10u8).collect(), false);
+        assert_eq!((b.total(), b.resumable()), (2, 1));
+        let s = one(&mut b, 0.0);
+        assert!(s.url.starts_with("api/files/uploads?folder=ann%2FUp&"), "{}", s.url);
+        assert!(s.url.contains("key=ann%2FUp%2Fbig.bin%3A10%3A0"), "{}", s.url);
+    }
+
+    /// Same folder, name and size but another last-modified date: the file changed, so it starts
+    /// again from 0 and the old part is deleted (James, card 193 Q2); the same date resumes.
+    #[test]
+    fn a_changed_date_starts_again_and_the_same_date_resumes() {
+        let mut b = UploadBatch { chunk: 4, ..Default::default() };
+        let s = b.next_to_send(0.0);
+        let list = serde_json::json!({"uploads": [
+            {"upload": "u1", "key": "ann/Up/a.bin:10:111", "folder": "ann/Up", "name": "a.bin", "size": 10, "offset": 8},
+            {"upload": "u2", "key": "ann/Up/b.bin:10:222", "folder": "ann/Up", "name": "b.bin", "size": 10, "offset": 8},
+        ]});
+        b.answer(s[0].id, reply(200, list), 0.0);
+        note_modified("a.bin", 10, 999);
+        note_modified("b.bin", 10, 222);
+        b.add("ann/Up", "a.bin".into(), (0..10u8).collect(), false);
+        b.add("ann/Up", "b.bin".into(), (0..10u8).collect(), false);
+        assert_eq!((b.total(), b.resumable()), (2, 0));
+        let urls: Vec<String> = b.next_to_send(0.0).into_iter().map(|s| s.url).collect();
+        assert!(urls.contains(&"api/files/uploads/u1".to_string()), "the changed file's old part goes: {urls:?}");
+        assert!(urls.iter().any(|u| u.contains("key=ann%2FUp%2Fa.bin%3A10%3A999")), "{urls:?}");
+        assert!(urls.iter().any(|u| u.contains("key=ann%2FUp%2Fb.bin%3A10%3A222")), "{urls:?}");
+        assert!(!urls.contains(&"api/files/uploads/u2".to_string()), "{urls:?}");
+    }
+
+    /// Two tabs: the server answers 423 while another tab is sending that part; this one waits
+    /// and asks again later (never adds to it).
+    #[test]
+    fn another_tab_sending_the_part_makes_this_one_wait() {
+        let (mut b, id) = big();
+        b.tab = "t2".into();
+        let s = one(&mut b, 0.0);
+        assert!(s.url.ends_with("&tab=t2"), "{}", s.url);
+        b.answer(id, reply(423, serde_json::json!({"error": "this file is being sent from another tab"})), 0.0);
+        assert!(b.next_to_send(0.5).is_empty(), "waits");
+        assert_eq!((b.failed(), b.done()), (0, 0));
+        assert!(one(&mut b, 10.0).url.starts_with("api/files/uploads?"));
     }
 }

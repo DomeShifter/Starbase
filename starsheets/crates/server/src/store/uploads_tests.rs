@@ -1,7 +1,7 @@
 //! Card 193 S1: uploads in pieces (store/uploads.rs). A break, a repeat, another person, a crash:
 //! never a half file under the real name, never an id twice.
 
-use super::uploads::{CRASH_AT, FREE_BYTES, MAX_UPLOAD_BYTES, NO_HARD_LINKS, PART_GONE, STALE_AFTER};
+use super::uploads::{CHECK_LEN, CRASH_AT, FREE_BYTES, MAX_UPLOAD_BYTES, NO_HARD_LINKS, PART_GONE, STALE_AFTER};
 use super::*;
 
 fn store() -> (PathBuf, Store) {
@@ -652,5 +652,124 @@ fn the_list_shows_only_my_unfinished_uploads() {
     assert_eq!((ups[0]["upload"].as_str(), ups[0]["key"].as_str(), ups[0]["offset"].as_u64()), (Some(id.as_str()), Some("ka"), Some(1_000)));
     assert_eq!(list("bob")["uploads"].as_array().unwrap().len(), 1);
     assert_eq!(list("cy")["uploads"].as_array().unwrap().len(), 0);
+    let _ = fs::remove_dir_all(dir);
+}
+
+// ---- Card 193 S4 data review: a different file never carries on from another file's bytes;
+// two tabs never write into one part.
+
+fn tab_q<'a>(tab: &'a str, more: &[(&'a str, &'a str)]) -> HashMap<String, String> {
+    let mut v = vec![("who", "ann"), ("tab", tab)];
+    v.extend_from_slice(more);
+    q(&v)
+}
+
+fn start_tab(store: &Store, tab: &str, size: usize) -> R<Reply> {
+    let size = size.to_string();
+    let q = tab_q(tab, &[("folder", "ann/Up"), ("name", "DSC00001.ARW"), ("size", &size), ("key", "ann/Up/DSC00001.ARW:x"), ("as_is", "1")]);
+    store.route("POST", &path(&["files", "uploads"]), &q, None, b"")
+}
+
+fn put_tab(store: &Store, tab: &str, id: &str, offset: u64, bytes: &[u8], check: bool) -> R<Reply> {
+    let off = offset.to_string();
+    let mut more = vec![("offset", off.as_str())];
+    if check {
+        more.push(("check", "1"));
+    }
+    store.route("PUT", &path(&["files", "uploads", id]), &tab_q(tab, &more), None, bytes)
+}
+
+/// The ranges the server asks a new sender to send again.
+fn checks(v: &Value) -> Vec<(u64, u64)> {
+    v["check"].as_array().unwrap().iter().map(|r| (r[0].as_u64().unwrap(), r[1].as_u64().unwrap())).collect()
+}
+
+fn other_file(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 13 % 241) as u8).collect()
+}
+
+/// Same name and size, different bytes (a camera's numbering): the new page must send the first,
+/// middle and last received range again; the first difference deletes the part, and the file
+/// starts again from 0. Appending before the ranges are proved is refused.
+#[test]
+fn a_different_file_with_the_same_key_starts_again_from_zero() {
+    let (dir, store) = store();
+    let n = 4 * CHECK_LEN as usize;
+    let (old, new) = (data(n), other_file(n));
+    let id = json(start_tab(&store, "t1", n))["upload"].as_str().unwrap().to_string();
+    assert_eq!(code(&put_tab(&store, "t1", &id, 0, &old[..3 * CHECK_LEN as usize], false)), 200);
+    // Tab t1 went away (lease over); a new page picks the other file.
+    let rec = record_of(&store, &id);
+    let mut v: Value = serde_json::from_slice(&fs::read(&rec).unwrap()).unwrap();
+    v["seen"] = json!(0);
+    fs::write(&rec, v.to_string()).unwrap();
+    let v = json(start_tab(&store, "t2", n));
+    let have = 3 * CHECK_LEN;
+    assert_eq!(v["offset"].as_u64(), Some(have));
+    let c = checks(&v);
+    assert_eq!(c, vec![(0, CHECK_LEN), (have / 2 - CHECK_LEN / 2, CHECK_LEN), (have - CHECK_LEN, CHECK_LEN)]);
+    // Adding before the check is refused.
+    assert_eq!(code(&put_tab(&store, "t2", &id, have, &new[have as usize..], false)), 409);
+    // A range the server did not ask for is refused (never trusted).
+    assert_eq!(code(&put_tab(&store, "t2", &id, 5, &new[5..10], true)), 400);
+    let r = json(put_tab(&store, "t2", &id, 0, &new[..CHECK_LEN as usize], true));
+    assert_eq!((r["restart"].as_bool(), r["offset"].as_u64()), (Some(true), Some(0)), "{r}");
+    assert!(!rec.exists(), "the other file's part is deleted");
+    let v = json(start_tab(&store, "t2", n));
+    assert_eq!((v["offset"].as_u64(), checks(&v).len()), (Some(0), 0));
+    let id2 = v["upload"].as_str().unwrap().to_string();
+    assert_eq!(code(&put_tab(&store, "t2", &id2, 0, &new, false)), 201);
+    assert_eq!(fs::read(store.full("ann/Up/DSC00001.ARW")).unwrap(), new);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// The same file on a new page: the ranges match, then it carries on (no bytes sent twice
+/// beyond the checked ranges) and the finished file is whole.
+#[test]
+fn the_same_file_on_a_new_page_proves_the_ranges_then_carries_on() {
+    let (dir, store) = store();
+    let n = 5 * CHECK_LEN as usize / 2;
+    let bytes = data(n);
+    let id = json(start_tab(&store, "t1", n))["upload"].as_str().unwrap().to_string();
+    let have = 2 * CHECK_LEN;
+    put_tab(&store, "t1", &id, 0, &bytes[..have as usize], false).unwrap();
+    let rec = record_of(&store, &id);
+    let mut v: Value = serde_json::from_slice(&fs::read(&rec).unwrap()).unwrap();
+    v["seen"] = json!(0);
+    fs::write(&rec, v.to_string()).unwrap();
+    let mut c = checks(&json(start_tab(&store, "t2", n)));
+    assert_eq!(c.len(), 3);
+    while let Some((at, len)) = c.first().copied() {
+        let r = json(put_tab(&store, "t2", &id, at, &bytes[at as usize..(at + len) as usize], true));
+        assert_eq!(r["offset"].as_u64(), Some(have));
+        c = checks(&r);
+    }
+    assert_eq!(code(&put_tab(&store, "t2", &id, have, &bytes[have as usize..], false)), 201);
+    assert_eq!(fs::read(store.full("ann/Up/DSC00001.ARW")).unwrap(), bytes);
+    let _ = fs::remove_dir_all(dir);
+}
+
+/// Two tabs, same file key: the second never adds to or deletes the part the first is
+/// writing (423: it waits), until the first has been quiet for the lease.
+#[test]
+fn a_second_tab_waits_while_the_first_is_sending() {
+    let (dir, store) = store();
+    let bytes = data(3_000);
+    let id = json(start_tab(&store, "t1", 3_000))["upload"].as_str().unwrap().to_string();
+    assert_eq!(code(&put_tab(&store, "t1", &id, 0, &bytes[..1_000], false)), 200);
+    assert_eq!(code(&start_tab(&store, "t2", 3_000)), 423);
+    assert_eq!(code(&put_tab(&store, "t2", &id, 1_000, &bytes[1_000..], false)), 423);
+    assert_eq!(code(&store.route("DELETE", &path(&["files", "uploads", &id]), &tab_q("t2", &[]), None, b"")), 423);
+    // The first tab carries on undisturbed.
+    assert_eq!(code(&put_tab(&store, "t1", &id, 1_000, &bytes[1_000..2_000], false)), 200);
+    // Quiet for the lease: the second tab may take it over (after proving the bytes); the first
+    // can then no longer add to it.
+    let rec = record_of(&store, &id);
+    let mut v: Value = serde_json::from_slice(&fs::read(&rec).unwrap()).unwrap();
+    v["seen"] = json!(0);
+    fs::write(&rec, v.to_string()).unwrap();
+    let v = json(start_tab(&store, "t2", 3_000));
+    assert_eq!((v["offset"].as_u64(), checks(&v).is_empty()), (Some(2_000), false));
+    assert_eq!(code(&put_tab(&store, "t1", &id, 2_000, &bytes[2_000..], false)), 423);
     let _ = fs::remove_dir_all(dir);
 }

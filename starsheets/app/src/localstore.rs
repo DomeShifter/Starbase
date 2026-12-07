@@ -658,6 +658,7 @@ impl Store for LocalStore {
         for p in picked {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if let Ok(bytes) = fs::read(&p) {
+                note_modified_of(&p, &name, bytes.len());
                 got(name, bytes);
             }
         }
@@ -1227,5 +1228,12 @@ mod tests {
     fn empty_document_is_a_zip() {
         let b = empty_docx();
         assert_eq!(&b[..2], b"PK");
+    }
+}
+
+/// Card 193: a picked file's last-modified time is part of "the same file" when an upload resumes.
+pub(crate) fn note_modified_of(p: &Path, name: &str, len: usize) {
+    if let Some(ms) = fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) {
+        crate::home::note_modified(name, len as u64, ms.as_millis() as u64);
     }
 }

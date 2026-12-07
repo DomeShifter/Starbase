@@ -923,7 +923,10 @@ pub(crate) fn pick_folder(got: Box<dyn Fn(crate::store::PickedFolder)>) {
                 let rel = js_sys::Reflect::get(&file, &JsValue::from_str("webkitRelativePath")).ok().and_then(|v| v.as_string()).unwrap_or_default();
                 let name = if rel.is_empty() { file.name() } else { rel };
                 if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                    all.push((name, js_sys::Uint8Array::new(&buf).to_vec()));
+                    // Card 193: the date is part of "the same file" when an upload resumes.
+                    let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                    crate::home::note_modified(&file.name(), bytes.len() as u64, file.last_modified() as u64);
+                    all.push((name, bytes));
                 }
             }
             if !all.is_empty() {
@@ -965,7 +968,9 @@ fn pick(accept: Option<&str>, id: Option<&str>, got: Box<dyn Fn(String, Vec<u8>)
                 let got = got.clone();
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Ok(buf) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
-                        got(file.name(), js_sys::Uint8Array::new(&buf).to_vec());
+                        let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                        crate::home::note_modified(&file.name(), bytes.len() as u64, file.last_modified() as u64);
+                        got(file.name(), bytes);
                     }
                 });
             }

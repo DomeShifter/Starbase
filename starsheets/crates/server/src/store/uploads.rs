@@ -36,6 +36,28 @@ pub const STALE_AFTER: std::time::Duration = std::time::Duration::from_secs(24 *
 pub const MAX_OPEN_PER_PERSON: usize = 50;
 /// Longest key a client may name an upload by.
 const MAX_KEY: usize = 512;
+/// Card 193 S4 review: how much of the bytes already received a new sender must send again (the
+/// first, the middle and the last piece before the offset) before it may add to a part.
+pub const CHECK_LEN: u64 = 1024 * 1024;
+/// A part a tab is writing is that tab's while it wrote within this long: another tab waits (423).
+pub const TAB_LEASE_SECS: u64 = 120;
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The ranges (offset, length) of `have` received bytes a new sender must match: the first, the
+/// middle and the last [`CHECK_LEN`] (chosen here, never by the client).
+fn check_ranges(have: u64) -> Vec<[u64; 2]> {
+    if have == 0 {
+        return Vec::new();
+    }
+    let len = CHECK_LEN.min(have);
+    let mid = (have / 2).saturating_sub(len / 2).min(have - len);
+    let mut out = vec![[0, len], [mid, len], [have - len, len]];
+    out.dedup();
+    out
+}
 
 #[cfg(test)]
 thread_local! {
@@ -93,12 +115,19 @@ pub(super) struct Upload {
     placed: Option<String>,
     /// How it was put there: "link" or "rename" (a disk without hard links).
     how: String,
+    /// The tab (page) sending it: only that tab adds pieces (card 193 S4 review, two tabs).
+    tab: String,
+    /// When that tab last started or added to it (unix seconds; the lease, [`TAB_LEASE_SECS`]).
+    seen: u64,
+    /// Ranges of the bytes received that the tab must send again and match before adding more.
+    checks: Vec<[u64; 2]>,
 }
 
 impl Upload {
     fn json(&self) -> Value {
         json!({"who": self.who, "key": self.key, "folder": self.folder, "name": self.name, "as_is": self.as_is,
-               "size": self.size, "done": self.done, "placed": self.placed, "how": self.how})
+               "size": self.size, "done": self.done, "placed": self.placed, "how": self.how,
+               "tab": self.tab, "seen": self.seen, "checks": self.checks})
     }
     fn parse(id: &str, v: &Value) -> Option<Upload> {
         Some(Upload {
@@ -112,8 +141,20 @@ impl Upload {
             done: v["done"].as_u64().unwrap_or(0),
             placed: v["placed"].as_str().map(str::to_string),
             how: v["how"].as_str().unwrap_or("").to_string(),
+            tab: v["tab"].as_str().unwrap_or("").to_string(),
+            seen: v["seen"].as_u64().unwrap_or(0),
+            checks: serde_json::from_value(v["checks"].clone()).unwrap_or_default(),
         })
     }
+}
+
+/// Another tab has written to this part within [`TAB_LEASE_SECS`].
+fn held_by_other(u: &Upload, tab: &str) -> bool {
+    u.tab != tab && now_secs() < u.seen.saturating_add(TAB_LEASE_SECS)
+}
+
+fn busy_tab() -> Bad {
+    Bad::new(423, "this file is being sent from another tab")
 }
 
 /// An upload id: 32 hex digits, nothing else (never a path).
@@ -313,13 +354,16 @@ impl Store {
     /// taken from the request.
     pub(super) fn route_uploads(&self, method: &str, p: &[String], q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
         let who = qs(q, "who").unwrap_or("");
+        let tab = qs(q, "tab").unwrap_or("");
         match (p.len(), method) {
-            (2, "POST") => self.start_upload(who, q),
+            (2, "POST") => self.start_upload(who, tab, q),
             // Card 193 S4: this person's unfinished uploads (after a page reload the app shows
             // "n uploads waiting to resume" and can cancel them). Only their own.
             (2, "GET") => {
                 let mut list: Vec<Value> = Vec::new();
                 for (u, _) in self.all_uploads() {
+                    // (Also one another tab is still sending: right after a reload that is this
+                    // page's old self; Cancel and Resume then wait for its lease, see `busy_tab`.)
                     if u.who != who || u.placed.is_some() {
                         continue;
                     }
@@ -335,7 +379,8 @@ impl Store {
                         let (_, have) = self.open_part(&u)?;
                         ok(json!({"upload": u.id, "offset": have, "size": u.size}))
                     }
-                    "PUT" => self.add_piece(u, q, body, index),
+                    "PUT" => self.add_piece(u, tab, q, body, index),
+                    "DELETE" if held_by_other(&u, tab) => Err(busy_tab()),
                     "DELETE" => {
                         self.drop_upload(&u);
                         ok(json!({"upload": u.id, "deleted": true}))
@@ -347,7 +392,7 @@ impl Store {
         }
     }
 
-    fn start_upload(&self, who: &str, q: &HashMap<String, String>) -> R<Reply> {
+    fn start_upload(&self, who: &str, tab: &str, q: &HashMap<String, String>) -> R<Reply> {
         self.sweep_upload_records();
         let folder = rel(qs(q, "folder"))?;
         self.need_folder(&folder)?;
@@ -370,11 +415,18 @@ impl Store {
             && let Some(found) = mine.iter().find(|u| u.key == key)
         {
             let mut u = found.clone();
+            // Card 193 S4 review: a part another tab is still writing is never added to (or
+            // dropped) from here: this tab waits.
+            if u.placed.is_none() && held_by_other(&u, tab) {
+                return Err(busy_tab());
+            }
             let same = u.folder == folder && u.size == size && u.name == name;
             // Review 2 R2: its finish already put the file in place; the last piece sent again
             // completes it (never a second upload, never "film (2)").
             if same && u.placed.is_some() {
                 if self.placement_holds(&u) {
+                    (u.tab, u.seen) = (tab.to_string(), now_secs());
+                    self.save_upload(&u)?;
                     return ok(json!({"upload": u.id, "offset": size, "size": size}));
                 }
                 // The placement never happened (a crash between "claimed" and the link): the
@@ -388,8 +440,14 @@ impl Store {
             if same && u.placed.is_none() {
                 match self.open_part(&u) {
                     Ok((_, have)) => {
+                        // A new sender (another page or tab) first proves the bytes there are
+                        // this file's: it sends the ranges named here again (card 193 S4 review).
+                        if u.tab != tab {
+                            u.checks = check_ranges(have);
+                        }
+                        (u.tab, u.seen) = (tab.to_string(), now_secs());
                         self.save_upload(&u)?;
-                        return ok(json!({"upload": u.id, "offset": have, "size": size}));
+                        return ok(json!({"upload": u.id, "offset": have, "size": size, "check": u.checks}));
                     }
                     // Its bytes went missing: it starts again as a new upload.
                     Err(b) if b.code == 410 => {}
@@ -408,7 +466,21 @@ impl Store {
         // Room on the disk for the whole file and what the other open uploads still need,
         // before anything is written.
         self.room_for(&self.full(&folder), size, "")?;
-        let u = Upload { id: random_hex(16), who: who.to_string(), key, folder, name, as_is, size, done: 0, placed: None, how: String::new() };
+        let u = Upload {
+            id: random_hex(16),
+            who: who.to_string(),
+            key,
+            folder,
+            name,
+            as_is,
+            size,
+            done: 0,
+            placed: None,
+            how: String::new(),
+            tab: tab.to_string(),
+            seen: now_secs(),
+            checks: Vec::new(),
+        };
         // The record before the bytes: a part file always has a record the sweep can find.
         self.save_upload(&u)?;
         fs::File::options().write(true).create_new(true).open(self.part_path(&u))?;
@@ -437,15 +509,29 @@ impl Store {
         Ok((f, have))
     }
 
-    fn add_piece(&self, mut u: Upload, q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
+    fn add_piece(&self, mut u: Upload, tab: &str, q: &HashMap<String, String>, body: &[u8], index: &mut Index) -> R<Reply> {
+        // Only the tab that started (claimed) it adds to it; another one starts again (and waits).
+        if u.tab != tab {
+            return Err(busy_tab());
+        }
         self.not_busy_into(&u.folder)?;
         if let Some(r) = self.already_placed(&mut u, index)? {
             return Ok(r);
         }
         let offset: u64 = qs(q, "offset").and_then(|s| s.parse().ok()).ok_or_else(|| Bad::new(400, "offset needed"))?;
         let (mut f, have) = self.open_part(&u)?;
+        if qs(q, "check") == Some("1") {
+            return self.check_piece(u, offset, have, &mut f, body);
+        }
         let wrong =
             |have: u64, why: &str| -> R<Reply> { Ok(Reply::Json(json!({"error": why, "upload": u.id, "offset": have, "size": u.size}), 409)) };
+        // The ranges asked for come first: nothing is added to bytes not proved to be this file's.
+        if !u.checks.is_empty() {
+            return Ok(Reply::Json(
+                json!({"error": "send the bytes asked for again first", "upload": u.id, "offset": have, "size": u.size, "check": u.checks}),
+                409,
+            ));
+        }
         if offset > have {
             return wrong(have, "a piece is missing before this one");
         }
@@ -470,6 +556,7 @@ impl Store {
             f.write_all(&body[overlap..])?;
             f.sync_data()?;
             u.done = end;
+            u.seen = now_secs();
             self.save_upload(&u)?;
         } else if have < u.size {
             return ok(json!({"upload": u.id, "offset": have, "size": u.size}));
@@ -481,6 +568,30 @@ impl Store {
             return ok(json!({"upload": u.id, "offset": u.done, "size": u.size}));
         }
         self.finish_upload(u, index)
+    }
+
+    /// A range of the bytes already received, sent again by a new sender: it must be exactly the
+    /// next range this server asked for, and match the part byte for byte. Any difference: the
+    /// part is another file's, so it is deleted here and the file starts again from 0.
+    fn check_piece(&self, mut u: Upload, offset: u64, have: u64, f: &mut fs::File, body: &[u8]) -> R<Reply> {
+        let Some(&[at, len]) = u.checks.first() else { return Err(Bad::new(400, "nothing to check")) };
+        if offset != at || body.len() as u64 != len || at + len > have {
+            return Err(Bad::new(400, "not the range asked for"));
+        }
+        let mut there = vec![0; body.len()];
+        f.seek(SeekFrom::Start(at))?;
+        f.read_exact(&mut there)?;
+        if there != body {
+            self.drop_upload(&u);
+            return Ok(Reply::Json(
+                json!({"error": "the bytes received so far are from a different file", "upload": u.id, "offset": 0, "size": u.size, "restart": true}),
+                409,
+            ));
+        }
+        u.checks.remove(0);
+        u.seen = now_secs();
+        self.save_upload(&u)?;
+        ok(json!({"upload": u.id, "offset": have, "size": u.size, "check": u.checks}))
     }
 
     /// Does the placement the record wrote down still hold (or, for a rename, can it still be

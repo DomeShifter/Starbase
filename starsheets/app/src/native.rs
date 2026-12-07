@@ -890,6 +890,7 @@ impl eframe::App for NativeShell {
             if self.home.is_some() {
                 if let Ok(bytes) = std::fs::read(&p) {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    crate::localstore::note_modified_of(&p, &name, bytes.len());
                     self.inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
                 }
                 continue;
