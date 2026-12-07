@@ -1392,7 +1392,8 @@ mod tests {
     fn dialog_frame_fills_with_the_dialog_token() {
         for dark in [false, true] {
             crate::theme::set_photo_dark(dark);
-            assert_eq!(super::dialog_frame().fill, starbase_design::ui::rgb(starbase_design::deep_space::dialog_bg(dark)), "dark={dark}");
+            let h = starbase_design::deep_space::dialog_bg(dark);
+            assert_eq!(super::dialog_frame().fill, egui::Color32::from_rgb((h >> 16) as u8, (h >> 8) as u8, h as u8), "dark={dark}");
         }
         crate::theme::set_photo_dark(false);
     }
