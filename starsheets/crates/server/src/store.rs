@@ -309,21 +309,37 @@ pub fn clean_name(name: Option<&str>) -> String {
 const MAX_NAME_CHARS: usize = 150;
 /// The longest ending (with its dot) that is kept whole when a name is cut: ".xlsx", ".docx", ".jpeg"…
 const MAX_ENDING_CHARS: usize = 16;
+/// A file name on disk holds at most 255 bytes: 240 leaves room for a " (2)" number, so 150
+/// Chinese letters (3 bytes each) are cut, not refused by the disk.
+const MAX_NAME_BYTES: usize = 240;
 
-/// `s` cut to `max` characters (never inside a character) by shortening what comes BEFORE the
-/// ending: a long "Report ….docx" stays a .docx. A cut never leaves a trailing dot or space.
+/// `s` cut to `max` characters and `MAX_NAME_BYTES` bytes (never inside a character) by
+/// shortening what comes BEFORE the ending: a long "Report ….docx" stays a .docx. A cut never
+/// leaves a trailing dot or space.
 fn cut_keeping_ending(s: &str, max: usize) -> String {
-    if s.chars().count() <= max {
+    if s.chars().count() <= max && s.len() <= MAX_NAME_BYTES {
         return s.to_string();
     }
-    let plain = |t: &str, n: usize| t.chars().take(n).collect::<String>().trim_end_matches(['.', ' ']).to_string();
+    // The first `n` characters that fit in `bytes` bytes.
+    let plain = |t: &str, n: usize, bytes: usize| {
+        let mut used = 0;
+        let kept: String = t
+            .chars()
+            .take(n)
+            .take_while(|c| {
+                used += c.len_utf8();
+                used <= bytes
+            })
+            .collect();
+        kept.trim_end_matches(['.', ' ']).to_string()
+    };
     let (stem, ext) = splitext(s);
     let ext_len = ext.chars().count();
     if ext_len == 0 || ext_len > MAX_ENDING_CHARS || ext.chars().any(char::is_whitespace) {
-        return plain(s, max);
+        return plain(s, max, MAX_NAME_BYTES);
     }
-    let cut = plain(&stem, max - ext_len);
-    if cut.is_empty() { plain(s, max) } else { format!("{cut}{ext}") }
+    let cut = plain(&stem, max - ext_len, MAX_NAME_BYTES - ext.len());
+    if cut.is_empty() { plain(s, max, MAX_NAME_BYTES) } else { format!("{cut}{ext}") }
 }
 
 /// Python's os.path.splitext for a bare name: leading dots don't start an extension.
@@ -3219,7 +3235,8 @@ mod tests {
         let q: HashMap<String, String> = [("folder", folder), ("name", name), ("as_is", "1")].map(|(k, v)| (k.to_string(), v.to_string())).into();
         match store.route("POST", &["files".into()], &q, None, body) {
             Ok(Reply::Json(v, code)) => (code, v),
-            other => panic!("upload: {:?}", other.map(|_| ())),
+            Err(b) => panic!("upload {name:?} refused: {} {}", b.code, b.msg),
+            Ok(_) => panic!("upload {name:?}: not a JSON reply"),
         }
     }
 
@@ -3256,11 +3273,11 @@ mod tests {
             let long = format!("{}.docx", unit.repeat(200));
             let got = clean_name(Some(&long));
             assert!(got.ends_with(".docx"), "{unit}");
-            assert!(got.chars().count() <= 150);
+            assert!(got.chars().count() <= 150 && got.len() <= 240, "{unit}: {} bytes", got.len());
             let stem = got.strip_suffix(".docx").unwrap();
             assert!(stem.chars().all(|c| unit.contains(c)), "no broken character: {unit}");
             let plain = clean_name(Some(&unit.repeat(200)));
-            assert!(plain.chars().count() <= 150 && plain.chars().count() >= 149);
+            assert!(plain.chars().count() <= 150 && plain.len() <= 240 && plain.chars().count() >= 50, "{unit}");
         }
         // An ending made of multi-byte characters is kept whole too.
         let long = format!("{}.日本語", "a".repeat(200));
