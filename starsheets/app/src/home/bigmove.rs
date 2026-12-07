@@ -386,7 +386,9 @@ mod tests {
         for id in ["a", "b", "c"] {
             server_says(&mut h, id, "done");
         }
-        h.run();
+        // The finished card repaints itself after 300 ms until it fades, so `run` (max 4 steps) can
+        // fail depending on prefetch/localstore repaints; run a fixed number of steps instead.
+        h.run_steps(8);
         assert!(h.query_by_label("Moving 3 items").is_none());
         assert_eq!(h.query_all_by_label("Undo").count(), 1);
         h.get_by_label_contains("moved to");
