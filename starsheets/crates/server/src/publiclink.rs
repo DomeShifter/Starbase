@@ -28,6 +28,11 @@ pub fn end_of_day(date: &str) -> Option<f64> {
     Some(((days + 1) * 86400) as f64)
 }
 
+/// The UTC day ("YYYY-MM-DD") of a moment.
+pub fn day_of(secs: f64) -> String {
+    date_of(secs + 1.0)
+}
+
 fn date_of(secs: f64) -> String {
     let days = ((secs - 1.0) / 86400.0).floor() as i64;
     let z = days + 719468;
@@ -57,6 +62,20 @@ pub fn live_files(store: &Store) -> std::collections::HashSet<String> {
     load(store).values().filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e)).filter_map(|v| v["file"].as_str().map(str::to_string)).collect()
 }
 
+/// For the Sharing list: per file with a working public link, (day made, day it ends), each empty
+/// when not recorded or not set (card 237).
+pub fn dates(store: &Store) -> std::collections::HashMap<String, (String, String)> {
+    let t = now();
+    load(store)
+        .values()
+        .filter(|v| !v["expires"].as_f64().is_some_and(|e| t >= e))
+        .filter_map(|v| {
+            let day = |k: &str, f: fn(f64) -> String| v[k].as_f64().map(f).unwrap_or_default();
+            Some((v["file"].as_str()?.to_string(), (day("created", day_of), day("expires", date_of))))
+        })
+        .collect()
+}
+
 /// Removes every public link to a file under `root` (card 246: a linked folder taken from its
 /// owner). Removed, not just paused: a folder linked at the same place later must never be
 /// opened through an old address.
@@ -80,6 +99,8 @@ pub fn describe(store: &Store, id: &str) -> Value {
             "on": true,
             "token": token,
             "expires": v["expires"].as_f64().map(date_of).unwrap_or_default(),
+            // When the link was made; empty for links made before this was recorded (card 237).
+            "since": v["created"].as_f64().map(day_of).unwrap_or_default(),
             "no_download": v["no_download"].as_bool().unwrap_or(false),
             "has_password": v["password"].as_str().is_some(),
         }),
@@ -118,7 +139,7 @@ pub fn update(store: &Store, id: &str, body: &Value) -> Result<(), String> {
         }
         return store.save_json(&path(store), &Value::Object(all)).map_err(|e| e.to_string());
     }
-    let (token, mut entry) = old.unwrap_or_else(|| (random_hex(16), json!({ "file": id })));
+    let (token, mut entry) = old.unwrap_or_else(|| (random_hex(16), json!({ "file": id, "created": now() })));
     match p.get("expires").and_then(Value::as_str) {
         Some("") => entry["expires"] = Value::Null,
         Some(d) => entry["expires"] = json!(end_of_day(d).ok_or("The date should look like 2027-01-31.")?),

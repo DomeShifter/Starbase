@@ -2411,6 +2411,7 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
     let changed = spaces::changed_by(&app.store);
     let mentioned = spaces::mentions(&app.store, me);
     let public = publiclink::live_files(&app.store);
+    let public_days = publiclink::dates(&app.store);
     // card 246: a file shared with me from someone's linked folder is never in the walk; the full
     // list (not a folder listing) still carries its row, so "Shared with me" shows it.
     let mut v = v;
@@ -2454,6 +2455,10 @@ fn after_files(app: &App, me: &auth::User, m: &str, p: &[String], r: Result<Repl
         f["shared"] = json!(a.file_shared(&id));
         if let Some(mine) = a.my_file_share(&id, public.contains(&id)) {
             f["sharing"] = mine;
+            if let Some((since, ends)) = public_days.get(&id) {
+                f["sharing"]["public_since"] = json!(since);
+                f["sharing"]["public_ends"] = json!(ends);
+            }
         }
         if let Some(by) = changed.get(&id) {
             f["changed_by"] = by.clone();

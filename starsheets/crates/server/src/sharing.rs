@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use crate::auth::{self, User};
-use crate::store::Store;
+use crate::store::{Store, now};
 
 static ACCESS_GEN: LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> = LazyLock::new(Default::default);
 
@@ -85,6 +85,11 @@ pub struct Share {
     pub link: Role,
     /// Keep where a photo was taken when someone else downloads it (off by default).
     pub keep_location: bool,
+    /// When each person was given access (seconds since 1970). Missing for shares made before
+    /// this was recorded: those show no date, never a guessed one (card 237).
+    pub since: std::collections::BTreeMap<String, f64>,
+    /// When the "anyone signed in with the link" setting was turned on (None: not recorded).
+    pub link_since: Option<f64>,
 }
 
 impl Share {
@@ -122,6 +127,11 @@ fn load(store: &Store) -> Map<String, Value> {
     store.load_json(&path(store))
 }
 
+/// The day `username` was given access, if it was recorded.
+fn s_since(share: Option<&Share>, username: &str) -> Option<String> {
+    share?.since.get(username).map(|d| crate::publiclink::day_of(*d))
+}
+
 fn parse(v: &Value) -> Share {
     let people = v.get("people").and_then(Value::as_array).cloned().unwrap_or_default();
     Share {
@@ -132,6 +142,8 @@ fn parse(v: &Value) -> Share {
             .collect(),
         link: Role::parse(v.get("link").and_then(Value::as_str).unwrap_or("none")),
         keep_location: v.get("keep_location").and_then(Value::as_bool).unwrap_or(false),
+        since: people.iter().filter_map(|p| Some((p.get("username")?.as_str()?.to_string(), p.get("since")?.as_f64()?))).collect(),
+        link_since: v.get("link_since").and_then(Value::as_f64),
     }
 }
 
@@ -143,8 +155,28 @@ pub fn set(store: &Store, item: Item, share: &Share) -> std::io::Result<()> {
     let mut all = load(store);
     let mut group = all.get(item.group()).and_then(Value::as_object).cloned().unwrap_or_default();
     if share.is_shared() {
-        let people: Vec<Value> = share.people.iter().map(|(u, r)| json!({ "username": u, "role": r.name() })).collect();
-        group.insert(item.id(), json!({ "people": people, "link": share.link.name(), "keep_location": share.keep_location }));
+        // Dates (card 237): kept for people already on the list, today for anyone new, and none
+        // for people shared before dates were recorded.
+        let prior = get(store, item);
+        let t = now();
+        let people: Vec<Value> = share
+            .people
+            .iter()
+            .map(|(u, r)| {
+                let since = if prior.people.iter().any(|(p, _)| p == u) { share.since.get(u).copied() } else { Some(t) };
+                match since {
+                    Some(d) => json!({ "username": u, "role": r.name(), "since": d }),
+                    None => json!({ "username": u, "role": r.name() }),
+                }
+            })
+            .collect();
+        let mut rec = json!({ "people": people, "link": share.link.name(), "keep_location": share.keep_location });
+        if share.link != Role::None
+            && let Some(d) = if prior.link == Role::None { Some(t) } else { share.link_since }
+        {
+            rec["link_since"] = json!(d);
+        }
+        group.insert(item.id(), rec);
     } else {
         group.remove(&item.id());
     }
@@ -605,13 +637,27 @@ impl Access {
         if me.is_empty() || crate::store::space_of(path) != me || (crate::mounts::private_path(path) && !self.in_given_folder(path)) {
             return None;
         }
-        let people: Vec<Value> =
-            share.iter().flat_map(|s| &s.people).filter(|(u, _)| u != me).map(|(u, r)| json!({ "username": u, "role": r.name() })).collect();
+        let people: Vec<Value> = share
+            .iter()
+            .flat_map(|s| &s.people)
+            .filter(|(u, _)| u != me)
+            .map(|(u, r)| {
+                let mut v = json!({ "username": u, "role": r.name() });
+                if let Some(d) = s_since(share, u) {
+                    v["since"] = json!(d);
+                }
+                v
+            })
+            .collect();
         let link = share.map_or(Role::None, |s| s.link);
         if people.is_empty() && link == Role::None && !public {
             return None;
         }
-        Some(json!({ "people": people, "link": link.name(), "public": public }))
+        let mut v = json!({ "people": people, "link": link.name(), "public": public });
+        if let Some(d) = share.and_then(|s| s.link_since).filter(|_| link != Role::None) {
+            v["link_since"] = json!(crate::publiclink::day_of(d));
+        }
+        Some(v)
     }
 
     /// Shared with me by name and not inside something else shared with me: the tops of "Shared
@@ -665,7 +711,11 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
     let users = auth::users(store);
     let person = |username: &str, role: &str| {
         let u = users.iter().find(|u| u.username == username);
-        json!({ "username": username, "name": u.map_or(username, |u| u.name.as_str()), "colour": u.map_or("#5F6368", |u| u.colour.as_str()), "role": role })
+        let mut v = json!({ "username": username, "name": u.map_or(username, |u| u.name.as_str()), "colour": u.map_or("#5F6368", |u| u.colour.as_str()), "role": role });
+        if let Some(d) = share.since.get(username) {
+            v["since"] = json!(crate::publiclink::day_of(*d));
+        }
+        v
     };
     let owner = owner_of(store, relpath);
     let mut people = vec![person(&owner, "owner")];
@@ -674,7 +724,8 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
         Item::File(id) => crate::publiclink::describe(store, id),
         Item::Folder(_) => json!({ "on": false }),
     };
-    json!({ "people": people, "link": share.link.name(), "keep_location": share.keep_location, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
+    let link_since = share.link_since.map(crate::publiclink::day_of).unwrap_or_default();
+    json!({ "people": people, "link": share.link.name(), "link_since": link_since, "keep_location": share.keep_location, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
 }
 
 /// Applies a sharing request from someone with access `you`, as a PER-PERSON DIFF (card 159):
