@@ -211,6 +211,9 @@ pub fn short(folder: &str) -> String {
 }
 
 /// The summary line under a group's title: what Keep adds, then each field that differs.
+/// The one summary line when Keep adds nothing and the copies agree (card 302: shared words).
+pub const SAME_TEXT: &str = "Same date, place and camera on every copy.";
+
 pub fn summary(p: &Preview) -> Vec<String> {
     if !p.writable {
         let why = p.reason.clone().unwrap_or_else(|| "the best copy is in a view-only folder".into());
@@ -260,7 +263,7 @@ pub fn summary(p: &Preview) -> Vec<String> {
         ));
     }
     if lines.is_empty() {
-        lines.push("All copies have the same date, place and camera.".into());
+        lines.push(SAME_TEXT.into());
     }
     lines
 }
@@ -364,7 +367,7 @@ mod tests {
         let mut same = preview();
         same.added.clear();
         same.copies.truncate(1);
-        assert_eq!(summary(&same), vec!["All copies have the same date, place and camera.".to_string()]);
+        assert_eq!(summary(&same), vec![SAME_TEXT.to_string()]);
         same.writable = false;
         assert!(summary(&same)[0].ends_with("Keeping still works."));
     }

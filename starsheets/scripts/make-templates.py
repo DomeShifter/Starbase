@@ -111,12 +111,15 @@ docx("meeting-notes.docx", [
     para("Date and time"),
 ])
 
+# The blank document behind "New › Document" (card 293): one empty paragraph.
+docx("blank-document.docx", [para("")])
+
 # ------------------------------------------------------------------ spreadsheets
 
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 
 
-def xlsx(name, sheet, rows, widths):
+def xlsx(name, sheet, rows, widths, freeze=True):
     strings, index = [], {}
 
     def sid(t):
@@ -144,6 +147,8 @@ def xlsx(name, sheet, rows, widths):
                 cells.append(f'<c r="{ref}"{s} t="s"><v>{sid(v)}</v></c>')
         xml_rows.append(f'<row r="{r}">{"".join(cells)}</row>')
     cols = "".join(f'<col min="{i + 1}" max="{i + 1}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths))
+    cols = f"<cols>{cols}</cols>" if cols else ""
+    pane = '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' if freeze else ""
     sst = "".join(f"<si><t>{escape(t)}</t></si>" for t in strings)
     sml = "application/vnd.openxmlformats-officedocument.spreadsheetml"
     styles = (f'<styleSheet xmlns="{S}"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font>'
@@ -162,8 +167,8 @@ def xlsx(name, sheet, rows, widths):
         ("_rels/.rels", rels([(f"{REL}/officeDocument", "xl/workbook.xml")])),
         ("xl/workbook.xml", f'<workbook xmlns="{S}" xmlns:r="{REL}"><sheets><sheet name="{escape(sheet)}" sheetId="1" r:id="rId1"/></sheets></workbook>'),
         ("xl/_rels/workbook.xml.rels", rels([(f"{REL}/worksheet", "worksheets/sheet1.xml"), (f"{REL}/styles", "styles.xml"), (f"{REL}/sharedStrings", "sharedStrings.xml")])),
-        ("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{S}"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
-                                     f'<cols>{cols}</cols><sheetData>{"".join(xml_rows)}</sheetData></worksheet>'),
+        ("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{S}"><sheetViews><sheetView workbookViewId="0">{pane}</sheetView></sheetViews>'
+                                     f'{cols}<sheetData>{"".join(xml_rows)}</sheetData></worksheet>'),
         ("xl/styles.xml", styles),
         ("xl/sharedStrings.xml", f'<sst xmlns="{S}" count="{len(strings)}" uniqueCount="{len(strings)}">{sst}</sst>'),
     ])
@@ -196,6 +201,9 @@ end = len(todo)
 todo.append([])
 todo.append([("b", "Done"), f'=COUNTIF(D2:D{end},"Done")&" of "&COUNTA(A2:A{end})'])
 xlsx("todo-tracker.xlsx", "To-do", todo, [32, 14, 12, 14, 32])
+
+# The blank spreadsheet behind "New › Spreadsheet" (card 293).
+xlsx("blank-spreadsheet.xlsx", "Sheet1", [], [], freeze=False)
 
 # ------------------------------------------------------------------ presentation
 
@@ -250,31 +258,38 @@ master = (f'<p:sldMaster {NS}><p:cSld>{EMPTY_TREE}</p:cSld>'
           '<p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst></p:sldMaster>')
 layout = (f'<p:sldLayout {NS} type="blank" preserve="1"><p:cSld name="Blank">{EMPTY_TREE}</p:cSld>'
           '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>')
-n = len(slides)
-pres = (f'<p:presentation {NS}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
-        '<p:sldIdLst>' + "".join(f'<p:sldId id="{256 + i}" r:id="rId{i + 3}"/>' for i in range(n)) + '</p:sldIdLst>'
-        f'<p:sldSz cx="{CX}" cy="{CY}"/><p:notesSz cx="{CY}" cy="{CX}"/></p:presentation>')
-pml = "application/vnd.openxmlformats-officedocument.presentationml"
-overrides = (f'<Override PartName="/ppt/presentation.xml" ContentType="{pml}.presentation.main+xml"/>'
-             f'<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="{pml}.slideMaster+xml"/>'
-             f'<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="{pml}.slideLayout+xml"/>'
-             '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
-             + "".join(f'<Override PartName="/ppt/slides/slide{i + 1}.xml" ContentType="{pml}.slide+xml"/>' for i in range(n)))
-to_layout = rels([(f"{REL}/slideLayout", "../slideLayouts/slideLayout1.xml")])
-parts = [
-    ("[Content_Types].xml", f'<Types xmlns="{CT}">{RELS_CT}{overrides}</Types>'),
-    ("_rels/.rels", rels([(f"{REL}/officeDocument", "ppt/presentation.xml")])),
-    ("ppt/presentation.xml", pres),
-    ("ppt/_rels/presentation.xml.rels", rels([(f"{REL}/slideMaster", "slideMasters/slideMaster1.xml"), (f"{REL}/theme", "theme/theme1.xml")]
-                                             + [(f"{REL}/slide", f"slides/slide{i + 1}.xml") for i in range(n)])),
-    ("ppt/slideMasters/slideMaster1.xml", master),
-    ("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels([(f"{REL}/slideLayout", "../slideLayouts/slideLayout1.xml"), (f"{REL}/theme", "../theme/theme1.xml")])),
-    ("ppt/slideLayouts/slideLayout1.xml", layout),
-    ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([(f"{REL}/slideMaster", "../slideMasters/slideMaster1.xml")])),
-    ("ppt/theme/theme1.xml", theme),
-]
-for i, s in enumerate(slides):
-    parts.append((f"ppt/slides/slide{i + 1}.xml", s))
-    parts.append((f"ppt/slides/_rels/slide{i + 1}.xml.rels", to_layout))
-write("plain-deck.pptx", parts)
+
+def deck(name, slides):
+    n = len(slides)
+    pres = (f'<p:presentation {NS}><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
+            '<p:sldIdLst>' + "".join(f'<p:sldId id="{256 + i}" r:id="rId{i + 3}"/>' for i in range(n)) + '</p:sldIdLst>'
+            f'<p:sldSz cx="{CX}" cy="{CY}"/><p:notesSz cx="{CY}" cy="{CX}"/></p:presentation>')
+    pml = "application/vnd.openxmlformats-officedocument.presentationml"
+    overrides = (f'<Override PartName="/ppt/presentation.xml" ContentType="{pml}.presentation.main+xml"/>'
+                 f'<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="{pml}.slideMaster+xml"/>'
+                 f'<Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="{pml}.slideLayout+xml"/>'
+                 '<Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>'
+                 + "".join(f'<Override PartName="/ppt/slides/slide{i + 1}.xml" ContentType="{pml}.slide+xml"/>' for i in range(n)))
+    to_layout = rels([(f"{REL}/slideLayout", "../slideLayouts/slideLayout1.xml")])
+    parts = [
+        ("[Content_Types].xml", f'<Types xmlns="{CT}">{RELS_CT}{overrides}</Types>'),
+        ("_rels/.rels", rels([(f"{REL}/officeDocument", "ppt/presentation.xml")])),
+        ("ppt/presentation.xml", pres),
+        ("ppt/_rels/presentation.xml.rels", rels([(f"{REL}/slideMaster", "slideMasters/slideMaster1.xml"), (f"{REL}/theme", "theme/theme1.xml")]
+                                                 + [(f"{REL}/slide", f"slides/slide{i + 1}.xml") for i in range(n)])),
+        ("ppt/slideMasters/slideMaster1.xml", master),
+        ("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels([(f"{REL}/slideLayout", "../slideLayouts/slideLayout1.xml"), (f"{REL}/theme", "../theme/theme1.xml")])),
+        ("ppt/slideLayouts/slideLayout1.xml", layout),
+        ("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([(f"{REL}/slideMaster", "../slideMasters/slideMaster1.xml")])),
+        ("ppt/theme/theme1.xml", theme),
+    ]
+    for i, s in enumerate(slides):
+        parts.append((f"ppt/slides/slide{i + 1}.xml", s))
+        parts.append((f"ppt/slides/_rels/slide{i + 1}.xml.rels", to_layout))
+    write(name, parts)
+
+
+deck("plain-deck.pptx", slides)
+# The blank deck behind "New › Presentation" (card 293): one empty slide.
+deck("blank-deck.pptx", [slide([])])
 print("wrote", sorted(os.listdir(OUT)))
