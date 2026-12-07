@@ -425,3 +425,68 @@ fn album_editor_shares_up_to_editor_and_viewer_not_at_all() {
     d.set("cat", Some(Role::Viewer));
     assert!(d.changes().is_none(), "a Viewer changes nothing");
 }
+
+/// What the Share window lays out under one app's own egui setup (card 294): its fonts and style.
+fn laid_out_under(app_face: Option<&'static [u8]>, app_style: impl Fn(&mut egui::Style), look: &'static Look) -> Vec<Rect> {
+    use std::{cell::RefCell, rc::Rc};
+    let out = Rc::new(RefCell::new(ShareOut::default()));
+    let seen = out.clone();
+    let mut d = five(Role::Owner);
+    let mut h = Harness::builder().with_size(vec2(900.0, 800.0)).build_ui(move |ui| *seen.borrow_mut() = d.show(ui.ctx(), look, "card294"));
+    if let Some(face) = app_face {
+        // The way Docs and Slides install Inter: their own face as THE proportional font.
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("app-face".into(), std::sync::Arc::new(egui::FontData::from_static(face)));
+        fonts.families.insert(egui::FontFamily::Proportional, vec!["app-face".into()]);
+        h.ctx.set_fonts(fonts);
+    }
+    h.ctx.all_styles_mut(&app_style);
+    for _ in 0..4 {
+        h.run();
+    }
+    // The tick is a named tick box (found by its role and label).
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Share with Aurelie");
+    let o = out.borrow();
+    assert!(o.rows.len() >= 5, "rows drawn: {}", o.rows.len());
+    let mut rects: Vec<Rect> = [o.dialog, o.search, o.copy, o.general].into_iter().flatten().collect();
+    rects.extend(o.buttons.iter().copied());
+    for (_, tick, menu) in &o.rows {
+        rects.extend([*tick, *menu]);
+    }
+    rects
+}
+
+/// Card 294 (James 7 Dec: "fonts and tick-boxes look different in Docs"): the Share window draws its
+/// text in the design face at the guide's sizes and its tick boxes itself, so an app that installs
+/// its own proportional font (Docs, Slides: Inter) or changes egui's checkbox style gets exactly the
+/// same window, part for part, as Drive and Photos.
+#[test]
+fn share_window_looks_the_same_whatever_the_apps_fonts_and_style() {
+    let drive = laid_out_under(None, |_| {}, &Look::LIGHT);
+    let docs = laid_out_under(
+        Some(crate::fonts::roboto::BOLD_ITALIC),
+        |s| {
+            s.spacing.icon_width = 24.0;
+            s.spacing.interact_size.y = 30.0;
+            s.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(9);
+            for (_, f) in s.text_styles.iter_mut() {
+                f.size += 3.0;
+            }
+        },
+        &Look::LIGHT,
+    );
+    assert_eq!(drive.len(), docs.len());
+    let differ: Vec<String> = drive
+        .iter()
+        .zip(&docs)
+        .enumerate()
+        .filter(|(_, (a, b))| (a.min - b.min).length() >= 0.5 || (a.size() - b.size()).length() >= 0.5)
+        .map(|(i, (a, b))| format!("part {i}: Drive {a:?} vs Docs {b:?}"))
+        .collect();
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+    // Photos (dark) draws the same parts in the same places: only the colours change.
+    let photos = laid_out_under(None, |s| s.visuals = egui::Visuals::dark(), &Look::DARK);
+    assert_eq!(photos, drive, "Photos' window has the same layout");
+    let tick = drive[drive.len() - 2];
+    assert!((tick.height() - crate::ui::TICK_SIZE).abs() < 0.5, "tick box is the shared 16 px square: {tick:?}");
+}

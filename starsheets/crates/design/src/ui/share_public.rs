@@ -179,10 +179,10 @@ impl ShareDialog {
             out.password = Some(text_field(ui, look, "share_public_password", &mut p.password, hint).rect);
         });
         if p.start.has_password {
-            let r = ui.checkbox(&mut p.remove_password, "Remove password");
+            let r = super::tick_box(ui, look, &mut p.remove_password, "Remove password");
             out.remove_password = Some(r.rect);
         }
-        let r = ui.checkbox(&mut p.now.no_download, "View only: hide download, print and copy");
+        let r = super::tick_box(ui, look, &mut p.now.no_download, "View only: hide download, print and copy");
         out.view_only = Some(r.rect);
     }
 }
