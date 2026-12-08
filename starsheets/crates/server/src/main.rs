@@ -2848,7 +2848,7 @@ async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -
     // A file's own folder (read by the apps with the file).
     if let Some(v) = parts.headers.get("x-folder").and_then(|v| v.to_str().ok())
         && let Ok(folder) = serde_json::from_str::<String>(v)
-        && let Some(shown) = aliases.to_shown(&folder)
+        && let Some(shown) = aliases.shown_path(&folder)
         && let Ok(h) = header::HeaderValue::from_str(&json_ascii(&shown))
     {
         parts.headers.insert("x-folder", h);

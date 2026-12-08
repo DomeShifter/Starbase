@@ -8,19 +8,35 @@
 //! handled, so every route works as before and checks access on the real path. The owner, and
 //! anyone else who sees the real path anyway, gets the answers exactly as before.
 
+use std::sync::Arc;
+
 use axum::http::Uri;
 
 use crate::sharing::Access;
 use crate::store::Store;
 
-/// The swaps for one person: (real path, stand-in), longest real path first.
+/// What one person may be shown of other people's paths. An ALLOW-LIST (review round 5): a
+/// path in another account's space is shown only through a stand-in (inside something shared
+/// with them), or as it is when they reach it another way (a server folder given to them);
+/// anything else (a sibling of the share, the folders above it, a move's destination elsewhere)
+/// is blanked in a path field, left out as a key, and worded "a folder outside the share" in
+/// the server's own text.
 pub struct Aliases {
+    /// (real path, stand-in), longest real path first.
     pairs: Vec<(String, String)>,
-    /// The owner's folders above each shared item (`ada/Private` for `ada/Private/Holiday
-    /// 2026`): a path at or under one of these that no stand-in covers (a move's destination
-    /// outside the share) is never shown to this person.
-    hidden: Vec<String>,
+    /// Who is asking: their own space is shown as it is.
+    me: String,
+    /// Every other account (and the space of every shared item): a path starting `<name>/` is
+    /// someone else's and must pass the allow-list.
+    others: Vec<String>,
+    /// Files shared on their own, by real path (their folder isn't reachable, the file is).
+    files: Vec<String>,
+    /// The person's whole view, for server folders given to them (None in unit tests).
+    reach: Option<Arc<Access>>,
 }
+
+/// What a path this person can't reach is called in the server's own words.
+pub const OUTSIDE: &str = "a folder outside the share";
 
 /// FNV-1a: a stand-in that never changes between restarts, for a folder without an id.
 fn stable_hash(s: &str) -> String {
@@ -38,11 +54,13 @@ fn folder_token(a: &Access, real: &str) -> String {
 }
 
 impl Aliases {
-    /// None: nothing to hide for this person (the server's owner, or nothing shared with them).
-    pub fn for_access(a: &Access) -> Option<Aliases> {
+    /// None: nothing to hide for this person (the server's owner, sign-in off, or nobody else
+    /// on the server). `accounts`: every account's name.
+    pub fn for_access(a: &Arc<Access>, accounts: &[String]) -> Option<Aliases> {
         if a.admin() {
             return None;
         }
+        let me = a.user.as_ref().map(|u| u.username.clone()).filter(|m| !m.is_empty())?;
         let (folders, files) = a.reachable_roots();
         let mut pairs: Vec<(String, String)> = Vec::new();
         for real in &folders {
@@ -61,25 +79,23 @@ impl Aliases {
                 pairs.push((parent.clone(), folder_token(a, &parent)));
             }
         }
-        if pairs.is_empty() {
-            return None;
-        }
         pairs.sort_by(|x, y| y.0.len().cmp(&x.0.len()).then_with(|| x.0.cmp(&y.0)));
-        let mut hidden: Vec<String> = Vec::new();
-        for (real, _) in &pairs {
-            let mut up = crate::store::parent_of(real);
-            while up.contains('/') {
-                if !hidden.contains(&up) {
-                    hidden.push(up.clone());
-                }
-                up = crate::store::parent_of(&up);
+        let mut others: Vec<String> = Vec::new();
+        for name in accounts.iter().map(String::as_str).chain(pairs.iter().map(|(real, _)| crate::store::space_of(real))) {
+            if !name.is_empty() && name != me && !others.iter().any(|o| o == name) {
+                others.push(name.to_string());
             }
         }
-        Some(Aliases { pairs, hidden })
+        if pairs.is_empty() && others.is_empty() {
+            return None;
+        }
+        let files = files.iter().filter_map(|id| a.file_paths.get(id).cloned()).collect();
+        Some(Aliases { pairs, me, others, files, reach: Some(a.clone()) })
     }
 
     pub fn for_user(store: &Store, user: &crate::auth::User) -> Option<Aliases> {
-        Self::for_access(&Access::cached(store, true, Some(user), false))
+        let accounts: Vec<String> = crate::auth::users(store).into_iter().map(|u| u.username).collect();
+        Self::for_access(&Access::cached(store, true, Some(user), false), &accounts)
     }
 
     /// A path the browser sent: a stand-in (or something inside one) back to the real path.
@@ -109,10 +125,29 @@ impl Aliases {
         })
     }
 
-    /// True: `s` is one of the owner's hidden folders above a share, or inside one, and no
-    /// stand-in covers it.
+    /// True: `s` is a path in someone else's space that this person may NOT be shown: no
+    /// stand-in covers it, it isn't a file shared with them on its own, and they don't reach it
+    /// another way. Everything not proven reachable is refused (an allow-list).
     fn is_hidden(&self, s: &str) -> bool {
-        self.to_shown(s).is_none() && self.hidden.iter().any(|h| s == h || s.strip_prefix(h.as_str()).is_some_and(|r| r.starts_with('/')))
+        if s.starts_with('~') || !s.contains('/') {
+            return false;
+        }
+        let space = crate::store::space_of(s);
+        if space == self.me || !self.others.iter().any(|o| o == space) {
+            return false;
+        }
+        !self.reachable(s)
+    }
+
+    /// `s` (someone else's path) lies inside something this person can reach.
+    fn reachable(&self, s: &str) -> bool {
+        self.to_shown(s).is_some() || self.files.iter().any(|f| f == s) || self.reach.as_ref().is_some_and(|a| a.folder_listed(s))
+    }
+
+    /// A path as this person is shown it: its stand-in, `""` when they may not see it, None
+    /// when it is shown as it is (for a header such as the file's folder).
+    pub fn shown_path(&self, s: &str) -> Option<String> {
+        self.to_shown(s).or_else(|| self.is_hidden(s).then(String::new))
     }
 
     /// A request's address with every stand-in in its path parameters swapped back: only the
@@ -197,7 +232,7 @@ impl Aliases {
     /// its stand-in wherever it appears, whatever follows it. Only for text the server wrote,
     /// never for people's own text. One pass, longest real path first at each place.
     pub fn outbound_text(&self, s: &str) -> Option<String> {
-        if !self.pairs.iter().any(|(real, _)| s.contains(real.as_str())) {
+        if !self.pairs.iter().any(|(real, _)| s.contains(real.as_str())) && !self.others.iter().any(|o| s.contains(&format!("{o}/"))) {
             return None;
         }
         let mut out = String::with_capacity(s.len());
@@ -215,6 +250,16 @@ impl Aliases {
                 out.push_str(alias);
                 i += real.len();
                 changed = true;
+            } else if starts_word && let Some(len) = self.other_path_at(&s[i..]) {
+                // Someone else's path no stand-in covers: shown only if reachable, else worded.
+                let p = &s[i..i + len];
+                if self.reachable_in_text(p) {
+                    out.push_str(p);
+                } else {
+                    out.push_str(OUTSIDE);
+                    changed = true;
+                }
+                i += len;
             } else {
                 let c = s[i..].chars().next().unwrap_or('\0');
                 out.push(c);
@@ -222,6 +267,29 @@ impl Aliases {
             }
         }
         changed.then_some(out)
+    }
+
+    /// The length of someone else's path at the start of `s` (`ada/...`), up to where the
+    /// server's sentence goes on: a quote, a line end, or ": ", ". ", ", ", "; ", " (", and a
+    /// full stop at the very end. None: `s` doesn't start with another account's space.
+    fn other_path_at(&self, s: &str) -> Option<usize> {
+        self.others.iter().find(|o| s.strip_prefix(o.as_str()).is_some_and(|r| r.starts_with('/')))?;
+        let mut end = s.len();
+        for stop in ["\"", "'", "`", "\n", "\r", ": ", ". ", ", ", "; ", " ("] {
+            if let Some(k) = s.find(stop) {
+                end = end.min(k);
+            }
+        }
+        if end == s.len() && s.ends_with('.') {
+            end -= 1;
+        }
+        Some(end)
+    }
+
+    /// A path found in the server's words (its end is a guess): reachable if it, or a folder
+    /// it starts with, is.
+    fn reachable_in_text(&self, p: &str) -> bool {
+        self.reachable(p) || p.match_indices('/').skip(1).any(|(k, _)| self.reachable(&p[..k]))
     }
 
     /// A JSON answer: only path FIELDS are swapped (see [`PATH_KEYS`]: the whole value or its
@@ -232,7 +300,9 @@ impl Aliases {
     /// body is sent as it came, without a copy.
     pub fn outbound(&self, body: &[u8]) -> Option<Vec<u8>> {
         // Cheap test first: most answers name none of the shared paths.
-        if !self.pairs.iter().map(|(real, _)| real).chain(&self.hidden).any(|p| find(body, json_text(p).as_bytes()).is_some()) {
+        if !self.pairs.iter().any(|(real, _)| find(body, json_text(real).as_bytes()).is_some())
+            && !self.others.iter().any(|o| find(body, json_text(&format!("{o}/")).as_bytes()).is_some())
+        {
             return None;
         }
         let mut v: serde_json::Value = serde_json::from_slice(body).ok()?;
@@ -240,9 +310,9 @@ impl Aliases {
     }
 
     /// Swaps in place; `path` = this value sits under a path key; `values` = this value is a map
-    /// whose values are paths (see [`PATH_MAPS`]). A path value or key no stand-in covers but
-    /// inside the owner's hidden folders is blanked (a value) or left out (a key). True if
-    /// anything changed.
+    /// whose values are paths (see [`PATH_MAPS`]). A path value or key in someone else's space
+    /// that this person can't reach is blanked (a value) or left out (a key). True if anything
+    /// changed.
     fn walk(&self, v: &mut serde_json::Value, path: bool, values: bool) -> bool {
         use serde_json::Value;
         match v {
@@ -381,7 +451,7 @@ pub fn shown_folder(store: &Store, user: Option<&crate::auth::User>, folder: &st
     if a.admin() || crate::store::space_of(folder) == u.username {
         return folder.to_string();
     }
-    Aliases::for_access(&a).and_then(|x| x.to_shown(folder)).unwrap_or_default()
+    Aliases::for_access(&a, &[]).and_then(|x| x.to_shown(folder)).unwrap_or_default()
 }
 
 /// Card 252, live rooms: a message's text with the owner's folders swapped for stand-ins.

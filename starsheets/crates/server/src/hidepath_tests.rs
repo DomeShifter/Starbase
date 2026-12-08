@@ -119,7 +119,10 @@ async fn a_shared_folder_or_file_never_shows_the_owners_folders_above_it() {
 fn stand_ins_go_both_ways_and_leave_other_names_alone() {
     let a = super::Aliases {
         pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
-        hidden: vec![],
+        me: "bob".into(),
+        others: vec!["ada".into()],
+        files: vec![],
+        reach: None,
     };
     assert_eq!(a.to_real("~f1/Holiday 2026/Day1").as_deref(), Some("ada/Private/Holiday 2026/Day1"));
     assert_eq!(a.to_real("~f2").as_deref(), Some("ada/Private"));
@@ -159,7 +162,47 @@ fn stand_ins_go_both_ways_and_leave_other_names_alone() {
     let out: Value = serde_json::from_slice(&a.outbound(br#"{"message":"ada/Private/Holiday 2026/x: disk full"}"#).unwrap()).unwrap();
     assert_eq!(out["message"], json!("~f1/Holiday 2026/x: disk full"));
     // Low 5: only a whole path is swapped in prose.
-    assert_eq!(a.outbound_text("ada/Private2 and xada/Private"), None);
+    assert_eq!(a.outbound_text("xada/Private and xada/Private2"), None);
+    // Round 5 (allow-list): a whole path is swapped; a near miss in ada's space is not shown.
+    assert_eq!(a.outbound_text("ada/Private2: locked").as_deref(), Some("a folder outside the share: locked"));
+}
+
+/// Card 252 review round 5: an ALLOW-LIST. A share at the top of ada's space has no folder
+/// above it to hide, so a deny-list hid nothing: every path in ada's space that no stand-in
+/// covers is blanked as a field, dropped as a key and worded in the server's text; bob's own
+/// paths, bare account names and things that aren't anyone's path stay as they are.
+#[test]
+fn only_reachable_paths_are_shown_for_a_share_at_the_top_of_a_space() {
+    let a = super::Aliases {
+        pairs: vec![("ada/Holiday".into(), "~f1/Holiday".into())],
+        me: "bob".into(),
+        others: vec!["ada".into(), "carol".into()],
+        files: vec!["ada/Loose.csv".into()],
+        reach: None,
+    };
+    let body = json!({
+        "moving": {"ada/Holiday/V": "ada/Taxes/Archive", "ada/Holiday/W": "ada/Holiday/X", "ada/Holiday/Y": "ada/Holiday"},
+        "folders": ["ada/Taxes", "carol/Notes", "bob/Mine", "ada", "image/png", "ada/Loose.csv"],
+        "roles": {"ada/Taxes": "edit", "ada/Holiday/Day": "view", "bob/Mine": "owner"},
+        "to": "ada/Taxes",
+        "error": "Couldn't move ada/Holiday/V to ada/Taxes/Archive: disk full",
+        "message": "Moved to ada/Taxes. Done",
+    });
+    let out: Value = serde_json::from_slice(&a.outbound(&serde_json::to_vec(&body).unwrap()).unwrap()).unwrap();
+    assert_eq!(out["moving"], json!({"~f1/Holiday/V": "", "~f1/Holiday/W": "~f1/Holiday/X", "~f1/Holiday/Y": "~f1/Holiday"}));
+    assert_eq!(out["folders"], json!(["", "", "bob/Mine", "ada", "image/png", "ada/Loose.csv"]));
+    assert_eq!(out["roles"], json!({"~f1/Holiday/Day": "view", "bob/Mine": "owner"}));
+    assert_eq!(out["to"], json!(""));
+    assert_eq!(out["error"], json!("Couldn't move ~f1/Holiday/V to a folder outside the share: disk full"));
+    assert_eq!(out["message"], json!("Moved to a folder outside the share. Done"));
+    assert_eq!(a.shown_path("ada/Taxes").as_deref(), Some(""));
+    assert_eq!(a.shown_path("ada/Holiday/Day").as_deref(), Some("~f1/Holiday/Day"));
+    assert_eq!(a.shown_path("bob/Mine"), None);
+    // A body naming only ada's other folders is still read (the cheap test looks for "ada/").
+    let out: Value = serde_json::from_slice(&a.outbound(br#"{"path":"ada/Taxes/x"}"#).unwrap()).unwrap();
+    assert_eq!(out["path"], json!(""));
+    assert_eq!(a.outbound_text("ada/Taxes/Archive").as_deref(), Some("a folder outside the share"));
+    assert_eq!(a.outbound_text("'ada/Holiday/x' and 'ada/Taxes'").as_deref(), Some("'~f1/Holiday/x' and 'a folder outside the share'"));
 }
 
 /// Card 252: a "Can edit" recipient works in the shared folder only through the stand-ins they
@@ -259,7 +302,10 @@ async fn an_editor_works_in_a_shared_folder_through_its_stand_in() {
 fn only_path_fields_are_swapped_and_prose_swaps_at_any_boundary() {
     let a = super::Aliases {
         pairs: vec![("ada/Private/Holiday 2026".into(), "~f1/Holiday 2026".into()), ("ada/Private".into(), "~f2".into())],
-        hidden: vec![],
+        me: "bob".into(),
+        others: vec!["ada".into()],
+        files: vec![],
+        reach: None,
     };
     let body = json!({
         "files": [{"id": "x", "folder": "ada/Private/Holiday 2026/Day1", "name": "ada/Private/Holiday 2026 plan.csv"}],
@@ -429,6 +475,10 @@ async fn an_editor_bins_and_names_things_without_learning_the_owners_path() {
 async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     use crate::store::job_test::{move_as_job, pause_next, resume_job, wait_job};
     const SECRET: &str = "ZZPRIVATEPARENT";
+    // Round 5 (allow-list): a folder BESIDE the secret one, and a destination outside a share
+    // made at the top of ada's space. Neither is above any share, so only an allow-list hides them.
+    const SIBLING: &str = "ZZSIBLINGMARK";
+    const TOPDEST: &str = "ZZTOPDEST";
     let (app, ip, boss) = owned().await;
     for u in ["ada", "bob"] {
         let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await;
@@ -440,18 +490,38 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     };
     let (ada, bob) = (login("ada").await, login("bob").await);
     let share = "ada/ZZPRIVATEPARENT/Holiday 2026";
-    for (at, name) in
-        [("ada", SECRET), ("ada/ZZPRIVATEPARENT", "Holiday 2026"), ("ada/ZZPRIVATEPARENT", "Archive"), (share, "Day1"), (share, "Videos")]
-    {
+    let top = "ada/Top Share";
+    for (at, name) in [
+        ("ada", SECRET),
+        ("ada", SIBLING),
+        ("ada", TOPDEST),
+        ("ada", "Top Share"),
+        ("ada/ZZPRIVATEPARENT", "Holiday 2026"),
+        ("ada/ZZPRIVATEPARENT", "Archive"),
+        (share, "Day1"),
+        (share, "Videos"),
+        (share, "Videos2"),
+        (share, "Videos3"),
+        (top, "T"),
+    ] {
         let r = send(&app, &ip, "POST", &format!("/api/folders?path={}&name={}", enc(at), enc(name)), &ada, &[], vec![]).await;
         assert!(r.status < 300, "folder {name}: {}", r.json);
     }
-    for (folder, name) in [(share.to_string(), "Beach.csv"), (format!("{share}/Videos"), "V1.csv"), (format!("{share}/Videos"), "V2.csv")] {
+    for (folder, name) in [
+        (share.to_string(), "Beach.csv"),
+        (format!("{share}/Videos"), "V1.csv"),
+        (format!("{share}/Videos"), "V2.csv"),
+        (format!("{share}/Videos2"), "W1.csv"),
+        (format!("{share}/Videos3"), "X1.csv"),
+        (format!("{top}/T"), "T1.csv"),
+    ] {
         let r = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1&folder={}", enc(&folder)), &ada, &[], b"a,b\n".to_vec()).await;
         assert!(r.status < 300, "upload {name}: {}", r.json);
     }
-    let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(share)), &ada, json!({"people": {"bob": "edit"}})).await;
-    assert_eq!(g.status, 200, "{}", g.json);
+    for s in [share, top] {
+        let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(s)), &ada, json!({"people": {"bob": "edit"}})).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+    }
     // A linked folder (card 246, listed lazily) of the server's owner, with a folder in it shared.
     let linked = "boss/starbase-mounts/ZZPRIVATEPARENT";
     let photos = format!("{linked}/Photos");
@@ -472,7 +542,9 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
         for (k, v) in &r.headers {
             all.push_str(&format!("\n{k}: {}", String::from_utf8_lossy(v.as_bytes())));
         }
-        assert!(!all.contains(SECRET), "{method} {url} ({}) shows the owner's private parent: {}", r.status, &all[..all.len().min(800)]);
+        for mark in [SECRET, SIBLING, TOPDEST, "\"ada/", "ada%2F"] {
+            assert!(!all.contains(mark), "{method} {url} ({}) shows {mark}: {}", r.status, &all[..all.len().min(800)]);
+        }
         seen += 1;
         r
     };
@@ -480,24 +552,37 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
     let roots: Vec<String> = list.json["shared"]["folders"].as_array().unwrap().iter().filter_map(|x| x.as_str().map(str::to_string)).collect();
     let root = roots.iter().find(|r| r.ends_with("/Holiday 2026")).unwrap_or_else(|| panic!("{}", list.json)).clone();
     let pics = roots.iter().find(|r| r.ends_with("/Photos")).unwrap_or_else(|| panic!("{}", list.json)).clone();
+    let top_root = roots.iter().find(|r| r.ends_with("/Top Share")).unwrap_or_else(|| panic!("{}", list.json)).clone();
 
-    // A big move by ada, out of the share into her private folder, while bob lists.
+    // Big moves by ada out of a share while bob lists: into a folder inside the secret one,
+    // into the secret folder itself, into a SIBLING folder (not above the share), and out of a
+    // share at the top of her space. Bob sees each move, never where it goes.
     // The store takes its query raw (not percent-decoded), as transfer_tests.rs passes it.
-    pause_next(&app.store);
-    let job = move_as_job(&app.store, &format!("folders/move?path={share}/Videos&to=ada/ZZPRIVATEPARENT/Archive"));
-    crate::store::job_test::wait_job_copying(&app.store, &job);
-    // Started straight on the store, so the HTTP layer's list-cache bump (main.rs, may_change ->
-    // listcache::changed) never ran: without it bob's next list is his cached pre-move reply.
-    crate::listcache::changed();
+    for (from, shown, to) in [
+        (format!("{share}/Videos"), format!("{root}/Videos"), "ada/ZZPRIVATEPARENT/Archive".to_string()),
+        (format!("{share}/Videos2"), format!("{root}/Videos2"), "ada/ZZPRIVATEPARENT".to_string()),
+        (format!("{share}/Videos3"), format!("{root}/Videos3"), format!("ada/{SIBLING}")),
+        (format!("{top}/T"), format!("{top_root}/T"), format!("ada/{TOPDEST}")),
+    ] {
+        pause_next(&app.store);
+        let job = move_as_job(&app.store, &format!("folders/move?path={from}&to={to}"));
+        crate::store::job_test::wait_job_copying(&app.store, &job);
+        // Started straight on the store, so the HTTP layer's list-cache bump (main.rs,
+        // may_change -> listcache::changed) never ran: without it bob's next list is his cached
+        // pre-move reply.
+        crate::listcache::changed();
+        let r = hit("GET", "/api/files", vec![]).await;
+        let moving = r.json["moving"].as_object().unwrap_or_else(|| panic!("no moving: {}", r.json));
+        assert_eq!(moving.get(&shown), Some(&json!("")), "the move of {shown} shows, its destination doesn't: {}", r.json["moving"]);
+        // A folder in someone's own space is never listed with ?folder= (only linked/extra
+        // folders are, main.rs "no such folder"): the Drive reads it from the full list above.
+        hit("GET", &format!("/api/files?folder={}", enc(&root)), vec![]).await;
+        hit("GET", &format!("/api/transfers/{job}"), vec![]).await;
+        resume_job(&job);
+        wait_job(&app.store, &job);
+    }
     let r = hit("GET", "/api/files", vec![]).await;
-    let moving = r.json["moving"].as_object().unwrap_or_else(|| panic!("no moving: {}", r.json));
-    assert_eq!(moving.get(&format!("{root}/Videos")), Some(&json!("")), "the move shows, its destination doesn't: {}", r.json["moving"]);
-    // A folder in someone's own space is never listed with ?folder= (only linked/extra folders
-    // are, main.rs "no such folder"): the Drive reads it from the full list above. Still swept.
-    hit("GET", &format!("/api/files?folder={}", enc(&root)), vec![]).await;
-    hit("GET", &format!("/api/transfers/{job}"), vec![]).await;
-    resume_job(&job);
-    wait_job(&app.store, &job);
+    assert!(r.json["moving"].as_object().is_none_or(|m| m.is_empty()), "every move ended: {}", r.json["moving"]);
 
     // The linked folder's share, listed lazily: `lazy` is the stand-in bob asked for, and the
     // rows carry it too (the app's take_lazy matches the two).
@@ -556,7 +641,8 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
         hit("POST", &format!("/api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original)), vec![]).await;
     }
     hit("GET", "/api/files", vec![]).await;
-    // Every unconditional call above (34: lists, move, lazy, upload, the 21-route table, two
-    // batches, delete, two bins, the last list); batch polls and the restore come on top.
-    assert!(seen >= 34, "the sweep asked {seen} routes");
+    // Every unconditional call above (44: lists, 4 moves x 3, the list after them, lazy, upload,
+    // the 21-route table, two batches, delete, two bins, the last list); batch polls and the
+    // restore come on top.
+    assert!(seen >= 44, "the sweep asked {seen} routes");
 }

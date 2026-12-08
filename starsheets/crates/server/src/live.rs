@@ -593,8 +593,10 @@ impl Room {
                 Ok(msg) => {
                     if let Err(why) = &opened {
                         // The file couldn't be read: say so to whoever joins, and close.
-                        if let RoomMsg::Join { out, .. } = msg {
-                            let _ = out.send(text(&ToClient::Message { text: why.clone() }));
+                        if let RoomMsg::Join { out, user, .. } = msg {
+                            // Card 252: the server's words name the file's real folder.
+                            let why = crate::hidepath::shown_text(&app.store, user.as_ref(), why);
+                            let _ = out.send(text(&ToClient::Message { text: why }));
                         }
                         room.close(&rx);
                         return;

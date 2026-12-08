@@ -806,10 +806,11 @@ impl Home {
     pub(super) fn moving_why(&self, path: &str) -> Option<String> {
         let to = self.moving_to(path)?;
         let (top, _) = self.moving.iter().find(|(src, _)| path == src.as_str() || path.starts_with(&format!("{src}/")))?;
+        // Card 252: no destination = it is leaving a folder shared with me (never shown where).
+        let where_to = if to.is_empty() { "out of the shared folder".to_string() } else { format!("to {}", self.folder_label(to)) };
         Some(format!(
-            "\u{201c}{}\u{201d} is being moved to {}. You can open it and read what is in it, but nothing in it can be changed, renamed or deleted until the move ends.",
+            "\u{201c}{}\u{201d} is being moved {where_to}. You can open it and read what is in it, but nothing in it can be changed, renamed or deleted until the move ends.",
             name_of(top),
-            self.folder_label(to)
         ))
     }
 
