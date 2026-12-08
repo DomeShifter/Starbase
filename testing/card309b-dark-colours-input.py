@@ -7,9 +7,19 @@ sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools/lib"))
 from starbase_ui import Session
 
-with Session(outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
+with Session(testn=int(os.environ["SBK_TESTN"]), outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
     s.sign_in("ada")  # test-server owner, as card 167 does
     s.open("sheets"); time.sleep(5)
+    # Which build is served: the wasm named in index.html, the wasm the page actually loaded, and whether it holds the probe.
+    print("BUILD", s.pg.evaluate("""async () => {
+        const html = await (await fetch(location.pathname, {cache: 'no-store'})).text();
+        const named = (html.match(/[\\w.-]+_bg\\.wasm/g) || []);
+        const loaded = performance.getEntriesByType('resource').map(e => e.name).filter(n => n.endsWith('.wasm'));
+        const url = loaded[0] || named[0];
+        const buf = new Uint8Array(await (await fetch(url, {cache: 'no-store'})).arrayBuffer());
+        const txt = new TextDecoder('latin1').decode(buf);
+        return JSON.stringify({named, loaded, bytes: buf.length, probeKey: txt.includes('gridcraft.add_rows_probe'), hookKey: txt.includes('addRowsProbe')});
+    }"""), flush=True)
     k = s.pg.keyboard
     s.pg.mouse.click(300, 300); time.sleep(0.5)
     k.press("Control+Home")
@@ -37,4 +47,5 @@ with Session(outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
         s.pg.mouse.move(640, 500); s.pg.mouse.wheel(0, 2000); time.sleep(0.4)
     time.sleep(1)
     s.pg.screenshot(path=os.path.join(s.outdir, f"add-rows-{s.br}.png")); print("shot add-rows", flush=True)
-    print("PROBE", s.snapshot().get("addRowsProbe"), flush=True)
+    for i in range(4):
+        print("PROBE", i, s.snapshot().get("addRowsProbe"), flush=True); time.sleep(0.5)
