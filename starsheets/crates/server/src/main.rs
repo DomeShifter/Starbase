@@ -1141,6 +1141,8 @@ async fn accounts(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
+                    // Their notebooks come to the server owner first; if that can't finish, the account stays.
+                    spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
                     auth::remove(&app.store, &who)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
@@ -3480,6 +3482,26 @@ async fn serve() {
             }
         });
     }
+    // Card 311: once an hour, notebooks that have been in a Notes Bin for 30 days go for good.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let n = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        notes::purge_all(&a.store)
+                    };
+                    if n > 0 {
+                        log::note(&a.store, &format!("notes bin: {n} notebook(s) deleted after 30 days"));
+                    }
+                })
+                .await;
+            }
+        });
+    }
     // Card 276: journal lines older than a minute go into their files (bounds what an older
     // version put back after a crash could miss).
     {
@@ -5463,6 +5485,41 @@ mod tests {
         assert!(during >= 2, "the list was asked while the job ran ({during} times)");
         let bound = std::time::Duration::from_millis(1500).max(baseline * 8);
         assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
+    }
+
+    /// Card 177: when a big move job ends, everyone's kept file list is dropped. The owner (who
+    /// sees every account's files) lists while ann's move job runs and again the moment it is
+    /// done: the second list shows the new place, not the old one kept for a few seconds.
+    #[tokio::test]
+    async fn a_move_job_ending_drops_everyones_kept_file_list() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let mut ids = Vec::new();
+        for i in 0..1500 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=m{i:04}.txt&as_is=1"), &ann, &[], b"m".to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let made = send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await;
+        assert!(made.status < 300, "{}", made.json);
+        let in_box = |g: &Got| g.json["files"].as_array().unwrap().iter().filter(|f| f["folder"] == "ann/Box").count();
+        assert_eq!(in_box(&send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await), 0);
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &ann, json!({"op": "move", "ids": ids, "folder": "ann/Box"})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let mut last = Value::Null;
+        for _ in 0..3000 {
+            // The owner keeps listing: each answer is kept for a few seconds.
+            send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+            last = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &ann, &[], vec![]).await.json;
+            if last["state"] != json!("running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert_eq!(last["state"], json!("done"), "{last}");
+        let after = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+        assert_eq!(in_box(&after), 1500, "the owner's list shows the new place at once");
     }
 
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
