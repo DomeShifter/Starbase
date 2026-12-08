@@ -1584,8 +1584,9 @@ async fn gate(
                 if q.get("name").is_some_and(|n| photos::media_of(n).is_some_and(|(_, ok)| ok))
                     && mounts::photos_whole_space(store, &me, &folder)
                     && let Some(svc) = photos::service(store)
-                    && !svc.covers(&folder)
+                    && !svc.covers_own(&folder)
                 {
+                    // A switch made only for a share is not hers: hers takes it over (card 292).
                     let _ = svc.enable(&folder, &me.username);
                 }
                 q.insert("folder".into(), folder);

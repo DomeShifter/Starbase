@@ -448,8 +448,20 @@ async fn picking_a_shared_folder_puts_it_in_my_library() {
     owner_pick_takes_over(true).await;
 }
 
+/// Card 292 re-review at 737fa1d2: uploading into the shared folder under "all of My files"
+/// (card 181) makes it hers too, so the new picture shows in her All photos at once.
+#[tokio::test]
+async fn uploading_into_a_shared_folder_with_all_of_my_files_puts_it_in_my_library() {
+    owner_pick_takes_over_by(Some("upload")).await;
+}
+
 async fn owner_pick_takes_over(picks: bool) {
-    let root = tmp(&format!("shared-292-pick-{picks}"));
+    owner_pick_takes_over_by(picks.then_some("pick")).await;
+}
+
+async fn owner_pick_takes_over_by(how: Option<&str>) {
+    let picks = how == Some("pick");
+    let root = tmp(&format!("shared-292-pick-{how:?}"));
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
@@ -492,6 +504,9 @@ async fn owner_pick_takes_over(picks: bool) {
         ok(send(&app, "POST", "/api/library-paths/photos-only", Some("ann"), &[], &json!({"path": "ann/Late share"}).to_string()).await);
         let s2 = svc.clone();
         tokio::task::spawn_blocking(move || s2.full_scan()).await.unwrap();
+    } else if how == Some("upload") {
+        let up = send(&app, "POST", "/api/files?folder=ann%2FLate%20share&name=new.jpg&as_is=1", Some("ann"), &[], "x").await;
+        assert!(up.status < 300, "upload: {} {}", up.status, up.json);
     } else {
         let v = get(&app, "/api/photos?folder=ann%2FLate%20share", Some("ann"), &[]).await.json;
         assert_eq!(v["enabled"], json!(true), "opening it under all of My files shows it: {v}");
