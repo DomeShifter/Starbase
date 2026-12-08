@@ -33,6 +33,8 @@ pub(super) fn keep_added_note(details_added: &serde_json::Value, field: &str) ->
 mod lookalikes;
 mod map;
 pub(super) use map::mini_map_shown;
+#[cfg(test)]
+mod first_tests;
 mod people;
 mod pick;
 pub(crate) mod scan;
@@ -516,6 +518,18 @@ pub(super) struct PhotoMode {
     pub relist_until: f64,
     listed_at: f64,
     list_request: u64,
+    /// Card 312 S3: the next listing of a newly opened library or folder asks for its first page
+    /// (`first=200`) before the whole list.
+    want_first: bool,
+    /// The whole-list url, asked for once the first page is in (its request number is `list_request`).
+    full_url: String,
+    /// The rows on screen are the first page only: the whole list is on its way (or failed).
+    pub(super) partial: bool,
+    /// The tree's counts are asked at this time, or sooner once 50 previews are in (None: not due).
+    counts_due: Option<f64>,
+    /// After the whole list replaces the first page: this picture goes back to the same place on
+    /// screen (its id and how far its row's top was below the top edge).
+    anchor: Option<(String, f32)>,
     inbox: Arc<Mutex<Vec<Got>>>,
     /// Responses for the current Photos library; replaced when its root changes.
     library_inbox: Arc<Mutex<Vec<Got>>>,
@@ -644,6 +658,11 @@ impl Default for PhotoMode {
             relist_until: 0.0,
             listed_at: -1e9,
             list_request: 0,
+            want_first: true,
+            full_url: String::new(),
+            partial: false,
+            counts_due: None,
+            anchor: None,
             up: Default::default(),
             shell: Default::default(),
             inbox: Arc::default(),
@@ -794,6 +813,10 @@ impl PhotoMode {
 
     pub(super) fn reset_folder(&mut self) {
         self.folder = None;
+        self.want_first = true;
+        self.partial = false;
+        self.counts_due = None;
+        self.anchor = None;
         self.below = empty::Below::default();
         self.list_request += 1;
         self.pics.clear();
@@ -850,21 +873,10 @@ impl PhotoMode {
         } else {
             format!("api/photos?folder={}&sort=taken{order}{}", enc(folder), if self.sub { "&sub=1" } else { "" })
         };
-        // The tree shows counts on every row: when this listing is not the whole library, ask for it once.
-        if self.counts.is_none() && !self.counts_asked && url != format!("api/photos?all=1&sort=taken{order}") {
-            self.counts_asked = true;
-            let (inbox, ctx3) = (self.inbox.clone(), ctx.clone());
-            store.call(
-                ctx,
-                Method::Get,
-                "api/photos?all=1&sort=taken",
-                None,
-                Box::new(move |a| {
-                    if let Ok((200, b)) = a {
-                        Self::push(&inbox, &ctx3, Got::Counted(serde_json::from_slice(&b).unwrap_or_default()));
-                    }
-                }),
-            );
+        // The tree shows counts on every row: when this listing is not the whole library, ask for
+        // them once, after the first 50 previews or 2 s (card 312 S3: not in the previews' way).
+        if self.counts.is_none() && !self.counts_asked && self.counts_due.is_none() && url != format!("api/photos?all=1&sort=taken{order}") {
+            self.counts_due = Some(self.listed_at + COUNTS_AFTER);
         }
         let (inbox, ctx2, request) = (self.inbox.clone(), ctx.clone(), self.list_request);
         // Card 261: with a Photos pick, the server refuses the rest of the own space (by design),
@@ -872,10 +884,14 @@ impl PhotoMode {
         let only = (self.shell.scope != shell::Scope::All && self.alb.tab != albums::Tab::Favourites)
             .then(|| picked_below(folder, self.picks.as_ref()))
             .flatten();
+        let first = std::mem::take(&mut self.want_first);
         if let Some(folders) = only {
             self.list_picked(ctx, store, request, folders, order);
             return;
         }
+        // Card 312 S3: a newly opened library or folder shows its first page before the whole list.
+        self.full_url = url.clone();
+        let url = if first { format!("{url}&first={FIRST_PAGE}") } else { url };
         store.call(
             ctx,
             Method::Get,
@@ -949,6 +965,72 @@ impl PhotoMode {
                 Self::push(&inbox, &ctx2, g);
             }),
         );
+    }
+
+    /// The first page of a listing (card 312 S3): shown at once, the whole list follows.
+    fn take_first_page(&mut self, v: &Json) {
+        self.enabled = v["enabled"].as_bool();
+        self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
+        self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
+        self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        self.repaired = v["repaired"].as_str().map(str::to_string);
+        self.partial = true;
+        self.set_pics(Self::parse_pics(v));
+    }
+
+    /// Asks for the whole list after its first page. A failure leaves the first page on screen
+    /// with the usual error line; the next relist asks for the whole list again.
+    fn list_rest(&mut self, ctx: &egui::Context, store: &Backend, request: u64) {
+        self.listed_at = ctx.input(|i| i.time);
+        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            &self.full_url.clone(),
+            None,
+            Box::new(move |a| {
+                let result = match a {
+                    Ok((200, b)) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+                    Ok((s, b)) => Err(crate::home::photos::said(&serde_json::from_slice::<Json>(&b).unwrap_or_default(), s)),
+                    Err(e) => Err(e),
+                };
+                Self::push(&inbox, &ctx2, Got::Listed(request, result));
+            }),
+        );
+    }
+
+    /// The counts request, once it is due: 50 previews are in, or 2 s have passed.
+    fn ask_counts(&mut self, ctx: &egui::Context, store: &Backend, now: f64) {
+        let Some(due) = self.counts_due else { return };
+        if now < due && self.tex.len() < 50 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
+            return;
+        }
+        self.counts_due = None;
+        self.counts_asked = true;
+        let (inbox, ctx3) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            "api/photos?counts=1",
+            None,
+            Box::new(move |a| {
+                if let Ok((200, b)) = a {
+                    Self::push(&inbox, &ctx3, Got::Counted(serde_json::from_slice(&b).unwrap_or_default()));
+                }
+            }),
+        );
+    }
+
+    /// The first tile at the top-left of the library grid: its id and how far below the top edge
+    /// its row starts (the whole list lands without moving it).
+    fn top_left(&self) -> Option<(String, f32)> {
+        let d = &self.dated;
+        if !self.dated_view() || d.pic_y.len() != self.pics.len() || self.pics.is_empty() {
+            return None;
+        }
+        let i = d.pic_y.partition_point(|&y| y < d.offset - 1.0).min(self.pics.len() - 1);
+        Some((self.pics[i].id.clone(), d.pic_y[i] - d.offset))
     }
 
     fn take_list(&mut self, v: &Json) {
@@ -1205,7 +1287,15 @@ impl PhotoMode {
                 Got::Listed(request, result) => {
                     if request == self.list_request && self.alb.tab.folder_grid() {
                         match result {
+                            Ok(v) if v["partial"] == true => {
+                                self.take_first_page(&v);
+                                self.list_rest(ctx, store, request);
+                            }
                             Ok(v) => {
+                                if self.partial {
+                                    self.anchor = self.top_left();
+                                }
+                                self.partial = false;
                                 self.take_list(&v);
                                 self.look_below(ctx, store);
                             }
@@ -1217,9 +1307,9 @@ impl PhotoMode {
                     }
                 }
                 Got::Counted(v) => {
-                    self.counts = Some(folder_counts(&v));
-                    // Asked oldest first (`list`): also the side menu's Favourites count.
-                    self.alb.take_library(Self::parse_pics(&v), false);
+                    self.counts = Some(v["folders"].as_object().into_iter().flatten().map(|(k, n)| (k.clone(), n.as_u64().unwrap_or(0))).collect());
+                    // Also the side menu's Favourites count (the Albums tab asks for the pictures themselves).
+                    self.alb.take_fav_count(v["favourites"].as_u64().unwrap_or(0));
                 }
                 Got::Below(f, n) => self.take_below(&f, n),
                 Got::Switched => {
@@ -1271,7 +1361,7 @@ impl PhotoMode {
             && !self.loading
             && self.enabled == Some(true)
             && self.alb.tab.folder_grid()
-            && wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending"))
+            && (self.partial || wants_relist(self.waiting, now, self.relist_until, self.pics.iter().any(|p| p.state == "pending")))
             && now - self.listed_at > RELIST
         {
             self.list(ctx, store, f);
@@ -1283,6 +1373,7 @@ impl PhotoMode {
         if self.waiting > 0 || now < self.relist_until {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(RELIST));
         }
+        self.ask_counts(ctx, store, now);
         self.locked_logic(ctx, store);
         // Drawing comes after this, so what was drawn last frame is still on screen: keep it
         // (else a picture bigger than the budget is freed and asked for again every frame).
@@ -2585,6 +2676,11 @@ mod tests {
 fn typing(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
 }
+
+/// Pictures in a library or folder's first page (card 312 S3).
+const FIRST_PAGE: usize = 200;
+/// The tree's counts are asked this long after the first listing, unless 50 previews came first.
+const COUNTS_AFTER: f64 = 2.0;
 
 fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
     let mut c = std::collections::BTreeMap::new();

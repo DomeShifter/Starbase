@@ -494,7 +494,10 @@ fn rows_by_id(ix: &super::index::Index, ids: &[i64]) -> Vec<Row> {
 /// The full list as JSON text: sorted as the folder listing sorts ((key, path), each made once),
 /// raw files stacked under their jpeg as [`stack_raw_pairs`] does, written straight from the
 /// kept text (no parsed copy of the list). Returns the text and how many rows it has.
-fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
+/// With `limit` (card 312 S3, `first=N`): only the first `limit` rows are written, counted after
+/// stacking (a RAW rides on its JPEG, so a stack is never cut); the last value is the length of the
+/// whole list.
+fn full_json(e: &Entry, sort: &str, desc: bool, limit: Option<usize>) -> (String, usize, usize) {
     let mut all: Vec<&Pic> = e.pics.values().collect();
     all.sort_by_cached_key(|p| {
         let k = match sort {
@@ -507,27 +510,18 @@ fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
     if desc {
         all.reverse();
     }
-    let mut jpegs: HashMap<(String, String), usize> = HashMap::new();
-    for (i, p) in all.iter().enumerate() {
-        if &*p.media == "image/jpeg" {
-            jpegs.entry(p.stem()).or_insert(i);
-        }
-    }
-    let mut stacks: HashMap<usize, Vec<&str>> = HashMap::new();
-    let mut hidden = HashSet::new();
-    for (i, p) in all.iter().enumerate() {
-        let Some(f) = p.stack_file.as_deref() else { continue };
-        if let Some(&j) = jpegs.get(&p.stem()) {
-            stacks.entry(j).or_default().push(f);
-            hidden.insert(i);
-        }
-    }
-    let mut out = String::with_capacity(e.pics.values().map(|p| p.json.len() + 1).sum::<usize>() + 2);
+    let (stacks, hidden) = stacked(&all);
+    let total = all.len() - hidden.len();
+    let cap = limit.map_or(usize::MAX, |l| l.min(total));
+    let mut out = String::with_capacity(e.pics.values().take(cap.min(e.pics.len())).map(|p| p.json.len() + 1).sum::<usize>() + 2);
     out.push('[');
     let mut n = 0;
     for (i, p) in all.iter().enumerate() {
         if hidden.contains(&i) {
             continue;
+        }
+        if n >= cap {
+            break;
         }
         if n > 0 {
             out.push(',');
@@ -545,7 +539,28 @@ fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
         }
     }
     out.push(']');
-    (out, n)
+    (out, n, total)
+}
+
+/// Which pictures ride on a JPEG as a stack: (JPEG's index -> its RAW files' text, the RAW files'
+/// indexes, which leave the list).
+fn stacked<'a>(all: &[&'a Pic]) -> (HashMap<usize, Vec<&'a str>>, HashSet<usize>) {
+    let mut jpegs: HashMap<(String, String), usize> = HashMap::new();
+    for (i, p) in all.iter().enumerate() {
+        if &*p.media == "image/jpeg" {
+            jpegs.entry(p.stem()).or_insert(i);
+        }
+    }
+    let mut stacks: HashMap<usize, Vec<&str>> = HashMap::new();
+    let mut hidden = HashSet::new();
+    for (i, p) in all.iter().enumerate() {
+        let Some(f) = p.stack_file.as_deref() else { continue };
+        if let Some(&j) = jpegs.get(&p.stem()) {
+            stacks.entry(j).or_default().push(f);
+            hidden.insert(i);
+        }
+    }
+    (stacks, hidden)
 }
 
 fn gen_of(e: &Entry) -> String {
@@ -597,6 +612,8 @@ pub enum Reply {
         stamp: String,
         photos: Box<serde_json::value::RawValue>,
         n: usize,
+        /// The whole visible list's length (a `first=N` page is cut from it).
+        total: usize,
     },
     Changes {
         stamp: String,
@@ -615,6 +632,7 @@ pub(super) fn answer(
     sort: &str,
     desc: bool,
     since: Option<&str>,
+    first: Option<usize>,
 ) -> (Reply, Timing, bool) {
     let key = key_of(svc, me);
     let perm = perm_key(&a.store);
@@ -635,15 +653,17 @@ pub(super) fn answer(
     }
     e.used = Instant::now();
     let stamp = gen_of(&e);
-    let asked = since.and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n && *n >= e.built_at);
+    // A first page (card 312 S3) is always the start of the full list, never a diff.
+    let asked =
+        since.filter(|_| first.is_none()).and_then(parse_gen).filter(|(b, p, n)| *b == e.boot && *p == e.perm && *n <= e.n && *n >= e.built_at);
     if let Some((changed, removed)) = asked.and_then(|(_, _, n)| diff(svc, &e, n)) {
         return (Reply::Changes { stamp, changed, removed }, t, hit);
     }
-    let (text, n) = full_json(&e, sort, desc);
+    let (text, n, total) = full_json(&e, sort, desc, first);
     drop(e);
     let photos =
         serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
-    (Reply::Full { stamp, photos, n }, t, hit)
+    (Reply::Full { stamp, photos, n, total }, t, hit)
 }
 
 /// How many pictures still wait to be read (the queue and the ones being read).
@@ -664,11 +684,14 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let e = slot.lock().unwrap_or_else(|e| e.into_inner());
         let mut folders: HashMap<String, u64> = HashMap::new();
         let mut fav = 0u64;
-        for p in e.pics.values() {
+        // The numbers are the list's rows: a RAW stacked on its JPEG is not counted twice.
+        let all: Vec<&Pic> = e.pics.values().collect();
+        let (_, hidden) = stacked(&all);
+        for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
             *folders.entry(p.folder.to_string()).or_default() += 1;
             fav += u64::from(p.starred);
         }
-        Some(json!({"folders": folders, "favourites": fav, "total": e.pics.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
+        Some(json!({"folders": folders, "favourites": fav, "total": all.len() - hidden.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
     })
     .await;
     match got {
@@ -699,7 +722,7 @@ mod text_tests {
         for (i, v) in rows.iter().enumerate() {
             e.pics.insert(i as i64, Pic::new(format!("a/{}", v["name"].as_str().unwrap()), v));
         }
-        let (text, n) = full_json(&e, "taken", false);
+        let (text, n, _) = full_json(&e, "taken", false, None);
         let got: Value = serde_json::from_str(&text).unwrap();
         let want = stack_raw_pairs(vec![rows[2].clone(), rows[0].clone(), rows[1].clone(), rows[3].clone()]);
         assert_eq!(n, 3);

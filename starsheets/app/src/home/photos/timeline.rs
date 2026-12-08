@@ -316,6 +316,15 @@ impl super::PhotoMode {
             b.ratios = ratios;
             b.key = key;
             b.scroll_to = d.scroll_to;
+            // The whole list replaced the first page (card 312 S3): the picture that was top-left stays there.
+            if let Some((id, delta)) = self.anchor.take()
+                && let Some(i) = self.pics.iter().position(|p| p.id == id)
+            {
+                let want = (b.pic_y[i] - delta).max(0.0);
+                if (want - d.offset).abs() > 0.5 {
+                    b.scroll_to = Some(want);
+                }
+            }
             d = b;
         }
         // The year strip is the one scroll indicator here (card 181 F7): no plain scroll bar, and no

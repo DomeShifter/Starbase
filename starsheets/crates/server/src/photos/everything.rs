@@ -13,7 +13,14 @@ use super::library::{self, Reply};
 use super::routes::stars_of;
 use crate::{Shared, auth, error, send_json};
 
-pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option<String>, me: Option<auth::User>) -> Response<Body> {
+pub(super) async fn list_all(
+    app: &Shared,
+    sort: &str,
+    desc: bool,
+    since: Option<String>,
+    first: Option<usize>,
+    me: Option<auth::User>,
+) -> Response<Body> {
     let t0 = Instant::now();
     let stars = stars_of(app, me.as_ref()).await;
     let a = app.clone();
@@ -21,7 +28,7 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     let got = tokio::task::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
         let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
-        let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, &sort, desc, since.as_deref());
+        let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, &sort, desc, since.as_deref(), first);
         Some((reply, t, hit, library::waiting(&svc), user))
     })
     .await;
@@ -34,7 +41,7 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     };
     let t1 = Instant::now();
     let (body, rows) = match reply {
-        Reply::Full { stamp, photos, n } => {
+        Reply::Full { stamp, photos, n, total } => {
             /// The full reply, with the kept list's text put in as it is (no parsed copy).
             #[derive(serde::Serialize)]
             struct Full {
@@ -51,6 +58,11 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
                 photos: Box<serde_json::value::RawValue>,
                 waiting: u64,
                 repaired: Option<String>,
+                /// Card 312 S3: only with `first=N`: the whole visible list's length, and whether this is a cut.
+                #[serde(skip_serializing_if = "Option::is_none")]
+                total: Option<usize>,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                partial: Option<bool>,
             }
             let full = Full {
                 folder: "",
@@ -65,6 +77,8 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
                 photos,
                 waiting,
                 repaired: super::repair_note(&app.store),
+                total: first.map(|_| total),
+                partial: first.map(|n| n < total),
             };
             (serde_json::to_vec(&full).unwrap_or_default(), n)
         }

@@ -206,6 +206,19 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 /// role there, and whether that role is mine by name (not through a link).
 type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, Option<String>);
 
+/// The most pictures one `first=N` page may hold (card 312 S3).
+pub(super) const FIRST_MAX: usize = 500;
+
+/// `first=N` (card 312 S3): the page is the first N pictures of the reply, cut after the
+/// permission filter and the RAW+JPEG stacking. A whole number from 1 to [`FIRST_MAX`], else 400.
+pub(super) fn first_of(q: &HashMap<String, String>) -> Result<Option<usize>, Response<Body>> {
+    let Some(v) = q.get("first") else { return Ok(None) };
+    match v.parse::<usize>() {
+        Ok(n) if (1..=FIRST_MAX).contains(&n) => Ok(Some(n)),
+        _ => Err(error(400, "first is a whole number from 1 to 500")),
+    }
+}
+
 async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let deep = q.get("sub").is_some_and(|v| v == "1" || v == "true");
     let sort = q.get("sort").cloned().unwrap_or_else(|| "taken".into());
@@ -213,9 +226,13 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     if !["taken", "name", "modified"].contains(&sort.as_str()) {
         return error(400, "sort is taken, name or modified");
     }
+    let first = match first_of(q) {
+        Ok(f) => f,
+        Err(r) => return r,
+    };
     if q.get("all").is_some_and(|v| v == "1" || v == "true") {
         let since = q.get("since").cloned();
-        return super::everything::list_all(app, &sort, desc, since, me).await;
+        return super::everything::list_all(app, &sort, desc, since, first, me).await;
     }
     if q.get("counts").is_some_and(|v| v == "1" || v == "true") {
         return super::library::counts(app, me).await;
@@ -300,15 +317,23 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let mut photos: Vec<Value> = items.into_iter().map(|(_, v)| v).collect();
     mark_stars(&mut photos, &stars);
     let photos = super::tags_api::attach(app, photos).await;
-    let photos = stack_raw_pairs(photos);
-    send_json(
-        &json!({
-            "folder": folder, "sub": deep, "role": role.name(), "enabled": enabled,
-            "can_enable": role >= sharing::Role::Edit, "can_disable": role >= sharing::Role::Owner,
-            "photos": photos, "waiting": waiting, "repaired": super::repair_note(&app.store),
-        }),
-        200,
-    )
+    let mut photos = stack_raw_pairs(photos);
+    // Card 312 S3: a first page is the same list cut here, after the filter and the stacking.
+    let total = photos.len();
+    let cut = first.is_some_and(|n| n < total);
+    if let Some(n) = first {
+        photos.truncate(n);
+    }
+    let mut reply = json!({
+        "folder": folder, "sub": deep, "role": role.name(), "enabled": enabled,
+        "can_enable": role >= sharing::Role::Edit, "can_disable": role >= sharing::Role::Owner,
+        "photos": photos, "waiting": waiting, "repaired": super::repair_note(&app.store),
+    });
+    if first.is_some() {
+        reply["total"] = json!(total);
+        reply["partial"] = json!(cut);
+    }
+    send_json(&reply, 200)
 }
 
 /// Stacks a camera RAW file with the JPEG of the same base name in the same folder

@@ -633,6 +633,8 @@ mod dups_tests;
 mod edits_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
+#[path = "first_page_tests.rs"]
+mod first_page_tests;
 #[path = "forget_tests.rs"]
 mod forget_tests;
 #[path = "have_tests.rs"]

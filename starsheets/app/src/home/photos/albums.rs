@@ -461,6 +461,14 @@ impl Albums {
         self.got_favs = true;
     }
 
+    /// The Favourites count alone (`api/photos?counts=1`), when the pictures themselves are not here.
+    pub(super) fn take_fav_count(&mut self, n: u64) {
+        if self.fav_lib.is_empty() {
+            self.fav.count = n;
+            self.got_favs = true;
+        }
+    }
+
     /// The albums holding a picture (from the list asked for at start and after every change).
     pub(in crate::home) fn albums_of(&self, id: &str) -> Vec<&Card> {
         self.albums.iter().filter(|c| c.files.iter().any(|f| f == id)).collect()

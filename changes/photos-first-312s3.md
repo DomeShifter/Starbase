@@ -1,0 +1,1 @@
+- Photos: the first 200 pictures of the library or a folder show before the whole list arrives; the folder tree's counts are asked later so they don't slow the first previews (card 312 step 3).
