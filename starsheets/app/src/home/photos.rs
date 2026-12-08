@@ -2713,7 +2713,7 @@ pub(crate) fn merge_listings(parts: Vec<Json>, newest_first: bool) -> Json {
 
 #[cfg(test)]
 mod picked_tests {
-    use super::{folder_counts, merge_listings, picked_below};
+    use super::{folder_counts, merge_listings, picked_below, shared_folder_counts};
     use serde_json::json;
 
     #[test]
