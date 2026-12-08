@@ -1,0 +1,134 @@
+//! Card 316 step 2: "Shared with me" is a heading in the side menu that opens its own page
+//! (FOLDERS and FILES, an item count, loading / empty / unavailable / list). Drive's old
+//! "Shared with me" view row is gone; every old way in lands on the page.
+
+use super::*;
+use egui_kittest::{Harness, kittest::Queryable};
+use serde_json::json;
+
+/// Bob: his own space, one folder Sam shared with him and one file Ada shared on its own.
+fn bob() -> Home {
+    let mut h = Home::default();
+    h.take_list(json!({
+        "space": "bob", "admin": false,
+        "files": [
+            {"id": "b9", "name": "Budget.csv", "folder": "~f7", "owner": "ada", "role": "edit"},
+            {"id": "b1", "name": "mine.txt", "folder": "bob", "owner": "bob"},
+        ],
+        "folders": ["bob", "sam/Reports"],
+        "folder_info": {"bob": {"id": "f5", "owner": "bob"}, "sam/Reports": {"id": "f1", "owner": "sam", "role": "view"}},
+        "shared": {"folders": ["sam/Reports"], "files": ["b9"], "roles": {"sam/Reports": "view"}},
+        "people": [{"username": "sam", "name": "Sam"}, {"username": "bob", "name": "Bob"}],
+    }));
+    h
+}
+
+/// The whole Drive screen at desktop size.
+fn screen(home: Home) -> Harness<'static, Home> {
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            ui.ctx().set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+            h.ui(ui)
+        },
+        home,
+    );
+    h.run_steps(4);
+    h
+}
+
+fn click(h: &mut Harness<'_, Home>, target: &str) {
+    let c = house::targets(&h.ctx).get(target).unwrap_or_else(|| panic!("missing target {target}")).clone();
+    let at = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(3);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(3);
+    }
+}
+
+fn y(h: &Harness<'_, Home>, label: &str) -> f32 {
+    h.get_by_label(label).rect().center().y
+}
+
+/// The heading opens the page (heading highlighted), Drive has no view row of that name, and the
+/// page lists FOLDERS and FILES.
+#[test]
+fn kittest_card316_s2_heading_opens_the_page_and_the_view_row_is_gone() {
+    let mut h = screen(bob());
+    assert!(h.state().drive_views().iter().all(|v| v.0 != "shared"), "no Shared with me view row below the line");
+    click(&mut h, "drive:tree:row:h:shared");
+    h.run_steps(4);
+    assert_eq!(h.state().view, Some(View::Shared(None)));
+    assert_eq!(h.state().ftree.selected.as_deref(), Some("h:shared"), "the heading is highlighted");
+    let _ = h.get_by_label("FOLDERS");
+    let _ = h.get_by_label("FILES");
+    let _ = h.get_by_label("Reports");
+    assert!(y(&h, "Budget.csv") > y(&h, "FILES"), "Budget.csv sits under FILES");
+    assert!(y(&h, "FILES") > y(&h, "FOLDERS"));
+}
+
+/// The old ways in land on the same page, and the old names still find the heading row.
+#[test]
+fn kittest_card316_s2_every_old_way_in_lands_on_the_page() {
+    let mut h = screen(bob());
+    let t = house::targets(&h.ctx);
+    let heading = t["drive:tree:row:h:shared"].clone();
+    for name in ["Shared with me", "drive:shared", "drive:menu:view:shared"] {
+        assert_eq!(t.get(name), Some(&heading), "{name} is the heading row");
+    }
+    h.state_mut().navigate(View::Recent);
+    h.state_mut().run_command(&h.ctx.clone(), "go.shared");
+    assert_eq!(h.state().view, Some(View::Shared(None)), "go.shared");
+    h.state_mut().navigate(View::Recent);
+    click(&mut h, "Shared with me");
+    assert_eq!(h.state().view, Some(View::Shared(None)), "the old target name");
+    assert_eq!(key_drive_view("shared"), Some(View::Shared(None)), "old view key still lands");
+    // A Drive with no space of its own starts on it.
+    let mut only = Home::default();
+    only.take_list(json!({
+        "space": "", "admin": false, "files": [], "folders": ["sam/Reports"],
+        "shared": {"folders": ["sam/Reports"], "files": [], "roles": {"sam/Reports": "view"}},
+    }));
+    assert_eq!(only.view, Some(View::Shared(None)), "start without My files");
+    let mut h = screen(bob());
+    h.state_mut().navigate(View::Shared(None));
+    h.run_steps(3);
+    let crumbs = h.state().title();
+    assert_eq!(crumbs.last().map(|c| c.0.as_str()), Some("Shared with me"));
+}
+
+/// The heading's count is the page's: one folder + one file = 2.
+#[test]
+fn kittest_card316_s2_heading_count_is_the_page_count() {
+    let h = screen(bob());
+    assert_eq!(h.state().tree_nodes().iter().find(|n| n.id == "h:shared").and_then(|n| n.count), Some(2));
+}
+
+/// Empty, loading and unavailable each say so on this page.
+#[test]
+fn kittest_card316_s2_empty_loading_and_unavailable_states() {
+    let mut empty = Home::default();
+    empty.take_list(json!({
+        "space": "bob", "admin": false, "files": [], "folders": ["bob"],
+        "folder_info": {"bob": {"id": "f5", "owner": "bob"}},
+        "shared": {"folders": [], "files": [], "roles": {}},
+    }));
+    empty.navigate(View::Shared(None));
+    let h = screen(empty);
+    let _ = h.get_by_label("Nothing is shared with you yet");
+
+    let mut loading = bob();
+    loading.navigate(View::Shared(None));
+    loading.loading = true;
+    let h = screen(loading);
+    let _ = h.get_by_label("Loading what\u{2019}s shared with you\u{2026}");
+
+    let mut failed = Home::default();
+    failed.accounts = true;
+    failed.space = "bob".into();
+    failed.navigate(View::Shared(None));
+    failed.load_failed = Some("offline".into());
+    let h = screen(failed);
+    let _ = h.get_by_label("Couldn\u{2019}t load what\u{2019}s shared with you");
+}

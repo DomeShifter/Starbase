@@ -48,6 +48,8 @@ mod notes;
 mod photo_edit;
 mod photos;
 #[cfg(test)]
+mod sharedpage_tests;
+#[cfg(test)]
 mod sharedpath_tests;
 pub(in crate::home) mod upload_batch;
 #[cfg(target_arch = "wasm32")]
