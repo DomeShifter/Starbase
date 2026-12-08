@@ -84,10 +84,10 @@ impl Rig {
             ..Default::default()
         };
         let (pm, store) = (&mut self.pm, &self.store);
-        let _ = self.ctx.run(input, |ctx| {
-            pm.logic(ctx, store, None);
+        let _ = self.ctx.run_ui(input, |ui| {
+            pm.logic(&ui.ctx().clone(), store, None);
             if draw {
-                egui::CentralPanel::default().show(ctx, |ui| pm.grid(ui, store));
+                pm.grid(ui, store);
             }
         });
     }
