@@ -472,7 +472,10 @@ fn an_item_swapped_or_put_back_after_the_listing_is_never_deleted() {
     super::purge::PURGE_HELD.lock().unwrap().remove(&dir);
     let run = job.join().unwrap();
     super::purge::PURGE_REACHED.lock().unwrap().remove(&dir);
-    assert!(run.purged.is_empty(), "nothing deleted: {run:?}");
+    // The share's own due item (nas.txt) may go: it was not touched. None of the swapped ones may.
+    for n in ["ann/own.txt", "ann/back.txt", "ann/renamed.txt"] {
+        assert!(!run.purged.iter().any(|p| p == n), "{n} must not be deleted: {run:?}");
+    }
     assert_eq!(fs::read(own.join("own.txt")).unwrap(), b"new");
     assert_eq!(fs::read(dir.join("ann/back.txt")).unwrap(), b"old");
     assert_eq!(fs::read(own.join("renamed.txt")).unwrap(), b"other");
