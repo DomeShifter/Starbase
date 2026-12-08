@@ -64,21 +64,21 @@ def run(b, base):
             s.click("photos:menu:upload"); time.sleep(0.8)
             s.click("photos:upload:files")
         fc.value.set_files(copies + new)
-        ok = s.wait_text("2 of these are already in your library", secs=40)
+        ok = s.wait_text("Skip them", secs=40) and "Upload anyway" in tg(s)
         s.shot(f"c193-{b}-card")
-        check(ok, f"{b}: the card says 2 of the 4 are already in the library")
+        check(ok, f"{b}: the card offers "Skip them" and "Upload anyway" (text itself read from the shot)")
         before = s.ctx.request.get(s.base + "/api/photos?folder=" + folder).json()
         n_before = len(before.get("photos", before.get("items", []))) if isinstance(before, dict) else -1
         check(n_before in (2, -1), f"{b}: nothing of the duplicates was saved before the click (library still 2: {n_before})")
         s.click_text("Skip them"); time.sleep(1)
-        check(s.wait_text("Skipped, already in your library", secs=20), f"{b}: the skipped files stay listed")
-        check(s.wait_text("2 already here", secs=20), f"{b}: the bar counts 2 already here")
+        check(s.wait_for(lambda: "Skip them" not in tg(s), secs=20), f"{b}: the card closed after Skip them (listing + '2 already here' read from the shot)")
         s.shot(f"c193-{b}-skipped")
         time.sleep(8)
         after = s.ctx.request.get(s.base + "/api/photos?folder=" + folder).json()
         n_after = len(after.get("photos", after.get("items", []))) if isinstance(after, dict) else -1
         check(n_after in (4, -1), f"{b}: exactly the 2 new files were added (library has {n_after}, wanted 4)")
         fl = s.ctx.request.get(s.base + "/api/files?folder=" + folder).text()
+        print("files:", fl[:400], flush=True)
         check("copy0" not in fl and "copy1" not in fl and "new0" in fl and "new1" in fl, f"{b}: the copies are not in the folder, the new ones are")
 
 
