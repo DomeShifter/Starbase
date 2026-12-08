@@ -40,7 +40,9 @@ def open_as(s, user, pw, dark, path="/?test"):
     c.add_init_script(_store_js(dark)); _login(c, s.base, user, pw)
     p = c.new_page(); s.goto(path, page=p); return c, p
 
-def tree(p): return ((state(p).get("home") or {}).get("tree")) or {}
+def tree(p, photos=False):  # Drive: home.tree; Photos keeps its own menu at home.photos.tree.tree
+    h = state(p).get("home") or {}
+    return ((((h.get("photos") or {}).get("tree") or {}).get("tree")) if photos else h.get("tree")) or {}
 
 def snap(s, p, name, theme):  # s.shot() always suffixes the session's scheme; name by the page's real theme
     f = os.path.join(s.shots, f"{name}-{theme}.png"); p.screenshot(path=f); print("shot", f, flush=True)
@@ -61,7 +63,8 @@ def main():
         print("shared folder", fp, flush=True)
 
         def menu_checks(p, app, tag):
-            t = wait(lambda: (lambda t: t if any(F in x for x in t.get("rows", [])) else None)(tree(p)), 40) or tree(p)
+            ph = app == "photos"
+            t = wait(lambda: (lambda t: t if any(F in x for x in t.get("rows", [])) else None)(tree(p, ph)), 40) or tree(p, ph)
             rows, labels, notes = t.get("rows", []), t.get("labels", []), t.get("notes", [])
             print(app, "rows", rows, "labels", labels, "notes", notes, "expanded", t.get("expanded"), flush=True)
             i = next((k for k, x in enumerate(rows) if F in x), -1)
@@ -86,12 +89,12 @@ def main():
                 p.mouse.move(*tg[tgt][:2]); time.sleep(0.3); p.mouse.click(*tg[tgt][:2])
                 def got():
                     st = state(p); ph = (st.get("home") or {}).get("photos") or {}
-                    return ((st.get("home") or {}).get("tree") or {}).get("selected") == rid and ph
+                    return tree(p, True).get("selected") == rid and ph
                 ph = wait(got, 30) or {}
                 st = state(p); ph = (st.get("home") or {}).get("photos") or {}
-                print("photos after click: selected", ((st.get("home") or {}).get("tree") or {}).get("selected"), "head", (ph.get("head") or {}).get("title"),
+                print("photos after click: selected", tree(p, True).get("selected"), "head", (ph.get("head") or {}).get("title"),
                       {k: ph.get(k) for k in ("folder", "count", "items", "error")}, flush=True)
-                check(((st.get("home") or {}).get("tree") or {}).get("selected") == rid, "photos: click selects the shared folder (no fall back to My files)", ((st.get("home") or {}).get("tree") or {}).get("selected"))
+                check(tree(p, True).get("selected") == rid, "photos: click selects the shared folder (no fall back to My files)", tree(p, True).get("selected"))
                 check(F in str((ph.get("head") or {}).get("title") or ph.get("folder") or ""), "photos: opened folder is the shared one", (ph.get("head") or {}).get("title"))
                 time.sleep(2); snap(s, p, f"c316-{b}-bob-photos-open", "dark")
         c.close()
