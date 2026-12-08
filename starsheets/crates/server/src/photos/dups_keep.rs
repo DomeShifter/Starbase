@@ -1,0 +1,474 @@
+//! Duplicates > Exact copies: which copy to keep, "Keep all" and "Clear many" (card 302, part B).
+//!
+//! - Keep rule (James, 7 Dec): the copy with the most details (date, place, camera, the sidecar's
+//!   included: the index reads it), then the oldest file, then one not in an upload inbox (a
+//!   folder named "Inbox" or "... Inbox"), then folder A-Z. The best copy's reason line says why.
+//! - `POST /api/photos/duplicates/keepall` / `unkeepall` `{key, ids}`: hides (or shows again) a
+//!   group kept on purpose, per person, in the Look-alikes "Not duplicates" store as rows
+//!   (`x:<group key>`, file id). A group stays hidden only while every copy in it is marked, so a
+//!   new copy brings it back.
+//! - `POST /api/photos/duplicates/keepmany` `{groups: [{keep, others}]}` (at most 100): Keep in
+//!   each group (details added, others to the Bin, never deleted, the kept copy never binned).
+//!   The `files` map older clients send is ignored: the guard is the server's own byte proof
+//!   against the index row, which must match the disk now. `undomany` `{groups: [{keep, etag, binned}]}`
+//!   puts every one back.
+
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
+
+use axum::{body::Body, http::Response};
+use rusqlite::params;
+use serde_json::{Value, json};
+
+use super::index::{Index, Row, Side};
+use super::keep_merge::MAX_COPIES;
+use super::service;
+use crate::{App, Shared, auth, blocking, error, send_json};
+
+/// At most this many groups in one Clear many (one page of the list).
+pub const MAX_GROUPS: usize = 100;
+
+/// What the Exact copies keep rule looks at.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ExactRank {
+    /// In the caller's own space: my own copy always beats another person's (data review 5).
+    pub mine: bool,
+    pub taken: bool,
+    pub place: bool,
+    pub camera: bool,
+    pub mtime_ns: i64,
+    pub folder: String,
+    pub name: String,
+}
+
+impl ExactRank {
+    pub fn of(r: &Row, me: &str) -> ExactRank {
+        ExactRank {
+            mine: theirs(me, &r.path).is_none(),
+            taken: r.meta.taken.is_some(),
+            place: r.meta.lat.is_some() && r.meta.lon.is_some(),
+            camera: r.meta.make.is_some() || r.meta.model.is_some(),
+            mtime_ns: r.mtime_ns,
+            folder: r.folder.clone(),
+            name: r.name.clone(),
+        }
+    }
+    fn details(&self) -> u8 {
+        u8::from(self.taken) + u8::from(self.place) + u8::from(self.camera)
+    }
+}
+
+/// A folder people upload into (a phone's "Inbox", "Camera Inbox"): its copy is the one to bin.
+pub fn is_inbox(folder: &str) -> bool {
+    let last = folder.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_lowercase();
+    last == "inbox" || last.ends_with(" inbox")
+}
+
+/// `Less` when `a` is the better copy to keep (sorts best first).
+pub fn exact_order(a: &ExactRank, b: &ExactRank) -> Ordering {
+    // My own copy first: Keep never bins mine in favour of a copy I don't own (data review 5).
+    b.mine
+        .cmp(&a.mine)
+        .then(b.details().cmp(&a.details()))
+        .then(a.mtime_ns.cmp(&b.mtime_ns))
+        .then(is_inbox(&a.folder).cmp(&is_inbox(&b.folder)))
+        .then_with(|| a.folder.cmp(&b.folder))
+        .then_with(|| a.name.cmp(&b.name))
+}
+
+/// The best copy's reason line: what it has that the next copy lacks, else why it won.
+pub fn exact_reason(best: &ExactRank, next: Option<&ExactRank>) -> String {
+    let Some(n) = next else { return "Only copy".into() };
+    if best.mine && !n.mine {
+        return "Your own copy".into();
+    }
+    if best.details() > n.details() {
+        if best.place && !n.place {
+            return "Has place".into();
+        }
+        if best.taken && !n.taken {
+            return "Has date".into();
+        }
+        if best.camera && !n.camera {
+            return "Has camera details".into();
+        }
+        return "Most details".into();
+    }
+    if best.mtime_ns < n.mtime_ns {
+        return "Oldest file".into();
+    }
+    if !is_inbox(&best.folder) && is_inbox(&n.folder) {
+        return "Not in an upload inbox".into();
+    }
+    "Same as the others".into()
+}
+
+/// Sorts a group best first for `me` (my own copies first); returns each copy's reason line
+/// (best: why; others "Same file").
+pub fn rank_group(v: &mut [&Row], me: &str) -> Vec<String> {
+    v.sort_by(|a, b| exact_order(&ExactRank::of(a, me), &ExactRank::of(b, me)));
+    let ranks: Vec<ExactRank> = v.iter().map(|r| ExactRank::of(r, me)).collect();
+    (0..v.len()).map(|i| if i == 0 { exact_reason(&ranks[0], ranks.get(1)) } else { "Same file".into() }).collect()
+}
+
+fn mark(key: &str) -> String {
+    format!("x:{key}")
+}
+
+/// The groups `user` kept on purpose: group key -> the file ids marked.
+pub fn kept_all(ix: &Index, user: &str) -> rusqlite::Result<HashMap<String, HashSet<String>>> {
+    let mut s = ix.conn().prepare("SELECT a, b FROM lookalike_dismissed WHERE user = ?1 AND a LIKE 'x:%'")?;
+    let rows = s.query_map([user], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out: HashMap<String, HashSet<String>> = HashMap::new();
+    for r in rows {
+        let (a, b) = r?;
+        out.entry(a[2..].to_string()).or_default().insert(b);
+    }
+    Ok(out)
+}
+
+/// Marks (or, `on` false, unmarks) group `key` with these file ids as kept on purpose.
+pub fn keep_all(ix: &Index, user: &str, key: &str, ids: &[String], on: bool) -> rusqlite::Result<usize> {
+    if !on {
+        return ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, mark(key)]);
+    }
+    let marked: i64 = ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed WHERE user = ?1 AND a LIKE 'x:%'", [user], |r| r.get(0))?;
+    if marked as usize + ids.len() > MAX_KEPT_ROWS {
+        return Err(rusqlite::Error::InvalidParameterName(TOO_MANY.into()));
+    }
+    let mut n = 0;
+    for id in ids {
+        n += ix.conn().execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES (?1, ?2, ?3)", params![user, mark(key), id])?;
+    }
+    Ok(n)
+}
+
+/// At most this many Keep-all rows (one per copy) per person.
+pub const MAX_KEPT_ROWS: usize = 20_000;
+const TOO_MANY: &str = "Too many groups are kept on purpose already. Show some again first.";
+
+/// Drops `user`'s Keep-all rows whose group key no longer matches any picture in the index.
+pub fn sweep(ix: &Index, user: &str, have: &HashSet<&str>) -> rusqlite::Result<usize> {
+    let kept = kept_all(ix, user)?;
+    let mut n = 0;
+    for key in kept.keys().filter(|k| !have.contains(k.as_str())) {
+        n += ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, mark(key)])?;
+    }
+    Ok(n)
+}
+
+/// Hidden while every copy is marked: a new copy (a new file id) brings the group back.
+pub fn is_hidden(kept: &HashMap<String, HashSet<String>>, key: &str, ids: &[&str]) -> bool {
+    kept.get(key).is_some_and(|m| ids.iter().all(|id| m.contains(*id)))
+}
+
+pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+    if m != "POST" {
+        return error(405, "use POST");
+    }
+    if app.auth && me.is_none() {
+        return error(401, "sign in first");
+    }
+    let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    match what {
+        "keepall" | "unkeepall" => {
+            let on = what == "keepall";
+            let Some(key) = v["key"].as_str().map(str::to_string).filter(|k| !k.is_empty() && k.len() <= 64) else {
+                return error(400, "Say which group.");
+            };
+            let ids: Vec<String> = v["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).take(1000).collect();
+            if on && ids.len() < 2 {
+                return error(400, "Say which copies.");
+            }
+            let who = me.map(|u| u.username).unwrap_or_default();
+            let a = app.clone();
+            match super::routes::off(move || service(&a.store).map(|svc| svc.with_db(|ix| keep_all(ix, &who, &key, &ids, on)))).await.flatten() {
+                Some(Ok(n)) => send_json(&json!({ "changed": n }), 200),
+                Some(Err(rusqlite::Error::InvalidParameterName(m))) if m == TOO_MANY => error(409, TOO_MANY),
+                Some(Err(_)) => error(500, "server error"),
+                None => error(503, super::NOT_SET_UP),
+            }
+        }
+        "keepmany" | "undomany" => {
+            let undo = what == "undomany";
+            let groups: Vec<Value> = v["groups"].as_array().cloned().unwrap_or_default();
+            if groups.is_empty() || groups.len() > MAX_GROUPS {
+                return error(400, &format!("Send 1 to {MAX_GROUPS} groups."));
+            }
+            let done = blocking(app, move |a| many(a, me.as_ref(), &groups, undo)).await;
+            let Some((reply, saved)) = done else { return error(500, "server error") };
+            let app2 = app.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(s) = service(&app2.store) {
+                    for (path, side) in saved {
+                        if s.covers(&path) {
+                            let _ = s.edits_saved(&path, &side);
+                        }
+                    }
+                }
+            })
+            .await;
+            send_json(&reply, 200)
+        }
+        _ => error(404, "not found"),
+    }
+}
+
+/// The message of a refused Keep/Undo (its reply body's "error").
+fn refusal(r: Response<Body>) -> String {
+    let status = r.status();
+    body_error(r).unwrap_or_else(|| format!("It couldn't be done ({status})."))
+}
+
+fn body_error(r: Response<Body>) -> Option<String> {
+    // Error replies are small JSON bodies built in memory; this runs on a blocking thread.
+    let bytes = tokio::runtime::Handle::current().block_on(axum::body::to_bytes(r.into_body(), 64 * 1024)).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    v["error"].as_str().map(str::to_string)
+}
+
+/// What Keep must leave out of the Bin until card 267 carries stars and albums to the kept copy
+/// (lead decision 7 Dec, safe default): starred copies and copies in one of my albums.
+/// Also: only my own copies are binned (data review 7 Dec): a copy in my own space (a server folder
+/// given to me that sits there included). Another person's copy (a folder they shared with me as
+/// Can edit, for the server owner any other account's files, and a server folder in another
+/// account's space even when it is given to me too: data review 4, its Bin, stars and albums are
+/// that account's) is left, whatever my rights to it.
+pub(super) struct Protect {
+    albums: HashSet<String>,
+    stars: HashSet<String>,
+    me: String,
+}
+
+impl Protect {
+    pub(super) fn load(a: &App, me: Option<&auth::User>) -> Protect {
+        let who = me.map(|u| u.username.clone()).unwrap_or_default();
+        let albums = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
+        let stars = me.map(|u| crate::spaces::starred(&a.store, u).into_iter().collect()).unwrap_or_default();
+        Protect { albums, stars, me: who }
+    }
+    /// Why the copy at `path` stays because it isn't mine (None: it is mine to bin).
+    pub(super) fn not_mine(&self, path: &str) -> Option<String> {
+        theirs(&self.me, path)
+    }
+    /// Why copy `id` stays (None: it may be binned).
+    pub(super) fn why(&self, id: &str) -> Option<&'static str> {
+        if self.albums.contains(id) {
+            Some(IN_ALBUM)
+        } else if self.stars.contains(&format!("f:{id}")) {
+            Some(STARRED)
+        } else {
+            None
+        }
+    }
+}
+
+/// "belongs to <name>" when `path` is not in `me`'s own space (None: mine). The one ownership
+/// rule for Keep, Clear many, Undo and the Duplicates / Look-alikes lists (data review 4: a server
+/// folder in another account's space is that account's, even when it is given to me too).
+pub fn theirs(me: &str, path: &str) -> Option<String> {
+    let space = crate::store::space_of(path);
+    // No accounts (sign-in off): one person, every file is theirs.
+    if me.is_empty() || space == me { None } else { Some(format!("belongs to {space}")) }
+}
+
+pub const IN_ALBUM: &str = "in an album";
+pub const EDITED: &str = "edited in Starbase";
+pub const RATED: &str = "has a rating";
+pub const SECOND_NAME: &str = "the kept file under a second name";
+pub const STARRED: &str = "starred";
+
+/// "2 copies left: starred or in an album" for the copies a Keep left (`skipped`: `{id, why}`).
+pub fn left_say(skipped: &[Value]) -> String {
+    if skipped.is_empty() {
+        return String::new();
+    }
+    let mut whys: Vec<&str> = Vec::new();
+    for w in skipped.iter().filter_map(|s| s["why"].as_str()) {
+        if !whys.contains(&w) {
+            whys.push(w);
+        }
+    }
+    let protected = whys.iter().all(|w| *w == IN_ALBUM || *w == STARRED);
+    let why = if protected && whys.len() > 1 { format!("{STARRED} or {IN_ALBUM}") } else { whys.join("; ") };
+    let n = skipped.len();
+    format!("{n} {} left: {why}", if n == 1 { "copy" } else { "copies" })
+}
+
+/// A copy as the server itself proves it for Clear many: its content hash from an index row that is
+/// up to date (size and modified time in ns match the file on disk now) and the file's dev+inode.
+/// Nothing the client sent is trusted for this.
+struct Proven {
+    hash: String,
+    file: (u64, u64),
+    path: String,
+    /// Why it stays whatever the bytes say: Starbase edits or a rating in its sidecar (L2).
+    keep_for: Option<&'static str>,
+}
+
+fn mtime_ns(m: &std::fs::Metadata) -> i64 {
+    use std::os::unix::fs::MetadataExt;
+    m.mtime().saturating_mul(1_000_000_000).saturating_add(m.mtime_nsec())
+}
+
+/// A sidecar holding Starbase edits ("edited in Starbase") or a rating other than 0 ("has a
+/// rating"). A sidecar that can't be read counts as edited (the safe side).
+pub(super) fn edited_or_rated(side: &[u8]) -> Option<&'static str> {
+    match super::sidecar::read(side) {
+        Ok(p) if p.edits.is_identity() => {}
+        _ => return Some(EDITED),
+    }
+    rated(side).then_some(RATED)
+}
+
+/// Why a copy must stay, from the sidecar found by `look`: a sidecar that could not be read (over
+/// the size cap, no permission, NAS error, not a plain file) counts as edited, never as "none"
+/// (data review 6, B1). The one place every keep route asks.
+pub(super) fn keep_reason(l: &super::edits::Look) -> Option<&'static str> {
+    match &l.disk {
+        Err(_) => Some(EDITED),
+        Ok(_) => l.bytes().and_then(edited_or_rated),
+    }
+}
+
+/// True when the picture at `path` has a sidecar with a rating other than 0 (Look-alikes' "Left: has
+/// a rating"). A sidecar that can't be read counts as rated (the safe side).
+pub(super) fn rated_at(store: &crate::store::Store, path: &str) -> bool {
+    let (folder, name) = super::index::split(path);
+    let Some(dir) = super::sidecar::Folder::open(store, folder) else { return true };
+    match dir.read(&super::sidecar::name_for(name)) {
+        Ok(Some(d)) => rated(&d.bytes),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// `xmp:Rating` (attribute or element, any prefix) set to something other than 0.
+fn rated(side: &[u8]) -> bool {
+    const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+    let text = String::from_utf8_lossy(side);
+    let text = text.trim_start_matches('\u{feff}');
+    if !text.contains("Rating") {
+        return false;
+    }
+    let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 100_000 };
+    let Ok(doc) = roxmltree::Document::parse_with_options(text, opts) else { return true };
+    let set = |v: &str| !matches!(v.trim(), "" | "0");
+    doc.descendants().filter(roxmltree::Node::is_element).any(|n| {
+        n.attributes().any(|a| a.namespace() == Some(XMP) && a.name() == "Rating" && set(a.value()))
+            || (n.tag_name().namespace() == Some(XMP) && n.tag_name().name() == "Rating" && set(n.text().unwrap_or_default()))
+    })
+}
+
+/// True when every other copy's index row has the kept copy's content hash: an Exact group, so
+/// the route gives it the server's byte proof whatever the client's `exact` flag says (L1).
+pub(super) fn exact_group(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> bool {
+    let Some(svc) = service(&a.store) else { return false };
+    let hash = |id: &str| {
+        let path = super::edits::look(a, me, id).ok()?.path;
+        svc.with_db(|ix| ix.get(&path).ok().flatten()).and_then(|r| r.hash)
+    };
+    let Some(kept) = hash(keep) else { return false };
+    let others: Vec<&str> =
+        v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES).collect();
+    !others.is_empty() && others.iter().all(|id| hash(id).as_ref() == Some(&kept))
+}
+
+fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
+    use std::os::unix::fs::MetadataExt;
+    let l = super::edits::look(a, me, id).map_err(refusal)?;
+    let md = l.file.as_ref().and_then(|f| f.metadata().ok()).filter(|m| m.is_file()).ok_or_else(|| "it can't be read any more".to_string())?;
+    let path = l.path.clone();
+    let row =
+        service(&a.store).and_then(|svc| svc.with_db(|ix| ix.get(&path).ok().flatten())).ok_or_else(|| "Photos hasn't read it yet".to_string())?;
+    match row.hash {
+        Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => {
+            Ok(Proven { hash, file: (md.dev(), md.ino()), path, keep_for: keep_reason(&l) })
+        }
+        _ => Err("it changed since Photos last read it".into()),
+    }
+}
+
+/// Clear many, one group: the kept copy must be proven; each other copy is binned only when it is
+/// proven byte-identical to it (same hash), is not the kept file under a second name (same
+/// dev+inode), is mine (not another person's) and is not starred or in an album. Copies that fail are left and reported.
+/// Single Keep on an Exact group (`exact: true`): the same proof as Clear many, one group.
+pub(super) fn keep_exact(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> super::keep_merge::Done {
+    // A refusal carries `skipped` and `left_say` like keep_with's own 409, so the client can say what stayed.
+    keep_one(a, me, keep, v, &Protect::load(a, me)).map(|(r, s)| (r, s.into_iter().next())).map_err(|e| send_json(&e, 409))
+}
+
+/// A refused group: `{error, skipped, left_say}`.
+fn refused_group(error: String, skipped: &[Value]) -> Value {
+    json!({"error": error, "skipped": skipped, "left_say": left_say(skipped)})
+}
+
+fn keep_one(a: &App, me: Option<&auth::User>, keep: &str, g: &Value, protect: &Protect) -> Result<(Value, Saved), Value> {
+    let kept = prove(a, me, keep).map_err(|why| refused_group(format!("The copy to keep was left as it was: {why}."), &[]))?;
+    let (mut bin, mut skipped) = (Vec::new(), Vec::new());
+    for id in g["others"].as_array().into_iter().flatten().filter_map(Value::as_str).take(MAX_COPIES) {
+        if id == keep || bin.contains(&id) {
+            continue;
+        }
+        let why = match prove(a, me, id) {
+            Err(why) => Some(why),
+            Ok(p) if protect.not_mine(&p.path).is_some() => protect.not_mine(&p.path),
+            Ok(p) if p.hash != kept.hash => Some("not the same file as the kept copy".into()),
+            Ok(p) if p.file == kept.file => Some(SECOND_NAME.into()),
+            // Like Look-alikes: a copy edited in Starbase or rated stays (its sidecar would go to the Bin with it).
+            Ok(p) if p.keep_for.is_some() => p.keep_for.map(str::to_string),
+            Ok(_) => protect.why(id).map(str::to_string),
+        };
+        match why {
+            Some(why) => skipped.push(json!({"id": id, "why": why})),
+            None => bin.push(id),
+        }
+    }
+    if bin.is_empty() {
+        let say = left_say(&skipped);
+        let why = if say.is_empty() { "Nothing to bin in this group.".into() } else { format!("Nothing was binned: {say}.") };
+        return Err(refused_group(why, &skipped));
+    }
+    let mut v = g.clone();
+    v["others"] = json!(bin);
+    let (mut reply, saved) = super::keep_merge::keep_with(a, me, keep, &v, protect).map_err(|r| refused_group(refusal(r), &skipped))?;
+    if let Some(more) = reply["skipped"].as_array().cloned() {
+        skipped.extend(more);
+    }
+    reply["left_say"] = json!(left_say(&skipped));
+    reply["skipped"] = json!(skipped);
+    Ok((reply, saved.into_iter().collect()))
+}
+
+type Saved = Vec<(String, Side)>;
+
+fn many(a: &App, me: Option<&auth::User>, groups: &[Value], undo: bool) -> (Value, Saved) {
+    let (mut done, mut refused, mut saved) = (Vec::new(), Vec::new(), Vec::new());
+    let protect = Protect::load(a, me);
+    for g in groups {
+        let Some(keep) = g["keep"].as_str() else {
+            refused.push(json!({"keep": null, "error": "Say which copy to keep."}));
+            continue;
+        };
+        let result = if undo {
+            super::keep_merge::undo_with(a, me, keep, g, &protect).map(|(r, s)| (r, s.into_iter().collect()))
+        } else {
+            match keep_one(a, me, keep, g, &protect) {
+                Ok(d) => Ok(d),
+                Err(mut why) => {
+                    why["keep"] = json!(keep);
+                    refused.push(why);
+                    continue;
+                }
+            }
+        };
+        match result {
+            Ok((reply, s)) => {
+                saved.extend(s);
+                done.push(json!({"keep": keep, "reply": reply}));
+            }
+            Err(r) => refused.push(json!({"keep": keep, "error": refusal(r)})),
+        }
+    }
+    (json!({"done": done, "refused": refused}), saved)
+}

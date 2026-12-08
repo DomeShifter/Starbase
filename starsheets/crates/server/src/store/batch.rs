@@ -437,12 +437,17 @@ impl Store {
                 }
                 let step = {
                     let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-                    store.batch_step(&id).inspect_err(|e| {
+                    let step = store.batch_step(&id).inspect_err(|e| {
                         eprintln!("batch {id}: stopped: {e}");
                         if let Some(rec) = store.batch_rec(&id) {
                             let _ = store.close_batch(&id, rec, "failed", &format!("Something went wrong: {e}."));
                         }
-                    })
+                    });
+                    // Card 177: the job runs after its request is answered, so the kept file lists
+                    // (everyone's) are dropped after every chunk and at its end (done, cancelled
+                    // or failed), still under the lock, as the HTTP routes do (listcache.rs).
+                    crate::listcache::changed();
+                    step
                 };
                 if !matches!(step, Ok(true)) {
                     break;

@@ -103,6 +103,10 @@ pub async fn route(
     if p.len() == 2 && p[1] == "scan" {
         return Some(super::scan_now::route(app, m, me).await);
     }
+    if p.len() == 3 && p[1] == "duplicates" && matches!(p[2].as_str(), "keepall" | "unkeepall" | "keepmany" | "undomany") {
+        // Exact copies: Keep all and Clear many (card 302 part B).
+        return Some(super::dups_keep::route(app, m, &p[2], me, body).await);
+    }
     if p.len() == 3 && p[1] == "duplicates" && (p[2] == "keep" || p[2] == "undo" || p[2] == "preview") {
         // Duplicates > Keep adds the best details to the kept copy (card 260 slice 2).
         return Some(super::keep_merge::route(app, m, &p[2], me, body).await);
@@ -370,8 +374,6 @@ pub(super) struct Library {
     pub ids: HashMap<String, String>,
     /// Ids I may bin (Edit in their folder); the same ones may show their place (GPS).
     pub bin: HashSet<String>,
-    /// Ids in server folders given to me (card 116).
-    pub given: HashSet<String>,
     /// Folder -> as the Drive shows it to me.
     pub shown: HashMap<String, String>,
     /// Whether I have any Photos folder at all.
@@ -392,9 +394,6 @@ pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
         if edit {
             lib.bin.insert(id.clone());
         }
-        if acc.in_given_folder(p) {
-            lib.given.insert(id.clone());
-        }
     }
     lib.shown = seen.into_iter().filter(|(_, ok)| ok.is_some()).map(|(f, _)| (acc.shown_folder(&f), f)).map(|(s, f)| (f, s)).collect();
     lib.has_root = acc.admin() || acc.photo_root(&a.store).is_some_and(|r| r.iter().any(|r| matches!(r, crate::mounts::Root::Available(_))));
@@ -412,6 +411,7 @@ pub(super) fn library_rows(svc: &super::Photos) -> Vec<super::index::Row> {
 /// from `offset`. Each copy says its folder (as the Drive shows it to me) and whether I may bin it.
 async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let offset = page_of(q);
+    let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let Some(lib) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
@@ -422,7 +422,23 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         return error(500, "server error");
     };
     let a = app.clone();
-    let Some(rows) = off(move || service(&a.store).map(|svc| library_rows(&svc))).await.flatten() else { return error(503, super::NOT_SET_UP) };
+    let me_name = user.clone();
+    let Some((rows, kept)) = off(move || {
+        service(&a.store).map(|svc| {
+            let rows = library_rows(&svc);
+            let kept = svc.with_db(|ix| {
+                // Keep-all rows whose group no longer has any file in the index are swept.
+                let have: HashSet<&str> = rows.iter().filter_map(|r| r.hash.as_deref()).map(tag).collect();
+                let _ = super::dups_keep::sweep(ix, &user, &have);
+                super::dups_keep::kept_all(ix, &user).unwrap_or_default()
+            });
+            (rows, kept)
+        })
+    })
+    .await
+    .flatten() else {
+        return error(503, super::NOT_SET_UP);
+    };
     let enabled = lib.has_root || rows.iter().any(|r| lib.ids.contains_key(&r.path));
     let mut by: HashMap<String, Vec<&super::index::Row>> = HashMap::new();
     for r in &rows {
@@ -430,41 +446,54 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             by.entry(h.clone()).or_default().push(r);
         }
     }
-    let mut groups: Vec<(u64, String, Vec<&super::index::Row>)> = by
-        .into_iter()
-        .filter(|(_, v)| v.len() > 1)
-        .map(|(h, mut v)| {
-            v.sort_by(|a, b| a.folder.cmp(&b.folder).then(a.name.cmp(&b.name)));
-            (v[0].size * (v.len() as u64 - 1), h, v)
-        })
-        .collect();
+    // Best copy first by the Exact copies keep rule (card 302), each with its reason line.
+    type G<'r> = (u64, String, Vec<&'r super::index::Row>, Vec<String>);
+    let (mut groups, mut hidden): (Vec<G>, Vec<G>) = (Vec::new(), Vec::new());
+    for (h, mut v) in by.into_iter().filter(|(_, v)| v.len() > 1) {
+        let why = super::dups_keep::rank_group(&mut v, &me_name);
+        let ids: Vec<&str> = v.iter().map(|r| lib.ids[&r.path].as_str()).collect();
+        let g = (v[0].size * (v.len() as u64 - 1), h, v, why);
+        if super::dups_keep::is_hidden(&kept, tag(&g.1), &ids) { hidden.push(g) } else { groups.push(g) }
+    }
     groups.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    hidden.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let (wasted, total): (u64, usize) = (groups.iter().map(|g| g.0).sum(), groups.len());
-    let page: Vec<Value> = groups
-        .into_iter()
-        .skip(offset)
-        .take(PAGE)
-        .map(|(w, h, v)| {
-            let photos: Vec<Value> = v
-                .into_iter()
-                .map(|r| {
-                    let id = &lib.ids[&r.path];
-                    let can_bin = lib.bin.contains(id);
-                    let mut j = photo_json(r, id, can_bin);
-                    j["can_bin"] = json!(can_bin);
-                    // The folder only as the Drive shows it to me: never another person's own path.
-                    let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
-                    j["folder"] = json!(shown);
-                    j["where"] = json!(shown);
-                    // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
-                    j["pixels"] = json!([r.meta.width, r.meta.height]);
-                    j
-                })
-                .collect();
-            json!({ "key": tag(&h), "wasted": w, "photos": photos })
-        })
-        .collect();
-    send_json(&json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page }), 200)
+    let json_of = |(w, h, v, why): G| {
+        let photos: Vec<Value> = v
+            .into_iter()
+            .zip(why)
+            .enumerate()
+            .map(|(i, (r, why))| {
+                let id = &lib.ids[&r.path];
+                let can_bin = lib.bin.contains(id);
+                let mut j = photo_json(r, id, can_bin);
+                // Keep and Clear many bin only my own copies (my own space), never another
+                // person's, even with Edit rights (data review 7 Dec + 4).
+                let mine = super::dups_keep::theirs(&me_name, &r.path).is_none();
+                j["can_bin"] = json!(can_bin && mine);
+                // The folder only as the Drive shows it to me: never another person's own path.
+                let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
+                j["folder"] = json!(shown);
+                j["where"] = json!(shown);
+                j["best"] = json!(i == 0);
+                j["reason"] = json!(why);
+                // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
+                j["pixels"] = json!([r.meta.width, r.meta.height]);
+                j
+            })
+            .collect();
+        json!({ "key": tag(&h), "wasted": w, "photos": photos })
+    };
+    let page: Vec<Value> = groups.into_iter().skip(offset).take(PAGE).map(json_of).collect();
+    // The groups kept on purpose page like the list (`hidden_offset`), with their own total.
+    let hidden_total = hidden.len();
+    let h_off = q.get("hidden_offset").and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+    let hidden: Vec<Value> = hidden.into_iter().skip(h_off).take(PAGE).map(json_of).collect();
+    send_json(
+        &json!({ "enabled": enabled, "wasted": wasted, "total": total, "offset": offset, "groups": page, "hidden": hidden,
+            "hidden_total": hidden_total, "hidden_offset": h_off }),
+        200,
+    )
 }
 
 /// `me`'s starred files (`f:<file id>`), to mark pictures in a listing with [`mark_stars`].

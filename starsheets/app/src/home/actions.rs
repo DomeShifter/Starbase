@@ -125,7 +125,7 @@ impl Home {
                 Item::File(id) => (false, id.clone()),
             };
             #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), folder, &key, &self.label_of(item));
+            crate::share::share_item(ui.ctx(), folder, &key, &self.folder_link(&key), &self.label_of(item));
             #[cfg(not(target_arch = "wasm32"))]
             let _ = (folder, key);
             ui.close();
@@ -389,10 +389,10 @@ impl Home {
             return;
         }
         if cut && self.accounts {
-            let to_owner = space_of(&folder).to_string();
+            let to_owner = self.owner_of(&folder);
             let owner_of = |i: &Item| match i {
                 Item::File(id) => self.file(id).map(|f| f.owner.clone()).unwrap_or_default(),
-                Item::Folder(p) => space_of(p).to_string(),
+                Item::Folder(p) => self.owner_of(p),
             };
             if items.iter().any(|i| owner_of(i) != to_owner) {
                 self.pending_move = Some(PendingMove { items, to: folder, owner: to_owner });
@@ -524,11 +524,12 @@ impl Home {
 
     /// The top places of Move to… / Copy to…: (folder path, label). Your files, folders shared
     /// with you that you can edit, and for the server's owner everyone's.
-    pub(super) fn move_places(&self) -> Vec<(String, String)> {
+    // pub(crate): the shared-path kittests read the list the dialog shows.
+    pub(crate) fn move_places(&self) -> Vec<(String, String)> {
         let mut tops: Vec<(String, String)> = self.mine_root().map(|root| (root.to_string(), "My files".into())).into_iter().collect();
         for t in &self.shared_folders {
             if self.folder(t).is_some_and(|f| may_edit(&f.role)) {
-                tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(space_of(t)))));
+                tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
             }
         }
         if self.accounts && self.admin {
@@ -688,7 +689,8 @@ impl Home {
             }
             history::Act::Upload => {
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                self.store.pick_files(Box::new(move |_, bytes| {
+                // A new version is not a resumable upload: the date is not used (and kept nowhere).
+                self.store.pick_files(Box::new(move |_, bytes, _modified| {
                     let (s, i, c, d) = (store.clone(), inbox.clone(), ctx2.clone(), id2.clone());
                     // Uploading a new version is a deliberate replace: `*` says so to the server.
                     call_any_if(&store, &inbox, &ctx2, Method::Put, format!("api/files/{id2}"), Some(bytes), Some("*".into()), move |r| match r {
@@ -705,8 +707,8 @@ impl Home {
 
     /// Where a path is, in words: "My files › Budgets", "Ada's files › Team".
     pub(super) fn place(&self, folder: &str) -> String {
-        let top = space_of(folder);
-        let mut parts = vec![if !self.accounts || top == self.space { "My files".into() } else { format!("{}'s files", self.person(top)) }];
+        let top = self.owner_of(folder);
+        let mut parts = vec![if !self.accounts || top == self.space { "My files".into() } else { format!("{}'s files", self.person(&top)) }];
         parts.extend(folder.split('/').skip(usize::from(self.accounts)).filter(|p| !p.is_empty()).map(str::to_string));
         parts.join(" › ")
     }
@@ -798,15 +800,20 @@ impl Home {
         Some((title, rows, access_lines))
     }
 
-    pub(super) fn pending_move_ui(&mut self, ctx: &egui::Context) {
-        let Some(pm) = &self.pending_move else { return };
+    /// The question shown by "Change who owns it?" (None when no move is waiting); also read by the test hook.
+    pub(super) fn move_ask_text(&self) -> Option<String> {
+        let pm = self.pending_move.as_ref()?;
         let who = self.person(&pm.owner);
         let what = if pm.items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&pm.items[0])) } else { format!("{} items", pm.items.len()) };
-        let text = if who == "me" {
+        Some(if who == "me" {
             format!("Move {what} into your own folder? You'll own it, and the people it was shared with through its old folder lose access.")
         } else {
             format!("Move {what} into {who}'s folder? {who} will own it and decide who else can open it.")
-        };
+        })
+    }
+
+    pub(super) fn pending_move_ui(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.move_ask_text() else { return };
         let mut close = false;
         let mut choice = None;
         house::dialog(ctx, "home_move_ask", 420.0, "Change who owns it?", Some(&mut close), |ui| {
