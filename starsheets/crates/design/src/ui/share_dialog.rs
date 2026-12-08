@@ -47,6 +47,8 @@ pub enum Kind {
     Folder,
     /// A Photos album: Viewer, Editor, Manager; the album link switch instead of General access, no public link.
     Album,
+    /// A Notes notebook (card 311): named people only, Can view / Can edit, no link of any kind.
+    Notebook,
 }
 
 impl Kind {
@@ -59,6 +61,7 @@ impl Kind {
             Kind::File => "Untitled file",
             Kind::Folder => "Untitled folder",
             Kind::Album => "Untitled album",
+            Kind::Notebook => "Untitled notebook",
         }
     }
     /// The roles a person can be given, weakest first. "Can comment" only where comments exist.
@@ -74,12 +77,13 @@ impl Kind {
         match self {
             Kind::Folder => Some("People you add see this folder and everything in it."),
             Kind::Album => Some(ALBUM_HINT),
+            Kind::Notebook => Some(NOTEBOOK_HINT),
             _ => None,
         }
     }
     /// Whether the window has General access: not for albums (they have [`ALBUM_LINK`]).
     pub fn general(self) -> bool {
-        self != Kind::Album
+        !matches!(self, Kind::Album | Kind::Notebook)
     }
     /// A role's words in this kind's menus.
     pub fn label(self, r: Role) -> &'static str {
@@ -113,6 +117,8 @@ impl Kind {
 
 /// The line under an album's title.
 pub const ALBUM_HINT: &str = "Viewers see the pictures. Editors also add and remove pictures. Managers also rename the album and share it.";
+/// The line under a notebook's title (card 311).
+pub const NOTEBOOK_HINT: &str = "Only the people you add can open this notebook. They can view it or edit it.";
 /// The album's second note (as before step D).
 pub const ALBUM_FOLDERS: &str = "Your folders are never shown to the people you share with.";
 /// The album's link switch (card 127 step 10), in place of General access.

@@ -1,0 +1,2 @@
+### Added
+- Uploads (Photos, Drive Upload, Upload folder): before anything is sent, each picked file is compared by its content (SHA-256) with the pictures you already have in your own library. Files you already have wait on a card that lists them with "Skip them" and "Upload anyway"; skipped files stay listed afterwards. The same file picked twice in one go is sent once. Nothing is deleted or overwritten, and if the check fails everything uploads as before.
