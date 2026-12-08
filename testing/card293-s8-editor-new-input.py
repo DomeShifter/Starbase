@@ -93,18 +93,27 @@ def one(s, label, kind, stem, path):
         np.close()
 
 
-def redirect(s, label, path):
+def redirect(s, label, path, kind):
     p = s.page
+    navs = []
+    def on_nav(fr):
+        if fr == p.main_frame:
+            navs.append(fr.url)
+    p.on("framenavigated", on_nav)
     p.goto(s.base + path + "?new=1", wait_until="commit")
-    ok = wait(lambda: "/docs" not in p.url.split("?")[0] and "new=1" not in p.url and "new=" in p.url, 150) or wait(
-        lambda: "new=1" not in p.url and "/docs/" not in p.url, 5)
-    check(bool(ok), f"{label}: ?new=1 goes to Drive ({p.url[-50:]})")
+    # p.url is stale after a location.replace in this kit; read the real address from the page.
+    ok = wait(lambda: "/docs" not in p.evaluate("location.pathname") and "new=1" not in p.evaluate("location.search"), 150)
+    time.sleep(2)
+    p.remove_listener("framenavigated", on_nav)
+    here = p.evaluate("location.pathname + location.search")
+    print("DIAG redirect navs:", [u[-40:] for u in navs], "now:", here, flush=True)
+    check(bool(ok) and any(f"new={kind}" in u for u in navs), f"{label}: ?new=1 goes to Drive's new={kind} popup ({here})")
 
 
 with session() as s:
     tag = s.unique("s8")
     one(s, "sheets", "sheet", f"{tag}-sheet", "/")
     one(s, "docs", "doc", f"{tag}-doc", "/docs/")
-    redirect(s, "sheets", "/")
-    redirect(s, "docs", "/docs/")
+    redirect(s, "sheets", "/", "sheet")
+    redirect(s, "docs", "/docs/", "doc")
 sys.exit(1 if FAILS else 0)
