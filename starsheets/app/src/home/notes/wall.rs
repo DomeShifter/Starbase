@@ -4,7 +4,7 @@ use egui::{Color32, RichText, Ui, vec2};
 
 use super::{
     book::{self, Note, State, View},
-    state::{BookRow, Editor, Leave, Notes, Sure, new_id, now},
+    state::{BookRow, Editor, Leave, Notes, Reach, ShareUi, ShelfRow, Sure, Todo, new_id, now},
 };
 use crate::{house, theme};
 
@@ -425,11 +425,22 @@ impl Notes {
                 }
             });
         }
-        if self.finding || (self.pending && self.book.is_none()) {
+        self.book_undo_line(ui.ctx());
+        self.share_ui(ui.ctx());
+        self.rename_ui(ui.ctx());
+        self.confirm_ui(ui.ctx());
+        if self.shelf.bin_open {
+            return self.bin_page(ui);
+        }
+        let opening = self.todo.iter().any(|t| matches!(t, Todo::Open(_)));
+        if self.book.is_none() && (self.finding || self.pending || opening || self.shelf.reach == Reach::Loading) {
             let _ = house::status_line(ui, house::Status::Loading, "Opening your notebook…");
             return None;
         }
-        self.book.as_ref()?;
+        if self.book.is_none() {
+            self.shelf_page(ui);
+            return None;
+        }
         let leave = self.title_row(ui, books, can_create, narrow);
         if self.newer {
             house::note(ui, "This notebook was made by a newer Starbase Notes, so it is view-only here.");
@@ -449,7 +460,6 @@ impl Notes {
             self.wall(ui, can_edit);
         });
         self.wall_scroll = wall.state.clamped_offset().y;
-        self.confirm_ui(ui.ctx());
         leave
     }
 
@@ -691,12 +701,27 @@ impl Notes {
         let (title, line, action) = match &sure {
             Sure::Forever(_) => ("Delete this note forever?", "It can't be restored after this.", "Delete forever"),
             Sure::EmptyBin => ("Empty the bin?", "Every note in the bin is deleted forever. This can't be undone.", "Empty bin"),
+            Sure::BookForever(_) => ("Delete this notebook forever?", "It can't be restored after this.", "Delete forever"),
+            Sure::EmptyBooks => {
+                ("Empty the Notes Bin?", "Every notebook in the Notes Bin is deleted forever. This can't be undone.", "Empty Notes Bin")
+            }
         };
         match house::confirm(ctx, "notes:confirm", title, line, action) {
             starbase_design::ui::Confirm::Open => {}
             starbase_design::ui::Confirm::Cancel => self.confirm = None,
             starbase_design::ui::Confirm::Yes => {
                 self.confirm = None;
+                match &sure {
+                    Sure::BookForever(key) => {
+                        self.todo.push(Todo::Forever(key.clone()));
+                        return;
+                    }
+                    Sure::EmptyBooks => {
+                        self.todo.push(Todo::EmptyBin);
+                        return;
+                    }
+                    _ => {}
+                }
                 if !self.can_edit() {
                     return;
                 }
@@ -704,6 +729,7 @@ impl Notes {
                 let changed = match sure {
                     Sure::Forever(id) => book.delete_forever(&id),
                     Sure::EmptyBin => book.empty_bin() > 0,
+                    Sure::BookForever(_) | Sure::EmptyBooks => false,
                 };
                 if changed {
                     self.dirty = true;
@@ -711,6 +737,206 @@ impl Notes {
                 }
             }
         }
+    }
+
+    /// Nothing is open: the list could not be read ("can't be reached", never "no notebooks"), there
+    /// really are no notebooks, or none is chosen yet.
+    fn shelf_page(&mut self, ui: &mut Ui) {
+        if self.shelf.reach == Reach::Unavailable {
+            if house::empty_view(
+                ui,
+                "notes-unreachable",
+                "cloud_off",
+                "Notes can't be reached right now",
+                "Your notebooks are safe. Try again in a moment.",
+                Some("Try again"),
+                None,
+            )
+            .is_some()
+            {
+                self.shelf.reach = Reach::Loading;
+                self.todo.push(Todo::List);
+            }
+        } else if self.shelf.rows.is_empty() {
+            if house::empty_view(ui, "notes-none", "notebook", "No notebooks yet", "Make one to start keeping notes.", Some("New notebook"), None)
+                .is_some()
+            {
+                self.naming = Some(String::new());
+            }
+        } else {
+            house::empty_view(ui, "notes-pick", "notebook", "Choose a notebook", "Pick one from the menu on the left.", None, None);
+        }
+    }
+
+    /// The Notes Bin: deleted notebooks wait here 30 days; the owner restores or deletes them for good.
+    fn bin_page(&mut self, ui: &mut Ui) -> Option<Leave> {
+        house::page_title_row(ui, "notes-bin", "Notebook Bin", |ui| {
+            let some = !self.shelf.bin.is_empty();
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add_space(house::M);
+                house::note(ui, "Items are deleted after 30 days.");
+            });
+            if some {
+                let empty = ui.add(house::link("Empty Notes Bin"));
+                house::target(ui.ctx(), "notes:bin:empty", empty.rect);
+                if empty.clicked() {
+                    self.confirm = Some(Sure::EmptyBooks);
+                }
+            }
+        });
+        match self.shelf.bin_reach {
+            Reach::Loading => {
+                let _ = house::status_line(ui, house::Status::Loading, "Opening the Notes Bin…");
+            }
+            Reach::Unavailable => {
+                house::empty_view(
+                    ui,
+                    "notes-bin-unreachable",
+                    "cloud_off",
+                    "Notes can't be reached right now",
+                    "Your deleted notebooks are safe.",
+                    None,
+                    None,
+                );
+            }
+            Reach::Ready if self.shelf.bin.is_empty() => {
+                house::empty_view(
+                    ui,
+                    "notes-bin-empty",
+                    "delete",
+                    "The Notes Bin is empty",
+                    "Notebooks you delete wait here for 30 days.",
+                    None,
+                    None,
+                );
+            }
+            Reach::Ready => {
+                for (i, b) in self.shelf.bin.clone().iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(book::title_of(&b.name)).size(house::BODY).color(theme::text()));
+                        let colour = if b.days_left < 3 { house::ERROR } else { theme::text_dim() };
+                        let left = if b.days_left == 1 { "1 day left".to_string() } else { format!("{} days left", b.days_left) };
+                        ui.label(RichText::new(left).size(house::NOTE).color(colour));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let purge = ui.add(egui::Button::new(RichText::new("Delete forever").color(house::ERROR)).frame(false));
+                            house::target(ui.ctx(), &format!("notes:bin:purge:{i}"), purge.rect);
+                            if purge.clicked() {
+                                self.confirm = Some(Sure::BookForever(b.key.clone()));
+                            }
+                            let restore = ui.add(house::secondary("Restore"));
+                            house::target(ui.ctx(), &format!("notes:bin:restore:{i}"), restore.rect);
+                            if restore.clicked() {
+                                self.todo.push(Todo::Restore(b.key.clone()));
+                                self.shelf.bin_open = false;
+                            }
+                        });
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// The bar after deleting a notebook: "Notebook moved to the Notes Bin. Undo".
+    fn book_undo_line(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::message_bar as bar;
+        if let Some(said) = self.said.take() {
+            house::toast(ctx, &said);
+        }
+        let Some(key) = self.book_undo.clone() else {
+            if self.book_undo_said.take().is_some() {
+                bar::clear(ctx, "notes-book");
+            }
+            return;
+        };
+        if self.book_undo_said.as_deref() != Some(key.as_str()) {
+            bar::say(ctx, "notes-book", "Notebook moved to the Notes Bin.", Some("Undo"));
+            self.book_undo_said = Some(key.clone());
+        }
+        if bar::take_action(ctx, "notes-book") {
+            self.todo.push(Todo::Restore(key));
+            self.book_undo = None;
+            self.book_undo_said = None;
+        } else if bar::current(ctx).is_none_or(|m| m.owner != "notes-book") {
+            self.book_undo = None;
+            self.book_undo_said = None;
+        }
+        if self.book.is_none() || !self.can_edit() {
+            house::show_message(ctx);
+        }
+    }
+
+    /// The shared Share window: named people only, Can view / Can edit, no links.
+    pub(super) fn share_ui(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::share_dialog::ShareEvent;
+        let Some(s) = self.share.as_mut() else { return };
+        let out = s.dialog.show(ctx, &house::house_look(), "notes_share");
+        starbase_design::typing::consume_escape(ctx);
+        let id = s.id.clone();
+        match out.event {
+            Some(ShareEvent::Close) => self.share = None,
+            Some(ShareEvent::Save { people, .. }) => {
+                s.dialog.busy = true;
+                self.todo.push(Todo::ShareSave(id, people));
+            }
+            Some(ShareEvent::Retry) => {
+                s.dialog.error = None;
+                self.todo.push(Todo::ShareLoad(id));
+            }
+            Some(ShareEvent::CopyLink) | None => {}
+        }
+    }
+
+    /// The Rename dialog (owner only).
+    fn rename_ui(&mut self, ctx: &egui::Context) {
+        let Some(name) = &mut self.renaming else { return };
+        let (mut close, mut go) = (false, false);
+        let ready = !name.trim().is_empty();
+        house::dialog(ctx, "notes_rename", 380.0, "Rename notebook", Some(&mut close), |ui| {
+            house::label(ui, "Name", "");
+            let field = ui.add(house::field(name, house::BODY).desired_width(f32::INFINITY));
+            house::target(ui.ctx(), "notes:rename-name", field.rect);
+            house::gap(ui);
+            let button = ui.add_enabled(ready, house::primary("Rename"));
+            house::target(ui.ctx(), "notes:rename-go", button.rect);
+            go = button.clicked() || (ready && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+        });
+        if go && let Some(name) = self.renaming.take() {
+            self.todo.push(Todo::Rename(self.id.clone(), name.trim().to_string()));
+        } else if close || starbase_design::typing::escape_pressed(ctx) {
+            self.renaming = None;
+        }
+    }
+
+    /// Share, and Rename / Delete in the Notebook menu: greyed with the reason for anyone but the owner (Share also for people who can edit).
+    fn notebook_actions(&mut self, ui: &mut Ui) {
+        let owner = self.is_owner();
+        let can_share = owner || self.role() == "edit";
+        let share =
+            ui.add_enabled(can_share, house::secondary("Share")).on_disabled_hover_text("Only people who can change this notebook can share it.");
+        house::target(ui.ctx(), "notes:share", share.rect);
+        if share.clicked() {
+            let dialog =
+                starbase_design::ui::share_dialog::ShareDialog::new(starbase_design::ui::share_dialog::Kind::Notebook, book::title_of(&self.name));
+            self.share = Some(ShareUi { id: self.id.clone(), dialog, share: None, users: None });
+            self.todo.push(Todo::ShareLoad(self.id.clone()));
+        }
+        let menu = ui.add(house::secondary("Notebook"));
+        house::target(ui.ctx(), "notes:notebook-menu", menu.rect);
+        egui::Popup::menu(&menu).show(|ui| {
+            house::menu(ui, 220.0);
+            if house::menu_row(ui, Some("edit"), "Rename", "", owner) {
+                self.renaming = Some(book::title_of(&self.name).to_string());
+                ui.close();
+            }
+            if house::menu_row(ui, Some("delete"), "Delete notebook", "", owner) {
+                self.todo.push(Todo::Delete(self.id.clone()));
+                ui.close();
+            }
+            if !owner {
+                ui.label(RichText::new("Only the owner can rename or delete this notebook.").size(house::NOTE).color(theme::text_dim()));
+            }
+        });
     }
 
     /// "+ New": a note, a checklist or a notebook (side menu, and the title row when narrow).
@@ -765,6 +991,7 @@ impl Notes {
                 self.drawer = open && (self.drawer || !was);
             }
             house::page_title_row(ui, "notes", &title, |ui| {
+                self.notebook_actions(ui);
                 let chosen = if self.list_mode { 0 } else { 1 };
                 if let Some(i) = house::icon_pair(ui, "notes:layout", ["view_list", "grid_view"], ["Show as a list", "Show as a wall"], chosen) {
                     self.list_mode = i == 0;
@@ -811,9 +1038,11 @@ impl Notes {
     /// counts, a line, "Notebooks" (+ makes one) with the open one outlined, a line, the labels and
     /// "Edit labels". Returns the notebook to open.
     pub(super) fn side(&mut self, ui: &mut Ui, books: &[BookRow], can_create: bool, drawer: bool) -> Option<Leave> {
-        let book = self.book.as_ref()?;
-        let catalog = book.labels.clone();
-        let counts = [book.count(State::Active), book.count(State::Archived), book.count(State::Binned)];
+        let (catalog, counts) = match &self.book {
+            Some(book) => (book.labels.clone(), [book.count(State::Active), book.count(State::Archived), book.count(State::Binned)]),
+            None => (Vec::new(), [0; 3]),
+        };
+        let has_book = self.book.is_some();
         let can_edit = self.can_edit();
         self.side_books = books.to_vec();
         let mut leave = None;
@@ -823,15 +1052,18 @@ impl Notes {
         ui.add_space(house::S);
         let views =
             [(View::Notes, "notes", "sticky_note_2", "Notes"), (View::Archive, "archive", "archive", "Archive"), (View::Bin, "bin", "delete", "Bin")];
-        for ((view, key, icon, name), count) in views.into_iter().zip(counts) {
-            let on = self.view == view && (view != View::Notes || self.filter.label.is_none());
+        for ((view, key, icon, name), count) in views.into_iter().zip(counts).filter(|_| has_book) {
+            let on = self.view == view && (view != View::Notes || self.filter.label.is_none()) && !self.shelf.bin_open;
             if side_item(ui, &format!("notes:nav:{key}"), icon, name, Some(count), on).clicked() {
                 self.view = view;
                 self.filter.label = None;
+                self.shelf.bin_open = false;
                 acted = true;
             }
         }
-        house::side_line(ui);
+        if has_book {
+            house::side_line(ui);
+        }
         let add = if can_create { Some(("add", "notes:new-notebook")) } else { None };
         if house::side_heading(ui, "Notebooks", add).is_some_and(|r| r.clicked()) {
             self.naming = Some(String::new());
@@ -840,19 +1072,46 @@ impl Notes {
         // A count on every notebook row, as drawn: the server's count of active notes in the file
         // list (no note bodies), the live count for the open one (fresher than the last list).
         for (i, (id, name, listed)) in books.iter().enumerate() {
-            let open = *id == self.id;
+            let open = *id == self.id && has_book;
             let count = if open { Some(counts[0]) } else { *listed };
             let r = side_item(ui, &format!("notes:notebook:{i}"), "notebook", book::title_of(name), count, false);
             if open {
                 house::side_outline(ui, r.rect);
             }
-            if r.clicked() && !open {
+            if r.clicked() && (!open || self.shelf.bin_open) {
                 leave = Some(Leave::Book(id.clone()));
                 acted = true;
             }
         }
+        let shared: Vec<ShelfRow> = self.shelf.rows.iter().filter(|r| !r.mine()).cloned().collect();
+        if !shared.is_empty() {
+            house::side_line(ui);
+            house::side_heading(ui, "Shared with me", None);
+            for (i, r) in shared.iter().enumerate() {
+                let title = book::title_of(&r.name);
+                let label = if r.reachable() { format!("{title} ({})", r.owner) } else { format!("{title}: can't be reached right now") };
+                let row = ui
+                    .add_enabled_ui(r.reachable(), |ui| {
+                        side_item(ui, &format!("notes:shared:{i}"), "notebook", &label, r.count, r.id == self.id && has_book)
+                    })
+                    .inner;
+                if row.clicked() && (r.id != self.id || self.shelf.bin_open) {
+                    leave = Some(Leave::Book(r.id.clone()));
+                    acted = true;
+                }
+            }
+        }
         house::side_line(ui);
-        house::side_heading(ui, "Labels", None);
+        if side_item(ui, "notes:nav:notebook-bin", "delete", "Notebook Bin", Some(self.shelf.bin.len()), self.shelf.bin_open).clicked() {
+            self.shelf.bin_open = true;
+            self.shelf.bin_reach = Reach::Loading;
+            self.todo.push(Todo::BinList);
+            acted = true;
+        }
+        if has_book {
+            house::side_line(ui);
+            house::side_heading(ui, "Labels", None);
+        }
         for (i, name) in catalog.iter().enumerate() {
             let on = self.view == View::Notes && self.filter.label.as_ref() == Some(name);
             if side_item(ui, &format!("notes:nav:label:{i}"), "label", name, None, on).clicked() {
@@ -1149,5 +1408,166 @@ mod tests {
             h.run();
             h.get_by_label(title);
         }
+    }
+
+    // ---- Card 311 slice C: the app on api/notes (the screens, through the real state) ----
+
+    fn row(id: &str, name: &str, role: &str, owner: &str) -> serde_json::Value {
+        serde_json::json!({ "id": id, "name": name, "role": role, "owner": owner, "state": "ok", "notes": 2 })
+    }
+
+    fn listed(rows: Vec<serde_json::Value>) -> Notes {
+        let mut n = Notes::default();
+        n.reply("list", 200, &serde_json::json!({ "state": "ok", "rows": rows }));
+        n
+    }
+
+    fn body_of(n: Notes) -> Harness<'static, Notes> {
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+            |ui, n: &mut Notes| {
+                let books = n.shelf.mine();
+                n.side(ui, &books, true, false);
+                n.body(ui, &books, true, false);
+            },
+            n,
+        );
+        h.run();
+        h
+    }
+
+    /// The list: my notebooks and the "Shared with me" group (owner named), and the Notes Bin entry.
+    #[test]
+    fn card311_the_list_shows_mine_and_shared_with_me() {
+        let mut n = listed(vec![row("a1", "Work", "owner", ""), row("b2", "Plans", "view", "Bob")]);
+        n.id = "a1".into();
+        n.book = Some(book::Notebook::default());
+        n.writable = true;
+        let h = body_of(n);
+        h.get_by_label("Work");
+        h.get_by_label("Shared with me");
+        h.get_by_label("Plans (Bob)");
+        h.get_by_label("Notebook Bin");
+    }
+
+    /// The empty state: a really empty list says so and offers a new notebook; nothing is made on its own.
+    #[test]
+    fn card311_an_empty_list_offers_a_new_notebook_and_makes_none() {
+        let mut h = body_of(listed(vec![]));
+        h.get_by_label("No notebooks yet");
+        assert!(h.state().todo.is_empty(), "no notebook is made over an empty answer");
+        h.get_by_label("New notebook").click();
+        h.run();
+        assert!(h.state().naming.is_some());
+    }
+
+    /// Can't be reached: never "no notebooks", nothing made, and "Try again" asks again.
+    #[test]
+    fn card311_an_unreachable_list_says_so_and_never_creates() {
+        for (status, v) in [
+            (503, serde_json::json!({ "state": "unavailable" })),
+            (0, serde_json::Value::Null),
+            (200, serde_json::json!({ "state": "unavailable", "rows": [] })),
+        ] {
+            let mut n = Notes::default();
+            n.reply("list", status, &v);
+            let mut h = body_of(n);
+            h.get_by_label("Notes can't be reached right now");
+            assert!(h.query_by_label("No notebooks yet").is_none(), "{status}");
+            assert!(h.state().todo.is_empty() && h.state().naming.is_none());
+            h.get_by_label("Try again").click();
+            h.run();
+            assert_eq!(h.state().todo, vec![Todo::List], "{status}");
+        }
+        // A shared notebook the server could not read is "can't be reached", not empty or gone.
+        let mut n =
+            listed(vec![serde_json::json!({ "id": "x", "name": "A shared notebook", "role": "view", "owner": "Bob", "state": "unavailable" })]);
+        n.shelf.rows[0].state = "unavailable".into();
+        body_of(n).get_by_label("A shared notebook: can't be reached right now");
+    }
+
+    /// The Notes Bin: rows with days left, Restore and Delete forever (confirmed), Empty Notes Bin.
+    #[test]
+    fn card311_the_bin_lists_deleted_notebooks_and_restores_one() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.shelf.bin_open = true;
+        n.reply("bin", 200, &serde_json::json!({ "state": "ok", "items": [{ "key": "k1", "name": "Old plans", "days_left": 12 }, { "key": "k2", "name": "Recipes", "days_left": 2 }] }));
+        let mut h = body_of(n);
+        h.get_by_label("Notebook Bin");
+        h.get_by_label("Items are deleted after 30 days.");
+        h.get_by_label("Old plans");
+        h.get_by_label("12 days left");
+        h.get_by_label("2 days left");
+        h.get_by_label("Empty Notes Bin");
+        h.get_all_by_label("Delete forever").next().unwrap().click();
+        h.run();
+        assert_eq!(h.state().confirm, Some(Sure::BookForever("k1".into())));
+        h.state_mut().confirm = None;
+        h.get_all_by_label("Restore").next().unwrap().click();
+        h.run();
+        assert_eq!(h.state().todo, vec![Todo::Restore("k1".into())]);
+        // Unreachable Bin is "can't be reached", not "empty".
+        let mut n = listed(vec![]);
+        n.shelf.bin_open = true;
+        n.reply("bin", 503, &serde_json::json!({ "state": "unavailable" }));
+        let h = body_of(n);
+        h.get_by_label("Notes can't be reached right now");
+        assert!(h.query_by_label("The Notes Bin is empty").is_none());
+    }
+
+    /// Shared with me as Can view: no edit, rename, delete or share.
+    #[test]
+    fn card311_a_notebook_shared_as_can_view_cannot_be_changed() {
+        let mut n = listed(vec![row("b2", "Plans", "view", "Bob")]);
+        n.id = "b2".into();
+        n.book = Some(book::Notebook::default());
+        n.writable = false;
+        let mut h = body_of(n);
+        h.get_by_label("View only: you can read this notebook but not change it.");
+        assert!(h.get_by_label("Share").accesskit_node().is_disabled(), "Share greyed");
+        assert!(h.query_by_label("Take a note…").is_none(), "no box to add notes");
+        h.get_by_label("Notebook").click();
+        h.run();
+        assert!(h.get_by_label("Rename").accesskit_node().is_disabled());
+        assert!(h.get_by_label("Delete notebook").accesskit_node().is_disabled());
+        assert!(h.state().todo.is_empty() && h.state().renaming.is_none() && h.state().share.is_none());
+    }
+
+    /// The owner deletes a notebook: it goes to the Notes Bin with "Undo", and Undo asks for the restore.
+    #[test]
+    fn card311_undo_after_deleting_a_notebook_restores_it() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.id = "a1".into();
+        n.book = Some(book::Notebook::default());
+        n.writable = true;
+        let mut h = body_of(n);
+        h.get_by_label("Notebook").click();
+        h.run();
+        h.get_by_label("Delete notebook").click();
+        h.run();
+        assert_eq!(h.state().todo, vec![Todo::Delete("a1".into())]);
+        h.state_mut().todo.clear();
+        h.state_mut().reply("delete", 200, &serde_json::json!({ "ok": true, "bin": "k9" }));
+        h.run();
+        h.run();
+        assert!(h.state().book.is_none(), "the deleted notebook is closed");
+        h.get_by_label("Notebook moved to the Notes Bin.");
+        h.get_by_label("Undo").click();
+        h.run();
+        assert!(h.state().todo.contains(&Todo::Restore("k9".into())), "{:?}", h.state().todo);
+    }
+
+    /// Share opens the shared window for the owner (named people only: the notebook kind has no link).
+    #[test]
+    fn card311_share_opens_the_shared_dialog_for_the_owner() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.id = "a1".into();
+        n.book = Some(book::Notebook::default());
+        n.writable = true;
+        let mut h = body_of(n);
+        h.get_by_label("Share").click();
+        h.run();
+        assert_eq!(h.state().todo, vec![Todo::ShareLoad("a1".into())]);
+        assert!(h.state().share.is_some());
+        assert!(!starbase_design::ui::share_dialog::Kind::Notebook.general(), "no General access, no link");
     }
 }

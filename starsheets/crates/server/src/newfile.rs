@@ -162,6 +162,18 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
     if token.is_empty() || token.len() > 64 {
         return error(400, "Missing token: please try again");
     }
+    if kind == "notes" {
+        // Notebooks live in Notes' own store, never in Drive (card 311): the token is the
+        // request id, so a double press makes one notebook.
+        let (name, request) = (get("name").trim().to_string(), token.to_string());
+        let sent = json!({ "name": name, "request": request }).to_string().into_bytes();
+        let answer =
+            crate::blocking(&app, move |a| crate::notes::route(&a.store, &who, "POST", &["notes".to_string()], &HashMap::new(), None, &sent)).await;
+        let Some(a) = answer else { return error(500, "server error") };
+        let ok = a.code == 200;
+        let body = if ok { a.json.to_string() } else { json!({ "error": a.json["error"] }).to_string() };
+        return reply_of(if ok { 201 } else { a.code }, Bytes::from(body));
+    }
     let body = match bytes_for(kind, q.get("template").map(String::as_str)) {
         Ok(b) => b,
         Err(r) => return r,

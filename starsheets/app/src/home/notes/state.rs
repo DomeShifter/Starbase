@@ -10,9 +10,161 @@ use super::book::{Filter, Item, Note, Notebook, State, View};
 
 pub(super) enum Response {
     Opened(Notebook, String),
-    Created(String, String, Notebook, String),
     Saved(String),
     Failed(String),
+    /// An `api/notes` answer to a list, a notebook action or the Share window: the request's
+    /// name, the HTTP status (0 = the server could not be reached) and the JSON body.
+    Reply(&'static str, u16, serde_json::Value),
+}
+
+/// One row of "My notebooks" / "Shared with me", as `GET api/notes` gave it (card 311).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ShelfRow {
+    pub id: String,
+    pub name: String,
+    pub count: Option<usize>,
+    /// owner / edit / view
+    pub role: String,
+    /// The owner's display name, for rows shared with me.
+    pub owner: String,
+    /// ok / unavailable / too_big / ...
+    pub state: String,
+}
+
+impl ShelfRow {
+    pub(super) fn mine(&self) -> bool {
+        self.role == "owner"
+    }
+    pub(super) fn reachable(&self) -> bool {
+        self.state == "ok"
+    }
+}
+
+/// A deleted notebook in the Notes Bin.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct BinBook {
+    pub key: String,
+    pub name: String,
+    pub days_left: u64,
+}
+
+/// Whether a list could be read. Never "empty" until the server said so.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Reach {
+    #[default]
+    Loading,
+    Ready,
+    Unavailable,
+}
+
+/// The notebooks the server listed, and the Notes Bin.
+#[derive(Default)]
+pub(super) struct Shelf {
+    pub reach: Reach,
+    pub rows: Vec<ShelfRow>,
+    pub bin_reach: Reach,
+    pub bin: Vec<BinBook>,
+    /// The Notes Bin is shown instead of a notebook.
+    pub bin_open: bool,
+}
+
+impl Shelf {
+    /// `GET api/notes` answered. Anything but a clear "ok" is "can't be reached", never "no notebooks".
+    pub(super) fn take_list(&mut self, status: u16, v: &serde_json::Value) {
+        if status != 200 || v["state"] != "ok" || !v["rows"].is_array() {
+            self.reach = Reach::Unavailable;
+            return;
+        }
+        let text = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+        self.rows = v["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| ShelfRow {
+                id: text(r, "id"),
+                name: text(r, "name"),
+                count: r["notes"].as_u64().map(|n| n as usize),
+                role: text(r, "role"),
+                owner: text(r, "owner"),
+                state: if r["state"].is_null() { "unavailable".into() } else { text(r, "state") },
+            })
+            .collect();
+        self.reach = Reach::Ready;
+    }
+
+    /// `GET api/notes/bin` answered.
+    pub(super) fn take_bin(&mut self, status: u16, v: &serde_json::Value) {
+        if status != 200 || v["state"] != "ok" || !v["items"].is_array() {
+            self.bin_reach = Reach::Unavailable;
+            return;
+        }
+        self.bin = v["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|r| BinBook {
+                key: r["key"].as_str().unwrap_or("").into(),
+                name: r["name"].as_str().unwrap_or("").into(),
+                days_left: r["days_left"].as_u64().unwrap_or(0),
+            })
+            .collect();
+        self.bin_reach = Reach::Ready;
+    }
+
+    /// My own notebooks the side menu lists: (id, name, active notes).
+    pub(super) fn mine(&self) -> Vec<BookRow> {
+        self.rows.iter().filter(|r| r.mine()).map(|r| (r.id.clone(), r.name.clone(), r.count)).collect()
+    }
+
+    pub(super) fn row(&self, id: &str) -> Option<&ShelfRow> {
+        self.rows.iter().find(|r| r.id == id)
+    }
+}
+
+/// What the Notes app asks the server for next; the browser side (`app.rs`) sends them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Todo {
+    List,
+    BinList,
+    Open(String),
+    Create(String),
+    Rename(String, String),
+    Delete(String),
+    Restore(String),
+    Forever(String),
+    EmptyBin,
+    ShareLoad(String),
+    ShareSave(String, Vec<(String, &'static str)>),
+}
+
+/// The Share window of the open notebook: the dialog and the two answers it waits for.
+pub(super) struct ShareUi {
+    pub id: String,
+    pub dialog: starbase_design::ui::share_dialog::ShareDialog,
+    pub share: Option<serde_json::Value>,
+    pub users: Option<serde_json::Value>,
+}
+
+impl ShareUi {
+    pub(super) fn load(&mut self, me: &str) {
+        use starbase_design::{Role, ui::share_dialog::SharePerson};
+        let (Some(share), Some(users)) = (&self.share, &self.users) else { return };
+        if self.dialog.loaded {
+            return;
+        }
+        let person = |p: &serde_json::Value, role: Option<Role>| SharePerson {
+            username: p["username"].as_str().unwrap_or("").into(),
+            name: p["name"].as_str().unwrap_or("").into(),
+            colour: p["colour"].as_str().unwrap_or("").into(),
+            role,
+            you: !me.is_empty() && p["username"].as_str() == Some(me),
+        };
+        let with: Vec<SharePerson> =
+            share["people"].as_array().into_iter().flatten().map(|p| person(p, Some(Role::of_item(p["role"].as_str().unwrap_or("view"))))).collect();
+        let everyone = users.as_array().into_iter().flatten().map(|u| person(u, None)).collect();
+        self.dialog.owner = with.first().map(|p| p.username.clone());
+        self.dialog.load(with, everyone, None, Role::of_item(share["you"].as_str().unwrap_or("view")));
+    }
 }
 
 /// Where the user asked to go from the open notebook.
@@ -112,9 +264,6 @@ pub(in crate::home) struct Notes {
     pub(super) confirm: Option<Sure>,
     /// The "New notebook" dialog's name field, and the folder it was asked for in (else My files).
     pub(super) naming: Option<String>,
-    pub(super) create_in: Option<String>,
-    /// A notebook was made: Drive's file list (and the chooser) must be read again.
-    pub(super) relist: bool,
     /// Which part of the notebook is shown, the search and the label / colour filters over it, and
     /// whether the wall is one list.
     pub(super) view: View,
@@ -138,13 +287,146 @@ pub(in crate::home) struct Notes {
     pub(super) side_books: Vec<BookRow>,
     /// The side menu's box as last drawn (test hook `side`: rows below it are wheel-scrolled into view there).
     pub(super) side_box: Option<egui::Rect>,
+    /// Card 311: the notebooks the server listed (mine, shared with me) and the Notes Bin.
+    pub(super) shelf: Shelf,
+    /// What to ask the server next (sent by `app.rs`).
+    pub(super) todo: Vec<Todo>,
+    /// Open this notebook as soon as the list arrives (`?notes=<id>`).
+    pub(super) want: Option<String>,
+    /// The notebook used last in this browser (set by `app.rs`).
+    pub(super) last_used: Option<String>,
+    /// The Rename dialog's text.
+    pub(super) renaming: Option<String>,
+    /// The Notes Bin key of the notebook deleted last (for its Undo), and the one on the bar now.
+    pub(super) book_undo: Option<String>,
+    pub(super) book_undo_said: Option<String>,
+    /// My username, for the Share window's "you".
+    pub(super) me: String,
+    pub(super) share: Option<ShareUi>,
+    /// A line for the toast (sharing saved).
+    pub(super) said: Option<String>,
+    /// The list named a notebook to open (the browser side swaps the screen).
+    pub(super) pending_open: Option<ShelfRow>,
 }
 
 impl Notes {
+    /// A notebook's role words: who may rename, delete and share it.
+    pub(super) fn role(&self) -> &str {
+        self.shelf.row(&self.id).map_or("owner", |r| r.role.as_str())
+    }
+
+    pub(super) fn is_owner(&self) -> bool {
+        self.role() == "owner"
+    }
+
+    /// An `api/notes` answer arrived (the browser side calls this; no network here, so the screens test it).
+    pub(super) fn reply(&mut self, what: &str, status: u16, v: &serde_json::Value) {
+        let said = |v: &serde_json::Value, s: u16| {
+            v["error"]
+                .as_str()
+                .map(str::to_string)
+                .unwrap_or_else(|| if s == 0 || s == 503 { UNREACHABLE.into() } else { "That didn't work. Nothing has been changed.".into() })
+        };
+        match what {
+            "list" => {
+                self.shelf.take_list(status, v);
+                if self.shelf.reach == Reach::Ready && self.finding {
+                    // Settle which notebook opens: the one asked for, the one used last, else the first of mine.
+                    let ok = |id: &String| self.shelf.row(id).is_some_and(ShelfRow::reachable);
+                    let pick = self
+                        .want
+                        .take()
+                        .filter(ok)
+                        .or_else(|| self.last_used.clone().filter(ok))
+                        .or_else(|| self.shelf.rows.iter().find(|r| r.mine() && r.reachable()).map(|r| r.id.clone()));
+                    self.finding = false;
+                    if let Some(id) = pick {
+                        self.todo.push(Todo::Open(id));
+                    }
+                }
+            }
+            "bin" => self.shelf.take_bin(status, v),
+            "create" | "restore" => match (status, v["id"].as_str()) {
+                (200 | 201, Some(id)) => {
+                    self.error = None;
+                    self.want = None;
+                    self.todo.extend([Todo::List, Todo::BinList, Todo::Open(id.to_string())]);
+                }
+                _ => self.error = Some(said(v, status)),
+            },
+            "rename" => match status {
+                200 => {
+                    if let Some(name) = v["name"].as_str() {
+                        self.name = name.to_string();
+                    }
+                    self.error = None;
+                    self.todo.push(Todo::List);
+                }
+                _ => self.error = Some(said(v, status)),
+            },
+            "delete" => match (status, v["bin"].as_str()) {
+                (200, Some(key)) => {
+                    self.error = None;
+                    self.book_undo = Some(key.to_string());
+                    self.book_undo_said = None;
+                    self.book = None;
+                    self.id.clear();
+                    self.dirty = false;
+                    self.finding = true;
+                    self.todo.extend([Todo::List, Todo::BinList]);
+                }
+                _ => self.error = Some(said(v, status)),
+            },
+            "forever" => {
+                match status {
+                    200 => self.error = None,
+                    _ => self.error = Some(said(v, status)),
+                }
+                self.todo.push(Todo::BinList);
+            }
+            "share" => {
+                if let Some(s) = self.share.as_mut() {
+                    if status == 200 {
+                        s.share = Some(v.clone());
+                        s.load(&self.me);
+                    } else {
+                        s.dialog.error = Some(said(v, status));
+                    }
+                }
+            }
+            "users" => {
+                if let Some(s) = self.share.as_mut() {
+                    if status == 200 {
+                        s.users = Some(v.clone());
+                        s.load(&self.me);
+                    } else {
+                        s.dialog.error = Some(said(v, status));
+                    }
+                }
+            }
+            "shared" => {
+                if let Some(mut s) = self.share.take() {
+                    if status == 200 {
+                        let (words, _) = s.dialog.saved();
+                        self.said = Some(if words.is_empty() { "Sharing saved".into() } else { words });
+                        self.todo.push(Todo::List);
+                    } else {
+                        s.dialog.failed(&said(v, status));
+                        self.share = Some(s);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn can_edit(&self) -> bool {
         self.writable && !self.newer && self.book.is_some() && !self.moving.on()
     }
 }
+
+/// What a notebook says when the server could not be reached (never "empty").
+pub(super) const UNREACHABLE: &str = "Notes can't be reached right now. Your notebooks are safe.";
 
 /// What the confirm dialog is asking about.
 #[derive(Clone, Debug, PartialEq)]
@@ -153,6 +435,10 @@ pub(super) enum Sure {
     Forever(String),
     /// Empty the whole bin.
     EmptyBin,
+    /// Delete this notebook (its Notes Bin key) for good.
+    BookForever(String),
+    /// Empty the Notes Bin.
+    EmptyBooks,
 }
 
 impl Sure {
@@ -160,6 +446,8 @@ impl Sure {
         match self {
             Sure::Forever(_) => "forever",
             Sure::EmptyBin => "empty-bin",
+            Sure::BookForever(_) => "book-forever",
+            Sure::EmptyBooks => "empty-books",
         }
     }
 }

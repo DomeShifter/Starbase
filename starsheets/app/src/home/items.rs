@@ -1184,13 +1184,7 @@ impl Home {
                 }
                 #[cfg(target_arch = "wasm32")]
                 if let Some(f) = self.file(id) {
-                    let param = if is_board(&f.name) {
-                        Some("board")
-                    } else if super::notes::is_notebook(&f.name) {
-                        Some("notes")
-                    } else {
-                        None
-                    };
+                    let param = if is_board(&f.name) { Some("board") } else { None };
                     if let Some(param) = param {
                         open_in_new_tab(param, id);
                         return;
@@ -1285,9 +1279,6 @@ pub(super) fn is_board(name: &str) -> bool {
 pub(super) fn kind_icon(name: &str) -> &'static str {
     if is_board(name) {
         return "starkanban";
-    }
-    if super::notes::is_notebook(name) {
-        return "starnotes";
     }
     match file_kind(name) {
         "sheet" | "doc" => crate::store::app_icon(name),
