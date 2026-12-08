@@ -47,6 +47,7 @@ impl Dispatch {
         })
     }
 
+    #[cfg(any(test, target_arch = "wasm32"))]
     pub fn set_limit(&self, n: usize) {
         self.limit.set(n.max(1));
     }
