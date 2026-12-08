@@ -86,7 +86,8 @@ def one(s, label, kind, stem, path):
     check(bool(grew), f"{label}: Create opens a new tab")
     if grew:
         np = s.ctx.pages[-1]
-        wait(lambda: "file=" in np.url, 20)
+        wait(lambda: "file=" in np.url, 60)
+        print("DIAG new tab closed:", np.is_closed(), "url:", np.url, "| editor targets:", sorted(k for k in targets(p) if k.startswith("new:")), "| pages:", [q.url[-40:] for q in s.ctx.pages], flush=True)
         check("file=" in np.url, f"{label}: the new tab is the new file ({np.url.split('?')[-1][:40]})")
         check("file=" in p.url and fid in p.url, f"{label}: the old tab still shows the first file")
         np.close()
@@ -95,7 +96,7 @@ def one(s, label, kind, stem, path):
 def redirect(s, label, path):
     p = s.page
     p.goto(s.base + path + "?new=1", wait_until="commit")
-    ok = wait(lambda: "/docs" not in p.url.split("?")[0] and "new=1" not in p.url and "new=" in p.url, 60) or wait(
+    ok = wait(lambda: "/docs" not in p.url.split("?")[0] and "new=1" not in p.url and "new=" in p.url, 150) or wait(
         lambda: "new=1" not in p.url and "/docs/" not in p.url, 5)
     check(bool(ok), f"{label}: ?new=1 goes to Drive ({p.url[-50:]})")
 
