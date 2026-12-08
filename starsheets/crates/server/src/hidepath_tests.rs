@@ -581,6 +581,8 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
         resume_job(&job);
         wait_job(&app.store, &job);
     }
+    // Same as above: the job ended on the store, not through the HTTP layer.
+    crate::listcache::changed();
     let r = hit("GET", "/api/files", vec![]).await;
     assert!(r.json["moving"].as_object().is_none_or(|m| m.is_empty()), "every move ended: {}", r.json["moving"]);
 
