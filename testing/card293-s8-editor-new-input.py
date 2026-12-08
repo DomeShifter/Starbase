@@ -59,7 +59,7 @@ def one(s, label, kind, stem, path):
     made = seed(s, kind, stem)
     fid = made.get("id") or made.get("file") or ""
     print("seeded", label, json.dumps(made)[:120], flush=True)
-    s.goto(f"{path}?file={fid}" if fid else path)
+    s.goto(f"{path}?file={fid}&test" if fid else path + "?test")
     time.sleep(3)
     before = set(targets(p))
     if not click_t(p, "menu:File") and not click_t(p, "File"):
