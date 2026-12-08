@@ -468,7 +468,8 @@ pub fn shown_folder(store: &Store, user: Option<&crate::auth::User>, folder: &st
 pub fn shown_for_bin(store: &Store, who: &str, relpath: &str) -> String {
     let user = crate::auth::users(store).into_iter().find(|u| u.username == who);
     let a = Access::cached(store, true, user.as_ref(), false);
-    if a.admin() || crate::store::space_of(relpath) == who {
+    // The owner too keeps `shown_folder`'s rule: another account's linked folder shows only from the shared folder down.
+    if crate::store::space_of(relpath) == who && !crate::mounts::private_path(relpath) {
         return relpath.to_string();
     }
     Aliases::for_access(&a, &[]).and_then(|x| x.to_shown(relpath)).unwrap_or_else(|| a.shown_folder(relpath))
