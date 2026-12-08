@@ -1019,6 +1019,12 @@ pub fn label(ui: &mut Ui, text: &str, note: &str) {
     }
 }
 
+/// A small-caps section header on a page (FOLDERS, FILES), with a little room under it.
+pub fn section_caps(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(NOTE).strong().color(theme::text_dim()));
+    ui.add_space(S);
+}
+
 /// Help text: small and grey.
 pub fn note(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(NOTE).color(theme::text_dim()));
