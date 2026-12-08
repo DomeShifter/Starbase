@@ -384,10 +384,11 @@ pub(super) enum Got {
     AiTagDone(String, Result<(), String>),
     Nothing,
     /// A file picked for upload (name, bytes), and the answer for upload number n (true: a duplicate).
-    Picked(String, Vec<u8>),
+    /// A picked file: name, bytes, last-modified time (ms; 0 = unknown).
+    Picked(String, Vec<u8>, u64),
     /// What a Paste found on the computer's clipboard (pictures, or why none).
     OsPaste(crate::store::Pasted),
-    Uploaded(usize, Result<bool, String>),
+    Uploaded(usize, crate::store::Answer),
 }
 
 /// Textures within a budget of bytes, least recently drawn going first.
@@ -1185,9 +1186,9 @@ impl PhotoMode {
                     }
                 }
                 Got::Nothing => {}
-                Got::Picked(name, bytes) => {
+                Got::Picked(name, bytes, modified) => {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
-                    self.upload_add(&f, name, bytes);
+                    self.upload_add(&f, name, bytes, modified);
                 }
                 Got::OsPaste(got) => {
                     let f = folder.clone().or_else(|| self.folder.clone()).unwrap_or_default();
@@ -1195,8 +1196,9 @@ impl PhotoMode {
                         self.out.push(Out::PasteOwn(got.status));
                     } else {
                         let n = got.files.len();
+                        // A pasted picture has no date of its own (0): it never resumes.
                         for (name, bytes) in got.files {
-                            self.upload_add(&f, name, bytes);
+                            self.upload_add(&f, name, bytes, 0);
                         }
                         self.say(ctx, if n == 1 { "Pasting 1 picture".into() } else { format!("Pasting {n} pictures") }, None);
                     }
@@ -2373,7 +2375,7 @@ mod tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }

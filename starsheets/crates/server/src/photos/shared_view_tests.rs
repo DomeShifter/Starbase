@@ -82,3 +82,63 @@ async fn viewer_lists(owner_on: bool) {
     let g = get(&app, "/api/photos?folder=ann/Dupes", Some("ann"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
 }
+
+/// Card 252: Photos for a folder reached only by its link (`lib.shown`, each photo's `folder` and
+/// `where`) never names the owner's folders above it; the owner still sees the real path.
+#[tokio::test]
+async fn photos_of_a_linked_folder_never_show_the_owners_path() {
+    use crate::sharing::{self, Item};
+    let root = tmp("shared-path-252");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let p = "ann/Private/Trip/beach.jpg";
+    std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+    std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
+    let q = "ann/Private/Linked/hidden.jpg";
+    std::fs::create_dir_all(s.full(q).parent().unwrap()).unwrap();
+    std::fs::write(s.full(q), jpeg(&halves(50, 30))).unwrap();
+    let _ = s.synced_index().unwrap();
+    let ids = s.synced_folders().unwrap();
+    let id_of = |p: &str| ids.iter().find(|(_, f)| *f == p).unwrap().0.clone();
+    let (id, link_id) = (id_of("ann/Private/Trip"), id_of("ann/Private/Linked"));
+    // Photos lists folders shared by name (a link-only folder stays in Drive only, card 218/246).
+    sharing::update(&s, Item::Folder(&id), "ann/Private/Trip", &json!({"people": {"bob": "view"}, "link": "view"}), sharing::Role::Owner).unwrap();
+    sharing::update(&s, Item::Folder(&link_id), "ann/Private/Linked", &json!({"link": "view"}), sharing::Role::Owner).unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root,
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    // A recipient only ever knows the folder by its stand-in (`~<id>/Trip`, as "Shared with me"
+    // lists it), never ann's real path.
+    let _ = send(&app, "POST", "/api/photos/enable?folder=ann/Private/Trip", Some("ann"), &[], "").await;
+    let stand_in = format!("~{id}/Trip");
+    let t = Instant::now();
+    let mut last = json!(null);
+    while t.elapsed() < Duration::from_secs(20) {
+        let g = get(&app, &format!("/api/photos?folder={stand_in}"), Some("bob"), &[]).await;
+        last = g.json;
+        if last.to_string().contains("beach.jpg") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let text = last.to_string();
+    assert!(text.contains("beach.jpg"), "bob sees the linked folder's picture: {last}");
+    assert!(!text.contains("Private") && !text.contains("ann/"), "bob is shown ann's folders: {text}");
+    // A link-only folder is not enabled for Photos: bob gets no pictures, and the answer names nothing but the stand-in.
+    let g = get(&app, &format!("/api/photos?folder=~{link_id}/Linked"), Some("bob"), &[]).await;
+    assert!(g.json["photos"].as_array().is_none_or(|a| a.is_empty()), "link-only folder is not in Photos: {} {}", g.status, g.json);
+    let t2 = g.json.to_string();
+    assert!(!t2.contains("Private") && !t2.contains("ann/") && !t2.contains("hidden.jpg"), "refusal leaks: {t2}");
+    let g = get(&app, "/api/photos?folder=ann/Private/Trip", Some("ann"), &[]).await;
+    assert!(g.json.to_string().contains("ann/Private/Trip"), "ann's own answer is unchanged: {}", g.json);
+}

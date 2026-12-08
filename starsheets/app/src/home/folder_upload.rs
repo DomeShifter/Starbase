@@ -38,12 +38,12 @@ struct Job {
     base: String,
     todo: Vec<String>,
     made: HashMap<String, String>,
-    files: Vec<(String, Vec<u8>)>,
+    files: crate::store::PickedFolder,
 }
 
 /// Makes the folders one after the other (each needs its parent's real path), then uploads the files.
-pub(super) fn start(store: Backend, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context, base: String, files: Vec<(String, Vec<u8>)>) {
-    let mut todo = dirs_needed(files.iter().map(|(n, _)| n.as_str()));
+pub(super) fn start(store: Backend, inbox: Rc<RefCell<Vec<Reply>>>, ctx: egui::Context, base: String, files: crate::store::PickedFolder) {
+    let mut todo = dirs_needed(files.iter().map(|(n, ..)| n.as_str()));
     todo.reverse();
     step(Rc::new(RefCell::new(Job { store, inbox, ctx, base, todo, made: HashMap::new(), files })));
 }
@@ -83,9 +83,9 @@ fn upload(j: &Job) {
     let files = j
         .files
         .iter()
-        .map(|(name, bytes)| {
+        .map(|(name, bytes, modified)| {
             let (dir, leaf) = split_name(name);
-            (j.made.get(&dir).cloned().unwrap_or_else(|| j.base.clone()), leaf, bytes.clone())
+            (j.made.get(&dir).cloned().unwrap_or_else(|| j.base.clone()), leaf, bytes.clone(), *modified)
         })
         .collect();
     j.inbox.borrow_mut().push(Reply::UploadFiles(files));
