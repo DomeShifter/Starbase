@@ -1270,6 +1270,19 @@ mod tests {
         assert!(!h.state().photos.ftree.lines().contains(&foldertree::Line::Gap));
     }
 
+    /// kittest, card 292: a folder shared with me comes as a stand-in (`~<id>/Holiday`) that names
+    /// nobody; the row still says whose it is, as Drive does ("From Ada", never "From someone").
+    #[test]
+    fn kittest_photos_menu_shared_standin_row_names_the_owner() {
+        let mut h = photos_home();
+        h.people.insert("ada".into(), crate::home::Person { name: "Ada".into(), ..Default::default() });
+        h.folders.push(FolderRow { path: "~f1/Holiday".into(), role: "viewer".into(), owner: "ada".into(), ..Default::default() });
+        h.shared_folders = vec!["~f1/Holiday".into()];
+        let h = photos_menu(h);
+        let notes = h.state().photos.ftree.snapshot()["notes"].clone();
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "From Ada · Can view")), "{notes}");
+    }
+
     fn photos_menu(home: Home) -> egui_kittest::Harness<'static, Home> {
         let mut h =
             egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.photo_left_ui(ui, 720.0), home);
