@@ -132,6 +132,8 @@ pub struct Files {
     /// File › New spreadsheet: the shared New popup (card 293 S8), and the tab it will open in.
     new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
     new_tab: Option<web_sys::Window>,
+    /// The file the "Made … Open" bar offers (the browser blocked its tab).
+    made_id: Option<String>,
 }
 
 /// Asks [`Files`] to save the open workbook at once, empty or not (`ctx.data`, unit value).
@@ -427,10 +429,7 @@ impl Files {
                 self.busy = false;
                 crate::account::ask_sign_in();
             }
-            Reply::NewMade(r) => self.new_made(app, r),
-            Reply::Failed(e) if self.new_popup.as_ref().is_some_and(|n| n.state.creating()) => {
-                self.new_made(app, Err(e));
-            }
+            Reply::NewMade(r) => self.new_made(ctx, r),
             Reply::Failed(e) => {
                 self.busy = false;
                 self.renaming = false;
@@ -716,6 +715,11 @@ impl Files {
     /// (so the browser allows it), then asks the server; the answer sets that tab's address.
     fn new_popup_ui(&mut self, ctx: &egui::Context) {
         use starbase_design::ui::editor_new::{EditorListing, EditorOut};
+        if starbase_design::ui::editor_new::made_open_clicked(ctx)
+            && let Some(id) = self.made_id.take()
+        {
+            open_url(&page_url(&id));
+        }
         let Some(mut n) = self.new_popup.take() else { return };
         let files: Vec<(String, String)> = self.browser.files.iter().map(|f| (f.folder.clone(), f.name.clone())).collect();
         let l = EditorListing { folders: &self.browser.folders, files: &files };
@@ -727,9 +731,22 @@ impl Files {
             EditorOut::Cancel => return,
             EditorOut::Create(ask) => {
                 self.new_tab = web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
-                send(Method::Post, ask.query(), None, None, self.inbox.clone(), ctx.clone(), |_, _, body| {
-                    let v: Json = serde_json::from_slice(&body).unwrap_or_default();
-                    Reply::NewMade(Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string())))
+                // Its own request, so only ITS failure shows in the popup (not a stray save error).
+                let (inbox, repaint, url) = (self.inbox.clone(), ctx.clone(), ask.query());
+                wasm_bindgen_futures::spawn_local(async move {
+                    let made = match fetch(Method::Post, &url, None, None).await {
+                        Ok((status, _, bytes)) if status < 300 => {
+                            let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
+                            Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
+                        }
+                        Ok((status, _, bytes)) => {
+                            let v: Json = serde_json::from_slice(&bytes).unwrap_or_default();
+                            Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
+                        }
+                        Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
+                    };
+                    inbox.borrow_mut().push(Reply::NewMade(made));
+                    repaint.request_repaint();
                 });
             }
             EditorOut::Nothing => {}
@@ -739,7 +756,7 @@ impl Files {
 
     /// `api/new` answered: the tab opened on Create goes to the new file; a failure closes it and
     /// shows the words in the popup (name, place and template kept).
-    fn new_made(&mut self, app: &mut SheetApp, made: Result<(String, String), String>) {
+    fn new_made(&mut self, ctx: &egui::Context, made: Result<(String, String), String>) {
         let tab = self.new_tab.take();
         match made {
             Ok((id, name)) => {
@@ -748,14 +765,10 @@ impl Files {
                     Some(t) => {
                         let _ = t.location().set_href(&page_url(&id));
                     }
+                    // The browser blocked the tab: the file is made; the bar offers it (card 293, test 30).
                     None => {
-                        app.message = Some((
-                            "Made your spreadsheet".into(),
-                            format!(
-                                "The browser blocked the new tab. “{}” is saved: open it from File › Open, or allow pop-ups for this site.",
-                                stem(&name)
-                            ),
-                        ))
+                        self.made_id = Some(id);
+                        starbase_design::ui::editor_new::say_made(ctx, &name);
                     }
                 }
             }

@@ -631,6 +631,9 @@ pub struct Shell {
     share: crate::share::Share,
     /// File › New document (card 293 S8): the shared New popup, while it is open.
     new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
+    /// The file the "Made … Open" bar offers (the browser blocked its tab).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser opens the file"))]
+    made_id: Option<String>,
     flags: Flags,
     comments_given: CommentsGiven,
     /// The shared side panel's last frame, for the test hook: (open, width, pushed over the page).
@@ -1372,10 +1375,24 @@ impl Shell {
         self.new_popup = Some(starbase_design::ui::editor_new::EditorNew::open(NewKind::Document, folder, root, &token));
     }
 
+    /// The file is made. If the browser blocked its tab, the "Made … Open" bar offers it (card 293, test 30).
+    pub(crate) fn new_made(&mut self, ctx: &egui::Context, id: &str, name: &str, opened: bool) {
+        if !opened {
+            starbase_design::ui::editor_new::say_made(ctx, name);
+            self.made_id = Some(id.to_string());
+        }
+    }
+
     /// The New popup, each frame while it is open; Create goes to the server link (browser only).
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables, reason = "only the browser has a server to ask"))]
     fn new_popup_ui(&mut self, ctx: &egui::Context, link: Option<&Link>) {
         use starbase_design::ui::editor_new::{EditorListing, EditorOut};
+        #[cfg(target_arch = "wasm32")]
+        if starbase_design::ui::editor_new::made_open_clicked(ctx)
+            && let (Some(link), Some(id)) = (link, self.made_id.take())
+        {
+            link.open_file_tab(&id);
+        }
         let Some(mut n) = self.new_popup.take() else { return };
         #[cfg(target_arch = "wasm32")]
         let (folders, files) = link.map(Link::new_listing).unwrap_or_default();
@@ -1402,7 +1419,10 @@ impl Shell {
         #[cfg(target_arch = "wasm32")]
         if let Some(r) = link.and_then(Link::take_new_result) {
             match r {
-                Ok(_) => return,
+                Ok((id, name, opened)) => {
+                    self.new_made(ctx, &id, &name, opened);
+                    return;
+                }
                 Err(words) => n.failed(&words),
             }
         }

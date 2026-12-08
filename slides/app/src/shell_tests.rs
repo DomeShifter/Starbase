@@ -207,6 +207,9 @@ struct FakeDrive {
     asked: std::cell::Cell<bool>,
     /// A picture "chosen" in it, waiting for the shell.
     picked: RefCell<Option<(String, Vec<u8>)>>,
+    /// What the New popup asked to make (card 293 S9), and the answer the fake gives back.
+    created: RefCell<Vec<starbase_design::ui::new_dialog::NewAsk>>,
+    answer: RefCell<Option<Result<(String, String, bool), String>>>,
 }
 
 impl Drive for FakeDrive {
@@ -226,7 +229,15 @@ impl Drive for FakeDrive {
         self.moving
     }
     fn home(&self) {}
-    fn new_presentation(&self) {}
+    fn new_place(&self) -> Option<(String, String)> {
+        Some(("ann/Home projects".into(), "ann".into()))
+    }
+    fn create_in_new_tab(&self, ask: starbase_design::ui::new_dialog::NewAsk) {
+        self.created.borrow_mut().push(ask);
+    }
+    fn take_new_result(&self) -> Option<Result<(String, String, bool), String>> {
+        self.answer.borrow_mut().take()
+    }
     fn rename(&self, _stem: &str) {}
     fn pick_image(&self) {
         self.asked.set(true);
@@ -246,7 +257,7 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
         },
         (
             State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
-            FakeDrive { view_only, moving: false, asked: Default::default(), picked: Default::default() },
+            FakeDrive { view_only, moving: false, asked: Default::default(), picked: Default::default(), created: Default::default(), answer: Default::default() },
         ),
     );
     egui_extras::install_image_loaders(&h.ctx);
@@ -542,7 +553,7 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
             },
             (
                 State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
-                HistoryDrive(FakeDrive { view_only: true, moving: false, asked: Default::default(), picked: Default::default() }),
+                HistoryDrive(FakeDrive { view_only: true, moving: false, asked: Default::default(), picked: Default::default(), created: Default::default(), answer: Default::default() }),
                 egui::Rect::NOTHING,
             ),
         );
@@ -553,4 +564,74 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
         let content = crate::shell::targets(&h.ctx);
         assert!(content.get("history:content").is_some(), "content target is published");
     }
+}
+
+/// Card 293 S9, test 23 (Slides): File > New opens the shared New popup saving in the open file's
+/// folder with "Opens in a new tab", and the File menu has no "New from a template…".
+#[test]
+fn t23_slides_file_new_opens_the_popup_in_this_folder() {
+    fn has_template_row(items: &[crate::shell::Item]) -> bool {
+        use crate::shell::Item;
+        items.iter().any(|i| match i {
+            Item::Cmd(label, id, ..) => label.contains("template") || id.contains("template"),
+            Item::Sub(_, inner) => has_template_row(inner),
+            _ => false,
+        })
+    }
+    assert!(!crate::shell::MENUS.iter().any(|(_, items)| has_template_row(items)), "no menu row mentions templates any more");
+    let mut h = harness_on_server(false);
+    {
+        let (s, d) = h.state_mut();
+        s.shell.command(&mut s.app, Some(&*d), "slides.new", json!({})).unwrap();
+    }
+    h.run_steps(6);
+    h.get_by_label("New presentation");
+    h.get_by_label_contains("Home projects");
+    h.get_by_label("Opens in a new tab");
+    h.get_by_label("Plain deck");
+    h.get_by_label("Cancel").click();
+    h.run_steps(6);
+    assert!(h.query_by_label("Opens in a new tab").is_none(), "Cancel closes the popup");
+    assert!(h.state().1.created.borrow().is_empty(), "Cancel makes nothing");
+}
+
+/// Card 293 S9 (dark): the popup draws in the dark look too, and Create asks once for the full folder.
+#[test]
+fn t23_slides_create_asks_once_in_the_dark_look() {
+    let mut h = harness_on_server(false);
+    h.state_mut().0.shell.mode = Mode::Dark;
+    {
+        let (s, d) = h.state_mut();
+        s.shell.command(&mut s.app, Some(&*d), "slides.new", json!({})).unwrap();
+    }
+    h.run_steps(6);
+    h.get_by_label("Create").click();
+    h.run_steps(6);
+    let made = h.state().1.created.borrow().clone();
+    assert_eq!(made.len(), 1, "one request: {made:?}");
+    assert_eq!(made[0].folder, "ann/Home projects");
+    assert!(made[0].query().contains("kind=slides"), "{}", made[0].query());
+}
+
+/// Card 293 S9: a failed answer keeps the popup open with the words; a made one closes it, and with
+/// the new tab blocked (spec test 30) the "Made … Open" bar shows.
+#[test]
+fn t30_slides_failure_stays_in_the_popup_and_a_blocked_tab_shows_the_bar() {
+    let mut h = harness_on_server(false);
+    {
+        let (s, d) = h.state_mut();
+        s.shell.command(&mut s.app, Some(&*d), "slides.new", json!({})).unwrap();
+    }
+    h.run_steps(6);
+    h.get_by_label("Create").click();
+    h.run_steps(4);
+    *h.state().1.answer.borrow_mut() = Some(Err("You can only view this folder.".into()));
+    h.run_steps(4);
+    h.get_by_label_contains("You can only view this folder.");
+    h.get_by_label("Create").click();
+    h.run_steps(4);
+    *h.state().1.answer.borrow_mut() = Some(Ok(("abc".into(), "Untitled presentation.pptx".into(), false)));
+    h.run_steps(4);
+    assert!(h.query_by_label("Opens in a new tab").is_none(), "made: the popup is gone");
+    h.get_by_label_contains("Made \u{201c}Untitled presentation\u{201d}.");
 }

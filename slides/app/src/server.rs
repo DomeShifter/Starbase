@@ -1,5 +1,5 @@
 //! The Starbase server link: when Starbase Slides is opened from the Starbase home screen
-//! (`slides/?file=<id>`, or `slides/?new=1&folder=<folder>` for a new presentation) it reads and
+//! (`slides/?file=<id>`; an old `slides/?new=1&folder=<folder>` link goes to Drive's New popup) it reads and
 //! saves the presentation through the server's files API (`api/files`, one folder up from this
 //! page) instead of the browser's downloads. The same design as StarDocs' `server.rs`, and the
 //! same DeckCraft hook as the host bridge (`Services::host_save`).
@@ -7,10 +7,9 @@
 //! - Open: `GET api/files/<id>`; the reply's `ETag` is the file's version on disk. The bytes open
 //!   with their name (`SlideApp::open_from_host`), so the presentation's file is that .pptx and
 //!   every Save hands back a .pptx under the same name.
-//! - New: the presentation is made on the server straight away, as a named .pptx
-//!   ("Untitled presentation.pptx", `POST api/files?folder=…&name=…`), and then opened like any
-//!   other. DeckCraft would save an untitled presentation as `<title>.deckcraft`; Starbase files
-//!   stay .pptx, so there is never an untitled one, and a `.deckcraft` save is refused.
+//! - New (card 293 S9): File › New presentation opens the shared New popup (name, Save in,
+//!   template); Create makes the file on the server (`POST api/new`) and opens it in a new tab.
+//!   Starbase files stay .pptx, so a `.deckcraft` save is refused.
 //! - Save: `PUT api/files/<id>` with `If-Match: <version>`, one at a time; a save made while one
 //!   is on its way waits, and only the newest waiting one is sent.
 //! - Changed elsewhere (409): the server's file is never overwritten. This version is kept as a
@@ -38,10 +37,8 @@ const NOTICE_MS: f64 = 20_000.0;
 const QUIET_MS: f64 = 2000.0;
 /// How long after a failed save it is tried again (milliseconds).
 const RETRY_MS: f64 = 15_000.0;
-/// The name a new presentation gets (the server makes it free: "… (2).pptx").
 /// The home screen's preview picture: the first slide, this wide (the server takes up to 1440 x 960).
 const THUMB_W: f64 = 720.0;
-pub const NEW_NAME: &str = "Untitled presentation.pptx";
 
 thread_local! {
     static CURRENT: RefCell<Option<Rc<RefCell<State>>>> = const { RefCell::new(None) };
@@ -112,8 +109,10 @@ pub fn unsaved() -> bool {
 struct State {
     /// The server's id for the file; `None` until a new presentation is made.
     id: Option<String>,
-    /// `?new=1`: make a new presentation in `folder` first.
-    make_new: bool,
+    /// File › New (card 293 S9): the folders and files the popup's Save in / name check use, and
+    /// the server's answer waiting for the popup: (id, name, a tab was opened) or the words.
+    new_listing: Option<(Vec<String>, Vec<(String, String)>)>,
+    new_result: Option<Result<(String, String, bool), String>>,
     folder: String,
     /// The file's version on disk, as the server last told us.
     version: String,
@@ -185,12 +184,18 @@ impl Link {
     /// The link for this page, or `None` when it wasn't opened from the home screen.
     pub fn detect(ctx: egui::Context) -> Option<Self> {
         let id = query_param("file").filter(|s| !s.is_empty());
-        let make_new = id.is_none() && query_param("new").is_some();
-        if id.is_none() && !make_new {
+        if id.is_none() {
+            // An old `?new=1[&folder=F]` link or bookmark: Drive's New popup for a presentation.
+            let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
+            if let Some(q) = starbase_design::ui::editor_new::old_new_redirect(&search, "slides")
+                && let Some(w) = web_sys::window()
+            {
+                let _ = w.location().replace(&format!("../{q}"));
+            }
             return None;
         }
         let folder = query_param("folder").unwrap_or_default();
-        let state = Rc::new(RefCell::new(State { id, make_new, folder, ..Default::default() }));
+        let state = Rc::new(RefCell::new(State { id, folder, ..Default::default() }));
         CURRENT.with(|c| *c.borrow_mut() = Some(state.clone()));
         let link = Self { state, ctx, dialogs: Rc::default() };
         link.ask_who();
@@ -296,44 +301,11 @@ impl Link {
         }));
     }
 
-    /// Reads the presentation from the server (or makes the new one first, from the app's blank
-    /// presentation as .pptx bytes) and queues it to open.
+    /// Reads the presentation from the server and queues it to open.
     pub fn open(&self, app: &mut SlideApp) {
-        let make_new = std::mem::take(&mut self.state.borrow_mut().make_new);
         let link = self.clone();
-        if make_new {
-            let bytes = app.session.active().map(|d| d.doc.clone()).map(|doc| deckcraft_engine::cmd::file::save_bytes(&doc, "pptx"));
-            let Some(Ok(bytes)) = bytes else {
-                self.fail("Couldn't make a new presentation");
-                return;
-            };
-            wasm_bindgen_futures::spawn_local(async move { link.create_new(bytes).await });
-            return;
-        }
         let Some(id) = self.id() else { return };
         wasm_bindgen_futures::spawn_local(async move { link.read(&id).await });
-    }
-
-    async fn create_new(&self, bytes: Vec<u8>) {
-        let folder = self.state.borrow().folder.clone();
-        let mut r = self.create(&folder, NEW_NAME, &bytes).await;
-        // Not allowed to add files here (a shared folder one may only view): the person's own folder.
-        if matches!(r, Ok((403, ..))) {
-            self.state.borrow_mut().folder.clear();
-            r = self.create("", NEW_NAME, &bytes).await;
-        }
-        match r {
-            Ok((200 | 201, _, body)) => {
-                self.took(&body);
-                let name = self.name();
-                self.state.borrow_mut().opened.push((name, bytes));
-                self.state.borrow_mut().saved = Saved::Done;
-            }
-            Ok((401, ..)) => sign_in_and_return(),
-            Ok((code, _, body)) => self.fail(&format!("Couldn't make the presentation ({})", reason(code, &body))),
-            Err(e) => self.fail(&format!("Couldn't reach the server: {e}")),
-        }
-        self.ctx.request_repaint();
     }
 
     async fn read(&self, id: &str) {
@@ -562,10 +534,6 @@ impl Link {
         Err(bytes)
     }
 
-    async fn create(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
-        fetch("POST", &api(&format!("api/files?folder={}&name={}", enc(folder), enc(name))), None, Some(bytes)).await
-    }
-
     /// A save's reply: the new version, and the id and name for a new file.
     fn took(&self, body: &[u8]) {
         let v: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -684,17 +652,76 @@ impl crate::shell::Drive for Link {
         go_home(&folder);
     }
 
-    fn templates(&self) {
-        let folder = self.state.borrow().folder.clone();
-        if let Some(w) = web_sys::window() {
-            let _ = w.open_with_url_and_target(&format!("../?templates=1&dir={}", enc(&folder)), "_blank");
-        }
+    /// File › New presentation (card 293 S9): the popup's place, (this presentation's folder, the
+    /// signed-in person's own folder), and the folder listing it needs, fetched now.
+    fn new_place(&self) -> Option<(String, String)> {
+        let (folder, root) = {
+            let s = self.state.borrow();
+            (s.folder.clone(), s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default())
+        };
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok((200, _, body)) = fetch("GET", &api("api/files"), None, None).await {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let s = |x: &serde_json::Value, k: &str| x[k].as_str().unwrap_or("").to_string();
+                let folders = v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+                let files = v["files"].as_array().into_iter().flatten().map(|f| (s(f, "folder"), s(f, "name"))).collect();
+                link.state.borrow_mut().new_listing = Some((folders, files));
+                link.ctx.request_repaint();
+            }
+        });
+        Some((folder, root))
     }
 
-    fn new_presentation(&self) {
-        let folder = self.state.borrow().folder.clone();
+    fn new_listing(&self) -> (Vec<String>, Vec<(String, String)>) {
+        self.state.borrow().new_listing.clone().unwrap_or_default()
+    }
+
+    /// Create pressed: open the blank tab on the click itself (so the browser allows it), make the
+    /// file on the server, then point that tab at it. The tab belongs to this request alone.
+    fn create_in_new_tab(&self, ask: starbase_design::ui::new_dialog::NewAsk) {
+        let tab = web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let made = match fetch("POST", &api(&ask.query()), None, None).await {
+                Ok((status, _, body)) if status < 300 => {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
+                }
+                Ok((status, _, body)) => {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
+                }
+                Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
+            };
+            let made = match (made, tab) {
+                (Ok((id, name)), Some(t)) => {
+                    let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
+                    let _ = t.location().set_href(&format!("{path}?file={id}"));
+                    Ok((id, name, true))
+                }
+                // The browser blocked the tab: the file is made all the same.
+                (Ok((id, name)), None) => Ok((id, name, false)),
+                (Err(e), t) => {
+                    if let Some(t) = t {
+                        let _ = t.close();
+                    }
+                    Err(e)
+                }
+            };
+            link.state.borrow_mut().new_result = Some(made);
+            link.ctx.request_repaint();
+        });
+    }
+
+    fn take_new_result(&self) -> Option<Result<(String, String, bool), String>> {
+        self.state.borrow_mut().new_result.take()
+    }
+
+    fn open_file_tab(&self, id: &str) {
         if let Some(w) = web_sys::window() {
-            let _ = w.open_with_url_and_target(&format!("?new=1&folder={}", enc(&folder)), "_blank");
+            let path = w.location().pathname().unwrap_or_default();
+            let _ = w.open_with_url_and_target(&format!("{path}?file={id}"), "_blank");
         }
     }
 

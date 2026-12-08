@@ -29,6 +29,9 @@ pub struct EditorNew {
     pub state: NewState,
     choices: Vec<Choice>,
     root: String,
+    /// A request is on its way (card 293 S9: one at a time). A Create pressed again after the popup
+    /// gave up waiting is not sent a second time, or its blank tab would be left empty.
+    in_flight: bool,
     /// The popup's controls by name and place, last frame: the host registers them for the test hook.
     pub targets: Vec<(String, egui::Rect)>,
 }
@@ -58,7 +61,7 @@ impl EditorNew {
         } else {
             (String::new(), folder.to_string())
         };
-        EditorNew { state: NewState::new(kind, &place, &at, token), choices: choices(kind), root: root.to_string(), targets: Vec::new() }
+        EditorNew { state: NewState::new(kind, &place, &at, token), choices: choices(kind), root: root.to_string(), in_flight: false, targets: Vec::new() }
     }
 
     pub fn full_folder(&self) -> String {
@@ -67,6 +70,7 @@ impl EditorNew {
 
     /// The request failed: say so, keep everything.
     pub fn failed(&mut self, words: &str) {
+        self.in_flight = false;
         self.state.failed(words);
     }
 
@@ -124,7 +128,9 @@ impl EditorNew {
         let mut result = EditorOut::Nothing;
         for e in out.events {
             match e {
+                NewEvent::Create(_) if self.in_flight => self.state.phase = Phase::Creating { since: now },
                 NewEvent::Create(mut ask) => {
+                    self.in_flight = true;
                     ask.folder = join(&ask.place, &ask.folder);
                     result = EditorOut::Create(ask);
                 }
@@ -139,6 +145,21 @@ impl EditorNew {
         }
         result
     }
+}
+
+/// Who says the "Made … Open" bar.
+pub const MADE_OWNER: &str = "new-file";
+
+/// The browser blocked the new tab, but the file is made: the bar says so with an Open button
+/// (a fresh click, which the browser allows to open the tab). `file_name` is the saved name.
+pub fn say_made(ctx: &egui::Context, file_name: &str) {
+    let stem = file_name.rsplit_once('.').map_or(file_name, |(s, _)| s);
+    super::message_bar::say(ctx, MADE_OWNER, &format!("Made \u{201c}{stem}\u{201d}."), Some("Open"));
+}
+
+/// True once after that bar's Open was clicked.
+pub fn made_open_clicked(ctx: &egui::Context) -> bool {
+    super::message_bar::take_action(ctx, MADE_OWNER)
 }
 
 fn join(place: &str, at: &str) -> String {

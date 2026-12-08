@@ -1909,3 +1909,21 @@ fn t23_docs_file_new_opens_the_popup_in_this_folder() {
     steps(&mut h, 6);
     assert!(h.query_by_label("Opens in a new tab").is_none(), "Cancel closes the popup and makes nothing");
 }
+
+/// Card 293 S8 follow-up, test 30 (Docs): the browser blocked the new tab, so the popup is gone
+/// and the "Made … Open" bar offers the file; with the tab opened there is no bar.
+#[test]
+fn t30_docs_a_blocked_new_tab_shows_the_made_bar() {
+    let mut h = window(1280.0);
+    h.state_mut().shell.open_new("ann/Home projects", "ann");
+    steps(&mut h, 4);
+    let ctx = h.ctx.clone();
+    h.state_mut().shell.new_made(&ctx, "abc", "Garden jobs.docx", true);
+    steps(&mut h, 4);
+    assert!(h.query_by_label_contains("Made").is_none(), "a tab was opened: no bar");
+    h.state_mut().shell.new_made(&ctx, "abc", "Garden jobs.docx", false);
+    steps(&mut h, 4);
+    h.get_by_label_contains("Made \u{201c}Garden jobs\u{201d}.");
+    let said = starbase_design::ui::message_bar::current(&ctx).expect("the bar has a message");
+    assert_eq!(said.action.as_deref(), Some("Open"));
+}
