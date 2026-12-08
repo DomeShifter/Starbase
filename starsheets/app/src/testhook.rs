@@ -73,6 +73,7 @@ impl TestHook {
         }
         // GridCraft's test-only readouts (the Add rows line's colours, card 309).
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("gridcraft.probe"), true));
+        crate::label_targets::install(ctx);
         let queue: Queue = Rc::default();
         let results: Results = Rc::default();
         let next = Rc::new(RefCell::new(0u32));
@@ -346,13 +347,13 @@ fn tooltip_count(ctx: &egui::Context) -> usize {
 fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name })).collect();
     if crate::house::gallery_shown() {
-        return json!({ "screen": "gallery", "gallery": crate::house::gallery_state(), "snackbar": crate::house::snackbar_state(), "targets": crate::house::targets(ctx) });
+        return json!({ "screen": "gallery", "gallery": crate::house::gallery_state(), "snackbar": crate::house::snackbar_state(), "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx) });
     }
     if !crate::account::app_shown() {
         return json!({ "screen": "signin", "account": crate::account::test_state(ctx) });
     }
     if p.home.active {
-        return json!({ "screen": "home", "share": p.share, "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "typing": starbase_design::typing::is_typing(ctx), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
+        return json!({ "screen": "home", "share": p.share, "snackbar": crate::house::snackbar_state(), "message_bar": starbase_design::ui::message_bar::current(ctx).map(|m| json!({ "text": m.text, "action": m.action, "owner": m.owner })), "home": p.home.test_state(), "typing": starbase_design::typing::is_typing(ctx), "avatars": starbase_design::ui::avatars_drawn().into_iter().collect::<std::collections::BTreeMap<_, _>>(), "tooltips": tooltip_count(ctx), "account": crate::account::test_state(ctx), "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx), "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(), "target_sizes": crate::house::target_sizes(ctx), "cmdsearch": crate::house::cmdsearch_state(ctx) });
     }
     let Some(doc) = p.app.session.active() else {
         return json!({ "screen": "sheet", "file": null, "mention": crate::notes::mentions::test_state() });
@@ -432,7 +433,7 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "ruleCounts": doc.wb.active().map(|sh| json!({ "cf": sh.cond_formats.len(), "dv": sh.validations.len(), "charts": sh.charts.len() })),
         // Card 85 PR 2: named ranges (the ones the panel lists) and sheets, to check Done / Remove in those panels.
         "namedRanges": wb.names.iter().filter(|n| !n.hidden && !n.name.starts_with("_sc_") && !n.name.starts_with("_gc_")).map(|n| n.name.as_str()).collect::<Vec<_>>(),
-        "targets": crate::house::targets(ctx),
+        "targets": crate::house::targets(ctx), "label_clashes": crate::label_targets::clashes(ctx),
         // Card 309: the Add rows line's look and painted colours (gridcraft add_rows_probe).
         "addRowsProbe": ctx.data(|m| m.get_temp::<String>(egui::Id::unique("gridcraft.add_rows_probe"))),
         "typing": starbase_design::typing::is_typing(ctx),
