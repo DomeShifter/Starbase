@@ -100,7 +100,13 @@ async fn an_editor_delete_shows_in_both_bins_and_undo_works() {
     assert_eq!(w.go(&w.ben, "GET", "/api/bin").await.json, json!([]));
     let g = w.go(&w.ben, "GET", "/api/bin?shared=1").await;
     assert_eq!(names(&g), ["Plan.txt"], "{}", g.json);
-    assert_eq!((g.json[0]["space"].as_str(), g.json[0]["original"].as_str()), (Some("ann"), Some("Shared/Plan.txt")), "{}", g.json);
+    // Card 252: the place is the same stand-in every other reply shows (`~id/Shared/Plan.txt`), never Ann's path.
+    let shown = g.json[0]["original"].as_str().unwrap_or_default();
+    assert!(
+        g.json[0]["space"] == json!("ann") && shown.starts_with('~') && shown.ends_with("/Shared/Plan.txt") && !shown.contains("ann/"),
+        "{}",
+        g.json
+    );
     assert_eq!(names(&w.go(&w.ben, "GET", "/api/bin?space=ann").await), ["Plan.txt"]);
 
     // Delete forever: never Ben (every route), Ann can.
