@@ -1287,7 +1287,8 @@ mod tests {
     }
 
     /// kittest, card 292: a folder shared with me comes as a stand-in (`~<id>/Holiday`) that names
-    /// nobody; the row still says whose it is, as Drive does ("From Ada", never "From someone").
+    /// nobody; the row still says whose it is, as Drive does ("Ada", never "someone"; under the
+    /// Shared with me heading since card 316 S1, so no "From").
     #[test]
     fn kittest_photos_menu_shared_standin_row_names_the_owner() {
         let mut h = photos_home();
@@ -1296,7 +1297,7 @@ mod tests {
         h.shared_folders = vec!["~f1/Holiday".into()];
         let h = photos_menu(h);
         let notes = h.state().photos.ftree.snapshot()["notes"].clone();
-        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "From Ada · Can view")), "{notes}");
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "Ada · Can view")), "{notes}");
     }
 
     /// kittest, card 316 step 1 in Photos (dark): the shared folder sits under the "Shared with
