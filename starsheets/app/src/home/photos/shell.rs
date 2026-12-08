@@ -506,8 +506,10 @@ impl Home {
         }
         let views = view_rows();
         let counts = self.photo_view_counts();
-        let rows: Vec<foldertree::ViewRow<'_>> =
+        let mut rows: Vec<foldertree::ViewRow<'_>> =
             views.iter().zip(&counts).map(|((_, key, label, icon), count)| foldertree::ViewRow { key, label, icon, count: *count }).collect();
+        // Bin, above Storage (card 316): Photos bins through Drive's delete, so it is Drive's Bin.
+        rows.push(foldertree::ViewRow { key: "bin", label: "Bin", icon: "delete", count: (!self.bin.is_empty()).then_some(self.bin.len() as u64) });
         let open = self.photo_open_view();
         let storage = self.storage_words();
         let drawer = ctx.content_rect().width() < foldertree::DRAWER_BELOW;
@@ -562,6 +564,14 @@ impl Home {
                 self.commit_rename(&ctx, &crate::home::Item::Folder(path), &name, false);
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(_))) | None => {}
+            Some(foldertree::MenuEvent::View(key)) if key == "bin" => {
+                // Drive's Bin page, the way Storage opens Drive's page (A3); Back returns to Photos.
+                self.photos.set_on(&self.store, false);
+                self.search.clear();
+                self.navigate(super::super::View::Bin);
+                self.loading = true;
+                self.load_bin(&ctx);
+            }
             Some(foldertree::MenuEvent::View(key)) => {
                 if let Some((tab, ..)) = views.iter().find(|v| v.1 == key) {
                     self.photo_go_view(&ctx, *tab);
@@ -1334,6 +1344,7 @@ mod tests {
         if crate::home::LOCKED_PHOTOS_VISIBLE {
             want.push("locked");
         }
+        want.push("bin");
         assert_eq!(t.menu.views, want);
         assert!(t.menu.storage && t.menu.views_in_sight);
         for target in [
@@ -1349,6 +1360,27 @@ mod tests {
         }
         // "Starbase Drive" is gone from Photos' list: My files is the tree's first row.
         assert!(house::targets(&h.ctx).get("Starbase Drive").is_none());
+    }
+
+    /// kittest, card 316 S5: Photos' menu has a Bin row above Storage with Drive's count; a
+    /// click lands on Drive's Bin page, with the binned picture listed.
+    #[test]
+    fn kittest_photos_bin_row_opens_drives_bin() {
+        use egui_kittest::kittest::Queryable;
+        let mut home = photos_home();
+        home.bin = vec![
+            crate::home::BinRow { name: "IMG_1.jpg".into(), original: "me/Pictures/IMG_1.jpg".into(), deleted: 1, folder: false },
+            crate::home::BinRow { name: "IMG_2.jpg".into(), original: "me/Pictures/IMG_2.jpg".into(), deleted: 2, folder: false },
+        ];
+        let mut h = photos_menu(home);
+        let t = house::targets(&h.ctx);
+        let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));
+        assert!(y("photos:menu:view:bin") < y("photos:menu:storage"), "Bin sits above Storage");
+        let _ = h.get_by_label("Bin");
+        assert_eq!(h.state().photos.ftree.menu.counts.last(), Some(&Some(2)), "Bin shows Drive's count");
+        click(&mut h, "photos:menu:view:bin");
+        assert_eq!(h.state().view, Some(crate::home::View::Bin));
+        assert!(!h.state().photos.on, "Photos is left, Drive's Bin page opens");
     }
 
     /// kittest, Acceptance 4: a view open (Albums, or All photos = the library with no folder)
