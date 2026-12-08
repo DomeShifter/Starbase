@@ -744,7 +744,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         }
         // Like Look-alikes' ticks, decided by the server: a copy edited in Starbase or rated stays
         // (its sidecar would go to the Bin with it) (data review 5, a).
-        if let Some(why) = o.bytes().and_then(super::dups_keep::edited_or_rated) {
+        if let Some(why) = super::dups_keep::keep_reason(&o) {
             skipped.push(json!({"id": id, "why": why}));
             continue;
         }

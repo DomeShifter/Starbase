@@ -7,10 +7,10 @@
 //!   group kept on purpose, per person, in the Look-alikes "Not duplicates" store as rows
 //!   (`x:<group key>`, file id). A group stays hidden only while every copy in it is marked, so a
 //!   new copy brings it back.
-//! - `POST /api/photos/duplicates/keepmany` `{groups: [{keep, others, files: {id: [size,
-//!   modified]}}]}` (at most 100): Keep in each group (details added, others to the Bin, never
-//!   deleted, the kept copy never binned). A group whose files changed since the list was loaded
-//!   is refused with a message and left alone. `undomany` `{groups: [{keep, etag, binned}]}`
+//! - `POST /api/photos/duplicates/keepmany` `{groups: [{keep, others}]}` (at most 100): Keep in
+//!   each group (details added, others to the Bin, never deleted, the kept copy never binned).
+//!   The `files` map older clients send is ignored: the guard is the server's own byte proof
+//!   against the index row, which must match the disk now. `undomany` `{groups: [{keep, etag, binned}]}`
 //!   puts every one back.
 
 use std::cmp::Ordering;
@@ -321,11 +321,21 @@ pub(super) fn edited_or_rated(side: &[u8]) -> Option<&'static str> {
     rated(side).then_some(RATED)
 }
 
+/// Why a copy must stay, from the sidecar found by `look`: a sidecar that could not be read (over
+/// the size cap, no permission, NAS error, not a plain file) counts as edited, never as "none"
+/// (data review 6, B1). The one place every keep route asks.
+pub(super) fn keep_reason(l: &super::edits::Look) -> Option<&'static str> {
+    match &l.disk {
+        Err(_) => Some(EDITED),
+        Ok(_) => l.bytes().and_then(edited_or_rated),
+    }
+}
+
 /// True when the picture at `path` has a sidecar with a rating other than 0 (Look-alikes' "Left: has
 /// a rating"). A sidecar that can't be read counts as rated (the safe side).
 pub(super) fn rated_at(store: &crate::store::Store, path: &str) -> bool {
     let (folder, name) = super::index::split(path);
-    let Some(dir) = super::sidecar::Folder::open(store, folder) else { return false };
+    let Some(dir) = super::sidecar::Folder::open(store, folder) else { return true };
     match dir.read(&super::sidecar::name_for(name)) {
         Ok(Some(d)) => rated(&d.bytes),
         Ok(None) => false,
@@ -373,7 +383,7 @@ fn prove(a: &App, me: Option<&auth::User>, id: &str) -> Result<Proven, String> {
         service(&a.store).and_then(|svc| svc.with_db(|ix| ix.get(&path).ok().flatten())).ok_or_else(|| "Photos hasn't read it yet".to_string())?;
     match row.hash {
         Some(hash) if row.size == md.len() && row.mtime_ns == mtime_ns(&md) => {
-            Ok(Proven { hash, file: (md.dev(), md.ino()), path, keep_for: l.bytes().and_then(edited_or_rated) })
+            Ok(Proven { hash, file: (md.dev(), md.ino()), path, keep_for: keep_reason(&l) })
         }
         _ => Err("it changed since Photos last read it".into()),
     }

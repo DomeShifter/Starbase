@@ -727,3 +727,44 @@ async fn lookalike_keep_leaves_rated_copies() {
     assert!(!root.join("ann/C/g.jpg").exists(), "the plain copy is binned: {}", r.json);
     assert!(r.json["left_say"].as_str().unwrap().contains("has a rating"), "{}", r.json);
 }
+
+/// A rated sidecar padded past the 256 KB read cap: it can't be read, so its copy must count as
+/// edited and stay (data review 6, B1).
+fn oversize_rated() -> String {
+    let pad = " ".repeat(300 * 1024);
+    RATED.replace("</x:xmpmeta>", &format!("{pad}</x:xmpmeta>"))
+}
+
+/// Data review 6 B1: Exact Keep (single route) leaves a copy whose sidecar can't be read, and
+/// Clear many does the same; the plain copy is still binned.
+#[tokio::test]
+async fn rv665_exact_keep_leaves_a_copy_with_an_unreadable_sidecar() {
+    let root = tmp("dups-keep302-unreadable");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let pe = jpeg(&halves(60, 40));
+    let pf = jpeg(&halves(70, 50));
+    let files = ["ann/A/e.jpg", "ann/B/e.jpg", "ann/D/e.jpg", "ann/A/f.jpg", "ann/B/f.jpg", "ann/D/f.jpg"];
+    for (i, p) in files.iter().enumerate() {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), if i < 3 { &pe } else { &pf }).unwrap();
+    }
+    std::fs::write(s.full("ann/B/e.jpg.xmp"), oversize_rated()).unwrap();
+    std::fs::write(s.full("ann/B/f.jpg.xmp"), oversize_rated()).unwrap();
+    let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let app = app_of(root.clone(), s);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    indexed(&app, &files).await;
+    let body = json!({"keep": ids["ann/A/e.jpg"], "others": [ids["ann/B/e.jpg"], ids["ann/D/e.jpg"]]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(root.join("ann/B/e.jpg").exists(), "unreadable sidecar: the copy stays: {}", r.json);
+    assert!(root.join("ann/B/e.jpg.xmp").exists(), "its sidecar stays too");
+    assert!(!root.join("ann/D/e.jpg").exists(), "the plain copy is binned");
+    // Clear many
+    let many = json!({"groups": [{"keep": ids["ann/A/f.jpg"], "others": [ids["ann/B/f.jpg"], ids["ann/D/f.jpg"]], "files": {}}]}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keepmany", Some("ann"), &[], &many).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(root.join("ann/B/f.jpg").exists(), "Clear many: unreadable sidecar, the copy stays: {}", r.json);
+    assert!(!root.join("ann/D/f.jpg").exists(), "Clear many: the plain copy is binned");
+}
