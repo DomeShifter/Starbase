@@ -304,14 +304,22 @@ impl OnDisk {
     /// Saves `bytes`: over the file, unless it changed outside Starbase, then as
     /// "<name> (conflicted copy)" next to it (which this then follows).
     pub fn save(&mut self, bytes: &[u8]) -> std::io::Result<Saved> {
-        let mut result = Saved::Written;
+        let result = Saved::Written;
         if self.changed_outside() {
             let dir = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
             let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (stem, ext) = split_name(&name);
             let copy = claim_file(&dir, &format!("{stem} (conflicted copy)"), if ext.is_empty() { ".xlsx" } else { &ext }, None)?;
+            // The copy only becomes this file's place once it is written: if it can't be (a
+            // read-only folder, a full disk) the claimed empty file is removed again and the
+            // edits stay open, to be saved again.
+            if let Err(e) = write_atomic(&copy, bytes) {
+                let _ = fs::remove_file(&copy);
+                return Err(e);
+            }
             self.path = copy.clone();
-            result = Saved::Copy(copy);
+            self.stamp = stamp(&self.path);
+            return Ok(Saved::Copy(copy));
         }
         write_atomic(&self.path, bytes)?;
         self.stamp = stamp(&self.path);
@@ -1254,6 +1262,30 @@ mod tests {
         assert_eq!(fs::read(&f.path).unwrap(), b"mine again");
         let leftovers: Vec<_> = fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Card 315: the safety copy can't be written: no empty copy is left, the file stays where it
+    /// was, theirs is untouched, and the next save (the folder works again) makes the copy.
+    #[test]
+    fn a_copy_that_cannot_be_written_leaves_nothing_behind() {
+        let root = temp("copyfail");
+        let mut f = OnDisk::create(&root, "Budget").unwrap();
+        f.save(b"one").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(root.join("Budget.xlsx"), b"theirs, longer").unwrap();
+        // The copy's temporary file can't be created (a directory is in its place), as in a
+        // read-only folder (tests run as root, which no permission stops).
+        let block = root.join(format!(".Budget (conflicted copy).xlsx.starbase-{}.tmp", std::process::id()));
+        fs::create_dir(&block).unwrap();
+        assert!(f.save(b"mine").is_err());
+        assert!(!root.join("Budget (conflicted copy).xlsx").exists(), "no empty copy left behind");
+        assert_eq!(f.path, root.join("Budget.xlsx"), "still pointing at the original");
+        assert_eq!(fs::read(root.join("Budget.xlsx")).unwrap(), b"theirs, longer");
+        fs::remove_dir(&block).unwrap();
+        let copy = root.join("Budget (conflicted copy).xlsx");
+        assert_eq!(f.save(b"mine").unwrap(), Saved::Copy(copy.clone()));
+        assert_eq!(fs::read(&copy).unwrap(), b"mine");
         let _ = fs::remove_dir_all(&root);
     }
 

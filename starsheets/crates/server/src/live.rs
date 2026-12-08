@@ -507,6 +507,8 @@ struct Room {
     last_edit: Option<(String, i64)>,
     /// The last "couldn't save" told to everyone, so it isn't repeated every 10 s.
     told: Option<String>,
+    /// The reason the last safety copy couldn't be written (told once, until a copy works).
+    copy_told: Option<String>,
     /// `seq` right after the file was read: while it's still that, the room's workbook is
     /// exactly what opening the file gives, so a tab that opened that version needn't get it.
     pristine_seq: Option<u64>,
@@ -573,6 +575,7 @@ impl Room {
             last_editor: None,
             last_edit: None,
             told: None,
+            copy_told: None,
             pristine_seq: None,
             hash: None,
             saving: None,
@@ -1344,6 +1347,29 @@ impl Room {
             return;
         }
         let kept = if self.dirty_since.is_some() { self.wb().map(|wb| self.keep_copy(&wb)) } else { None };
+        // The copy couldn't be written: the changes made here are NOT dropped. Nothing is reloaded,
+        // every tab keeps what it shows, and the copy is tried again on the next check (the folder
+        // may be writable again). Told once per reason, not at every check.
+        if let Some(Err(why)) = &kept {
+            self.save_failed_at = Some(Instant::now());
+            if self.copy_told.as_deref() != Some(why.as_str()) {
+                crate::log::note(
+                    &self.app.store,
+                    &format!(
+                        "{} changed outside Starbase; unsaved changes could NOT be kept ({why}) and are still open",
+                        self.path.clone().unwrap_or_default()
+                    ),
+                );
+                self.all(&ToClient::Message {
+                    text: format!(
+                        "This file was changed outside Starbase. Your changes couldn't be saved as a copy: {why}. They're still here; use File > Download to keep them."
+                    ),
+                });
+                self.copy_told = Some(why.clone());
+            }
+            return;
+        }
+        self.copy_told = None;
         crate::log::note(
             &self.app.store,
             &format!(
@@ -1351,8 +1377,7 @@ impl Room {
                 self.path.clone().unwrap_or_default(),
                 match &kept {
                     Some(Ok(n)) => format!("unsaved changes kept in {n}"),
-                    Some(Err(e)) => format!("unsaved changes could NOT be kept: {e}"),
-                    None => "nothing was unsaved".into(),
+                    _ => "nothing was unsaved".into(),
                 }
             ),
         );
@@ -1364,10 +1389,7 @@ impl Room {
             Some(Ok(name)) => format!(
                 "This file was changed outside Starbase (for example in Excel). You're now seeing that version; the changes made here in the last few seconds are kept in \u{201c}{name}\u{201d} in the same folder."
             ),
-            Some(Err(why)) => {
-                format!("This file was changed outside Starbase, and the last few seconds of changes made here couldn't be kept: {why}")
-            }
-            None => "This file was changed outside Starbase (for example in Excel), so it was opened again.".to_string(),
+            _ => "This file was changed outside Starbase (for example in Excel), so it was opened again.".to_string(),
         };
         self.all(&ToClient::Message { text });
     }
@@ -1434,8 +1456,21 @@ impl Room {
         let suffix = format!(" (Starbase Sheets copy {})", crate::store::readable_stamp());
         let wanted = crate::store::name_with_suffix(&stem, &suffix, ".xlsx");
         let name = store.claim_name(&folder, &wanted, ".xlsx", None).map_err(|e| e.msg)?;
-        let bytes = gridcraft_engine::io::save_bytes(wb, &name).map_err(|e| e.to_string())?;
-        store.write_file(&store.full(&crate::store::join(&folder, &name)), &bytes).map_err(|e| e.to_string())?;
+        let target = store.full(&crate::store::join(&folder, &name));
+        // The name was claimed by creating an empty file: when the copy can't be written, that
+        // empty file must not stay behind (it would look like a saved copy).
+        let written = (|| -> Result<(), String> {
+            let bytes = gridcraft_engine::io::save_bytes(wb, &name).map_err(|e| e.to_string())?;
+            #[cfg(test)]
+            if COPY_FAILS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|d| target.starts_with(d)) {
+                return Err("the folder is read-only".into());
+            }
+            store.write_file(&target, &bytes).map_err(|e| e.to_string())
+        })();
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&target);
+            return Err(e);
+        }
         Ok(name)
     }
 
@@ -1451,6 +1486,11 @@ impl Room {
         }
     }
 }
+
+/// Test hook: folders where writing a safety copy fails after its name was claimed (a read-only
+/// folder or a full disk; the tests run as root, so a real read-only folder would not stop them).
+#[cfg(test)]
+pub(crate) static COPY_FAILS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 /// Whether a tab speaking `protocol` must reload first: any other protocol than ours, older or
 /// newer (protocol 9: a tab on 8 would drop sheets' grid sizes and so show data the others can't).
@@ -1803,6 +1843,43 @@ pub(crate) mod tests {
             .filter(|n| n.contains("Starbase Sheets copy"))
             .collect();
         assert_eq!(copies.len(), 1, "{copies:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The safety copy can't be written (read-only folder, full disk): the edits stay open in
+    /// the tab, nothing is reloaded over them, no empty copy is left, and it says so (card 315).
+    #[test]
+    fn edits_are_kept_when_the_safety_copy_cannot_be_written() {
+        let (app, file, dir) = app();
+        let mut a = join(&app, &file, "a");
+        edit(&app, &file, &mut a, "cell.set", json!({"cell": "C1", "input": "ours"}));
+        take_applied(&mut a);
+        COPY_FAILS.lock().unwrap().push(dir.clone());
+        std::fs::write(dir.join("t.csv"), "a,b\ntheirs,9\n").unwrap();
+        let text = message(&mut a);
+        assert!(text.contains("couldn't be saved as a copy") && text.contains("still here"), "{text}");
+        assert!(!text.contains("Apply"));
+        // Let it check again a few times: still no reload, no second message, no copy file.
+        std::thread::sleep(Duration::from_millis(900));
+        let all: Vec<_> = std::iter::from_fn(|| a.rx.try_recv().ok()).collect();
+        assert!(!all.iter().any(|m| matches!(m, ToClient::Reset { .. } | ToClient::Message { .. })), "nothing reloaded or repeated");
+        let leftovers = |d: &std::path::Path| -> Vec<String> {
+            std::fs::read_dir(d)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().to_string())
+                .filter(|n| n.contains("copy"))
+                .collect()
+        };
+        assert!(leftovers(&dir).is_empty(), "no empty copy left behind: {:?}", leftovers(&dir));
+        assert!(std::fs::read_to_string(dir.join("t.csv")).unwrap().contains("theirs"), "their file untouched");
+        // The folder works again: the copy is made at the next check and the tab reloads.
+        COPY_FAILS.lock().unwrap().retain(|d| d != &dir);
+        assert!(matches!(next(&mut a), ToClient::Reset { .. }));
+        assert!(message(&mut a).contains("Starbase Sheets copy"));
+        wait_until(|| !leftovers(&dir).is_empty());
+        let copy = leftovers(&dir).remove(0);
+        assert!(std::fs::metadata(dir.join(&copy)).unwrap().len() > 0, "the copy has the edits");
         let _ = std::fs::remove_dir_all(dir);
     }
 
