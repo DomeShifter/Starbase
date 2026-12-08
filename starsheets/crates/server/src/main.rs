@@ -36,6 +36,7 @@ mod live;
 mod log;
 mod mounts;
 mod newfile;
+mod notes;
 mod oidc;
 mod photos;
 mod playable;
@@ -1140,6 +1141,8 @@ async fn accounts(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
+                    // Their notebooks come to the server owner first; if that can't finish, the account stays.
+                    spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
                     auth::remove(&app.store, &who)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
@@ -2713,10 +2716,26 @@ fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
 // ---------------------------------------------------------------- requests
 
 /// Requests whose body can be a whole file (up to MAX_BYTES); every other body is small JSON.
+/// A Notes answer as a response: JSON, or a notebook's bytes with its version (ETag).
+fn notes_reply(a: Option<notes::Answer>) -> Response<Body> {
+    let Some(a) = a else { return error(500, "server error") };
+    let mut b = Response::builder().status(a.code).header(header::CACHE_CONTROL, "no-store");
+    if let Some(v) = &a.etag {
+        b = b.header(header::ETAG, format!("\"{v}\""));
+    }
+    match a.bytes {
+        Some(bytes) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(bytes)).unwrap(),
+        None => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(a.json.to_string())).unwrap(),
+    }
+}
+
 fn takes_a_file(m: &str, p: &[String]) -> bool {
     let p: Vec<&str> = p.iter().map(String::as_str).collect();
     // A piece of an upload (card 193) is at most this big too.
-    matches!((m, p.as_slice()), ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]))
+    matches!(
+        (m, p.as_slice()),
+        ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
+    )
 }
 
 /// Paths answered before (or without) sign-in: accounts (single sign-on too) and, while
@@ -2914,6 +2933,18 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return send_json(&json!({ "roots": changesource::status() }), 200);
     }
     let me = current_user(&app, &headers);
+    // Notes' own store (card 311): never through Drive's routes.
+    if p.first().map(String::as_str) == Some("notes") {
+        let space = match (&me, app.auth) {
+            (Some(u), true) => u.username.clone(),
+            (None, true) => return please_sign_in(&app, &headers),
+            _ => String::new(),
+        };
+        let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
+        let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
+        return notes_reply(a);
+    }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
         return resp;
@@ -3445,6 +3476,26 @@ async fn serve() {
                     let m = a.store.sweep_orphan_parts();
                     if n + m > 0 {
                         log::note(&a.store, &format!("uploads: removed {n} unfinished upload(s) and {m} left-over part file(s)"));
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    // Card 311: once an hour, notebooks that have been in a Notes Bin for 30 days go for good.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let n = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        notes::purge_all(&a.store)
+                    };
+                    if n > 0 {
+                        log::note(&a.store, &format!("notes bin: {n} notebook(s) deleted after 30 days"));
                     }
                 })
                 .await;
@@ -5490,6 +5541,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod notes_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;
