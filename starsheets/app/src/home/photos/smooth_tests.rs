@@ -35,6 +35,9 @@ fn id_of(url: &str) -> String {
 
 impl Store for Held {
     fn call(&self, _: &egui::Context, _: Method, url: &str, _: Option<Vec<u8>>, done: Done) {
+        if url.starts_with("api/files/uploads") {
+            return; // the upload list (card 193) is not a photo call: the tests count photo calls
+        }
         self.calls.borrow_mut().push((url.to_string(), Some(done)));
     }
     fn open(&self, _: &str, _: &str) -> Result<(), String> {
