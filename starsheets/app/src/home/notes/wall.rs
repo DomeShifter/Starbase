@@ -1302,7 +1302,10 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_kittest::{Harness, kittest::Queryable};
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
 
     fn binned_notes() -> Notes {
         let mut notes = Notes { writable: true, book: Some(book::Notebook::default()), ..Notes::default() };
