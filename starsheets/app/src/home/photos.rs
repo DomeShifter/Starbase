@@ -2618,6 +2618,11 @@ fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
     c
 }
 
+/// The side-menu counts of folders shared with me (card 292), sent beside the all=1 list.
+pub(super) fn shared_folder_counts(_v: &Json) -> std::collections::BTreeMap<String, u64> {
+    std::collections::BTreeMap::new()
+}
+
 impl PhotoMode {
     /// Ask how far face-finding and AI tags have got: every 30 s while work runs, every 5 min
     /// otherwise (card 194).
@@ -2733,11 +2738,12 @@ mod picked_tests {
     }
 
     /// Card 292: a folder shared with me is not in the all=1 list, but its side-menu row keeps
-    /// its count, sent beside the list; All photos' own pictures are counted as before.
+    /// its count, sent beside the list in its own map; All photos' number never includes it.
     #[test]
     fn side_menu_counts_include_shared_folders_from_beside_the_list() {
         let v = json!({"photos": [{"folder": "bob/Own"}, {"folder": "bob/Own"}], "shared_folders": {"~ab12/X": 1}});
-        let c = folder_counts(&v);
-        assert_eq!((c.get("bob/Own"), c.get("~ab12/X")), (Some(&2), Some(&1)));
+        let own = folder_counts(&v);
+        assert_eq!(shell::library_total(Some(&own)), Some(2), "All photos counts my own pictures only: {own:?}");
+        assert_eq!(shared_folder_counts(&v).get("~ab12/X"), Some(&1), "the shared row keeps its count");
     }
 }

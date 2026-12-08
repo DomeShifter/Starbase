@@ -159,6 +159,7 @@ impl Home {
     /// `drive:menu:*`, plus the old names ("Recent", "drive:sharing", "Storage", ...).
     pub(super) fn left_ui(&mut self, ui: &mut Ui, height: f32) {
         self.ftree.nodes = self.tree_nodes();
+        self.ftree.apply_defaults();
         let extra = self.extra_tops();
         let selected = self.view.as_ref().and_then(view_id).map(|id| match id.strip_prefix("m:") {
             Some(p) if extra.iter().any(|t| under(p, t)) => format!("x:{p}"),
@@ -254,6 +255,8 @@ impl Home {
                 no.extend(["m", "x", "s", "e"].map(|pre| format!("{pre}:{p}")));
             }
         }
+        // The headings are not folders: nothing is dropped on them (card 316).
+        no.extend(["h:shared", "h:drives", "e:"].map(String::from));
         no
     }
 
@@ -414,47 +417,61 @@ impl Home {
                 }
             }
         };
-        use foldertree::Kind::{Added, Everyone, MyFiles, Shared};
+        use foldertree::Kind::{Added, MyFiles};
         if let Some(root) = self.mine_root() {
             walk(&mut out, "m", root, "My files".to_string(), MyFiles, None);
         }
         for top in self.extra_tops() {
             walk(&mut out, "x", &top, name_of(&top).to_string(), Added, None);
         }
-        if self.accounts {
-            let added = self.extra_tops();
-            // A shared folder that is also an added folder shows once, as the added one (A7).
-            for top in self.shared_folders.iter().filter(|t| !added.contains(t)) {
-                walk(&mut out, "s", top, name_of(top).to_string(), Shared, None);
-            }
-            if self.admin {
-                out.push(foldertree::Node {
-                    id: "e:".into(),
-                    parent: None,
-                    name: "Everyone's files".into(),
-                    kind: Everyone,
-                    owner: None,
-                    access: foldertree::Access::Shared(self.people.len() as u32),
-                    count: None,
-                    load: foldertree::Load::Ready,
-                    has_children: self.folders.iter().any(|f| !f.path.is_empty() && !f.path.contains('/')),
-                    colour: None,
-                });
-                let mut tops: Vec<&str> = self.folders.iter().map(|f| f.path.as_str()).filter(|p| !p.is_empty() && !p.contains('/')).collect();
-                tops.sort();
-                // Everyone's files counts every account's items (the mockup's "788").
-                if let Some(e) = out.iter_mut().find(|n| n.id == "e:") {
-                    e.count = Some(tops.iter().map(|t| counts.get(*t).copied().unwrap_or(0)).sum());
-                }
-                for t in tops {
-                    let name = match self.person(t) {
-                        p if p == "me" => "My files".to_string(),
-                        p => p,
-                    };
-                    walk(&mut out, "e", t, name, Everyone, Some("e:".into()));
-                }
-            }
-        }
+        // Shared with me, Shared drives and Everyone's files: one builder for Drive and Photos.
+        let added = self.extra_tops();
+        // A shared folder that is also an added folder shows once, as the added one (A7).
+        let shared = self
+            .shared_folders
+            .iter()
+            .filter(|t| !added.contains(t))
+            .map(|t| foldertree::sources::SharedTop {
+                path: t.clone(),
+                name: name_of(t).to_string(),
+                owner_name: self.person(&self.owner_of(t)),
+                access: access(t),
+                count: count(t),
+                load: self.load_of("s", t),
+            })
+            .collect();
+        let mut spaces: Vec<(String, String)> = self
+            .folders
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|p| !p.is_empty() && !p.contains('/'))
+            .map(|p| (p.to_string(), self.person(p)))
+            .collect();
+        spaces.sort();
+        let children = |p: &str| self.folder_children(p);
+        let folder_node = |pre: &str, path: &str, kind: foldertree::Kind| foldertree::Node {
+            id: format!("{pre}:{path}"),
+            parent: None,
+            name: name_of(path).to_string(),
+            kind,
+            owner: None,
+            access: access(path),
+            count: count(path),
+            load: self.load_of(pre, path),
+            has_children: !self.folder_children(path).is_empty(),
+            colour: self.folder(path).and_then(|f| f.colour),
+        };
+        out.extend(foldertree::sources::source_nodes(&foldertree::sources::Sources {
+            shared,
+            shared_extra: 0,
+            drives: None,
+            spaces,
+            me: &self.space,
+            admin: self.admin,
+            accounts: self.accounts,
+            children: &children,
+            folder_node: &folder_node,
+        }));
         out
     }
 
@@ -506,6 +523,7 @@ pub(super) fn view_id(v: &View) -> Option<String> {
     match v {
         View::Mine(p) => Some(format!("m:{p}")),
         View::Shared(Some(p)) => Some(format!("s:{p}")),
+        View::Shared(None) => Some(foldertree::sources::HEAD_SHARED.into()),
         View::Everyone(p) if p.is_empty() => Some("e:".into()),
         View::Everyone(p) => Some(format!("e:{p}")),
         _ => None,
@@ -527,6 +545,8 @@ pub(super) fn id_view(id: &str) -> Option<View> {
     let (pre, p) = id.split_once(':')?;
     let p = p.to_string();
     match pre {
+        // The Shared with me heading opens the page of everything shared with me.
+        "h" if p == "shared" => Some(View::Shared(None)),
         "m" | "x" => Some(View::Mine(p)),
         "s" => Some(View::Shared(Some(p))),
         "e" => Some(View::Everyone(p)),
@@ -756,10 +776,10 @@ pub(in crate::home) mod tests {
     #[test]
     fn kittest_menu_order_owner() {
         let h = menu_ui(family(true), vec2(1280.0, 800.0));
-        assert_eq!(tops(&h), ["My files", "nas", "Holiday 2024", "Everyone's files"]);
+        assert_eq!(tops(&h), ["My files", "nas", "Shared with me", "Everyone's files"]);
         let t = &h.state().ftree;
         let notes = t.snapshot()["notes"].clone();
-        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "From sam · Can view")), "{notes}");
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "sam · Can view")), "{notes}");
         assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "All accounts")), "{notes}");
         assert!(t.lines().contains(&foldertree::Line::Gap));
         assert_eq!(t.menu.views, ["recent", "starred", "shared", "sharing", "bin"]);
@@ -780,19 +800,72 @@ pub(in crate::home) mod tests {
         let views = h.state().drive_views();
         assert!(views.iter().any(|v| v.0 == "sharing" && v.3.is_none()), "{views:?}");
         let every = h.state().tree_nodes().into_iter().find(|n| n.id == "e:").expect("everyone");
-        // me (Docs + Tax 2026 = 2) + sam (Holiday 2024 = 1): the total of every account.
-        assert_eq!(every.count, Some(3));
-        // Inside Everyone's files the owner's own space is "My files" too (A5).
-        let own = h.state().tree_nodes().into_iter().find(|n| n.id == "e:me").expect("own space");
-        assert_eq!(own.name, "My files");
+        // Other accounts only: sam (Holiday 2024 = 1); my own space is not repeated (card 316).
+        assert_eq!(every.count, Some(1));
+        assert!(h.state().tree_nodes().iter().all(|n| n.id != "e:me"), "no second My files");
     }
 
     /// kittest, D1: a family member sees no gap and no Everyone's files.
     #[test]
     fn kittest_menu_order_family_member() {
         let h = menu_ui(family(false), vec2(1280.0, 800.0));
-        assert_eq!(tops(&h), ["My files", "nas", "Holiday 2024"]);
+        assert_eq!(tops(&h), ["My files", "nas", "Shared with me"]);
         assert!(!h.state().ftree.lines().contains(&foldertree::Line::Gap));
+    }
+
+    /// kittest, card 316 step 1: the folders shared with me sit under a "Shared with me"
+    /// heading, one level in, drawn after My files; they are no longer rows at My files' level.
+    #[test]
+    fn kittest_card316_shared_folders_sit_under_the_heading() {
+        let h = menu_ui(family(true), vec2(1280.0, 800.0));
+        let t = &h.state().ftree;
+        assert_eq!(tops(&h), ["My files", "nas", "Shared with me", "Everyone's files"]);
+        let heading = t.node("h:shared").expect("the Shared with me heading");
+        assert_eq!(heading.name, "Shared with me");
+        let shared = t.node("s:sam/Holiday 2024").expect("the shared folder");
+        assert_eq!(shared.parent.as_deref(), Some("h:shared"), "under the heading, not at My files' level");
+        assert_eq!(t.note(shared).as_deref(), Some("sam \u{b7} Can view"));
+        let depth = |id: &str| {
+            t.lines().into_iter().find_map(|l| if let foldertree::Line::Row { id: i, depth, .. } = l { (i == id).then_some(depth) } else { None })
+        };
+        assert_eq!(depth("h:shared"), Some(0));
+        assert_eq!(depth("s:sam/Holiday 2024"), Some(1), "open by default with one share");
+        // Drawn in that order: My files, the heading, its folder, Everyone's files.
+        let y = |id: &str| house::targets(&h.ctx)[&format!("drive:tree:row:{id}")][1].as_f64().unwrap();
+        assert!(y("m:me") < y("h:shared") && y("h:shared") < y("s:sam/Holiday 2024") && y("s:sam/Holiday 2024") < y("e:"));
+    }
+
+    /// kittest, card 316 step 1: Everyone's files is collapsed, lists the other accounts and
+    /// never my own space as a second "My files"; the owner alone has no such row.
+    #[test]
+    fn kittest_card316_everyones_files_skip_my_own_space() {
+        let mut home = family(true);
+        home.ftree.expanded.insert("e:".into());
+        let h = menu_ui(home, vec2(1280.0, 800.0));
+        let t = &h.state().ftree;
+        assert!(t.node("e:me").is_none(), "my own space is not repeated");
+        assert_eq!(t.nodes.iter().filter(|n| n.name == "My files").count(), 1);
+        assert!(t.node("e:sam").is_some());
+        let mut alone = family(true);
+        alone.folders.retain(|f| f.path != "sam" && !f.path.starts_with("sam/"));
+        alone.shared_folders.clear();
+        let h = menu_ui(alone, vec2(1280.0, 800.0));
+        assert!(h.state().ftree.node("e:").is_none(), "no other account: no Everyone's files");
+        assert!(!rows(&h).contains(&"e:".to_string()));
+        // Collapsed by default: its accounts are not drawn.
+        let h = menu_ui(family(true), vec2(1280.0, 800.0));
+        assert!(!rows(&h).contains(&"e:sam".to_string()));
+    }
+
+    /// kittest, card 316 step 1: the heading is not a folder: nothing is dropped on it and it
+    /// has no folder menu.
+    #[test]
+    fn kittest_card316_heading_takes_no_drop_and_no_menu() {
+        let h = family(true);
+        let no = h.drag_refused(&[]);
+        assert!(no.contains("h:shared") && no.contains("e:"));
+        assert_eq!(tree_path("h:shared"), None);
+        assert_eq!(id_view("h:shared"), Some(View::Shared(None)), "its click opens the Shared with me view");
     }
 
     /// kittest, A4: accounts off: only My files, and no Shared with me or Sharing views.
