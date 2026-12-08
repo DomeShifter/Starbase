@@ -585,6 +585,10 @@ impl UploadBatch {
                 upload: Some(up.to_string()),
                 step: Step::Start,
                 restarts: 0,
+                hash: None,
+                asked: false,
+                have_at: None,
+                twin: None,
             });
         }
     }
