@@ -1818,7 +1818,9 @@ async fn gate(
                                     Ok(skipped) => {
                                         // Card 292: people Photos is already on for see the newly shared folder's pictures now, not at the next rescan.
                                         if let Some(service) = photos::service(store) {
-                                            service.request_scan(&path, true, true);
+                                            let people: Vec<String> =
+                                                sharing::get(store, Item::Folder(&id)).people.into_iter().map(|(u, _)| u).collect();
+                                            service.folder_shared(&path, &people);
                                         }
                                         send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200)
                                     }

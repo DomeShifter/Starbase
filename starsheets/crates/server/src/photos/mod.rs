@@ -732,6 +732,25 @@ impl Photos {
         Ok(())
     }
 
+    /// A folder was just shared by name with `people` (card 292): when one of them already has
+    /// Photos on for their own folder, Photos is switched on for the shared folder now (as their
+    /// opening it would) and it is read at once, so its pictures are in their Library and side
+    /// menu within seconds instead of only after they open it or the next rescan. Nobody with
+    /// Photos on among them: nothing is read (no indexing for people who don't use Photos).
+    pub fn folder_shared(&self, folder: &str, people: &[String]) {
+        let owner = crate::store::space_of(folder);
+        let on = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let wanted = people.iter().any(|u| u != owner && on.iter().any(|f| crate::store::space_of(f) == u));
+        if !wanted {
+            return;
+        }
+        if self.covers(folder) {
+            self.request_scan(folder, true, true);
+        } else if let Err(e) = self.enable(folder, "server") {
+            eprintln!("Photos: couldn't switch on a folder shared with someone: {e}");
+        }
+    }
+
     /// Turns Photos on for every folder an account listed for Photos in Settings > Folders, so
     /// a listed folder is scanned even when no folder above it was switched on (#146: a folder
     /// inside an assigned mount, listed as a second Photos folder, stayed empty because the
