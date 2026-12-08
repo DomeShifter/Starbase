@@ -20,6 +20,7 @@ use serde_json::Value as Json;
 use crate::house;
 use crate::store::{Backend, Method, enc};
 use crate::theme;
+use starbase_design::ui::new_dialog::NewKind;
 
 mod actions;
 mod activity;
@@ -41,6 +42,7 @@ mod kanban_model;
 mod kanban_save;
 mod kanban_spell;
 mod musicbar;
+mod newfile;
 mod notes;
 mod photo_edit;
 mod photos;
@@ -54,7 +56,13 @@ pub(crate) use photos::said;
 pub(crate) use photos::scan::ScanNow as PhotosScan;
 mod animated;
 mod commands;
+#[cfg(test)]
+mod driver;
+#[cfg(test)]
+mod new_folder_tests;
 mod panel;
+#[cfg(test)]
+mod reconnect_tests;
 mod sharing;
 mod sidebar;
 mod templates;
@@ -175,6 +183,8 @@ enum Reply {
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
     NewFolder(String),
+    /// `api/new` answered (card 293): the new file's (id, name), or the words for the popup.
+    Made(Result<(String, String), String>),
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
     /// Who has access to the item in Details.
@@ -365,6 +375,8 @@ pub struct Home {
     pending_move: Option<PendingMove>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
+    /// The shared New popup (card 293), open from New, a home pill or `?new=`.
+    new_popup: Option<newfile::NewPopup>,
     thumbs: HashMap<String, (String, Thumb)>,
     fetching: usize,
     /// "View as photos" (photos.rs, viewer.rs).
@@ -536,16 +548,18 @@ pub(super) const SEARCH_SHOWN: usize = 300;
 /// How long the search box must be still (ms) before the server is asked which files hold the words.
 const TEXT_ASK_MS: f64 = 250.0;
 
-#[cfg(target_arch = "wasm32")]
-fn query(name: &str) -> Option<String> {
-    let search = web_sys::window()?.location().search().ok()?;
-    web_sys::UrlSearchParams::new_with_str(&search).ok()?.get(name)
-}
-
 /// Whether this page should be the home screen: no file, new spreadsheet or folder asked for.
 #[cfg(target_arch = "wasm32")]
 pub fn wanted() -> bool {
-    query("file").is_none() && query("new").is_none() && query("folder").is_none()
+    web_sys::window().and_then(|w| w.location().search().ok()).is_none_or(|s| wanted_for(&s))
+}
+
+/// `wanted` for an address: `?new=doc|sheet|slides` is the Drive's New popup (card 293), so still home;
+/// any other `new=` (the old `?new=1`) is a new spreadsheet.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn wanted_for(search: &str) -> bool {
+    use crate::store::param;
+    param(search, "file").is_none() && param(search, "folder").is_none() && param(search, "new").is_none_or(|k| newfile::kind_of(&k).is_some())
 }
 
 fn call(
@@ -1181,13 +1195,6 @@ impl Home {
         format!("api/zip?files={}&folders={}", enc(&files.join(",")), enc(&folders.join("\n")))
     }
 
-    /// A new spreadsheet or document in `folder` (it opens in its own tab or window).
-    fn new_file(&mut self, folder: &str, document: bool) {
-        if let Err(e) = self.store.new_file(folder, document) {
-            self.error = Some(e);
-        }
-    }
-
     /// Goes somewhere, remembering where you were for Back.
     fn navigate(&mut self, v: View) {
         if self.view.as_ref() == Some(&v) {
@@ -1818,6 +1825,7 @@ impl Home {
                 let folder = self.open_dir.clone().unwrap_or_else(|| self.space.clone());
                 templates::open(ctx, &folder);
             }
+            self.start_new(ctx);
             self.photos.boot(&self.store);
             self.refresh(ctx);
         }
@@ -1890,6 +1898,7 @@ impl Home {
                         self.photos.list(ctx, &self.store, &f);
                     }
                 }
+                Reply::Made(made) => self.new_made(made),
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
@@ -2175,6 +2184,7 @@ impl Home {
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.commands_ui(&ctx);
         self.templates_ui(&ctx);
+        self.new_popup_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
         egui::Panel::top("home_top")
@@ -3119,282 +3129,6 @@ mod dark_picture_tests {
         assert_eq!(img.pixels[0], crate::theme::card(), "white paper becomes the card colour");
         assert_eq!(img.pixels[1], before.pixels[1], "yellow stays yellow");
         assert_eq!(img.pixels[2], before.pixels[2], "green stays green");
-    }
-}
-
-#[cfg(test)]
-mod reconnect_tests {
-    //! Card 289: a page open while the server restarts gets its list by itself once the server
-    //! answers again, with one "Reconnecting…" bar meanwhile, and offers a reload after an update.
-    use super::*;
-    use crate::retrying::Retrying;
-    use crate::store::{Done, Store};
-    use egui_kittest::kittest::Queryable;
-    use std::cell::{Cell, RefCell};
-
-    /// A server that can't be reached for the first `down` loads, then answers; `commit` is what
-    /// its build.json says.
-    struct Flaky {
-        down: Cell<u32>,
-        failed: Cell<u32>,
-        commit: RefCell<String>,
-        writes: RefCell<Vec<String>>,
-    }
-
-    impl Store for Flaky {
-        fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
-            self.call_if(ctx, method, url, body, None, done);
-        }
-        fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
-            if method != Method::Get {
-                self.writes.borrow_mut().push(url.to_string());
-            }
-            if url == "build.json" {
-                return done(Ok((200, format!(r#"{{"commit":"{}"}}"#, self.commit.borrow()).into_bytes())));
-            }
-            if self.down.get() > 0 {
-                self.down.set(self.down.get() - 1);
-                self.failed.set(self.failed.get() + 1);
-                return done(Err("the file server can't be reached".into()));
-            }
-            let a = if url == "api/files" {
-                br#"{"files":[{"id":"f1","name":"Budget.xlsx","folder":"","size":10,"modified":1}],"folders":[]}"#.to_vec()
-            } else {
-                b"{}".to_vec()
-            };
-            done(Ok((200, a)))
-        }
-        fn open(&self, _: &str, _: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-            Ok(())
-        }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
-        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
-            Ok(())
-        }
-        fn setting(&self, _: &str) -> Option<String> {
-            None
-        }
-        fn set_setting(&self, _: &str, _: &str) {}
-    }
-
-    fn harness(down: u32) -> (egui_kittest::Harness<'static, Home>, Rc<Flaky>, Rc<Cell<f64>>) {
-        let fake = Rc::new(Flaky { down: Cell::new(down), failed: Cell::new(0), commit: RefCell::new("aaa".into()), writes: RefCell::default() });
-        let now = Rc::new(Cell::new(0.0));
-        let clock = now.clone();
-        let store = Retrying::with_clock(fake.clone(), Rc::new(move || clock.get()));
-        let home = Home::with_store(Backend(Rc::new(store)));
-        let h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
-            |ui, home: &mut Home| {
-                home.logic(ui.ctx());
-                home.ui(ui);
-            },
-            home,
-        );
-        (h, fake, now)
-    }
-
-    fn frames(h: &mut egui_kittest::Harness<'static, Home>, n: usize) {
-        for _ in 0..n {
-            h.run();
-        }
-    }
-
-    #[test]
-    fn a_list_that_failed_while_the_server_was_down_comes_by_itself() {
-        let (mut h, fake, now) = harness(4);
-        frames(&mut h, 3);
-        assert!(fake.failed.get() >= 1, "the server was down");
-        assert!(h.state().files.is_empty(), "no list yet");
-        assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 1, "one Reconnecting… bar, however many loads failed");
-        assert!(h.state().error.is_none(), "no red error for a load that is being retried: {:?}", h.state().error);
-        // 1, 2, 4 s… until the server answers.
-        for t in [1.0, 3.0, 7.0, 15.0, 30.0, 45.0] {
-            now.set(t);
-            frames(&mut h, 3);
-        }
-        assert_eq!(fake.down.get(), 0, "every failure was retried");
-        assert!(h.state().files.iter().any(|f| f.name == "Budget.xlsx"), "the list came once the server answered");
-        assert_eq!(h.query_all_by_label(starbase_design::reconnect::RECONNECTING).count(), 0, "the bar is gone");
-        assert!(h.state().error.is_none(), "{:?}", h.state().error);
-        assert!(fake.writes.borrow().is_empty(), "loads only: nothing was written");
-    }
-
-    #[test]
-    fn retries_wait_1_2_4_seconds_one_probe_at_a_time() {
-        let (mut h, fake, now) = harness(100);
-        frames(&mut h, 3);
-        let first = fake.failed.get();
-        frames(&mut h, 5);
-        assert_eq!(fake.failed.get(), first, "nothing asked again before 1 s");
-        now.set(1.0);
-        frames(&mut h, 3);
-        assert_eq!(fake.failed.get(), first + 1, "one probe after 1 s");
-        now.set(2.5);
-        frames(&mut h, 3);
-        assert_eq!(fake.failed.get(), first + 1, "then it waits 2 s");
-        now.set(3.0);
-        frames(&mut h, 3);
-        assert_eq!(fake.failed.get(), first + 2);
-    }
-
-    #[test]
-    fn a_newer_build_on_the_server_offers_a_reload() {
-        let (mut h, fake, now) = harness(0);
-        frames(&mut h, 3);
-        assert_eq!(h.query_all_by_label(starbase_design::reconnect::UPDATED).count(), 0, "same build: no offer");
-        *fake.commit.borrow_mut() = "bbb".into();
-        now.set(starbase_design::reconnect::VERSION_EVERY + 1.0);
-        frames(&mut h, 3);
-        assert_eq!(h.query_all_by_label(starbase_design::reconnect::UPDATED).count(), 1, "the server was updated");
-        h.get_by_label(starbase_design::reconnect::RELOAD);
-    }
-}
-
-#[cfg(test)]
-mod card286_new_folder_name_tests {
-    //! Card 286: Drive > New > New folder, type a name, Enter (or click away): the folder is named
-    //! what was typed; Escape keeps "New folder". The whole home screen runs against a fake server
-    //! that keeps the folder list, so the rename request and the list shown are both checked.
-    use super::*;
-    use crate::store::{Done, Store};
-    use egui_kittest::kittest::Queryable;
-    use std::cell::RefCell;
-
-    #[derive(Default)]
-    struct Fake {
-        calls: RefCell<Vec<(Method, String)>>,
-        folders: RefCell<Vec<String>>,
-    }
-
-    fn query_name(url: &str) -> String {
-        let q = url.split("name=").nth(1).unwrap_or("");
-        q.split('&').next().unwrap_or("").replace("%20", " ")
-    }
-
-    impl Store for Fake {
-        fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done) {
-            self.call_if(ctx, method, url, body, None, done);
-        }
-        fn call_if(&self, _: &egui::Context, method: Method, url: &str, _: Option<Vec<u8>>, _: Option<String>, done: Done) {
-            self.calls.borrow_mut().push((method, url.to_string()));
-            let a = if method == Method::Post && url.starts_with("api/folders/rename") {
-                let name = query_name(url);
-                let mut f = self.folders.borrow_mut();
-                f.retain(|p| p != "New folder");
-                f.push(name.clone());
-                serde_json::json!({"path": name}).to_string().into_bytes()
-            } else if method == Method::Post && url.starts_with("api/folders") {
-                self.folders.borrow_mut().push("New folder".into());
-                br#"{"path":"New folder"}"#.to_vec()
-            } else if method == Method::Get && url == "api/files" {
-                serde_json::json!({"files": [], "folders": *self.folders.borrow()}).to_string().into_bytes()
-            } else {
-                b"{}".to_vec()
-            };
-            done(Ok((200, a)));
-        }
-        fn open(&self, _: &str, _: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
-            Ok(())
-        }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
-        fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
-            Ok(())
-        }
-        fn setting(&self, _: &str) -> Option<String> {
-            None
-        }
-        fn set_setting(&self, _: &str, _: &str) {}
-    }
-
-    fn drive(fake: &Rc<Fake>) -> egui_kittest::Harness<'static, Home> {
-        let home = Home::with_store(Backend(fake.clone()));
-        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
-            |ui, home: &mut Home| {
-                home.logic(ui.ctx());
-                home.ui(ui);
-            },
-            home,
-        );
-        for _ in 0..6 {
-            h.step();
-        }
-        h
-    }
-
-    /// New > New folder: the folder is made and its name box is open.
-    fn made(fake: &Rc<Fake>) -> egui_kittest::Harness<'static, Home> {
-        let mut h = drive(fake);
-        h.get_by_label("New").click();
-        h.step();
-        h.step();
-        // The empty page has its own "New folder" link: the menu's row is the one drawn last.
-        h.get_all_by_label("New folder").last().expect("the New menu's New folder row").click();
-        for _ in 0..8 {
-            h.step();
-        }
-        assert!(h.state().renaming.is_some(), "the name box is open on the new folder");
-        h
-    }
-
-    fn renames(fake: &Fake) -> Vec<String> {
-        fake.calls.borrow().iter().filter(|(m, u)| *m == Method::Post && u.starts_with("api/folders/rename")).map(|(_, u)| query_name(u)).collect()
-    }
-
-    fn settle(h: &mut egui_kittest::Harness<'static, Home>) {
-        for _ in 0..8 {
-            h.step();
-        }
-    }
-
-    #[test]
-    fn typing_a_name_and_pressing_enter_names_the_folder() {
-        let fake = Rc::new(Fake::default());
-        let mut h = made(&fake);
-        h.event(egui::Event::Text("Holiday".into()));
-        h.step();
-        h.key_press(egui::Key::Enter);
-        settle(&mut h);
-        assert_eq!(renames(&fake), ["Holiday"], "the server is asked to name it Holiday");
-        assert_eq!(*fake.folders.borrow(), ["Holiday"]);
-        assert!(h.state().folders.iter().any(|f| f.path == "Holiday"), "the list holds Holiday");
-    }
-
-    #[test]
-    fn typing_a_name_and_clicking_elsewhere_names_the_folder() {
-        let fake = Rc::new(Fake::default());
-        let mut h = made(&fake);
-        h.event(egui::Event::Text("Holiday".into()));
-        h.step();
-        let at = egui::pos2(1000.0, 700.0);
-        h.event(egui::Event::PointerMoved(at));
-        h.step();
-        for pressed in [true, false] {
-            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
-            h.step();
-        }
-        settle(&mut h);
-        assert_eq!(renames(&fake), ["Holiday"], "the server is asked to name it Holiday");
-        assert!(h.state().folders.iter().any(|f| f.path == "Holiday"), "the list holds Holiday");
-    }
-
-    #[test]
-    fn escape_keeps_new_folder() {
-        let fake = Rc::new(Fake::default());
-        let mut h = made(&fake);
-        h.event(egui::Event::Text("Holiday".into()));
-        h.step();
-        h.key_press(egui::Key::Escape);
-        settle(&mut h);
-        assert!(renames(&fake).is_empty(), "no rename is sent");
-        assert!(h.state().renaming.is_none(), "renaming: {:?}", h.state().renaming.as_ref().map(|r| (&r.1, r.2)));
-        assert_eq!(*fake.folders.borrow(), ["New folder"]);
-        assert!(h.state().folders.iter().any(|f| f.path == "New folder"), "the list still holds New folder");
     }
 }
 

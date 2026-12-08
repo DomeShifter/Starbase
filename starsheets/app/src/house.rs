@@ -41,10 +41,13 @@ pub const CAPS: f32 = d::text::CAPS;
 // ── Colours (on top of theme.rs) ─────────────────────────────────────────────────────────
 /// Sheets' green for the main button in a dialog, and the text of the others.
 pub const GREEN: Color32 = rgb(d::house::GREEN);
+/// [`GREEN`] as text or a line on a mode-aware fill: the lighter green on the dark look (the
+/// dark green is 2.6:1 on the dark card).
+pub fn green_ink() -> Color32 {
+    if theme::photo_dark() { rgb(d::house::GREEN_ON_DARK) } else { GREEN }
+}
 /// Google's blue: the Share dialog's buttons and Starbase Drive's accent (as in Starbase Docs).
 pub const BLUE: Color32 = rgb(d::house::BLUE);
-/// The soft blue behind a selected item (a chosen list row, a picked chip).
-pub const SELECTED: Color32 = rgb(d::house::SELECTED);
 /// The scroll bar handle (and egui's resting widget fill outside forms).
 pub const SCROLL_HANDLE: Color32 = rgb(d::house::SCROLL_HANDLE);
 /// The scroll bar handle and resting widget fill in the dark look (Photos), dark enough that a
@@ -398,6 +401,10 @@ pub fn targets(ctx: &egui::Context) -> serde_json::Value {
     for (name, x, y) in starbase_cmdsearch::targets(ctx) {
         map.insert(name, serde_json::json!([x, y]));
     }
+    // Any other clickable control by its visible label (test mode only; registered names win).
+    for (label, r) in crate::label_targets::unique(ctx) {
+        map.entry(label).or_insert_with(|| serde_json::json!([r.center().x, r.center().y]));
+    }
     serde_json::Value::Object(map)
 }
 
@@ -408,6 +415,10 @@ pub fn target_sizes(ctx: &egui::Context) -> serde_json::Value {
     let last = all.values().map(|(p, _)| *p).max().unwrap_or(0);
     let map: serde_json::Map<String, serde_json::Value> =
         all.into_iter().filter(|(_, (p, _))| p + 1 >= last).map(|(k, (_, r))| (k, serde_json::json!([r.width(), r.height()]))).collect();
+    let mut map = map;
+    for (label, r) in crate::label_targets::unique(ctx) {
+        map.entry(label).or_insert_with(|| serde_json::json!([r.width(), r.height()]));
+    }
     serde_json::Value::Object(map)
 }
 

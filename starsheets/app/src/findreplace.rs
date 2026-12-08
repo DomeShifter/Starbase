@@ -148,7 +148,7 @@ impl FindReplace {
                             (Some(i), n) => format!("{} of {n}", i + 1),
                             (None, n) => format!("{n} found"),
                         };
-                        ui.label(RichText::new(shown).size(house::BODY).color(crate::theme::TEXT_DIM));
+                        ui.label(RichText::new(shown).size(house::BODY).color(crate::theme::text_dim()));
                         let icon = |ui: &mut egui::Ui, name: &str, tag: &str, tip: &str| {
                             let r = house::icon_button(ui, name, tip, false);
                             house::target(ui.ctx(), tag, r.rect);
