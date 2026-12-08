@@ -379,6 +379,8 @@ impl Notes {
                     self.dirty = false;
                     self.finding = true;
                     self.todo.push(Todo::List);
+                    // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
+                    self.todo.push(Todo::BinList);
                 }
                 _ => self.error = Some(said(v, status)),
             },

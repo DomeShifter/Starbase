@@ -1568,6 +1568,7 @@ mod tests {
         h.run_steps(3);
 
         assert!(h.state().book.is_none(), "the deleted notebook is closed");
+        assert!(h.state().todo.contains(&Todo::BinList), "the Bin is asked for again after a delete: {:?}", h.state().todo);
         h.get_by_label("Notebook moved to the Notes Bin.");
         h.get_by_label("Undo").click();
         h.run_steps(3);
