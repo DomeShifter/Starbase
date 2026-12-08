@@ -738,7 +738,12 @@ impl Photos {
 
     /// Turns Photos on for `folder` (by `who`) and starts indexing it.
     pub fn enable(&self, folder: &str, who: &str) -> Result<(), String> {
+        let took_over = who != index::SHARE_ON && self.share_only()(folder);
         self.db().enable(folder, who).map_err(|e| e.to_string())?;
+        if took_over {
+            // Same rows, new owner: kept library lists must be built again (card 292).
+            crate::sharing::bump_access_gen(&self.store.root);
+        }
         let list = self.db().enabled().map_err(|e| e.to_string())?;
         *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
         self.watch_folder(folder);
@@ -847,6 +852,8 @@ impl Photos {
             }
         }
         if !added.is_empty() {
+            // A pick that took over a share's switch keeps the same rows: kept lists are rebuilt (card 292).
+            crate::sharing::bump_access_gen(&self.store.root);
             if let Ok(list) = self.db().enabled() {
                 *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
             }

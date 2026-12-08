@@ -403,10 +403,10 @@ async fn owner_unchanged(picks: bool) {
     share(json!({"bob": "view"})).await;
     // Bob's row shows it, so the folder was read ...
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(10) && late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json) != Some(1) {
+    while t.elapsed() < Duration::from_secs(10) && late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json) != Some(2) {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert_eq!(late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json), Some(1), "bob's row counts it");
+    assert_eq!(late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json), Some(2), "bob's row counts both");
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(10) && svc.rows("ann/Late share", true).iter().filter(|r| r.hash.is_some()).count() < 2 {
         tokio::time::sleep(Duration::from_millis(200)).await;
