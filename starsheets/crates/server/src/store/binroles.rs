@@ -153,7 +153,7 @@ impl Store {
     pub(crate) fn bin_row_json(&self, r: &Row, now_s: i64, shown: Option<&Access>) -> Value {
         let original = r.info.get("original").and_then(Value::as_str).unwrap_or(&r.name);
         let original = match shown {
-            Some(a) => a.shown_folder(original),
+            Some(a) => crate::hidepath::shown_for_bin(self, a.me(), original),
             None => original.to_string(),
         };
         let mut item = json!({

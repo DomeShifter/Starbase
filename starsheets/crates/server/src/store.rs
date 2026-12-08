@@ -2408,7 +2408,10 @@ impl Store {
     fn binned_for(&self, relpath: &str, name: String, who: &str, view: &std::cell::OnceCell<crate::sharing::Access>) -> Value {
         let space = if self.spaces { space_of(relpath) } else { "" };
         let original = if self.spaces && !who.is_empty() && space != who {
-            view.get_or_init(|| self.bin_access(who)).shown_folder(relpath)
+            {
+                let _ = view;
+                crate::hidepath::shown_for_bin(self, who, relpath)
+            }
         } else {
             relpath.to_string()
         };
@@ -3221,7 +3224,7 @@ impl Store {
         // A person who isn't the owner was told the place from the shared folder's name on.
         let original = info.get("original").and_then(Value::as_str).unwrap_or(name);
         let expect = match (qs(q, "expect"), access) {
-            (Some(e), Some(a)) if foreign && e == a.shown_folder(original) => Some(original),
+            (Some(e), Some(a)) if foreign && e == crate::hidepath::shown_for_bin(self, a.me(), original) => Some(original),
             (e, _) => e,
         };
         let target = match self.back_target(space, name, bin, &info, expect, exact, foreign)? {
@@ -3238,7 +3241,7 @@ impl Store {
         bins.remove(&key);
         self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
         let shown = match (foreign, access) {
-            (true, Some(a)) => a.shown_folder(&target),
+            (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
             _ => target,
         };
         ok(json!({"path": shown}))
