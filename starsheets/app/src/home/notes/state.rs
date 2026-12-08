@@ -132,7 +132,7 @@ pub(super) enum Todo {
     Delete(String),
     Restore(String),
     Forever(String),
-    EmptyBin,
+    EmptyBin(Vec<String>),
     ShareLoad(String),
     ShareSave(String, Vec<(String, &'static str)>),
 }
@@ -503,8 +503,28 @@ pub(super) enum Sure {
     EmptyBin,
     /// Delete this notebook (its Notes Bin key) for good.
     BookForever(String),
-    /// Empty the Notes Bin.
-    EmptyBooks,
+    /// Empty the Notes Bin: the keys that were shown when the person clicked.
+    EmptyBooks(Vec<String>),
+}
+
+/// The Notes Bin is emptied by naming the keys that were shown (`?ids=a,b`); the server refuses a bare call.
+pub(super) fn empty_bin_url(keys: &[String]) -> String {
+    format!("api/notes/bin?ids={}", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(","))
+}
+
+impl Notes {
+    /// The notebook the list chose, once nothing typed here is unsaved or in flight (the same rule as leaving by the side menu).
+    /// Dropped if the save failed: the person is looking at that error and did not ask for the switch any more.
+    pub(super) fn take_open(&mut self) -> Option<ShelfRow> {
+        if self.pending_open.is_some() && self.dirty && self.error.is_some() {
+            self.pending_open = None;
+            return None;
+        }
+        if self.dirty || self.pending {
+            return None;
+        }
+        self.pending_open.take()
+    }
 }
 
 impl Sure {
@@ -513,7 +533,7 @@ impl Sure {
             Sure::Forever(_) => "forever",
             Sure::EmptyBin => "empty-bin",
             Sure::BookForever(_) => "book-forever",
-            Sure::EmptyBooks => "empty-books",
+            Sure::EmptyBooks(_) => "empty-books",
         }
     }
 }

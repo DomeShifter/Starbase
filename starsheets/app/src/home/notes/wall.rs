@@ -702,7 +702,7 @@ impl Notes {
             Sure::Forever(_) => ("Delete this note forever?", "It can't be restored after this.", "Delete forever"),
             Sure::EmptyBin => ("Empty the bin?", "Every note in the bin is deleted forever. This can't be undone.", "Empty bin"),
             Sure::BookForever(_) => ("Delete this notebook forever?", "It can't be restored after this.", "Delete forever"),
-            Sure::EmptyBooks => {
+            Sure::EmptyBooks(_) => {
                 ("Empty the Notes Bin?", "Every notebook in the Notes Bin is deleted forever. This can't be undone.", "Empty Notes Bin")
             }
         };
@@ -716,8 +716,8 @@ impl Notes {
                         self.todo.push(Todo::Forever(key.clone()));
                         return;
                     }
-                    Sure::EmptyBooks => {
-                        self.todo.push(Todo::EmptyBin);
+                    Sure::EmptyBooks(keys) => {
+                        self.todo.push(Todo::EmptyBin(keys.clone()));
                         return;
                     }
                     _ => {}
@@ -729,7 +729,7 @@ impl Notes {
                 let changed = match sure {
                     Sure::Forever(id) => book.delete_forever(&id),
                     Sure::EmptyBin => book.empty_bin() > 0,
-                    Sure::BookForever(_) | Sure::EmptyBooks => false,
+                    Sure::BookForever(_) | Sure::EmptyBooks(_) => false,
                 };
                 if changed {
                     self.dirty = true;
@@ -780,7 +780,7 @@ impl Notes {
                 let empty = ui.add(house::link("Empty Notes Bin"));
                 house::target(ui.ctx(), "notes:bin:empty", empty.rect);
                 if empty.clicked() {
-                    self.confirm = Some(Sure::EmptyBooks);
+                    self.confirm = Some(Sure::EmptyBooks(self.shelf.bin.iter().map(|b| b.key.clone()).collect()));
                 }
             }
         });
@@ -1543,6 +1543,54 @@ mod tests {
         let h = body_of(n);
         h.get_by_label("Notes can't be reached right now");
         assert!(h.query_by_label("The Notes Bin is empty").is_none());
+    }
+
+    /// Review 1: Empty Notes Bin names the keys that were shown (the server refuses a bare DELETE with 400).
+    #[test]
+    fn card311_empty_notes_bin_names_the_shown_keys() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.shelf.bin_open = true;
+        n.reply("bin", 200, &serde_json::json!({ "state": "ok", "items": [{ "key": "k1", "name": "Old", "days_left": 12 }, { "key": "k2", "name": "Recipes", "days_left": 2 }] }));
+        let mut h = body_of(n);
+        h.get_by_label("Empty Notes Bin").click();
+        h.run();
+        assert_eq!(h.state().confirm, Some(Sure::EmptyBooks(vec!["k1".into(), "k2".into()])));
+        h.get_all_by_label("Empty Notes Bin").last().unwrap().click();
+        h.run();
+        let todo = h.state().todo.clone();
+        assert_eq!(todo, vec![Todo::EmptyBin(vec!["k1".into(), "k2".into()])]);
+        assert_eq!(crate::home::notes::state::empty_bin_url(&["k1".into(), "k2".into()]), "api/notes/bin?ids=k1,k2");
+    }
+
+    /// Review 2: a list/Bin answer is not the answer to a save in flight.
+    #[test]
+    fn card311_a_list_answer_does_not_end_a_save_in_flight() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.id = "a1".into();
+        n.pending = true;
+        n.reply_from("a1", "list", 200, &serde_json::json!({ "state": "ok", "rows": [row("a1", "Work", "owner", "")] }));
+        n.reply_from("a1", "bin", 200, &serde_json::json!({ "state": "ok", "items": [] }));
+        assert!(n.pending, "only the save's own answer clears pending");
+    }
+
+    /// Review 3: the notebook the list chose (after create, restore, Undo) waits for unsaved edits like any other leave.
+    #[test]
+    fn card311_the_next_notebook_waits_for_unsaved_edits() {
+        let mut n = listed(vec![row("b2", "Home", "owner", "")]);
+        n.pending_open = n.shelf.row("b2").cloned();
+        n.dirty = true;
+        assert!(n.take_open().is_none(), "typed and not saved yet");
+        n.dirty = false;
+        n.pending = true;
+        assert!(n.take_open().is_none(), "a save is in flight");
+        n.pending = false;
+        assert_eq!(n.take_open().map(|r| r.id), Some("b2".to_string()));
+        n.pending_open = n.shelf.row("b2").cloned();
+        n.dirty = true;
+        n.error = Some("could not save".into());
+        assert!(n.take_open().is_none());
+        n.dirty = false;
+        assert!(n.take_open().is_none(), "dropped once the save failed");
     }
 
     /// Shared with me as Can view: no edit, rename, delete or share.

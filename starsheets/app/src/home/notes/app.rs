@@ -115,7 +115,7 @@ impl Notes {
         let answers: Vec<(String, Response)> = self.inbox.borrow_mut().drain(..).collect();
         for (from, response) in answers {
             if let Response::Reply(what, status, value) = &response {
-                self.pending = false;
+                // A list/Bin/share answer is not the answer to a save: `pending` stays as it was.
                 self.reply_from(&from, what, *status, value);
             } else if self.answer_is_mine(&from, &response) {
                 self.take_answer(response);
@@ -133,7 +133,6 @@ impl Notes {
                 remember(&self.id);
             }
             Response::Reply(what, status, value) => {
-                self.pending = false;
                 self.reply(what, status, &value);
             }
             Response::Saved(version) => {
@@ -192,7 +191,7 @@ impl Notes {
                     self.call(ctx, "restore", Method::Post, format!("api/notes/bin/{}/restore", enc(&key)), Some(serde_json::json!({})))
                 }
                 Todo::Forever(key) => self.call(ctx, "forever", Method::Delete, format!("api/notes/bin/{}", enc(&key)), None),
-                Todo::EmptyBin => self.call(ctx, "forever", Method::Delete, "api/notes/bin".into(), None),
+                Todo::EmptyBin(keys) => self.call(ctx, "forever", Method::Delete, super::state::empty_bin_url(&keys), None),
                 Todo::ShareLoad(id) => {
                     self.call(ctx, "share", Method::Get, format!("{}/share", book(&id)), None);
                     self.call(ctx, "users", Method::Get, "api/users".into(), None);
@@ -457,7 +456,7 @@ impl Home {
         let can_create = notes.shelf.reach == Reach::Ready;
         let leave = notes.ui(ui, photos, can_create, &books);
         // The list said which notebook to open: open it, keeping the list and the Bin.
-        if let Some(row) = notes.pending_open.take() {
+        if let Some(row) = notes.take_open() {
             let app = Notes::open(&ctx, &row, notes);
             set_notes_url(Some(&row.id), true);
             self.notes = Some(app);
