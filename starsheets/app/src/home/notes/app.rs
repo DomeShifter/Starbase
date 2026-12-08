@@ -10,7 +10,7 @@ use super::{
 use crate::{
     files::{Method, enc, fetch},
     home::{
-        FileRow, Home,
+        Home,
         header::{self, Workspace},
     },
     house, theme,
@@ -93,7 +93,7 @@ impl Notes {
     ) {
         self.pending = true;
         self.error = None;
-        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let response = match fetch(method, &url, bytes, version).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
@@ -104,78 +104,95 @@ impl Notes {
                 Ok((status, _, bytes)) => Err(crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
                 Err(error) => Err(error),
             };
-            *inbox.borrow_mut() = Some(response.unwrap_or_else(Response::Failed));
+            inbox.borrow_mut().push_back((from, response.unwrap_or_else(Response::Failed)));
             ctx.request_repaint();
         });
     }
 
     fn accept_reply(&mut self) {
-        let Some(response) = self.inbox.borrow_mut().take() else { return };
-        self.pending = false;
-        match response {
-            Response::Opened(book, version) => {
-                self.newer = book.newer();
-                self.book = Some(book);
-                self.version = version;
-                remember(&self.id);
-            }
-            Response::Created(id, name, book, version) => {
-                self.writable = true;
-                self.moving = Default::default();
-                self.newer = false;
-                set_notes_url(Some(&id), true);
-                remember(&id);
-                self.id = id;
-                self.name = name;
-                self.book = Some(book);
-                self.version = version;
-                self.create_in = None;
-                self.undo = None;
-                self.relist = true;
-            }
-            Response::Saved(version) => {
-                self.version = version;
-                self.dirty = false;
-            }
-            Response::Failed(error) => self.error = Some(error),
+        // Several calls can be in flight at once: keep every answer, in the order they arrived.
+        let answers: Vec<(String, Response)> = self.inbox.borrow_mut().drain(..).collect();
+        if let Some(id) = self.take_answers(answers) {
+            remember(&id);
         }
     }
 
-    fn open(ctx: &egui::Context, id: &str, name: &str, writable: bool) -> Self {
-        let mut app = Self { id: id.into(), name: name.into(), writable, ..Self::default() };
-        app.request(ctx, Method::Get, format!("api/files/{}", enc(id)), None, None, |headers, bytes| {
+    /// The screen for notebook `row`, taking over what belongs to Notes as a whole from `old`.
+    fn open(ctx: &egui::Context, row: &ShelfRow, old: &mut Notes) -> Self {
+        let mut app = old.next_book(row);
+        app.request(ctx, Method::Get, format!("api/notes/{}", enc(&row.id)), None, None, |headers, bytes| {
             let version = headers.get("ETag").ok().flatten().ok_or("The notebook version is unavailable.")?;
             Ok(Response::Opened(Notebook::parse(&bytes)?, version.trim_matches('"').into()))
         });
         app
     }
 
-    fn get_string(value: &serde_json::Value, key: &str) -> Result<String, String> {
-        value[key].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("Missing notebook {key}."))
+    /// An `api/notes` call whose answer (any status) goes to [`Notes::reply`] as `what`.
+    fn call(&mut self, ctx: &egui::Context, what: &'static str, method: Method, url: String, body: Option<serde_json::Value>) {
+        let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
+        let bytes = body.map(|b| b.to_string().into_bytes());
+        wasm_bindgen_futures::spawn_local(async move {
+            let response = match fetch(method, &url, bytes, None).await {
+                Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
+                Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
+            };
+            inbox.borrow_mut().push_back((from, response));
+            ctx.request_repaint();
+        });
     }
 
-    /// Makes an empty notebook file in `folder` and opens it.
-    fn create(&mut self, ctx: &egui::Context, folder: &str, name: &str) {
-        let book = Notebook::default();
-        let name = format!("{}.notes", name.trim());
-        let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(folder));
-        self.request(ctx, Method::Post, url, book.to_bytes(), None, move |_, bytes| {
-            let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the new notebook details.")?;
-            Ok(Response::Created(Self::get_string(&value, "id")?, Self::get_string(&value, "name")?, book, Self::get_string(&value, "version")?))
-        });
+    /// Sends what the screens asked for (`todo`): one frame's worth.
+    fn send_todo(&mut self, ctx: &egui::Context) {
+        use super::state::Todo;
+        for item in std::mem::take(&mut self.todo) {
+            let book = |id: &str| format!("api/notes/{}", enc(id));
+            match item {
+                Todo::List => self.call(ctx, "list", Method::Get, "api/notes".into(), None),
+                Todo::BinList => self.call(ctx, "bin", Method::Get, "api/notes/bin".into(), None),
+                Todo::Open(id) => {
+                    let Some(row) = self.shelf.row(&id).cloned() else { continue };
+                    self.pending_open = Some(row);
+                }
+                Todo::Create(name) => {
+                    let request = new_id();
+                    self.call(ctx, "create", Method::Post, "api/notes".into(), Some(serde_json::json!({ "name": name, "request": request })));
+                }
+                Todo::Rename(id, name) => {
+                    self.call(ctx, "rename", Method::Post, format!("{}/rename", book(&id)), Some(serde_json::json!({ "name": name })))
+                }
+                Todo::Delete(id) => self.call(ctx, "delete", Method::Delete, book(&id), None),
+                Todo::Restore(key) => {
+                    self.call(ctx, "restore", Method::Post, format!("api/notes/bin/{}/restore", enc(&key)), Some(serde_json::json!({})))
+                }
+                Todo::Forever(ticket) => self.call(ctx, "forever", Method::Delete, super::state::empty_bin_url(&[ticket]), None),
+                Todo::EmptyBin(keys) => self.call(ctx, "forever", Method::Delete, super::state::empty_bin_url(&keys), None),
+                Todo::ShareLoad(id) => {
+                    self.call(ctx, "share", Method::Get, format!("{}/share", book(&id)), None);
+                    self.call(ctx, "users", Method::Get, "api/users".into(), None);
+                }
+                Todo::ShareSave(id, people) => {
+                    let people: serde_json::Map<String, serde_json::Value> = people.into_iter().map(|(u, w)| (u, serde_json::json!(w))).collect();
+                    self.call(ctx, "shared", Method::Put, format!("{}/share", book(&id)), Some(serde_json::json!({ "people": people })));
+                }
+            }
+        }
+    }
+
+    fn get_string(value: &serde_json::Value, key: &str) -> Result<String, String> {
+        value[key].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("Missing notebook {key}."))
     }
 
     /// Saves the whole file, naming the version it started from: if someone else saved first the
     /// server refuses (409) and nothing of theirs is overwritten.
     fn save(&mut self, ctx: &egui::Context) {
         let Some(bytes) = self.book.as_ref().and_then(Notebook::to_bytes) else { return };
-        self.request(ctx, Method::Put, format!("api/files/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
+        self.request(ctx, Method::Put, format!("api/notes/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
             let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the saved notebook version.")?;
-            Ok(Response::Saved(Self::get_string(&value, "version")?))
+            Ok(Response::Saved(Self::get_string(&value, "etag")?))
         });
     }
 
-    fn naming_ui(&mut self, ctx: &egui::Context, root: Option<&str>, exit: &mut Option<Leave>) {
+    fn naming_ui(&mut self, ctx: &egui::Context) {
         let Some(name) = &mut self.naming else { return };
         let ready = !self.pending && !self.dirty && !name.trim().is_empty();
         let (mut close, mut create) = (false, false);
@@ -188,21 +205,17 @@ impl Notes {
             house::target(ui.ctx(), "notes:create", button.rect);
             create = button.clicked() || (ready && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         });
-        let folder = self.create_in.clone().or_else(|| root.map(str::to_string));
-        if create && let (Some(name), Some(folder)) = (self.naming.take(), folder) {
-            self.create(ctx, &folder, &name);
+        if create && let Some(name) = self.naming.take() {
+            self.todo.push(Todo::Create(name.trim().to_string()));
         } else if close || starbase_design::typing::escape_pressed(ctx) {
             self.naming = None;
-            // "New notebook" from Drive, then changed their mind: nothing is open, so back to Drive.
-            if self.book.is_none() && !self.pending {
-                *exit = Some(Leave::Drive);
-            }
         }
     }
 
     /// Returns where to go once the user leaves this notebook (after its last save).
-    fn ui(&mut self, ui: &mut Ui, photos: bool, root: Option<&str>, books: &[BookRow]) -> Option<Leave> {
+    fn ui(&mut self, ui: &mut Ui, photos: bool, can_create: bool, books: &[BookRow]) -> Option<Leave> {
         self.accept_reply();
+        self.send_todo(&ui.ctx().clone());
         let ctx = ui.ctx().clone();
         if self.book.is_some() {
             let id = self.id.clone();
@@ -239,7 +252,7 @@ impl Notes {
                     |_, ui| crate::account::me_ui(ui),
                 ));
             });
-        if self.book.is_some() && !narrow {
+        if (self.book.is_some() || self.shelf.reach != Reach::Loading) && !narrow {
             // The shared side menu's column: Drive's width, so the search pill lines up with the panel.
             let side = egui::Panel::left("notes_side")
                 .show_separator_line(false)
@@ -248,7 +261,7 @@ impl Notes {
                 .frame(egui::Frame::NONE.fill(theme::page()).inner_margin(egui::Margin { left: 12, right: 8, top: 8, bottom: 8 }))
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().id_salt("notes_side_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                        if let Some(next) = self.side(ui, books, root.is_some(), false) {
+                        if let Some(next) = self.side(ui, books, can_create, false) {
                             exit = Some(next);
                         }
                     });
@@ -259,13 +272,13 @@ impl Notes {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(theme::card()).corner_radius(16).inner_margin(egui::Margin::symmetric(24, 16)))
             .show(ui, |ui| {
-                if let Some(next) = self.body(ui, books, root.is_some(), narrow) {
+                if let Some(next) = self.body(ui, books, can_create, narrow) {
                     exit = Some(next);
                 }
             });
         self.edit_ui(&ctx);
         self.labels_ui(&ctx);
-        self.naming_ui(&ctx, root, &mut exit);
+        self.naming_ui(&ctx);
 
         if self.dirty
             && let Some(destination) = exit.take()
@@ -341,6 +354,8 @@ impl Notes {
             "draftFocus": self.draft_focused,
             "draftChars": self.draft_title.chars().count() + self.draft_text.chars().count(),
             "noteList": self.editor.as_ref().map(|e| e.list), "noteItems": self.editor.as_ref().map(|e| e.items.clone()), "undo": self.undo, "confirm": self.confirm.as_ref().map(Sure::name), "urlNotes": query_notes(), "notes": notes,
+            "shelfReach": format!("{:?}", self.shelf.reach), "shelf": self.shelf.rows.iter().map(|r| serde_json::json!({ "id": r.id, "name": r.name, "role": r.role, "owner": r.owner, "state": r.state })).collect::<Vec<_>>(),
+            "notebookBin": self.shelf.bin.iter().map(|b| serde_json::json!({ "key": b.key, "name": b.name, "days": b.days_left })).collect::<Vec<_>>(), "binOpen": self.shelf.bin_open, "bookUndo": self.book_undo, "shareOpen": self.share.is_some(),
             "binned": self.book.as_ref().map(|b| b.count(State::Binned)),
             "archived": self.book.as_ref().map(|b| b.count(State::Archived)),
             "labels": self.book.as_ref().map(|b| b.labels.clone()),
@@ -360,46 +375,28 @@ impl Notes {
 }
 
 impl Home {
-    fn notebooks(&self) -> Vec<&FileRow> {
-        let mut books: Vec<&FileRow> = self.files.iter().filter(|f| book::is_notebook(&f.name) && self.drive_path(&f.folder)).collect();
-        books.sort_unstable_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.folder.cmp(&b.folder)));
-        books
-    }
-
-    /// "Notes" in the app switcher: straight into the notebook used last (chosen in `notes_listed`,
-    /// once the caller's `refresh` has brought a fresh file list).
+    /// "Notes" in the app switcher: asks the server for the notebooks, then opens the one used last.
     pub(in crate::home) fn show_notes(&mut self) {
-        self.notes = Some(Notes { finding: true, ..Notes::default() });
+        self.notes = Some(Notes { finding: true, last_used: last_used(), me: my_name(), todo: vec![Todo::List, Todo::BinList], ..Notes::default() });
     }
 
-    /// At start-up: remember the notebook the address names; it opens once the file list has arrived.
+    /// At start-up: remember the notebook the address names; it opens once the list has arrived.
     pub(in crate::home) fn boot_notes(&mut self, ctx: &egui::Context) {
         self.pending_notes = query_notes();
         listen_for_history(ctx);
     }
 
-    /// The file list arrived: open the notebook the address named at start-up, and settle which
-    /// notebook "Notes" opens: the one used last, else the first by name, else a new one called "Notes".
-    pub(in crate::home) fn notes_listed(&mut self, ctx: &egui::Context) {
-        if let Some(id) = self.pending_notes.take()
-            && !self.open_notes(ctx, &id, false)
-        {
-            set_notes_url(None, false);
-        }
-        if !self.notes.as_ref().is_some_and(|n| n.finding) {
-            return;
-        }
-        let last = last_used().filter(|id| self.file(id).is_some_and(|f| book::is_notebook(&f.name)));
-        let pick = last.or_else(|| self.notebooks().first().map(|f| f.id.clone()));
-        let root = self.mine_root().map(str::to_string);
-        if let Some(id) = pick {
-            self.open_notes(ctx, &id, true);
-        } else if let Some(notes) = self.notes.as_mut() {
-            notes.finding = false;
-            match root {
-                Some(root) => notes.create(ctx, &root, "Notes"),
-                None => notes.error = Some("There is no folder of yours to keep a notebook in.".into()),
-            }
+    /// The Drive list arrived: if the address named a notebook at start-up, Notes opens it.
+    pub(in crate::home) fn notes_listed(&mut self, _ctx: &egui::Context) {
+        if let Some(id) = self.pending_notes.take() {
+            self.notes = Some(Notes {
+                finding: true,
+                want: Some(id),
+                last_used: last_used(),
+                me: my_name(),
+                todo: vec![Todo::List, Todo::BinList],
+                ..Notes::default()
+            });
         }
     }
 
@@ -428,12 +425,15 @@ impl Home {
     pub(in crate::home) fn notes_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let photos = self.can_open_photos();
-        let root = self.mine_root().map(str::to_string);
-        let books: Vec<BookRow> = self.notebooks().into_iter().map(|f| (f.id.clone(), f.name.clone(), f.notes)).collect();
         let Some(notes) = self.notes.as_mut() else { return };
-        let leave = notes.ui(ui, photos, root.as_deref(), &books);
-        if std::mem::take(&mut notes.relist) {
-            self.refresh(&ctx);
+        let books = notes.shelf.mine().into_iter().filter(|b| notes.shelf.row(&b.0).is_some_and(ShelfRow::reachable)).collect::<Vec<_>>();
+        let can_create = notes.shelf.reach == Reach::Ready;
+        let leave = notes.ui(ui, photos, can_create, &books);
+        // The list said which notebook to open: open it, keeping the list and the Bin.
+        if let Some(row) = notes.take_open() {
+            let app = Notes::open(&ctx, &row, notes);
+            set_notes_url(Some(&row.id), true);
+            self.notes = Some(app);
         }
         match leave {
             Some(Leave::App(next)) => {
@@ -454,18 +454,28 @@ impl Home {
         }
     }
 
-    /// Drive's "New notebook": asks for a name, then makes the file in `folder`.
-    pub(in crate::home) fn new_notebook(&mut self, folder: &str) {
-        self.notes = Some(Notes { naming: Some(String::new()), create_in: Some(folder.into()), ..Notes::default() });
-    }
-
-    /// Opens a `.notes` file from the list. `push` adds a history entry (Back then returns to where
-    /// the user was); only a reload and Back/Forward themselves pass false.
+    /// Opens the notebook `id` of the list Notes already holds (a click in the side menu, Back / Forward).
     pub(in crate::home) fn open_notes(&mut self, ctx: &egui::Context, id: &str, push: bool) -> bool {
-        let Some(file) = self.file(id).filter(|file| book::is_notebook(&file.name)) else { return false };
-        let app = Notes::open(ctx, id, &file.name, crate::home::may_edit(&file.role));
+        let Some(old) = self.notes.as_mut() else {
+            self.notes = Some(Notes {
+                finding: true,
+                want: Some(id.to_string()),
+                last_used: last_used(),
+                me: my_name(),
+                todo: vec![Todo::List, Todo::BinList],
+                ..Notes::default()
+            });
+            return true;
+        };
+        let Some(row) = old.shelf.row(id).cloned().filter(ShelfRow::reachable) else { return false };
+        let app = Notes::open(ctx, &row, old);
         set_notes_url(Some(id), push);
         self.notes = Some(app);
         true
     }
+}
+
+/// My username, for the Share window's "you".
+fn my_name() -> String {
+    crate::account::me().map(|m| m.username).unwrap_or_default()
 }

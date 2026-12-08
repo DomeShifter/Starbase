@@ -1187,13 +1187,7 @@ impl Home {
                 }
                 #[cfg(target_arch = "wasm32")]
                 if let Some(f) = self.file(id) {
-                    let param = if is_board(&f.name) {
-                        Some("board")
-                    } else if super::notes::is_notebook(&f.name) {
-                        Some("notes")
-                    } else {
-                        None
-                    };
+                    let param = if is_board(&f.name) { Some("board") } else { None };
                     if let Some(param) = param {
                         open_in_new_tab(param, id);
                         return;
@@ -1289,9 +1283,6 @@ pub(super) fn kind_icon(name: &str) -> &'static str {
     if is_board(name) {
         return "starkanban";
     }
-    if super::notes::is_notebook(name) {
-        return "starnotes";
-    }
     match file_kind(name) {
         "sheet" | "doc" => crate::store::app_icon(name),
         "image" => "image",
@@ -1385,7 +1376,7 @@ mod tests {
         assert_eq!((kind_icon("a.DOCX"), opens_as("a.DOCX")), ("stardocs", Opens::Editor));
         assert_eq!((kind_icon("Talk.pptx"), opens_as("Talk.pptx")), ("starslides", Opens::Editor));
         assert_eq!(kind_icon("Sprint.kanban"), "starkanban");
-        assert_eq!(kind_icon("Shopping.notes"), "starnotes");
+        assert_ne!(kind_icon("Shopping.notes"), "starnotes", "an old .notes file is an ordinary file in Drive (card 311)");
         assert_eq!((kind_icon("a.JPG"), opens_as("a.JPG")), ("image", Opens::Preview));
         assert_eq!((kind_icon("a.pdf"), opens_as("a.pdf")), ("picture_as_pdf", Opens::Preview));
         assert_eq!((kind_icon("a.mp4"), opens_as("a.mp4")), ("movie", Opens::Preview));
