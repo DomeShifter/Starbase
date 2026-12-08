@@ -104,6 +104,11 @@ pub enum Saved {
 
 #[derive(Default)]
 struct State {
+    /// File › New (card 293 S8): the folders and files the popup's Save in / name check use, the
+    /// tab opened on Create, and the server's answer waiting for the popup.
+    new_listing: Option<(Vec<String>, Vec<(String, String)>)>,
+    new_tab: Option<web_sys::Window>,
+    new_result: Option<Result<(String, String), String>>,
     /// The server's id for the file; `None` until a new document's first save.
     id: Option<String>,
     /// The folder a new document goes into (and the home screen returns to).
@@ -221,6 +226,16 @@ impl Link {
     pub fn detect(ctx: egui::Context) -> Option<Self> {
         let id = query_param("file").filter(|s| !s.is_empty());
         if id.is_none() && query_param("new").is_none() {
+            return None;
+        }
+        // An old `?new=1[&folder=F]` link or bookmark: Drive's New popup for a document.
+        let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
+        if id.is_none()
+            && let Some(q) = starbase_design::ui::editor_new::old_new_redirect(&search, "doc")
+        {
+            if let Some(w) = web_sys::window() {
+                let _ = w.location().replace(&format!("../{q}"));
+            }
             return None;
         }
         let folder = query_param("folder").unwrap_or_default();
@@ -474,20 +489,73 @@ impl Link {
         go_home(&folder);
     }
 
-    /// File › New from a template…: the Drive's gallery in a new tab, for this document's folder.
-    pub fn templates(&self) {
-        let folder = self.state.borrow().folder.clone();
-        if let Some(w) = web_sys::window() {
-            let _ = w.open_with_url_and_target(&format!("../?templates=1&dir={}", enc(&folder)), "_blank");
-        }
+    /// File › New document (card 293 S8): the popup's place, (this document's folder, the signed-in
+    /// person's own folder), and the folder listing it needs, fetched now.
+    pub fn new_place(&self) -> Option<(String, String)> {
+        let (folder, root) = {
+            let s = self.state.borrow();
+            (s.folder.clone(), s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default())
+        };
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if let Ok((200, _, body)) = fetch("GET", &api("api/files"), None, None).await {
+                let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let s = |x: &serde_json::Value, k: &str| x[k].as_str().unwrap_or("").to_string();
+                let folders = v["folders"].as_array().into_iter().flatten().filter_map(|f| f.as_str().map(str::to_string)).collect();
+                let files = v["files"].as_array().into_iter().flatten().map(|f| (s(f, "folder"), s(f, "name"))).collect();
+                link.state.borrow_mut().new_listing = Some((folders, files));
+                link.ctx.request_repaint();
+            }
+        });
+        Some((folder, root))
     }
 
-    /// File › New document: a new tab, in this document's folder.
-    pub fn new_document(&self) {
-        let folder = self.state.borrow().folder.clone();
-        if let Some(w) = web_sys::window() {
-            let _ = w.open_with_url_and_target(&format!("?new=1&folder={}", enc(&folder)), "_blank");
-        }
+    /// The folder and file lists for the popup (empty until they arrive).
+    pub fn new_listing(&self) -> (Vec<String>, Vec<(String, String)>) {
+        self.state.borrow().new_listing.clone().unwrap_or_default()
+    }
+
+    /// Create pressed: open the blank tab on the click itself (so the browser allows it), make the
+    /// file on the server, then point that tab at it (see [`Self::take_new_result`]).
+    pub fn create_in_new_tab(&self, ask: starbase_design::ui::new_dialog::NewAsk) {
+        let tab = web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
+        self.state.borrow_mut().new_tab = tab;
+        let link = self.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let made = match fetch("POST", &api(&ask.query()), None, None).await {
+                Ok((status, _, body)) if status < 300 => {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string()))
+                }
+                Ok((status, _, body)) => {
+                    let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    Err(v["error"].as_str().map_or(format!("server said {status}"), str::to_string))
+                }
+                Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
+            };
+            let tab = link.state.borrow_mut().new_tab.take();
+            let made = match (made, tab) {
+                (Ok((id, name)), Some(t)) => {
+                    let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
+                    let _ = t.location().set_href(&format!("{path}?file={id}"));
+                    Ok((id, name))
+                }
+                (Ok((id, name)), None) => Ok((id, name)),
+                (Err(e), t) => {
+                    if let Some(t) = t {
+                        let _ = t.close();
+                    }
+                    Err(e)
+                }
+            };
+            link.state.borrow_mut().new_result = Some(made);
+            link.ctx.request_repaint();
+        });
+    }
+
+    /// The server's answer to [`Self::create_in_new_tab`], once: (id, name) or the words.
+    pub fn take_new_result(&self) -> Option<Result<(String, String), String>> {
+        self.state.borrow_mut().new_result.take()
     }
 
     /// The server's id for the file (`None` until a new document's first save).
