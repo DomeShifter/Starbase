@@ -2136,7 +2136,7 @@ impl PhotoMode {
             "lockedHint": { "shown": self.hint_shown, "dismissed": self.hint_dismissed },
             "upload": self.up.test_state(),
             "bestFormat": match best_format() { Some(true) => "jxl", Some(false) => "jpeg", None => "unknown" },
-            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "waiting": self.ready.len(), "queued": self.disp.queued(), "inflight": self.disp.inflight(), "requests": self.image_requests, "onscreen": self.stats.onscreen(), "max_uploads_frame": self.stats.max_uploads_frame, "frames_over_budget": self.stats.frames_over_budget },
+            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "waiting": self.ready.len(), "queued": self.disp.queued(), "inflight": self.disp.inflight(), "requests": self.image_requests, "onscreen": self.stats.onscreen(), "drawn_at": self.stats.drawn_at(), "max_uploads_frame": self.stats.max_uploads_frame, "frames_over_budget": self.stats.frames_over_budget },
             "requests": { "total": self.image_requests, "gap_ms_max": self.stats.gap_max(), "gap_ms_p95": self.stats.gap_p95(), "underfilled_frames": self.stats.underfilled_frames },
             "items": self.pics.iter().take(60).map(|p| json!({
                 "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "place": p.place, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),

@@ -7,6 +7,8 @@ pub const UPLOADS_PER_FRAME: usize = 4;
 /// Most texture bytes one frame may upload before it counts as "over budget".
 pub const BYTES_PER_FRAME: usize = 1 << 20;
 const GAPS_KEPT: usize = 20_000;
+/// How many "k previews drawn" moments are kept.
+const DRAWN_KEPT: usize = 16;
 
 #[cfg(target_arch = "wasm32")]
 pub fn now_ms() -> f64 {
@@ -27,6 +29,9 @@ pub struct Stats {
     pub frames_over_budget: usize,
     pub underfilled_frames: usize,
     gaps: Vec<f64>,
+    /// `drawn_at[k-1]`: the clock (ms) at which a frame first drew `k` previews at once. Read once
+    /// at the end by the speed script, so the measuring adds no work to the first screen.
+    drawn_at: Vec<f64>,
 }
 
 impl Stats {
@@ -57,6 +62,14 @@ impl Stats {
     }
     pub fn drew_small(&mut self) {
         self.drawing += 1;
+        if self.drawn_at.len() < self.drawing && self.drawing <= DRAWN_KEPT {
+            self.drawn_at.push(now_ms());
+        }
+    }
+    /// The clock (ms) of the moment each of the first previews was drawn (see `drawn_at`).
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn drawn_at(&self) -> &[f64] {
+        &self.drawn_at
     }
     #[cfg(any(test, target_arch = "wasm32"))]
     pub fn onscreen(&self) -> usize {
@@ -122,6 +135,29 @@ mod tests {
         assert_eq!(s.underfilled_frames, 1, "free slots and waiting requests: a stall");
         s.begin(7, 12, 0); // nothing waited this time
         assert_eq!(s.underfilled_frames, 1);
+    }
+
+    #[test]
+    fn the_moment_each_preview_is_drawn_is_kept_once_and_reset_clears_it() {
+        let mut s = Stats::default();
+        s.begin(0, 6, 0);
+        for _ in 0..3 {
+            s.drew_small();
+        }
+        assert_eq!(s.drawn_at().len(), 3);
+        assert!(s.drawn_at().windows(2).all(|w| w[0] <= w[1]));
+        s.begin(0, 6, 0);
+        for _ in 0..2 {
+            s.drew_small();
+        }
+        assert_eq!(s.drawn_at().len(), 3, "a frame that draws fewer than before adds nothing");
+        s.begin(0, 6, 0);
+        for _ in 0..40 {
+            s.drew_small();
+        }
+        assert_eq!(s.drawn_at().len(), DRAWN_KEPT);
+        s.reset();
+        assert!(s.drawn_at().is_empty());
     }
 
     #[test]
