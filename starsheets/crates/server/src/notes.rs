@@ -237,6 +237,15 @@ fn load_bin(pl: &Place) -> Option<Map<String, Value>> {
     Some(m)
 }
 
+/// What a person names to delete a Bin item for good: its key plus the id of this binning, so a notebook
+/// restored and binned again is a different ticket (an old click never deletes the newer copy).
+fn ticket(key: &str, rec: &Value) -> String {
+    match rec.get("bid").and_then(Value::as_str) {
+        Some(b) if !b.is_empty() => format!("{key}.{b}"),
+        _ => key.to_string(),
+    }
+}
+
 fn items(bin: &mut Map<String, Value>) -> &mut Map<String, Value> {
     bin.get_mut("items").and_then(Value::as_object_mut).expect("checked on load")
 }
@@ -555,7 +564,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                 .map(|(id, i)| {
                     let deleted = i.get("deleted").and_then(Value::as_i64).unwrap_or(now);
                     let left = (deleted + BIN_DAYS * 86400 - now).max(0);
-                    json!({ "key": id, "name": i.get("name").cloned().unwrap_or(json!("Notebook")), "deleted": deleted, "days_left": (left + 86399) / 86400 })
+                    json!({ "key": id, "ticket": ticket(id, i), "name": i.get("name").cloned().unwrap_or(json!("Notebook")), "deleted": deleted, "days_left": (left + 86399) / 86400 })
                 })
                 .collect();
             out.sort_by_key(|v| -v["deleted"].as_i64().unwrap_or(0));
@@ -568,14 +577,14 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
         }
         (["bin"], "DELETE") => {
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
-            let ids: Vec<String> = items(&mut bin).keys().cloned().collect();
-            // Only the keys the person was shown (`?ids=a,b`): anything binned since then stays.
+            // Only the tickets the person was shown (`?ids=key.bid,...`): anything binned since then stays,
+            // and so does a newer copy of a notebook that was restored and binned again (new bid).
             let Some(shown) = q.get("ids") else { return bad(400, "Say which items to delete (ids=...).") };
             let shown: Vec<&str> = shown.split(',').filter(|s| !s.is_empty()).collect();
-            if shown.iter().any(|s| !valid_id(s)) {
+            if shown.iter().any(|s| s.split('.').count() > 2 || s.split('.').any(|p| !valid_id(p))) {
                 return bad(400, "Which item? Use its key from the Bin list.");
             }
-            let ids: Vec<String> = ids.into_iter().filter(|id| shown.contains(&id.as_str())).collect();
+            let ids: Vec<String> = items(&mut bin).iter().filter(|(id, i)| shown.contains(&ticket(id, i).as_str())).map(|(id, _)| id.clone()).collect();
             for id in &ids {
                 if pl.bin.join(format!("{id}.notes")).is_file()
                     && let Err(e) = forget(&pl, &mut bin, id)
@@ -633,6 +642,11 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     ok(json!({ "id": key, "name": name }))
                 }
                 ([], "DELETE") => {
+                    if let Some(bid) = q.get("bid")
+                        && items(&mut bin)[*key].get("bid").and_then(Value::as_str).unwrap_or("") != bid.as_str()
+                    {
+                        return bad(409, "That item was binned again since you saw it. Nothing has been deleted.");
+                    }
                     if let Err(e) = forget(&pl, &mut bin, key).and_then(|_| save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin)) {
                         return io_err(e);
                     }
@@ -764,7 +778,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                         return bad(409, "Something with that key is already in the Bin. Nothing has been changed.");
                     }
                     // The record first (server time), then the move, then the index.
-                    let rec = json!({ "name": entry["name"], "file": file, "created": entry.get("created").cloned().unwrap_or(Value::Null), "deleted": now_s(&pl.dir) });
+                    let rec = json!({ "bid": random_hex(6), "name": entry["name"], "file": file, "created": entry.get("created").cloned().unwrap_or(Value::Null), "deleted": now_s(&pl.dir) });
                     items(&mut bin).insert(id.to_string(), rec);
                     if let Err(e) = save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin) {
                         return io_err(e);

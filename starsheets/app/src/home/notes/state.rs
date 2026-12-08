@@ -44,6 +44,8 @@ impl ShelfRow {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct BinBook {
     pub key: String,
+    /// Names this binning for Delete forever / Empty (the key plus the server's id of this binning).
+    pub ticket: String,
     pub name: String,
     pub days_left: u64,
 }
@@ -104,6 +106,7 @@ impl Shelf {
             .flatten()
             .map(|r| BinBook {
                 key: r["key"].as_str().unwrap_or("").into(),
+                ticket: r["ticket"].as_str().or(r["key"].as_str()).unwrap_or("").into(),
                 name: r["name"].as_str().unwrap_or("").into(),
                 days_left: r["days_left"].as_u64().unwrap_or(0),
             })
@@ -501,18 +504,48 @@ pub(super) enum Sure {
     Forever(String),
     /// Empty the whole bin.
     EmptyBin,
-    /// Delete this notebook (its Notes Bin key) for good.
+    /// Delete this notebook (its Notes Bin ticket) for good.
     BookForever(String),
-    /// Empty the Notes Bin: the keys that were shown when the person clicked.
+    /// Empty the Notes Bin: the tickets that were shown when the person clicked.
     EmptyBooks(Vec<String>),
 }
 
-/// The Notes Bin is emptied by naming the keys that were shown (`?ids=a,b`); the server refuses a bare call.
-pub(super) fn empty_bin_url(keys: &[String]) -> String {
-    format!("api/notes/bin?ids={}", keys.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(","))
+/// The Notes Bin is emptied (or one item deleted for good) by naming the tickets that were shown (`?ids=a,b`); the server refuses a bare call.
+pub(super) fn empty_bin_url(tickets: &[String]) -> String {
+    format!("api/notes/bin?ids={}", tickets.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(","))
 }
 
 impl Notes {
+    /// Applies the answers that arrived, in order (the browser side calls this; the screens test it). Answers
+    /// about a notebook opened before this one are dropped. A list/Bin/share answer is not the answer to a
+    /// save or open in flight: only that call's own answer clears `pending`. Returns the id of a notebook
+    /// that was just opened (the browser remembers it).
+    pub(super) fn take_answers(&mut self, answers: Vec<(String, Response)>) -> Option<String> {
+        let mut opened = None;
+        for (from, response) in answers {
+            if let Response::Reply(what, status, value) = &response {
+                self.reply_from(&from, what, *status, value);
+            } else if self.answer_is_mine(&from, &response) {
+                self.pending = false;
+                match response {
+                    Response::Opened(book, version) => {
+                        self.newer = book.newer();
+                        self.book = Some(book);
+                        self.version = version;
+                        opened = Some(self.id.clone());
+                    }
+                    Response::Saved(version) => {
+                        self.version = version;
+                        self.dirty = false;
+                    }
+                    Response::Failed(error) => self.error = Some(error),
+                    Response::Reply(..) => {}
+                }
+            }
+        }
+        opened
+    }
+
     /// The notebook the list chose, once nothing typed here is unsaved or in flight (the same rule as leaving by the side menu).
     /// Dropped if the save failed: the person is looking at that error and did not ask for the switch any more.
     pub(super) fn take_open(&mut self) -> Option<ShelfRow> {

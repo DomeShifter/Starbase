@@ -111,35 +111,9 @@ impl Notes {
 
     fn accept_reply(&mut self) {
         // Several calls can be in flight at once: keep every answer, in the order they arrived.
-        // Answers about a notebook opened before this one are dropped (see `Notes::next_book`).
         let answers: Vec<(String, Response)> = self.inbox.borrow_mut().drain(..).collect();
-        for (from, response) in answers {
-            if let Response::Reply(what, status, value) = &response {
-                // A list/Bin/share answer is not the answer to a save: `pending` stays as it was.
-                self.reply_from(&from, what, *status, value);
-            } else if self.answer_is_mine(&from, &response) {
-                self.take_answer(response);
-            }
-        }
-    }
-
-    fn take_answer(&mut self, response: Response) {
-        self.pending = false;
-        match response {
-            Response::Opened(book, version) => {
-                self.newer = book.newer();
-                self.book = Some(book);
-                self.version = version;
-                remember(&self.id);
-            }
-            Response::Reply(what, status, value) => {
-                self.reply(what, status, &value);
-            }
-            Response::Saved(version) => {
-                self.version = version;
-                self.dirty = false;
-            }
-            Response::Failed(error) => self.error = Some(error),
+        if let Some(id) = self.take_answers(answers) {
+            remember(&id);
         }
     }
 
@@ -190,7 +164,7 @@ impl Notes {
                 Todo::Restore(key) => {
                     self.call(ctx, "restore", Method::Post, format!("api/notes/bin/{}/restore", enc(&key)), Some(serde_json::json!({})))
                 }
-                Todo::Forever(key) => self.call(ctx, "forever", Method::Delete, format!("api/notes/bin/{}", enc(&key)), None),
+                Todo::Forever(ticket) => self.call(ctx, "forever", Method::Delete, super::state::empty_bin_url(&[ticket]), None),
                 Todo::EmptyBin(keys) => self.call(ctx, "forever", Method::Delete, super::state::empty_bin_url(&keys), None),
                 Todo::ShareLoad(id) => {
                     self.call(ctx, "share", Method::Get, format!("{}/share", book(&id)), None);

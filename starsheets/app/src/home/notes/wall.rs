@@ -771,7 +771,7 @@ impl Notes {
     /// The Notes Bin: deleted notebooks wait here 30 days; the owner restores or deletes them for good.
     fn bin_page(&mut self, ui: &mut Ui) -> Option<Leave> {
         house::page_title_row(ui, "notes-bin", "Notebook Bin", |ui| {
-            let some = !self.shelf.bin.is_empty();
+            let some = !self.shelf.bin.is_empty() && self.shelf.bin_reach == Reach::Ready;
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add_space(house::M);
                 house::note(ui, "Items are deleted after 30 days.");
@@ -780,7 +780,7 @@ impl Notes {
                 let empty = ui.add(house::link("Empty Notes Bin"));
                 house::target(ui.ctx(), "notes:bin:empty", empty.rect);
                 if empty.clicked() {
-                    self.confirm = Some(Sure::EmptyBooks(self.shelf.bin.iter().map(|b| b.key.clone()).collect()));
+                    self.confirm = Some(Sure::EmptyBooks(self.shelf.bin.iter().map(|b| b.ticket.clone()).collect()));
                 }
             }
         });
@@ -819,9 +819,9 @@ impl Notes {
                         ui.label(RichText::new(left).size(house::NOTE).color(colour));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let purge = ui.add(egui::Button::new(RichText::new("Delete forever").color(house::ERROR)).frame(false));
-                            house::target(ui.ctx(), &format!("notes:bin:purge:{i}"), purge.rect);
+                            house::target(ui.ctx(), &format!("notes:bin:forever:{i}"), purge.rect);
                             if purge.clicked() {
-                                self.confirm = Some(Sure::BookForever(b.key.clone()));
+                                self.confirm = Some(Sure::BookForever(b.ticket.clone()));
                             }
                             let restore = ui.add(house::secondary("Restore"));
                             house::target(ui.ctx(), &format!("notes:bin:restore:{i}"), restore.rect);
@@ -1562,15 +1562,57 @@ mod tests {
         assert_eq!(crate::home::notes::state::empty_bin_url(&["k1".into(), "k2".into()]), "api/notes/bin?ids=k1,k2");
     }
 
-    /// Review 2: a list/Bin answer is not the answer to a save in flight.
+    /// Review 2 (round 2: through the same drain the browser runs): a list/Bin/share answer is not the answer to a save in flight.
     #[test]
     fn card311_a_list_answer_does_not_end_a_save_in_flight() {
+        use crate::home::notes::state::Response;
         let mut n = listed(vec![row("a1", "Work", "owner", "")]);
         n.id = "a1".into();
         n.pending = true;
-        n.reply_from("a1", "list", 200, &serde_json::json!({ "state": "ok", "rows": [row("a1", "Work", "owner", "")] }));
-        n.reply_from("a1", "bin", 200, &serde_json::json!({ "state": "ok", "items": [] }));
+        n.dirty = true;
+        let answers = vec![
+            ("a1".to_string(), Response::Reply("list", 200, serde_json::json!({ "state": "ok", "rows": [row("a1", "Work", "owner", "")] }))),
+            ("a1".to_string(), Response::Reply("bin", 200, serde_json::json!({ "state": "ok", "items": [] }))),
+            ("a1".to_string(), Response::Reply("share", 200, serde_json::json!({}))),
+        ];
+        n.take_answers(answers);
         assert!(n.pending, "only the save's own answer clears pending");
+        assert!(n.dirty);
+        // Another notebook's save answer is dropped too.
+        n.take_answers(vec![("zz".to_string(), Response::Saved("v9".into()))]);
+        assert!(n.pending && n.dirty);
+        // The matching save answer ends it.
+        n.take_answers(vec![("a1".to_string(), Response::Saved("v2".into()))]);
+        assert!(!n.pending && !n.dirty);
+        assert_eq!(n.version, "v2");
+    }
+
+    /// Review round 2 (10): no "Empty Notes Bin" while the Bin can't be reached (the rows are an old list).
+    #[test]
+    fn card311_empty_notes_bin_is_hidden_when_the_bin_cannot_be_reached() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.shelf.bin_open = true;
+        n.reply("bin", 200, &serde_json::json!({ "state": "ok", "items": [{ "key": "k1", "name": "Old", "days_left": 12 }] }));
+        n.reply("bin", 503, &serde_json::json!({ "state": "unavailable" }));
+        let h = body_of(n);
+        h.get_by_label("Notes can't be reached right now");
+        assert!(h.query_by_label("Empty Notes Bin").is_none());
+    }
+
+    /// Review round 2 (11): Delete forever / Empty send the ticket of the binning that was shown, not just the key.
+    #[test]
+    fn card311_bin_deletes_send_the_ticket_of_the_binning_shown() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.shelf.bin_open = true;
+        n.reply("bin", 200, &serde_json::json!({ "state": "ok", "items": [{ "key": "k1", "ticket": "k1.b1", "name": "Old", "days_left": 12 }] }));
+        let mut h = body_of(n);
+        h.get_by_label("Delete forever").click();
+        h.run();
+        assert_eq!(h.state().confirm, Some(Sure::BookForever("k1.b1".into())));
+        h.state_mut().confirm = None;
+        h.get_by_label("Empty Notes Bin").click();
+        h.run();
+        assert_eq!(h.state().confirm, Some(Sure::EmptyBooks(vec!["k1.b1".into()])));
     }
 
     /// Review 3: the notebook the list chose (after create, restore, Undo) waits for unsaved edits like any other leave.
