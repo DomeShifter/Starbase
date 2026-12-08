@@ -16,6 +16,14 @@ def check(ok, what):
     return ok
 
 
+def loc(pg):
+    # q.url is stale after a location.replace in this kit (card 293 s8): read the real address from the page
+    try:
+        return pg.evaluate("location.href")
+    except Exception:
+        return pg.url
+
+
 def targets(p):
     got = json.loads(p.evaluate("async () => await window.starslides.wait(window.starslides.state())"))
     return (got.get("ok") or {}).get("targets") or {}
@@ -80,9 +88,9 @@ with session() as s:
     check(bool(grew), "Create opens a new tab")
     if grew:
         np = s.ctx.pages[-1]
-        wait(lambda: "file=" in np.url, 60)
-        check("file=" in np.url and fid not in np.url, f"the new tab is a different file ({np.url.split('?')[-1][:40]})")
-        check("file=" in p.url and fid in p.url, "the old tab still shows the first file")
+        wait(lambda: "file=" in loc(np), 60)
+        check("file=" in loc(np) and fid not in loc(np), f"the new tab is a different file ({loc(np).split('?')[-1][:40]})")
+        check("file=" in loc(p) and fid in loc(p), "the old tab still shows the first file")
         np.close()
     # double click
     time.sleep(1)
@@ -95,6 +103,6 @@ with session() as s:
     time.sleep(6)
     n = len(s.ctx.pages) - pages
     check(n == 1, f"double click on Create opens exactly one tab (got {n})")
-    urls = {q.url.split("file=")[-1] for q in s.ctx.pages[pages:]}
+    urls = {loc(q).split("file=")[-1] for q in s.ctx.pages[pages:]}
     check(len(urls) <= 1, f"double click made one file ({urls})")
 sys.exit(1 if FAILS else 0)
