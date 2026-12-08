@@ -878,7 +878,9 @@ impl Notes {
         for (u, tick, _) in &out.rows {
             house::target(ctx, &format!("share: tick {u}"), *tick);
         }
-        if s.dialog.loaded && let Some(r) = out.buttons.get(1) {
+        if s.dialog.loaded
+            && let Some(r) = out.buttons.get(1)
+        {
             house::target(ctx, "share: done", *r);
         }
         starbase_design::typing::consume_escape(ctx);
