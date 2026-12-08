@@ -220,6 +220,16 @@ ALLOWED_EXTRA = [
     ("DELETE", "/api/folders", "original", "Photos' Undo: where the folder was, to put it back from the bin"),
 ]
 
+# Card 148 step 1: each Bin row also says which space it is in, a paging cursor, who deleted
+# it, its days left and its size. The old fields must still match.
+BIN_ROW_EXTRA = {"space", "cursor", "deleted_by", "days_left", "size"}
+
+# Error texts reworded on purpose: (method, path prefix, Python text, Rust text, why).
+ALLOWED_WORDING = [
+    ("POST", "/api/bin/restore", "not in the bin", "That isn't in the Bin any more.",
+     "card 148: the same plain words whether it is gone or not yours to see"),
+]
+
 def compare(label, steps, auth):
     results, trees = [], []
     for cmd in ([sys.executable, "-u", PY], [RUST]):
@@ -249,6 +259,12 @@ def compare(label, steps, auth):
         if isinstance(a[3], dict) and isinstance(b[3], dict):
             extra = {k for m, p, k, _ in ALLOWED_EXTRA if a[0] == m and a[1].startswith(p)}
             b = (*b[:3], {k: v for k, v in b[3].items() if k in a[3] or k not in extra}, b[4])
+        if a[0] == "GET" and a[1] == "/api/bin" and isinstance(a[3], list) and isinstance(b[3], list):
+            b = (*b[:3], [{k: v for k, v in r.items() if k not in BIN_ROW_EXTRA} if isinstance(r, dict) else r for r in b[3]], b[4])
+        if isinstance(a[3], dict) and isinstance(b[3], dict) and "error" in a[3]:
+            for m, p, old, new, _ in ALLOWED_WORDING:
+                if a[0] == m and a[1].startswith(p) and a[3]["error"] == old and b[3].get("error") == new:
+                    b = (*b[:3], {**b[3], "error": old}, b[4])
         a_cmp, b_cmp = list(a), list(b)
         # A file restored from the bin keeps its id in the Rust server (its versions and sharing
         # come back); files.py gave it a new one. Ids are compared as names, so drop them here.

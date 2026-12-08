@@ -228,6 +228,9 @@ impl Store {
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
         let mut results = rec["results"].as_object().cloned().unwrap_or_default();
         let mut index = self.load_index();
+        let who_ = rec["who"].as_str().unwrap_or("").to_string();
+        let who_ = who_.as_str();
+        let view = std::cell::OnceCell::new();
         let mut in_bin: Option<HashMap<String, (String, String)>> = None;
         let (mut paths, mut which, mut dropped) = (Vec::new(), Vec::new(), false);
         let mut trashed: Vec<String> = Vec::new();
@@ -254,7 +257,7 @@ impl Store {
             if let Some((key, original)) = bins.get(fid.as_str()) {
                 let space = if self.spaces { space_of(original) } else { "" };
                 let name = key.strip_prefix(&format!("{space}/")).filter(|_| !space.is_empty()).unwrap_or(key).to_string();
-                results.insert(fid.clone(), self.binned(original, name));
+                results.insert(fid.clone(), self.binned_for(original, name, who_, &view));
                 if resumed {
                     trashed.push(fid.clone());
                 }
@@ -266,7 +269,7 @@ impl Store {
         if dropped {
             self.save_index(&index)?;
         }
-        let out = self.to_bin_many(&paths, &mut index);
+        let out = self.to_bin_many_by(&paths, &mut index, who_);
         #[cfg(test)]
         if CRASH_AFTER_RECORD.with(std::cell::Cell::get) {
             return Ok(false);
@@ -275,7 +278,7 @@ impl Store {
             match r {
                 Ok(name) => {
                     trashed.push(fid.clone());
-                    results.insert(fid, self.binned(path, name))
+                    results.insert(fid, self.binned_for(path, name, who_, &view))
                 }
                 Err(e) => failed.insert(fid, json!(e.to_string())),
             };
