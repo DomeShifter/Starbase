@@ -304,14 +304,38 @@ impl OnDisk {
     /// Saves `bytes`: over the file, unless it changed outside Starbase, then as
     /// "<name> (conflicted copy)" next to it (which this then follows).
     pub fn save(&mut self, bytes: &[u8]) -> std::io::Result<Saved> {
-        let mut result = Saved::Written;
+        let result = Saved::Written;
         if self.changed_outside() {
             let dir = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
             let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (stem, ext) = split_name(&name);
             let copy = claim_file(&dir, &format!("{stem} (conflicted copy)"), if ext.is_empty() { ".xlsx" } else { &ext }, None)?;
+            // The copy only becomes this file's place once it is written: if it can't be (a
+            // read-only folder, a full disk) the claimed empty file is removed again and the
+            // edits stay open, to be saved again.
+            #[cfg(unix)]
+            let claimed = {
+                use std::os::unix::fs::MetadataExt;
+                fs::metadata(&copy).ok().map(|m| m.ino())
+            };
+            if let Err(e) = write_atomic(&copy, bytes) {
+                // Only the empty file we just created: never one someone wrote into meanwhile.
+                #[cfg(unix)]
+                if let (Ok(m), Some(ino)) = (fs::symlink_metadata(&copy), claimed) {
+                    use std::os::unix::fs::MetadataExt;
+                    if m.is_file() && m.len() == 0 && m.ino() == ino {
+                        let _ = fs::remove_file(&copy);
+                    }
+                }
+                #[cfg(not(unix))]
+                if fs::metadata(&copy).map(|m| m.len() == 0).unwrap_or(false) {
+                    let _ = fs::remove_file(&copy);
+                }
+                return Err(e);
+            }
             self.path = copy.clone();
-            result = Saved::Copy(copy);
+            self.stamp = stamp(&self.path);
+            return Ok(Saved::Copy(copy));
         }
         write_atomic(&self.path, bytes)?;
         self.stamp = stamp(&self.path);
@@ -652,13 +676,13 @@ impl Store for LocalStore {
         launch("starslides", &["--new".as_ref(), dir.as_os_str()])
     }
 
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_files(&self, got: crate::store::GotFile) {
         // The Drive keeps any kind of file, as on a server.
         let picked = rfd::FileDialog::new().pick_files().unwrap_or_default();
         for p in picked {
             let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             if let Ok(bytes) = fs::read(&p) {
-                got(name, bytes);
+                got(name, bytes, modified_of(&p));
             }
         }
     }
@@ -796,9 +820,19 @@ pub(crate) fn answer(root: &Path, data: &Path, method: Method, url: &str, body: 
             _ => return refuse(400, "Choose what to make"),
         };
         let name = qs("name");
-        let stem = name.trim();
+        let mut stem = name.trim();
         if stem.is_empty() {
             return refuse(400, "Type a name");
+        }
+        // "." or ".." would leave a file called just "docx": the kind's default name instead.
+        if stem.trim_start_matches(['.', ' ']).is_empty() {
+            stem = match ending {
+                ".docx" => "Untitled document",
+                ".xlsx" => "Untitled spreadsheet",
+                ".pptx" => "Untitled presentation",
+                ".kanban" => "Untitled board",
+                _ => "Untitled notebook",
+            };
         }
         if stem.contains(['/', '\\']) || stem.chars().any(char::is_control) {
             return refuse(400, "A name can't contain / or \\");
@@ -1147,6 +1181,19 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Card 293 S7 (review fix 1): the popup's "." or ".." makes the kind's default name here too,
+    /// not a file called "docx".
+    #[test]
+    fn new_popup_name_of_only_dots_gets_the_default_name() {
+        let root = temp("newdots");
+        let (s, v) = call(&root, Method::Post, "api/new?kind=doc&name=..&folder=&token=t1", None);
+        assert_eq!(s, 201, "{v}");
+        assert_eq!(v["name"], "Untitled document.docx");
+        let (s, v) = call(&root, Method::Post, "api/new?kind=board&name=.&folder=&token=t2", None);
+        assert_eq!((s, v["name"].as_str()), (201, Some("Untitled board.kanban")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn uploads_keep_their_own_name() {
         let root = temp("upload");
@@ -1257,9 +1304,39 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Card 315: the safety copy can't be written: no empty copy is left, the file stays where it
+    /// was, theirs is untouched, and the next save (the folder works again) makes the copy.
+    #[test]
+    fn a_copy_that_cannot_be_written_leaves_nothing_behind() {
+        let root = temp("copyfail");
+        let mut f = OnDisk::create(&root, "Budget").unwrap();
+        f.save(b"one").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(root.join("Budget.xlsx"), b"theirs, longer").unwrap();
+        // The copy's temporary file can't be created (a directory is in its place), as in a
+        // read-only folder (tests run as root, which no permission stops).
+        let block = root.join(format!(".Budget (conflicted copy).xlsx.starbase-{}.tmp", std::process::id()));
+        fs::create_dir(&block).unwrap();
+        assert!(f.save(b"mine").is_err());
+        assert!(!root.join("Budget (conflicted copy).xlsx").exists(), "no empty copy left behind");
+        assert_eq!(f.path, root.join("Budget.xlsx"), "still pointing at the original");
+        assert_eq!(fs::read(root.join("Budget.xlsx")).unwrap(), b"theirs, longer");
+        fs::remove_dir(&block).unwrap();
+        let copy = root.join("Budget (conflicted copy).xlsx");
+        assert_eq!(f.save(b"mine").unwrap(), Saved::Copy(copy.clone()));
+        assert_eq!(fs::read(&copy).unwrap(), b"mine");
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn empty_document_is_a_zip() {
         let b = empty_docx();
         assert_eq!(&b[..2], b"PK");
     }
+}
+
+/// Card 193: a picked or dropped file's last-modified time (ms; 0 = unknown), part of "the same
+/// file" when an upload resumes. It is handed over with the file's bytes.
+pub(crate) fn modified_of(p: &Path) -> u64 {
+    fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64)
 }

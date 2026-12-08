@@ -125,7 +125,7 @@ impl Home {
                         Item::Folder(p) => (true, p.clone()),
                         Item::File(id) => (false, id.clone()),
                     };
-                    crate::share::share_item(ctx, folder, &key, &name);
+                    crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &name);
                 }
             }
             ShareAct::PublicOff => self.confirm_public = Some(item.clone()),

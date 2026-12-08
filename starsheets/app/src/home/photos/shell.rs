@@ -1013,7 +1013,7 @@ impl Home {
         }
         if out.share {
             #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(&ctx, true, &current, name_of(&current));
+            crate::share::share_item(&ctx, true, &current, &self.folder_link(&current), name_of(&current));
         }
         if out.slideshow {
             self.photos.slideshow(&ctx);

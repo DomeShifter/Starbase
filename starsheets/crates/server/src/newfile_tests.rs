@@ -190,3 +190,26 @@ async fn a_new_notebook_is_made_in_notes_not_in_drive() {
     assert!(rows.as_array().unwrap().iter().any(|r| r["id"] == id.as_str() && r["name"] == "Garden"), "{rows}");
     assert_eq!(new(&app, &ip, &boss, "notes", "a/b", &home, "", "n2").await.status, 400);
 }
+
+/// Card 293 S7 review fix 1: a name of "." or ".." gets the kind's default name, never a file
+/// called just "docx" (the store trims leading dots).
+#[tokio::test]
+async fn a_name_of_only_dots_gets_the_default_name() {
+    let (app, ip, boss) = owned().await;
+    let home = owner(&app);
+    for (i, (kind, name, want)) in [
+        ("doc", ".", "Untitled document.docx"),
+        ("doc", "..", "Untitled document.docx"),
+        ("sheet", " . . ", "Untitled spreadsheet.xlsx"),
+        ("board", "...", "Untitled board.kanban"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let g = new(&app, &ip, &boss, kind, name, &home, "", &format!("dots{i}")).await;
+        assert_eq!(g.status, 201, "{name:?}: {}", g.json);
+        let got = g.json["name"].as_str().unwrap().to_string();
+        assert!(got.starts_with(want.rsplit_once('.').unwrap().0), "{name:?} made {got:?}");
+        assert!(got.rsplit_once('.').is_some_and(|(_, e)| e == want.rsplit_once('.').unwrap().1), "{name:?} keeps its ending: {got:?}");
+    }
+}

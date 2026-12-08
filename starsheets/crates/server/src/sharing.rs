@@ -651,9 +651,11 @@ impl Access {
         let me = self.me();
         let (mut top, mut p) = (None, relpath.to_string());
         while !p.is_empty() {
-            let named = self.folders.get(&p).is_some_and(|s| s.people.iter().any(|(u, r)| u.as_str() == me && *r > Role::None))
-                || self.view_roots.contains(&p)
-                || self.private_roots.contains(&p);
+            // Card 252: a folder reached by its link counts too, so nothing above it shows.
+            let named =
+                self.folders.get(&p).is_some_and(|s| s.link != Role::None || s.people.iter().any(|(u, r)| u.as_str() == me && *r > Role::None))
+                    || self.view_roots.contains(&p)
+                    || self.private_roots.contains(&p);
             if named {
                 top = Some(p.clone());
             }
@@ -760,6 +762,37 @@ impl Access {
             .filter(|(id, s)| {
                 named(s) && self.file_paths.get(*id).is_some_and(|p| not_mine(p) && !folder_named(&crate::store::parent_of(p)) && !above_named(p))
             })
+            .map(|(id, _)| id.clone())
+            .collect();
+        folders.sort();
+        files.sort();
+        (folders, files)
+    }
+
+    /// Card 252: every top shared item that reaches me by name OR by its "anyone signed in with
+    /// the link" setting, outside my own folder: the places whose real path is swapped for a
+    /// stand-in in what I am sent (hidepath.rs). Folders, then the ids of files shared on their own.
+    pub fn reachable_roots(&self) -> (Vec<String>, Vec<String>) {
+        let me = self.me().to_string();
+        let gives = |s: &Share| s.link != Role::None || s.people.iter().any(|(p, r)| *p == me && *r > Role::None);
+        let not_mine = |p: &str| crate::store::space_of(p) != me;
+        let folder_gives = |p: &str| self.folders.get(p).is_some_and(gives);
+        let above_gives = |p: &str| {
+            let mut q = crate::store::parent_of(p);
+            while !q.is_empty() {
+                if folder_gives(&q) {
+                    return true;
+                }
+                q = crate::store::parent_of(&q);
+            }
+            false
+        };
+        let mut folders: Vec<String> =
+            self.folders.iter().filter(|(p, s)| gives(s) && not_mine(p) && !above_gives(p)).map(|(p, _)| p.clone()).collect();
+        let mut files: Vec<String> = self
+            .files
+            .iter()
+            .filter(|(id, s)| gives(s) && self.file_paths.get(*id).is_some_and(|p| not_mine(p) && !above_gives(p)))
             .map(|(id, _)| id.clone())
             .collect();
         folders.sort();

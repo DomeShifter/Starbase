@@ -32,6 +32,7 @@ mod bin;
 mod filepreview;
 mod filters;
 mod folder_upload;
+mod folderwatch;
 mod header;
 mod history;
 mod input;
@@ -46,6 +47,8 @@ mod newfile;
 mod notes;
 mod photo_edit;
 mod photos;
+#[cfg(test)]
+mod sharedpath_tests;
 pub(in crate::home) mod upload_batch;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::decode_web;
@@ -54,10 +57,15 @@ pub(crate) use photos::said;
 /// "Scan for new photos now", run by Settings > Photos (account.rs).
 #[cfg(target_arch = "wasm32")]
 pub(crate) use photos::scan::ScanNow as PhotosScan;
+/// Files dropped on the window for the home screen, each with its last-modified time (ms; 0 =
+/// unknown), taken by [`Home::upload`] (card 193 S4 data review 3: the date goes with the bytes).
+pub(crate) type Drops = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>, u64)>>>;
 mod animated;
 mod commands;
 #[cfg(test)]
 mod driver;
+#[cfg(test)]
+mod folderwatch_tests;
 #[cfg(test)]
 mod new_folder_tests;
 mod panel;
@@ -65,7 +73,6 @@ mod panel;
 mod reconnect_tests;
 mod sharing;
 mod sidebar;
-mod templates;
 #[cfg(target_arch = "wasm32")]
 mod test;
 pub(crate) mod textpreview;
@@ -124,6 +131,8 @@ struct FileRow {
 #[derive(Clone, Debug, Default)]
 struct FolderRow {
     path: String,
+    /// The server's id for the folder (card 252: links name a folder by it, never by its path).
+    id: String,
     owner: String,
     role: String,
     starred: bool,
@@ -177,14 +186,17 @@ enum Reply {
     Storage(u64, u64, Option<u64>, Option<u64>),
     Refresh,
     /// One answer for a Drive upload file (its id in the batch, saved / already there / failed).
-    Uploaded(usize, Result<bool, String>),
+    Uploaded(usize, crate::store::Answer),
     /// Files of an uploaded folder, each with the Drive folder it goes into (card 193).
-    UploadFiles(Vec<(String, String, Vec<u8>)>),
+    /// Files to upload: folder, name, bytes, last-modified time (ms; 0 = unknown).
+    UploadFiles(Vec<(String, String, Vec<u8>, u64)>),
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
     NewFolder(String),
     /// `api/new` answered (card 293): the new file's (id, name), or the words for the popup.
-    Made(Result<(String, String), String>),
+    /// The answer to `api/new`, with the token of the ask it answers (a late answer to a popup that
+    /// was cancelled, or to an older ask, is ignored).
+    Made(String, Result<(String, String), String>),
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
     /// Who has access to the item in Details.
@@ -291,6 +303,8 @@ pub struct Home {
     back: Vec<View>,
     forward: Vec<View>,
     expanded: HashSet<String>,
+    /// Card 296: the socket that says which open folders changed (see folderwatch.rs).
+    folderwatch: folderwatch::FolderWatch,
     /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
     ftree: crate::foldertree::Tree,
     /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
@@ -466,6 +480,7 @@ fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
             let i = info.get(p).cloned().unwrap_or_default();
             FolderRow {
                 path: p.into(),
+                id: s(&i, "id"),
                 owner: s(&i, "owner"),
                 role: i["role"].as_str().unwrap_or("owner").into(),
                 starred: i["starred"].as_bool().unwrap_or(false),
@@ -801,10 +816,11 @@ impl Home {
     pub(super) fn moving_why(&self, path: &str) -> Option<String> {
         let to = self.moving_to(path)?;
         let (top, _) = self.moving.iter().find(|(src, _)| path == src.as_str() || path.starts_with(&format!("{src}/")))?;
+        // Card 252: no destination = it is leaving a folder shared with me (never shown where).
+        let where_to = if to.is_empty() { "out of the shared folder".to_string() } else { format!("to {}", self.folder_label(to)) };
         Some(format!(
-            "\u{201c}{}\u{201d} is being moved to {}. You can open it and read what is in it, but nothing in it can be changed, renamed or deleted until the move ends.",
+            "\u{201c}{}\u{201d} is being moved {where_to}. You can open it and read what is in it, but nothing in it can be changed, renamed or deleted until the move ends.",
             name_of(top),
-            self.folder_label(to)
         ))
     }
 
@@ -987,7 +1003,51 @@ impl Home {
         if username == self.space && self.accounts {
             return "me".into();
         }
+        // Card 252: a shared folder's stand-in (`~<id>`) is never a person's name on screen.
+        if username.is_empty() || username.starts_with('~') {
+            return "someone".into();
+        }
         self.people.get(username).map_or_else(|| username.to_string(), |p| p.name.clone())
+    }
+
+    /// Whose account a path is in. A folder shared with me comes as a stand-in
+    /// (`~<id>/Holiday 2026/…`, card 252) that names nobody: its owner is the one the list gives
+    /// for the folder (or for a file in it); empty when the list doesn't say.
+    pub(super) fn owner_of(&self, path: &str) -> String {
+        if !path.starts_with('~') {
+            return space_of(path).to_string();
+        }
+        let by_folder =
+            self.folders.iter().filter(|f| !f.owner.is_empty() && under(path, &f.path)).max_by_key(|f| f.path.len()).map(|f| f.owner.clone());
+        by_folder
+            .or_else(|| {
+                let top = space_of(path);
+                self.files.iter().find(|f| !f.owner.is_empty() && under(&f.folder, top)).map(|f| f.owner.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    /// The `?dir=` a folder's link carries (card 252): the folder's id and its own name
+    /// (`~<id>/Holiday 2026`), the same stand-in the server gives the people it is shared with,
+    /// so the link never shows the folders above it. A stand-in already is one.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub(super) fn folder_link(&self, path: &str) -> String {
+        if path.starts_with('~') {
+            return path.to_string();
+        }
+        match self.folder(path).filter(|f| !f.id.is_empty() && !f.id.contains('/')) {
+            Some(f) => format!("~{}/{}", f.id, name_of(path)),
+            None => path.to_string(),
+        }
+    }
+
+    /// A stand-in (`~<id>/<name>/…`) for one of my own folders, back to its real path (the
+    /// owner opening their own folder's link); None when it isn't one of mine.
+    fn own_folder_of_link(&self, path: &str) -> Option<String> {
+        let id = path.strip_prefix('~')?.split('/').next()?;
+        let rest: Vec<&str> = path.split('/').skip(2).collect();
+        let f = self.folders.iter().find(|f| !f.id.is_empty() && f.id == id && !f.path.starts_with('~'))?;
+        Some(if rest.is_empty() { f.path.clone() } else { format!("{}/{}", f.path, rest.join("/")) })
     }
 
     fn folder(&self, path: &str) -> Option<&FolderRow> {
@@ -1264,6 +1324,10 @@ impl Home {
 
     /// Shows a folder in the right place: mine, shared with me, or (the server's owner) anyone's.
     fn go_folder(&mut self, path: &str) {
+        // Card 252: a folder link names the folder by its id; my own folder opens where it is.
+        let real =
+            if path.starts_with('~') && !self.shared_folders.iter().any(|top| under(path, top)) { self.own_folder_of_link(path) } else { None };
+        let path = real.as_deref().unwrap_or(path);
         let v = if !self.accounts || (self.mine_root().is_some_and(|root| under(path, root)) && self.drive_path(path)) {
             View::Mine(path.to_string())
         } else if self.shared_folders.iter().any(|top| under(path, top)) {
@@ -1821,10 +1885,6 @@ impl Home {
             }
             #[cfg(target_arch = "wasm32")]
             appurl::listen_for_history(ctx);
-            if self.store.start_templates() {
-                let folder = self.open_dir.clone().unwrap_or_else(|| self.space.clone());
-                templates::open(ctx, &folder);
-            }
             self.start_new(ctx);
             self.photos.boot(&self.store);
             self.refresh(ctx);
@@ -1861,6 +1921,7 @@ impl Home {
         self.follow_notes_history(ctx);
         self.ask_text_matches(ctx);
         self.lazy_tick(ctx);
+        self.folder_watch_tick(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
@@ -1886,8 +1947,8 @@ impl Home {
                 Reply::Refresh => self.refresh(ctx),
                 Reply::Uploaded(id, r) => self.uploads.answer(id, r, ctx.input(|i| i.time)),
                 Reply::UploadFiles(files) => {
-                    for (folder, name, bytes) in files {
-                        self.uploads.add(&folder, name, bytes, false);
+                    for (folder, name, bytes, modified) in files {
+                        self.uploads.add(&folder, name, bytes, modified, false);
                     }
                     ctx.request_repaint();
                 }
@@ -1898,7 +1959,7 @@ impl Home {
                         self.photos.list(ctx, &self.store, &f);
                     }
                 }
-                Reply::Made(made) => self.new_made(made),
+                Reply::Made(token, made) => self.new_made(&token, made),
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
@@ -2054,15 +2115,24 @@ impl Home {
         if self.uploads.take_saved() {
             self.refresh(ctx);
         }
+        // Resume after a reload: the same files picked again carry on from the server's offset
+        // (only in their own folder, with the same name + size + modified date; card 193 Q2).
+        if self.uploads.take_want_pick()
+            && let Some(folder) = self.here().or_else(|| self.mine_root().map(str::to_string))
+        {
+            self.upload_files_to(ctx, &folder);
+        }
     }
 
     /// Files dropped on the page or picked with Upload: saved into the folder shown, any type,
-    /// under their own name (`as_is`: photo.jpg stays photo.jpg).
-    pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>) {
+    /// under their own name (`as_is`: photo.jpg stays photo.jpg). `modified` (ms; 0 = unknown) is
+    /// the file's own last-modified time, handed over with its bytes (card 193 S4 data review 3):
+    /// a refused file's date goes with it, never to a later file.
+    pub fn upload(&mut self, ctx: &egui::Context, name: String, bytes: Vec<u8>, modified: u64) {
         if self.photos.alb.tab.folder_grid()
             && let Some(folder) = self.photo_folder()
         {
-            self.photos.upload_add(&folder, name, bytes);
+            self.photos.upload_add(&folder, name, bytes, modified);
             ctx.request_repaint();
             return;
         }
@@ -2075,7 +2145,7 @@ impl Home {
             self.error = Some("My files is unavailable.".into());
             return;
         };
-        self.uploads.add(&folder, name, bytes, false);
+        self.uploads.add(&folder, name, bytes, modified, false);
         ctx.request_repaint();
     }
 
@@ -2183,7 +2253,6 @@ impl Home {
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.commands_ui(&ctx);
-        self.templates_ui(&ctx);
         self.new_popup_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
@@ -2440,7 +2509,7 @@ impl Home {
     /// How a folder is called on screen: someone's own folder by their name.
     fn folder_label(&self, path: &str) -> String {
         if self.accounts && !path.contains('/') {
-            let p = self.person(path);
+            let p = self.person(&self.owner_of(path));
             return if p == "me" { "My files".into() } else { p };
         }
         name_of(path).to_string()
@@ -2608,7 +2677,7 @@ mod info_save_keeps_viewer_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }
@@ -2967,7 +3036,7 @@ mod kanban_home_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }
@@ -3150,7 +3219,7 @@ mod start_in_the_asked_app_tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }

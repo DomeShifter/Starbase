@@ -654,7 +654,7 @@ pub(super) fn ui(pm: &mut PhotoMode, ctx: &egui::Context, store: &Backend) -> bo
                         #[cfg(target_arch = "wasm32")]
                         {
                             let name = pm.pics.get(v.index()).map(|p| p.name.clone()).unwrap_or_default();
-                            crate::share::share_item(ctx, false, &id, &name);
+                            crate::share::share_item(ctx, false, &id, "", &name);
                         }
                     }
                 }
