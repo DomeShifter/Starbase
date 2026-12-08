@@ -271,7 +271,10 @@ async fn renaming_the_photos_folder_keeps_it_in_photos_with_its_names() {
     assert!(g.status < 300, "{}", g.json);
     service(&app.store).unwrap().scan(&[("ada/Photos".to_string(), true)]);
     assert_eq!(picks(&app, "ada").await, (vec!["ada/Photos".to_string()], vec!["ada/Photos".to_string()]), "the pick and the switch follow");
-    assert_eq!(picks(&app, "bob").await.0, ["ada/Photos"], "bob's listing of it follows too");
+    // Read from bob's saved settings: his answer no longer names ada's path (card 252: it isn't
+    // shared with him in this fixture, so the server shows him a blank, not "ada/Photos").
+    let bob = crate::spaces::prefs(&app.store, "bob");
+    assert_eq!(bob["library_paths"]["photos"][0]["path"], "ada/Photos", "bob's listing of it follows too");
     assert_eq!(names(&app, "ada").await, ["Sally"], "renamed library folder: still named");
     assert_eq!(shown(&app, "ada").await, 1);
     assert_eq!(rows_of_x(&app), ["ada/Photos/Trip/x.jpg"]);

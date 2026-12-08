@@ -29,6 +29,7 @@ mod docx_comments;
 mod findpath;
 mod grammar;
 mod guard;
+mod hidepath;
 mod imports;
 mod linkpreview;
 mod listcache;
@@ -1672,7 +1673,10 @@ async fn gate(
                     // Activity: anyone who can see the file may read what happened to it.
                     (["activity"], "GET") => {
                         need(role, Role::View)?;
-                        return Err(send_json(&activity::list(store, id), 200));
+                        // Card 252: a folder it was moved to that this person can't see is not named.
+                        let mut all = activity::list(store, id);
+                        activity::hide_moves(&mut all, |f| hidepath::shown_folder(store, Some(&me), f));
+                        return Err(send_json(&all, 200));
                     }
                     (["sharing"], "GET") => {
                         need(role, Role::View)?;
@@ -2780,6 +2784,98 @@ async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) 
 /// Every request but the live WebSocket. Whatever can change the Drive's file list tells the
 /// list cache once it is done (listcache.rs).
 async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
+    // Card 252: someone who was shared a folder or file never sees the owner's folders above it.
+    // Card 252 (fail closed): when the stand-ins can't be worked out or the request can't be
+    // read, the answer is an error, never an unhidden one.
+    let (req, aliases) = match hide_paths_in(&app, req).await {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let out = handle_paths(State(app), req).await;
+    match aliases {
+        Some(a) => hide_paths_out(a, out).await,
+        None => out,
+    }
+}
+
+/// Card 252: who is asking, and (when they are not the server's owner and something is shared
+/// with them) the stand-ins for the shared items' real paths; the request with every stand-in
+/// it carries swapped back to the real path (hidepath.rs).
+async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Arc<hidepath::Aliases>>), Response<Body>> {
+    if !app.auth || !req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/api/public/") {
+        return Ok((req, None));
+    }
+    let a2 = app.clone();
+    let headers = req.headers().clone();
+    let aliases = tokio::task::spawn_blocking(move || current_user(&a2, &headers).and_then(|u| hidepath::Aliases::for_user(&a2.store, &u)))
+        .await
+        .map_err(|_| error(500, "server error"))?;
+    let Some(aliases) = aliases else { return Ok((req, None)) };
+    let (mut parts, body) = req.into_parts();
+    if let Some(uri) = aliases.inbound_uri(&parts.uri) {
+        parts.uri = uri;
+    }
+    let json = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("json"));
+    let small =
+        parts.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n <= 4 << 20);
+    let body = if json && small {
+        match axum::body::to_bytes(body, 4 << 20).await {
+            Ok(b) => match aliases.inbound_json(&b) {
+                Some(nb) => {
+                    parts.headers.insert(header::CONTENT_LENGTH, nb.len().into());
+                    Body::from(nb)
+                }
+                None => Body::from(b),
+            },
+            Err(_) => return Err(error(400, "the request couldn't be read")),
+        }
+    } else {
+        body
+    };
+    Ok((Request::from_parts(parts, body), Some(Arc::new(aliases))))
+}
+
+/// Card 252: an answer to someone shared a folder or file: the real paths of what was shared
+/// with them swapped for their stand-ins, in JSON and text answers and in the download name.
+async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -> Response<Body> {
+    let (mut parts, body) = resp.into_parts();
+    for name in [header::CONTENT_DISPOSITION, header::LOCATION] {
+        if let Some(v) = parts.headers.get(&name).and_then(|v| v.to_str().ok()).map(str::to_string)
+            && let Some(nv) = aliases.outbound_text(&v)
+            && let Ok(h) = header::HeaderValue::from_str(&nv)
+        {
+            parts.headers.insert(name, h);
+        }
+    }
+    // A file's own folder (read by the apps with the file).
+    if let Some(v) = parts.headers.get("x-folder").and_then(|v| v.to_str().ok())
+        && let Ok(folder) = serde_json::from_str::<String>(v)
+        && let Some(shown) = aliases.shown_path(&folder)
+        && let Ok(h) = header::HeaderValue::from_str(&json_ascii(&shown))
+    {
+        parts.headers.insert("x-folder", h);
+    }
+    let kind = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    // Only JSON answers carry paths in fields; text answers (file previews) are the file's own
+    // content and are sent as they are.
+    if !kind.contains("json") || parts.headers.contains_key(header::CONTENT_ENCODING) || parts.status == axum::http::StatusCode::SWITCHING_PROTOCOLS {
+        return Response::from_parts(parts, body);
+    }
+    let Ok(b) = axum::body::to_bytes(body, usize::MAX).await else {
+        return error(500, "server error");
+    };
+    match tokio::task::spawn_blocking(move || aliases.outbound(&b).map(Bytes::from).unwrap_or(b)).await {
+        Ok(nb) => {
+            if parts.headers.contains_key(header::CONTENT_LENGTH) {
+                parts.headers.insert(header::CONTENT_LENGTH, nb.len().into());
+            }
+            Response::from_parts(parts, Body::from(nb))
+        }
+        Err(_) => error(500, "server error"),
+    }
+}
+
+async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body> {
     // A new file from the "New" popup (card 293): made through the upload path below.
     if req.method() == Method::POST && req.uri().path() == "/api/new" {
         return newfile::handle(app, req).await;
@@ -4355,7 +4451,10 @@ mod tests {
         assert!(l.json["files"].as_array().unwrap().iter().any(|f| f["id"] == id.as_str() && f["name"] == "Plan.csv"));
         assert_eq!(l.json["folder_info"][&team]["role"], "owner");
         let l = send(&app, &ip, "GET", "/api/files", &vic, &[], vec![]).await;
-        assert_eq!(l.json["folder_info"][&team]["role"], "view", "{:?}", l.json["folder_info"]);
+        // Card 252: vic sees the shared folder under its stand-in, never the owner's path.
+        let shown = l.json["shared"]["folders"][0].as_str().unwrap_or_default().to_string();
+        assert!(shown.starts_with('~') && shown.ends_with("/Team"), "{shown}");
+        assert_eq!(l.json["folder_info"][&shown]["role"], "view", "{:?}", l.json["folder_info"]);
     }
 
     /// Card #124 (A1): a Kanban board is saved as a whole-file PUT. Someone who may only view the

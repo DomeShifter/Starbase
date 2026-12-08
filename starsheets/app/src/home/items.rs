@@ -751,7 +751,7 @@ impl Home {
             && let Some(top) = share_top.as_ref()
         {
             #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), true, top, &self.folder_label(top));
+            crate::share::share_item(ui.ctx(), true, top, &self.folder_link(top), &self.folder_label(top));
             #[cfg(not(target_arch = "wasm32"))]
             let _ = top;
         }
@@ -1154,13 +1154,16 @@ impl Home {
             return;
         }
         let Some(to) = self.moving_to(&path) else { return };
-        let words = format!("Moving to {}", self.folder_label(to));
+        // Card 252: a move out of a folder shared with me arrives with no destination (the
+        // server never shows a folder I can't reach), so say only that it is leaving.
+        let where_to = if to.is_empty() { "out of the shared folder".to_string() } else { format!("to {}", self.folder_label(to)) };
+        let words = format!("Moving {where_to}");
         let r = resp.rect;
         let p = ui.painter();
         p.rect_filled(r, 12, theme::drive_surface().gamma_multiply(0.55));
         let g = one_line(p, words.clone(), 12.0, theme::text_dim(), (r.width() / 2.0).max(60.0));
         p.galley(egui::pos2(r.right() - 12.0 - g.size().x, r.bottom() - 6.0 - g.size().y), g, theme::text_dim());
-        let label = format!("{}, moving to {}", name_of(&path), self.folder_label(to));
+        let label = format!("{}, moving {where_to}", name_of(&path));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     }
 
@@ -1757,7 +1760,7 @@ impl Home {
                     Item::File(id) => (false, id.clone()),
                 };
                 #[cfg(target_arch = "wasm32")]
-                crate::share::share_item(ctx, folder, &key, &self.label_of(&first));
+                crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &self.label_of(&first));
                 #[cfg(not(target_arch = "wasm32"))]
                 let _ = (folder, key);
             }
