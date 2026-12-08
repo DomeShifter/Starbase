@@ -1861,7 +1861,7 @@ pub(crate) mod tests {
         assert!(!text.contains("Apply"));
         // Let it check again a few times: still no reload, no second message, no copy file.
         std::thread::sleep(Duration::from_millis(900));
-        let all: Vec<_> = std::iter::from_fn(|| a.rx.try_recv().ok()).collect();
+        let all: Vec<ToClient> = std::iter::from_fn(|| a.rx.try_recv().ok()).map(|m| serde_json::from_str(&m).unwrap()).collect();
         assert!(!all.iter().any(|m| matches!(m, ToClient::Reset { .. } | ToClient::Message { .. })), "nothing reloaded or repeated");
         let leftovers = |d: &std::path::Path| -> Vec<String> {
             std::fs::read_dir(d)
