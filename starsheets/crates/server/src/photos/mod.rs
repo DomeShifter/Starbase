@@ -1124,15 +1124,26 @@ impl Photos {
             || libraries.values().any(|roots| crate::mounts::photo_allows(Some(roots), path))
     }
 
-    /// Every account's Photos library now (account → its folders); empty without spaces.
+    /// Every account's Photos library now (account → its folders), plus the folders shared by
+    /// name; empty without spaces.
     fn libraries(&self) -> HashMap<String, Vec<crate::mounts::Root>> {
         if !self.store.spaces {
             return HashMap::new();
         }
-        crate::auth::users(&self.store)
+        let mut out: HashMap<String, Vec<crate::mounts::Root>> = crate::auth::users(&self.store)
             .into_iter()
             .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
-            .collect()
+            .collect();
+        // A folder shared by name is read for the people it is shared with, whatever its owner's
+        // own Photos picks (card 292: the owner's "Only these folders" left a shared folder out,
+        // so it was never read and its viewer saw 0 pictures). Still only while Photos is on for
+        // it (a viewer opening it turns that on); the owner's own Library keeps following the
+        // picks, as it checks them itself. The key is no account name (names never hold a NUL).
+        let shared: Vec<_> = crate::sharing::folders_shared_by_name(&self.store).into_iter().map(crate::mounts::Root::Available).collect();
+        if !shared.is_empty() {
+            out.insert("\u{0}shared".into(), shared);
+        }
+        out
     }
 
     /// Whether Photos shows a picture at a path (card 275): Photos is on for it and it sits in

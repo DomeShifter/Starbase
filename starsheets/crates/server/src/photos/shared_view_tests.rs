@@ -87,15 +87,28 @@ async fn viewer_lists(owner_on: bool) {
 /// opened it in Photos and saw "0 pictures". The same for a normal account, as a control.
 #[tokio::test]
 async fn the_server_owner_sees_a_folder_shared_with_them_as_view() {
-    receiver_sees("boss").await;
+    receiver_sees("boss", false).await;
 }
 
 #[tokio::test]
 async fn a_normal_account_sees_a_folder_shared_with_them_as_view() {
-    receiver_sees("bob").await;
+    receiver_sees("bob", false).await;
 }
 
-async fn receiver_sees(who: &str) {
+/// Card 292, the real cause: the SHARER keeps Photos to "Only these folders" (Settings >
+/// Folders) without the shared folder. Their picks shape only their own Library; the receiver
+/// still sees the folder's pictures (the scanner used to skip a folder outside every library).
+#[tokio::test]
+async fn a_receiver_sees_a_shared_folder_outside_the_sharers_photo_picks() {
+    receiver_sees("bob", true).await;
+}
+
+#[tokio::test]
+async fn the_server_owner_sees_a_shared_folder_outside_the_sharers_photo_picks() {
+    receiver_sees("boss", true).await;
+}
+
+async fn receiver_sees(who: &str, sharer_picks: bool) {
     use crate::sharing::{self, Item};
     let root = tmp(&format!("shared-292-{who}"));
     let s = Store { root: root.clone(), keep: 3, spaces: true };
@@ -105,6 +118,8 @@ async fn receiver_sees(who: &str) {
     let p = "ann/Duplicates test/PXL_2-edited.jpg";
     std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
     std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
+    std::fs::create_dir_all(s.full("ann/Holiday")).unwrap();
+    std::fs::write(s.full("ann/Holiday/beach.jpg"), jpeg(&halves(40, 60))).unwrap();
     let _ = s.synced_index().unwrap();
     let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Duplicates test").unwrap().0.clone();
     sharing::update(&s, Item::Folder(&id), "ann/Duplicates test", &json!({"people": {who: "view"}}), sharing::Role::Owner).unwrap();
@@ -119,6 +134,15 @@ async fn receiver_sees(who: &str) {
         imports: Default::default(),
         oidc: None,
     });
+    if sharer_picks {
+        // Through the Settings routes, as the app does: Photos looks only in ann/Holiday.
+        let r = send(&app, "POST", "/api/library-paths/photos-mode", Some("ann"), &[], &json!({"mode": "only"}).to_string()).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let r = send(&app, "POST", "/api/library-paths/photos-only", Some("ann"), &[], &json!({"path": "ann/Holiday"}).to_string()).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let ann = auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
+        assert!(!crate::mounts::photo_allows(crate::mounts::photo_scope(&app.store, &ann).as_deref(), p), "ann's picks leave the shared folder out");
+    }
     // The app opens a shared folder by its id (the side menu's "Shared with me" row).
     let url = format!("/api/photos?folder_id={id}");
     let t = Instant::now();
@@ -146,6 +170,11 @@ async fn receiver_sees(who: &str) {
     assert!(c["folders"].as_object().is_some_and(|m| m.values().any(|v| v.as_u64() == Some(1))), "{who}: side-menu count: {c}");
     let g = get(&app, "/api/photos?all=1", Some(who), &[]).await;
     assert!(g.json.to_string().contains("PXL_2-edited.jpg"), "{who}: library: {}", g.json);
+    if sharer_picks {
+        // Ann's own Library still follows her picks: the shared folder is not in it.
+        let g = get(&app, "/api/photos?all=1", Some("ann"), &[]).await;
+        assert!(!g.json.to_string().contains("PXL_2-edited.jpg"), "ann's library follows her picks: {}", g.json);
+    }
 }
 
 /// Card 252: Photos for a folder reached only by its link (`lib.shown`, each photo's `folder` and
