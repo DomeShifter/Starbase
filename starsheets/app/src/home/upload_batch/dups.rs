@@ -22,6 +22,7 @@ const ASK_AT_MOST: usize = 1000;
 /// Most skipped files listed by name; the rest are counted.
 pub(super) const LISTED: usize = 20;
 
+#[cfg(test)]
 pub(super) fn sha256_hex(b: &[u8]) -> String {
     hex(&Sha256::digest(b))
 }
