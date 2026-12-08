@@ -5487,6 +5487,41 @@ mod tests {
         assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
     }
 
+    /// Card 177: when a big move job ends, everyone's kept file list is dropped. The owner (who
+    /// sees every account's files) lists while ann's move job runs and again the moment it is
+    /// done: the second list shows the new place, not the old one kept for a few seconds.
+    #[tokio::test]
+    async fn a_move_job_ending_drops_everyones_kept_file_list() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let mut ids = Vec::new();
+        for i in 0..1500 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=m{i:04}.txt&as_is=1"), &ann, &[], b"m".to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let made = send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await;
+        assert!(made.status < 300, "{}", made.json);
+        let in_box = |g: &Got| g.json["files"].as_array().unwrap().iter().filter(|f| f["folder"] == "ann/Box").count();
+        assert_eq!(in_box(&send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await), 0);
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &ann, json!({"op": "move", "ids": ids, "folder": "ann/Box"})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let mut last = Value::Null;
+        for _ in 0..3000 {
+            // The owner keeps listing: each answer is kept for a few seconds.
+            send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+            last = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &ann, &[], vec![]).await.json;
+            if last["state"] != json!("running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert_eq!(last["state"], json!("done"), "{last}");
+        let after = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+        assert_eq!(in_box(&after), 1500, "the owner's list shows the new place at once");
+    }
+
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
     #[tokio::test]
     async fn a_batch_bins_what_it_may_and_refuses_the_rest_alone() {
