@@ -1017,10 +1017,9 @@ mod http {
         assert_eq!(get(&app, "/api/photos?folder=ann/Private", Some("bob"), &[]).await.status, 403);
         assert_eq!(ask(&app, "POST", "/api/photos/disable?folder=ann/Trip", Some("bob"), &[]).await.status, 403);
 
-        // Everything (all=1): the pictures I may see wherever they are, read ones only; never
-        // another person's (Bob sees what is shared with him (Trip and the folder inside), not Private).
-        // "Read ones only": the background reader must have finished all three first (c.png, in the folder
-        // inside, may still be waiting), else Bob's list is missing a picture he may see.
+        // Everything (all=1): my own library only. Bob has no Photos folders of his own, and what
+        // Ann shared with him (Trip and the folder inside) shows in that folder, not here (card 292).
+        // All three are read first, so the empty list can't be "not read yet".
         let svc = service(&app.store).expect("Photos is on");
         for p in ["ann/Trip/a.jpg", "ann/Trip/b.jpg", "ann/Trip/Day 2/c.png"] {
             assert!(svc.wait_for(p, Duration::from_secs(20)), "{p} read");
@@ -1028,7 +1027,8 @@ mod http {
         let names_of =
             |g: &Got| -> Vec<String> { g.json["photos"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap().to_string()).collect() };
         let g = get(&app, "/api/photos?all=1&sort=name", Some("bob"), &[]).await;
-        assert_eq!((g.status, names_of(&g)), (200, ["a.jpg", "b.jpg", "c.png"].map(String::from).to_vec()), "{}", g.json);
+        // Card 292 (James, card 316): shared pictures show only in their folder, never in All photos.
+        assert_eq!((g.status, names_of(&g)), (200, Vec::<String>::new()), "{}", g.json);
         assert_eq!((g.json["all"].as_bool(), g.json["can_enable"].as_bool()), (Some(true), Some(false)));
         let g = get(&app, "/api/photos?all=1&sort=name&desc=1", Some("ann"), &[]).await;
         let n = names_of(&g);

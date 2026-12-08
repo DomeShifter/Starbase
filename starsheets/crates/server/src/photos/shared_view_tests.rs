@@ -402,7 +402,8 @@ async fn owner_unchanged(picks: bool) {
     // Un-shared: the share's switch goes, its pictures are forgotten, Ann's own switches stay.
     share(json!({"bob": "remove"})).await;
     let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(10) && svc.covers("ann/Late share") {
+    // The switch goes first (so nothing new is read there), then its pictures: wait for both.
+    while t.elapsed() < Duration::from_secs(10) && (svc.covers("ann/Late share") || !svc.rows("ann/Late share", true).is_empty()) {
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     assert!(!svc.covers("ann/Late share"), "the share's switch is gone");

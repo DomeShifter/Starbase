@@ -386,14 +386,11 @@ pub(super) struct Library {
 pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
     let mut lib = Library::default();
     let mut seen: HashMap<String, Option<bool>> = HashMap::new();
-    // Card 292: what others shared with me, and folders on only for a share, stay out.
-    let share_only = service(&a.store).map(|s| s.share_only());
     for (id, p) in &acc.file_paths {
         let parent = store::parent_of(p);
         let ok = *seen.entry(parent.clone()).or_insert_with(|| {
             let role = acc.folder_role(&parent);
-            let mine = acc.photo_in_library(&a.store, &parent) && !share_only.as_ref().is_some_and(|f| f(&parent));
-            (role >= sharing::Role::View && acc.folder_listed(&parent) && mine).then_some(role >= sharing::Role::Edit)
+            (role >= sharing::Role::View && acc.folder_listed(&parent) && acc.photo_allowed(&a.store, &parent)).then_some(role >= sharing::Role::Edit)
         });
         let Some(edit) = ok else { continue };
         lib.ids.insert(p.clone(), id.clone());
