@@ -9,11 +9,16 @@ impl Home {
         if let Some(why) = self.load_failed.clone() {
             self.empty_kind = Some("error");
             let icon = crate::icons::icon_in("cloud_off", theme::look().dim);
+            let title = if self.view == Some(View::Shared(None)) {
+                "Couldn\u{2019}t load what\u{2019}s shared with you"
+            } else {
+                "Couldn\u{2019}t load your files"
+            };
             let page = starbase_design::ui::error_page(
                 ui,
                 theme::look(),
                 icon,
-                "Couldn\u{2019}t load your files",
+                title,
                 &format!("{} Check your connection, then try again.", sentence(&why)),
                 None,
             );
@@ -28,7 +33,10 @@ impl Home {
         }
         if self.loading {
             self.empty_kind = None;
-            loading_page(ui);
+            loading_page(
+                ui,
+                if self.view == Some(View::Shared(None)) { "Loading what\u{2019}s shared with you\u{2026}" } else { "Loading your files\u{2026}" },
+            );
             return;
         }
         // Card 170 frame 7: a server folder that doesn't answer (not a missing one) says so, with
@@ -64,7 +72,7 @@ impl Home {
                 // missing: it says Loading until the read answers (then the folder, or "Can't reach").
                 _ if a_folder && self.shown_state().1 == crate::foldertree::Load::Loading => {
                     self.empty_kind = Some("loading");
-                    loading_page(ui);
+                    loading_page(ui, "Loading your files\u{2026}");
                     return;
                 }
                 _ if a_folder && folder_missing(&self.view, |p| self.folder(p).is_some()) => (
@@ -75,9 +83,12 @@ impl Home {
                 ),
                 Some(View::Recent) => ("recent", "history", "No recent files", "Files you open show here."),
                 Some(View::Starred) => ("starred", "star", "Nothing starred yet", "Right-click a file or folder and choose Star to keep it here."),
-                Some(View::Shared(None)) => {
-                    ("shared", "folder_shared", "Nothing shared with you yet", "When someone shares a file or folder with you, it shows here.")
-                }
+                Some(View::Shared(None)) => (
+                    "shared",
+                    "folder_shared",
+                    "Nothing is shared with you yet",
+                    "When someone shares a folder, file or album with you, it shows here.",
+                ),
                 Some(View::Kind(_)) => ("kind", "description", "None yet", "Use the New button above to make one."),
                 // Include subfolders on and nothing below either (card 250: the count says 0 items too).
                 _ if a_folder && self.subfolders_on() => ("folder", "folder_open", SUBFOLDERS_EMPTY, ""),
@@ -154,7 +165,25 @@ impl Home {
                 self.empty_kind = None;
             }
             let order = self.shown(&folders, &files);
-            if (self.list || self.view == Some(View::Storage)) && !order.is_empty() {
+            // Shared with me (card 316): always FOLDERS then FILES, whatever the list/card choice.
+            let sections = self.view == Some(View::Shared(None)) && !searching;
+            if sections {
+                if !folders.is_empty() {
+                    house::section_caps(ui, "FOLDERS");
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(house::M, house::M);
+                        for f in &folders {
+                            self.folder_chip(ui, f, &mut clicked_item);
+                        }
+                    });
+                    ui.add_space(house::XL);
+                }
+                if !files.is_empty() {
+                    house::section_caps(ui, "FILES");
+                    let typing = self.typing_at(&files.iter().map(|f| Item::File(f.id.clone())).collect::<Vec<_>>());
+                    self.tile_grid(ui, fit, files.len(), typing, |h, ui, i| h.file_card(ui, &ctx, &files[i], &mut clicked_item));
+                }
+            } else if (self.list || self.view == Some(View::Storage)) && !order.is_empty() {
                 self.list_ui(ui, &order, &mut clicked_item);
             } else if self.mixed && !matches!(self.view, Some(View::Recent | View::Storage)) {
                 // Folders mixed in with files: everything as cards, in the sort's order.
@@ -1480,8 +1509,8 @@ pub(super) fn unreachable_line(name: &str) -> String {
 /// folder that was moved, deleted or unshared): the empty page then says so and offers no
 /// Upload or New folder, which would go nowhere. A space's own top ("ada") is never missing.
 /// Drive's loading page: the house grey rows while files are read (whole list or one server folder).
-fn loading_page(ui: &mut Ui) {
-    for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, "Loading your files\u{2026}") {
+fn loading_page(ui: &mut Ui, text: &str) {
+    for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, text) {
         house::target(ui.ctx(), &n, r);
     }
 }

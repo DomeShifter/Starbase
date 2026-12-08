@@ -199,6 +199,12 @@ impl Home {
                 house::target(&ctx, &format!("drive:{key}"), r);
             }
         }
+        // The old "Shared with me" view row's names now find the heading row (card 316).
+        if let Some(r) = house::target_rect(&ctx, "drive:tree:row:h:shared") {
+            for name in ["Shared with me", "drive:shared", "drive:menu:view:shared"] {
+                house::target(&ctx, name, r);
+            }
+        }
         if let Some(r) = house::target_rect(&ctx, "drive:menu:storage") {
             house::target(&ctx, "Storage", r);
         }
@@ -282,7 +288,7 @@ impl Home {
         let starred = (self.files.iter().filter(|f| f.starred).count() + self.folders.iter().filter(|f| f.starred).count()) as u64;
         let mut v = vec![("recent", "Recent", "schedule", None), ("starred", "Starred", "star", (starred > 0).then_some(starred))];
         if self.accounts {
-            v.push(("shared", "Shared with me", "folder_shared", (!self.shared_folders.is_empty()).then_some(self.shared_folders.len() as u64)));
+            // Shared with me is the heading in the tree above (card 316), not a view row.
             let sharing =
                 (self.folders.iter().filter(|f| f.sharing.is_some()).count() + self.files.iter().filter(|f| f.sharing.is_some()).count()) as u64;
             v.push(("sharing", "Sharing", "group", (sharing > 0).then_some(sharing)));
@@ -439,7 +445,8 @@ impl Home {
                 count: count(t),
                 load: self.load_of("s", t),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        let shared_len = shared.len();
         let mut spaces: Vec<(String, String)> = self
             .folders
             .iter()
@@ -463,7 +470,8 @@ impl Home {
         };
         out.extend(foldertree::sources::source_nodes(&foldertree::sources::Sources {
             shared,
-            shared_extra: 0,
+            // The heading counts what its page lists: shared folders (added ones too) and single files.
+            shared_extra: (self.shared_folders.len() - shared_len) as u64 + self.shared_files.len() as u64,
             drives: None,
             spaces,
             me: &self.space,
@@ -497,7 +505,6 @@ pub(super) fn drive_view_key(v: &View) -> Option<&'static str> {
     Some(match v {
         View::Recent => "recent",
         View::Starred => "starred",
-        View::Shared(None) => "shared",
         View::Sharing => "sharing",
         View::Bin => "bin",
         View::Storage => "storage",
@@ -782,7 +789,7 @@ pub(in crate::home) mod tests {
         assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "sam · Can view")), "{notes}");
         assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "All accounts")), "{notes}");
         assert!(t.lines().contains(&foldertree::Line::Gap));
-        assert_eq!(t.menu.views, ["recent", "starred", "shared", "sharing", "bin"]);
+        assert_eq!(t.menu.views, ["recent", "starred", "sharing", "bin"]);
         assert!(t.menu.storage);
         assert!(t.menu.views_in_sight, "views and Storage fit at 1280x800");
         for target in [
