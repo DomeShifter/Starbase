@@ -1514,10 +1514,12 @@ impl Room {
 /// anything someone wrote into it meanwhile is theirs and stays.
 pub(crate) fn remove_if_still_ours(path: &std::path::Path, claimed_ino: Option<u64>) {
     use std::os::unix::fs::MetadataExt;
-    if let (Ok(m), Some(ino)) = (std::fs::symlink_metadata(path), claimed_ino) {
-        if m.is_file() && m.len() == 0 && m.ino() == ino {
-            let _ = std::fs::remove_file(path);
-        }
+    if let (Ok(m), Some(ino)) = (std::fs::symlink_metadata(path), claimed_ino)
+        && m.is_file()
+        && m.len() == 0
+        && m.ino() == ino
+    {
+        let _ = std::fs::remove_file(path);
     }
 }
 
