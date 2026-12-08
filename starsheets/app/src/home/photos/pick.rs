@@ -279,6 +279,11 @@ impl PhotoMode {
     }
 
     pub(super) fn select_all(&mut self) {
+        // Only the first page is here: select everything once the whole list has landed.
+        if self.partial {
+            self.select_all_pending = true;
+            return;
+        }
         self.alb.selected = self.pics.iter().map(|p| p.id.clone()).collect();
     }
 

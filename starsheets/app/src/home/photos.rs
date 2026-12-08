@@ -525,6 +525,8 @@ pub(super) struct PhotoMode {
     full_url: String,
     /// The rows on screen are the first page only: the whole list is on its way (or failed).
     pub(super) partial: bool,
+    /// Select all was asked while only the first page was shown: done when the whole list lands.
+    pub(super) select_all_pending: bool,
     /// The tree's counts are asked at this time, or sooner once 50 previews are in (None: not due).
     counts_due: Option<f64>,
     /// After the whole list replaces the first page: this picture goes back to the same place on
@@ -661,6 +663,7 @@ impl Default for PhotoMode {
             want_first: true,
             full_url: String::new(),
             partial: false,
+            select_all_pending: false,
             counts_due: None,
             anchor: None,
             up: Default::default(),
@@ -815,6 +818,7 @@ impl PhotoMode {
         self.folder = None;
         self.want_first = true;
         self.partial = false;
+        self.select_all_pending = false;
         self.counts_due = None;
         self.anchor = None;
         self.below = empty::Below::default();
@@ -965,6 +969,15 @@ impl PhotoMode {
                 Self::push(&inbox, &ctx2, g);
             }),
         );
+    }
+
+    /// The viewer follows its picture by id after the list was replaced (card 312 S3).
+    fn keep_viewer_on(&mut self, open: Option<String>) {
+        let (Some(id), Some(_)) = (open, self.viewer.as_ref()) else { return };
+        match self.pics.iter().position(|p| p.id == id) {
+            Some(i) => self.viewer = Some(Viewer::new(i, self.pics.len())),
+            None => self.viewer = None,
+        }
     }
 
     /// The first page of a listing (card 312 S3): shown at once, the whole list follows.
@@ -1292,11 +1305,20 @@ impl PhotoMode {
                                 self.list_rest(ctx, store, request);
                             }
                             Ok(v) => {
-                                if self.partial {
+                                let was_partial = self.partial;
+                                if was_partial {
                                     self.anchor = self.top_left();
                                 }
+                                // The open picture stays open by id when the whole list lands.
+                                let open = self.viewer.as_ref().and_then(|w| w.order.get(w.pos).and_then(|&i| self.pics.get(i)).map(|p| p.id.clone()));
                                 self.partial = false;
                                 self.take_list(&v);
+                                if was_partial {
+                                    self.keep_viewer_on(open);
+                                    if std::mem::take(&mut self.select_all_pending) {
+                                        self.select_all();
+                                    }
+                                }
                                 self.look_below(ctx, store);
                             }
                             Err(e) => {
