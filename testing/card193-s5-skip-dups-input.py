@@ -60,19 +60,9 @@ def run(b, base):
         if not s.wait_for(lambda: "photos:tile:1" in tg(s), secs=90):
             raise CheckError("the 2 held pictures never showed as tiles (not indexed)")
         time.sleep(5)  # the index has their fingerprints
-        names = [k for k in tg(s) if "new" in k.lower() or "upload" in k.lower()]
-        print("targets:", names, flush=True)
-        if not names:
-            raise CheckError("no New/Upload control among the targets")
         with s.pg.expect_file_chooser(timeout=20000) as fc:
-            s.click_text(names[0]); time.sleep(0.8)
-            if not any(k for k in tg(s) if "upload" in k.lower() and k != names[0]):
-                pass
-            for t in ("Upload photos", "Upload"):
-                try:
-                    s.click_text(t); break
-                except Exception:
-                    continue
+            s.click("photos:menu:upload"); time.sleep(0.8)
+            s.click("photos:upload:files")
         fc.value.set_files(copies + new)
         ok = s.wait_text("2 of these are already in your library", secs=40)
         s.shot(f"c193-{b}-card")
