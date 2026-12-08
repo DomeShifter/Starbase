@@ -708,6 +708,13 @@ impl Photos {
         self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| inside(path, f))
     }
 
+    /// Whether a switch someone made themselves covers `path` (card 292): a switch made only
+    /// for a share doesn't count, so an owner's own pick or "all of My files" still switches the
+    /// folder on for her (taking the share's switch over) and her own view is as without the share.
+    pub fn covers_own(&self, path: &str) -> bool {
+        self.covers(path) && !self.share_only()(path)
+    }
+
     /// A folder Photos is switched on for (or one above it) was renamed or moved (card 275):
     /// the switch follows it, so Photos stays on for it under the new name.
     fn folder_renamed(&self, from: &str, to: &str) {
@@ -745,7 +752,7 @@ impl Photos {
     /// enabled folder in their space), Photos is switched on for it as [`index::SHARE_ON`], so
     /// its pictures are read for them at once (whatever its owner's own picks). The owner's
     /// library leaves those pictures out ([`Photos::share_only`]), and nobody's settings change.
-    /// Nobody left with Photos on (the share removed): that switch is dropped and its pictures
+    /// The share removed (nobody left it names): that switch is dropped and its pictures
     /// forgotten, unless another switch covers them. It only acts on the stored state, so any
     /// caller (even a viewer's sharing POST that changes nothing) can only redo the same.
     pub fn share_changed(&self, id: &str, folder: &str) {
@@ -762,11 +769,13 @@ impl Photos {
         };
         let on = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let wanted = people.iter().any(|u| on.iter().any(|f| crate::store::space_of(f) == u));
-        if !wanted {
+        if people.is_empty() {
+            // The share ended: its switch goes. Still shared, but nobody with Photos on: a switch
+            // a viewer's opening made stays (their previews), none is made here.
             self.drop_share_switch(folder);
-        } else if self.covers(folder) {
+        } else if wanted && self.covers(folder) {
             self.request_scan(folder, true, true);
-        } else if let Err(e) = self.enable(folder, index::SHARE_ON) {
+        } else if wanted && let Err(e) = self.enable(folder, index::SHARE_ON) {
             eprintln!("Photos: couldn't switch on a folder shared with someone: {e}");
         }
     }
@@ -829,7 +838,10 @@ impl Photos {
         let mut added = Vec::new();
         for user in crate::auth::users(&self.store) {
             for folder in crate::mounts::listed_photo_folders(&self.store, &user) {
-                if !self.covers(&folder) && !added.iter().any(|a: &String| inside(&folder, a)) && self.db().enable(&folder, &user.username).is_ok() {
+                if !self.covers_own(&folder)
+                    && !added.iter().any(|a: &String| inside(&folder, a))
+                    && self.db().enable(&folder, &user.username).is_ok()
+                {
                     added.push(folder);
                 }
             }

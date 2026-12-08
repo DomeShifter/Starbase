@@ -257,16 +257,20 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let f2 = folder.clone();
     let got = off(move || {
         let svc = service(&a.store)?;
-        if !svc.covers(&f2) && given_view {
+        // The owner's own view of a folder she shared is as without the share (card 292): a
+        // switch made only for the share is not hers, and her own choice takes it over.
+        let owner = role >= sharing::Role::Owner;
+        let covered = |svc: &super::Photos| if owner { svc.covers_own(&f2) } else { svc.covers(&f2) };
+        if !covered(&svc) && given_view {
             // Previews only: the pictures themselves don't change, so a viewer needn't ask.
             svc.enable(&f2, if by_share { super::index::SHARE_ON } else { "server" }).ok()?;
         }
-        if !svc.covers(&f2)
+        if !covered(&svc)
             && let Some(by) = chosen.as_deref()
         {
             svc.enable(&f2, by).ok()?;
         }
-        if !svc.covers(&f2) {
+        if !svc.covers(&f2) || (owner && !svc.covers_own(&f2)) {
             return Some((false, Vec::new(), 0));
         }
         // Rescanned by the scanner thread; one folder is waited for (briefly), a whole tree not.
@@ -406,7 +410,9 @@ pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
 /// The index rows Photos is on for (each folder checked once), with the services' switch list.
 pub(super) fn library_rows(svc: &super::Photos) -> Vec<super::index::Row> {
     let mut on: HashMap<String, bool> = HashMap::new();
-    svc.rows("", true).into_iter().filter(|r| *on.entry(r.folder.clone()).or_insert_with(|| svc.covers(&r.folder))).collect()
+    // Pictures switched on only for a share stay out of everyone's library (card 292), as in All photos.
+    let share_only = svc.share_only();
+    svc.rows("", true).into_iter().filter(|r| *on.entry(r.folder.clone()).or_insert_with(|| svc.covers(&r.folder) && !share_only(&r.path))).collect()
 }
 
 /// GET /api/photos/duplicates: groups of pictures with exactly the same content across my whole
