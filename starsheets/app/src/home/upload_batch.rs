@@ -1432,4 +1432,35 @@ mod tests {
         h.run();
         h.get_by_label(DROP_FAILED);
     }
+
+    /// Click-by-label (label_targets.rs): the uploads panel's "Cancel" link registers no test-hook target, yet the hook's `targets`
+    /// lists it by its label, at the link's own spot, and clicking there cancels the uploads.
+    #[test]
+    fn an_unregistered_link_is_clickable_by_its_label() {
+        let mut b = UploadBatch::default();
+        for i in 0..3 {
+            b.add("ann/Trip", format!("p{i}.jpg"), vec![0; 10], true);
+        }
+        let mut h = harness(b);
+        crate::label_targets::install(&h.ctx);
+        h.run();
+        let t = crate::house::targets(&h.ctx);
+        let at = t.get("Cancel").and_then(|v| v.as_array()).expect("Cancel is listed by label");
+        let (x, y) = (at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+        let rect = h.get_by_label("Cancel").rect();
+        assert!(rect.contains(egui::pos2(x, y)), "the spot {x},{y} is on the link {rect:?}");
+        // A real click at that spot, as the browser scripts do.
+        h.event(egui::Event::PointerMoved(egui::pos2(x, y)));
+        h.run();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: egui::pos2(x, y),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run();
+        }
+        assert_eq!(h.state().total(), 0, "Cancel dropped the waiting uploads");
+    }
 }
