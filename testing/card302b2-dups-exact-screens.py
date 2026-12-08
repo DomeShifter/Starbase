@@ -165,11 +165,15 @@ def seed(s, tag):
 def reopen(p):
     """Open Duplicates afresh, so the screen's group order is the server's current list (after an Undo the app may
     still draw an older order; a group index taken from the server list must then match the screen)."""
-    click_t(p, "photos:menu:view:all", 15)
-    time.sleep(1.5)
-    if not click_t(p, "photos:menu:view:duplicates", 20) or not wait(lambda: "dups:group:0" in targets(p), 60):
-        invalid("Duplicates did not open again")
-    time.sleep(2)
+    for attempt in range(2):
+        p.mouse.move(150.0, 300.0)  # the side menu, not the list: its targets are drawn there
+        click_t(p, "photos:menu:view:all", 15)
+        time.sleep(2.5)
+        if click_t(p, "photos:menu:view:duplicates", 30) and wait(lambda: "dups:group:0" in targets(p), 60):
+            time.sleep(2)
+            return
+        print(f"reopen attempt {attempt}: targets {sorted(k for k in targets(p) if k.startswith(('photos:menu', 'dups:')))[:12]}", flush=True)
+    invalid("Duplicates did not open again")
 
 
 def bin_listing(s, space):
