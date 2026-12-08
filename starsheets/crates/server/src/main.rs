@@ -1815,7 +1815,13 @@ async fn gate(
                                     return Err(error(409, &why));
                                 }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
-                                    Ok(skipped) => send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200),
+                                    Ok(skipped) => {
+                                        // Card 292: people Photos is already on for see the newly shared folder's pictures now, not at the next rescan.
+                                        if let Some(service) = photos::service(store) {
+                                            service.request_scan(&path, true, true);
+                                        }
+                                        send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200)
+                                    }
                                     Err((code, why)) => error(code, &why),
                                 }
                             }
