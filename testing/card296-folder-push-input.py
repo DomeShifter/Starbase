@@ -29,7 +29,7 @@ def run(page, target, **kw):
 
 def names(page, folder):
     # the names are unique to this run (the folder holds only first.txt / second.txt)
-    return [f["name"] for f in state(page).get("files", [])]
+    return [f["name"] for f in (state(page).get("home") or {}).get("files", [])]
 
 
 def frames(page, bag):
@@ -70,7 +70,7 @@ with session() as s:
     run(pc, "home:refresh")
     run(pc, "home:folder", path=z)
     time.sleep(1.5)
-    check(x not in [f.get("path") for f in state(pc).get("folders", [])], "the other account does not see X in its list")
+    check(x not in [f.get("path") for f in (state(pc).get("home") or {}).get("folders", [])], "the other account does not see X in its list")
     pa.evaluate("window.__noreload = 12345")
     t0 = time.time()
     # Page B: another request adds a file to X.
