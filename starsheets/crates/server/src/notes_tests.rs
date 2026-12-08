@@ -208,7 +208,8 @@ async fn delete_goes_to_the_notes_bin_and_restore_uses_the_server_key() {
     send(&app, &ip, "DELETE", &format!("/api/notes/{new}"), &ann, &[], vec![]).await;
     assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/bin/{old}"), &ann, &[], vec![]).await.status, 200);
     assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin", &ann, &[], vec![]).await.status, 400, "no list of keys, nothing deleted");
-    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={new}"), &ann, &[], vec![]).await.status, 200);
+    let shown = get(&app, &ip, "/api/notes/bin", &ann).await.json["items"][0]["ticket"].as_str().unwrap().to_string();
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={shown}"), &ann, &[], vec![]).await.status, 200);
     assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 0);
 }
 
@@ -292,11 +293,40 @@ async fn empty_bin_deletes_only_the_keys_that_were_shown() {
         ids.push(id);
     }
     // The tab saw only the first; the second was binned since.
-    let d = send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={}", ids[0]), &ann, &[], vec![]).await;
+    let one =
+        get(&app, &ip, "/api/notes/bin", &ann).await.json["items"].as_array().unwrap().iter().find(|i| i["key"] == json!(ids[0])).unwrap()["ticket"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let d = send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={one}"), &ann, &[], vec![]).await;
     assert_eq!((d.status, d.json["deleted"].as_i64()), (200, Some(1)));
     let bin = get(&app, &ip, "/api/notes/bin", &ann).await;
     assert_eq!((bin.json["count"].as_i64(), bin.json["items"][0]["key"].as_str()), (Some(1), Some(ids[1].as_str())));
     assert_eq!(send(&app, &ip, "DELETE", "/api/notes/bin?ids=../x", &ann, &[], vec![]).await.status, 400);
+}
+
+/// Review round 2 (11): the Bin key is the notebook id, so a notebook restored and binned again has the
+/// same key. A click made on the first binning (Empty or Delete forever) must not delete the second.
+#[tokio::test]
+async fn an_old_bin_click_never_deletes_a_rebinned_copy() {
+    let (app, ip, _boss, ann, _bob) = three().await;
+    let id = post(&app, &ip, "/api/notes", &ann, json!({"name": "Plans"})).await.json["id"].as_str().unwrap().to_string();
+    send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &ann, &[], vec![]).await;
+    let first = get(&app, &ip, "/api/notes/bin", &ann).await.json["items"][0]["ticket"].as_str().unwrap().to_string();
+    // Restored and binned again (say from another tab) while the confirm was open.
+    assert_eq!(post(&app, &ip, &format!("/api/notes/bin/{id}/restore"), &ann, json!({})).await.status, 200);
+    send(&app, &ip, "DELETE", &format!("/api/notes/{id}"), &ann, &[], vec![]).await;
+    let second = get(&app, &ip, "/api/notes/bin", &ann).await.json["items"][0]["ticket"].as_str().unwrap().to_string();
+    assert_ne!(first, second, "each binning has its own ticket");
+    let d = send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={first}"), &ann, &[], vec![]).await;
+    assert_eq!((d.status, d.json["deleted"].as_i64()), (200, Some(0)));
+    let bid = first.split('.').nth(1).unwrap();
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/notes/bin/{id}?bid={bid}"), &ann, &[], vec![]).await.status, 409);
+    assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 1, "the newer copy is still there");
+    // The newer ticket does delete it.
+    let d = send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={second}"), &ann, &[], vec![]).await;
+    assert_eq!(d.json["deleted"].as_i64(), Some(1));
+    assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 0);
 }
 
 #[tokio::test]

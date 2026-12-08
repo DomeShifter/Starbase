@@ -1,0 +1,245 @@
+//! Card 148 step 1: who may see, put back and delete forever in a Bin, and the Bin's listing API.
+//!
+//! - A Bin belongs to its space (its owner). The owner sees, restores and deletes forever
+//!   everything in it. Someone who deleted something there as an editor of a shared place sees
+//!   (with `shared=1` from their own Bin), and may put back, only THEIR OWN deletes
+//!   (`deleted_by` is stamped by the server from the session), and only while they still have
+//!   Edit on the place it came from, checked now from the stored original place. They never
+//!   delete forever. Everything else in that Bin is answered as "not in the Bin".
+//! - Paths shown to such a person start at the shared folder's own name (`shown_folder`), as the
+//!   Drive does: the folders above it are never shown.
+//! - The list keeps its old shape (an array); every new field is additive and the new
+//!   parameters (`limit`, `after`, `search`, `shared`) change nothing when they are not sent.
+use super::*;
+use crate::sharing::{Access, Role};
+
+/// Most names one batch call takes.
+pub const BATCH_NAMES: usize = 200;
+/// Most rows one listing call returns when `limit` is sent.
+pub const MAX_PAGE: usize = 500;
+
+/// What a person may do with one Bin record.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Mine {
+    /// Theirs to put back.
+    Yes,
+    /// Their own delete, but they no longer have Edit on the place it came from.
+    Lost,
+    /// Not theirs: never shown, never named (answered like "not in the bin").
+    No,
+}
+
+/// One item of a Bin as listed to one person.
+pub(crate) struct Row {
+    pub name: String,
+    pub space: String,
+    pub dir: PathBuf,
+    pub info: Value,
+    pub is_dir: bool,
+    pub size: Option<u64>,
+    pub deleted: i64,
+}
+
+impl Row {
+    fn cursor(&self) -> String {
+        format!("{}:{}:{}", self.deleted, self.space, self.name)
+    }
+}
+
+/// What a summary call picked (made under the store lock, measured after it).
+pub(crate) struct Pick {
+    pub paths: Vec<PathBuf>,
+    pub count: usize,
+}
+
+/// Whole days left before the hourly clean-up may delete it (0 = today).
+pub(crate) fn days_left(deleted: i64, now_s: i64) -> i64 {
+    let left = deleted + BIN_DAYS * 86400 - now_s;
+    if left <= 0 { 0 } else { (left + 86399) / 86400 }
+}
+
+impl Store {
+    /// The person's rights right now (nobody known = no rights).
+    pub(crate) fn bin_access(&self, who: &str) -> Access {
+        let user = crate::auth::users(self).into_iter().find(|u| u.username == who);
+        Access::new(self, true, user.as_ref())
+    }
+
+    /// Whether `who` may see and put back this record of someone else's Bin.
+    pub(crate) fn deleter_may(&self, access: &Access, who: &str, info: &Value) -> Mine {
+        if who.is_empty() || info.get("deleted_by").and_then(Value::as_str) != Some(who) {
+            return Mine::No;
+        }
+        // The name alone isn't enough: a removed account's name can go to a new person, who
+        // must not get the old account's deletes. The stable account id has to match too.
+        let id = crate::auth::account_id(self, who);
+        if id.is_empty() || info.get("deleted_by_id").and_then(Value::as_str) != Some(id.as_str()) {
+            return Mine::No;
+        }
+        let Some(original) = info.get("original").and_then(Value::as_str) else { return Mine::No };
+        if access.folder_role(&parent_of(original)) >= Role::Edit { Mine::Yes } else { Mine::Lost }
+    }
+
+    /// The rows `who` may see of `space`'s Bin (and, with `shared=1` in their own Bin, of the
+    /// deletes they made in other people's), newest first, each with what the listing shows.
+    /// `where_` = the items found on disk by the caller's listing. Nothing here fails on one item.
+    pub(crate) fn bin_rows(
+        &self,
+        space: &str,
+        who: &str,
+        q: &HashMap<String, String>,
+        bins: &Map<String, Value>,
+        where_: &BTreeMap<String, PathBuf>,
+        access: Option<&Access>,
+    ) -> Vec<Row> {
+        let mut out = Vec::new();
+        let foreign = self.spaces && !who.is_empty() && space != who;
+        for (name, dir) in where_ {
+            let info = bins.get(&self.bin_key(space, name)).cloned().unwrap_or(json!({}));
+            if foreign && !access.is_some_and(|a| self.deleter_may(a, who, &info) == Mine::Yes) {
+                continue;
+            }
+            out.push(self.row_of(space, name, dir.clone(), info));
+        }
+        // My own deletes in other people's Bins (only where asked: the old call never had them).
+        if !foreign && self.spaces && !who.is_empty() && qs(q, "shared") == Some("1") {
+            let mine_access = self.bin_access(who);
+            for (key, info) in bins {
+                let Some((sp, name)) = key.split_once('/') else { continue };
+                if sp == space || name.contains('/') || !self.plain_space(sp) || self.deleter_may(&mine_access, who, info) != Mine::Yes {
+                    continue;
+                }
+                // Only Bins on this server's own disk are looked at here (a server folder's Bin may
+                // be a slow share, and this runs under the store lock).
+                let dir = self.record_bin(sp, info);
+                if info.get("bin").and_then(Value::as_str).is_some_and(|b| share_of(b).is_some() || crate::mounts::private_path(b)) {
+                    continue;
+                }
+                if !self.plain_dir(&dir) {
+                    continue;
+                }
+                out.push(self.row_of(sp, name, dir, info.clone()));
+            }
+        }
+        out.sort_by(|a, b| b.deleted.cmp(&a.deleted).then_with(|| a.space.cmp(&b.space)).then_with(|| a.name.cmp(&b.name)));
+        if let Some(s) = qs(q, "search").map(str::trim).filter(|s| !s.is_empty()) {
+            let s = s.to_lowercase();
+            out.retain(|r| {
+                r.name.to_lowercase().contains(&s) || {
+                    let shown = r.info.get("original").and_then(Value::as_str).map(base_of).unwrap_or_default();
+                    shown.to_lowercase().contains(&s)
+                }
+            });
+        }
+        out
+    }
+
+    fn row_of(&self, space: &str, name: &str, dir: PathBuf, info: Value) -> Row {
+        let m = fs::symlink_metadata(dir.join(name)).ok();
+        Row {
+            name: name.to_string(),
+            space: space.to_string(),
+            deleted: info.get("deleted").and_then(Value::as_i64).unwrap_or(0),
+            is_dir: m.as_ref().is_some_and(|m| m.is_dir()),
+            size: m.as_ref().filter(|m| m.is_file()).map(|m| m.len()),
+            dir,
+            info,
+        }
+    }
+
+    /// The listing's JSON: the old fields exactly, plus `space`, `deleted_by`, `days_left`,
+    /// `size` (files), `cursor`. `shown` = the person doesn't own this Bin, so the place it was
+    /// starts at the shared folder's name.
+    pub(crate) fn bin_row_json(&self, r: &Row, now_s: i64, shown: Option<&Access>) -> Value {
+        let original = r.info.get("original").and_then(Value::as_str).unwrap_or(&r.name);
+        let original = match shown {
+            Some(a) => crate::hidepath::shown_for_bin(self, a.me(), original),
+            None => original.to_string(),
+        };
+        let mut item = json!({
+            "name": r.name,
+            "original": original,
+            "deleted": r.deleted,
+            "folder": r.is_dir,
+            "space": r.space,
+            "cursor": r.cursor(),
+        });
+        if r.deleted > 0 {
+            item["days_left"] = json!(days_left(r.deleted, now_s));
+        }
+        if let Some(by) = r.info.get("deleted_by").and_then(Value::as_str) {
+            item["deleted_by"] = json!(by);
+        }
+        if let Some(n) = r.size {
+            item["size"] = json!(n);
+        }
+        if r.info.get("restoring").is_some() {
+            item["restoring"] = json!(true);
+        }
+        item
+    }
+
+    /// Applies `after=<cursor of the last row seen>` and `limit` (only when sent).
+    pub(crate) fn bin_page_of(&self, rows: Vec<Row>, q: &HashMap<String, String>) -> Vec<Row> {
+        let mut rows = rows;
+        if let Some(after) = qs(q, "after").filter(|a| !a.is_empty()) {
+            let mut it = after.splitn(3, ':');
+            let (d, sp, nm) = (it.next().and_then(|d| d.parse::<i64>().ok()), it.next(), it.next());
+            if let (Some(d), Some(sp), Some(nm)) = (d, sp, nm) {
+                rows.retain(|r| (std::cmp::Reverse(r.deleted), r.space.as_str(), r.name.as_str()) > (std::cmp::Reverse(d), sp, nm));
+            }
+        }
+        if let Some(n) = qs(q, "limit").and_then(|l| l.parse::<usize>().ok()) {
+            rows.truncate(n.clamp(1, MAX_PAGE));
+        }
+        rows
+    }
+
+    /// Phase one of `GET/POST /api/bin/summary` (under the store lock, no sizes): which items the
+    /// person's confirm is about: the names in the body `{"names": [...]}`, else every row (after
+    /// `search`). Only rows this person may see count.
+    pub(crate) fn bin_summary_pick(&self, q: &HashMap<String, String>, body: &[u8], listing: BinListing) -> R<Pick> {
+        let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
+        if self.spaces && (space.is_empty() || space.contains('/')) {
+            return Err(Bad::new(400, "which bin?"));
+        }
+        let who = qs(q, "who").unwrap_or("");
+        let foreign = self.spaces && !who.is_empty() && space != who;
+        let access = foreign.then(|| self.bin_access(who));
+        let mut bins = self.load_json(&self.bin_index_path());
+        let (where_, _) = self.bin_tidy(&space, &mut bins, now() as i64, &listing);
+        let rows = self.bin_rows(&space, who, q, &bins, &where_, access.as_ref());
+        let names: Option<Vec<String>> = serde_json::from_slice::<Value>(body)
+            .ok()
+            .and_then(|v| v.get("names").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()));
+        let rows: Vec<&Row> = match &names {
+            Some(n) => rows.iter().filter(|r| r.space == space && n.contains(&r.name)).collect(),
+            None => rows.iter().collect(),
+        };
+        Ok(Pick { count: rows.len(), paths: rows.iter().map(|r| r.dir.join(&r.name)).collect() })
+    }
+
+    /// Phase two, after the lock is let go: the bytes of what was picked, measured with a time
+    /// limit (a slow disk answers `complete: false`, never a wrong total as if it were final).
+    pub(crate) fn bin_summary_size(&self, pick: Pick) -> Value {
+        let count = pick.count;
+        let start = std::time::Instant::now();
+        let key = pick.paths.first().cloned().unwrap_or_default();
+        let sized = timed(&key, move || {
+            let mut bytes = 0u64;
+            for (i, p) in pick.paths.iter().enumerate() {
+                if i % 64 == 0 && start.elapsed() > LIST_TIMEOUT / 2 {
+                    return (bytes, false);
+                }
+                match fs::symlink_metadata(p) {
+                    Ok(m) if m.is_file() => bytes += m.len(),
+                    Ok(m) if m.is_dir() => bytes += dir_bytes(p, 0),
+                    _ => {}
+                }
+            }
+            (bytes, true)
+        });
+        let (bytes, complete) = sized.unwrap_or((0, false));
+        json!({"count": count, "bytes": bytes, "complete": complete})
+    }
+}

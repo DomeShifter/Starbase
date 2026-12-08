@@ -150,6 +150,20 @@ pub fn colour_of(store: &Store, username: &str) -> String {
         .to_string()
 }
 
+/// An account's stable id, made when the account is: it is not reused when a name is (a removed
+/// account's name can be given to a new person). Accounts from before the id existed get
+/// "c" + their creation stamp. "" when there is no such account.
+pub fn account_id(store: &Store, username: &str) -> String {
+    load(store)
+        .iter()
+        .find(|u| u.get("username").and_then(Value::as_str) == Some(username))
+        .map(|u| match u.get("id").and_then(Value::as_str) {
+            Some(id) => id.to_string(),
+            None => format!("c{}", u.get("created").and_then(Value::as_i64).unwrap_or(0)),
+        })
+        .unwrap_or_default()
+}
+
 pub fn users(store: &Store) -> Vec<User> {
     load(store).iter().map(to_user).collect()
 }
@@ -275,6 +289,7 @@ pub fn add_hashed(store: &Store, username: &str, name: &str, hash: String) -> Re
     u.insert("owner".into(), json!(owner));
     u.insert("hash".into(), json!(hash));
     u.insert("created".into(), json!(now() as i64));
+    u.insert("id".into(), json!(random_hex(8)));
     let user = to_user(&u);
     users.push(u);
     save(store, &users).map_err(|e| e.to_string())?;
@@ -504,6 +519,7 @@ pub fn add_linked(store: &Store, wanted: &str, name: &str, iss: &str, sub: &str,
     }
     u.insert("oidc".into(), json!([{ "iss": iss, "sub": sub }]));
     u.insert("created".into(), json!(now() as i64));
+    u.insert("id".into(), json!(random_hex(8)));
     let user = to_user(&u);
     users.push(u);
     save(store, &users).map_err(|e| e.to_string())?;

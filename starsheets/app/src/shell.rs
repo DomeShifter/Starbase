@@ -602,7 +602,7 @@ pub struct Shell {
     border_colour: Option<u32>,
     border_style: usize,
     /// Card 52: compact mode was read from this browser and F11 was set up (first frame).
-    started: bool,
+    pub(crate) started: bool,
     /// How many toolbar tools are in the "..." menu now (test hook).
     pub toolbar_hidden: usize,
     /// Whether the menus are folded into one "Menu" button now (test hook).
