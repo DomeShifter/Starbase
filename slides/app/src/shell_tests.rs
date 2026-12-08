@@ -257,7 +257,14 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
         },
         (
             State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
-            FakeDrive { view_only, moving: false, asked: Default::default(), picked: Default::default(), created: Default::default(), answer: Default::default() },
+            FakeDrive {
+                view_only,
+                moving: false,
+                asked: Default::default(),
+                picked: Default::default(),
+                created: Default::default(),
+                answer: Default::default(),
+            },
         ),
     );
     egui_extras::install_image_loaders(&h.ctx);
@@ -553,7 +560,14 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
             },
             (
                 State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
-                HistoryDrive(FakeDrive { view_only: true, moving: false, asked: Default::default(), picked: Default::default(), created: Default::default(), answer: Default::default() }),
+                HistoryDrive(FakeDrive {
+                    view_only: true,
+                    moving: false,
+                    asked: Default::default(),
+                    picked: Default::default(),
+                    created: Default::default(),
+                    answer: Default::default(),
+                }),
                 egui::Rect::NOTHING,
             ),
         );

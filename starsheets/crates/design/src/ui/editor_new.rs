@@ -61,7 +61,13 @@ impl EditorNew {
         } else {
             (String::new(), folder.to_string())
         };
-        EditorNew { state: NewState::new(kind, &place, &at, token), choices: choices(kind), root: root.to_string(), in_flight: false, targets: Vec::new() }
+        EditorNew {
+            state: NewState::new(kind, &place, &at, token),
+            choices: choices(kind),
+            root: root.to_string(),
+            in_flight: false,
+            targets: Vec::new(),
+        }
     }
 
     pub fn full_folder(&self) -> String {
