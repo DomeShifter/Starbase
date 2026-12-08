@@ -549,16 +549,19 @@ impl Home {
                     (Some(mine), Some(lib)) if path == mine && lib != mine => lib.to_string(),
                     _ => path,
                 };
-                // Everyone's files itself only opens and closes; its rows are `e:<path>`.
-                if path != "e:" {
-                    let path = path.strip_prefix("e:").map_or(path.clone(), str::to_string);
+                // The headings (Shared with me, Everyone's files) only open and close; shared
+                // rows are `s:<path>`, Everyone's `e:<path>`. Shared with me gets its page in a later step.
+                if foldertree::sources::is_heading(&path) {
+                    self.photos.ftree.toggle(&path);
+                } else {
+                    let path = path.strip_prefix("e:").or_else(|| path.strip_prefix("s:")).map_or(path.clone(), str::to_string);
                     self.photo_nav.tree_open = true;
                     self.photo_open_tree_folder(&ctx, &path);
                 }
                 ctx.request_repaint();
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Rename(id, name))) => {
-                let path = id.strip_prefix("e:").unwrap_or(&id).to_string();
+                let path = id.strip_prefix("e:").or_else(|| id.strip_prefix("s:")).unwrap_or(&id).to_string();
                 self.commit_rename(&ctx, &crate::home::Item::Folder(path), &name, false);
             }
             Some(foldertree::MenuEvent::Folder(foldertree::Event::Expand(_))) | None => {}
@@ -664,7 +667,13 @@ impl Home {
         if let Some(top) = self.photos.ftree.nodes.iter_mut().find(|n| n.id == root_owned) {
             top.name = "My files".to_string();
         }
+        self.photos.ftree.apply_defaults();
         let selected = if self.photo_open_view().is_some() { None } else { self.photo_folder() };
+        // A folder shared with me is a row `s:<path>` (card 316).
+        let selected = selected.map(|p| {
+            let shared = format!("s:{p}");
+            if self.photos.ftree.node(&p).is_none() && self.photos.ftree.node(&shared).is_some() { shared } else { p }
+        });
         // A folder opened from anywhere (crumbs, a link) opens the tree down to it (D5).
         if let Some(id) = selected.as_deref()
             && self.photos.ftree.selected.as_deref() != Some(id)
@@ -674,65 +683,58 @@ impl Home {
         self.photos.ftree.selected = selected;
     }
 
-    /// The rows after My files and the added folders, the same as Drive's (card 170 D1, E5):
-    /// folders shared with me ("From Sam · Can view"), then for the owner Everyone's files
-    /// ("All accounts") with each account's space under it (the owner's own is "My files").
-    /// Shared rows use the folder's path as id; Everyone's rows are `e:<path>` (my own space
-    /// is also the My files row), and `e:` itself only opens and closes.
+    /// The rows after My files and the added folders, built by the same module as Drive's
+    /// (card 316): the Shared with me heading with the folders shared with me under it (ids
+    /// `s:<path>`), then for the owner Everyone's files (`e:<path>`, never my own space).
     fn photo_other_nodes(&self) -> Vec<Node> {
-        let mut out = Vec::new();
-        if !self.accounts {
-            return out;
-        }
         let counts = self.photos.counts.as_ref();
         let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
-        let walk = |out: &mut Vec<Node>, pre: &str, top: &str, name: String, kind: Kind, parent: Option<String>| {
-            let mut stack = vec![(top.to_string(), name, parent)];
-            while let Some((path, name, parent)) = stack.pop() {
-                let id = format!("{pre}{path}");
-                let kids = self.folder_children(&path);
-                let owner = (kind == Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
-                out.push(Node {
-                    id: id.clone(),
-                    parent,
-                    name,
-                    kind,
-                    owner,
-                    access: self.access_of(&path),
-                    count: total(&path),
-                    load: foldertree::Load::Ready,
-                    has_children: !kids.is_empty(),
-                    colour: self.folder(&path).and_then(|f| f.colour),
-                });
-                for k in kids {
-                    stack.push((k.clone(), name_of(&k).to_string(), Some(id.clone())));
-                }
-            }
-        };
-        // A shared folder that is also an added folder shows once, as the added one (A7).
-        for top in self.shared_folders.iter().filter(|t| !self.photo_extras.contains(t)) {
-            walk(&mut out, "", top, name_of(top).to_string(), Kind::Shared, None);
-        }
-        if self.admin {
-            let spaces: Vec<String> = self.folders.iter().filter(|f| !f.path.is_empty() && !f.path.contains('/')).map(|f| f.path.clone()).collect();
-            out.push(Node {
-                id: "e:".into(),
-                parent: None,
-                name: "Everyone's files".into(),
-                kind: Kind::Everyone,
-                owner: None,
-                access: Access::Shared(self.people.len() as u32),
-                count: None,
+        let shared = self
+            .shared_folders
+            .iter()
+            // A shared folder that is also an added folder shows once, as the added one (A7).
+            .filter(|t| !self.photo_extras.contains(t))
+            .map(|t| foldertree::sources::SharedTop {
+                path: t.clone(),
+                name: name_of(t).to_string(),
+                owner_name: self.person(&self.owner_of(t)),
+                access: self.access_of(t),
+                count: total(t),
                 load: foldertree::Load::Ready,
-                has_children: !spaces.is_empty(),
-                colour: None,
-            });
-            for sp in spaces {
-                let name = if sp == self.space { "My files".to_string() } else { self.person(&sp) };
-                walk(&mut out, "e:", &sp, name, Kind::Everyone, Some("e:".into()));
-            }
-        }
-        out
+            })
+            .collect();
+        let mut spaces: Vec<(String, String)> = self
+            .folders
+            .iter()
+            .map(|f| f.path.as_str())
+            .filter(|p| !p.is_empty() && !p.contains('/'))
+            .map(|p| (p.to_string(), self.person(p)))
+            .collect();
+        spaces.sort();
+        let children = |p: &str| self.folder_children(p);
+        let folder_node = |pre: &str, path: &str, kind: Kind| Node {
+            id: format!("{pre}:{path}"),
+            parent: None,
+            name: name_of(path).to_string(),
+            kind,
+            owner: None,
+            access: self.access_of(path),
+            count: total(path),
+            load: foldertree::Load::Ready,
+            has_children: !self.folder_children(path).is_empty(),
+            colour: self.folder(path).and_then(|f| f.colour),
+        };
+        foldertree::sources::source_nodes(&foldertree::sources::Sources {
+            shared,
+            shared_extra: 0,
+            drives: None,
+            spaces,
+            me: &self.space,
+            admin: self.admin,
+            accounts: self.accounts,
+            children: &children,
+            folder_node: &folder_node,
+        })
     }
 
     /// Opens a folder from the tree or the crumbs, with the remembered switch side.
@@ -745,8 +747,10 @@ impl Home {
         let scope = grid_scope(false, self.photos.tree_scope(&self.store));
         self.photos.shell.scope = scope;
         self.photos.sub = scope == Scope::Sub;
-        self.photos.ftree.reveal(path);
-        self.photos.ftree.selected = Some(path.to_string());
+        let shared = format!("s:{path}");
+        let id = if self.photos.ftree.node(path).is_none() && self.photos.ftree.node(&shared).is_some() { shared } else { path.to_string() };
+        self.photos.ftree.reveal(&id);
+        self.photos.ftree.selected = Some(id);
     }
 
     /// Above the grid: the crumbs ("My files › …"), the This folder / Include subfolders switch and
@@ -1258,16 +1262,42 @@ mod tests {
     #[test]
     fn kittest_photos_menu_order_shared_and_everyone() {
         let h = photos_menu(photos_family(true));
-        assert_eq!(top_names(&h), ["My files", "nas", "Holiday 2024", "Everyone's files"]);
+        assert_eq!(top_names(&h), ["My files", "nas", "Shared with me", "Everyone's files"]);
         let t = &h.state().photos.ftree;
         let notes = t.snapshot()["notes"].clone();
-        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "From sam · Can view")), "{notes}");
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "sam · Can view")), "{notes}");
         assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "All accounts")), "{notes}");
         assert!(t.lines().contains(&foldertree::Line::Gap));
-        assert_eq!(t.node("e:me").map(|n| n.name.as_str()), Some("My files"));
+        assert!(t.node("e:me").is_none(), "my own space is not repeated under Everyone's files");
         let h = photos_menu(photos_family(false));
-        assert_eq!(top_names(&h), ["My files", "nas", "Holiday 2024"]);
+        assert_eq!(top_names(&h), ["My files", "nas", "Shared with me"]);
         assert!(!h.state().photos.ftree.lines().contains(&foldertree::Line::Gap));
+    }
+
+    /// kittest, card 316 step 1 in Photos (dark): the shared folder sits under the "Shared with
+    /// me" heading, one level in and drawn between My files and Everyone's files; a click on
+    /// it opens that folder in the Library; the heading is no folder (no menu, no drop).
+    #[test]
+    fn kittest_card316_photos_shared_folders_under_the_heading() {
+        let mut h = photos_menu(photos_family(true));
+        let t = &h.state().photos.ftree;
+        let shared = t.node("s:sam/Holiday 2024").expect("the shared folder is s:<path>");
+        assert_eq!(shared.parent.as_deref(), Some("h:shared"));
+        let depth = |id: &str| {
+            t.lines().into_iter().find_map(|l| if let foldertree::Line::Row { id: i, depth, .. } = l { (i == id).then_some(depth) } else { None })
+        };
+        assert_eq!(depth("h:shared"), Some(0));
+        assert_eq!(depth("s:sam/Holiday 2024"), Some(1));
+        let y = |id: &str| house::targets(&h.ctx)[&format!("photos:tree:row:{id}")][1].as_f64().unwrap();
+        assert!(y("m:me").min(y("me")) < y("h:shared") && y("h:shared") < y("s:sam/Holiday 2024") && y("s:sam/Holiday 2024") < y("e:"));
+        // The heading only opens and closes for now.
+        click(&mut h, "photos:tree:row:h:shared");
+        assert!(!h.state().photos.ftree.expanded.contains("h:shared"), "a click on the heading closed it");
+        // The folder opens in the Library and its row is the highlighted one.
+        click(&mut h, "photos:tree:row:h:shared");
+        click(&mut h, "photos:tree:row:s:sam/Holiday 2024");
+        assert_eq!(h.state().photos.ftree.selected.as_deref(), Some("s:sam/Holiday 2024"));
+        assert!(h.state().photos.ftree.node("h:shared").is_some_and(|n| n.parent.is_none()));
     }
 
     fn photos_menu(home: Home) -> egui_kittest::Harness<'static, Home> {
