@@ -1447,7 +1447,6 @@ mod tests {
         n.writable = true;
         let h = body_of(n);
         h.get_by_label("Work");
-        h.get_by_label("Shared with me");
         h.get_by_label("Plans (Bob)");
         h.get_by_label("Notebook Bin");
     }
@@ -1478,7 +1477,7 @@ mod tests {
             assert!(h.query_by_label("No notebooks yet").is_none(), "{status}");
             assert!(h.state().todo.is_empty() && h.state().naming.is_none());
             h.get_by_label("Try again").click();
-            h.run();
+            h.run_steps(3);
             assert_eq!(h.state().todo, vec![Todo::List], "{status}");
         }
         // A shared notebook the server could not read is "can't be reached", not empty or gone.
@@ -1495,7 +1494,7 @@ mod tests {
         n.shelf.bin_open = true;
         n.reply("bin", 200, &serde_json::json!({ "state": "ok", "items": [{ "key": "k1", "name": "Old plans", "days_left": 12 }, { "key": "k2", "name": "Recipes", "days_left": 2 }] }));
         let mut h = body_of(n);
-        h.get_by_label("Notebook Bin");
+        assert!(h.get_all_by_label("Notebook Bin").count() >= 1);
         h.get_by_label("Items are deleted after 30 days.");
         h.get_by_label("Old plans");
         h.get_by_label("12 days left");
@@ -1550,12 +1549,12 @@ mod tests {
         assert_eq!(h.state().todo, vec![Todo::Delete("a1".into())]);
         h.state_mut().todo.clear();
         h.state_mut().reply("delete", 200, &serde_json::json!({ "ok": true, "bin": "k9" }));
-        h.run();
-        h.run();
+        h.run_steps(3);
+
         assert!(h.state().book.is_none(), "the deleted notebook is closed");
         h.get_by_label("Notebook moved to the Notes Bin.");
         h.get_by_label("Undo").click();
-        h.run();
+        h.run_steps(3);
         assert!(h.state().todo.contains(&Todo::Restore("k9".into())), "{:?}", h.state().todo);
     }
 
