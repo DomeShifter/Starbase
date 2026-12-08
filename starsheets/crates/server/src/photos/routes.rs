@@ -207,8 +207,9 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 }
 
 /// A folder checked for a listing: its path, the store's ids of the files in it (path → id), my
-/// role there, and whether that role is mine by name (not through a link).
-type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, Option<String>);
+/// role there, whether that role is mine by name (not through a link), whether I was given it to
+/// view, whether that came from a share (not a server folder), and who chose all of My files.
+type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, bool, Option<String>);
 
 async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let deep = q.get("sub").is_some_and(|v| v == "1" || v == "true");
