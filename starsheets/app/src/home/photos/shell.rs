@@ -1358,7 +1358,7 @@ mod tests {
     #[test]
     fn kittest_photos_menu_order() {
         let h = photos_menu(photos_home());
-        assert_eq!(top_names(&h), ["My files", "nas"]);
+        assert_eq!(top_names(&h), ["My files", "nas", "Shared with me"]);
         let t = &h.state().photos.ftree;
         let mut want = vec!["all", "favourites", "albums", "people", "places", "moments", "duplicates"];
         if crate::home::LOCKED_PHOTOS_VISIBLE {
@@ -1425,7 +1425,7 @@ mod tests {
         home.photo_library = Some(Some("me/Pictures".into()));
         home.photos.ftree.expanded.insert("me".into());
         let mut h = photos_menu(home);
-        assert_eq!(top_names(&h), ["My files", "nas"]);
+        assert_eq!(top_names(&h), ["My files", "nas", "Shared with me"]);
         let pics = h.state().photos.ftree.node("me/Pictures").expect("Pictures row").clone();
         assert_eq!(pics.parent.as_deref(), Some("me"));
         assert!(h.state().photos.ftree.node("me/Holidays").is_none(), "only the picture folders show");

@@ -780,10 +780,10 @@ pub(in crate::home) mod tests {
     #[test]
     fn kittest_menu_order_owner() {
         let h = menu_ui(family(true), vec2(1280.0, 800.0));
-        assert_eq!(tops(&h), ["My files", "nas", "Holiday 2024", "Everyone's files"]);
+        assert_eq!(tops(&h), ["My files", "nas", "Shared with me", "Everyone's files"]);
         let t = &h.state().ftree;
         let notes = t.snapshot()["notes"].clone();
-        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "From sam · Can view")), "{notes}");
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "sam · Can view")), "{notes}");
         assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "All accounts")), "{notes}");
         assert!(t.lines().contains(&foldertree::Line::Gap));
         assert_eq!(t.menu.views, ["recent", "starred", "shared", "sharing", "bin"]);
@@ -804,18 +804,16 @@ pub(in crate::home) mod tests {
         let views = h.state().drive_views();
         assert!(views.iter().any(|v| v.0 == "sharing" && v.3.is_none()), "{views:?}");
         let every = h.state().tree_nodes().into_iter().find(|n| n.id == "e:").expect("everyone");
-        // me (Docs + Tax 2026 = 2) + sam (Holiday 2024 = 1): the total of every account.
-        assert_eq!(every.count, Some(3));
-        // Inside Everyone's files the owner's own space is "My files" too (A5).
-        let own = h.state().tree_nodes().into_iter().find(|n| n.id == "e:me").expect("own space");
-        assert_eq!(own.name, "My files");
+        // Other accounts only: sam (Holiday 2024 = 1); my own space is not repeated (card 316).
+        assert_eq!(every.count, Some(1));
+        assert!(h.state().tree_nodes().iter().all(|n| n.id != "e:me"), "no second My files");
     }
 
     /// kittest, D1: a family member sees no gap and no Everyone's files.
     #[test]
     fn kittest_menu_order_family_member() {
         let h = menu_ui(family(false), vec2(1280.0, 800.0));
-        assert_eq!(tops(&h), ["My files", "nas", "Holiday 2024"]);
+        assert_eq!(tops(&h), ["My files", "nas", "Shared with me"]);
         assert!(!h.state().ftree.lines().contains(&foldertree::Line::Gap));
     }
 
