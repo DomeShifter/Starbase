@@ -169,9 +169,15 @@ def reopen(p):
         p.mouse.move(150.0, 300.0)  # the side menu, not the list: its targets are drawn there
         click_t(p, "photos:menu:view:all", 15)
         time.sleep(2.5)
-        if click_t(p, "photos:menu:view:duplicates", 30) and wait(lambda: "dups:group:0" in targets(p), 60):
-            time.sleep(2)
-            return
+        if click_t(p, "photos:menu:view:duplicates", 30) and wait(lambda: any(k.startswith("dups:group:") for k in targets(p)), 60):
+            # Duplicates keeps its scroll position, so group 0 can be above the view: scroll the list to the top.
+            p.mouse.move(800.0, 500.0)
+            for _ in range(6):
+                p.mouse.wheel(0, -3000)
+                time.sleep(0.3)
+            if wait(lambda: "dups:group:0" in targets(p), 20):
+                time.sleep(2)
+                return
         print(f"reopen attempt {attempt}: targets {sorted(k for k in targets(p) if k.startswith(('photos:menu', 'dups:')))[:12]}", flush=True)
     invalid("Duplicates did not open again")
 
