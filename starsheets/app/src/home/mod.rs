@@ -32,6 +32,7 @@ mod bin;
 mod filepreview;
 mod filters;
 mod folder_upload;
+mod folderwatch;
 mod header;
 mod history;
 mod input;
@@ -63,6 +64,8 @@ mod animated;
 mod commands;
 #[cfg(test)]
 mod driver;
+#[cfg(test)]
+mod folderwatch_tests;
 #[cfg(test)]
 mod new_folder_tests;
 mod panel;
@@ -299,6 +302,8 @@ pub struct Home {
     back: Vec<View>,
     forward: Vec<View>,
     expanded: HashSet<String>,
+    /// Card 296: the socket that says which open folders changed (see folderwatch.rs).
+    folderwatch: folderwatch::FolderWatch,
     /// The left-bar folder tree (card tree, PR 2): expanded rows, "Find a folder", focus.
     ftree: crate::foldertree::Tree,
     /// Drive's "how much to show" switch: true = Include subfolders (remembered, `tree_scope_drive`).
@@ -1919,6 +1924,7 @@ impl Home {
         self.follow_notes_history(ctx);
         self.ask_text_matches(ctx);
         self.lazy_tick(ctx);
+        self.folder_watch_tick(ctx);
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
             match r {
