@@ -137,13 +137,16 @@ pub fn dismiss(ix: &Index, user: &str, pairs: &[(String, String)], on: bool) -> 
 /// unused-thumbnail sweep).
 pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
     ix.conn().execute_batch(
-        "DELETE FROM lookalike_dismissed WHERE a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash);",
+        // Exact copies' "Keep all" rows (`x:<group key>`, file id) aren't thumbnail pairs.
+        "DELETE FROM lookalike_dismissed WHERE a NOT LIKE 'x:%' AND (a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash));",
     )
 }
 
 /// What the best-copy rule looks at (spec §5).
 #[derive(Clone, Debug, Default)]
 pub struct Rank {
+    /// In the caller's own space: my own copy always beats another person's (card 302 data review 5).
+    pub mine: bool,
     pub pixels: u64,
     pub camera: bool,
     pub place: bool,
@@ -152,11 +155,13 @@ pub struct Rank {
     pub mtime: i64,
 }
 
-/// `Greater` when `a` is the better copy to keep: most pixels, then camera details and a taken
+/// `Greater` when `a` is the better copy to keep: my own copy first (never bin mine for a copy I
+/// don't own), then most pixels, then camera details and a taken
 /// date, then a place, then the bigger file, then the oldest taken date, then the oldest file.
 pub fn better(a: &Rank, b: &Rank) -> Ordering {
-    a.pixels
-        .cmp(&b.pixels)
+    a.mine
+        .cmp(&b.mine)
+        .then(a.pixels.cmp(&b.pixels))
         .then((a.camera && a.taken.is_some()).cmp(&(b.camera && b.taken.is_some())))
         .then(a.place.cmp(&b.place))
         .then(a.size.cmp(&b.size))
@@ -174,6 +179,7 @@ pub fn best_reason(best: &Rank, others: &[&Rank]) -> String {
     let next = others.iter().copied().max_by(|a, b| better(a, b));
     let lead = match next {
         None => "Only copy",
+        Some(n) if best.mine && !n.mine => "Your own copy",
         Some(n) if best.pixels > n.pixels => "Biggest",
         Some(n) if (best.camera && best.taken.is_some()) && !(n.camera && n.taken.is_some()) => "Has camera details",
         Some(n) if best.place && !n.place => "Has place",
@@ -253,15 +259,21 @@ pub fn edited(reason: &str) -> bool {
 }
 
 /// Why a copy is not ticked for the Bin (None: ticked).
-pub fn why_not(can_bin: bool, in_album: bool, starred: bool, _labels: bool, edits: bool, given: bool) -> Option<&'static str> {
-    if !can_bin || given {
-        Some("Stays: shared with you")
+pub fn why_not(can_bin: bool, in_album: bool, starred: bool, rated: bool, edits: bool, theirs: Option<&str>) -> Option<String> {
+    // `theirs`: "belongs to <name>" when the copy isn't in my own space (card 302).
+    if let Some(t) = theirs {
+        Some(format!("Stays: {t}"))
+    } else if !can_bin {
+        Some("Stays: shared with you".into())
     } else if in_album {
-        Some("Left: in an album")
+        Some("Left: in an album".into())
     } else if starred {
-        Some("Left: starred")
+        Some("Left: starred".into())
     } else if edits {
-        Some("Left: edited in Starbase")
+        Some("Left: edited in Starbase".into())
+    } else if rated {
+        // Its sidecar (and the rating) would go to the Bin with it (data review 5, a).
+        Some("Left: has a rating".into())
     } else {
         None
     }
@@ -337,8 +349,10 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     else {
         return error(500, "server error");
     };
-    let (ids, bin, given) = (&lib.ids, &lib.bin, &lib.given);
+    let (ids, bin) = (&lib.ids, &lib.bin);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+    let who = user.clone();
+    let store = app.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool);
     let got: Option<Got> = off(move || {
@@ -454,6 +468,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         .map(|u| {
             let r = &u.rows[0];
             Rank {
+                mine: super::dups_keep::theirs(&who, &r.path).is_none(),
                 pixels: r.meta.width as u64 * r.meta.height as u64,
                 camera: r.meta.make.is_some() || r.meta.model.is_some(),
                 place: r.meta.lat.is_some(),
@@ -477,7 +492,10 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         for &u in std::iter::once(&best).chain(members) {
             let r = &units[u].rows[0];
             let id = ids[&r.path].clone();
-            let can_bin = bin.contains(&id);
+            // Only my own copies are binned: my own space (data review 7 Dec + 4).
+            let theirs_of = |path: &str, _id: &str| super::dups_keep::theirs(&who, path);
+            let theirs = theirs_of(&r.path, &id);
+            let can_bin = bin.contains(&id) && theirs.is_none();
             let (reason, crop) = if u == best { (String::new(), 0) } else { reason_of(u, best) };
             kind_edited |= edited(&reason);
             let wn = if u == best {
@@ -487,14 +505,16 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     can_bin,
                     units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| albums.contains(i))),
                     units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| stars_on.contains(&format!("f:{i}")))),
-                    units[u].rows.iter().any(|r| r.labels.as_deref().is_some_and(|l| !l.trim().is_empty())),
+                    // Read only for a copy of mine that would otherwise be ticked (one sidecar read each).
+                    can_bin && units[u].rows.iter().any(|r| super::dups_keep::rated_at(&store.store, &r.path)),
                     units[u].rows.iter().any(|r| r.edits.is_some()),
-                    given.contains(&id),
+                    theirs.as_deref(),
                 )
             };
             let ticked = u != best && wn.is_none();
-            let copies: Vec<String> = units[u].rows[1..].iter().filter_map(|c| ids.get(&c.path).cloned()).filter(|i| bin.contains(i)).collect();
-            let size: u64 = units[u].rows.iter().map(|c| c.size).sum();
+            let mine_copies = units[u].rows[1..].iter().filter(|c| ids.get(&c.path).is_some_and(|i| theirs_of(&c.path, i).is_none()));
+            let copies: Vec<String> = mine_copies.clone().filter_map(|c| ids.get(&c.path).cloned()).filter(|i| bin.contains(i)).collect();
+            let size: u64 = r.size + mine_copies.map(|c| c.size).sum::<u64>();
             if ticked {
                 free += size;
                 bin_n += 1 + copies.len();
@@ -506,7 +526,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             j["where"] = json!(shown);
             j["best"] = json!(u == best);
             j["ticked"] = json!(ticked);
-            j["can_bin"] = json!(can_bin && !given.contains(&id));
+            j["can_bin"] = json!(can_bin);
             j["why_not"] = json!(wn);
             j["reason"] = json!(if u == best {
                 best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>())
