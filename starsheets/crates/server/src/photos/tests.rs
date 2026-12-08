@@ -588,6 +588,8 @@ fn clone_for_test(p: &Photos) -> Photos {
         ml: super::ml::State::new(super::ml::MlConfig::from_env()),
         meta: p.meta.clone(),
         repaired: p.repaired,
+        shared_dirs: Mutex::default(),
+        share_sync: Mutex::default(),
     }
 }
 
