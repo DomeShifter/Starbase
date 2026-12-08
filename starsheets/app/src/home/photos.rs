@@ -2725,4 +2725,13 @@ mod picked_tests {
         assert_eq!(ids(&merge_listings(vec![a, b], false)), ["2", "1", "3"]);
         assert_eq!(merge_listings(vec![], true)["enabled"], json!(true));
     }
+
+    /// Card 292: a folder shared with me is not in the all=1 list, but its side-menu row keeps
+    /// its count, sent beside the list; All photos' own pictures are counted as before.
+    #[test]
+    fn side_menu_counts_include_shared_folders_from_beside_the_list() {
+        let v = json!({"photos": [{"folder": "bob/Own"}, {"folder": "bob/Own"}], "shared_folders": {"~ab12/X": 1}});
+        let c = folder_counts(&v);
+        assert_eq!((c.get("bob/Own"), c.get("~ab12/X")), (Some(&2), Some(&1)));
+    }
 }

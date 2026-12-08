@@ -298,6 +298,9 @@ async fn a_folder_shared_after_my_photos_is_on_shows_at_once_and_unsharing_hides
     assert_eq!(c["total"].as_u64(), Some(1), "bob's All photos total is his own picture only: {c}");
     let all = get(&app, "/api/photos?all=1", Some("bob"), &[]).await.json;
     assert!(!shows(&all, "late.jpg") && shows(&all, "own.jpg"), "bob's All photos leaves the shared picture out: {all}");
+    // The app's side menu counts its rows from this all=1 reply: the shared folder's row still
+    // gets its count from it (kit picks12 showed "From Ada · Can view" with no number).
+    assert_eq!(late_row(&json!({"folders": all["shared_folders"]})), Some(1), "all=1 carries the shared row's count: {all}");
     not_in_people_places_moments(&app, "bob", "ann/Late share/late.jpg").await;
     // Un-sharing takes the row away at once (no waiting).
     share(json!({"bob": "remove"})).await;
