@@ -33,10 +33,7 @@ impl Home {
         }
         if self.loading {
             self.empty_kind = None;
-            loading_page(
-                ui,
-                if self.view == Some(View::Shared(None)) { "what\u{2019}s shared with you" } else { "your files" },
-            );
+            loading_page(ui, if self.view == Some(View::Shared(None)) { "what\u{2019}s shared with you" } else { "your files" });
             return;
         }
         // Card 170 frame 7: a server folder that doesn't answer (not a missing one) says so, with
