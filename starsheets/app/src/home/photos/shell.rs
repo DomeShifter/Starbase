@@ -1375,7 +1375,7 @@ mod tests {
         let y = |k: &str| t.get(k).and_then(|c| c[1].as_f64()).unwrap_or_else(|| panic!("missing target {k}"));
         assert!(y("photos:menu:view:bin") < y("photos:menu:storage"), "Bin sits above Storage");
         let _ = h.get_by_label("Bin");
-        let _ = h.get_by_label("2");
+        assert_eq!(h.state().photos.ftree.menu.counts.last(), Some(&Some(2)), "Bin shows Drive's count");
         click(&mut h, "photos:menu:view:bin");
         assert_eq!(h.state().view, Some(crate::home::View::Bin));
         assert!(!h.state().photos.on, "Photos is left, Drive's Bin page opens");
