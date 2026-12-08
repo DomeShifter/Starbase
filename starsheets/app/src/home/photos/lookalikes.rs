@@ -57,7 +57,11 @@ impl LGroup {
             .map(|(i, (p, folder, can_bin))| LPic {
                 pic: p.clone(),
                 best: i == 0,
-                ticked: i > 0 && *can_bin,
+                // The server's reason line and why a copy stays (starred, in an album, edited ...):
+                // such a copy is not ticked, so Keep best and Clear many leave it (card 302 B2).
+                reason: g.info.get(i).map(|x| x.0.clone()).unwrap_or_default(),
+                why_not: g.info.get(i).and_then(|x| x.1.clone()),
+                ticked: i > 0 && *can_bin && g.info.get(i).is_none_or(|x| x.1.is_none()),
                 can_bin: *can_bin,
                 folder: folder.clone(),
                 all_size: p.size,

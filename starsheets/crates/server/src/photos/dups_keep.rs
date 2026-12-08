@@ -275,6 +275,9 @@ pub fn theirs(me: &str, path: &str) -> Option<String> {
 pub const IN_ALBUM: &str = "in an album";
 pub const EDITED: &str = "edited in Starbase";
 pub const RATED: &str = "has a rating";
+/// A sidecar (or its folder) that could not be read: the copy stays, and says so plainly (card 302
+/// review 7, N1: it was reported as "edited in Starbase" / "has a rating").
+pub const UNCHECKED: &str = "couldn't check its edits, so it's kept";
 pub const SECOND_NAME: &str = "the kept file under a second name";
 pub const STARRED: &str = "starred";
 
@@ -316,7 +319,8 @@ fn mtime_ns(m: &std::fs::Metadata) -> i64 {
 pub(super) fn edited_or_rated(side: &[u8]) -> Option<&'static str> {
     match super::sidecar::read(side) {
         Ok(p) if p.edits.is_identity() => {}
-        _ => return Some(EDITED),
+        Ok(_) => return Some(EDITED),
+        Err(_) => return Some(UNCHECKED),
     }
     rated(side).then_some(RATED)
 }
@@ -326,20 +330,20 @@ pub(super) fn edited_or_rated(side: &[u8]) -> Option<&'static str> {
 /// (data review 6, B1). The one place every keep route asks.
 pub(super) fn keep_reason(l: &super::edits::Look) -> Option<&'static str> {
     match &l.disk {
-        Err(_) => Some(EDITED),
+        Err(_) => Some(UNCHECKED),
         Ok(_) => l.bytes().and_then(edited_or_rated),
     }
 }
 
-/// True when the picture at `path` has a sidecar with a rating other than 0 (Look-alikes' "Left: has
-/// a rating"). A sidecar that can't be read counts as rated (the safe side).
-pub(super) fn rated_at(store: &crate::store::Store, path: &str) -> bool {
+/// Why the picture at `path` stays because of its sidecar, for the lists' ticks: [`RATED`] for a
+/// rating other than 0, [`UNCHECKED`] when the folder or the sidecar can't be read (the safe side).
+pub(super) fn sidecar_hold(store: &crate::store::Store, path: &str) -> Option<&'static str> {
     let (folder, name) = super::index::split(path);
-    let Some(dir) = super::sidecar::Folder::open(store, folder) else { return true };
+    let Some(dir) = super::sidecar::Folder::open(store, folder) else { return Some(UNCHECKED) };
     match dir.read(&super::sidecar::name_for(name)) {
-        Ok(Some(d)) => rated(&d.bytes),
-        Ok(None) => false,
-        Err(_) => true,
+        Ok(Some(d)) => rated(&d.bytes).then_some(RATED),
+        Ok(None) => None,
+        Err(_) => Some(UNCHECKED),
     }
 }
 
