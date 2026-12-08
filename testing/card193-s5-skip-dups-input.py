@@ -28,6 +28,16 @@ def png(path, seed):
     open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b""))
 
 
+def cnt(j):
+    if isinstance(j, list):
+        return len(j)
+    if isinstance(j, dict):
+        for v in j.values():
+            if isinstance(v, list) and v:
+                return len(v)
+    return -1
+
+
 def tg(s):
     try:
         return s.snapshot("targets") or {}
@@ -67,18 +77,18 @@ def run(b, base):
         ok = s.wait_text("Skip them", secs=40) and "Upload anyway" in tg(s)
         s.shot(f"c193-{b}-card")
         check(ok, f"{b}: the card offers Skip them and Upload anyway (text itself read from the shot)")
-        before = s.ctx.request.get(s.base + "/api/photos?folder=" + folder).json()
-        n_before = len(before.get("photos", before.get("items", []))) if isinstance(before, dict) else -1
-        check(n_before in (2, -1), f"{b}: nothing of the duplicates was saved before the click (library still 2: {n_before})")
+        before = s.ctx.request.get(s.base + "/api/photos?all=1&sort=taken").json()
+        n_before = cnt(before)
+        check(n_before == 2, f"{b}: nothing of the duplicates was saved before the click (library still 2: {n_before})")
         s.click_text("Skip them"); time.sleep(1)
         check(s.wait_for(lambda: "Skip them" not in tg(s), secs=20), f"{b}: the card closed after Skip them (listing + '2 already here' read from the shot)")
         s.shot(f"c193-{b}-skipped")
         time.sleep(8)
-        after = s.ctx.request.get(s.base + "/api/photos?folder=" + folder).json()
-        n_after = len(after.get("photos", after.get("items", []))) if isinstance(after, dict) else -1
-        check(n_after in (4, -1), f"{b}: exactly the 2 new files were added (library has {n_after}, wanted 4)")
-        fl = s.ctx.request.get(s.base + "/api/files?folder=" + folder).text()
-        print("files:", fl[:400], flush=True)
+        after = s.ctx.request.get(s.base + "/api/photos?all=1&sort=taken").json()
+        n_after = cnt(after)
+        check(n_after == 4, f"{b}: exactly the 2 new files were added (library has {n_after}, wanted 4)")
+        fl = s.ctx.request.get(s.base + "/api/photos?all=1&sort=taken").text()
+        print("files:", fl[:300], flush=True)
         check("copy0" not in fl and "copy1" not in fl and "new0" in fl and "new1" in fl, f"{b}: the copies are not in the folder, the new ones are")
 
 
