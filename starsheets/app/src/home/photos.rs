@@ -960,7 +960,7 @@ impl PhotoMode {
         self.enabled = v["enabled"].as_bool();
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
-        self.can_add = v["role"].as_str().is_none_or(|r| r == "edit" || r == "owner");
+        self.can_add = v["role"].as_str().is_none_or(|r| starbase_design::Role::parse(r).is_some_and(|x| x.can_edit()));
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
         self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
