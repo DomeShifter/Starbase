@@ -79,7 +79,7 @@ def run(b, base):
         check(ok, f"{b}: the card offers Skip them and Upload anyway (text itself read from the shot)")
         before = s.ctx.request.get(s.base + "/api/photos?all=1&sort=taken").json()
         n_before = cnt(before)
-        check(n_before == 2, f"{b}: nothing of the duplicates was saved before the click (library still 2: {n_before})")
+        check(n_before == 4 and "copy0" not in json.dumps(before) and "copy1" not in json.dumps(before), f"{b}: before the click only the 2 new files were saved, no copy (library {n_before}, wanted 2 held + 2 new)")
         s.click_text("Skip them"); time.sleep(1)
         check(s.wait_for(lambda: "Skip them" not in tg(s), secs=20), f"{b}: the card closed after Skip them (listing + '2 already here' read from the shot)")
         s.shot(f"c193-{b}-skipped")
