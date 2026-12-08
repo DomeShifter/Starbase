@@ -27,6 +27,7 @@ mod contentsearch;
 mod devices;
 mod docx_comments;
 mod findpath;
+mod folderlive;
 mod grammar;
 mod guard;
 mod hidepath;
@@ -3371,6 +3372,8 @@ fn start_change_source(store: &Store) {
             store::join(base, folder)
         };
         listcache::folder_changed(&root, &full);
+        // Card 296: open tabs showing that folder read it again.
+        folderlive::folder_changed(&root, &full);
     });
     // Watching a big local tree folder by folder takes a while: not before the server answers.
     let started = std::thread::Builder::new().name("changesource-start".into()).spawn(move || {
@@ -3388,6 +3391,7 @@ fn start_change_source(store: &Store) {
 fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/live", axum::routing::get(live::ws))
+        .route("/api/folders/live", axum::routing::get(folderlive::ws))
         .fallback(handle)
         .with_state(app)
         .layer(axum::extract::DefaultBodyLimit::disable())
@@ -5298,6 +5302,88 @@ mod tests {
         let mut body = vec![0u8; len];
         s.read_exact(&mut body).await.ok()?;
         Some((h[0] & 0x0f, body))
+    }
+
+    /// Opens `/api/folders/live` over a real socket with a device token and sends `watch`.
+    async fn folder_socket(app: &Shared, token: &str, watch: Value) -> tokio::net::TcpStream {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, served).await });
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /api/folders/live HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut b = [0u8; 1];
+            s.read_exact(&mut b).await.unwrap();
+            head.push(b[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+        let body = serde_json::to_vec(&watch).unwrap();
+        assert!(body.len() < 126);
+        let mask = [1u8, 2, 3, 4];
+        let mut frame = vec![0x81u8, 0x80 | body.len() as u8];
+        frame.extend_from_slice(&mask);
+        frame.extend(body.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        s.write_all(&frame).await.unwrap();
+        // The answer to the watch list: which of them are live (none here: no change source).
+        let (op, b) = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut s)).await.unwrap().unwrap();
+        assert_eq!(op, 1);
+        assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"live": []}));
+        s
+    }
+
+    /// The next text message within `wait`, if any.
+    async fn next_text(s: &mut tokio::net::TcpStream, wait: Duration) -> Option<Value> {
+        loop {
+            let (op, b) = tokio::time::timeout(wait, read_frame(s)).await.ok()??;
+            if op == 1 {
+                return serde_json::from_slice(&b).ok();
+            }
+        }
+    }
+
+    /// Card 296: a change in folder X reaches a tab watching X, with only the tab's own number
+    /// (never a path); not a tab watching Y, and never someone who can't see X. Sharing X lets
+    /// them hear it; the share ending stops it again.
+    #[tokio::test]
+    async fn folder_changes_reach_only_tabs_that_watch_and_may_see_the_folder() {
+        let (app, ip, boss) = owned().await;
+        for name in ["X", "Y"] {
+            assert_eq!(send(&app, &ip, "POST", &format!("/api/folders?name={name}"), &boss, &[SAME], vec![]).await.status, 201);
+        }
+        let g = send(&app, &ip, "POST", "/api/users", &boss, &[SAME], body_of(json!({"username": "ann", "name": "Ann", "password": "annpassword"})))
+            .await;
+        assert_eq!(g.status, 200, "{:?}", g.json);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let boss_token = device_token(&app, &ip, &boss, "Boss laptop").await;
+        let ann_token = device_token(&app, &ip, &ann, "Ann laptop").await;
+        let mut on_x = folder_socket(&app, &boss_token, json!({"watch": [[7, "boss/X"]]})).await;
+        let mut on_y = folder_socket(&app, &boss_token, json!({"watch": [[8, "boss/Y"]]})).await;
+        let mut stranger = folder_socket(&app, &ann_token, json!({"watch": [[9, "boss/X"]]})).await;
+        let started = std::time::Instant::now();
+        folderlive::folder_changed(&app.store.root, "boss/X");
+        let got = next_text(&mut on_x, Duration::from_secs(5)).await;
+        assert_eq!(got, Some(json!({"changed": [7]})), "the tab showing X hears it, by its own number only");
+        assert!(started.elapsed() < Duration::from_secs(1), "within a second");
+        assert_eq!(next_text(&mut on_y, Duration::from_millis(400)).await, None, "the tab showing Y hears nothing");
+        assert_eq!(next_text(&mut stranger, Duration::from_millis(400)).await, None, "someone who can't see X hears nothing");
+        // A change in Y reaches only the Y tab.
+        folderlive::folder_changed(&app.store.root, "boss/Y");
+        assert_eq!(next_text(&mut on_y, Duration::from_secs(5)).await, Some(json!({"changed": [8]})));
+        assert_eq!(next_text(&mut on_x, Duration::from_millis(400)).await, None);
+        // Another server's store with the same folder name: nobody here hears it.
+        folderlive::folder_changed(std::path::Path::new("/elsewhere"), "boss/X");
+        assert_eq!(next_text(&mut on_x, Duration::from_millis(400)).await, None);
+        // Paths that try to leave the store are never watched.
+        assert_eq!(folderlive::parse_watch(&json!({"watch": [[1, "../etc"], [2, "boss/X"]]})), Some(vec![(2, "boss/X".to_string())]));
+        // The rule itself, through the store's sharing: Ann may not see boss/X until it is shared.
+        assert!(!folderlive::can_see(&app.store, true, auth::check(&app.store, "ann", "annpassword").as_ref(), "boss/X"));
+        assert!(folderlive::can_see(&app.store, true, auth::check(&app.store, "ann", "annpassword").as_ref(), "ann"));
     }
 
     /// A removed device's open live connection ends at once (over a real socket).
