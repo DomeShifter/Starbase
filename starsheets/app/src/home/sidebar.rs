@@ -402,7 +402,7 @@ impl Home {
                 let id = format!("{pre}:{path}");
                 let kids = self.folder_children(&path);
                 let load = self.load_of(pre, &path);
-                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
+                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(&self.owner_of(&path)));
                 out.push(foldertree::Node {
                     id: id.clone(),
                     parent,
