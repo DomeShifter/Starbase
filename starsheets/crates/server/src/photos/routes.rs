@@ -412,10 +412,11 @@ pub(super) fn library_rows(svc: &super::Photos) -> Vec<super::index::Row> {
 async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let offset = page_of(q);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
-    let Some(lib) = blocking(app, move |a| {
+    let Some((lib, protect)) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
-        library(a, &acc)
+        // Starred and album copies stay on every Keep (lead decision until card 267): the list says so.
+        (library(a, &acc), super::dups_keep::Protect::load(a, me.as_ref()))
     })
     .await
     else {
@@ -477,6 +478,16 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 j["where"] = json!(shown);
                 j["best"] = json!(i == 0);
                 j["reason"] = json!(why);
+                // Why a copy stays unticked (the same words as Look-alikes; Keep and Clear many leave
+                // it too): starred, in an album, edited, rated, or a sidecar that can't be read.
+                let held = (i > 0 && can_bin && mine).then(|| super::dups_keep::sidecar_hold(&app.store, &r.path)).flatten();
+                let why_not = (i > 0).then(|| {
+                    let theirs = super::dups_keep::theirs(&me_name, &r.path);
+                    let (album, star) = (protect.why(id) == Some(super::dups_keep::IN_ALBUM), protect.why(id) == Some(super::dups_keep::STARRED));
+                    super::lookalike_route::why_not(can_bin && mine, album, star, held, r.edits.is_some(), theirs.as_deref())
+                });
+                j["why_not"] = json!(why_not.flatten());
+                j["ticked"] = json!(i > 0 && can_bin && mine && j["why_not"].is_null());
                 // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
                 j["pixels"] = json!([r.meta.width, r.meta.height]);
                 j
