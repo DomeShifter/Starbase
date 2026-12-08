@@ -253,6 +253,7 @@ async fn a_folder_shared_after_my_photos_is_on_shows_at_once_and_unsharing_hides
     std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
     std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
     let _ = s.synced_index().unwrap();
+    let _ = s.synced_folders().unwrap();
     let app: Shared = Arc::new(crate::App {
         store: s,
         base: root,
