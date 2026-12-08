@@ -506,6 +506,12 @@ impl Link {
     }
 
     /// File › New document: a new window.
+    /// The browser's New popup place; the desktop program keeps its own New (card 293 AR #11).
+    #[allow(clippy::unused_self, reason = "the same call as the browser's Link")]
+    pub fn new_place(&self) -> Option<(String, String)> {
+        None
+    }
+
     pub fn new_document(&self) {
         self.state.borrow_mut().requests.push(Request::New);
     }
