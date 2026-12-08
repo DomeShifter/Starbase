@@ -62,7 +62,7 @@ fn walk(s: &Sources, out: &mut Vec<Node>, pre: &str, kind: Kind, top: Node, pare
         n.parent = parent;
         let path = n.id.split_once(':').map_or(n.id.clone(), |(_, p)| p.to_string());
         let id = n.id.clone();
-        let mut kids = (s.children)(&path);
+        let kids = (s.children)(&path);
         n.has_children = n.has_children || !kids.is_empty();
         out.push(n);
         for k in kids {
