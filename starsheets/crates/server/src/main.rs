@@ -1141,6 +1141,8 @@ async fn accounts(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
+                    // Their notebooks come to the server owner first; if that can't finish, the account stays.
+                    spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
                     auth::remove(&app.store, &who)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
@@ -3474,6 +3476,26 @@ async fn serve() {
                     let m = a.store.sweep_orphan_parts();
                     if n + m > 0 {
                         log::note(&a.store, &format!("uploads: removed {n} unfinished upload(s) and {m} left-over part file(s)"));
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    // Card 311: once an hour, notebooks that have been in a Notes Bin for 30 days go for good.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let n = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        notes::purge_all(&a.store)
+                    };
+                    if n > 0 {
+                        log::note(&a.store, &format!("notes bin: {n} notebook(s) deleted after 30 days"));
                     }
                 })
                 .await;
