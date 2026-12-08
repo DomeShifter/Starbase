@@ -98,9 +98,6 @@ impl Home {
             if house::menu_row(ui, Some("starkanban"), "New Kanban board", "", true) {
                 self.new_kanban(&folder);
             }
-            if house::menu_row(ui, Some("description"), "From a template…", "", true) {
-                templates::open(ui.ctx(), &folder);
-            }
         });
         self.new_open = open.is_some();
     }
