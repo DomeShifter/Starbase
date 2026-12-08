@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Card 309 part B (list E: browser-drawn pixels): the white-sheet "Add more rows" line in dark mode (the filter menu is covered by the kittest).
+Run: starbase-browser-kit run c309b testing/card309b-dark-colours-input.py   (SBK_BROWSER=firefox for Firefox)
+Takes a shot of each; the unit proof is dark_colours_tests (kittest). Shots are looked at by eye."""
+import os, sys, time
+sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
+sys.path.insert(0, os.path.expanduser("~/.claude/tools/lib"))
+from starbase_ui import Session
+
+with Session(base=os.environ["SBK_BASE"], outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
+    s.sign_in("ada")  # test-server owner, as card 167 does
+    s.open("sheets"); time.sleep(5)
+    # Which build is served: the wasm named in index.html, the wasm the page actually loaded, and whether it holds the probe.
+    print("BUILD", s.pg.evaluate("""async () => {
+        const html = await (await fetch(location.pathname, {cache: 'no-store'})).text();
+        const named = (html.match(/[\\w.-]+_bg\\.wasm/g) || []);
+        const loaded = performance.getEntriesByType('resource').map(e => e.name).filter(n => n.endsWith('.wasm'));
+        const url = loaded[0] || named[0];
+        const buf = new Uint8Array(await (await fetch(url, {cache: 'no-store'})).arrayBuffer());
+        const txt = new TextDecoder('latin1').decode(buf);
+        return JSON.stringify({named, loaded, bytes: buf.length, probeKey: txt.includes('gridcraft.add_rows_probe'), hookKey: txt.includes('addRowsProbe')});
+    }"""), flush=True)
+    k = s.pg.keyboard
+    s.pg.mouse.click(300, 300); time.sleep(0.5)
+    k.press("Control+Home")
+    # One key at a time with a pause, so each cell edit commits before the next key (a fast burst scrambled the cells).
+    def key(name): k.press(name); time.sleep(0.35)
+    for a, b in (("Name", "Score"), ("Ada", "3"), ("Bo", "9")):
+        k.type(a, delay=60); key("Tab"); k.type(b, delay=60); key("Enter"); key("Home")
+    print("selection", s.snapshot().get("selection"), flush=True)
+    # Filter menu: browser step dropped (typed keys were lost before the filter turned on); the kittest covers its colours.
+    k.press("Escape"); k.press("Control+End"); time.sleep(1); k.press("Control+ArrowDown")
+    for _ in range(6):
+        s.pg.mouse.move(640, 500); s.pg.mouse.wheel(0, 2000); time.sleep(0.4)
+    time.sleep(1)
+    s.pg.screenshot(path=os.path.join(s.outdir, f"add-rows-{s.br}.png")); print("shot add-rows", flush=True)
+    for i in range(4):
+        print("PROBE", i, s.snapshot().get("addRowsProbe"), flush=True); time.sleep(0.5)

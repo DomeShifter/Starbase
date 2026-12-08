@@ -73,6 +73,17 @@ pub fn list(store: &Store, file: &str) -> Value {
     json!({ "activity": out })
 }
 
+/// Card 252: each "moved" entry's folder as the viewer is shown it (`shown`: "" = a folder they
+/// can't see, which is then named only as that).
+pub fn hide_moves(all: &mut Value, shown: impl Fn(&str) -> String) {
+    let Some(list) = all.get_mut("activity").and_then(Value::as_array_mut) else { return };
+    for e in list.iter_mut().filter(|e| e["kind"] == "moved") {
+        let Some(folder) = e["detail"].as_str().filter(|f| !f.is_empty()) else { continue };
+        let s = shown(folder);
+        e["detail"] = json!(if s.is_empty() { "a folder you can't see".to_string() } else { s });
+    }
+}
+
 /// What a Share dialog request did, as (kind, detail) entries.
 pub fn from_sharing(body: &Value) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();

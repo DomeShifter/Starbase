@@ -30,12 +30,13 @@ impl PhotoNew {
 }
 
 impl Home {
-    /// Picks files from this computer and uploads them into `folder` (as they are).
+    /// Picks files from this computer and uploads them into `folder` (as they are), on the shared
+    /// upload bar (card 193: one bar, big files in pieces that resume after a break).
     pub(super) fn upload_files_to(&self, ctx: &egui::Context, folder: &str) {
-        let (store, inbox, ctx, folder) = (self.store.clone(), self.inbox.clone(), ctx.clone(), folder.to_string());
-        self.store.pick_files(Box::new(move |name, bytes| {
-            let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(&folder));
-            call(&store, &inbox, &ctx, Method::Post, url, Some(bytes), refresh_after);
+        let (inbox, ctx, folder) = (self.inbox.clone(), ctx.clone(), folder.to_string());
+        self.store.pick_files(Box::new(move |name, bytes, modified| {
+            inbox.borrow_mut().push(Reply::UploadFiles(vec![(folder.clone(), name, bytes, modified)]));
+            ctx.request_repaint();
         }));
     }
 
@@ -100,9 +101,6 @@ impl Home {
             #[cfg(target_arch = "wasm32")]
             if house::menu_row(ui, Some("starnotes"), "New notebook", "", true) {
                 self.new_notebook(&folder);
-            }
-            if house::menu_row(ui, Some("description"), "From a template…", "", true) {
-                templates::open(ui.ctx(), &folder);
             }
         });
         self.new_open = open.is_some();
@@ -402,7 +400,7 @@ impl Home {
                 let id = format!("{pre}:{path}");
                 let kids = self.folder_children(&path);
                 let load = self.load_of(pre, &path);
-                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
+                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(&self.owner_of(&path)));
                 out.push(foldertree::Node {
                     id: id.clone(),
                     parent,
@@ -612,7 +610,7 @@ pub(in crate::home) mod tests {
         fn new_file(&self, _: &str, _: bool) -> Result<(), String> {
             Ok(())
         }
-        fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+        fn pick_files(&self, _: crate::store::GotFile) {}
         fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
             Ok(())
         }

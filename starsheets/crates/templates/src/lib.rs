@@ -92,6 +92,20 @@ pub fn bytes(key: &str) -> Option<&'static [u8]> {
     })
 }
 
+/// The small picture on the template's card in the New popup (card 293): a 240x144 PNG, drawn
+/// by `scripts/make-template-previews.py`.
+pub fn preview(key: &str) -> Option<&'static [u8]> {
+    Some(match key {
+        "cv" => include_bytes!("../previews/cv.png"),
+        "letter" => include_bytes!("../previews/letter.png"),
+        "meeting-notes" => include_bytes!("../previews/meeting-notes.png"),
+        "monthly-budget" => include_bytes!("../previews/monthly-budget.png"),
+        "todo-tracker" => include_bytes!("../previews/todo-tracker.png"),
+        "plain-deck" => include_bytes!("../previews/plain-deck.png"),
+        _ => return None,
+    })
+}
+
 /// The blank file behind "New › Document / Spreadsheet / Presentation" (card 293): an empty
 /// page, an empty "Sheet1", one empty slide.
 pub fn blank(kind: Kind) -> &'static [u8] {
@@ -135,7 +149,9 @@ mod tests {
         }
         assert!(bytes("../secret").is_none() && find("nope").is_none());
         // The blanks too: real files of their kind, and not one of the templates.
-        for (kind, main) in [(Kind::Document, "word/document.xml"), (Kind::Spreadsheet, "xl/workbook.xml"), (Kind::Presentation, "ppt/presentation.xml")] {
+        for (kind, main) in
+            [(Kind::Document, "word/document.xml"), (Kind::Spreadsheet, "xl/workbook.xml"), (Kind::Presentation, "ppt/presentation.xml")]
+        {
             let mut z = zip::ZipArchive::new(std::io::Cursor::new(blank(kind))).unwrap();
             assert!(z.by_name(main).is_ok(), "{kind:?}");
             assert!(ALL.iter().all(|t| bytes(t.key) != Some(blank(kind))));

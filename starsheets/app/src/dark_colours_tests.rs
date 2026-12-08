@@ -149,6 +149,13 @@ fn text_pairs(shapes: &[ClippedShape], base: Color32) -> Vec<(String, f32, Color
 
 /// Renders `show` in one look and returns every text pair.
 fn render(dark: bool, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, f32, Color32, Color32)> {
+    render_on(dark, None, show)
+}
+
+/// Like `render`, with the colour behind any text that has no opaque rect under it (`base`; the
+/// white sheet's cells are not an opaque rect shape, so without it such text is measured on the
+/// dark panel: the 2026-12-07 blind spot that hid the unreadable add-rows line).
+fn render_on(dark: bool, base: Option<Color32>, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, f32, Color32, Color32)> {
     let mut h = egui_kittest::Harness::builder()
         .with_size(egui::vec2(1280.0, 900.0))
         .allow_missing_glyphs()
@@ -157,7 +164,7 @@ fn render(dark: bool, mut show: impl FnMut(&mut egui::Ui)) -> Vec<(String, f32, 
     crate::theme::set_photo_dark(!dark);
     crate::theme::sync_dark(&h.ctx, dark);
     h.run_steps(8);
-    let base = h.ctx.global_style().visuals.panel_fill;
+    let base = base.unwrap_or(h.ctx.global_style().visuals.panel_fill);
     let pairs = text_pairs(&h.output().shapes, base);
     drop(h);
     crate::theme::set_photo_dark(false);
@@ -203,6 +210,7 @@ fn app() -> gridcraft_ui_egui::SheetApp {
         app.session.execute("cell.set", json!({"cell": cell, "input": v})).unwrap();
     }
     app.session.execute("selection.set", json!({"range": "A1:B3"})).unwrap();
+    app.fonts_ready = true;
     app
 }
 
@@ -273,5 +281,51 @@ fn shortcuts_dialog_reads_in_both_looks() {
         }
         let ctx = ui.ctx().clone();
         help.ui(app, &ctx);
+    });
+}
+
+/// The white sheet area: the "Add [1000] more rows at the bottom" line sits on the sheet's own
+/// white in both looks, so its button, number box and words must read on white.
+#[test]
+fn add_rows_line_below_the_last_row_reads_in_both_looks() {
+    for dark in [false, true] {
+        let mut a = app();
+        let mut first = true;
+        // Measured on white: the sheet's cells are not an opaque rect shape, so the generic meter
+        // would measure this line on the dark panel (the blind spot that hid the real bug).
+        let pairs = render_on(dark, Some(Color32::WHITE), |ui| {
+            if first {
+                a.session.execute("home.deleteRows", serde_json::json!({"rows": "21:2000"})).unwrap();
+                first = false;
+            }
+            a.ui(ui);
+        });
+        let line: Vec<_> = pairs.iter().filter(|p| ["Add", "1000", "more rows at the bottom"].contains(&p.0.as_str())).cloned().collect();
+        assert_eq!(
+            line.len(),
+            3,
+            "dark={dark}: the add-rows line draws Add, 1000 and its words; saw {:?}",
+            pairs.iter().map(|p| &p.0).collect::<Vec<_>>()
+        );
+        let f = failures(&line);
+        assert!(f.is_empty(), "dark={dark}: add-rows line unreadable:\n{}", f.join("\n"));
+        // The number box is a light box on the white sheet, not a dark one with white text.
+        let n = line.iter().find(|p| p.0 == "1000").unwrap();
+        assert!(ratio(n.3, Color32::WHITE) < 1.5, "dark={dark}: number box fill {:?} is not light", n.3);
+    }
+}
+
+/// The filter menu is a popup on the mode-aware menu fill: its links, counts, headings, list
+/// values and hover must read in both looks.
+#[test]
+fn filter_menu_reads_in_both_looks() {
+    check("filter menu", "Displaying", |app, ui, first| {
+        if first {
+            app.ui.menu_look = Some(crate::shell::MENU_LOOK);
+            app.session.execute("home.deleteRows", serde_json::json!({"rows": "21:2000"})).unwrap();
+            app.session.execute("data.filter", serde_json::json!({"range": "A1:B3"})).unwrap();
+            app.grid.filter_menu = Some((0, 0, egui::pos2(500.0, 120.0)));
+        }
+        app.ui(ui);
     });
 }

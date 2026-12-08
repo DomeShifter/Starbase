@@ -35,8 +35,11 @@ pub(crate) struct Pasted {
 /// The answer to one call: the status and the body, or why there was none.
 pub(crate) type Answer = Result<(u16, Vec<u8>), String>;
 /// What to do with the answer; it runs on the UI thread, during [`Store::poll`] or straight away.
-/// The files of a picked folder: path from the folder, bytes.
-pub(crate) type PickedFolder = Vec<(String, Vec<u8>)>;
+/// The files of a picked folder: path from the folder, bytes, last-modified time (ms; 0 = unknown).
+pub(crate) type PickedFolder = Vec<(String, Vec<u8>, u64)>;
+/// Gets each picked file: name, bytes and its last-modified time (ms since 1970; 0 = unknown).
+/// The date travels with the bytes, never through a shared list (card 193 S4 data review 3).
+pub(crate) type GotFile = Box<dyn Fn(String, Vec<u8>, u64)>;
 pub(crate) type Done = Box<dyn FnOnce(Answer)>;
 
 /// `?a=1&new=doc&dir=X` without `key`: `?a=1&dir=X` ("" when nothing is left).
@@ -90,11 +93,6 @@ pub(crate) trait Store {
     fn poll(&self) {}
     /// Opens a listed file: a spreadsheet in Starbase Sheets, a document in Starbase Docs.
     fn open(&self, id: &str, name: &str) -> Result<(), String>;
-    /// Opens a file just made from a template (`fresh` = the version it was created with). The
-    /// file stays even if its tab is closed or refreshed untouched (card 305).
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
-        self.open(id, name)
-    }
     /// Opens a file just made with the New popup from Drive or an app home (card 293 Q5): on the
     /// web in this same tab, so Back returns to Drive; elsewhere as [`Store::open`].
     fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
@@ -103,14 +101,14 @@ pub(crate) trait Store {
     /// Starts a new spreadsheet, or a new document, saved in `folder`.
     #[allow(dead_code)] // card 293 S5: Drive uses the New popup now; the editors still use it until S8
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
-    /// Asks which files to upload; `got` gets each one picked (name, bytes).
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>);
+    /// Asks which files to upload; `got` gets each one picked (name, bytes, modified).
+    fn pick_files(&self, got: GotFile);
     /// Asks for a folder to upload; `got` gets all its files at once, named by path from the folder
     /// picked (`Pics/2024/a.jpg`). Only the web app offers it.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn pick_folder(&self, _got: Box<dyn Fn(PickedFolder)>) {}
     /// Asks for pictures and videos (a phone offers its camera roll and camera); default: any file.
-    fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_media(&self, got: GotFile) {
         self.pick_files(got);
     }
     /// Pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's). `got` is called
@@ -139,11 +137,6 @@ pub(crate) trait Store {
     /// The app page to show first (`?app=<slug>` on the web: an editor's app switcher, card #51).
     fn start_app(&self) -> Option<String> {
         None
-    }
-    /// Whether to open "New from a template" at once (`?templates=1` on the web: an editor's
-    /// File › New from a template…).
-    fn start_templates(&self) -> bool {
-        false
     }
     /// The New popup to open at once (`?new=<doc|sheet|slides>` on the web, card 293), taken
     /// from the address so Back or a reload never opens it again.
@@ -330,18 +323,6 @@ impl Store for ServerStore {
         Ok(())
     }
 
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
-        if let Some(w) = web_sys::window() {
-            // `test` is carried over so a click test can drive the new tab through its test hook.
-            // Card 305: no `fresh`/`was` any more; a new file stays even if closed or refreshed
-            // untouched (James, card 293 Q2), so its tab has nothing to discard.
-            let test = w.location().search().ok().and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).is_some_and(|q| q.has("test"));
-            let url = format!("{}{}", crate::files::file_url(id, name), if test { "&test" } else { "" });
-            let _ = w.open_with_url_and_target(&url, "_blank");
-        }
-        Ok(())
-    }
-
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
         let url = if document {
             crate::files::docs_url("", &format!("&folder={}", enc(folder)))
@@ -370,7 +351,7 @@ impl Store for ServerStore {
         Ok(())
     }
 
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_files(&self, got: GotFile) {
         // The Drive keeps any kind of file.
         crate::web::pick_any(got);
     }
@@ -379,7 +360,7 @@ impl Store for ServerStore {
         crate::web::pick_folder(got);
     }
 
-    fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_media(&self, got: GotFile) {
         crate::web::pick_media(got);
     }
 
@@ -438,11 +419,6 @@ impl Store for ServerStore {
             let _ = w.location().set_href(&crate::files::file_url(id, name));
         }
         Ok(())
-    }
-
-    fn start_templates(&self) -> bool {
-        let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
-        web_sys::UrlSearchParams::new_with_str(&search).ok().and_then(|p| p.get("templates")).as_deref() == Some("1")
     }
 }
 

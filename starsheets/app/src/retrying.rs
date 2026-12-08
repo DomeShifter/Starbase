@@ -156,22 +156,19 @@ impl Store for Retrying {
     fn open(&self, id: &str, name: &str) -> Result<(), String> {
         self.inner.open(id, name)
     }
-    fn open_new(&self, id: &str, name: &str, fresh: &str) -> Result<(), String> {
-        self.inner.open_new(id, name, fresh)
-    }
     fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
         self.inner.open_here(id, name)
     }
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
         self.inner.new_file(folder, document)
     }
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_files(&self, got: crate::store::GotFile) {
         self.inner.pick_files(got);
     }
     fn pick_folder(&self, got: Box<dyn Fn(PickedFolder)>) {
         self.inner.pick_folder(got);
     }
-    fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_media(&self, got: crate::store::GotFile) {
         self.inner.pick_media(got);
     }
     fn paste_pictures(&self, from_key: bool, got: Box<dyn FnOnce(Pasted)>) {
@@ -200,9 +197,6 @@ impl Store for Retrying {
     }
     fn start_app(&self) -> Option<String> {
         self.inner.start_app()
-    }
-    fn start_templates(&self) -> bool {
-        self.inner.start_templates()
     }
     fn start_new(&self) -> Option<String> {
         self.inner.start_new()

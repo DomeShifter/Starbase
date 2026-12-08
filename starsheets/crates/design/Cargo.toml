@@ -12,6 +12,8 @@ publish = false
 # Slides (by path) can all use it whatever egui build they link. Each app turns them into Color32.
 [dependencies]
 egui = { workspace = true, optional = true }
+# The New popup's template pictures (card 293 step 7): small PNGs decoded once.
+png = { version = "0.18", optional = true }
 starbase-savestate = { path = "../savestate", optional = true }
 # Card notes (`note`, card #171): Markdown parsing of a line's inline text. Off by default so Docs and
 # Slides (by path) do not build it until they use it.
@@ -21,7 +23,7 @@ serde_json = { workspace = true, optional = true }
 
 [features]
 # The ready-made egui pieces in `ui` (card #70). Off by default so the colour/size tables stay egui-free.
-egui = ["dep:egui", "dep:starbase-savestate"]
+egui = ["dep:egui", "dep:starbase-savestate", "dep:png"]
 # The card note model (`note`): blocks of styled runs read from and written back to Markdown, no egui.
 note = ["dep:pulldown-cmark"]
 # Version history data half (card 163): reply parsing, rows, dates, requests, undo rules. Needs egui.

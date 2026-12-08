@@ -111,6 +111,8 @@ impl Home {
             "details_tab": super::panel::TABS.get(self.details_tab),
             "panel_open": self.details.is_some(),
             "confirm_public": self.confirm_public.is_some(),
+            // The "Change who owns it?" question while a move waits for an answer (null otherwise).
+            "move_ask": self.move_ask_text(),
             "activity": self.activity.as_ref().map(|(_, v)| super::activity::rows(v)),
             "search": self.search,
             // Files whose text matched the search, with the snippet shown for each.

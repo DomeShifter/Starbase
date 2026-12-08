@@ -56,6 +56,25 @@ fn ending(kind: &str) -> Option<&'static str> {
     })
 }
 
+/// What a name with nothing usable in it ("." or "..") becomes.
+fn default_stem(kind: &str) -> &'static str {
+    match kind {
+        "doc" => "Untitled document",
+        "sheet" => "Untitled spreadsheet",
+        "slides" => "Untitled presentation",
+        "board" => "Untitled board",
+        _ => "Untitled notebook",
+    }
+}
+
+/// The name the file is made under (before its ending): the store trims leading dots and spaces
+/// off a file name, so "." or ".." (which would leave a file called just "docx") get the kind's
+/// default name instead.
+fn stem_for(kind: &str, name: &str) -> String {
+    let s = name.trim().trim_start_matches(['.', ' ']);
+    if s.is_empty() { default_stem(kind).to_string() } else { name.trim().to_string() }
+}
+
 /// The file's first bytes: the template's copy, or the kind's blank.
 fn bytes_for(kind: &str, template: Option<&str>) -> Result<&'static [u8], Response<Body>> {
     use starbase_templates::Kind;
@@ -177,7 +196,7 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
         }
     }
     let folder = get("folder").to_string();
-    let name = format!("{}.{ext}", get("name").trim());
+    let name = format!("{}.{ext}", stem_for(kind, get("name")));
     let enc = |s: &str| form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let mut uri = format!("/api/files?as_is=1&name={}", enc(&name));
     if !folder.is_empty() {
