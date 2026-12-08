@@ -35,8 +35,11 @@ pub(crate) struct Pasted {
 /// The answer to one call: the status and the body, or why there was none.
 pub(crate) type Answer = Result<(u16, Vec<u8>), String>;
 /// What to do with the answer; it runs on the UI thread, during [`Store::poll`] or straight away.
-/// The files of a picked folder: path from the folder, bytes.
-pub(crate) type PickedFolder = Vec<(String, Vec<u8>)>;
+/// The files of a picked folder: path from the folder, bytes, last-modified time (ms; 0 = unknown).
+pub(crate) type PickedFolder = Vec<(String, Vec<u8>, u64)>;
+/// Gets each picked file: name, bytes and its last-modified time (ms since 1970; 0 = unknown).
+/// The date travels with the bytes, never through a shared list (card 193 S4 data review 3).
+pub(crate) type GotFile = Box<dyn Fn(String, Vec<u8>, u64)>;
 pub(crate) type Done = Box<dyn FnOnce(Answer)>;
 
 /// `?a=1&new=doc&dir=X` without `key`: `?a=1&dir=X` ("" when nothing is left).
@@ -103,14 +106,14 @@ pub(crate) trait Store {
     /// Starts a new spreadsheet, or a new document, saved in `folder`.
     #[allow(dead_code)] // card 293 S5: Drive uses the New popup now; the editors still use it until S8
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
-    /// Asks which files to upload; `got` gets each one picked (name, bytes).
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>);
+    /// Asks which files to upload; `got` gets each one picked (name, bytes, modified).
+    fn pick_files(&self, got: GotFile);
     /// Asks for a folder to upload; `got` gets all its files at once, named by path from the folder
     /// picked (`Pics/2024/a.jpg`). Only the web app offers it.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn pick_folder(&self, _got: Box<dyn Fn(PickedFolder)>) {}
     /// Asks for pictures and videos (a phone offers its camera roll and camera); default: any file.
-    fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_media(&self, got: GotFile) {
         self.pick_files(got);
     }
     /// Pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's). `got` is called
@@ -370,7 +373,7 @@ impl Store for ServerStore {
         Ok(())
     }
 
-    fn pick_files(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_files(&self, got: GotFile) {
         // The Drive keeps any kind of file.
         crate::web::pick_any(got);
     }
@@ -379,7 +382,7 @@ impl Store for ServerStore {
         crate::web::pick_folder(got);
     }
 
-    fn pick_media(&self, got: Box<dyn Fn(String, Vec<u8>)>) {
+    fn pick_media(&self, got: GotFile) {
         crate::web::pick_media(got);
     }
 

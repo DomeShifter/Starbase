@@ -1632,6 +1632,8 @@ async fn gate(
             (["files", "batch", ..], _) => {}
             // ...and each piece again (access taken away meanwhile stops it). Only the person who
             // started it may add to it (`who`, set above; store/uploads.rs).
+            // The list of one's own unfinished uploads (card 193 S4): `who` (set above) filters it.
+            (["files", "uploads"], "GET") => {}
             (["files", "uploads", id], _) => {
                 if let Some(folder) = store.upload_folder(id) {
                     need(a.folder_role(&folder), Role::Edit)?;

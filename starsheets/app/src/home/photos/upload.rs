@@ -34,7 +34,7 @@ impl PhotoMode {
     /// Opens the device's picker (pictures and videos).
     pub(in crate::home) fn upload_pick(&self, ctx: &egui::Context, store: &Backend) {
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
-        store.pick_media(Box::new(move |name, bytes| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes))));
+        store.pick_media(Box::new(move |name, bytes, modified| PhotoMode::push(&inbox, &ctx, Got::Picked(name, bytes, modified))));
     }
 
     /// Paste: the pictures on the computer's clipboard (`from_key`: the Ctrl+V paste event's).
@@ -45,12 +45,12 @@ impl PhotoMode {
     }
 
     /// A file came from the picker: line it up.
-    pub(in crate::home) fn upload_add(&mut self, folder: &str, name: String, bytes: Vec<u8>) {
-        self.up.batch.add(folder, name, bytes, true);
+    pub(in crate::home) fn upload_add(&mut self, folder: &str, name: String, bytes: Vec<u8>, modified: u64) {
+        self.up.batch.add(folder, name, bytes, modified, true);
     }
 
     /// One answer for file `id`.
-    pub(super) fn upload_answer(&mut self, id: usize, r: Result<bool, String>, now: f64) {
+    pub(super) fn upload_answer(&mut self, id: usize, r: crate::store::Answer, now: f64) {
         self.up.batch.answer(id, r, now);
     }
 
@@ -58,6 +58,10 @@ impl PhotoMode {
     pub(super) fn upload_pump(&mut self, ctx: &egui::Context, store: &Backend, folder: Option<&str>, now: f64) {
         let (inbox, c2) = (self.inbox.clone(), ctx.clone());
         self.up.batch.pump(ctx, store, now, move |id, r| PhotoMode::push(&inbox, &c2, Got::Uploaded(id, r)));
+        // Resume after a reload: the same files picked again carry on from the server's offset.
+        if self.up.batch.take_want_pick() {
+            self.upload_pick(ctx, store);
+        }
         if self.up.batch.take_saved() {
             // The new pictures reach the index a moment after the upload answers (the first listing
             // can still say 0 waiting): keep listing for a while, as after a paste.
@@ -84,10 +88,11 @@ mod tests {
     #[test]
     fn photos_shows_the_shared_bar() {
         let mut p = PhotoMode::default();
-        p.upload_add("ann/Trip", "a.jpg".into(), vec![0; 2048]);
-        p.upload_add("ann/Trip", "b.jpg".into(), vec![0; 2048]);
+        p.upload_add("ann/Trip", "a.jpg".into(), vec![0; 2048], 0);
+        p.upload_add("ann/Trip", "b.jpg".into(), vec![0; 2048], 0);
         let first = p.up.batch.next_to_send(0.0);
-        p.upload_answer(first[0].id, Ok(false), 0.0);
+        let first = first.iter().find(|s| s.url.starts_with("api/files?")).unwrap();
+        p.upload_answer(first.id, Ok((201, b"{}".to_vec())), 0.0);
         let mut h = egui_kittest::Harness::builder()
             .with_size(egui::vec2(900.0, 700.0))
             .with_accessibility_check(false)
