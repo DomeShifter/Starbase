@@ -109,7 +109,7 @@ pub(in crate::home) struct Dups {
     pub show_hidden: bool,
     /// The last "Keep all": its key and ids, for the Undo bar, and when the bar goes.
     pub keep_all_undo: Option<(String, Vec<String>, f64)>,
-    /// "Keep best in all N shown groups" asked: the confirm box is open.
+    /// "Keep best in N groups" asked: the confirm box is open.
     pub confirm_many: bool,
 }
 
@@ -230,6 +230,14 @@ impl Dups {
             groups.push(body);
         }
         (!groups.is_empty()).then(|| (serde_json::json!({ "groups": groups }), n, bytes))
+    }
+
+    /// What binning the ticked copies frees: the loaded groups' ticked copies (they follow the
+    /// boxes), plus, for groups on pages not loaded yet, the server's own figure for them.
+    pub fn ticked_free(&self) -> u64 {
+        let loaded: u64 = self.exact.iter().map(|g| g.free()).sum();
+        let loaded_all: u64 = self.groups.iter().map(|g| g.wasted).sum();
+        loaded + self.wasted.saturating_sub(loaded_all)
     }
 
     /// How many groups Clear many covers now.
@@ -385,7 +393,7 @@ impl PhotoMode {
         let line = if self.dups.groups.is_empty() {
             "No duplicates left to clear.".to_string()
         } else {
-            super::dupcard::page_line(self.dups.page.total, self.dups.wasted)
+            super::dupcard::page_line(self.dups.page.total, self.dups.ticked_free())
         };
         let mut ask_many = false;
         ui.horizontal_wrapped(|ui| {
@@ -393,7 +401,7 @@ impl PhotoMode {
             // Clear many (James 7 Dec, Q3): Exact copies only, the groups shown (at most 100).
             let n = self.dups.many_groups();
             if n > 1 {
-                let r = ui.add(house::secondary(&format!("Keep best in all {} shown groups", starbase_design::ui::thousands(n as u64))));
+                let r = ui.add(house::secondary(&format!("Keep best in {} groups", starbase_design::ui::thousands(n as u64))));
                 house::target(&ctx, "dups:many", r.rect);
                 ask_many = r.clicked();
             }
@@ -465,7 +473,7 @@ impl PhotoMode {
         again
     }
 
-    /// The confirm box for "Keep best in all N shown groups": how many groups and copies, the space
+    /// The confirm box for "Keep best in N groups": how many groups and copies, the space
     /// freed, and that starred and album copies are kept. One Undo afterwards.
     fn many_confirm(&mut self, ctx: &egui::Context, store: &Backend) {
         if !self.dups.confirm_many {
@@ -915,7 +923,7 @@ mod tests {
     #[test]
     fn kittest_clear_many_confirms_count_and_space_then_one_undo() {
         let mut h = exact(3, &["A", "B"]);
-        h.get_by_label("Keep best in all 3 shown groups").click();
+        h.get_by_label("Keep best in 3 groups").click();
         h.run_steps(3);
         let _ = h.get_by_label_contains("Keep the best copy in 3 groups and move 3 copies to the bin, freeing 2.9 KB.");
         let _ = h.get_by_label_contains("Starred copies and copies in an album are kept.");
@@ -944,5 +952,32 @@ mod tests {
         assert_eq!(d.many_groups(), 100);
         assert_eq!(body["groups"][0]["keep"], "g0p0");
         assert_eq!(body["groups"][0]["others"], serde_json::json!(["g0p1"]));
+    }
+
+    #[test]
+    fn kittest_header_total_is_only_the_ticked_copies_and_follows_the_boxes() {
+        // The group's server "wasted" is 2000 (every non-best copy); the starred copy is kept and
+        // not ticked, so only IMG_3 (1000 B) is going to the bin (James 8 Dec).
+        let mut h = run(page_with(three(Some("Left: starred")), serde_json::json!([])));
+        assert!(
+            h.query_by_label("1 group across your Photos folders · binning the ticked copies frees 1000 B").is_some(),
+            "header counts only the ticked copy"
+        );
+        h.get_by_label("Bin this copy: IMG_3.jpg in C").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("binning the ticked copies frees 0 B").is_some(), "unticked: nothing frees");
+        h.get_by_label("Bin this copy: IMG_3.jpg in C").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("binning the ticked copies frees 1000 B").is_some(), "ticked again: back");
+    }
+
+    #[test]
+    fn kittest_keep_best_in_all_counts_only_groups_with_something_ticked() {
+        let mut h = exact(3, &["A", "B"]);
+        let _ = h.get_by_label("Keep best in 3 groups");
+        assert!(h.query_by_label_contains("shown groups").is_none());
+        h.get_by_label("Keep best in 3 groups").click();
+        h.run_steps(3);
+        let _ = h.get_by_label_contains("Keep the best copy in 3 groups and move 3 copies");
     }
 }

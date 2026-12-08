@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Card 302 B2 real input: Photos > Duplicates > Exact copies: the reason line, Keep all + Undo, Show again, and
-"Keep best in all N shown groups" with its confirm box (count, space, "Starred copies and copies in an album are kept"),
+"Keep best in N groups" with its confirm box (count, space, "Starred copies and copies in an album are kept"),
 the starred copy still in place afterwards, and ONE Undo that restores everything. Chromium + Firefox via the kit:
   starbase-browser-kit run c302b2 testing/card302b2-dups-exact-screens.py        (SBK_BROWSER=firefox for the second run)
 Seeds its own data (account `claude`): 4 groups of byte-identical pictures: STAR (3 copies, one starred), ALBUM (2 copies,
@@ -264,7 +264,7 @@ def main():
         check(bool(wait(lambda: mine(listing(s)[0], tag, "all")[0] is not None, 20)), f"{b}: Show again: the group is back in the list")
         time.sleep(1.5)
 
-        # 4. Keep best in all N shown groups: confirm box, then the result
+        # 4. Keep best in N groups: confirm box, then the result
         groups, _ = listing(s)
         n = len(groups)
         p.mouse.move(650.0, 450.0)
@@ -272,8 +272,8 @@ def main():
             p.mouse.wheel(0, -800)
             time.sleep(0.15)
         time.sleep(1)
-        check("dups:many" in targets(p), f"{b}: 'Keep best in all N shown groups' is offered")
-        check(click_t(p, "dups:many"), f"{b}: clicked Keep best in all {n} shown groups")
+        check("dups:many" in targets(p), f"{b}: 'Keep best in N groups' is offered")
+        check(click_t(p, "dups:many"), f"{b}: clicked Keep best in {n} groups")
         ok = wait(lambda: "dups:many:yes" in targets(p), 10)
         check(bool(ok), f"{b}: the confirm box opens")
         time.sleep(1)
