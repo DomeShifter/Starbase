@@ -586,6 +586,8 @@ pub(super) struct PhotoMode {
     pub ftree: crate::foldertree::Tree,
     /// Pictures directly in each folder, from the last whole-library listing (None: not yet).
     pub counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The side-menu counts of folders shared with me (card 292): their rows only, never All photos.
+    pub shared_counts: std::collections::BTreeMap<String, u64>,
     /// The counts request is out (or answered): ask once, not every listing.
     counts_asked: bool,
     /// The count line the folder header drew this frame (the grid bar then leaves its own out).
@@ -688,6 +690,7 @@ impl Default for PhotoMode {
             folder_chip: None,
             ftree: crate::foldertree::Tree::default(),
             counts: None,
+            shared_counts: Default::default(),
             counts_asked: false,
             header_count: None,
             slideshow_in_menu: false,
@@ -965,6 +968,7 @@ impl PhotoMode {
         self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
             self.counts = Some(folder_counts(v));
+            self.shared_counts = shared_folder_counts(v);
         }
         let pics = Self::parse_pics(v);
         // The whole library (same test as `list`): the side menu's Favourites count comes from it.
@@ -1224,6 +1228,7 @@ impl PhotoMode {
                 }
                 Got::Counted(v) => {
                     self.counts = Some(folder_counts(&v));
+                    self.shared_counts = shared_folder_counts(&v);
                     // Asked oldest first (`list`): also the side menu's Favourites count.
                     self.alb.take_library(Self::parse_pics(&v), false);
                 }
@@ -2130,7 +2135,9 @@ impl PhotoMode {
             "error": self.error,
             "count": self.pics.len(),
             // The side menu's row counts (card 292: a shared folder's row keeps its number).
-            "side_counts": self.counts,
+            "side_counts": self.counts.iter().flatten().chain(&self.shared_counts).collect::<std::collections::BTreeMap<_, _>>(),
+            // All photos' number as the side menu shows it (card 292: shared pictures never in it).
+            "all_photos_count": shell::library_total(self.counts.as_ref()),
             "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),
             "countLines": count_lines,
             "library": self.dated_state(),
@@ -2611,16 +2618,13 @@ fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
             *c.entry(f.to_string()).or_insert(0) += 1;
         }
     }
-    // Folders shared with me: not in the list (card 292), their rows' counts come beside it.
-    for (f, n) in v["shared_folders"].as_object().into_iter().flatten() {
-        *c.entry(f.clone()).or_insert(0) += n.as_u64().unwrap_or(0);
-    }
     c
 }
 
 /// The side-menu counts of folders shared with me (card 292), sent beside the all=1 list.
-pub(super) fn shared_folder_counts(_v: &Json) -> std::collections::BTreeMap<String, u64> {
-    std::collections::BTreeMap::new()
+/// Kept apart from [`folder_counts`]: All photos' number sums those, and must never count these.
+pub(super) fn shared_folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
+    v["shared_folders"].as_object().into_iter().flatten().map(|(f, n)| (f.clone(), n.as_u64().unwrap_or(0))).collect()
 }
 
 impl PhotoMode {

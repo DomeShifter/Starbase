@@ -698,7 +698,9 @@ impl Home {
     /// `s:<path>`), then for the owner Everyone's files (`e:<path>`, never my own space).
     fn photo_other_nodes(&self) -> Vec<Node> {
         let counts = self.photos.counts.as_ref();
-        let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
+        // Folders shared with me count from their own map (card 292); All photos never sees it.
+        let shared = &self.photos.shared_counts;
+        let total = |p: &str| counts.map(|c| c.iter().chain(shared).filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
         let shared = self
             .shared_folders
             .iter()
