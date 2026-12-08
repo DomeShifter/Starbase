@@ -84,12 +84,13 @@ impl Rig {
             ..Default::default()
         };
         let (pm, store) = (&mut self.pm, &self.store);
-        let _ = self.ctx.run_ui(input, |ui| {
+        let mut out = self.ctx.run_ui(input, |ui| {
             pm.logic(&ui.ctx().clone(), store, None);
             if draw {
                 pm.grid(ui, store);
             }
         });
+        out.textures_delta.clear();
     }
 
     /// A decoded picture for `id` arrives (what `decode` pushes), size SMALL.
