@@ -569,6 +569,8 @@ impl Home {
                 self.photos.set_on(&self.store, false);
                 self.search.clear();
                 self.navigate(super::super::View::Bin);
+                self.loading = true;
+                self.load_bin(&ctx);
             }
             Some(foldertree::MenuEvent::View(key)) => {
                 if let Some((tab, ..)) = views.iter().find(|v| v.1 == key) {
