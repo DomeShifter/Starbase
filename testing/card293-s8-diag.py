@@ -2,13 +2,12 @@ import time, sys
 from starbase_browser import session
 with session() as s:
     p = s.page
-    p.on("console", lambda m: print("CONSOLE", m.type, m.text[:160], flush=True))
-    p.on("pageerror", lambda e: print("PAGEERR", str(e)[:200], flush=True))
+    p.on("framenavigated", lambda f: print("NAV", f.url[-70:], flush=True) if f == p.main_frame else None)
+    p.on("pageerror", lambda e: print("PAGEERR", str(e)[:300], flush=True))
+    p.on("console", lambda m: print("CONSOLE", m.type, m.text[:200], flush=True) if m.type in ("error", "panic") or "panick" in m.text.lower() or "redirect" in m.text.lower() else None)
+    p.on("response", lambda r: print("RESP", r.status, r.url[-70:], flush=True) if r.status >= 400 else None)
     for path in ("/docs/", "/"):
-        for q in ("?new=1&test", "?new=1"):
-            p.goto(s.base + path + q, wait_until="commit")
-            for i in range(8):
-                time.sleep(4)
-                print(path, q, i, p.url[-60:], flush=True)
-                if "new=1" not in p.url: break
+        p.goto(s.base + path + "?new=1", wait_until="commit")
+        time.sleep(25)
+        print(path, "FINAL", p.url[-60:], "hist", p.evaluate("history.length"), flush=True)
 sys.exit(0)
