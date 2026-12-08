@@ -624,6 +624,7 @@ pub enum Reply {
 
 /// The kept list for `me`, up to date (built when missing or out of date), and the reply.
 /// Call without the store lock held. The last value says whether the kept list answered.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn answer(
     a: &App,
     svc: &Arc<Photos>,
@@ -679,7 +680,7 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let a = app.clone();
     let got = tokio::task::spawn_blocking(move || {
         let svc = service(&a.store)?;
-        let _ = answer(&a, &svc, me.as_ref(), stars, "taken", false, None);
+        let _ = answer(&a, &svc, me.as_ref(), stars, "taken", false, None, None);
         let slot = kept().get(&key_of(&svc, me.as_ref())).cloned()?;
         let e = slot.lock().unwrap_or_else(|e| e.into_inner());
         let mut folders: HashMap<String, u64> = HashMap::new();
