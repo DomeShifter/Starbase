@@ -39,6 +39,7 @@ mod scrub;
 pub(super) mod search;
 mod share;
 pub(super) mod shell;
+pub(super) mod stats;
 mod timeline;
 pub(in crate::home) use timeline::FolderChip;
 mod upload;
@@ -542,6 +543,8 @@ pub(super) struct PhotoMode {
     pub info_edit: Option<(String, String)>,
     /// How many pictures were asked of the server (the test hook: one open = one request).
     pub image_requests: u64,
+    /// Test-hook counters (card 312): uploads per frame, request gaps.
+    pub stats: stats::Stats,
     /// Test hook: the last drawn height of each picture tile by index (card 181 spec row 9: rows ~180 px at 1280).
     tile_heights: std::collections::BTreeMap<usize, f32>,
     /// The photo editor, over the viewer (photo_edit.rs).
@@ -647,6 +650,7 @@ impl Default for PhotoMode {
             info_detail: None,
             info_edit: None,
             image_requests: 0,
+            stats: Default::default(),
             tile_heights: Default::default(),
             editor: None,
             alb: albums::Albums::default(),
@@ -753,6 +757,9 @@ impl PhotoMode {
     }
 
     fn push(inbox: &Arc<Mutex<Vec<Got>>>, ctx: &egui::Context, g: Got) {
+        if matches!(g, Got::Image(..) | Got::NotYet(_)) {
+            stats::reply_arrived();
+        }
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push(g);
         ctx.request_repaint();
     }
@@ -1048,6 +1055,8 @@ impl PhotoMode {
         }
         let mut got = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
         got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        let replies = got.iter().filter(|g| matches!(g, Got::Image(..) | Got::NotYet(_))).count();
+        self.stats.begin(self.asking.len().saturating_sub(replies), AT_ONCE, replies > 0);
         for g in got {
             let g = match g {
                 Got::PeopleRead(sent, _) if self.alb.ppl.instant.is_stale(sent) => continue,
@@ -1196,6 +1205,7 @@ impl PhotoMode {
                     match img {
                         Some(img) => {
                             let t = ctx.load_texture(format!("photo-{}-{}", k.0, k.1), img, egui::TextureOptions::LINEAR);
+                            self.stats.uploaded(t.size()[0] * t.size()[1] * 4);
                             self.tex.insert(k, t, self.frame);
                         }
                         None => {
@@ -1275,6 +1285,7 @@ impl PhotoMode {
             return;
         }
         if self.asking.len() >= AT_ONCE {
+            self.stats.blocked();
             return;
         }
         let url = if let Some(t) = id.strip_prefix("tile/") {
@@ -1311,6 +1322,7 @@ impl PhotoMode {
         };
         self.asking.insert(k.clone());
         self.image_requests += 1;
+        self.stats.sent(stats::now_ms());
         let max = ctx.input(|inp| inp.max_texture_side).min(8192) as u32;
         let max = if size != ORIGINAL && self.browser_drawn(id) { max.min(size) } else { max };
         let inbox = if id.starts_with("face/") { self.library_inbox.clone() } else { self.inbox.clone() };
@@ -1812,6 +1824,9 @@ impl PhotoMode {
         if let Some((t, _)) = self.best(i, SMALL) {
             let [w, h] = t.size();
             painter.image(t.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            if self.tex.has(&(self.pics[i].id.clone(), SMALL)) {
+                self.stats.drew_small();
+            }
             // The picture's real shape (turned by EXIF or an edit) replaces the listing's.
             let real = justify::ratio(w as u32, h as u32);
             let id = self.pics[i].id.clone();
@@ -2036,7 +2051,8 @@ impl PhotoMode {
             "lockedHint": { "shown": self.hint_shown, "dismissed": self.hint_dismissed },
             "upload": self.up.test_state(),
             "bestFormat": match best_format() { Some(true) => "jxl", Some(false) => "jpeg", None => "unknown" },
-            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "requests": self.image_requests },
+            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "requests": self.image_requests, "onscreen": self.stats.onscreen(), "max_uploads_frame": self.stats.max_uploads_frame, "frames_over_budget": self.stats.frames_over_budget },
+            "requests": { "total": self.image_requests, "gap_ms_max": self.stats.gap_max(), "gap_ms_p95": self.stats.gap_p95(), "underfilled_frames": self.stats.underfilled_frames },
             "items": self.pics.iter().take(60).map(|p| json!({
                 "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "place": p.place, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),
                 "thumb": has(&p.id, SMALL), "large": has(&p.id, LARGE), "screen": has(&p.id, SCREEN), "original": has(&p.id, ORIGINAL),
