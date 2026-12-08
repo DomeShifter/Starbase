@@ -1570,6 +1570,17 @@ mod tests {
         assert!(h.state().todo.contains(&Todo::Restore("k9".into())), "{:?}", h.state().todo);
     }
 
+    /// A made (or restored) notebook is opened once the refreshed list has its row (the first browser run found it stayed on the old one).
+    #[test]
+    fn card311_a_new_notebook_opens_once_the_list_has_it() {
+        let mut n = listed(vec![row("a1", "Work", "owner", "")]);
+        n.reply("create", 201, &serde_json::json!({ "id": "b2" }));
+        assert_eq!(n.todo, vec![Todo::List, Todo::BinList]);
+        n.todo.clear();
+        n.reply("list", 200, &serde_json::json!({ "state": "ok", "rows": [row("a1", "Work", "owner", ""), row("b2", "Fresh", "owner", "")] }));
+        assert_eq!(n.todo, vec![Todo::Open("b2".into())]);
+    }
+
     /// Share opens the shared window for the owner (named people only: the notebook kind has no link).
     #[test]
     fn card311_share_opens_the_shared_dialog_for_the_owner() {

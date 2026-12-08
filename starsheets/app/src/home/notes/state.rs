@@ -349,8 +349,10 @@ impl Notes {
             "create" | "restore" => match (status, v["id"].as_str()) {
                 (200 | 201, Some(id)) => {
                     self.error = None;
-                    self.want = None;
-                    self.todo.extend([Todo::List, Todo::BinList, Todo::Open(id.to_string())]);
+                    // The new row is not in the list yet: ask for the list, which then opens this one.
+                    self.want = Some(id.to_string());
+                    self.finding = true;
+                    self.todo.extend([Todo::List, Todo::BinList]);
                 }
                 _ => self.error = Some(said(v, status)),
             },
