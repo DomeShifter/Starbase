@@ -540,7 +540,7 @@ pub(super) fn photo_json(r: &super::index::Row, id: &str, places: bool) -> Value
 }
 
 /// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SS` (UTC), to sort pictures without an EXIF date.
-pub(super) fn iso(secs: i64) -> String {
+pub(crate) fn iso(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil date from days since 1970 (Howard Hinnant's algorithm).
     let z = days + 719_468;
