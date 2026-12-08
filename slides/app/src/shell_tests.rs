@@ -647,5 +647,9 @@ fn t30_slides_failure_stays_in_the_popup_and_a_blocked_tab_shows_the_bar() {
     *h.state().1.answer.borrow_mut() = Some(Ok(("abc".into(), "Untitled presentation.pptx".into(), false)));
     h.run_steps(4);
     assert!(h.query_by_label("Opens in a new tab").is_none(), "made: the popup is gone");
-    h.get_by_label_contains("Made \u{201c}Untitled presentation\u{201d}.");
+    // The bar itself is drawn by the server link's dialogs (server.rs `dialogs`, which the fake does not
+    // run), so the message the popup left for it is checked here, as the Docs test does.
+    let said = starbase_design::ui::message_bar::current(&h.ctx).expect("the bar has a message");
+    assert_eq!(said.text, "Made \u{201c}Untitled presentation\u{201d}.");
+    assert_eq!(said.action.as_deref(), Some("Open"));
 }
