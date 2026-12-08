@@ -268,6 +268,7 @@ impl Home {
         let pm = &mut self.photos;
         match id {
             "home:photos" => pm.set_on(&self.store, flag("on", true)),
+            "home:photos:reset_stats" => pm.stats.reset(),
             "home:photos:enable" => {
                 let f = folder.ok_or("no folder is shown as photos")?;
                 pm.switch(ctx, &self.store, &f, true);

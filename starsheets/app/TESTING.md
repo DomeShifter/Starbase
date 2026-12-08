@@ -58,7 +58,7 @@ Set to now + 60 before loading the page, the page renews within a minute without
 failing. Moving `made` back 11 minutes makes a fresh sign-in too old to set a password or link.
 
 **Photos** ("View as photos", `src/home/photos.rs` and `viewer.rs`): `home:photos {on}` flips the
-switch; `home:photos:enable` turns Photos on for the folder shown (as the "Turn on" button does);
+switch; `home:photos:reset_stats` zeroes the measuring counters (`textures.onscreen`, `max_uploads_frame`, `frames_over_budget`; `requests.gap_ms_max`, `gap_ms_p95`, `underfilled_frames`; card 312); `home:photos:enable` turns Photos on for the folder shown (as the "Turn on" button does);
 `home:photos:sub {on}` and `home:photos:order {newest}` change the listing; `home:photos:open {index}`
 opens the viewer; `home:photos:key {key}` with `next`, `prev`, `zoomin`, `zoomout`, `fit`, `play`,
 `pause` or `close`; `home:photos:slideshow {every, shuffle, play}`. The snapshot's `home.photos` has
