@@ -52,13 +52,16 @@ struct Rig {
     held: Rc<Held>,
     pm: PhotoMode,
     t: f64,
+    open: Option<String>,
 }
 
 impl Rig {
     fn new() -> Rig {
         let held = Rc::new(Held::default());
         let pm = PhotoMode { on: true, ..Default::default() };
-        Rig { ctx: egui::Context::default(), store: Backend(held.clone()), held, pm, t: 10.0 }
+        let mut r = Rig { ctx: egui::Context::default(), store: Backend(held.clone()), held, pm, t: 10.0, open: None };
+        r.frame(); // the clock starts: a listing asked for now is stamped 10 s, not 0
+        r
     }
 
     fn frame(&mut self) {
@@ -73,9 +76,9 @@ impl Rig {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
             ..Default::default()
         };
-        let (pm, store) = (&mut self.pm, &self.store);
+        let (pm, store, open) = (&mut self.pm, &self.store, &self.open);
         let mut out = self.ctx.run_ui(input, |ui| {
-            pm.logic(&ui.ctx().clone(), store, None);
+            pm.logic(&ui.ctx().clone(), store, open.clone());
             pm.grid(ui, store);
         });
         out.textures_delta.clear();
@@ -116,7 +119,7 @@ fn the_first_page_shows_then_the_whole_list_replaces_it() {
     r.frame();
     assert_eq!(r.pm.pics.len(), 200, "the first page is on screen before the whole list");
     assert!(r.pm.partial);
-    let rest = r.held.urls();
+    let rest: Vec<String> = r.held.urls().into_iter().filter(|u| u.starts_with("api/photos?folder")).collect();
     assert_eq!(rest.len(), 2, "the whole list is asked for next: {rest:?}");
     assert!(!rest[1].contains("first="), "{rest:?}");
     r.held.answer(1, 200, &page(rows(0..450), 450, false));
@@ -160,6 +163,7 @@ fn a_failed_whole_list_keeps_the_first_page_and_shows_the_error() {
     assert!(r.pm.error.is_some(), "the usual error line shows");
     assert!(!r.pm.loading);
     r.pm.folder = Some("ann/Trip".into());
+    r.open = Some("ann/Trip".into());
     r.step(4.0);
     let again: Vec<String> = r.held.urls().into_iter().filter(|u| u.starts_with("api/photos?folder")).collect();
     assert_eq!(again.len(), 3, "relisted: {again:?}");
