@@ -7,7 +7,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools/lib"))
 from starbase_ui import Session
 
-with Session(testn=int(os.environ["SBK_TESTN"]), outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
+with Session(base=os.environ["SBK_BASE"], outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
     s.sign_in("ada")  # test-server owner, as card 167 does
     s.open("sheets"); time.sleep(5)
     # Which build is served: the wasm named in index.html, the wasm the page actually loaded, and whether it holds the probe.
