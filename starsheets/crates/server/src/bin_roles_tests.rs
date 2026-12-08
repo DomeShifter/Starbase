@@ -432,7 +432,7 @@ async fn a_reused_account_name_gets_none_of_the_old_accounts_deletes() {
 /// placeholder or hidden copy left.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_batch_put_back_keeps_the_mark_of_an_item_still_copying() {
-    use crate::store::job_test::{pause_next, resume_job, wait_job};
+    use crate::store::job_test::{pause_next, resume_job};
     let w = world().await;
     let store = &w.app.store;
     let old = w.upload(&w.ann, "ann/Own", "Old.txt", b"old words").await;
@@ -464,7 +464,16 @@ async fn a_batch_put_back_keeps_the_mark_of_an_item_still_copying() {
     assert!(!run.purged.iter().any(|p| p.contains("Old.txt")), "{run:?}");
     assert_eq!(names(&w.go(&w.ann, "GET", "/api/bin").await), ["Old.txt"], "skipped, still there");
     resume_job(&job);
-    assert_eq!(wait_job(store, &job)["state"], "done");
+    // The job is Ann's: its status is asked through the route as her (the store-level helper has no "who").
+    let t = std::time::Instant::now();
+    loop {
+        let g = w.go(&w.ann, "GET", &format!("/api/transfers/{job}")).await;
+        if g.json["state"] == "done" {
+            break;
+        }
+        assert!(t.elapsed().as_secs() < 60 && g.json["state"] != "failed", "put-back never finished: {}", g.json);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
     // Both back exactly once; nothing left in the Bin, no placeholder, no hidden copy.
     let mut here: Vec<String> =
         std::fs::read_dir(store.full("ann/Own")).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
