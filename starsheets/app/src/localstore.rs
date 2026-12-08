@@ -304,14 +304,38 @@ impl OnDisk {
     /// Saves `bytes`: over the file, unless it changed outside Starbase, then as
     /// "<name> (conflicted copy)" next to it (which this then follows).
     pub fn save(&mut self, bytes: &[u8]) -> std::io::Result<Saved> {
-        let mut result = Saved::Written;
+        let result = Saved::Written;
         if self.changed_outside() {
             let dir = self.path.parent().unwrap_or(Path::new(".")).to_path_buf();
             let name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             let (stem, ext) = split_name(&name);
             let copy = claim_file(&dir, &format!("{stem} (conflicted copy)"), if ext.is_empty() { ".xlsx" } else { &ext }, None)?;
+            // The copy only becomes this file's place once it is written: if it can't be (a
+            // read-only folder, a full disk) the claimed empty file is removed again and the
+            // edits stay open, to be saved again.
+            #[cfg(unix)]
+            let claimed = {
+                use std::os::unix::fs::MetadataExt;
+                fs::metadata(&copy).ok().map(|m| m.ino())
+            };
+            if let Err(e) = write_atomic(&copy, bytes) {
+                // Only the empty file we just created: never one someone wrote into meanwhile.
+                #[cfg(unix)]
+                if let (Ok(m), Some(ino)) = (fs::symlink_metadata(&copy), claimed) {
+                    use std::os::unix::fs::MetadataExt;
+                    if m.is_file() && m.len() == 0 && m.ino() == ino {
+                        let _ = fs::remove_file(&copy);
+                    }
+                }
+                #[cfg(not(unix))]
+                if fs::metadata(&copy).map(|m| m.len() == 0).unwrap_or(false) {
+                    let _ = fs::remove_file(&copy);
+                }
+                return Err(e);
+            }
             self.path = copy.clone();
-            result = Saved::Copy(copy);
+            self.stamp = stamp(&self.path);
+            return Ok(Saved::Copy(copy));
         }
         write_atomic(&self.path, bytes)?;
         self.stamp = stamp(&self.path);
@@ -782,6 +806,50 @@ pub(crate) fn answer(root: &Path, data: &Path, method: Method, url: &str, body: 
         let url = format!("api/files?name={}&folder={}", enc(&starbase_templates::upload_name(t)), enc(&folder));
         return answer(root, data, method, &url, starbase_templates::bytes(t.key));
     }
+    // Card 293's New popup (`api/new`): the same naming and bytes as the server's, made here.
+    // One person on one computer: the popup's single request needs no token memory.
+    if let (Method::Post, ["api", "new"]) = (method, parts.iter().map(String::as_str).collect::<Vec<_>>().as_slice()) {
+        use starbase_templates::Kind;
+        let qs = |k: &str| q.get(k).cloned().unwrap_or_default();
+        let (ending, kind): (&str, Option<Kind>) = match qs("kind").as_str() {
+            "doc" => (".docx", Some(Kind::Document)),
+            "sheet" => (".xlsx", Some(Kind::Spreadsheet)),
+            "slides" => (".pptx", Some(Kind::Presentation)),
+            "board" => (".kanban", None),
+            "notes" => (".notes", None),
+            _ => return refuse(400, "Choose what to make"),
+        };
+        let name = qs("name");
+        let mut stem = name.trim();
+        if stem.is_empty() {
+            return refuse(400, "Type a name");
+        }
+        // "." or ".." would leave a file called just "docx": the kind's default name instead.
+        if stem.trim_start_matches(['.', ' ']).is_empty() {
+            stem = match ending {
+                ".docx" => "Untitled document",
+                ".xlsx" => "Untitled spreadsheet",
+                ".pptx" => "Untitled presentation",
+                ".kanban" => "Untitled board",
+                _ => "Untitled notebook",
+            };
+        }
+        if stem.contains(['/', '\\']) || stem.chars().any(char::is_control) {
+            return refuse(400, "A name can't contain / or \\");
+        }
+        let template = qs("template");
+        let bytes: &[u8] = match (template.as_str(), kind) {
+            ("", Some(k)) => starbase_templates::blank(k),
+            ("", None) if ending == ".kanban" => starbase_templates::BLANK_BOARD.as_bytes(),
+            ("", None) => starbase_templates::BLANK_NOTEBOOK.as_bytes(),
+            (key, k) => match starbase_templates::find(key) {
+                Some(t) if Some(t.kind) == k => starbase_templates::bytes(t.key).unwrap_or_default(),
+                _ => return refuse(404, "no such template"),
+            },
+        };
+        let url = format!("api/files?name={}&folder={}&as_is=1", enc(&format!("{stem}{ending}")), enc(&qs("folder")));
+        return answer(root, data, method, &url, Some(bytes));
+    }
     let parts: Vec<&str> = parts.iter().map(String::as_str).collect();
     let qs = |k: &str| q.get(k).cloned().unwrap_or_default();
     macro_rules! place {
@@ -1113,6 +1181,19 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    /// Card 293 S7 (review fix 1): the popup's "." or ".." makes the kind's default name here too,
+    /// not a file called "docx".
+    #[test]
+    fn new_popup_name_of_only_dots_gets_the_default_name() {
+        let root = temp("newdots");
+        let (s, v) = call(&root, Method::Post, "api/new?kind=doc&name=..&folder=&token=t1", None);
+        assert_eq!(s, 201, "{v}");
+        assert_eq!(v["name"], "Untitled document.docx");
+        let (s, v) = call(&root, Method::Post, "api/new?kind=board&name=.&folder=&token=t2", None);
+        assert_eq!((s, v["name"].as_str()), (201, Some("Untitled board.kanban")));
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn uploads_keep_their_own_name() {
         let root = temp("upload");
@@ -1220,6 +1301,30 @@ mod tests {
         assert_eq!(fs::read(&f.path).unwrap(), b"mine again");
         let leftovers: Vec<_> = fs::read_dir(&root).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".tmp")).collect();
         assert!(leftovers.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Card 315: the safety copy can't be written: no empty copy is left, the file stays where it
+    /// was, theirs is untouched, and the next save (the folder works again) makes the copy.
+    #[test]
+    fn a_copy_that_cannot_be_written_leaves_nothing_behind() {
+        let root = temp("copyfail");
+        let mut f = OnDisk::create(&root, "Budget").unwrap();
+        f.save(b"one").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(root.join("Budget.xlsx"), b"theirs, longer").unwrap();
+        // The copy's temporary file can't be created (a directory is in its place), as in a
+        // read-only folder (tests run as root, which no permission stops).
+        let block = root.join(format!(".Budget (conflicted copy).xlsx.starbase-{}.tmp", std::process::id()));
+        fs::create_dir(&block).unwrap();
+        assert!(f.save(b"mine").is_err());
+        assert!(!root.join("Budget (conflicted copy).xlsx").exists(), "no empty copy left behind");
+        assert_eq!(f.path, root.join("Budget.xlsx"), "still pointing at the original");
+        assert_eq!(fs::read(root.join("Budget.xlsx")).unwrap(), b"theirs, longer");
+        fs::remove_dir(&block).unwrap();
+        let copy = root.join("Budget (conflicted copy).xlsx");
+        assert_eq!(f.save(b"mine").unwrap(), Saved::Copy(copy.clone()));
+        assert_eq!(fs::read(&copy).unwrap(), b"mine");
         let _ = fs::remove_dir_all(&root);
     }
 

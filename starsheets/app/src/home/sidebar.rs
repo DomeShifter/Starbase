@@ -84,17 +84,15 @@ impl Home {
                 self.new_folder_in(ui.ctx(), &folder, here.is_none());
             }
             house::menu_sep(ui);
+            // Card 293: each opens the shared New popup, saving in the folder shown.
             if house::menu_row(ui, Some("starsheets"), "New spreadsheet", "", true) {
-                self.new_file(&folder, false);
+                self.open_new(ui.ctx(), NewKind::Spreadsheet, &folder);
             }
             if house::menu_row(ui, Some("stardocs"), "New document", "", true) {
-                self.new_file(&folder, true);
+                self.open_new(ui.ctx(), NewKind::Document, &folder);
             }
-            if self.store.has_slides()
-                && house::menu_row(ui, Some("starslides"), "New presentation", "", true)
-                && let Err(e) = self.store.new_presentation(&folder)
-            {
-                self.error = Some(e);
+            if self.store.has_slides() && house::menu_row(ui, Some("starslides"), "New presentation", "", true) {
+                self.open_new(ui.ctx(), NewKind::Presentation, &folder);
             }
             #[cfg(target_arch = "wasm32")]
             if house::menu_row(ui, Some("starkanban"), "New Kanban board", "", true) {
@@ -103,9 +101,6 @@ impl Home {
             #[cfg(target_arch = "wasm32")]
             if house::menu_row(ui, Some("starnotes"), "New notebook", "", true) {
                 self.new_notebook(&folder);
-            }
-            if house::menu_row(ui, Some("description"), "From a template…", "", true) {
-                templates::open(ui.ctx(), &folder);
             }
         });
         self.new_open = open.is_some();
@@ -405,7 +400,7 @@ impl Home {
                 let id = format!("{pre}:{path}");
                 let kids = self.folder_children(&path);
                 let load = self.load_of(pre, &path);
-                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
+                let owner = (kind == foldertree::Kind::Shared && parent.is_none()).then(|| self.person(&self.owner_of(&path)));
                 out.push(foldertree::Node {
                     id: id.clone(),
                     parent,

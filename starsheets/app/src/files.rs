@@ -676,7 +676,7 @@ impl Files {
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ui.ctx(), |ui| {
                     crate::house::card_frame().show(ui, |ui| {
-                        ui.label(egui::RichText::new(format!("Opening {}…", stem(name))).size(crate::house::BODY).color(crate::theme::TEXT))
+                        ui.label(egui::RichText::new(format!("Opening {}…", stem(name))).size(crate::house::BODY).color(crate::theme::text()))
                     });
                 });
             *shown = true;
@@ -925,8 +925,8 @@ impl Files {
         crate::house::dialog(ctx, "starsheets_details", 440.0, "Document details", Some(&mut close), |ui| {
             egui::Grid::new("starsheets_details_grid").num_columns(2).spacing(vec2(crate::house::L, crate::house::S)).show(ui, |ui| {
                 for (k, v) in &rows {
-                    ui.label(RichText::new(*k).size(crate::house::BODY).color(crate::theme::TEXT_DIM));
-                    ui.label(RichText::new(v).size(crate::house::BODY).color(crate::theme::TEXT));
+                    ui.label(RichText::new(*k).size(crate::house::BODY).color(crate::theme::text_dim()));
+                    ui.label(RichText::new(v).size(crate::house::BODY).color(crate::theme::text()));
                     ui.end_row();
                 }
             });

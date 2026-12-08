@@ -192,17 +192,17 @@ pub fn bar(ui: &mut Ui) {
     egui::Panel::top("starsheets_external_bar")
         .show_separator_line(false)
         .exact_size(36.0)
-        .frame(Frame::NONE.fill(theme::PAGE).inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 4 }))
+        .frame(Frame::NONE.fill(theme::page()).inner_margin(Margin { left: 12, right: 12, top: 0, bottom: 4 }))
         .show(ui, |ui| {
-            Frame::NONE.fill(house::SELECTED).corner_radius(house::PANEL_RADIUS).inner_margin(Margin::symmetric(house::M as i8, house::XS as i8)).show(ui, |ui| {
+            Frame::NONE.fill(theme::look().selected).corner_radius(house::PANEL_RADIUS).inner_margin(Margin::symmetric(house::M as i8, house::XS as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_centered(|ui| {
                     if let Some(img) = crate::icons::icon("image") {
                         ui.add(img.fit_to_exact_size(egui::vec2(16.0, 16.0)));
                     }
-                    ui.label(RichText::new("External content is blocked").size(house::BODY).color(theme::TEXT))
+                    ui.label(RichText::new("External content is blocked").size(house::BODY).color(theme::text()))
                         .on_hover_text("Pictures from web addresses (IMAGE) aren't loaded in a spreadsheet that isn't yours until you allow it: the address could carry the sheet's data to that site.");
-                    ui.label(RichText::new("·").size(house::BODY).color(theme::TEXT_DIM));
+                    ui.label(RichText::new("·").size(house::BODY).color(theme::text_dim()));
                     let b = ui.add(egui::Button::new(RichText::new("Allow").size(house::BODY).color(house::BLUE).strong()).frame(false));
                     if b.on_hover_text("Load web pictures in this spreadsheet (remembered for this file)").clicked() {
                         allow(&ctx);

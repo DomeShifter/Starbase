@@ -14,6 +14,11 @@ without clicking at screen positions. Without `test` it is not there. Code: `src
 | `starsheets.wait(n)` | Waits (up to 10 s) for request `n`'s answer. | promise of a JSON string |
 | `starsheets.run('clip:copy')` / `run('clip:paste', {text, html?, values?})` | The clipboard, which a script can't reach: `clip:copy` copies the selection as Ctrl+C does and answers the `text` and `html` it puts on the clipboard; `clip:paste` pastes them as Ctrl+V does when the browser hands them over (Ctrl+Shift+V with `values: true`). Copy in one tab, paste in another, to test pasting between tabs. | request number |
 
+**Click by label.** A snapshot's `targets` lists every control that registered a name (`house::target`) and, in test mode,
+every other enabled clickable control by its visible label (egui's AccessKit tree, the one kittests read; `src/label_targets.rs`).
+Registered names win. A label two or more controls share is never guessed: it is left out of `targets` and listed in
+`label_clashes` (label → every centre), so a script must use a registered name for it instead.
+
 Requests are answered at the start of the next frame. Each answer is `{"ok": value}` or
 `{"err": "message"}`; it also lands in `starsheets.last`, with its number in `starsheets.done`.
 A `panel:` or `ui:` id answers `{"opened": id}`: the panel shows on the frame after.
@@ -53,7 +58,7 @@ Set to now + 60 before loading the page, the page renews within a minute without
 failing. Moving `made` back 11 minutes makes a fresh sign-in too old to set a password or link.
 
 **Photos** ("View as photos", `src/home/photos.rs` and `viewer.rs`): `home:photos {on}` flips the
-switch; `home:photos:enable` turns Photos on for the folder shown (as the "Turn on" button does);
+switch; `home:photos:reset_stats` zeroes the measuring counters (`textures.onscreen`, `max_uploads_frame`, `frames_over_budget`; `requests.gap_ms_max`, `gap_ms_p95`, `underfilled_frames`; card 312); `home:photos:enable` turns Photos on for the folder shown (as the "Turn on" button does);
 `home:photos:sub {on}` and `home:photos:order {newest}` change the listing; `home:photos:open {index}`
 opens the viewer; `home:photos:key {key}` with `next`, `prev`, `zoomin`, `zoomout`, `fit`, `play`,
 `pause` or `close`; `home:photos:slideshow {every, shuffle, play}`. The snapshot's `home.photos` has

@@ -299,7 +299,9 @@ impl Store {
                     // Other shares (mounted at <account>/starbase-mounts) are not walked daily:
                     // parts there are swept through their records.
                     let share = depth == 1 && e.file_name() == crate::mounts::DIRECTORY;
-                    if depth < 64 && path != meta && !share {
+                    // Notes' own store (card 311) is never walked: it holds no upload parts.
+                    let notes = crate::notes::is_notes_dir(&e.file_name());
+                    if depth < 64 && path != meta && !share && !notes {
                         todo.push((path, depth + 1));
                     }
                     continue;

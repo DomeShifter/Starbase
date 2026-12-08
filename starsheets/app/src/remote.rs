@@ -359,7 +359,7 @@ impl Connect {
                 egui::Popup::menu(&r).show(|ui| {
                     house::menu(ui, 280.0);
                     house::menu_inset(ui, |ui| {
-                        ui.label(RichText::new(s.name()).size(house::BODY).strong().color(theme::TEXT));
+                        ui.label(RichText::new(s.name()).size(house::BODY).strong().color(theme::text()));
                         house::note(ui, &format!("{} on {}", s.username(), s.url));
                     });
                     house::menu_sep(ui);
@@ -487,11 +487,11 @@ impl Connect {
                         },
                     );
                     if opened.is_err() {
-                        ui.add(egui::Label::new(RichText::new(&url).size(house::NOTE).color(theme::TEXT)).selectable(true));
+                        ui.add(egui::Label::new(RichText::new(&url).size(house::NOTE).color(theme::text())).selectable(true));
                     }
                     house::gap(ui);
                     ui.vertical_centered(|ui| {
-                        ui.add(egui::Label::new(RichText::new(&code).monospace().size(28.0).color(theme::TEXT)).selectable(true));
+                        ui.add(egui::Label::new(RichText::new(&code).monospace().size(28.0).color(theme::text())).selectable(true));
                     });
                     house::gap(ui);
                     house::note(ui, "Waiting for you to allow it…");

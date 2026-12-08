@@ -42,6 +42,45 @@ pub(crate) type PickedFolder = Vec<(String, Vec<u8>, u64)>;
 pub(crate) type GotFile = Box<dyn Fn(String, Vec<u8>, u64)>;
 pub(crate) type Done = Box<dyn FnOnce(Answer)>;
 
+/// `?a=1&new=doc&dir=X` without `key`: `?a=1&dir=X` ("" when nothing is left).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn without_param(search: &str, key: &str) -> String {
+    let kept: Vec<&str> = search.trim_start_matches('?').split('&').filter(|p| !p.is_empty() && p.split('=').next() != Some(key)).collect();
+    if kept.is_empty() { String::new() } else { format!("?{}", kept.join("&")) }
+}
+
+/// The value of `key` in a `?a=1&b=2` address string ("" counts as absent). The web store and the
+/// tests read the address through this one function.
+pub(crate) fn param(search: &str, key: &str) -> Option<String> {
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .filter_map(|p| p.split_once('=').or(Some((p, ""))))
+        .find(|(k, _)| *k == key)
+        .map(|(_, v)| v.replace('+', " "))
+        .map(|v| urlencoding_decode(&v))
+        .filter(|v| !v.is_empty())
+}
+
+fn urlencoding_decode(v: &str) -> String {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Some(x) = v.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(x);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 pub(crate) trait Store {
     /// One call to the files API, `url` relative to the app (`api/files?…`).
     fn call(&self, ctx: &egui::Context, method: Method, url: &str, body: Option<Vec<u8>>, done: Done);
@@ -54,12 +93,13 @@ pub(crate) trait Store {
     fn poll(&self) {}
     /// Opens a listed file: a spreadsheet in Starbase Sheets, a document in Starbase Docs.
     fn open(&self, id: &str, name: &str) -> Result<(), String>;
-    /// Opens a file just made from a template (`fresh` = the version it was created with). The
-    /// file stays even if its tab is closed or refreshed untouched (card 305).
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
+    /// Opens a file just made with the New popup from Drive or an app home (card 293 Q5): on the
+    /// web in this same tab, so Back returns to Drive; elsewhere as [`Store::open`].
+    fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
         self.open(id, name)
     }
     /// Starts a new spreadsheet, or a new document, saved in `folder`.
+    #[allow(dead_code)] // card 293 S5: Drive uses the New popup now; the editors still use it until S8
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String>;
     /// Asks which files to upload; `got` gets each one picked (name, bytes, modified).
     fn pick_files(&self, got: GotFile);
@@ -98,10 +138,10 @@ pub(crate) trait Store {
     fn start_app(&self) -> Option<String> {
         None
     }
-    /// Whether to open "New from a template" at once (`?templates=1` on the web: an editor's
-    /// File › New from a template…).
-    fn start_templates(&self) -> bool {
-        false
+    /// The New popup to open at once (`?new=<doc|sheet|slides>` on the web, card 293), taken
+    /// from the address so Back or a reload never opens it again.
+    fn start_new(&self) -> Option<String> {
+        None
     }
     /// Whether presentations can be made here ("New presentation"): in the browser, and on the
     /// desktop with Starbase Slides beside the Drive.
@@ -109,6 +149,7 @@ pub(crate) trait Store {
         false
     }
     /// Starts a new presentation (a named .pptx) in `folder`, in Starbase Slides.
+    #[allow(dead_code)] // card 293 S5: see new_file
     fn new_presentation(&self, _folder: &str) -> Result<(), String> {
         Err("Presentations can't be made here.".into())
     }
@@ -282,18 +323,6 @@ impl Store for ServerStore {
         Ok(())
     }
 
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
-        if let Some(w) = web_sys::window() {
-            // `test` is carried over so a click test can drive the new tab through its test hook.
-            // Card 305: no `fresh`/`was` any more; a new file stays even if closed or refreshed
-            // untouched (James, card 293 Q2), so its tab has nothing to discard.
-            let test = w.location().search().ok().and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).is_some_and(|q| q.has("test"));
-            let url = format!("{}{}", crate::files::file_url(id, name), if test { "&test" } else { "" });
-            let _ = w.open_with_url_and_target(&url, "_blank");
-        }
-        Ok(())
-    }
-
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
         let url = if document {
             crate::files::docs_url("", &format!("&folder={}", enc(folder)))
@@ -366,8 +395,7 @@ impl Store for ServerStore {
     }
 
     fn start_dir(&self) -> Option<String> {
-        let search = web_sys::window()?.location().search().ok()?;
-        web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("dir").filter(|d| !d.is_empty())
+        web_sys::UrlSearchParams::new_with_str(&web_sys::window()?.location().search().ok()?).ok()?.get("dir").filter(|d| !d.is_empty())
     }
 
     fn start_app(&self) -> Option<String> {
@@ -375,9 +403,22 @@ impl Store for ServerStore {
         web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("app").filter(|d| !d.is_empty())
     }
 
-    fn start_templates(&self) -> bool {
-        let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
-        web_sys::UrlSearchParams::new_with_str(&search).ok().and_then(|p| p.get("templates")).as_deref() == Some("1")
+    fn start_new(&self) -> Option<String> {
+        let w = web_sys::window()?;
+        let search = w.location().search().ok()?;
+        let kind = web_sys::UrlSearchParams::new_with_str(&search).ok()?.get("new").filter(|k| !k.is_empty())?;
+        let path = w.location().pathname().unwrap_or_else(|_| "/".into());
+        if let Ok(h) = w.history() {
+            let _ = h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(&format!("{path}{}", without_param(&search, "new"))));
+        }
+        Some(kind)
+    }
+
+    fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
+        if let Some(w) = web_sys::window() {
+            let _ = w.location().set_href(&crate::files::file_url(id, name));
+        }
+        Ok(())
     }
 }
 

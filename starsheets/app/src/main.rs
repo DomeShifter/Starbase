@@ -26,6 +26,8 @@ mod calcpreview;
 mod cfpanel;
 mod chartpanel;
 mod colourpicker;
+#[cfg(test)]
+mod dark_colours_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
@@ -61,6 +63,8 @@ mod icons;
 mod images;
 mod importbar;
 mod input;
+// `?test` click-by-label: AccessKit labels as test-hook targets (label_targets.rs).
+mod label_targets;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]
 mod live;

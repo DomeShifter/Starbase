@@ -363,8 +363,8 @@ impl LinkCard {
                         }
                         ui.vertical(|ui| {
                             let heading = ok.map(|p| p.site.as_str()).filter(|s| !s.is_empty()).unwrap_or(&heading);
-                            ui.add(egui::Label::new(RichText::new(heading).size(house::BODY).strong().color(theme::TEXT)).truncate());
-                            let url = ui.add(egui::Label::new(RichText::new(&shown_url).size(house::NOTE).color(theme::TEXT_DIM)).truncate());
+                            ui.add(egui::Label::new(RichText::new(heading).size(house::BODY).strong().color(theme::text())).truncate());
+                            let url = ui.add(egui::Label::new(RichText::new(&shown_url).size(house::NOTE).color(theme::text_dim())).truncate());
                             if !in_full {
                                 url.on_hover_text(&link.target);
                             }
@@ -377,7 +377,7 @@ impl LinkCard {
                             ui.multiply_opacity(fade);
                             if !p.title.is_empty() {
                                 ui.add_space(house::XS);
-                                let r = ui.add(egui::Label::new(RichText::new(&p.title).size(house::BODY).color(theme::TEXT)).wrap());
+                                let r = ui.add(egui::Label::new(RichText::new(&p.title).size(house::BODY).color(theme::text())).wrap());
                                 house::target(ui.ctx(), "linkcard:title", r.rect);
                             }
                             if let Some(tex) = &p.picture {
@@ -391,7 +391,7 @@ impl LinkCard {
                     }
                     if let LinkKind::Refused(why) = &kind {
                         ui.add_space(house::XS);
-                        ui.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::TEXT_DIM)).wrap());
+                        ui.add(egui::Label::new(RichText::new(why).size(house::NOTE).color(theme::text_dim())).wrap());
                     }
                     ui.add_space(house::XS);
                     ui.horizontal(|ui| {

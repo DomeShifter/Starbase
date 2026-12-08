@@ -18,6 +18,8 @@ mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
+#[cfg(test)]
+mod binpurge_route_tests;
 mod changesource;
 mod commenting;
 mod compress;
@@ -25,8 +27,10 @@ mod contentsearch;
 mod devices;
 mod docx_comments;
 mod findpath;
+mod folderlive;
 mod grammar;
 mod guard;
+mod hidepath;
 mod imports;
 mod linkpreview;
 mod listcache;
@@ -34,6 +38,7 @@ mod live;
 mod log;
 mod mounts;
 mod newfile;
+mod notes;
 mod oidc;
 mod photos;
 mod playable;
@@ -812,6 +817,28 @@ async fn accounts(
             let v = tokio::task::spawn_blocking(move || linkpreview::preview(&url)).await.unwrap_or_else(|_| json!({ "state": "none" }));
             send_json(&v, 200)
         }
+        // The hourly Bin clean-up (card 148 step 0), owner only: GET its state (`paused` after a
+        // clock jump, `now` = server time), POST resumes it. Settings > Storage shows these in a later step.
+        (["bin-purge"], "GET" | "POST") => {
+            if me.as_ref().is_none_or(|u| !u.owner) {
+                return Some(error(403, "Only the owner can do that."));
+            }
+            let posting = m == "POST";
+            let r = blocking(app, move |app| {
+                let st = if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) };
+                // The server's own time, shown next to Resume (a clock still wrong is visible).
+                st.map(|mut st| {
+                    st.insert("now".into(), json!(store::now() as i64));
+                    st
+                })
+            })
+            .await;
+            match r {
+                Some(Ok(st)) => send_json(&Value::Object(st), 200),
+                Some(Err(e)) => error(500, &e.to_string()),
+                None => error(500, "server error"),
+            }
+        }
         (["signup", "settings"], "GET" | "POST") => {
             if me.as_ref().is_none_or(|u| !u.owner) {
                 return Some(error(403, "Only the owner can do that."));
@@ -1116,6 +1143,8 @@ async fn accounts(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
+                    // Their notebooks come to the server owner first; if that can't finish, the account stays.
+                    spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
                     auth::remove(&app.store, &who)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
@@ -1647,7 +1676,10 @@ async fn gate(
                     // Activity: anyone who can see the file may read what happened to it.
                     (["activity"], "GET") => {
                         need(role, Role::View)?;
-                        return Err(send_json(&activity::list(store, id), 200));
+                        // Card 252: a folder it was moved to that this person can't see is not named.
+                        let mut all = activity::list(store, id);
+                        activity::hide_moves(&mut all, |f| hidepath::shown_folder(store, Some(&me), f));
+                        return Err(send_json(&all, 200));
                     }
                     (["sharing"], "GET") => {
                         need(role, Role::View)?;
@@ -2182,6 +2214,23 @@ fn backup_unchanged(base: &Path, if_match: &Option<String>) -> Result<(), (u16, 
     }
 }
 
+/// Card 148 step 0: the Bin clean-up, once an hour (first at start-up), on its own thread so its
+/// idle disk priority never sticks to a shared worker. Each run is logged.
+async fn bin_purge_schedule(app: Shared) {
+    let mut tick = tokio::time::interval(store::purge::PURGE_EVERY);
+    loop {
+        tick.tick().await;
+        let app2 = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let run = app2.store.purge_bins(store::now() as i64);
+            if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
+                log::note(&app2.store, &run.summary());
+            }
+        })
+        .await;
+    }
+}
+
 /// Checks once a minute whether a scheduled backup is due (backup::due) and makes it.
 async fn backup_schedule(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -2674,10 +2723,26 @@ fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
 // ---------------------------------------------------------------- requests
 
 /// Requests whose body can be a whole file (up to MAX_BYTES); every other body is small JSON.
+/// A Notes answer as a response: JSON, or a notebook's bytes with its version (ETag).
+fn notes_reply(a: Option<notes::Answer>) -> Response<Body> {
+    let Some(a) = a else { return error(500, "server error") };
+    let mut b = Response::builder().status(a.code).header(header::CACHE_CONTROL, "no-store");
+    if let Some(v) = &a.etag {
+        b = b.header(header::ETAG, format!("\"{v}\""));
+    }
+    match a.bytes {
+        Some(bytes) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(bytes)).unwrap(),
+        None => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(a.json.to_string())).unwrap(),
+    }
+}
+
 fn takes_a_file(m: &str, p: &[String]) -> bool {
     let p: Vec<&str> = p.iter().map(String::as_str).collect();
     // A piece of an upload (card 193) is at most this big too.
-    matches!((m, p.as_slice()), ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]))
+    matches!(
+        (m, p.as_slice()),
+        ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
+    )
 }
 
 /// Paths answered before (or without) sign-in: accounts (single sign-on too) and, while
@@ -2722,6 +2787,98 @@ async fn read_body(body: Body, headers: &HeaderMap, limit: u64, wait: Duration) 
 /// Every request but the live WebSocket. Whatever can change the Drive's file list tells the
 /// list cache once it is done (listcache.rs).
 async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
+    // Card 252: someone who was shared a folder or file never sees the owner's folders above it.
+    // Card 252 (fail closed): when the stand-ins can't be worked out or the request can't be
+    // read, the answer is an error, never an unhidden one.
+    let (req, aliases) = match hide_paths_in(&app, req).await {
+        Ok(x) => x,
+        Err(resp) => return resp,
+    };
+    let out = handle_paths(State(app), req).await;
+    match aliases {
+        Some(a) => hide_paths_out(a, out).await,
+        None => out,
+    }
+}
+
+/// Card 252: who is asking, and (when they are not the server's owner and something is shared
+/// with them) the stand-ins for the shared items' real paths; the request with every stand-in
+/// it carries swapped back to the real path (hidepath.rs).
+async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Arc<hidepath::Aliases>>), Response<Body>> {
+    if !app.auth || !req.uri().path().starts_with("/api/") || req.uri().path().starts_with("/api/public/") {
+        return Ok((req, None));
+    }
+    let a2 = app.clone();
+    let headers = req.headers().clone();
+    let aliases = tokio::task::spawn_blocking(move || current_user(&a2, &headers).and_then(|u| hidepath::Aliases::for_user(&a2.store, &u)))
+        .await
+        .map_err(|_| error(500, "server error"))?;
+    let Some(aliases) = aliases else { return Ok((req, None)) };
+    let (mut parts, body) = req.into_parts();
+    if let Some(uri) = aliases.inbound_uri(&parts.uri) {
+        parts.uri = uri;
+    }
+    let json = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.contains("json"));
+    let small =
+        parts.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok()).is_some_and(|n| n <= 4 << 20);
+    let body = if json && small {
+        match axum::body::to_bytes(body, 4 << 20).await {
+            Ok(b) => match aliases.inbound_json(&b) {
+                Some(nb) => {
+                    parts.headers.insert(header::CONTENT_LENGTH, nb.len().into());
+                    Body::from(nb)
+                }
+                None => Body::from(b),
+            },
+            Err(_) => return Err(error(400, "the request couldn't be read")),
+        }
+    } else {
+        body
+    };
+    Ok((Request::from_parts(parts, body), Some(Arc::new(aliases))))
+}
+
+/// Card 252: an answer to someone shared a folder or file: the real paths of what was shared
+/// with them swapped for their stand-ins, in JSON and text answers and in the download name.
+async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -> Response<Body> {
+    let (mut parts, body) = resp.into_parts();
+    for name in [header::CONTENT_DISPOSITION, header::LOCATION] {
+        if let Some(v) = parts.headers.get(&name).and_then(|v| v.to_str().ok()).map(str::to_string)
+            && let Some(nv) = aliases.outbound_text(&v)
+            && let Ok(h) = header::HeaderValue::from_str(&nv)
+        {
+            parts.headers.insert(name, h);
+        }
+    }
+    // A file's own folder (read by the apps with the file).
+    if let Some(v) = parts.headers.get("x-folder").and_then(|v| v.to_str().ok())
+        && let Ok(folder) = serde_json::from_str::<String>(v)
+        && let Some(shown) = aliases.shown_path(&folder)
+        && let Ok(h) = header::HeaderValue::from_str(&json_ascii(&shown))
+    {
+        parts.headers.insert("x-folder", h);
+    }
+    let kind = parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+    // Only JSON answers carry paths in fields; text answers (file previews) are the file's own
+    // content and are sent as they are.
+    if !kind.contains("json") || parts.headers.contains_key(header::CONTENT_ENCODING) || parts.status == axum::http::StatusCode::SWITCHING_PROTOCOLS {
+        return Response::from_parts(parts, body);
+    }
+    let Ok(b) = axum::body::to_bytes(body, usize::MAX).await else {
+        return error(500, "server error");
+    };
+    match tokio::task::spawn_blocking(move || aliases.outbound(&b).map(Bytes::from).unwrap_or(b)).await {
+        Ok(nb) => {
+            if parts.headers.contains_key(header::CONTENT_LENGTH) {
+                parts.headers.insert(header::CONTENT_LENGTH, nb.len().into());
+            }
+            Response::from_parts(parts, Body::from(nb))
+        }
+        Err(_) => error(500, "server error"),
+    }
+}
+
+async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body> {
     // A new file from the "New" popup (card 293): made through the upload path below.
     if req.method() == Method::POST && req.uri().path() == "/api/new" {
         return newfile::handle(app, req).await;
@@ -2875,6 +3032,18 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return send_json(&json!({ "roots": changesource::status() }), 200);
     }
     let me = current_user(&app, &headers);
+    // Notes' own store (card 311): never through Drive's routes.
+    if p.first().map(String::as_str) == Some("notes") {
+        let space = match (&me, app.auth) {
+            (Some(u), true) => u.username.clone(),
+            (None, true) => return please_sign_in(&app, &headers),
+            _ => String::new(),
+        };
+        let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
+        let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
+        return notes_reply(a);
+    }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
         return resp;
@@ -3059,6 +3228,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             };
             return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
         }
+        // The Bin page: its bins (server folders may be slow shares) are listed before the store
+        // lock, with a time limit per share, so a hung share never holds up everyone's files.
+        if m == "GET"
+            && p.len() == 1
+            && p[0] == "bin"
+            && let Some(listing) = app2.store.bin_page_listing(&q)
+        {
+            let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
+            return app2.store.bin_page(&q, listing);
+        }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
     })
@@ -3193,6 +3372,8 @@ fn start_change_source(store: &Store) {
             store::join(base, folder)
         };
         listcache::folder_changed(&root, &full);
+        // Card 296: open tabs showing that folder read it again.
+        folderlive::folder_changed(&root, &full);
     });
     // Watching a big local tree folder by folder takes a while: not before the server answers.
     let started = std::thread::Builder::new().name("changesource-start".into()).spawn(move || {
@@ -3210,6 +3391,7 @@ fn start_change_source(store: &Store) {
 fn router(app: Shared) -> Router {
     Router::new()
         .route("/api/live", axum::routing::get(live::ws))
+        .route("/api/folders/live", axum::routing::get(folderlive::ws))
         .fallback(handle)
         .with_state(app)
         .layer(axum::extract::DefaultBodyLimit::disable())
@@ -3379,6 +3561,7 @@ async fn serve() {
     }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
+    tokio::spawn(bin_purge_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).
     {
@@ -3395,6 +3578,26 @@ async fn serve() {
                     let m = a.store.sweep_orphan_parts();
                     if n + m > 0 {
                         log::note(&a.store, &format!("uploads: removed {n} unfinished upload(s) and {m} left-over part file(s)"));
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    // Card 311: once an hour, notebooks that have been in a Notes Bin for 30 days go for good.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let n = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        notes::purge_all(&a.store)
+                    };
+                    if n > 0 {
+                        log::note(&a.store, &format!("notes bin: {n} notebook(s) deleted after 30 days"));
                     }
                 })
                 .await;
@@ -4254,7 +4457,10 @@ mod tests {
         assert!(l.json["files"].as_array().unwrap().iter().any(|f| f["id"] == id.as_str() && f["name"] == "Plan.csv"));
         assert_eq!(l.json["folder_info"][&team]["role"], "owner");
         let l = send(&app, &ip, "GET", "/api/files", &vic, &[], vec![]).await;
-        assert_eq!(l.json["folder_info"][&team]["role"], "view", "{:?}", l.json["folder_info"]);
+        // Card 252: vic sees the shared folder under its stand-in, never the owner's path.
+        let shown = l.json["shared"]["folders"][0].as_str().unwrap_or_default().to_string();
+        assert!(shown.starts_with('~') && shown.ends_with("/Team"), "{shown}");
+        assert_eq!(l.json["folder_info"][&shown]["role"], "view", "{:?}", l.json["folder_info"]);
     }
 
     /// Card #124 (A1): a Kanban board is saved as a whole-file PUT. Someone who may only view the
@@ -5098,6 +5304,88 @@ mod tests {
         Some((h[0] & 0x0f, body))
     }
 
+    /// Opens `/api/folders/live` over a real socket with a device token and sends `watch`.
+    async fn folder_socket(app: &Shared, token: &str, watch: Value) -> tokio::net::TcpStream {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let served = router(app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, served).await });
+        let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "GET /api/folders/live HTTP/1.1\r\nHost: {addr}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        s.write_all(req.as_bytes()).await.unwrap();
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut b = [0u8; 1];
+            s.read_exact(&mut b).await.unwrap();
+            head.push(b[0]);
+        }
+        assert!(head.starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&head));
+        let body = serde_json::to_vec(&watch).unwrap();
+        assert!(body.len() < 126);
+        let mask = [1u8, 2, 3, 4];
+        let mut frame = vec![0x81u8, 0x80 | body.len() as u8];
+        frame.extend_from_slice(&mask);
+        frame.extend(body.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
+        s.write_all(&frame).await.unwrap();
+        // The answer to the watch list: which of them are live (none here: no change source).
+        let (op, b) = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut s)).await.unwrap().unwrap();
+        assert_eq!(op, 1);
+        assert_eq!(serde_json::from_slice::<Value>(&b).unwrap(), json!({"live": []}));
+        s
+    }
+
+    /// The next text message within `wait`, if any.
+    async fn next_text(s: &mut tokio::net::TcpStream, wait: Duration) -> Option<Value> {
+        loop {
+            let (op, b) = tokio::time::timeout(wait, read_frame(s)).await.ok()??;
+            if op == 1 {
+                return serde_json::from_slice(&b).ok();
+            }
+        }
+    }
+
+    /// Card 296: a change in folder X reaches a tab watching X, with only the tab's own number
+    /// (never a path); not a tab watching Y, and never someone who can't see X. Sharing X lets
+    /// them hear it; the share ending stops it again.
+    #[tokio::test]
+    async fn folder_changes_reach_only_tabs_that_watch_and_may_see_the_folder() {
+        let (app, ip, boss) = owned().await;
+        for name in ["X", "Y"] {
+            assert_eq!(send(&app, &ip, "POST", &format!("/api/folders?name={name}"), &boss, &[SAME], vec![]).await.status, 201);
+        }
+        let g = send(&app, &ip, "POST", "/api/users", &boss, &[SAME], body_of(json!({"username": "ann", "name": "Ann", "password": "annpassword"})))
+            .await;
+        assert_eq!(g.status, 200, "{:?}", g.json);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let boss_token = device_token(&app, &ip, &boss, "Boss laptop").await;
+        let ann_token = device_token(&app, &ip, &ann, "Ann laptop").await;
+        let mut on_x = folder_socket(&app, &boss_token, json!({"watch": [[7, "boss/X"]]})).await;
+        let mut on_y = folder_socket(&app, &boss_token, json!({"watch": [[8, "boss/Y"]]})).await;
+        let mut stranger = folder_socket(&app, &ann_token, json!({"watch": [[9, "boss/X"]]})).await;
+        let started = std::time::Instant::now();
+        folderlive::folder_changed(&app.store.root, "boss/X");
+        let got = next_text(&mut on_x, Duration::from_secs(5)).await;
+        assert_eq!(got, Some(json!({"changed": [7]})), "the tab showing X hears it, by its own number only");
+        assert!(started.elapsed() < Duration::from_secs(1), "within a second");
+        assert_eq!(next_text(&mut on_y, Duration::from_millis(400)).await, None, "the tab showing Y hears nothing");
+        assert_eq!(next_text(&mut stranger, Duration::from_millis(400)).await, None, "someone who can't see X hears nothing");
+        // A change in Y reaches only the Y tab.
+        folderlive::folder_changed(&app.store.root, "boss/Y");
+        assert_eq!(next_text(&mut on_y, Duration::from_secs(5)).await, Some(json!({"changed": [8]})));
+        assert_eq!(next_text(&mut on_x, Duration::from_millis(400)).await, None);
+        // Another server's store with the same folder name: nobody here hears it.
+        folderlive::folder_changed(std::path::Path::new("/elsewhere"), "boss/X");
+        assert_eq!(next_text(&mut on_x, Duration::from_millis(400)).await, None);
+        // Paths that try to leave the store are never watched.
+        assert_eq!(folderlive::parse_watch(&json!({"watch": [[1, "../etc"], [2, "boss/X"]]})), Some(vec![(2, "boss/X".to_string())]));
+        // The rule itself, through the store's sharing: Ann may not see boss/X until it is shared.
+        assert!(!folderlive::can_see(&app.store, true, auth::check(&app.store, "ann", "annpassword").as_ref(), "boss/X"));
+        assert!(folderlive::can_see(&app.store, true, auth::check(&app.store, "ann", "annpassword").as_ref(), "ann"));
+    }
+
     /// A removed device's open live connection ends at once (over a real socket).
     #[tokio::test]
     async fn removing_a_device_ends_its_live_connection() {
@@ -5409,6 +5697,41 @@ mod tests {
         assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
     }
 
+    /// Card 177: when a big move job ends, everyone's kept file list is dropped. The owner (who
+    /// sees every account's files) lists while ann's move job runs and again the moment it is
+    /// done: the second list shows the new place, not the old one kept for a few seconds.
+    #[tokio::test]
+    async fn a_move_job_ending_drops_everyones_kept_file_list() {
+        let (app, ip, boss) = owned().await;
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword"})).await.status, 200);
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let mut ids = Vec::new();
+        for i in 0..1500 {
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=m{i:04}.txt&as_is=1"), &ann, &[], b"m".to_vec()).await;
+            ids.push(r.json["id"].as_str().unwrap().to_string());
+        }
+        let made = send(&app, &ip, "POST", "/api/folders?name=Box&path=ann", &ann, &[], vec![]).await;
+        assert!(made.status < 300, "{}", made.json);
+        let in_box = |g: &Got| g.json["files"].as_array().unwrap().iter().filter(|f| f["folder"] == "ann/Box").count();
+        assert_eq!(in_box(&send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await), 0);
+        let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &ann, json!({"op": "move", "ids": ids, "folder": "ann/Box"})).await;
+        assert_eq!(started.status, 202, "{}", started.json);
+        let job = started.json["job"].as_str().unwrap().to_string();
+        let mut last = Value::Null;
+        for _ in 0..3000 {
+            // The owner keeps listing: each answer is kept for a few seconds.
+            send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+            last = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &ann, &[], vec![]).await.json;
+            if last["state"] != json!("running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+        assert_eq!(last["state"], json!("done"), "{last}");
+        let after = send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await;
+        assert_eq!(in_box(&after), 1500, "the owner's list shows the new place at once");
+    }
+
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
     #[tokio::test]
     async fn a_batch_bins_what_it_may_and_refuses_the_rest_alone() {
@@ -5463,6 +5786,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod notes_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;

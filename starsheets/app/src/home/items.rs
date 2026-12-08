@@ -214,16 +214,13 @@ impl Home {
                 let here = self.here();
                 let Some(into) = here.clone().or_else(|| self.mine_root().map(str::to_string)) else { return };
                 if house::menu_row(ui, Some("note_add"), "New spreadsheet", "", true) {
-                    self.new_file(&into, false);
+                    self.open_new(ui.ctx(), NewKind::Spreadsheet, &into);
                 }
                 if house::menu_row(ui, Some("description"), "New document", "", true) {
-                    self.new_file(&into, true);
+                    self.open_new(ui.ctx(), NewKind::Document, &into);
                 }
-                if self.store.has_slides()
-                    && house::menu_row(ui, Some("slideshow"), "New presentation", "", true)
-                    && let Err(e) = self.store.new_presentation(&into)
-                {
-                    self.error = Some(e);
+                if self.store.has_slides() && house::menu_row(ui, Some("slideshow"), "New presentation", "", true) {
+                    self.open_new(ui.ctx(), NewKind::Presentation, &into);
                 }
                 if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
                     if here.is_none() {
@@ -706,7 +703,7 @@ impl Home {
         if out.new
             && let Some(View::Kind(kind)) = self.view
         {
-            self.kind_new(kind);
+            self.kind_new(&ctx, kind);
         }
         if out.back {
             self.go_back();
@@ -754,7 +751,7 @@ impl Home {
             && let Some(top) = share_top.as_ref()
         {
             #[cfg(target_arch = "wasm32")]
-            crate::share::share_item(ui.ctx(), true, top, &self.folder_label(top));
+            crate::share::share_item(ui.ctx(), true, top, &self.folder_link(top), &self.folder_label(top));
             #[cfg(not(target_arch = "wasm32"))]
             let _ = top;
         }
@@ -1157,13 +1154,16 @@ impl Home {
             return;
         }
         let Some(to) = self.moving_to(&path) else { return };
-        let words = format!("Moving to {}", self.folder_label(to));
+        // Card 252: a move out of a folder shared with me arrives with no destination (the
+        // server never shows a folder I can't reach), so say only that it is leaving.
+        let where_to = if to.is_empty() { "out of the shared folder".to_string() } else { format!("to {}", self.folder_label(to)) };
+        let words = format!("Moving {where_to}");
         let r = resp.rect;
         let p = ui.painter();
         p.rect_filled(r, 12, theme::drive_surface().gamma_multiply(0.55));
         let g = one_line(p, words.clone(), 12.0, theme::text_dim(), (r.width() / 2.0).max(60.0));
         p.galley(egui::pos2(r.right() - 12.0 - g.size().x, r.bottom() - 6.0 - g.size().y), g, theme::text_dim());
-        let label = format!("{}, moving to {}", name_of(&path), self.folder_label(to));
+        let label = format!("{}, moving {where_to}", name_of(&path));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
     }
 
@@ -1433,18 +1433,17 @@ impl Home {
     /// The top of a file-type page (app selector, card 68): a button that makes a new file of this
     /// type in My files; the list below holds every one I can open, newest first.
     /// An app home's New pill was pressed: make one in My files.
-    fn kind_new(&mut self, kind: &'static str) {
+    /// Card 293: documents, spreadsheets and presentations through the shared New popup.
+    pub(super) fn kind_new(&mut self, ctx: &egui::Context, kind: &'static str) {
         let Some(root) = self.mine_root().map(str::to_string) else { return };
         match kind {
-            "sheet" => self.new_file(&root, false),
-            "doc" => self.new_file(&root, true),
             #[cfg(target_arch = "wasm32")]
             "board" => self.new_kanban(&root),
             #[cfg(not(target_arch = "wasm32"))]
             "board" => {}
             _ => {
-                if let Err(e) = self.store.new_presentation(&root) {
-                    self.error = Some(e);
+                if let Some(k) = super::newfile::kind_of(kind) {
+                    self.open_new(ctx, k, &root);
                 }
             }
         }
@@ -1761,7 +1760,7 @@ impl Home {
                     Item::File(id) => (false, id.clone()),
                 };
                 #[cfg(target_arch = "wasm32")]
-                crate::share::share_item(ctx, folder, &key, &self.label_of(&first));
+                crate::share::share_item(ctx, folder, &key, &self.folder_link(&key), &self.label_of(&first));
                 #[cfg(not(target_arch = "wasm32"))]
                 let _ = (folder, key);
             }
