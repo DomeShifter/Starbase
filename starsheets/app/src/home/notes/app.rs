@@ -104,13 +104,20 @@ impl Notes {
                 Ok((status, _, bytes)) => Err(crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
                 Err(error) => Err(error),
             };
-            *inbox.borrow_mut() = Some(response.unwrap_or_else(Response::Failed));
+            inbox.borrow_mut().push_back(response.unwrap_or_else(Response::Failed));
             ctx.request_repaint();
         });
     }
 
     fn accept_reply(&mut self) {
-        let Some(response) = self.inbox.borrow_mut().take() else { return };
+        // Several calls can be in flight at once: keep every answer, in the order they arrived.
+        let answers: Vec<Response> = self.inbox.borrow_mut().drain(..).collect();
+        for response in answers {
+            self.take_answer(response);
+        }
+    }
+
+    fn take_answer(&mut self, response: Response) {
         self.pending = false;
         match response {
             Response::Opened(book, version) => {
@@ -151,7 +158,7 @@ impl Notes {
                 Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
                 Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
             };
-            *inbox.borrow_mut() = Some(response);
+            inbox.borrow_mut().push_back(response);
             ctx.request_repaint();
         });
     }

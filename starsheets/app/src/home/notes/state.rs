@@ -242,7 +242,7 @@ pub(in crate::home) struct Notes {
     pub(super) dirty: bool,
     pub(super) error: Option<String>,
     pub(super) book: Option<Notebook>,
-    pub(super) inbox: Rc<RefCell<Option<Response>>>,
+    pub(super) inbox: Rc<RefCell<std::collections::VecDeque<Response>>>,
     /// "Notes" was picked in the app switcher: waiting for the file list to choose the notebook.
     pub(super) finding: bool,
     pub(super) draft_title: String,
@@ -333,15 +333,18 @@ impl Notes {
                 if self.shelf.reach == Reach::Ready && self.finding {
                     // Settle which notebook opens: the one asked for, the one used last, else the first of mine.
                     let ok = |id: &String| self.shelf.row(id).is_some_and(ShelfRow::reachable);
-                    let pick = self
-                        .want
-                        .take()
-                        .filter(ok)
+                    let wanted = self.want.take().filter(ok);
+                    let asked = wanted.is_some();
+                    let pick = wanted
                         .or_else(|| self.last_used.clone().filter(ok))
                         .or_else(|| self.shelf.rows.iter().find(|r| r.mine() && r.reachable()).map(|r| r.id.clone()));
                     self.finding = false;
                     if let Some(id) = pick {
                         self.todo.push(Todo::Open(id));
+                        if asked {
+                            // One answer is kept at a time, so the Bin is asked for only after the list's answer is in.
+                            self.todo.push(Todo::BinList);
+                        }
                     }
                 }
             }
@@ -352,7 +355,7 @@ impl Notes {
                     // The new row is not in the list yet: ask for the list, which then opens this one.
                     self.want = Some(id.to_string());
                     self.finding = true;
-                    self.todo.extend([Todo::List, Todo::BinList]);
+                    self.todo.push(Todo::List);
                 }
                 _ => self.error = Some(said(v, status)),
             },
@@ -375,7 +378,7 @@ impl Notes {
                     self.id.clear();
                     self.dirty = false;
                     self.finding = true;
-                    self.todo.extend([Todo::List, Todo::BinList]);
+                    self.todo.push(Todo::List);
                 }
                 _ => self.error = Some(said(v, status)),
             },
