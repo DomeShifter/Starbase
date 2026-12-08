@@ -2129,6 +2129,8 @@ impl PhotoMode {
             "repaired": self.repaired,
             "error": self.error,
             "count": self.pics.len(),
+            // The side menu's row counts (card 292: a shared folder's row keeps its number).
+            "side_counts": self.counts,
             "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),
             "countLines": count_lines,
             "library": self.dated_state(),
