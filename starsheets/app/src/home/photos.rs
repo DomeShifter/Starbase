@@ -1002,7 +1002,7 @@ impl PhotoMode {
     /// The counts request, once it is due: 50 previews are in, or 2 s have passed.
     fn ask_counts(&mut self, ctx: &egui::Context, store: &Backend, now: f64) {
         let Some(due) = self.counts_due else { return };
-        if now < due && self.tex.len() < 50 {
+        if now < due && self.tex.map.len() < 50 {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64((due - now).max(0.0)));
             return;
         }
