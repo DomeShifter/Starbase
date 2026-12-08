@@ -2087,7 +2087,7 @@ impl PhotoMode {
         use serde_json::json;
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
         let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
-        json!({
+        let mut s = json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
@@ -2137,7 +2137,6 @@ impl PhotoMode {
             // The side menu's row counts (card 292: a shared folder's row keeps its number).
             "side_counts": self.counts.iter().flatten().chain(&self.shared_counts).collect::<std::collections::BTreeMap<_, _>>(),
             // All photos' number as the side menu shows it (card 292: shared pictures never in it).
-            "all_photos_count": shell::library_total(self.counts.as_ref()),
             "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),
             "countLines": count_lines,
             "library": self.dated_state(),
@@ -2173,7 +2172,10 @@ impl PhotoMode {
                     "info": v.info, "info_width": v.info_width, "info_pushed": v.info_pushed, "info_sheet": v.info_sheet, "info_sections": p.map(|p| super::viewer::info_heads(&super::viewer::info_sections(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone()), &[]))), "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "moving": p.and_then(|p| super::animated::known(&p.id)), "moving_img": super::animated::present(), "playable": v.prep.as_ref().filter(|p| v.cant_play.as_deref() == Some(p.id.as_str())).map(|p| p.snapshot()), "raw": v.raw, "zoom_label": super::viewer::zoom_label(v.scale),
                 })
             }),
-        })
+        });
+        // Kept outside the json! above: one more key there passes the macro's recursion limit.
+        s["all_photos_count"] = json!(shell::library_total(self.counts.as_ref()));
+        s
     }
 }
 
