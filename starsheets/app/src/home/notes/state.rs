@@ -33,7 +33,7 @@ pub(super) struct ShelfRow {
 
 impl ShelfRow {
     pub(super) fn mine(&self) -> bool {
-        self.role == "owner"
+        starbase_design::Role::parse(&self.role) == Some(starbase_design::Role::Owner)
     }
     pub(super) fn reachable(&self) -> bool {
         self.state == "ok"
@@ -321,7 +321,7 @@ impl Notes {
     }
 
     pub(super) fn is_owner(&self) -> bool {
-        self.role() == "owner"
+        starbase_design::Role::parse(self.role()) == Some(starbase_design::Role::Owner)
     }
 
     /// The next notebook's screen (a side-menu click, the list opening one, Back / Forward). It keeps
@@ -334,7 +334,7 @@ impl Notes {
         Notes {
             id: row.id.clone(),
             name: row.name.clone(),
-            writable: row.role == "owner" || row.role == "edit",
+            writable: starbase_design::Role::parse(&row.role).is_some_and(|r| r.can_edit()),
             shelf,
             me: self.me.clone(),
             inbox: self.inbox.clone(),

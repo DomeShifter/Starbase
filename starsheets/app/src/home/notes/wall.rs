@@ -939,7 +939,7 @@ impl Notes {
     /// Share, and Rename / Delete in the Notebook menu: greyed with the reason for anyone but the owner (Share also for people who can edit).
     fn notebook_actions(&mut self, ui: &mut Ui) {
         let owner = self.is_owner();
-        let can_share = owner || self.role() == "edit";
+        let can_share = owner || starbase_design::Role::parse(self.role()).is_some_and(|r| r.can_edit());
         let share =
             ui.add_enabled(can_share, house::secondary("Share")).on_disabled_hover_text("Only people who can change this notebook can share it.");
         house::target(ui.ctx(), "notes:share", share.rect);
