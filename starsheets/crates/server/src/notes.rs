@@ -584,7 +584,8 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             if shown.iter().any(|s| s.split('.').count() > 2 || s.split('.').any(|p| !valid_id(p))) {
                 return bad(400, "Which item? Use its key from the Bin list.");
             }
-            let ids: Vec<String> = items(&mut bin).iter().filter(|(id, i)| shown.contains(&ticket(id, i).as_str())).map(|(id, _)| id.clone()).collect();
+            let ids: Vec<String> =
+                items(&mut bin).iter().filter(|(id, i)| shown.contains(&ticket(id, i).as_str())).map(|(id, _)| id.clone()).collect();
             for id in &ids {
                 if pl.bin.join(format!("{id}.notes")).is_file()
                     && let Err(e) = forget(&pl, &mut bin, id)

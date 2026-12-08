@@ -293,7 +293,11 @@ async fn empty_bin_deletes_only_the_keys_that_were_shown() {
         ids.push(id);
     }
     // The tab saw only the first; the second was binned since.
-    let one = get(&app, &ip, "/api/notes/bin", &ann).await.json["items"].as_array().unwrap().iter().find(|i| i["key"] == json!(ids[0])).unwrap()["ticket"].as_str().unwrap().to_string();
+    let one =
+        get(&app, &ip, "/api/notes/bin", &ann).await.json["items"].as_array().unwrap().iter().find(|i| i["key"] == json!(ids[0])).unwrap()["ticket"]
+            .as_str()
+            .unwrap()
+            .to_string();
     let d = send(&app, &ip, "DELETE", &format!("/api/notes/bin?ids={one}"), &ann, &[], vec![]).await;
     assert_eq!((d.status, d.json["deleted"].as_i64()), (200, Some(1)));
     let bin = get(&app, &ip, "/api/notes/bin", &ann).await;
