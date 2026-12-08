@@ -1946,7 +1946,7 @@ pub(crate) mod tests {
         // Fake clock: ticks of one gap-unit; attempts counted over 400 units with failures.
         let (mut fails, mut last, mut attempts) = (0u32, None::<u64>, 0);
         for t in 0..400u64 {
-            if last.map_or(true, |l| copy_retry_due(fails, Duration::from_millis(t - l))) {
+            if last.is_none_or(|l| copy_retry_due(fails, Duration::from_millis(t - l))) {
                 attempts += 1;
                 fails += 1;
                 last = Some(t);
