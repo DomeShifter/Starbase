@@ -1289,7 +1289,7 @@ mod tests {
         assert_eq!(depth("h:shared"), Some(0));
         assert_eq!(depth("s:sam/Holiday 2024"), Some(1));
         let y = |id: &str| house::targets(&h.ctx)[&format!("photos:tree:row:{id}")][1].as_f64().unwrap();
-        assert!(y("m:me").min(y("me")) < y("h:shared") && y("h:shared") < y("s:sam/Holiday 2024") && y("s:sam/Holiday 2024") < y("e:"));
+        assert!(y("me") < y("h:shared") && y("h:shared") < y("s:sam/Holiday 2024") && y("s:sam/Holiday 2024") < y("e:"));
         // The heading only opens and closes for now.
         click(&mut h, "photos:tree:row:h:shared");
         assert!(!h.state().photos.ftree.expanded.contains("h:shared"), "a click on the heading closed it");
