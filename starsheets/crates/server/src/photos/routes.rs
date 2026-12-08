@@ -240,13 +240,15 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         // Same for a folder another account shared with me by name (card 292): the owner never
         // turned Photos on for it, and I can't, so it read as an empty folder.
         let given_view = acc.view_only(&folder) || (named && role == sharing::Role::View);
+        // A share's switch, not a server one (card 292): the owner's library leaves it out.
+        let by_share = given_view && !acc.view_only(&folder);
         // My files under "all of My files" (Settings > Folders) is chosen already: no asking (card 170).
         let chosen = me.as_ref().filter(|u| crate::mounts::photos_whole_space(&a.store, u, &folder)).map(|u| u.username.clone());
-        Ok((folder, ids, role, named, given_view, chosen))
+        Ok((folder, ids, role, named, given_view, by_share, chosen))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named, given_view, chosen) = match checked {
+    let (folder, ids, role, named, given_view, by_share, chosen) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -256,7 +258,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         let svc = service(&a.store)?;
         if !svc.covers(&f2) && given_view {
             // Previews only: the pictures themselves don't change, so a viewer needn't ask.
-            svc.enable(&f2, "server").ok()?;
+            svc.enable(&f2, if by_share { super::index::SHARE_ON } else { "server" }).ok()?;
         }
         if !svc.covers(&f2)
             && let Some(by) = chosen.as_deref()
@@ -383,11 +385,14 @@ pub(super) struct Library {
 pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
     let mut lib = Library::default();
     let mut seen: HashMap<String, Option<bool>> = HashMap::new();
+    // Card 292: what others shared with me, and folders on only for a share, stay out.
+    let share_only = service(&a.store).map(|s| s.share_only());
     for (id, p) in &acc.file_paths {
         let parent = store::parent_of(p);
         let ok = *seen.entry(parent.clone()).or_insert_with(|| {
             let role = acc.folder_role(&parent);
-            (role >= sharing::Role::View && acc.folder_listed(&parent) && acc.photo_allowed(&a.store, &parent)).then_some(role >= sharing::Role::Edit)
+            let mine = acc.photo_in_library(&a.store, &parent) && !share_only.as_ref().is_some_and(|f| f(&parent));
+            (role >= sharing::Role::View && acc.folder_listed(&parent) && mine).then_some(role >= sharing::Role::Edit)
         });
         let Some(edit) = ok else { continue };
         lib.ids.insert(p.clone(), id.clone());

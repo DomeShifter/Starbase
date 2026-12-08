@@ -99,6 +99,12 @@ pub struct Opened {
     pub restored: Option<(std::path::PathBuf, std::time::Duration)>,
 }
 
+/// Who a folder was switched on by when only a share asked for it (card 292): the people it is
+/// shared with have Photos on. Its pictures are read for them, but the owner never turned Photos
+/// on there, so the owner's library leaves them out, and the switch goes with the share. Not an
+/// account name (names never hold a NUL).
+pub const SHARE_ON: &str = "\u{0}share";
+
 pub struct Index {
     conn: Connection,
     /// What changed, for the library list's "only the changes" replies (library.rs, card 188).
@@ -376,7 +382,24 @@ impl Index {
             "INSERT INTO folders(path, enabled_by, enabled_at) VALUES (?1, ?2, strftime('%s','now')) ON CONFLICT(path) DO NOTHING",
             params![folder, by],
         )?;
+        // A real switch takes over one made only for a share (card 292): it then stays on when
+        // the share goes, and the owner's library shows it.
+        if by != SHARE_ON {
+            self.conn.execute("UPDATE folders SET enabled_by = ?2 WHERE path = ?1 AND enabled_by = ?3", params![folder, by, SHARE_ON])?;
+        }
         Ok(())
+    }
+
+    /// The folders switched on by `by` alone (card 292: [`SHARE_ON`]).
+    pub fn enabled_by(&self, by: &str) -> rusqlite::Result<Vec<String>> {
+        let mut s = self.conn.prepare_cached("SELECT path FROM folders WHERE enabled_by = ?1 ORDER BY path")?;
+        s.query_map(params![by], |r| r.get(0))?.collect()
+    }
+
+    /// Removes the switch at exactly `folder` when `by` made it (never the folders inside it,
+    /// which someone may have switched on themselves). True when one was removed.
+    pub fn drop_switch(&self, folder: &str, by: &str) -> rusqlite::Result<bool> {
+        Ok(self.conn.execute("DELETE FROM folders WHERE path = ?1 AND enabled_by = ?2", params![folder, by])? > 0)
     }
 
     /// Turns Photos off for `folder` and every folder inside it, and forgets their pictures.

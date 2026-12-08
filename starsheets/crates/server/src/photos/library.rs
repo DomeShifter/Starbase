@@ -384,7 +384,14 @@ fn build(a: &App, svc: &Photos, me: Option<&auth::User>, stars: HashSet<String>,
         let t0 = Instant::now();
         // Folder link checks once per folder, never one file check each (card 187).
         let mut dirs = HashMap::new();
-        let mine = acc.file_paths.keys().filter_map(|id| seen_in(a, &acc, id, &mut dirs)).collect();
+        // My library only (card 292): what others shared with me shows in its own folder.
+        let share_only = svc.share_only();
+        let mine = acc
+            .file_paths
+            .keys()
+            .filter_map(|id| seen_in(a, &acc, id, &mut dirs))
+            .filter(|s| acc.photo_in_library(&a.store, &s.1) && !share_only(&s.1))
+            .collect();
         t.seen_ms = t0.elapsed().as_millis();
         mine
     };
@@ -678,6 +685,11 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
             *folders.entry(p.folder.to_string()).or_default() += 1;
             fav += u64::from(p.starred);
         }
+        drop(e);
+        // Folders shared with me: their own rows count them, the total (All photos) does not.
+        for (f, n) in shared_counts(&a, &svc, me.as_ref()) {
+            *folders.entry(f).or_default() += n;
+        }
         Some(json!({"folders": folders, "favourites": fav, "total": all.len() - hidden.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
     })
     .await;
@@ -686,6 +698,40 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         Ok(None) => send_json(&json!({"folders": {}, "favourites": 0, "total": 0, "waiting": 0}), 200),
         Err(_) => error(500, "server error"),
     }
+}
+
+/// How many pictures each folder shared with me by name holds (card 292): not in my library,
+/// so not in the kept list; counted from those folders' own index rows, RAW pairs stacked as
+/// the list does. Only that cheap pass runs under the store lock.
+fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> HashMap<String, u64> {
+    let mine: Vec<Seen> = {
+        let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let acc = access(a, me);
+        let mut dirs = HashMap::new();
+        acc.file_paths.iter().filter(|(_, p)| acc.shared_with_me_by_name(p)).filter_map(|(id, _)| seen_in(a, &acc, id, &mut dirs)).collect()
+    };
+    if mine.is_empty() {
+        return HashMap::new();
+    }
+    let paths: HashMap<String, String> = mine.into_iter().map(|(id, p, _)| (p, id)).collect();
+    let folders: HashSet<String> = paths.keys().map(|p| crate::store::parent_of(p)).collect();
+    let none = HashSet::new();
+    let mut pics = Vec::new();
+    for f in folders {
+        for r in svc.rows(&f, false) {
+            if let Some(id) = paths.get(&r.path) {
+                let (path, v) = pic_of(svc, r, id, false, &none);
+                pics.push(Pic::new(path, &v));
+            }
+        }
+    }
+    let all: Vec<&Pic> = pics.iter().collect();
+    let (_, hidden) = stacked(&all);
+    let mut out: HashMap<String, u64> = HashMap::new();
+    for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
+        *out.entry(p.folder.to_string()).or_default() += 1;
+    }
+    out
 }
 
 #[cfg(test)]

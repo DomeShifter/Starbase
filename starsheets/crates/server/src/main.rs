@@ -1818,11 +1818,14 @@ async fn gate(
                                 }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => {
-                                        // Card 292: people Photos is already on for see the newly shared folder's pictures now, not at the next rescan.
+                                        // Card 292: people with Photos on see the newly shared folder's pictures now,
+                                        // and an un-share takes back what only the share switched on. On its own
+                                        // thread: this runs under the store lock (gate), and the switch, recursive
+                                        // watch and scan must not; share_changed waits for this lock to be released
+                                        // before it reads the share, and this reply does not wait for it.
                                         if let Some(service) = photos::service(store) {
-                                            let people: Vec<String> =
-                                                sharing::get(store, Item::Folder(&id)).people.into_iter().map(|(u, _)| u).collect();
-                                            service.folder_shared(&path, &people);
+                                            let (id, path) = (id.clone(), path.clone());
+                                            std::thread::spawn(move || service.share_changed(&id, &path));
                                         }
                                         send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200)
                                     }

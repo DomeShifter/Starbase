@@ -495,8 +495,16 @@ impl Access {
         crate::mounts::photo_allows(self.photo_root(store), path) || self.shared_with_me_by_name(path)
     }
 
+    /// Whether `path` belongs in my Photos library (All photos and its total, People, Places,
+    /// Moments): my own Photos folders, never what someone shared with me by name (James, card
+    /// 316 decision 4 / card 69 answer 4). Those show only in the shared folder itself, its
+    /// side-menu row and Shared with me; [`Access::photo_allowed`] still lets me open them.
+    pub fn photo_in_library(&self, store: &Store, path: &str) -> bool {
+        crate::mounts::photo_allows(self.photo_root(store), path) && !self.shared_with_me_by_name(path)
+    }
+
     /// A folder (or file) outside my own space that a share naming me covers.
-    fn shared_with_me_by_name(&self, path: &str) -> bool {
+    pub(crate) fn shared_with_me_by_name(&self, path: &str) -> bool {
         let me = self.me();
         !me.is_empty() && crate::store::space_of(path) != me && self.role_from(self.shares_above(path).cloned(), true) > Role::None
     }
