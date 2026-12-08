@@ -98,7 +98,8 @@ async fn a_later_save_cannot_change_a_binned_notes_fields() {
     save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"edited again","state":"binned"}]}"#).await;
     notes::CLOCK_SHIFT.lock().unwrap().retain(|(x, _)| *x != d);
     let now = note(&app, &ip, &id, &ann, "a").await;
-    assert_eq!(now["text"], "edited again", "the edit itself is kept");
+    // L2 (2c): a binned note is frozen in saves, its text too (who/when can't move to other text).
+    assert_eq!(now["text"], "one", "a binned note's text can't be changed by a save");
     for k in ["binned", "deleted_by", "deleted_by_id", "from_state"] {
         assert_eq!(now[k], first[k], "{k} stays the server's: {now}");
     }
@@ -171,4 +172,147 @@ async fn restoring_by_save_clears_the_bin_fields() {
     for k in ["binned", "deleted_by", "deleted_by_id", "from_state"] {
         assert!(back.get(k).is_none(), "{k} cleared on restore: {back}");
     }
+}
+
+// ---- Card 148 step 2c: note item ops, and saves can't delete or change binned notes ----
+
+/// Shares notebook `id` (Ann's) with bob as `role`.
+async fn give(app: &Shared, ip: &str, id: &str, ann: &str, role: &str) {
+    let s = send(app, ip, "PUT", &format!("/api/notes/{id}/share"), ann, &[], json!({"people": {"bob": role}}).to_string().into_bytes()).await;
+    assert_eq!(s.status, 200, "{:?}", s.json);
+}
+
+async fn op(app: &Shared, ip: &str, id: &str, nid: &str, what: &str, c: &str) -> Got {
+    send(app, ip, "POST", &format!("/api/notes/{id}/items/{nid}/{what}"), c, &[], vec![]).await
+}
+
+#[tokio::test]
+async fn an_editor_save_that_leaves_a_note_out_bins_it_and_the_owner_restores_it() {
+    let (app, ip, ann, bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Shared").await;
+    save(
+        &app,
+        &ip,
+        &id,
+        &ann,
+        r#"{"format":1,"notes":[{"id":"x","text":"keep me","state":"archived"},{"id":"y","text":"other"},{"id":"z","text":"old","state":"binned"}]}"#,
+    )
+    .await;
+    give(&app, &ip, &id, &ann, "edit").await;
+    let before = now_iso();
+    // Bob's tab saves a notebook with only y: x (archived) and z (already binned) are left out.
+    save(&app, &ip, &id, &bob, r#"{"format":1,"notes":[{"id":"y","text":"other"}]}"#).await;
+    let x = note(&app, &ip, &id, &ann, "x").await;
+    assert_eq!((x["text"].as_str(), x["state"].as_str()), (Some("keep me"), Some("binned")), "left out = moved to the Bin, never removed: {x}");
+    assert_eq!((x["deleted_by"].as_str(), x["from_state"].as_str()), (Some("bob"), Some("archived")), "{x}");
+    assert!(x["binned"].as_str().is_some_and(|t| t >= before.as_str()), "server time: {x}");
+    let z = note(&app, &ip, &id, &ann, "z").await;
+    assert_eq!(
+        (z["text"].as_str(), z["state"].as_str()),
+        (Some("old"), Some("binned")),
+        "an editor can't delete a binned note for good by leaving it out: {z}"
+    );
+    assert_eq!(z["deleted_by"], "ann", "{z}");
+    // The owner restores x: back to the Archive, Bin fields gone.
+    let r = op(&app, &ip, &id, "x", "restore", &ann).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let x = note(&app, &ip, &id, &ann, "x").await;
+    assert_eq!((x["text"].as_str(), x["state"].as_str()), (Some("keep me"), Some("archived")), "{x}");
+    assert!(x.get("binned").is_none() && x.get("deleted_by").is_none(), "{x}");
+}
+
+#[tokio::test]
+async fn a_save_cannot_change_a_binned_notes_text_or_fields() {
+    let (app, ip, ann, bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Shared").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"secret","state":"binned"}]}"#).await;
+    let first = note(&app, &ip, &id, &ann, "a").await;
+    give(&app, &ip, &id, &ann, "edit").await;
+    save(
+        &app,
+        &ip,
+        &id,
+        &bob,
+        r#"{"format":1,"notes":[{"id":"a","text":"swapped","state":"binned","binned":"2099-01-01T00:00:00Z","deleted_by":"bob","title":"t"}]}"#,
+    )
+    .await;
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await, first, "a binned note is frozen in saves");
+}
+
+#[tokio::test]
+async fn item_ops_change_only_that_note_stamp_the_caller_and_bump_the_version() {
+    let (app, ip, ann, bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Shared").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"},{"id":"b","text":"two","color":"red"}]}"#).await;
+    give(&app, &ip, &id, &ann, "edit").await;
+    let v0 = etag(&open(&app, &ip, &id, &ann).await);
+    let b0 = note(&app, &ip, &id, &ann, "b").await;
+    let before = now_iso();
+    let g = op(&app, &ip, &id, "a", "bin", &bob).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let v1 = etag(&open(&app, &ip, &id, &ann).await);
+    assert_ne!(v0, v1, "the file version bumps");
+    assert_eq!(g.json["etag"].as_str(), Some(v1.as_str()), "{:?}", g.json);
+    let a = note(&app, &ip, &id, &ann, "a").await;
+    assert_eq!((a["state"].as_str(), a["deleted_by"].as_str(), a["from_state"].as_str()), (Some("binned"), Some("bob"), Some("active")), "{a}");
+    assert_eq!(a["deleted_by_id"], json!(auth::account_id(&app.store, "bob")), "{a}");
+    assert!(a["binned"].as_str().is_some_and(|t| t >= before.as_str()), "{a}");
+    assert_eq!(note(&app, &ip, &id, &ann, "b").await, b0, "only that note changes");
+    // The editor may restore (he has Edit now); then it is active again.
+    assert_eq!(op(&app, &ip, &id, "a", "restore", &bob).await.status, 200);
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await["state"], "active");
+}
+
+#[tokio::test]
+async fn an_archived_note_restores_archived() {
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one","state":"archived"}]}"#).await;
+    assert_eq!(op(&app, &ip, &id, "a", "bin", &ann).await.status, 200);
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await["from_state"], "archived");
+    assert_eq!(op(&app, &ip, &id, "a", "restore", &ann).await.status, 200);
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await["state"], "archived");
+}
+
+#[tokio::test]
+async fn two_tabs_restore_the_same_note_once() {
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one","state":"binned"}]}"#).await;
+    assert_eq!(op(&app, &ip, &id, "a", "restore", &ann).await.status, 200);
+    let second = op(&app, &ip, &id, "a", "restore", &ann).await;
+    assert_eq!(second.status, 409, "{:?}", second.json);
+    assert_eq!(second.json["error"], "That isn't in the Bin any more.");
+}
+
+#[tokio::test]
+async fn an_editor_cannot_forget_a_note_and_the_owner_can() {
+    let (app, ip, ann, bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Shared").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one","state":"binned"},{"id":"b","text":"two"}]}"#).await;
+    give(&app, &ip, &id, &ann, "edit").await;
+    let v = etag(&open(&app, &ip, &id, &ann).await);
+    let g = op(&app, &ip, &id, "a", "forget", &bob).await;
+    assert_eq!(g.status, 403, "{:?}", g.json);
+    assert_eq!(etag(&open(&app, &ip, &id, &ann).await), v, "nothing written");
+    // Only a binned note can be deleted for good.
+    assert_eq!(op(&app, &ip, &id, "b", "forget", &ann).await.status, 409);
+    assert_eq!(op(&app, &ip, &id, "a", "forget", &ann).await.status, 200);
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await, Value::Null, "gone for good");
+    let again = op(&app, &ip, &id, "a", "restore", &ann).await;
+    assert_eq!((again.status, again.json["error"].as_str()), (404, Some("That note was deleted for good.")));
+}
+
+#[tokio::test]
+async fn a_viewer_gets_403_on_every_item_op() {
+    let (app, ip, ann, bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Shared").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"},{"id":"b","text":"two","state":"binned"}]}"#).await;
+    give(&app, &ip, &id, &ann, "view").await;
+    let v = etag(&open(&app, &ip, &id, &ann).await);
+    for (nid, what) in [("a", "bin"), ("b", "restore"), ("b", "forget")] {
+        let g = op(&app, &ip, &id, nid, what, &bob).await;
+        assert_eq!(g.status, 403, "{what}: {:?}", g.json);
+    }
+    assert_eq!(etag(&open(&app, &ip, &id, &ann).await), v, "nothing written");
 }
