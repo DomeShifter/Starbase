@@ -162,6 +162,21 @@ def seed(s, tag):
     return ids, star_id, alb_id
 
 
+def reopen(p):
+    """Open Duplicates afresh, so the screen's group order is the server's current list (after an Undo the app may
+    still draw an older order; a group index taken from the server list must then match the screen)."""
+    click_t(p, "photos:menu:view:all", 15)
+    time.sleep(1.5)
+    if not click_t(p, "photos:menu:view:duplicates", 20) or not wait(lambda: "dups:group:0" in targets(p), 60):
+        invalid("Duplicates did not open again")
+    time.sleep(2)
+
+
+def bin_listing(s, space):
+    st, j = api(s, "GET", "/api/bin" + (f"?space={quote(space)}" if space else ""))
+    return j if isinstance(j, list) else (j.get("items") or [])
+
+
 def in_library(s, ids):
     st, j = api(s, "GET", "/api/photos?all=1")
     have = {p["id"] for p in j.get("photos", [])}
@@ -214,10 +229,15 @@ def main():
         s.shot(f"c302b2-{b}-keepall-undone")
 
         # 3. Keep all again, then Show again from the kept-on-purpose list
+        reopen(p)
         groups, _ = listing(s)
         gi, g = mine(groups, tag, "all")
+        all_ids = sorted(q["id"] for q in g["photos"])
         reveal(p, f"dups:not:{gi}")
-        click_t(p, f"dups:not:{gi}")
+        with p.expect_request(lambda r: "duplicates/keepall" in r.url, timeout=15000) as rq:
+            click_t(p, f"dups:not:{gi}")
+        sent = sorted(json.loads(rq.value.post_data or "{}").get("ids") or [])
+        check(sent == all_ids, f"{b}: the second Keep all hid my group (sent {len(sent)} ids, the group has {len(all_ids)})")
         wait(lambda: mine(listing(s)[0], tag, "all")[0] is None, 15)
         time.sleep(1)
         p.mouse.move(650.0, 450.0)
@@ -250,10 +270,14 @@ def main():
         dom = text_seen(p, r"Starred copies and copies in an album are kept")
         print(f"DOM text check of the confirm box: {dom} (the shot is the proof)", flush=True)
         s.shot(f"c302b2-{b}-confirm")
-        # expected numbers, worked out from the server's list the same way the app does
-        bins = sum(1 for g in groups for q in g["photos"] if q.get("ticked", not q.get("best")) and not q.get("best") and q.get("can_bin", True) and not q.get("why_not"))
-        print(f"expected from the list: {n} groups, {bins} copies to bin", flush=True)
-        check(click_t(p, "dups:many:yes"), f"{b}: confirmed")
+        # What to expect comes from the server's own reply: the copies it binned and the ones it refused (kept on purpose).
+        with p.expect_response(lambda r: "duplicates/keepmany" in r.url, timeout=30000) as rs:
+            check(click_t(p, "dups:many:yes"), f"{b}: confirmed")
+        reply = rs.value.json()
+        binned = [x for d in reply.get("done", []) for x in (d.get("reply") or {}).get("binned", [])]
+        kept_back = [x.get("id") for d in reply.get("done", []) for x in (d.get("reply") or {}).get("skipped", [])]
+        print(f"server reply: {len(reply.get('done', []))} groups done, {len(reply.get('refused', []))} refused, "
+              f"{len(binned)} binned, {len(kept_back)} kept back", flush=True)
         time.sleep(4)
         inlib = set(in_library(s, every))
         check(star_id in inlib, f"{b}: the starred copy is still in Photos")
@@ -261,8 +285,18 @@ def main():
         left_groups = len(listing(s)[0])
         gone_ids = [i for i in every if i not in inlib]
         check(len(gone_ids) >= 3, f"{b}: the plain copies went to the Bin ({len(gone_ids)} of {len(every)} gone; {left_groups} groups left)")
-        st, j = api(s, "GET", "/api/bin")
-        check(all(i in json.dumps(j) for i in gone_ids) and bool(gone_ids), f"{b}: every copy that left Photos is in the Bin")
+        bin_ids = sorted(x["id"] for x in binned)
+        check(sorted(gone_ids) == bin_ids and bool(gone_ids),
+              f"{b}: the copies that left Photos are exactly the ones the server says it binned ({len(gone_ids)} vs {len(bin_ids)})")
+        refused_ids = {star_id, alb_id} & set(every)
+        check(refused_ids <= set(kept_back) | inlib and not (refused_ids & set(bin_ids)), f"{b}: the server refused the starred + album copies")
+        listed = {}
+        for sp in {x.get("space") or "" for x in binned}:
+            for it in bin_listing(s, sp):
+                listed[it.get("name")] = it.get("original")
+        found = [x for x in binned if x.get("bin") in listed and listed[x["bin"]] == x.get("original")]
+        check(len(found) == len(binned) and bool(binned),
+              f"{b}: every binned copy is in the server's Bin listing under its own name ({len(found)} of {len(binned)})")
         s.shot(f"c302b2-{b}-cleared")
 
         # 5. one Undo restores everything
