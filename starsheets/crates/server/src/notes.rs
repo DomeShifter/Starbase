@@ -482,6 +482,67 @@ fn named_people_only(body: &Value) -> Result<(), &'static str> {
     }
 }
 
+/// The Bin fields of a note, owned by the server (card 148 step 2a).
+const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
+
+/// Card 148 step 2a: the server owns each note's Bin fields; the browser's clock and names are
+/// never believed. Matched by note id against the file on disk (`old`): a note that becomes binned
+/// gets `binned` = server time `now`, `deleted_by`(+`_id`) = the signed-in caller and `from_state` =
+/// its state on disk (active or archived); a note already binned on disk keeps the server's fields
+/// whatever is sent (one binned before this change, with no `binned`, is counted from now: a full
+/// 30 days, nobody named); a note that isn't binned carries none. Returns whether `new` changed.
+fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &str) -> bool {
+    let old: Value = serde_json::from_slice(old).unwrap_or(Value::Null);
+    let mut before: HashMap<&str, &Value> = HashMap::new();
+    for n in old["notes"].as_array().into_iter().flatten() {
+        if let Some(id) = n["id"].as_str() {
+            before.entry(id).or_insert(n);
+        }
+    }
+    let state = |n: &Value| n["state"].as_str().unwrap_or("active").to_string();
+    let mut changed = false;
+    for n in new.get_mut("notes").and_then(Value::as_array_mut).into_iter().flatten() {
+        let Some(obj) = n.as_object() else { continue };
+        let was = obj.get("id").and_then(Value::as_str).and_then(|id| before.get(id).copied());
+        let mut want: Map<String, Value> = Map::new();
+        if state(n) == "binned" {
+            match was {
+                Some(o) if state(o) == "binned" => {
+                    for k in BIN_FIELDS {
+                        if let Some(v) = o.get(k) {
+                            want.insert(k.into(), v.clone());
+                        }
+                    }
+                    if !want.get("binned").is_some_and(Value::is_string) {
+                        want.insert("binned".into(), json!(now));
+                    }
+                    if !want.get("from_state").is_some_and(Value::is_string) {
+                        want.insert("from_state".into(), json!("active"));
+                    }
+                }
+                _ => {
+                    let from = if was.is_some_and(|o| state(o) == "archived") { "archived" } else { "active" };
+                    want.insert("binned".into(), json!(now));
+                    want.insert("deleted_by".into(), json!(who));
+                    want.insert("deleted_by_id".into(), json!(who_id));
+                    want.insert("from_state".into(), json!(from));
+                }
+            }
+        }
+        let Some(obj) = n.as_object_mut() else { continue };
+        for k in BIN_FIELDS {
+            if obj.get(k) != want.get(k) {
+                changed = true;
+                match want.remove(k) {
+                    Some(v) => obj.insert(k.into(), v),
+                    None => obj.remove(k),
+                };
+            }
+        }
+    }
+    changed
+}
+
 /// Answers `api/notes/...` for `space` (the signed-in account; "" with sign-in off).
 pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<String, String>, if_match: Option<&str>, body: &[u8]) -> Answer {
     let Some(pl) = place(store, space) else { return unavailable() };
@@ -711,8 +772,21 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                         };
                     }
                     // The version check comes first: a stale tab is told "changed elsewhere" whatever it sent.
-                    if !matches!(serde_json::from_slice::<Value>(body), Ok(Value::Object(_))) {
+                    let Ok(mut sent @ Value::Object(_)) = serde_json::from_slice::<Value>(body) else {
                         return bad(400, "That isn't a notebook.");
+                    };
+                    // The Bin fields are the server's (card 148): stamped here, never taken from
+                    // the tab. A save that changes none of them is stored byte for byte.
+                    let stamp = format!("{}Z", crate::photos::routes::iso(now_s(&pl.dir)));
+                    let stamped;
+                    let body: &[u8] = if own_bin_fields(&now, &mut sent, &stamp, space, &crate::auth::account_id(store, space)) {
+                        stamped = serde_json::to_vec(&sent).unwrap_or_default();
+                        &stamped
+                    } else {
+                        body
+                    };
+                    if body.len() as u64 > MAX {
+                        return bad(413, "That notebook is too big to save (25 MB at most).");
                     }
                     if let Err(e) = write_atomic(&pl.incoming, &full, body) {
                         return io_err(e);
