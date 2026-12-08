@@ -1509,7 +1509,7 @@ pub(super) fn unreachable_line(name: &str) -> String {
 /// folder that was moved, deleted or unshared): the empty page then says so and offers no
 /// Upload or New folder, which would go nowhere. A space's own top ("ada") is never missing.
 /// Drive's loading page: the house grey rows while files are read (whole list or one server folder),
-/// with one line "Loading <what>…" made only here.
+/// with one line (Loading <what>…) made only here.
 fn loading_page(ui: &mut Ui, what: &str) {
     let text = &format!("Loading {what}\u{2026}");
     for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, text) {
