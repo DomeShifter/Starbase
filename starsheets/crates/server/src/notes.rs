@@ -491,7 +491,13 @@ const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_st
 /// its state on disk (active or archived); a note already binned on disk keeps the server's fields
 /// whatever is sent (one binned before this change, with no `binned`, is counted from now: a full
 /// 30 days, nobody named); a note that isn't binned carries none. Returns whether `new` changed.
-fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &str) -> bool {
+/// Step 2c (review L1/L2): a binned note that the save still shows binned is kept exactly as on
+/// disk (its text, id and Bin fields can't be changed by a save). A note on disk that the save
+/// leaves OUT is never removed by it: it moves to the Bin, stamped as deleted by the caller now.
+/// The one exception is the notebook's OWNER leaving out a note that is already binned: that is
+/// the owner deleting it for good (the app's Delete forever / Empty bin is still a save until it
+/// uses the `forget` item op), which only the owner may do.
+fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &str, owner: bool) -> bool {
     let old: Value = serde_json::from_slice(old).unwrap_or(Value::Null);
     let mut before: HashMap<&str, &Value> = HashMap::new();
     for n in old["notes"].as_array().into_iter().flatten() {
@@ -501,9 +507,51 @@ fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &st
     }
     let state = |n: &Value| n["state"].as_str().unwrap_or("active").to_string();
     let mut changed = false;
+    // L1: notes on disk that this save leaves out.
+    let sent: std::collections::HashSet<String> =
+        new["notes"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str().map(str::to_string)).collect();
+    let mut kept: Vec<Value> = Vec::new();
+    for o in old["notes"].as_array().into_iter().flatten() {
+        let Some(id) = o["id"].as_str() else { continue };
+        if sent.contains(id) || kept.iter().any(|k| k["id"].as_str() == Some(id)) {
+            continue;
+        }
+        if state(o) == "binned" {
+            if !owner {
+                kept.push(o.clone());
+            }
+        } else {
+            let mut b = o.clone();
+            let from = if state(o) == "archived" { "archived" } else { "active" };
+            b["state"] = json!("binned");
+            b["binned"] = json!(now);
+            b["deleted_by"] = json!(who);
+            b["deleted_by_id"] = json!(who_id);
+            b["from_state"] = json!(from);
+            kept.push(b);
+        }
+    }
+    if !kept.is_empty() {
+        changed = true;
+        if !new.get("notes").is_some_and(Value::is_array) {
+            new["notes"] = json!([]);
+        }
+        if let Some(a) = new["notes"].as_array_mut() {
+            a.extend(kept);
+        }
+    }
     for n in new.get_mut("notes").and_then(Value::as_array_mut).into_iter().flatten() {
         let Some(obj) = n.as_object() else { continue };
         let was = obj.get("id").and_then(Value::as_str).and_then(|id| before.get(id).copied());
+        // L2: a binned note stays exactly as stored while the save still shows it binned.
+        // (A note binned before 2a, with no `binned`, is then stamped below as before.)
+        if state(n) == "binned"
+            && let Some(o) = was.filter(|o| state(o) == "binned")
+            && *n != *o
+        {
+            *n = o.clone();
+            changed = true;
+        }
         let mut want: Map<String, Value> = Map::new();
         if state(n) == "binned" {
             match was {
@@ -779,7 +827,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     // the tab. A save that changes none of them is stored byte for byte.
                     let stamp = format!("{}Z", crate::photos::routes::iso(now_s(&pl.dir)));
                     let stamped;
-                    let body: &[u8] = if own_bin_fields(&now, &mut sent, &stamp, space, &crate::auth::account_id(store, space)) {
+                    let body: &[u8] = if own_bin_fields(&now, &mut sent, &stamp, space, &crate::auth::account_id(store, space), role == Role::Owner) {
                         stamped = serde_json::to_vec(&sent).unwrap_or_default();
                         &stamped
                     } else {
@@ -793,6 +841,68 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     }
                     let v = version(body);
                     Answer { code: 200, json: json!({ "ok": true, "etag": v }), bytes: None, etag: Some(v) }
+                }
+                (["items", nid, what @ ("bin" | "restore" | "forget")], "POST") => {
+                    // Card 148 step 2c: one note's Bin op. Changes only that note, stamps server
+                    // time + caller, and bumps the file version, in one write under the store lock.
+                    if role < Role::Edit {
+                        return bad(403, "You can only view this notebook.");
+                    }
+                    if *what == "forget" && role != Role::Owner {
+                        return bad(403, "Only the owner of this notebook can delete it forever.");
+                    }
+                    if !present {
+                        return bad(404, "That notebook can't be found in its folder.");
+                    }
+                    let Ok(now) = fs::read(&full) else { return unavailable() };
+                    let Ok(mut book @ Value::Object(_)) = serde_json::from_slice::<Value>(&now) else { return unavailable() };
+                    let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else {
+                        return bad(404, "That note was deleted for good.");
+                    };
+                    let Some(i) = list.iter().position(|n| n["id"].as_str() == Some(*nid)) else {
+                        return bad(404, "That note was deleted for good.");
+                    };
+                    let state = list[i]["state"].as_str().unwrap_or("active").to_string();
+                    let mut out = Value::Null;
+                    match *what {
+                        "bin" => {
+                            if state == "binned" {
+                                // Already in the Bin (another tab, or a queued delete): nothing to do.
+                                return ok(json!({ "ok": true, "etag": version(&now), "note": list[i] }));
+                            }
+                            let n = &mut list[i];
+                            n["from_state"] = json!(if state == "archived" { "archived" } else { "active" });
+                            n["state"] = json!("binned");
+                            n["binned"] = json!(format!("{}Z", crate::photos::routes::iso(now_s(&pl.dir))));
+                            n["deleted_by"] = json!(space);
+                            n["deleted_by_id"] = json!(crate::auth::account_id(store, space));
+                            out = n.clone();
+                        }
+                        _ if state != "binned" => return bad(409, "That isn't in the Bin any more."),
+                        "restore" => {
+                            let n = &mut list[i];
+                            let back = if n["from_state"].as_str() == Some("archived") { "archived" } else { "active" };
+                            if let Some(o) = n.as_object_mut() {
+                                for k in BIN_FIELDS {
+                                    o.remove(k);
+                                }
+                            }
+                            n["state"] = json!(back);
+                            out = n.clone();
+                        }
+                        _ => {
+                            list.remove(i);
+                        }
+                    }
+                    let bytes = serde_json::to_vec(&book).unwrap_or_default();
+                    if bytes.len() as u64 > MAX {
+                        return bad(413, "That notebook is too big to save (25 MB at most).");
+                    }
+                    if let Err(e) = write_atomic(&pl.incoming, &full, &bytes) {
+                        return io_err(e);
+                    }
+                    let v = version(&bytes);
+                    Answer { code: 200, json: json!({ "ok": true, "etag": v, "note": out }), bytes: None, etag: Some(v) }
                 }
                 (["share"], "GET") => {
                     if role < Role::Edit {
