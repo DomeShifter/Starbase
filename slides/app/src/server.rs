@@ -302,7 +302,7 @@ impl Link {
     }
 
     /// Reads the presentation from the server and queues it to open.
-    pub fn open(&self, app: &mut SlideApp) {
+    pub fn open(&self, _app: &mut SlideApp) {
         let link = self.clone();
         let Some(id) = self.id() else { return };
         wasm_bindgen_futures::spawn_local(async move { link.read(&id).await });
@@ -532,6 +532,10 @@ impl Link {
         };
         self.fail(&format!("{why}. Trying again by itself; keep this tab open."));
         Err(bytes)
+    }
+
+    async fn create(&self, folder: &str, name: &str, bytes: &[u8]) -> Result<(u16, web_sys::Headers, Vec<u8>), String> {
+        fetch("POST", &api(&format!("api/files?folder={}&name={}", enc(folder), enc(name))), None, Some(bytes)).await
     }
 
     /// A save's reply: the new version, and the id and name for a new file.
