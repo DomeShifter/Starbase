@@ -313,8 +313,24 @@ impl OnDisk {
             // The copy only becomes this file's place once it is written: if it can't be (a
             // read-only folder, a full disk) the claimed empty file is removed again and the
             // edits stay open, to be saved again.
+            #[cfg(unix)]
+            let claimed = {
+                use std::os::unix::fs::MetadataExt;
+                fs::metadata(&copy).ok().map(|m| m.ino())
+            };
             if let Err(e) = write_atomic(&copy, bytes) {
-                let _ = fs::remove_file(&copy);
+                // Only the empty file we just created: never one someone wrote into meanwhile.
+                #[cfg(unix)]
+                if let (Ok(m), Some(ino)) = (fs::symlink_metadata(&copy), claimed) {
+                    use std::os::unix::fs::MetadataExt;
+                    if m.is_file() && m.len() == 0 && m.ino() == ino {
+                        let _ = fs::remove_file(&copy);
+                    }
+                }
+                #[cfg(not(unix))]
+                if fs::metadata(&copy).map(|m| m.len() == 0).unwrap_or(false) {
+                    let _ = fs::remove_file(&copy);
+                }
                 return Err(e);
             }
             self.path = copy.clone();

@@ -509,6 +509,9 @@ struct Room {
     told: Option<String>,
     /// The reason the last safety copy couldn't be written (told once, until a copy works).
     copy_told: Option<String>,
+    /// Failed safety-copy attempts in a row, and when the last one was (back-off, card 315).
+    copy_fails: u32,
+    copy_failed_at: Option<Instant>,
     /// `seq` right after the file was read: while it's still that, the room's workbook is
     /// exactly what opening the file gives, so a tab that opened that version needn't get it.
     pristine_seq: Option<u64>,
@@ -576,6 +579,8 @@ impl Room {
             last_edit: None,
             told: None,
             copy_told: None,
+            copy_fails: 0,
+            copy_failed_at: None,
             pristine_seq: None,
             hash: None,
             saving: None,
@@ -901,6 +906,8 @@ impl Room {
             if !c.person.username.is_empty() {
                 self.last_editor = Some(c.person.username.clone());
                 self.last_edit = Some((c.person.username.clone(), crate::store::now() as i64));
+                self.copy_failed_at = None;
+                self.copy_fails = 0;
             }
         }
         self.record(client, before.clone(), after.clone());
@@ -1346,12 +1353,19 @@ impl Room {
         if now_on_disk.is_none() || now_on_disk == self.disk {
             return;
         }
+        // While the copy keeps failing, don't serialise the whole workbook under the global lock
+        // at every check: wait longer after each failure.
+        if self.dirty_since.is_some() && self.copy_failed_at.is_some_and(|t| !copy_retry_due(self.copy_fails, t.elapsed())) {
+            return;
+        }
         let kept = if self.dirty_since.is_some() { self.wb().map(|wb| self.keep_copy(&wb)) } else { None };
         // The copy couldn't be written: the changes made here are NOT dropped. Nothing is reloaded,
         // every tab keeps what it shows, and the copy is tried again on the next check (the folder
         // may be writable again). Told once per reason, not at every check.
         if let Some(Err(why)) = &kept {
             self.save_failed_at = Some(Instant::now());
+            self.copy_fails = self.copy_fails.saturating_add(1);
+            self.copy_failed_at = Some(Instant::now());
             if self.copy_told.as_deref() != Some(why.as_str()) {
                 crate::log::note(
                     &self.app.store,
@@ -1370,6 +1384,8 @@ impl Room {
             return;
         }
         self.copy_told = None;
+        self.copy_fails = 0;
+        self.copy_failed_at = None;
         crate::log::note(
             &self.app.store,
             &format!(
@@ -1440,6 +1456,8 @@ impl Room {
         if !by.is_empty() {
             self.last_editor = Some(by.to_string());
             self.last_edit = Some((by.to_string(), crate::store::now() as i64));
+            self.copy_failed_at = None;
+            self.copy_fails = 0;
         }
         Ok(names)
     }
@@ -1457,6 +1475,11 @@ impl Room {
         let wanted = crate::store::name_with_suffix(&stem, &suffix, ".xlsx");
         let name = store.claim_name(&folder, &wanted, ".xlsx", None).map_err(|e| e.msg)?;
         let target = store.full(&crate::store::join(&folder, &name));
+        // The file we just created: only it, and only while still empty, may be removed again.
+        let claimed_ino = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&target).ok().map(|m| m.ino())
+        };
         // The name was claimed by creating an empty file: when the copy can't be written, that
         // empty file must not stay behind (it would look like a saved copy).
         let written = (|| -> Result<(), String> {
@@ -1468,7 +1491,7 @@ impl Room {
             store.write_file(&target, &bytes).map_err(|e| e.to_string())
         })();
         if let Err(e) = written {
-            let _ = std::fs::remove_file(&target);
+            remove_if_still_ours(&target, claimed_ino);
             return Err(e);
         }
         Ok(name)
@@ -1485,6 +1508,35 @@ impl Room {
             self.all(&ToClient::Reset { seq: self.seq, workbook, spills });
         }
     }
+}
+
+/// Removes a claimed copy file only if it is still the empty file we created (same inode, size 0):
+/// anything someone wrote into it meanwhile is theirs and stays.
+pub(crate) fn remove_if_still_ours(path: &std::path::Path, claimed_ino: Option<u64>) {
+    use std::os::unix::fs::MetadataExt;
+    if let (Ok(m), Some(ino)) = (std::fs::symlink_metadata(path), claimed_ino) {
+        if m.is_file() && m.len() == 0 && m.ino() == ino {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// How long to wait after the `fails`-th failed safety copy: 3 s, 10 s, 30 s, 60 s, then 5 min.
+fn copy_backoff(fails: u32) -> Duration {
+    let secs = match fails {
+        0 | 1 => 3,
+        2 => 10,
+        3 => 30,
+        4 => 60,
+        _ => 300,
+    };
+    // Tests run on a millisecond scale.
+    if cfg!(test) { Duration::from_millis(secs) } else { Duration::from_secs(secs) }
+}
+
+/// Whether the next safety-copy attempt is due, `since` after the last failure.
+fn copy_retry_due(fails: u32, since: Duration) -> bool {
+    since >= copy_backoff(fails)
 }
 
 /// Test hook: folders where writing a safety copy fails after its name was claimed (a read-only
@@ -1881,6 +1933,50 @@ pub(crate) mod tests {
         let copy = leftovers(&dir).remove(0);
         assert!(std::fs::metadata(dir.join(&copy)).unwrap().len() > 0, "the copy has the edits");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Card 315 L1: the retry gap grows with each failure, and a copy is due only after it.
+    #[test]
+    fn copy_retries_back_off() {
+        let unit = |d: Duration| if cfg!(test) { d.as_millis() as u64 } else { d.as_secs() };
+        let gaps: Vec<u64> = (1..=7).map(|f| unit(copy_backoff(f))).collect();
+        assert_eq!(gaps, vec![3, 10, 30, 60, 300, 300, 300]);
+        // Fake clock: ticks of one gap-unit; attempts counted over 400 units with failures.
+        let (mut fails, mut last, mut attempts) = (0u32, None::<u64>, 0);
+        for t in 0..400u64 {
+            if last.map_or(true, |l| copy_retry_due(fails, Duration::from_millis(t - l))) {
+                attempts += 1;
+                fails += 1;
+                last = Some(t);
+            }
+        }
+        assert!(attempts <= 7, "{attempts} attempts in 400 units (a check every unit would be 400)");
+        assert!(!copy_retry_due(2, Duration::from_millis(9)) && copy_retry_due(2, Duration::from_millis(10)));
+    }
+
+    /// Card 315 L2: a claimed copy that got content (or was replaced) is not removed.
+    #[test]
+    fn claimed_copy_is_removed_only_while_empty_and_ours() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = std::env::temp_dir().join(format!("c315-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("x.xlsx");
+        std::fs::write(&f, b"").unwrap();
+        let ino = std::fs::metadata(&f).unwrap().ino();
+        std::fs::write(&f, b"someone else wrote this").unwrap();
+        remove_if_still_ours(&f, Some(ino));
+        assert!(f.exists(), "a file with content stays");
+        std::fs::remove_file(&f).unwrap();
+        std::fs::write(&f, b"").unwrap(); // a new empty file, another inode (or none known)
+        remove_if_still_ours(&f, None);
+        assert!(f.exists(), "unknown claim: stays");
+        let ino2 = std::fs::metadata(&f).unwrap().ino();
+        remove_if_still_ours(&f, Some(ino2 + 1_000_000));
+        assert!(f.exists(), "different inode: stays");
+        remove_if_still_ours(&f, Some(ino2));
+        assert!(!f.exists(), "still empty and ours: removed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// An outside change to `file_name` while an edit waits: the edit must land in a copy.
