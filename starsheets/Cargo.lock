@@ -9323,6 +9323,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "starbase-clipboard",
  "starbase-cmdsearch",
  "starbase-connect",
