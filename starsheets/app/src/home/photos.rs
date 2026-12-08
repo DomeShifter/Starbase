@@ -2609,6 +2609,10 @@ fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
             *c.entry(f.to_string()).or_insert(0) += 1;
         }
     }
+    // Folders shared with me: not in the list (card 292), their rows' counts come beside it.
+    for (f, n) in v["shared_folders"].as_object().into_iter().flatten() {
+        *c.entry(f.clone()).or_insert(0) += n.as_u64().unwrap_or(0);
+    }
     c
 }
 

@@ -22,11 +22,14 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
         let svc = super::service(&a.store)?;
         let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
         let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, &sort, desc, since.as_deref());
-        Some((reply, t, hit, library::waiting(&svc), user))
+        // Folders shared with me aren't in this list (card 292), but the side menu counts its
+        // rows from it: their counts come beside it.
+        let shared = library::shared_counts(&a, &svc, me.as_ref());
+        Some((reply, t, hit, library::waiting(&svc), user, shared))
     })
     .await;
     let Ok(got) = got else { return error(500, "server error") };
-    let Some((reply, t, hit, waiting, user)) = got else {
+    let Some((reply, t, hit, waiting, user, shared)) = got else {
         return send_json(
             &json!({"folder": "", "sub": true, "all": true, "role": "view", "enabled": true, "can_enable": false, "can_disable": false, "photos": [], "waiting": 0, "repaired": super::repair_note(&app.store)}),
             200,
@@ -51,6 +54,7 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
                 photos: Box<serde_json::value::RawValue>,
                 waiting: u64,
                 repaired: Option<String>,
+                shared_folders: std::collections::HashMap<String, u64>,
             }
             let full = Full {
                 folder: "",
@@ -65,12 +69,13 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
                 photos,
                 waiting,
                 repaired: super::repair_note(&app.store),
+                shared_folders: shared,
             };
             (serde_json::to_vec(&full).unwrap_or_default(), n)
         }
         Reply::Changes { stamp, changed, removed } => {
             let n = changed.len() + removed.len();
-            let v = json!({"all": true, "full": false, "gen": stamp, "changed": changed, "removed": removed, "waiting": waiting});
+            let v = json!({"all": true, "full": false, "gen": stamp, "changed": changed, "removed": removed, "waiting": waiting, "shared_folders": shared});
             (serde_json::to_vec(&v).unwrap_or_default(), n)
         }
     };

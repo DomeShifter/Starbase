@@ -704,7 +704,7 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 /// How many pictures each folder shared with me by name holds (card 292): not in my library,
 /// so not in the kept list; counted from those folders' own index rows, RAW pairs stacked as
 /// the list does. Only that cheap pass runs under the store lock.
-fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> HashMap<String, u64> {
+pub(super) fn shared_counts(a: &App, svc: &Photos, me: Option<&auth::User>) -> HashMap<String, u64> {
     let mine: Vec<Seen> = {
         let _g = a.lock.lock().unwrap_or_else(|e| e.into_inner());
         let acc = access(a, me);
