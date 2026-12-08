@@ -462,6 +462,19 @@ pub fn shown_folder(store: &Store, user: Option<&crate::auth::User>, folder: &st
     Aliases::for_access(&a, &[]).and_then(|x| x.to_shown(folder)).unwrap_or_default()
 }
 
+/// Card 148 x 252: a Bin place for someone who is not the Bin's owner, in the same stand-in
+/// form every other reply uses (`~id/Folder/file`), never the owner's path. A place no stand-in
+/// covers falls back to the bare shared-folder form (no owner or parent folders).
+pub fn shown_for_bin(store: &Store, who: &str, relpath: &str) -> String {
+    let user = crate::auth::users(store).into_iter().find(|u| u.username == who);
+    let a = Access::cached(store, true, user.as_ref(), false);
+    // The owner too keeps `shown_folder`'s rule: another account's linked folder shows only from the shared folder down.
+    if crate::store::space_of(relpath) == who && !crate::mounts::private_path(relpath) {
+        return relpath.to_string();
+    }
+    Aliases::for_access(&a, &[]).and_then(|x| x.to_shown(relpath)).unwrap_or_else(|| a.shown_folder(relpath))
+}
+
 /// Card 252, live rooms: a message's text with the owner's folders swapped for stand-ins.
 pub fn shown_text(store: &Store, user: Option<&crate::auth::User>, text: &str) -> String {
     let Some(u) = user else { return text.to_string() };
