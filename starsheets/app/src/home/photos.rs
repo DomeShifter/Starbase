@@ -2597,13 +2597,13 @@ mod tests {
     }
 }
 
-/// Pictures directly in each folder, from a listing's `folder` fields.
 /// A text box has the keyboard (its own Ctrl+Z, Ctrl+A and Esc win). A focused button or tick
 /// box does not count: it keeps focus after a click, and Photos' keys must still work then.
 fn typing(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
 }
 
+/// Pictures directly in each folder, from a listing's `folder` fields.
 fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
     let mut c = std::collections::BTreeMap::new();
     for p in v["photos"].as_array().into_iter().flatten() {
@@ -2702,7 +2702,7 @@ pub(crate) fn merge_listings(parts: Vec<Json>, newest_first: bool) -> Json {
 
 #[cfg(test)]
 mod picked_tests {
-    use super::{merge_listings, picked_below};
+    use super::{folder_counts, merge_listings, picked_below};
     use serde_json::json;
 
     #[test]
