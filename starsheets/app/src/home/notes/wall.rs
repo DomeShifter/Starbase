@@ -1639,7 +1639,6 @@ mod tests {
                 n.next_book(&r)
             };
             *h.state_mut() = next;
-            h.state_mut().book = Some(book::Notebook::default());
             if !bin_first {
                 wire.borrow_mut().push_back(bin());
             }
