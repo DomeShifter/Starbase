@@ -28,6 +28,13 @@ pub const BATCH: usize = 100;
 /// 2024-01-01: no Bin record can honestly be older than this.
 pub const EARLIEST: i64 = 1_704_067_200;
 
+/// Stores (by root) whose purge job waits after listing until the test removes them, for tests.
+#[cfg(test)]
+pub(crate) static PURGE_HELD: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+/// Stores (by root) whose purge job has listed and reached the hold above, for tests.
+#[cfg(test)]
+pub(crate) static PURGE_REACHED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
+
 /// Tombstones being deleted right now (by the job or a Delete forever thread).
 static REMOVING: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(BTreeSet::new());
 
@@ -168,6 +175,14 @@ impl Store {
                 // runs WITHOUT the store lock, with a time limit per share: a hung share is skipped
                 // as unavailable (nothing in it deleted, none of its records dropped).
                 let listing = self.list_space_bins(&space);
+                // Tests hold the job here (listed, lock not yet taken) until they release it.
+                #[cfg(test)]
+                {
+                    PURGE_REACHED.lock().unwrap_or_else(|e| e.into_inner()).insert(self.root.clone());
+                    while PURGE_HELD.lock().unwrap_or_else(|e| e.into_inner()).contains(&self.root) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
                 for (d, why) in &listing.unavailable {
                     run.failed.push((format!("bin {}", d.display()), format!("unavailable ({why}); skipped this run")));
                 }

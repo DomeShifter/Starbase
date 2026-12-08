@@ -439,7 +439,7 @@ fn records_go_only_for_a_bin_listed_this_run_never_a_linked_one() {
 
 #[test]
 fn an_item_swapped_or_put_back_after_the_listing_is_never_deleted() {
-    let (dir, store, share_bin, t) = share_binned();
+    let (dir, store, _share_bin, t) = share_binned();
     // Two old items in ann's own Bin, both due.
     fs::create_dir_all(dir.join("ann/.bin")).unwrap();
     let own = dir.join("ann/.bin");
@@ -450,11 +450,15 @@ fn an_item_swapped_or_put_back_after_the_listing_is_never_deleted() {
     }
     store.save_json(&store.bin_index_path(), &Value::Object(bins)).unwrap();
     warmed(&store, t);
-    // The share's bin hangs, so the job sits between listing ann's own Bin and its locked step.
-    HANGING.lock().unwrap().insert(share_bin.clone());
+    // The job is held by a gate between listing the Bins and its locked step (no sleep, no timeout:
+    // it waits as long as the test needs), and the test releases it after the swaps.
+    super::purge::PURGE_REACHED.lock().unwrap().remove(&dir);
+    super::purge::PURGE_HELD.lock().unwrap().insert(dir.clone());
     let s2 = Store { root: dir.clone(), keep: 3, spaces: true };
     let job = std::thread::spawn(move || s2.purge_bins(t));
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    while !super::purge::PURGE_REACHED.lock().unwrap().contains(&dir) {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     // Meanwhile: own.txt is replaced by a different item of the same name (a new inode, made
     // before the old one goes so the number can't be reused), back.txt is put back, and
     // renamed.txt is renamed away and something else takes its name.
@@ -464,9 +468,14 @@ fn an_item_swapped_or_put_back_after_the_listing_is_never_deleted() {
     fs::rename(own.join("renamed.txt"), own.join("renamed-2.txt")).unwrap();
     fs::write(own.join(".new"), b"other").unwrap();
     fs::rename(own.join(".new"), own.join("renamed.txt")).unwrap();
+    // Only now, after the swaps, let the job go on to its locked step.
+    super::purge::PURGE_HELD.lock().unwrap().remove(&dir);
     let run = job.join().unwrap();
-    HANGING.lock().unwrap().remove(&share_bin);
-    assert!(run.purged.is_empty(), "nothing deleted: {run:?}");
+    super::purge::PURGE_REACHED.lock().unwrap().remove(&dir);
+    // The share's own due item (nas.txt) may go: it was not touched. None of the swapped ones may.
+    for n in ["ann/own.txt", "ann/back.txt", "ann/renamed.txt"] {
+        assert!(!run.purged.iter().any(|p| p == n), "{n} must not be deleted: {run:?}");
+    }
     assert_eq!(fs::read(own.join("own.txt")).unwrap(), b"new");
     assert_eq!(fs::read(dir.join("ann/back.txt")).unwrap(), b"old");
     assert_eq!(fs::read(own.join("renamed.txt")).unwrap(), b"other");
