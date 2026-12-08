@@ -29,7 +29,6 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "File",
         &[
             Cmd("New spreadsheet", "panel:new", ""),
-            Cmd("New from a template…", "panel:templates", ""),
             Cmd("Open", "panel:open", "Ctrl+O"),
             Cmd("Import", "file.open", ""),
             Cmd("Make a copy", "panel:copy", ""),
@@ -603,7 +602,7 @@ pub struct Shell {
     border_colour: Option<u32>,
     border_style: usize,
     /// Card 52: compact mode was read from this browser and F11 was set up (first frame).
-    started: bool,
+    pub(crate) started: bool,
     /// How many toolbar tools are in the "..." menu now (test hook).
     pub toolbar_hidden: usize,
     /// Whether the menus are folded into one "Menu" button now (test hook).
@@ -1324,7 +1323,6 @@ pub const SAVE_WHEN: &str = "starsheets_save_when";
 /// The Material Symbols icon Sheets shows beside a menu item (docs/sheets-menus.md).
 pub const MENU_ICONS: &[(&str, &str)] = &[
     ("New spreadsheet", "note_add"),
-    ("New from a template…", "note_add"),
     ("Open", "folder_open"),
     ("Import", "upload"),
     ("Make a copy", "content_copy"),
@@ -2012,7 +2010,6 @@ mod tests {
         }
         let known = [
             "panel:new",
-            "panel:templates",
             "panel:open",
             "panel:copy",
             "panel:bin",
