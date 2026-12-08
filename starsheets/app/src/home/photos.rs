@@ -341,6 +341,8 @@ pub(super) enum Got {
     /// Keep's reply (the kept copy's id first) and Undo's reply.
     DupKept(String, Json),
     DupUndone(Json),
+    /// Clear many's reply (card 302 B2).
+    DupsKeptMany(Json),
     Opened(albums::Tab, String, Json),
     /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
     /// accounts on this server.
@@ -1130,6 +1132,7 @@ impl PhotoMode {
                 Got::DupPreview(k, sig, v) => self.dups.take_preview(&k, &sig, &v),
                 Got::DupKept(keep, v) => self.dup_kept(ctx, store, keep, v),
                 Got::DupUndone(v) => self.dup_undone(ctx, store, v),
+                Got::DupsKeptMany(v) => self.dups_kept_many(ctx, store, v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
                 Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),

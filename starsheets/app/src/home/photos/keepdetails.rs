@@ -319,6 +319,8 @@ fn left_why(why: &str) -> &str {
         "in an album" => "in an album",
         "edited in Starbase" => "edited",
         "has a rating" => "rated",
+        // Review 7, N1: a sidecar or folder that couldn't be read is never called "edited".
+        "couldn't check its edits, so it's kept" => "couldn't check its edits, so it's kept",
         "the kept file under a second name" => "same file as the kept one",
         w if w.starts_with("belongs to") => "someone else's",
         _ => "can't be binned",
