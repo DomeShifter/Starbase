@@ -31,6 +31,7 @@ def gate(wait_min):
         why = busy()
         if not why: return
         if time.time() > end: sys.exit(f"REFUSED (load gate): {why}; nothing recorded")
+        print(f"waiting for a quiet box (max {wait_min} min): {why}", flush=True)
         time.sleep(20)
 
 def guard(a, base):
@@ -88,7 +89,8 @@ def browser_runs(a, s, meta):
             if a.only and a.only != f"{view}-{mode}": continue
             ctx = None
             for n in range(a.runs):
-                gate(a.wait_quiet)
+                if not a.allow_busy: gate(a.wait_quiet)
+                print(f'phase: run {n} {view}-{mode} start', flush=True)
                 if mode == "cold" or ctx is None:
                     ctx = s.browser.new_context(color_scheme="dark", viewport={"width": 1280, "height": 900}, device_scale_factor=1)
                     ctx.add_init_script(_store_js(True)); _login(ctx, s.base, "ada", "adapassword")
@@ -97,7 +99,7 @@ def browser_runs(a, s, meta):
                 page.on("response", lambda r, L=listing: L.append((r.url, r.headers.get("content-length"), time.time())) if "api/photos?" in r.url or "api/photos&" in r.url else None)
                 t0 = time.time()
                 (page.reload() if (mode == "warm" and page.url.startswith("http")) else page.goto(s.base + "/?test"))
-                page.wait_for_function("window.starsheets", timeout=60000)
+                print("  waiting for window.starsheets (60 s max)", flush=True); page.wait_for_function("window.starsheets", timeout=60000)
                 hook(page, "starsheets.run('home:photos',{on:true})")
                 if view == "big500":
                     hook(page, "starsheets.run('home:photos:folder',{path:'ada/Photos12k/Big500'})")
@@ -168,15 +170,17 @@ def main():
     ap.add_argument("--seed", default="photos12k"); ap.add_argument("--commit", default=""); ap.add_argument("--wait-quiet", type=float, default=30)
     ap.add_argument("--uploads", type=int, default=0); ap.add_argument("--at-once", dest="at_once", type=int, default=0)
     ap.add_argument("--method", choices=["drawn", "poll"], default="drawn"); ap.add_argument("--runs", type=int, default=5); ap.add_argument("--only", default="")
-    ap.add_argument("--selftest", action="store_true"); a = ap.parse_args()
+    ap.add_argument("--allow-busy", action="store_true", help="measure even if CT105 is busy; load is recorded in every line"); ap.add_argument("--selftest", action="store_true"); a = ap.parse_args()
     if a.selftest: selftest()
     base = os.environ.get("SBK_BASE", "")
     meta = {"label": a.label, "commit": a.commit, "series": a.series, "testn": os.environ.get("TESTN"), "box": "ct105", "profile": "debug", "method": a.method, "uploads": a.uploads or None, "at_once": a.at_once or None, "at": time.strftime("%FT%TZ", time.gmtime())}
-    guard(a, base); gate(a.wait_quiet); meta["load_start"] = open("/proc/loadavg").read().split()[0]
+    print('phase: guard', flush=True); guard(a, base); print('phase: load gate', flush=True); (gate(a.wait_quiet) if not a.allow_busy else print('load gate skipped (--allow-busy), load', open('/proc/loadavg').read().split()[0], flush=True)); print('phase: gate passed', flush=True); meta["load_start"] = open("/proc/loadavg").read().split()[0]
     if a.series == "P":
         server_runs(a, base, meta); return
     from starbase_browser import session
+    print('phase: opening browser session', flush=True)
     with session(verify_theme=False) as s:
+        print('phase: session open', flush=True)
         meta["chromium"] = s.browser.version
         if not a.only: server_runs(a, s.base, meta)
         browser_runs(a, s, meta)
