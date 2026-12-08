@@ -2749,7 +2749,7 @@ mod picked_tests {
     fn side_menu_counts_include_shared_folders_from_beside_the_list() {
         let v = json!({"photos": [{"folder": "bob/Own"}, {"folder": "bob/Own"}], "shared_folders": {"~ab12/X": 1}});
         let own = folder_counts(&v);
-        assert_eq!(shell::library_total(Some(&own)), Some(2), "All photos counts my own pictures only: {own:?}");
+        assert_eq!(super::shell::library_total(Some(&own)), Some(2), "All photos counts my own pictures only: {own:?}");
         assert_eq!(shared_folder_counts(&v).get("~ab12/X"), Some(&1), "the shared row keeps its count");
     }
 }
