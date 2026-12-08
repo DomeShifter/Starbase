@@ -156,9 +156,6 @@ impl Store for Retrying {
     fn open(&self, id: &str, name: &str) -> Result<(), String> {
         self.inner.open(id, name)
     }
-    fn open_new(&self, id: &str, name: &str, fresh: &str) -> Result<(), String> {
-        self.inner.open_new(id, name, fresh)
-    }
     fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
         self.inner.open_here(id, name)
     }
@@ -200,9 +197,6 @@ impl Store for Retrying {
     }
     fn start_app(&self) -> Option<String> {
         self.inner.start_app()
-    }
-    fn start_templates(&self) -> bool {
-        self.inner.start_templates()
     }
     fn start_new(&self) -> Option<String> {
         self.inner.start_new()

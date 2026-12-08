@@ -73,7 +73,6 @@ mod panel;
 mod reconnect_tests;
 mod sharing;
 mod sidebar;
-mod templates;
 #[cfg(target_arch = "wasm32")]
 mod test;
 pub(crate) mod textpreview;
@@ -195,7 +194,9 @@ enum Reply {
     PhotosPasted,
     NewFolder(String),
     /// `api/new` answered (card 293): the new file's (id, name), or the words for the popup.
-    Made(Result<(String, String), String>),
+    /// The answer to `api/new`, with the token of the ask it answers (a late answer to a popup that
+    /// was cancelled, or to an older ask, is ignored).
+    Made(String, Result<(String, String), String>),
     Thumb(String, String, Option<egui::ColorImage>),
     Download(String, Vec<u8>),
     /// Who has access to the item in Details.
@@ -1884,10 +1885,6 @@ impl Home {
             }
             #[cfg(target_arch = "wasm32")]
             appurl::listen_for_history(ctx);
-            if self.store.start_templates() {
-                let folder = self.open_dir.clone().unwrap_or_else(|| self.space.clone());
-                templates::open(ctx, &folder);
-            }
             self.start_new(ctx);
             self.photos.boot(&self.store);
             self.refresh(ctx);
@@ -1962,7 +1959,7 @@ impl Home {
                         self.photos.list(ctx, &self.store, &f);
                     }
                 }
-                Reply::Made(made) => self.new_made(made),
+                Reply::Made(token, made) => self.new_made(&token, made),
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
@@ -2256,7 +2253,6 @@ impl Home {
         }
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.commands_ui(&ctx);
-        self.templates_ui(&ctx);
         self.new_popup_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
