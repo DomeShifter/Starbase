@@ -1373,7 +1373,7 @@ mod tests {
         assert_eq!((kind_icon("a.DOCX"), opens_as("a.DOCX")), ("stardocs", Opens::Editor));
         assert_eq!((kind_icon("Talk.pptx"), opens_as("Talk.pptx")), ("starslides", Opens::Editor));
         assert_eq!(kind_icon("Sprint.kanban"), "starkanban");
-        assert_eq!(kind_icon("Shopping.notes"), "starnotes");
+        assert_ne!(kind_icon("Shopping.notes"), "starnotes", "an old .notes file is an ordinary file in Drive (card 311)");
         assert_eq!((kind_icon("a.JPG"), opens_as("a.JPG")), ("image", Opens::Preview));
         assert_eq!((kind_icon("a.pdf"), opens_as("a.pdf")), ("picture_as_pdf", Opens::Preview));
         assert_eq!((kind_icon("a.mp4"), opens_as("a.mp4")), ("movie", Opens::Preview));

@@ -207,7 +207,7 @@ impl Notes {
         });
     }
 
-    fn naming_ui(&mut self, ctx: &egui::Context, exit: &mut Option<Leave>) {
+    fn naming_ui(&mut self, ctx: &egui::Context) {
         let Some(name) = &mut self.naming else { return };
         let ready = !self.pending && !self.dirty && !name.trim().is_empty();
         let (mut close, mut create) = (false, false);
@@ -293,7 +293,7 @@ impl Notes {
             });
         self.edit_ui(&ctx);
         self.labels_ui(&ctx);
-        self.naming_ui(&ctx, &mut exit);
+        self.naming_ui(&ctx);
 
         if self.dirty
             && let Some(destination) = exit.take()
