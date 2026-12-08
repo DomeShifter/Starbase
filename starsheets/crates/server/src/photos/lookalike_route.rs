@@ -509,7 +509,15 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| albums.contains(i))),
                     units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| stars_on.contains(&format!("f:{i}")))),
                     // Read only for a copy of mine that would otherwise be ticked (one sidecar read each).
-                    if can_bin { units[u].rows.iter().filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path)).min_by_key(|h| *h != super::dups_keep::UNCHECKED) } else { None },
+                    if can_bin {
+                        units[u]
+                            .rows
+                            .iter()
+                            .filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path))
+                            .min_by_key(|h| *h != super::dups_keep::UNCHECKED)
+                    } else {
+                        None
+                    },
                     units[u].rows.iter().any(|r| r.edits.is_some()),
                     theirs.as_deref(),
                 )

@@ -142,7 +142,9 @@ async fn best_copy_keep_all_and_clear_many() {
     assert_eq!(al.status, 200, "{}", al.json);
     // The list says so before anything is binned (card 302 B2): unticked, with the reason.
     let seen = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await.json;
-    let copy = |g: &Value, w: &str| group(&seen, g["photos"][0]["name"].as_str().unwrap())["photos"].as_array().unwrap().iter().find(|p| p["where"] == w).cloned().unwrap();
+    let copy = |g: &Value, w: &str| {
+        group(&seen, g["photos"][0]["name"].as_str().unwrap())["photos"].as_array().unwrap().iter().find(|p| p["where"] == w).cloned().unwrap()
+    };
     let (s, al_c) = (copy(a, "ann/B"), copy(b, "ann/C"));
     assert_eq!((s["why_not"].as_str(), s["ticked"].as_bool()), (Some("Left: starred"), Some(false)), "{s}");
     assert_eq!((al_c["why_not"].as_str(), al_c["ticked"].as_bool()), (Some("Left: in an album"), Some(false)), "{al_c}");

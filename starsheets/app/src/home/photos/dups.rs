@@ -128,25 +128,25 @@ impl Dups {
     /// One group as the server sends it.
     fn group_of(g: &Json) -> Group {
         Group {
-                pics: PhotoMode::parse_pics(g)
-                    .into_iter()
-                    .zip(g["photos"].as_array().into_iter().flatten())
-                    .map(|(p, j)| (p, j["where"].as_str().unwrap_or("").to_string(), j["can_bin"].as_bool().unwrap_or(false)))
-                    .collect(),
-                px: g["photos"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|j| (j["pixels"][0].as_u64().unwrap_or(0), j["pixels"][1].as_u64().unwrap_or(0)))
-                    .collect(),
-                wasted: g["wasted"].as_u64().unwrap_or(0),
-                key: g["key"].as_str().unwrap_or("").to_string(),
-                info: g["photos"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|j| (j["reason"].as_str().unwrap_or("").to_string(), j["why_not"].as_str().map(str::to_string)))
-                    .collect(),
+            pics: PhotoMode::parse_pics(g)
+                .into_iter()
+                .zip(g["photos"].as_array().into_iter().flatten())
+                .map(|(p, j)| (p, j["where"].as_str().unwrap_or("").to_string(), j["can_bin"].as_bool().unwrap_or(false)))
+                .collect(),
+            px: g["photos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|j| (j["pixels"][0].as_u64().unwrap_or(0), j["pixels"][1].as_u64().unwrap_or(0)))
+                .collect(),
+            wasted: g["wasted"].as_u64().unwrap_or(0),
+            key: g["key"].as_str().unwrap_or("").to_string(),
+            info: g["photos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|j| (j["reason"].as_str().unwrap_or("").to_string(), j["why_not"].as_str().map(str::to_string)))
+                .collect(),
         }
     }
 
@@ -157,7 +157,7 @@ impl Dups {
         self.loaded = true;
         self.enabled = v["enabled"].as_bool().unwrap_or(false);
         self.wasted = v["wasted"].as_u64().unwrap_or(0);
-        let page: Vec<Group> = v["groups"].as_array().into_iter().flatten().map(Self::group_of)            .collect();
+        let page: Vec<Group> = v["groups"].as_array().into_iter().flatten().map(Self::group_of).collect();
         if v["offset"].as_u64().unwrap_or(0) == 0
             && let Some(h) = v["hidden"].as_array()
         {
@@ -241,7 +241,8 @@ impl Dups {
     pub fn take_many(&mut self, v: &Json) -> (String, Option<Json>) {
         let done = v["done"].as_array().cloned().unwrap_or_default();
         let kept: Vec<&str> = done.iter().filter_map(|d| d["keep"].as_str()).collect();
-        let gone: Vec<usize> = self.exact.iter().enumerate().filter(|(_, g)| g.best_id().is_some_and(|k| kept.contains(&k.as_str()))).map(|(i, _)| i).collect();
+        let gone: Vec<usize> =
+            self.exact.iter().enumerate().filter(|(_, g)| g.best_id().is_some_and(|k| kept.contains(&k.as_str()))).map(|(i, _)| i).collect();
         for &i in gone.iter().rev() {
             Rc::make_mut(&mut self.exact).remove(i);
             let g = Rc::make_mut(&mut self.groups).remove(i);
@@ -253,7 +254,8 @@ impl Dups {
         let left: usize = done.iter().map(|d| d["reply"]["skipped"].as_array().map_or(0, Vec::len)).sum();
         let refused = v["refused"].as_array().map_or(0, Vec::len);
         let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
-        let mut t = format!("Kept the best copy in {}, moved {} to the bin.", plural(done.len(), "group", "groups"), plural(binned, "copy", "copies"));
+        let mut t =
+            format!("Kept the best copy in {}, moved {} to the bin.", plural(done.len(), "group", "groups"), plural(binned, "copy", "copies"));
         if left > 0 {
             t.push_str(&format!(" {} kept: starred, in an album, edited, or not yours.", plural(left, "copy", "copies")));
         }
@@ -438,7 +440,11 @@ impl PhotoMode {
             return None;
         }
         ui.add_space(house::S);
-        let text = if d.show_hidden { "Hide groups kept on purpose".to_string() } else { format!("Show groups kept on purpose ({})", d.hidden_total.max(d.hidden.len())) };
+        let text = if d.show_hidden {
+            "Hide groups kept on purpose".to_string()
+        } else {
+            format!("Show groups kept on purpose ({})", d.hidden_total.max(d.hidden.len()))
+        };
         let r = ui.add(house::link(&text));
         house::target(ui.ctx(), "dups:hidden-link", r.rect);
         *toggle = r.clicked();
@@ -493,7 +499,12 @@ impl PhotoMode {
     /// The bar after "Keep all": "Kept all copies of this picture · Undo".
     fn keep_all_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((key, ids, until)) = self.dups.keep_all_undo.clone() else { return };
-        let mut msg = Some(starbase_design::ui::Message { text: "Kept all copies of this picture".into(), action: Some("Undo".into()), owner: "photos-keepall".into(), until });
+        let mut msg = Some(starbase_design::ui::Message {
+            text: "Kept all copies of this picture".into(),
+            action: Some("Undo".into()),
+            owner: "photos-keepall".into(),
+            until,
+        });
         let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
