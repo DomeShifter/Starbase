@@ -26,6 +26,8 @@ serde_json = { workspace = true }
 starsheets-sync = { path = "../crates/sync" }
 serde = { version = "1", features = ["derive"] }
 regex = "1"
+# The fingerprint of each picked file (upload_batch/dups.rs: skip what is already in my library).
+sha2 = "0.11"
 # Preview pictures on the home screen (decoding them).
 png = "0.18"
 # The photo editor (home/photo_edit.rs): its edits and live preview, in the browser too (no

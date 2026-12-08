@@ -102,6 +102,11 @@ pub(in crate::home) enum Status {
     Failed(String),
     /// Did not finish when the page was closed; "pick the same files again" carries on (slice 4).
     WaitingToResume,
+    /// Slice 5: being fingerprinted and asked about (nothing is sent yet).
+    Checking,
+    /// Slice 5: already one of my files; waits for the person's answer on the card (neither sent
+    /// nor skipped until they choose).
+    Duplicate,
 }
 
 #[derive(Debug)]
@@ -128,6 +133,14 @@ pub(in crate::home) struct Item {
     upload: Option<String>,
     step: Step,
     restarts: u32,
+    /// Slice 5: SHA-256 of the bytes (lowercase hex), once worked out.
+    hash: Option<String>,
+    /// The question about this file went out.
+    asked: bool,
+    /// Slice 5: the copy I already have: (its name, its folder as Drive shows it).
+    have_at: Option<(String, String)>,
+    /// Slice 5: skipped because another file of this same batch has the same bytes (that one is sent).
+    twin: Option<usize>,
 }
 
 /// What the caller must now send (`id` comes back with the answer).
@@ -177,6 +190,13 @@ pub(in crate::home) struct UploadBatch {
     chunk: usize,
     /// This page's name for the server ([`new_tab`]; empty in tests that send by hand).
     tab: String,
+    /// Slice 5: new files are fingerprinted and checked against my own library before anything is
+    /// sent (set by the first [`UploadBatch::pump`], i.e. in the real app; tests opt in).
+    check: bool,
+    /// The file being fingerprinted (it may take several frames).
+    hashing: Option<dups::Hashing>,
+    /// Questions sent and not answered yet, by request id: the files each one is about.
+    asking: Vec<(usize, Vec<usize>)>,
 }
 
 impl UploadBatch {
@@ -224,6 +244,7 @@ impl UploadBatch {
         let id = self.next_id;
         self.next_id += 1;
         let step = if size <= self.piece() as u64 { Step::Whole } else { Step::Start };
+        let checking = self.check && bytes.is_some();
         self.items.push(Item {
             id,
             name,
@@ -241,7 +262,14 @@ impl UploadBatch {
             upload: None,
             step,
             restarts: 0,
+            hash: None,
+            asked: false,
+            have_at: None,
+            twin: None,
         });
+        if checking && let Some(u) = self.items.last_mut() {
+            u.status = Status::Checking;
+        }
     }
 
     fn count(&self, f: impl Fn(&Status) -> bool) -> usize {
@@ -264,7 +292,7 @@ impl UploadBatch {
     }
     /// Still to be sent or being sent now.
     pub fn busy(&self) -> bool {
-        self.count(|s| matches!(s, Status::Waiting | Status::Sending)) > 0
+        self.count(|s| matches!(s, Status::Waiting | Status::Sending | Status::Checking)) > 0
     }
     pub fn bytes_total(&self) -> u64 {
         self.items.iter().map(|u| u.size).sum()
@@ -294,6 +322,9 @@ impl UploadBatch {
     pub fn next_to_send(&mut self, now: f64) -> Vec<Send> {
         let mut out = Vec::new();
         let tab = if self.tab.is_empty() { String::new() } else { format!("&tab={}", enc(&self.tab)) };
+        self.hash_some(dups::HASH_BUDGET);
+        self.free_twins();
+        out.extend(self.questions());
         if !self.listed {
             self.listed = true;
             out.push(Send { id: LIST, method: Method::Get, url: format!("api/files/uploads{}", tab.replacen('&', "?", 1)), body: None });
@@ -372,6 +403,9 @@ impl UploadBatch {
     pub fn answer(&mut self, id: usize, a: Answer, now: f64) {
         if id == LIST {
             self.listed_answer(a);
+            return;
+        }
+        if self.asked_answer(id, &a) {
             return;
         }
         if let Some(i) = self.dropping.iter().position(|(d, _)| *d == id) {
@@ -620,7 +654,9 @@ impl UploadBatch {
     /// Cancel: files not started and files waiting to resume are dropped (with their server
     /// parts); a file being sent finishes.
     pub fn cancel(&mut self) {
-        self.drop_where(|u| matches!(u.status, Status::Waiting | Status::WaitingToResume));
+        let gone = |s: &Status| matches!(s, Status::Waiting | Status::WaitingToResume | Status::Checking | Status::Duplicate);
+        let ids: Vec<usize> = self.items.iter().filter(|u| gone(&u.status)).map(|u| u.id).collect();
+        self.drop_where(|u| gone(&u.status) || u.twin.is_some_and(|t| ids.contains(&t)));
     }
 
     /// The Cancel on the "waiting to resume" line: only those (their server parts are deleted).
@@ -630,7 +666,7 @@ impl UploadBatch {
 
     /// Clear: the finished lines and the left-out message go, failed files and unfinished uploads stay.
     pub fn clear(&mut self) {
-        self.items.retain(|u| matches!(u.status, Status::Failed(_) | Status::WaitingToResume));
+        self.items.retain(|u| matches!(u.status, Status::Failed(_) | Status::WaitingToResume | Status::Duplicate | Status::Checking));
         self.refused.clear();
         self.drop_failed = false;
     }
@@ -650,12 +686,16 @@ impl UploadBatch {
         if self.tab.is_empty() {
             self.tab = new_tab();
         }
+        self.check = true;
         for s in self.next_to_send(now) {
             let (answer, id) = (answer.clone(), s.id);
             store.call(ctx, s.method, &s.url, s.body, Box::new(move |a| answer(id, a)));
         }
         if self.retry_pending(now) {
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if self.checking_pending() {
+            ctx.request_repaint();
         }
     }
 
@@ -691,6 +731,7 @@ impl UploadBatch {
                 ui.label(RichText::new(words).size(house::NOTE).color(theme::text_dim()));
             }
             ui.add_space(house::S);
+            self.show_dups(ui);
             for u in self.items.iter().filter(|u| u.status == Status::Sending) {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(&u.name).size(house::NOTE).color(theme::text()));
@@ -772,6 +813,8 @@ impl UploadBatch {
             Status::Done => "done".to_string(),
             Status::Skipped => "duplicate".to_string(),
             Status::WaitingToResume => "waiting to resume".to_string(),
+            Status::Checking => "checking".to_string(),
+            Status::Duplicate => "already have".to_string(),
             Status::Failed(e) => format!("failed: {e}"),
         };
         serde_json::json!({
@@ -817,6 +860,10 @@ fn bytes_words(b: u64) -> String {
     }
     if i == 0 { format!("{b} B") } else { format!("{v:.1} {}", units[i]) }
 }
+
+mod dups;
+#[cfg(test)]
+mod dups_tests;
 
 #[cfg(test)]
 mod tests {
