@@ -24,6 +24,16 @@ use serde_json::{Map, Value, json};
 /// Days something stays in the bin before it's deleted for good.
 pub const BIN_DAYS: i64 = 30;
 
+/// A Bin record with who deleted it, as the server's session says (card 148 step 1): never a
+/// name from the request. Nothing is added when nobody is signed in (a store without accounts).
+fn stamped(store: &Store, mut rec: Value, who: &str) -> Value {
+    if !who.is_empty() {
+        rec["deleted_by"] = json!(who);
+        rec["deleted_by_id"] = json!(crate::auth::account_id(store, who));
+    }
+    rec
+}
+
 /// Files the apps edit (Sheets, Docs and Slides). Every other file is stored, listed, shared, moved and
 /// binned and versioned the same way, but is never opened in a live room: the Drive
 /// previews it (preview.rs) or downloads it.
@@ -533,6 +543,7 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
     std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 mod batch;
+mod binroles;
 pub(crate) mod identity;
 #[cfg(test)]
 mod identity_tests;
@@ -639,6 +650,30 @@ pub(crate) mod job_test {
     pub(crate) use super::transfer::tests::{MOVE_KILL_POINTS, move_as_job, move_killed_at, pause_next, resume_job, wait_job, wait_job_copying};
 }
 
+/// Tests through the HTTP routes (other threads, so not a thread-local): these Bin items count
+/// as on another disk.
+#[cfg(test)]
+static CROSS_AT: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+#[cfg(test)]
+fn lock_cross() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    CROSS_AT.lock().unwrap_or_else(|e| e.into_inner())
+}
+#[cfg(test)]
+impl Store {
+    /// Tests: `name` in `space`'s own bin is put back by copying (as from another disk), and its
+    /// record is `days` old.
+    pub(crate) fn test_old_cross_disk_bin_item(&self, space: &str, name: &str, days: i64) {
+        lock_cross().push(self.bin(space).join(name));
+        let mut bins = self.load_json(&self.bin_index_path());
+        bins[&self.bin_key(space, name)]["deleted"] = json!(now() as i64 - days * 86400);
+        self.save_json(&self.bin_index_path(), &Value::Object(bins)).unwrap();
+    }
+    /// Tests: the Bin records as saved.
+    pub(crate) fn test_bin_records(&self) -> Map<String, Value> {
+        self.load_json(&self.bin_index_path())
+    }
+}
+
 #[cfg(test)]
 fn test_grant() -> bool {
     GRANT_MOUNTS.with(std::cell::Cell::get)
@@ -652,7 +687,7 @@ fn test_grant() -> bool {
 fn same_disk(a: &Path, dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
     #[cfg(test)]
-    if FORCE_CROSS.with(std::cell::Cell::get) {
+    if FORCE_CROSS.with(std::cell::Cell::get) || lock_cross().iter().any(|p| p == a) {
         return false;
     }
     match (fs::symlink_metadata(a), fs::metadata(dir)) {
@@ -1974,7 +2009,7 @@ impl Store {
     /// Keeps a copy of the file at `relpath` in its owner's bin (restorable, under its own name),
     /// before it is replaced by an upload: files without versions don't lose what they held.
     /// Inside a server folder that is the share's own Bin. The record is written first.
-    pub fn copy_to_bin(&self, relpath: &str) -> io::Result<()> {
+    pub fn copy_to_bin(&self, relpath: &str, who: &str) -> io::Result<()> {
         use std::io::Read;
         let space = if self.spaces { space_of(relpath) } else { "" };
         let rel_bin = self.bin_rel_for(relpath);
@@ -1990,7 +2025,10 @@ impl Store {
         }
         let mut data = Vec::new();
         self.open_safe(relpath).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))?.read_to_end(&mut data)?;
-        bins.insert(self.bin_key(space, &target), json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}));
+        bins.insert(
+            self.bin_key(space, &target),
+            stamped(self, json!({"original": relpath, "deleted": now() as i64, "files": {}, "folders": {}, "bin": rel_bin}), who),
+        );
         self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
         fs::write(bin.join(&target), data)
     }
@@ -2202,8 +2240,15 @@ impl Store {
     /// store lock for minutes and could fill the server's disk). The record is written BEFORE
     /// the move: a crash can leave a record without an item (dropped later), never an item
     /// without a record. The one-item call of [`Self::to_bin_many`].
+    #[cfg(test)]
     fn to_bin(&self, relpath: &str, index: &mut Index) -> io::Result<String> {
-        self.to_bin_many(&[relpath.to_string()], index).pop().unwrap_or_else(|| Err(io::Error::other("nothing to bin")))
+        self.to_bin_by(relpath, index, "")
+    }
+
+    /// [`Self::to_bin`] for the person `who` (from their session, never from the request): the
+    /// record says who deleted it (card 148 step 1).
+    fn to_bin_by(&self, relpath: &str, index: &mut Index, who: &str) -> io::Result<String> {
+        self.to_bin_many_by(&[relpath.to_string()], index, who).pop().unwrap_or_else(|| Err(io::Error::other("nothing to bin")))
     }
 
     /// Moves many files and folders into their bins (card 189), one result per item in order:
@@ -2213,7 +2258,13 @@ impl Store {
     /// folders.json are saved once each. So the permission count moves 3 times per chunk, not
     /// 3 times per item. Each item keeps its own Bin record: one can be restored on its own.
     /// An item inside another item of the same call is refused (it goes with its folder).
+    #[cfg(test)]
     fn to_bin_many(&self, relpaths: &[String], index: &mut Index) -> Vec<io::Result<String>> {
+        self.to_bin_many_by(relpaths, index, "")
+    }
+
+    /// [`Self::to_bin_many`] for the person `who`.
+    pub(crate) fn to_bin_many_by(&self, relpaths: &[String], index: &mut Index, who: &str) -> Vec<io::Result<String>> {
         let listed: BTreeSet<&str> = relpaths.iter().map(String::as_str).collect();
         let mut seen = BTreeSet::new();
         let mut out: Vec<io::Result<String>> = Vec::with_capacity(relpaths.len());
@@ -2228,13 +2279,13 @@ impl Store {
             }
         }
         for chunk in todo.chunks(BIN_CHUNK) {
-            self.bin_chunk(relpaths, chunk, index, &mut out);
+            self.bin_chunk(relpaths, chunk, index, &mut out, who);
         }
         out
     }
 
     /// One chunk of [`Self::to_bin_many`]: `chunk` holds indexes into `relpaths` and `out`.
-    fn bin_chunk(&self, relpaths: &[String], chunk: &[usize], index: &mut Index, out: &mut [io::Result<String>]) {
+    fn bin_chunk(&self, relpaths: &[String], chunk: &[usize], index: &mut Index, out: &mut [io::Result<String>], who: &str) {
         struct Item {
             i: usize,
             key: String,
@@ -2284,7 +2335,10 @@ impl Store {
             };
             let folder_ids: Map<String, Value> = folders.iter().filter_map(|(id, p)| Some((under(p)?, json!(id)))).collect();
             let key = self.bin_key(space, &target);
-            bins.insert(key.clone(), json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}));
+            bins.insert(
+                key.clone(),
+                stamped(self, json!({"original": relpath, "deleted": now() as i64, "files": file_ids, "folders": folder_ids, "bin": rel_bin}), who),
+            );
             items.push(Item { i, key, src, bin, target, was_file });
         }
         drop(file_of);
@@ -2347,9 +2401,21 @@ impl Store {
     }
 
     /// The bin's name for what was just binned, and whose bin it is: an Undo puts it back with
-    /// `POST /api/bin/restore?name=…&expect=<original>&exact=1`.
-    fn binned(&self, relpath: &str, name: String) -> Value {
-        json!({"ok": true, "bin": name, "original": relpath, "space": if self.spaces { space_of(relpath) } else { "" }})
+    /// `POST /api/bin/restore?name=…&expect=<original>&exact=1`. For someone who isn't the Bin's owner: the place is told from the shared
+    /// folder's name on (the folders above it are the owner's business), and an Undo's `expect`
+    /// of that form is understood ([`Self::restore_one`]). `view` holds the person's rights,
+    /// made once (and only when needed) by the caller.
+    fn binned_for(&self, relpath: &str, name: String, who: &str, view: &std::cell::OnceCell<crate::sharing::Access>) -> Value {
+        let space = if self.spaces { space_of(relpath) } else { "" };
+        let original = if self.spaces && !who.is_empty() && space != who {
+            {
+                let _ = view;
+                crate::hidepath::shown_for_bin(self, who, relpath)
+            }
+        } else {
+            relpath.to_string()
+        };
+        json!({"ok": true, "bin": name, "original": original, "space": space})
     }
 
     /// A file in `folder` (not below it) whose bytes are exactly `body`: sizes first, then the bytes.
@@ -2463,7 +2529,7 @@ impl Store {
         match head {
             Some("files") => self.route_files(method, p, q, if_match, body, &mut index),
             Some("folders") => self.route_folders(method, p, q, &mut index),
-            Some("bin") => self.route_bin(method, p, q, &mut index, None),
+            Some("bin") => self.route_bin_with(method, p, q, &mut index, None, body),
             Some("transfers") => self.route_transfers(method, p, q),
             Some("usage") if p.len() == 1 && method == "GET" => self.storage(q),
             _ => Err(Bad::new(404, "not found")),
@@ -2634,15 +2700,16 @@ impl Store {
                     if is_editable(&path) || fs::metadata(&fpath).map_or(0, |m| m.len()) <= MAX_VERSIONED_OTHER {
                         self.keep_version(fid, &fpath)?;
                     } else {
-                        self.copy_to_bin(&path)?;
+                        self.copy_to_bin(&path, qs(q, "who").unwrap_or(""))?;
                     }
                 }
                 self.write_file(&fpath, body)?;
                 ok(json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)}))
             }
             ([], "DELETE") => {
-                let name = self.to_bin(&path, index)?;
-                ok(self.binned(&path, name))
+                let who = qs(q, "who").unwrap_or("");
+                let name = self.to_bin_by(&path, index, who)?;
+                ok(self.binned_for(&path, name, who, &Default::default()))
             }
             // Card 305: no `discard` route any more. A new file stays even if its tab is closed or
             // refreshed before anything is typed (James, card 293 Q2: made at Create, binned by hand).
@@ -2836,8 +2903,9 @@ impl Store {
                 {
                     return Err(Bad::new(409, format!("\u{201c}{}\u{201d} has things in it now, so it was left as it is.", base_of(&path))));
                 }
-                let name = self.to_bin(&path, index)?;
-                ok(self.binned(&path, name))
+                let who = qs(q, "who").unwrap_or("");
+                let name = self.to_bin_by(&path, index, who)?;
+                ok(self.binned_for(&path, name, who, &Default::default()))
             }
             // ?exact=1 (an Undo): that name or nothing.
             ("rename", "POST") => {
@@ -2978,10 +3046,29 @@ impl Store {
     }
 
     fn route_bin(&self, method: &str, p: &[String], q: &HashMap<String, String>, index: &mut Index, listed: Option<BinListing>) -> R<Reply> {
+        self.route_bin_with(method, p, q, index, listed, &[])
+    }
+
+    /// [`Self::route_bin`] with the request body (the batch call's names).
+    fn route_bin_with(
+        &self,
+        method: &str,
+        p: &[String],
+        q: &HashMap<String, String>,
+        index: &mut Index,
+        listed: Option<BinListing>,
+        body: &[u8],
+    ) -> R<Reply> {
         let space = if self.spaces { rel(qs(q, "space"))? } else { String::new() };
         if self.spaces && (space.is_empty() || space.contains('/')) {
             return Err(Bad::new(400, "which bin?"));
         }
+        // Whose Bin this is, and who is asking (from the session, set by the gate): the owner of
+        // the space does anything; someone else (a co-editor who deleted there) only sees and
+        // puts back their own deletes, while they still have Edit (store/binroles.rs).
+        let who = qs(q, "who").unwrap_or("");
+        let foreign = self.spaces && !who.is_empty() && space != who;
+        let access = foreign.then(|| self.bin_access(who));
         let mut bins = self.load_json(&self.bin_index_path());
         let now_s = now() as i64;
         let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
@@ -2991,59 +3078,109 @@ impl Store {
         }
         let present: Vec<String> = where_.keys().cloned().collect();
         let bin_of = |name: &str| -> PathBuf { where_.get(name).cloned().unwrap_or_else(|| self.bin(&space)) };
-        let deleted_at = |bins: &Map<String, Value>, name: &str| -> i64 {
-            bins.get(&self.bin_key(&space, name)).and_then(|i| i.get("deleted")).and_then(Value::as_i64).unwrap_or(0)
-        };
         // Being put back (copying): never deleted meanwhile.
         let busy = |bins: &Map<String, Value>, name: &str| bins.get(&self.bin_key(&space, name)).is_some_and(|i| i.get("restoring").is_some());
         // Nothing is deleted for good here (card 148 step 0): the hourly job does it, behind its
         // clock guard ([`Store::purge_bins`]). The listing itself never fails on one item.
         let sub: Vec<&str> = p[1..].iter().map(String::as_str).collect();
+        // One item of this Bin a foreign person may not touch is "not in the bin" (it is never named);
+        // one that was theirs but whose place they can't edit any more is a plain 403.
+        let allowed = |bins: &Map<String, Value>, name: &str| -> R<()> {
+            let Some(a) = &access else { return Ok(()) };
+            let info = bins.get(&self.bin_key(&space, name)).cloned().unwrap_or(json!({}));
+            match self.deleter_may(a, who, &info) {
+                binroles::Mine::Yes => Ok(()),
+                binroles::Mine::Lost => Err(Bad::new(403, "You can't put that back any more: you no longer have edit access to where it was.")),
+                binroles::Mine::No => Err(Bad::new(404, "That isn't in the Bin any more.")),
+            }
+        };
+        let owner_only = || Bad::new(403, "Only its owner can delete things there for good.");
         match (sub.as_slice(), method) {
             ([], "GET") => {
-                let mut out = Vec::new();
-                for name in &present {
-                    let Ok(m) = fs::symlink_metadata(bin_of(name).join(name)) else { continue };
-                    let info = bins.get(&self.bin_key(&space, name)).cloned().unwrap_or(json!({}));
-                    let mut item = json!({
-                        "name": name,
-                        "original": info.get("original").cloned().unwrap_or(json!(name)),
-                        "deleted": deleted_at(&bins, name),
-                        "folder": m.is_dir(),
-                    });
-                    // Only while it is being put back (the listing stays as before otherwise).
-                    if busy(&bins, name) {
-                        item["restoring"] = json!(true);
-                    }
-                    out.push(item);
-                }
-                out.sort_by(|a, b| b["deleted"].as_f64().unwrap_or(0.0).total_cmp(&a["deleted"].as_f64().unwrap_or(0.0)));
+                let rows = self.bin_rows(&space, who, q, &bins, &where_, access.as_ref());
+                let rows = self.bin_page_of(rows, q);
+                // Names under their space's own view: someone else's Bin shows places from the shared folder on.
+                let other = (!foreign && self.spaces && !who.is_empty() && qs(q, "shared") == Some("1")).then(|| self.bin_access(who));
+                // An account that has been removed since: "a former user" (its name goes with it).
+                let users: BTreeSet<String> = crate::auth::users(self).into_iter().map(|u| u.username).collect();
+                let ids: BTreeSet<String> = users.iter().map(|n| crate::auth::account_id(self, n)).collect();
+                let out: Vec<Value> = rows
+                    .iter()
+                    .map(|r| {
+                        let mut v = self.bin_row_json(r, now_s, if r.space != space || foreign { other.as_ref().or(access.as_ref()) } else { None });
+                        let id = r.info.get("deleted_by_id").and_then(Value::as_str);
+                        if v["deleted_by"].as_str().is_some_and(|by| !users.contains(by)) || id.is_some_and(|i| !ids.contains(i)) {
+                            v["deleted_by"] = json!("a former user");
+                        }
+                        v
+                    })
+                    .collect();
                 ok(Value::Array(out))
             }
             (["restore"], "POST") => {
                 let name = qs(q, "name").unwrap_or("");
                 if !present.iter().any(|n| n == name) || name.contains('/') {
-                    return Err(Bad::new(404, "not in the bin"));
+                    return Err(Bad::new(404, "That isn't in the Bin any more."));
                 }
-                let key = self.bin_key(&space, name);
-                let info = bins.get(&key).cloned().unwrap_or(json!({}));
-                let bin = bin_of(name);
-                // An Undo (?expect=<where it was>&exact=1) puts back exactly what it binned, exactly
-                // where it was, or says why not: never somewhere else or under another name.
-                let exact = qs(q, "exact") == Some("1");
-                let target = match self.back_target(&space, name, &bin, &info, qs(q, "expect"), exact, false)? {
-                    Back::Copy(folder, original) => {
-                        return self.restore_by_copy(&bins, &key, &info, &bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
-                    }
-                    Back::To(target) => target,
-                };
-                self.move_back(&bin, name, &target)?;
-                self.put_ids_back(&info, &target, index)?;
-                bins.remove(&key);
-                self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
-                ok(json!({"path": target}))
+                allowed(&bins, name)?;
+                self.restore_one(&space, name, &bin_of(name), &mut bins, index, q, foreign, access.as_ref())
+            }
+            // Many at once: {"names": [...]} (at most BATCH_NAMES), one answer per name, none stops
+            // the others. "op": "restore" (the same rules as one) or "forget" (owner only).
+            (["batch"], "POST") => {
+                let v: Value = serde_json::from_slice(body).map_err(|_| Bad::new(400, "bad request"))?;
+                let names: Vec<String> = v["names"].as_array().into_iter().flatten().filter_map(|n| n.as_str().map(str::to_string)).collect();
+                if names.is_empty() || names.len() > binroles::BATCH_NAMES {
+                    return Err(Bad::new(400, format!("Send between 1 and {} names.", binroles::BATCH_NAMES)));
+                }
+                let op = v["op"].as_str().unwrap_or("");
+                if !matches!(op, "restore" | "forget") {
+                    return Err(Bad::new(400, "op must be restore or forget"));
+                }
+                if op == "forget" && foreign {
+                    return Err(owner_only());
+                }
+                let mut results = Vec::new();
+                let mut seen = BTreeSet::new();
+                for name in names {
+                    let one: R<Value> = (|| {
+                        if !seen.insert(name.clone()) {
+                            return Err(Bad::new(409, "That name was sent twice."));
+                        }
+                        if !present.contains(&name) || name.contains('/') {
+                            return Err(Bad::new(404, "That isn't in the Bin any more."));
+                        }
+                        allowed(&bins, &name)?;
+                        if op == "restore" {
+                            match self.restore_one(&space, &name, &bin_of(&name), &mut bins, index, q, foreign, access.as_ref())? {
+                                Reply::Json(v, 200) => Ok(v),
+                                Reply::Json(v, code) => Err(Bad::new(code, v["error"].as_str().unwrap_or("not done"))),
+                                _ => Err(Bad::new(500, "not done")),
+                            }
+                        } else if busy(&bins, &name) {
+                            Err(Bad::new(409, "That is being put back."))
+                        } else {
+                            self.forget(&bin_of(&name), &space, &name, &mut bins).map(|()| json!({})).map_err(|e| Bad::new(500, e.to_string()))
+                        }
+                    })();
+                    results.push(match one {
+                        Ok(mut v) => {
+                            v["name"] = json!(name);
+                            v["ok"] = json!(true);
+                            v
+                        }
+                        Err(b) => json!({"name": name, "ok": false, "code": b.code, "error": b.msg}),
+                    });
+                }
+                if op == "forget" {
+                    self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+                }
+                ok(json!({ "results": results }))
             }
             ([], "DELETE") => {
+                if foreign {
+                    return Err(owner_only());
+                }
                 let names: Vec<String> = match qs(q, "name") {
                     Some(n) => vec![n.to_string()],
                     None => present.clone(),
@@ -3061,6 +3198,53 @@ impl Store {
             }
             _ => Err(Bad::new(404, "not found")),
         }
+    }
+
+    /// Puts Bin item `name` (in `bin`) back, as `POST bin/restore` and the batch call do: the
+    /// caller has already checked the person may. An Undo (?expect=<where it was>&exact=1) puts
+    /// back exactly what it binned, exactly where it was, or says why not: never somewhere else
+    /// or under another name. Someone who isn't the Bin's owner (`foreign`) never has it land at
+    /// the top of the owner's files when its folder is gone (409 instead), and is told the place
+    /// from the shared folder's name on, never the folders above it.
+    #[allow(clippy::too_many_arguments)]
+    fn restore_one(
+        &self,
+        space: &str,
+        name: &str,
+        bin: &Path,
+        bins: &mut Map<String, Value>,
+        index: &mut Index,
+        q: &HashMap<String, String>,
+        foreign: bool,
+        access: Option<&crate::sharing::Access>,
+    ) -> R<Reply> {
+        let key = self.bin_key(space, name);
+        let info = bins.get(&key).cloned().unwrap_or(json!({}));
+        let exact = qs(q, "exact") == Some("1");
+        // A person who isn't the owner was told the place from the shared folder's name on.
+        let original = info.get("original").and_then(Value::as_str).unwrap_or(name);
+        let expect = match (qs(q, "expect"), access) {
+            (Some(e), Some(a)) if foreign && e == crate::hidepath::shown_for_bin(self, a.me(), original) => Some(original),
+            (e, _) => e,
+        };
+        let target = match self.back_target(space, name, bin, &info, expect, exact, foreign)? {
+            // Only the owner's own (pre-share-Bin) items are copied back; a co-editor would be told
+            // full paths in the reply and the transfer record, so never from someone else.
+            Back::Copy(..) if foreign => return Err(Bad::new(409, "That can't be put back from here.")),
+            Back::Copy(folder, original) => {
+                return self.restore_by_copy(bins, &key, &info, bin, name, &folder, &original, exact, qs(q, "who").unwrap_or(""));
+            }
+            Back::To(target) => target,
+        };
+        self.move_back(bin, name, &target)?;
+        self.put_ids_back(&info, &target, index)?;
+        bins.remove(&key);
+        self.save_json(&self.bin_index_path(), &Value::Object(bins.clone()))?;
+        let shown = match (foreign, access) {
+            (true, Some(a)) => crate::hidepath::shown_for_bin(self, a.me(), &target),
+            _ => target,
+        };
+        ok(json!({"path": shown}))
     }
 
     /// Where Bin item `name` (in `bin`, record `info`) goes back to, its name reserved (a file's
@@ -3154,11 +3338,13 @@ impl Store {
     /// Puts back something in the account's own bin whose folder is on another disk (an item
     /// binned before server folders had their own Bin): the name is reserved and the record
     /// marked (with this process's id) now; the copy runs on its own thread WITHOUT the store
-    /// lock, and only the last step takes it. Answers at once with `"copying": true`.
+    /// lock, and only the last step takes it. Answers at once with `"copying": true`. The mark
+    /// goes into the caller's `bins` too, so a later save of that list in the same call (a batch
+    /// putting back the next item) keeps it.
     #[allow(clippy::too_many_arguments)]
     fn restore_by_copy(
         &self,
-        bins: &Map<String, Value>,
+        bins: &mut Map<String, Value>,
         key: &str,
         info: &Value,
         bin: &Path,
@@ -3188,9 +3374,15 @@ impl Store {
         entry["boot"] = json!(BOOT.as_str());
         entry["stage"] = json!(stage);
         entry["claim"] = json!(claim);
-        let mut bins = bins.clone();
-        bins.insert(key.to_string(), entry);
-        self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
+        let before = bins.insert(key.to_string(), entry);
+        if let Err(e) = self.save_json(&self.bin_index_path(), &Value::Object(bins.clone())) {
+            // Not marked on disk: the caller's list must not carry the mark either.
+            match before {
+                Some(old) => bins.insert(key.to_string(), old),
+                None => bins.remove(key),
+            };
+            return Err(e.into());
+        }
         let id = format!("bin-{}", random_hex(6));
         self.save_transfer(
             &id,
