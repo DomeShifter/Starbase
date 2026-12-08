@@ -34,6 +34,7 @@ pub mod decode;
 pub mod describe;
 #[cfg(test)]
 mod describe_tests;
+pub mod dups_keep;
 pub mod edits;
 mod events;
 mod everything;
