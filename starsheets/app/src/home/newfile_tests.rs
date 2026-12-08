@@ -242,3 +242,70 @@ fn t21_start_new_opens_the_popup_in_the_named_folder() {
     assert!(!wanted_for("?new=1") && !wanted_for("?file=x") && !wanted_for("?folder=y"));
     assert_eq!(crate::store::param("?dir=claude%2Fa%20b&x=1", "dir").as_deref(), Some("claude/a b"));
 }
+
+/// Card 293 S7: the New menu has no "From a template…" row, and the Docs popup offers the cards
+/// (Blank first, then the templates) in its place.
+#[test]
+fn s7_templates_live_in_the_popup_not_the_menu() {
+    let fake = Rc::new(Fake::default());
+    let mut h = drive(&fake);
+    h.get_by_label("New").click();
+    settle(&mut h);
+    assert!(h.query_by_label("From a template…").is_none(), "the gallery row is gone");
+    h.get_all_by_label("New document").last().unwrap().click();
+    settle(&mut h);
+    for card in ["Blank", "CV", "Letter", "Meeting notes"] {
+        h.get_by_label(card);
+    }
+    h.get_by_label("CV").click();
+    settle(&mut h);
+    h.get_by_label("Create").click();
+    settle(&mut h);
+    let sent = posts(&fake);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert!(sent[0].contains("&template=cv&") && sent[0].contains("name=CV&"), "{}", sent[0]);
+}
+
+/// Review fix 3: an answer for a cancelled popup, or for an older ask, is ignored.
+#[test]
+fn s7_a_late_answer_for_another_ask_is_ignored() {
+    let fake = Rc::new(Fake::default());
+    fake.answers.borrow_mut().push_back(Err("network down".into()));
+    let mut h = drive(&fake);
+    pick_new_row(&mut h, "New document");
+    h.get_by_label("Create").click();
+    settle(&mut h);
+    let old = h.state().new_popup.as_ref().unwrap().state.token.clone();
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert!(h.state().new_popup.is_none());
+    h.state_mut().new_made(&old, Ok(("late".into(), "x.docx".into())));
+    assert!(fake.opened.borrow().is_empty(), "nothing opens for a cancelled popup");
+    // A second popup is not closed by the first one's answer.
+    pick_new_row(&mut h, "New spreadsheet");
+    h.state_mut().new_made(&old, Ok(("late".into(), "x.docx".into())));
+    assert!(h.state().new_popup.is_some() && fake.opened.borrow().is_empty());
+}
+
+/// Review fix 2, through the home screen: a retry after a lost reply keeps the token; after the
+/// name is changed the ask carries a fresh one.
+#[test]
+fn s7_changed_name_after_a_lost_reply_uses_a_fresh_token() {
+    let fake = Rc::new(Fake::default());
+    fake.answers.borrow_mut().push_back(Err("network down".into()));
+    fake.answers.borrow_mut().push_back(Err("network down".into()));
+    let mut h = drive(&fake);
+    pick_new_row(&mut h, "New document");
+    h.get_by_label("Create").click();
+    settle(&mut h);
+    h.get_by_label("Create").click();
+    settle(&mut h);
+    h.state_mut().new_popup.as_mut().unwrap().state.name = "Plans".into();
+    settle(&mut h);
+    h.get_by_label("Create").click();
+    settle(&mut h);
+    let tok: Vec<String> = posts(&fake).iter().map(|q| q.split("token=").nth(1).unwrap_or("").to_string()).collect();
+    assert_eq!(tok.len(), 3, "{tok:?}");
+    assert_eq!(tok[0], tok[1], "plain retry");
+    assert_ne!(tok[1], tok[2], "a changed name is a new ask");
+}

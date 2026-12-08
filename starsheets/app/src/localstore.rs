@@ -820,9 +820,19 @@ pub(crate) fn answer(root: &Path, data: &Path, method: Method, url: &str, body: 
             _ => return refuse(400, "Choose what to make"),
         };
         let name = qs("name");
-        let stem = name.trim();
+        let mut stem = name.trim();
         if stem.is_empty() {
             return refuse(400, "Type a name");
+        }
+        // "." or ".." would leave a file called just "docx": the kind's default name instead.
+        if stem.trim_start_matches(['.', ' ']).is_empty() {
+            stem = match ending {
+                ".docx" => "Untitled document",
+                ".xlsx" => "Untitled spreadsheet",
+                ".pptx" => "Untitled presentation",
+                ".kanban" => "Untitled board",
+                _ => "Untitled notebook",
+            };
         }
         if stem.contains(['/', '\\']) || stem.chars().any(char::is_control) {
             return refuse(400, "A name can't contain / or \\");
@@ -1168,6 +1178,19 @@ mod tests {
         fs::write(root.join("setup.sh"), b"echo hi").unwrap();
         let e = LocalStore::with_data(root.clone(), root.join(".data")).open(&enc("setup.sh"), "setup.sh").unwrap_err();
         assert!(e.contains("program or script"), "{e}");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Card 293 S7 (review fix 1): the popup's "." or ".." makes the kind's default name here too,
+    /// not a file called "docx".
+    #[test]
+    fn new_popup_name_of_only_dots_gets_the_default_name() {
+        let root = temp("newdots");
+        let (s, v) = call(&root, Method::Post, "api/new?kind=doc&name=..&folder=&token=t1", None);
+        assert_eq!(s, 201, "{v}");
+        assert_eq!(v["name"], "Untitled document.docx");
+        let (s, v) = call(&root, Method::Post, "api/new?kind=board&name=.&folder=&token=t2", None);
+        assert_eq!((s, v["name"].as_str()), (201, Some("Untitled board.kanban")));
         let _ = fs::remove_dir_all(&root);
     }
 

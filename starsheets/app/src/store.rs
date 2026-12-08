@@ -93,11 +93,6 @@ pub(crate) trait Store {
     fn poll(&self) {}
     /// Opens a listed file: a spreadsheet in Starbase Sheets, a document in Starbase Docs.
     fn open(&self, id: &str, name: &str) -> Result<(), String>;
-    /// Opens a file just made from a template (`fresh` = the version it was created with). The
-    /// file stays even if its tab is closed or refreshed untouched (card 305).
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
-        self.open(id, name)
-    }
     /// Opens a file just made with the New popup from Drive or an app home (card 293 Q5): on the
     /// web in this same tab, so Back returns to Drive; elsewhere as [`Store::open`].
     fn open_here(&self, id: &str, name: &str) -> Result<(), String> {
@@ -142,11 +137,6 @@ pub(crate) trait Store {
     /// The app page to show first (`?app=<slug>` on the web: an editor's app switcher, card #51).
     fn start_app(&self) -> Option<String> {
         None
-    }
-    /// Whether to open "New from a template" at once (`?templates=1` on the web: an editor's
-    /// File › New from a template…).
-    fn start_templates(&self) -> bool {
-        false
     }
     /// The New popup to open at once (`?new=<doc|sheet|slides>` on the web, card 293), taken
     /// from the address so Back or a reload never opens it again.
@@ -333,18 +323,6 @@ impl Store for ServerStore {
         Ok(())
     }
 
-    fn open_new(&self, id: &str, name: &str, _fresh: &str) -> Result<(), String> {
-        if let Some(w) = web_sys::window() {
-            // `test` is carried over so a click test can drive the new tab through its test hook.
-            // Card 305: no `fresh`/`was` any more; a new file stays even if closed or refreshed
-            // untouched (James, card 293 Q2), so its tab has nothing to discard.
-            let test = w.location().search().ok().and_then(|s| web_sys::UrlSearchParams::new_with_str(&s).ok()).is_some_and(|q| q.has("test"));
-            let url = format!("{}{}", crate::files::file_url(id, name), if test { "&test" } else { "" });
-            let _ = w.open_with_url_and_target(&url, "_blank");
-        }
-        Ok(())
-    }
-
     fn new_file(&self, folder: &str, document: bool) -> Result<(), String> {
         let url = if document {
             crate::files::docs_url("", &format!("&folder={}", enc(folder)))
@@ -441,11 +419,6 @@ impl Store for ServerStore {
             let _ = w.location().set_href(&crate::files::file_url(id, name));
         }
         Ok(())
-    }
-
-    fn start_templates(&self) -> bool {
-        let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
-        web_sys::UrlSearchParams::new_with_str(&search).ok().and_then(|p| p.get("templates")).as_deref() == Some("1")
     }
 }
 
