@@ -236,3 +236,68 @@ async fn photos_of_a_linked_folder_never_show_the_owners_path() {
     let g = get(&app, "/api/photos?folder=ann/Private/Trip", Some("ann"), &[]).await;
     assert!(g.json.to_string().contains("ann/Private/Trip"), "ann's own answer is unchanged: {}", g.json);
 }
+
+/// Card 292 (James's live bug): Bob's Photos is already on, then Ann shares a folder with him.
+/// Its picture is in his side-menu counts and his library within seconds, without him opening
+/// it (it used to wait for the next rescan, ~60 s); un-sharing takes it away at once.
+#[tokio::test]
+async fn a_folder_shared_after_my_photos_is_on_shows_at_once_and_unsharing_hides_it() {
+    let root = tmp("shared-292-late");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    std::fs::create_dir_all(s.full("bob/Mine")).unwrap();
+    std::fs::write(s.full("bob/Mine/own.jpg"), jpeg(&halves(40, 60))).unwrap();
+    let p = "ann/Late share/late.jpg";
+    std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+    std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
+    let _ = s.synced_index().unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root,
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    // Bob turns Photos on for his own folder and his picture is listed.
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=bob", Some("bob"), &[], "").await.status, 200);
+    let shows = |j: &serde_json::Value, name: &str| j.to_string().contains(name);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(20) && !shows(&get(&app, "/api/photos?all=1", Some("bob"), &[]).await.json, "own.jpg") {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(shows(&get(&app, "/api/photos?all=1", Some("bob"), &[]).await.json, "own.jpg"), "bob's own picture is listed first");
+    // Now Ann shares her folder with him, through the route the app uses.
+    let share = |who: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let r = send(&app, "POST", "/api/folders/sharing?path=ann%2FLate%20share", Some("ann"), &[], &json!({"people": who}).to_string()).await;
+            assert!(r.status < 300, "share: {} {}", r.status, r.json);
+        }
+    };
+    share(json!({"bob": "view"})).await;
+    // Seconds, not the ~60 s rescan: counts (the side menu) and the library both list it.
+    let t = Instant::now();
+    let (mut c, mut all) = (json!(null), json!(null));
+    while t.elapsed() < Duration::from_secs(8) {
+        c = get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json;
+        all = get(&app, "/api/photos?all=1", Some("bob"), &[]).await.json;
+        if c["total"].as_u64() == Some(2) && shows(&all, "late.jpg") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(c["total"].as_u64(), Some(2), "bob's side-menu counts list the shared picture: {c}");
+    assert!(shows(&all, "late.jpg"), "bob's library lists the shared picture: {all}");
+    // Un-sharing takes it away from Bob at once (no waiting).
+    share(json!({"bob": "remove"})).await;
+    let c = get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json;
+    assert_eq!(c["total"].as_u64(), Some(1), "un-shared: bob's counts drop it at once: {c}");
+    let all = get(&app, "/api/photos?all=1", Some("bob"), &[]).await.json;
+    assert!(!shows(&all, "late.jpg") && shows(&all, "own.jpg"), "un-shared: gone from bob's library at once: {all}");
+}
