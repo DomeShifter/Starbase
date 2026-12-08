@@ -368,9 +368,12 @@ def accounts():
         s.call("POST", "/api/logout"); s.cookie = ""
         post("/api/login", {"username": "bob", "password": "bobspassword"})
         mine = lst()
-        got.append(("bob sees the shared folder", mine["shared"]["folders"] == [team] and "cat/X" not in mine["folders"] and any(f["name"] == "Inside.xlsx" for f in mine["files"])))
-        got.append(("bob adds a file in it", json.loads(s.call("POST", f"/api/files?name=FromBob&folder={team}", b"f")[2]).get("folder") == team))
-        got.append(("bob can't take cat's folder", post(f"/api/folders/move?path={team}&to=bob", {})[0] == 403))
+        # Card 252: a recipient is told a stand-in path ("~<id>/Team"), never the owner's real one, so
+        # these answers differ on purpose from before; bob uses the stand-in for his own requests.
+        stand = mine["shared"]["folders"][0] if len(mine["shared"]["folders"]) == 1 else team
+        got.append(("bob sees the shared folder under a stand-in path", stand != team and "cat" not in stand and stand.endswith("/Team") and "cat/X" not in mine["folders"] and any(f["name"] == "Inside.xlsx" for f in mine["files"])))
+        got.append(("bob adds a file in it", json.loads(s.call("POST", f"/api/files?name=FromBob&folder={urllib.parse.quote(stand)}", b"f")[2]).get("folder") == stand))
+        got.append(("bob can't take cat's folder", post(f"/api/folders/move?path={urllib.parse.quote(stand)}&to=bob", {})[0] == 403))
         fb = [f for f in lst()["files"] if f["name"] == "FromBob.xlsx"][0]
         got.append(("what bob adds there is cat's", fb["owner"] == "cat" and fb["role"] == "edit"))
         got.append(("bob stars it", post(f"/api/files/{fb['id']}/star", {"on": True})[0] == 200 and [f for f in lst()["files"] if f["id"] == fb["id"]][0]["starred"]))
