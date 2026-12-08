@@ -347,6 +347,113 @@ async fn owner_unchanged(picks: bool) {
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
         auth::add(&s, u, n, &format!("{u}password")).unwrap();
     }
+    // copy.jpg is the same picture as beach.jpg: once read, it would make a Duplicates group.
+    for (p, w) in [("bob/Mine/own.jpg", 40), ("ann/Holiday/beach.jpg", 50), ("ann/Late share/late.jpg", 60), ("ann/Late share/copy.jpg", 50)] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), jpeg(&halves(w, 100 - w))).unwrap();
+    }
+    let _ = s.synced_index().unwrap();
+    let _ = s.synced_folders().unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root,
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    let ok = |r: super::http::Got| assert!(r.status < 300, "{} {}", r.status, r.json);
+    // What the owner side sees besides Ann's library: her Duplicates and Look-alikes, and the
+    // shared folder's own view as the server owner (who owns every folder; opening it changes
+    // nothing for him, while Ann opening it under "all of My files" would switch it on).
+    let extras = |app: Shared| async move {
+        let d = get(&app, "/api/photos/duplicates", Some("ann"), &[]).await.json;
+        let l = get(&app, "/api/photos/lookalikes", Some("ann"), &[]).await.json;
+        let v = get(&app, "/api/photos?folder=ann%2FLate%20share", Some("boss"), &[]).await.json;
+        let shows = |j: &serde_json::Value| j.to_string().contains("copy.jpg") || j.to_string().contains("late.jpg");
+        json!({"dups": [d["total"], d["groups"], shows(&d)], "lookalikes": [l["total"], l["groups"], shows(&l)], "folder": [v["enabled"], shows(&v)]})
+    };
+    if picks {
+        ok(send(&app, "POST", "/api/library-paths/photos-mode", Some("ann"), &[], &json!({"mode": "only"}).to_string()).await);
+        ok(send(&app, "POST", "/api/library-paths/photos-only", Some("ann"), &[], &json!({"path": "ann/Holiday"}).to_string()).await);
+    }
+    ok(send(&app, "POST", "/api/photos/enable?folder=ann%2FHoliday", Some("ann"), &[], "").await);
+    ok(send(&app, "POST", "/api/photos/enable?folder=bob", Some("bob"), &[], "").await);
+    let ann = || auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
+    let scope = crate::mounts::photo_scope(&app.store, &ann());
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(20) && !get(&app, "/api/photos?all=1", Some("ann"), &[]).await.json.to_string().contains("beach.jpg") {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let before = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await.json;
+    assert_eq!(before["total"].as_u64(), Some(1), "ann's library before: {before}");
+    let svc = service(&app.store).unwrap();
+    let on_before = svc.enabled.lock().unwrap().clone();
+    let extras_before = extras(app.clone()).await;
+    let share = |who: serde_json::Value| {
+        let app = app.clone();
+        async move {
+            let r = send(&app, "POST", "/api/folders/sharing?path=ann%2FLate%20share", Some("ann"), &[], &json!({"people": who}).to_string()).await;
+            assert!(r.status < 300, "share: {} {}", r.status, r.json);
+        }
+    };
+    share(json!({"bob": "view"})).await;
+    // Bob's row shows it, so the folder was read ...
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(10) && late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json) != Some(1) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json), Some(1), "bob's row counts it");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(10) && svc.rows("ann/Late share", true).iter().filter(|r| r.hash.is_some()).count() < 2 {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(svc.rows("ann/Late share", true).iter().filter(|r| r.hash.is_some()).count(), 2, "both shared pictures were read");
+    // Review A/B (d0a74cc0): her Duplicates, Look-alikes and her view of the folder are unchanged.
+    assert_eq!(extras(app.clone()).await, extras_before, "ann's Duplicates, Look-alikes and folder view are unchanged");
+    // ... and Ann sees exactly what she saw before: library, total, People, Places, Moments, picks.
+    let all = get(&app, "/api/photos?all=1", Some("ann"), &[]).await.json;
+    assert!(!all.to_string().contains("late.jpg"), "ann's All photos is unchanged: {all}");
+    let c = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await.json;
+    assert_eq!(c["total"], before["total"], "ann's total is unchanged: {c}");
+    not_in_people_places_moments(&app, "ann", "ann/Late share/late.jpg").await;
+    assert_eq!(crate::mounts::photo_scope(&app.store, &ann()), scope, "ann's picks are unchanged");
+    // Un-shared: the share's switch goes, its pictures are forgotten, Ann's own switches stay.
+    share(json!({"bob": "remove"})).await;
+    let t = Instant::now();
+    // The switch goes first (so nothing new is read there), then its pictures: wait for both.
+    while t.elapsed() < Duration::from_secs(10) && (svc.covers("ann/Late share") || !svc.rows("ann/Late share", true).is_empty()) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!svc.covers("ann/Late share"), "the share's switch is gone");
+    assert_eq!(*svc.enabled.lock().unwrap(), on_before, "switches are as before the share");
+    assert!(svc.rows("ann/Late share", true).is_empty(), "its pictures are forgotten");
+    let all = get(&app, "/api/photos?all=1", Some("ann"), &[]).await.json;
+    assert!(!all.to_string().contains("late.jpg") && all.to_string().contains("beach.jpg"), "ann's library after: {all}");
+}
+
+/// Card 292 review C: an owner's own choice takes over a switch made only for a share, so the
+/// folder joins her library like any folder she picks. Through "all of My files" (opening it)
+/// and through "Only these folders" (picking it, then the scanner's pass).
+#[tokio::test]
+async fn opening_a_shared_folder_with_all_of_my_files_puts_it_in_my_library() {
+    owner_pick_takes_over(false).await;
+}
+
+#[tokio::test]
+async fn picking_a_shared_folder_puts_it_in_my_library() {
+    owner_pick_takes_over(true).await;
+}
+
+async fn owner_pick_takes_over(picks: bool) {
+    let root = tmp(&format!("shared-292-pick-{picks}"));
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
     for (p, w) in [("bob/Mine/own.jpg", 40), ("ann/Holiday/beach.jpg", 50), ("ann/Late share/late.jpg", 60)] {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), jpeg(&halves(w, 100 - w))).unwrap();
@@ -371,47 +478,32 @@ async fn owner_unchanged(picks: bool) {
     }
     ok(send(&app, "POST", "/api/photos/enable?folder=ann%2FHoliday", Some("ann"), &[], "").await);
     ok(send(&app, "POST", "/api/photos/enable?folder=bob", Some("bob"), &[], "").await);
-    let ann = || auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
-    let scope = crate::mounts::photo_scope(&app.store, &ann());
-    let t = Instant::now();
-    while t.elapsed() < Duration::from_secs(20) && !get(&app, "/api/photos?all=1", Some("ann"), &[]).await.json.to_string().contains("beach.jpg") {
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-    let before = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await.json;
-    assert_eq!(before["total"].as_u64(), Some(1), "ann's library before: {before}");
-    let svc = service(&app.store).unwrap();
-    let on_before = svc.enabled.lock().unwrap().clone();
-    let share = |who: serde_json::Value| {
-        let app = app.clone();
-        async move {
-            let r = send(&app, "POST", "/api/folders/sharing?path=ann%2FLate%20share", Some("ann"), &[], &json!({"people": who}).to_string()).await;
-            assert!(r.status < 300, "share: {} {}", r.status, r.json);
-        }
-    };
-    share(json!({"bob": "view"})).await;
-    // Bob's row shows it, so the folder was read ...
+    ok(send(&app, "POST", "/api/folders/sharing?path=ann%2FLate%20share", Some("ann"), &[], &json!({"people": {"bob": "view"}}).to_string()).await);
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(10) && late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json) != Some(1) {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     assert_eq!(late_row(&get(&app, "/api/photos?counts=1", Some("bob"), &[]).await.json), Some(1), "bob's row counts it");
-    // ... and Ann sees exactly what she saw before: library, total, People, Places, Moments, picks.
     let all = get(&app, "/api/photos?all=1", Some("ann"), &[]).await.json;
-    assert!(!all.to_string().contains("late.jpg"), "ann's All photos is unchanged: {all}");
-    let c = get(&app, "/api/photos?counts=1", Some("ann"), &[]).await.json;
-    assert_eq!(c["total"], before["total"], "ann's total is unchanged: {c}");
-    not_in_people_places_moments(&app, "ann", "ann/Late share/late.jpg").await;
-    assert_eq!(crate::mounts::photo_scope(&app.store, &ann()), scope, "ann's picks are unchanged");
-    // Un-shared: the share's switch goes, its pictures are forgotten, Ann's own switches stay.
-    share(json!({"bob": "remove"})).await;
-    let t = Instant::now();
-    // The switch goes first (so nothing new is read there), then its pictures: wait for both.
-    while t.elapsed() < Duration::from_secs(10) && (svc.covers("ann/Late share") || !svc.rows("ann/Late share", true).is_empty()) {
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!all.to_string().contains("late.jpg"), "not hers yet: {all}");
+    // Now Ann makes it her own.
+    let svc = service(&app.store).unwrap();
+    if picks {
+        ok(send(&app, "POST", "/api/library-paths/photos-only", Some("ann"), &[], &json!({"path": "ann/Late share"}).to_string()).await);
+        let s2 = svc.clone();
+        tokio::task::spawn_blocking(move || s2.full_scan()).await.unwrap();
+    } else {
+        let v = get(&app, "/api/photos?folder=ann%2FLate%20share", Some("ann"), &[]).await.json;
+        assert_eq!(v["enabled"], json!(true), "opening it under all of My files shows it: {v}");
     }
-    assert!(!svc.covers("ann/Late share"), "the share's switch is gone");
-    assert_eq!(*svc.enabled.lock().unwrap(), on_before, "switches are as before the share");
-    assert!(svc.rows("ann/Late share", true).is_empty(), "its pictures are forgotten");
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(10) && !get(&app, "/api/photos?all=1", Some("ann"), &[]).await.json.to_string().contains("late.jpg") {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
     let all = get(&app, "/api/photos?all=1", Some("ann"), &[]).await.json;
-    assert!(!all.to_string().contains("late.jpg") && all.to_string().contains("beach.jpg"), "ann's library after: {all}");
+    assert!(all.to_string().contains("late.jpg"), "her own choice puts it in her All photos: {all}");
+    // And it stays hers when the share ends.
+    ok(send(&app, "POST", "/api/folders/sharing?path=ann%2FLate%20share", Some("ann"), &[], &json!({"people": {"bob": "remove"}}).to_string()).await);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(svc.covers("ann/Late share"), "her switch stays after the share ends");
 }
