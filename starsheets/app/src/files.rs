@@ -52,6 +52,8 @@ enum Reply {
         bytes: Vec<u8>,
     },
     Failed(String),
+    /// `api/new` answered (the popup's File › New): the file's (id, name), or the words.
+    NewMade(Result<(String, String), String>),
     Listed(Vec<crate::filebrowser::FileInfo>, Vec<String>),
     Bin(Vec<crate::filebrowser::BinInfo>),
     /// A file or folder changed: list again.
@@ -127,6 +129,9 @@ pub struct Files {
     restore: Option<u64>,
     /// The sheet last remembered: (document uid, sheet name, the file's sheet id).
     remembered: Option<(u64, String, u32)>,
+    /// File › New spreadsheet: the shared New popup (card 293 S8), and the tab it will open in.
+    new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
+    new_tab: Option<web_sys::Window>,
 }
 
 /// Asks [`Files`] to save the open workbook at once, empty or not (`ctx.data`, unit value).
@@ -161,6 +166,13 @@ impl Files {
         if !self.booted {
             self.booted = true;
             self.new_folder = query_param("folder").unwrap_or_default();
+            // An old `?new=1[&folder=F]` link or bookmark: Drive's New popup for a spreadsheet.
+            let search = web_sys::window().and_then(|w| w.location().search().ok()).unwrap_or_default();
+            if let Some(q) = starbase_design::ui::editor_new::old_new_redirect(&search, "sheet")
+                && let Some(w) = web_sys::window()
+            {
+                let _ = w.location().replace(&format!("{}{q}", page_url("")));
+            }
             send(Method::Get, "api/info".into(), None, None, self.inbox.clone(), ctx.clone(), |_, _, body| {
                 let v: Json = serde_json::from_slice(&body).unwrap_or_default();
                 let locked = v["auth"].as_bool().unwrap_or(false) && !v["signed_in"].as_bool().unwrap_or(true);
@@ -302,13 +314,17 @@ impl Files {
                 self.browser_to_file = true;
                 list_files(self.inbox.clone(), ctx.clone());
             }
+            // File › New spreadsheet: the New popup, saving in this file's folder (card 293 S8).
             "new" => {
-                open_url(&format!("{}?new=1", page_url("")));
-            }
-            // File › New from a template…: the Drive's gallery in a new tab, for this file's folder.
-            "templates" => {
-                let dir = self.link.as_ref().map(|l| format!("&dir={}", enc(&l.folder))).unwrap_or_default();
-                open_url(&format!("{}?templates=1{dir}", page_url("")));
+                let folder = self.link.as_ref().map(|l| l.folder.clone()).unwrap_or_else(|| self.new_folder.clone());
+                let root = crate::account::me().map(|m| m.username).unwrap_or_default();
+                self.new_popup = Some(starbase_design::ui::editor_new::EditorNew::open(
+                    starbase_design::ui::new_dialog::NewKind::Spreadsheet,
+                    &folder,
+                    &root,
+                    &new_token(),
+                ));
+                list_files(self.inbox.clone(), ctx.clone());
             }
             // The home screen, in this file's folder.
             // The Files button: the home screen in a new tab, at this file's folder.
@@ -410,6 +426,10 @@ impl Files {
             Reply::Failed(e) if e == "please sign in" => {
                 self.busy = false;
                 crate::account::ask_sign_in();
+            }
+            Reply::NewMade(r) => self.new_made(app, r),
+            Reply::Failed(e) if self.new_popup.as_ref().is_some_and(|n| n.state.creating()) => {
+                self.new_made(app, Err(e));
             }
             Reply::Failed(e) => {
                 self.busy = false;
@@ -689,7 +709,71 @@ impl Files {
         if self.details {
             self.details_ui(app, ui.ctx());
         }
+        self.new_popup_ui(ui.ctx());
     }
+
+    /// The New popup, each frame while it is open. Create opens the blank tab on the click itself
+    /// (so the browser allows it), then asks the server; the answer sets that tab's address.
+    fn new_popup_ui(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::editor_new::{EditorListing, EditorOut};
+        let Some(mut n) = self.new_popup.take() else { return };
+        let files: Vec<(String, String)> = self.browser.files.iter().map(|f| (f.folder.clone(), f.name.clone())).collect();
+        let l = EditorListing { folders: &self.browser.folders, files: &files };
+        let out = n.show(ctx, crate::theme::look(), &|name, c| crate::icons::icon_in(name, c), &l);
+        for (name, rect) in &n.targets {
+            crate::house::target(ctx, name, *rect);
+        }
+        match out {
+            EditorOut::Cancel => return,
+            EditorOut::Create(ask) => {
+                self.new_tab = web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
+                send(Method::Post, ask.query(), None, None, self.inbox.clone(), ctx.clone(), |_, _, body| {
+                    let v: Json = serde_json::from_slice(&body).unwrap_or_default();
+                    Reply::NewMade(Ok((v["id"].as_str().unwrap_or("").to_string(), v["name"].as_str().unwrap_or("").to_string())))
+                });
+            }
+            EditorOut::Nothing => {}
+        }
+        self.new_popup = Some(n);
+    }
+
+    /// `api/new` answered: the tab opened on Create goes to the new file; a failure closes it and
+    /// shows the words in the popup (name, place and template kept).
+    fn new_made(&mut self, app: &mut SheetApp, made: Result<(String, String), String>) {
+        let tab = self.new_tab.take();
+        match made {
+            Ok((id, name)) => {
+                self.new_popup = None;
+                match tab {
+                    Some(t) => {
+                        let _ = t.location().set_href(&page_url(&id));
+                    }
+                    None => {
+                        app.message = Some((
+                            "Made your spreadsheet".into(),
+                            format!(
+                                "The browser blocked the new tab. “{}” is saved: open it from File › Open, or allow pop-ups for this site.",
+                                stem(&name)
+                            ),
+                        ))
+                    }
+                }
+            }
+            Err(words) => {
+                if let Some(t) = tab {
+                    let _ = t.close();
+                }
+                if let Some(n) = self.new_popup.as_mut() {
+                    n.failed(&words);
+                }
+            }
+        }
+    }
+}
+
+/// 16 random hex digits: one New popup's token (kept across retries, so a retry makes no second file).
+fn new_token() -> String {
+    format!("{:08x}{:08x}", (js_sys::Math::random() * 4_294_967_296.0) as u32, (js_sys::Math::random() * 4_294_967_296.0) as u32)
 }
 
 impl Files {

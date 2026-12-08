@@ -11,6 +11,8 @@ publish = false
 # No egui and no app code: colours are plain 0xRRGGBB numbers, so Sheets (this workspace), Docs and
 # Slides (by path) can all use it whatever egui build they link. Each app turns them into Color32.
 [dependencies]
+# The editors' New popup (card 293) offers the real template list.
+starbase-templates = { path = "../templates" }
 egui = { workspace = true, optional = true }
 # The New popup's template pictures (card 293 step 7): small PNGs decoded once.
 png = { version = "0.18", optional = true }
@@ -43,5 +45,3 @@ egui_kittest = "0.37"
 # The switcher panel draws the apps' SVG logos: the harness installs the same loaders the apps do.
 egui_extras = { version = "0.37", default-features = false, features = ["svg"] }
 egui = { workspace = true, features = ["default_fonts"] }
-# The New popup tests (card 293) offer the real template list.
-starbase-templates = { path = "../templates" }
