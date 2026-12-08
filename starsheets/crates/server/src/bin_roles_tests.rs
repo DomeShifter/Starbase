@@ -491,3 +491,78 @@ async fn a_batch_put_back_keeps_the_mark_of_an_item_still_copying() {
     let recs = store.test_bin_records();
     assert!(!recs.contains_key("ann/Old.txt") && !recs.contains_key("ann/New.txt"), "{recs:?}");
 }
+
+/// Data review 2d98d652 (scratch, not pushed): an editor's batch put-back through the real router
+/// shows no owner path; the owner's replies keep the real paths.
+#[tokio::test]
+async fn review_editor_batch_restore_hides_owner_path_owner_keeps_real() {
+    let w = world().await;
+    let shared = format!("ann/{MARK}/Shared");
+    let a = w.upload(&w.ann, &shared, "A.txt", b"a").await;
+    let b = w.upload(&w.ann, &shared, "B.txt", b"b").await;
+    let c = w.upload(&w.ann, &shared, "C.txt", b"c").await;
+    let ra = bin_it(&w, &w.ben, &a).await;
+    let rb = bin_it(&w, &w.ben, &b).await;
+    let rc = bin_it(&w, &w.ann, &c).await;
+    assert!(!ra.to_string().contains(MARK) && !rb.to_string().contains(MARK), "{ra} {rb}");
+    assert_eq!(rc["original"], json!(format!("{shared}/C.txt")), "{rc}");
+    let own = w.go(&w.ann, "GET", "/api/bin").await;
+    for r in own.json.as_array().unwrap() {
+        let n = r["name"].as_str().unwrap();
+        assert_eq!(r["original"], json!(format!("{shared}/{n}")), "owner listing: {}", own.json);
+    }
+    let names = json!([ra["bin"], rb["bin"]]);
+    let r = post(&w.app, &w.ip, "/api/bin/batch?space=ann", &w.ben, json!({"op": "restore", "names": names})).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_hidden(&r, MARK, "editor batch restore");
+    assert_hidden(&r, "ann/", "editor batch restore");
+    for (x, n) in r.json["results"].as_array().unwrap().iter().zip(["A.txt", "B.txt"]) {
+        let p = x["path"].as_str().unwrap_or_default();
+        assert!(x["ok"] == json!(true) && p.starts_with('~') && p.ends_with(&format!("/Shared/{n}")), "{}", r.json);
+    }
+    assert!(w.app.store.full(&format!("{shared}/A.txt")).is_file() && w.app.store.full(&format!("{shared}/B.txt")).is_file());
+    let r = post(&w.app, &w.ip, "/api/bin/batch", &w.ann, json!({"op": "restore", "names": [rc["bin"]]})).await;
+    assert_eq!(r.json["results"][0]["path"], json!(format!("{shared}/C.txt")), "owner batch: {}", r.json);
+    let ra2 = bin_it(&w, &w.ben, &a).await;
+    let r = w.go(&w.ann, "POST", &format!("/api/bin/restore?name={}", enc(ra2["bin"].as_str().unwrap()))).await;
+    assert_eq!((r.status, r.json["path"].clone()), (200, json!(format!("{shared}/A.txt"))), "owner single: {}", r.json);
+}
+
+/// B1 (data review 2d98d652): the server owner works in a Bin inside another account's linked server
+/// folder, in a subfolder Ann shared with them. No reply (delete, Bin listing, put-back) shows Ann's
+/// folders above that subfolder: the old `shown_folder` rule holds for the owner too.
+#[tokio::test]
+async fn the_owner_in_anns_linked_folder_never_sees_the_folders_above_the_shared_one() {
+    let w = world().await;
+    let linked = format!("ann/starbase-mounts/{MARK}");
+    let photos = format!("{linked}/Photos");
+    w.app.store.root.join(&photos);
+    std::fs::create_dir_all(w.app.store.full(&photos)).unwrap();
+    let ann = crate::auth::users(&w.app.store).into_iter().find(|u| u.username == "ann").unwrap();
+    let key = crate::mounts::account_key(&w.app.store, &ann).unwrap();
+    w.app.store.save_json(&w.app.store.meta().join("mounts.json"), &json!({ key: { "zz": linked } })).unwrap();
+    crate::mounts::fake_mount(&w.app.store, &linked);
+    let _ = w.go(&w.ann, "GET", &format!("/api/files?folder={}", enc(&linked))).await;
+    let g = post(&w.app, &w.ip, &format!("/api/folders/sharing?path={}", enc(&photos)), &w.ann, json!({"people": {"boss": "edit"}})).await;
+    assert_eq!(g.status, 200, "share inside the linked folder: {}", g.json);
+
+    let id = w.upload(&w.boss, &photos, "Pic.txt", b"pic").await;
+    let r = w.go(&w.boss, "DELETE", &format!("/api/files/{id}")).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    let reply = Got { status: r.status, headers: r.headers.clone(), json: r.json.clone(), bytes: r.bytes.clone() };
+    for what in [MARK, "starbase-mounts", "ann/"] {
+        assert_hidden(&reply, what, "owner delete reply");
+    }
+    let l = w.go(&w.boss, "GET", "/api/bin?space=ann").await;
+    assert_eq!(names(&l), ["Pic.txt"], "{}", l.json);
+    for what in [MARK, "starbase-mounts", "ann/"] {
+        assert_hidden(&l, what, "owner Bin listing");
+    }
+    let undo = format!("/api/bin/restore?space=ann&name=Pic.txt&expect={}&exact=1", enc(r.json["original"].as_str().unwrap()));
+    let back = w.go(&w.boss, "POST", &undo).await;
+    assert_eq!(back.status, 200, "{}", back.json);
+    for what in [MARK, "starbase-mounts", "ann/"] {
+        assert_hidden(&back, what, "owner restore reply");
+    }
+    assert!(w.app.store.full(&format!("{photos}/Pic.txt")).exists(), "the file is back");
+}
