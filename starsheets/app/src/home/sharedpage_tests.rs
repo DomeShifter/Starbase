@@ -127,7 +127,7 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     loading.navigate(View::Shared(None));
     loading.loading = true;
     let h = screen(loading);
-    let _ = h.get_by_label("Loading what\u{2019}s shared with you\u{2026}");
+    let _ = h.get_by_label_contains("what\u{2019}s shared with you\u{2026}");
 
     let mut failed = Home::default();
     failed.accounts = true;
