@@ -2,8 +2,8 @@
 //! (FOLDERS and FILES, an item count, loading / empty / unavailable / list). Drive's old
 //! "Shared with me" view row is gone; every old way in lands on the page.
 
-use super::*;
 use super::sidebar::key_drive_view;
+use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
 
