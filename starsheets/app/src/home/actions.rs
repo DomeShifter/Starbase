@@ -689,7 +689,8 @@ impl Home {
             }
             history::Act::Upload => {
                 let (store, inbox, ctx2, id2) = (self.store.clone(), self.inbox.clone(), ctx.clone(), id.to_string());
-                self.store.pick_files(Box::new(move |_, bytes| {
+                // A new version is not a resumable upload: the date is not used (and kept nowhere).
+                self.store.pick_files(Box::new(move |_, bytes, _modified| {
                     let (s, i, c, d) = (store.clone(), inbox.clone(), ctx2.clone(), id2.clone());
                     // Uploading a new version is a deliberate replace: `*` says so to the server.
                     call_any_if(&store, &inbox, &ctx2, Method::Put, format!("api/files/{id2}"), Some(bytes), Some("*".into()), move |r| match r {

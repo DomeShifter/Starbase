@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gridcraft_engine::Session;
-use gridcraft_ui_egui::{Inbox, Services, SheetApp};
+use gridcraft_ui_egui::{Services, SheetApp};
 
 use crate::localstore::{OnDisk, Saved, launch, stem_of};
 use crate::store::{has_data, is_doc, xlsx};
@@ -757,7 +757,8 @@ impl LocalFiles {
 /// The desktop window: the home screen (Starbase Drive) or a spreadsheet, framed as on the web.
 struct NativeShell {
     app: SheetApp,
-    inbox: Inbox,
+    /// Files dropped on the home screen, each with its own date (card 193 S4 data review 3).
+    drops: crate::home::Drops,
     home: Option<crate::home::Home>,
     files: LocalFiles,
     title: String,
@@ -787,7 +788,7 @@ impl NativeShell {
     fn new(app: SheetApp, home: Option<crate::home::Home>, files: LocalFiles) -> NativeShell {
         NativeShell {
             app,
-            inbox: Inbox::default(),
+            drops: Default::default(),
             home,
             files,
             title: String::new(),
@@ -862,9 +863,9 @@ impl eframe::App for NativeShell {
         }
         if let Some(home) = &mut self.home {
             home.logic(ctx);
-            let dropped: Vec<(String, Vec<u8>)> = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
-            for (name, bytes) in dropped {
-                home.upload(ctx, name, bytes);
+            let dropped = std::mem::take(&mut *self.drops.lock().unwrap_or_else(|e| e.into_inner()));
+            for (name, bytes, modified) in dropped {
+                home.upload(ctx, name, bytes, modified);
             }
             crate::house::keep(ctx);
             return;
@@ -890,7 +891,8 @@ impl eframe::App for NativeShell {
             if self.home.is_some() {
                 if let Ok(bytes) = std::fs::read(&p) {
                     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.inbox.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes));
+                    let modified = crate::localstore::modified_of(&p);
+                    self.drops.lock().unwrap_or_else(|e| e.into_inner()).push((name, bytes, modified));
                 }
                 continue;
             }

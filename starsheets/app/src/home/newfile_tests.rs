@@ -56,7 +56,7 @@ impl Store for Fake {
     fn start_new(&self) -> Option<String> {
         crate::store::param(self.search, "new")
     }
-    fn pick_files(&self, _: Box<dyn Fn(String, Vec<u8>)>) {}
+    fn pick_files(&self, _: crate::store::GotFile) {}
     fn download(&self, _: &str, _: &[u8]) -> Result<(), String> {
         Ok(())
     }
