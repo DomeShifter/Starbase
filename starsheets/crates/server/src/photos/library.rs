@@ -507,21 +507,7 @@ fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
     if desc {
         all.reverse();
     }
-    let mut jpegs: HashMap<(String, String), usize> = HashMap::new();
-    for (i, p) in all.iter().enumerate() {
-        if &*p.media == "image/jpeg" {
-            jpegs.entry(p.stem()).or_insert(i);
-        }
-    }
-    let mut stacks: HashMap<usize, Vec<&str>> = HashMap::new();
-    let mut hidden = HashSet::new();
-    for (i, p) in all.iter().enumerate() {
-        let Some(f) = p.stack_file.as_deref() else { continue };
-        if let Some(&j) = jpegs.get(&p.stem()) {
-            stacks.entry(j).or_default().push(f);
-            hidden.insert(i);
-        }
-    }
+    let (stacks, hidden) = stacked(&all);
     let mut out = String::with_capacity(e.pics.values().map(|p| p.json.len() + 1).sum::<usize>() + 2);
     out.push('[');
     let mut n = 0;
@@ -546,6 +532,27 @@ fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
     }
     out.push(']');
     (out, n)
+}
+
+/// Which pictures ride on a JPEG as a stack: (JPEG's index -> its RAW files' text, the RAW files'
+/// indexes, which leave the list).
+fn stacked<'a>(all: &[&'a Pic]) -> (HashMap<usize, Vec<&'a str>>, HashSet<usize>) {
+    let mut jpegs: HashMap<(String, String), usize> = HashMap::new();
+    for (i, p) in all.iter().enumerate() {
+        if &*p.media == "image/jpeg" {
+            jpegs.entry(p.stem()).or_insert(i);
+        }
+    }
+    let mut stacks: HashMap<usize, Vec<&str>> = HashMap::new();
+    let mut hidden = HashSet::new();
+    for (i, p) in all.iter().enumerate() {
+        let Some(f) = p.stack_file.as_deref() else { continue };
+        if let Some(&j) = jpegs.get(&p.stem()) {
+            stacks.entry(j).or_default().push(f);
+            hidden.insert(i);
+        }
+    }
+    (stacks, hidden)
 }
 
 fn gen_of(e: &Entry) -> String {
@@ -664,11 +671,14 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let e = slot.lock().unwrap_or_else(|e| e.into_inner());
         let mut folders: HashMap<String, u64> = HashMap::new();
         let mut fav = 0u64;
-        for p in e.pics.values() {
+        // The numbers are the list's rows: a RAW stacked on its JPEG is not counted twice.
+        let all: Vec<&Pic> = e.pics.values().collect();
+        let (_, hidden) = stacked(&all);
+        for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
             *folders.entry(p.folder.to_string()).or_default() += 1;
             fav += u64::from(p.starred);
         }
-        Some(json!({"folders": folders, "favourites": fav, "total": e.pics.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
+        Some(json!({"folders": folders, "favourites": fav, "total": all.len() - hidden.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
     })
     .await;
     match got {

@@ -5666,6 +5666,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&app.store.root);
     }
 
+    /// Card 314: through the real router, the list of unfinished uploads leaves out a part another
+    /// tab is still sending; Cancel from that tab is refused.
+    #[tokio::test]
+    async fn the_waiting_list_hides_another_tabs_live_upload() {
+        let (app, ip, boss) = owned().await;
+        let r = send(&app, &ip, "POST", "/api/files/uploads?folder=boss&name=h.bin&size=4&key=k&tab=A", &boss, &[], vec![]).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let up = r.json["upload"].as_str().unwrap().to_string();
+        let r = send(&app, &ip, "PUT", &format!("/api/files/uploads/{up}?offset=0&tab=A"), &boss, &[], b"ab".to_vec()).await;
+        assert_eq!(r.status, 200, "{}", r.json);
+        let n = |tab: &str| {
+            let app = app.clone();
+            let (ip, boss, uri) = (ip.clone(), boss.clone(), format!("/api/files/uploads?tab={tab}"));
+            async move { send(&app, &ip, "GET", &uri, &boss, &[], vec![]).await.json["uploads"].as_array().unwrap().len() }
+        };
+        assert_eq!(n("B").await, 0);
+        assert_eq!(n("A").await, 1);
+        let r = send(&app, &ip, "DELETE", &format!("/api/files/uploads/{up}?tab=B"), &boss, &[], vec![]).await;
+        assert_ne!(r.status, 200, "{}", r.json);
+        assert_eq!(n("A").await, 1);
+        let _ = std::fs::remove_dir_all(&app.store.root);
+    }
+
     /// Card 189: many files to the Bin as one job, through the real router as a non-owner. Ann's
     /// Card 189: a big Bin job runs in chunks with the store lock let go in between, so other
     /// requests (here: the file list) still answer quickly while it runs.
