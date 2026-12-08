@@ -890,3 +890,27 @@ fn a_difference_in_the_middle_or_last_range_starts_again() {
         let _ = fs::remove_dir_all(dir);
     }
 }
+
+/// Card 314: the list of unfinished uploads leaves out a part another tab is still sending (its
+/// lease), shows it once the lease has lapsed, and Cancel on a held part is refused.
+#[test]
+fn the_waiting_list_leaves_out_a_part_another_tab_is_sending() {
+    let (dir, store) = store();
+    let bytes = data(3_000);
+    let id = json(start_tab(&store, "t1", 3_000))["upload"].as_str().unwrap().to_string();
+    assert_eq!(code(&put_tab(&store, "t1", &id, 0, &bytes[..1_000], false)), 200);
+    let list = |tab: &str| json(store.route("GET", &path(&["files", "uploads"]), &tab_q(tab, &[]), None, b""))["uploads"].as_array().unwrap().len();
+    // Tab B: not shown, and Cancel is refused (the part stays).
+    assert_eq!(list("t2"), 0);
+    assert_eq!(code(&store.route("DELETE", &path(&["files", "uploads", &id]), &tab_q("t2", &[]), None, b"")), 423);
+    assert!(store.upload_record(&id).is_some());
+    // Tab A itself still sees its own.
+    assert_eq!(list("t1"), 1);
+    // After A's lease lapses it is shown to B.
+    let rec = record_of(&store, &id);
+    let mut v: Value = serde_json::from_slice(&fs::read(&rec).unwrap()).unwrap();
+    v["seen"] = json!(0);
+    fs::write(&rec, v.to_string()).unwrap();
+    assert_eq!(list("t2"), 1);
+    let _ = fs::remove_dir_all(dir);
+}
