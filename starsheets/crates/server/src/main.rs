@@ -5820,6 +5820,8 @@ mod tests {
 }
 
 #[cfg(test)]
+mod notes_bin_items_tests;
+#[cfg(test)]
 mod notes_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
