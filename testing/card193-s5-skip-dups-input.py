@@ -66,7 +66,7 @@ def run(b, base):
         fc.value.set_files(copies + new)
         ok = s.wait_text("Skip them", secs=40) and "Upload anyway" in tg(s)
         s.shot(f"c193-{b}-card")
-        check(ok, f"{b}: the card offers "Skip them" and "Upload anyway" (text itself read from the shot)")
+        check(ok, f"{b}: the card offers Skip them and Upload anyway (text itself read from the shot)")
         before = s.ctx.request.get(s.base + "/api/photos?folder=" + folder).json()
         n_before = len(before.get("photos", before.get("items", []))) if isinstance(before, dict) else -1
         check(n_before in (2, -1), f"{b}: nothing of the duplicates was saved before the click (library still 2: {n_before})")
