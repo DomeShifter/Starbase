@@ -875,8 +875,12 @@ impl Notes {
         if let Some(r) = out.dialog {
             house::target(ctx, "share:dialog", r);
         }
-        for (u, tick, _) in &out.rows {
+        for (u, tick, menu) in &out.rows {
             house::target(ctx, &format!("share: tick {u}"), *tick);
+            house::target(ctx, &format!("share: role {u}"), *menu);
+        }
+        for (u, w, r) in &out.options {
+            house::target(ctx, &format!("share: option {u} {w}"), *r);
         }
         if s.dialog.loaded
             && let Some(r) = out.buttons.get(1)
