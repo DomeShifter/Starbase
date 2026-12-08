@@ -5,6 +5,7 @@
 use super::*;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
+use super::sidebar::key_drive_view;
 
 /// Bob: his own space, one folder Sam shared with him and one file Ada shared on its own.
 fn bob() -> Home {
