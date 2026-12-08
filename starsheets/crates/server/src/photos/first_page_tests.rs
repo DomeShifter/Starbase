@@ -187,3 +187,43 @@ async fn a_bad_first_is_refused() {
     service(&app.store).unwrap().stop();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A person given a shared folder: `first` and `total` cover only what they can see there, the same
+/// rows as the reply without `first`, and nothing of the owner's other folders (card 312 review #9).
+#[tokio::test]
+async fn a_person_given_a_shared_folder_gets_total_for_what_they_can_see() {
+    use crate::sharing::{self, Item};
+    let (app, root, _) = app_with_pictures("first-shared").await;
+    settled(&app, "ann", 9).await;
+    let other = app.store.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Other").unwrap().0.clone();
+    sharing::update(&app.store, Item::Folder(&other), "ann/Other", &json!({"people": {"carol": "view"}}), sharing::Role::Owner).unwrap();
+    let t = Instant::now();
+    let plain = loop {
+        let g = get(&app, "/api/photos?all=1", Some("carol"), &[]).await;
+        if g.status == 200 && g.json.to_string().contains("o1.jpg") {
+            break g;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "shared picture never listed: {}", g.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let n = ids(&plain).len();
+    assert!(n >= 1, "{}", plain.json);
+    for first in [1, 200] {
+        let g = get(&app, &format!("/api/photos?all=1&first={first}"), Some("carol"), &[]).await;
+        assert_eq!(g.status, 200, "{}", g.json);
+        assert_eq!(g.json["total"], n, "total is what she sees, not Ann's whole library: {}", g.json);
+        assert_eq!(ids(&g), ids(&plain)[..first.min(n)], "first={first}");
+        let text = g.json.to_string();
+        for hidden in ["ann/Trip", "p01.jpg", "p04.cr2", "bob/Priv", "b1.jpg"] {
+            assert!(!text.contains(hidden), "first={first} leaks {hidden}: {text}");
+        }
+        for p in g.json["photos"].as_array().unwrap() {
+            assert!(!p["folder"].as_str().unwrap_or("").starts_with("ann/Trip"), "{p}");
+        }
+    }
+    // Her own pictures were never the owner's: the owner's total is unchanged by the share.
+    let a = get(&app, "/api/photos?all=1&first=1", Some("ann"), &[]).await;
+    assert_eq!(a.json["total"], 9, "{}", a.json);
+    service(&app.store).unwrap().stop();
+    let _ = std::fs::remove_dir_all(&root);
+}

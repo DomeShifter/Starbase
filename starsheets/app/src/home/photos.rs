@@ -1310,7 +1310,8 @@ impl PhotoMode {
                                     self.anchor = self.top_left();
                                 }
                                 // The open picture stays open by id when the whole list lands.
-                                let open = self.viewer.as_ref().and_then(|w| w.order.get(w.pos).and_then(|&i| self.pics.get(i)).map(|p| p.id.clone()));
+                                let open =
+                                    self.viewer.as_ref().and_then(|w| w.order.get(w.pos).and_then(|&i| self.pics.get(i)).map(|p| p.id.clone()));
                                 self.partial = false;
                                 self.take_list(&v);
                                 if was_partial {

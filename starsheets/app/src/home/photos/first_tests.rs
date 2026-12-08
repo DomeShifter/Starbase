@@ -199,3 +199,42 @@ fn the_top_left_tile_stays_put_when_the_whole_list_lands() {
     assert!((delta2 - delta).abs() < 2.0, "same place: {delta} -> {delta2}");
     assert!(r.pm.pics.iter().all(|p| p.id != "p0003"), "the deleted picture is gone");
 }
+
+/// Review #6: Select all while only the first page is shown selects the WHOLE list once it lands.
+#[test]
+fn select_all_during_the_first_page_selects_the_full_set_when_the_list_lands() {
+    let mut r = Rig::new();
+    r.pm.shell.scope = shell::Scope::Folder;
+    r.pm.list(&r.ctx.clone(), &r.store, "ann/Trip");
+    r.held.answer(0, 200, &page(rows(0..200), 450, true));
+    r.frame();
+    assert!(r.pm.partial);
+    r.pm.select_all();
+    assert!(r.pm.alb.selected.is_empty(), "not a half answer: only 200 of 450 are here");
+    assert!(r.pm.select_all_pending);
+    r.held.answer(1, 200, &page(rows(0..450), 450, false));
+    r.frame();
+    assert_eq!(r.pm.alb.selected.len(), 450, "the full set");
+    assert!(!r.pm.select_all_pending);
+}
+
+/// Review #7: the open viewer stays on the same picture (by id) when the whole list replaces the
+/// first page, even though a picture above it was deleted in between.
+#[test]
+fn the_open_viewer_stays_on_the_same_picture_when_the_whole_list_lands() {
+    let mut r = Rig::new();
+    r.pm.shell.scope = shell::Scope::Folder;
+    r.pm.list(&r.ctx.clone(), &r.store, "ann/Trip");
+    r.held.answer(0, 200, &page(rows(0..200), 450, true));
+    r.frame();
+    let at = r.pm.pics.iter().position(|p| p.id == "p0007").unwrap();
+    r.pm.viewer = Some(Viewer::new(at, r.pm.pics.len()));
+    let shown = |r: &Rig| r.pm.viewer.as_ref().and_then(|w| w.order.get(w.pos).and_then(|&i| r.pm.pics.get(i)).map(|p| p.id.clone()));
+    assert_eq!(shown(&r).as_deref(), Some("p0007"));
+    let mut all = rows(0..450);
+    all.retain(|p| p["id"] != "p0003");
+    r.held.answer(1, 200, &page(all, 450, false));
+    r.frame();
+    assert_eq!(r.pm.pics.len(), 449);
+    assert_eq!(shown(&r).as_deref(), Some("p0007"), "same picture, new place in the list");
+}
