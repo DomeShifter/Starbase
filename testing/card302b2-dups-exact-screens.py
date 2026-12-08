@@ -311,7 +311,12 @@ def main():
 
         # 5. one Undo restores everything
         check(wait(lambda: "message:undo" in targets(p), 10) is not None, f"{b}: the bar offers one Undo")
-        check(click_t(p, "message:undo"), f"{b}: clicked Undo")
+        try:
+            with p.expect_response(lambda r: "duplicates/undomany" in r.url, timeout=15000) as ru:
+                check(click_t(p, "message:undo"), f"{b}: clicked Undo")
+            print(f"undomany reply: HTTP {ru.value.status} {ru.value.text()[:300]}", flush=True)
+        except Exception as e:
+            print(f"undomany: NO request seen after the click ({type(e).__name__})", flush=True)
         everyone = wait(lambda: len(in_library(s, every)) == len(every), 30)
         check(bool(everyone), f"{b}: one Undo: all {len(every)} copies are back ({len(in_library(s, every))})")
         check(len(listing(s)[0]) >= n - 1, f"{b}: the groups are listed again ({len(listing(s)[0])} vs {n})")
