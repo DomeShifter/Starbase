@@ -1439,7 +1439,7 @@ mod tests {
     fn an_unregistered_link_is_clickable_by_its_label() {
         let mut b = UploadBatch::default();
         for i in 0..3 {
-            b.add("ann/Trip", format!("p{i}.jpg"), vec![0; 10], true);
+            b.add("ann/Trip", format!("p{i}.jpg"), vec![0; 10], 0, true);
         }
         let mut h = harness(b);
         crate::label_targets::install(&h.ctx);
