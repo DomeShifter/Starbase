@@ -352,6 +352,8 @@ impl PhotoMode {
                 let galley = one_line(w);
                 let at = egui::Rect::from_min_size(egui::pos2(x, tick_row.top() + 22.0), galley.size());
                 house::target(&ctx, &format!("{pre}:note:{gi}:{pi}"), at);
+                // Named, so a test (and a reader) finds why the copy stays ("Left: starred").
+                ui.interact(at, id("note"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, w));
                 painter.galley(at.min, galley, theme::text_dim());
             }
         } else if let Some(w) = &p.why_not {
@@ -359,6 +361,7 @@ impl PhotoMode {
             let galley = one_line(w);
             let at = egui::Rect::from_min_size(egui::pos2(x, tick_row.top() + (22.0 - galley.size().y) / 2.0), galley.size());
             house::target(&ctx, &format!("{pre}:note:{gi}:{pi}"), at);
+            ui.interact(at, id("note"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, w));
             painter.galley(at.min, galley, theme::text_dim());
         }
         let ui = &mut ui.new_child(left(link_row));

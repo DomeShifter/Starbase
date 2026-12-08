@@ -834,10 +834,11 @@ mod tests {
 
     fn page_with(photos: Json, hidden: Json) -> PhotoMode {
         let mut p = base(0);
+        let n = hidden.as_array().map_or(0, Vec::len);
         p.dups.take(
             ALL,
             &serde_json::json!({"enabled": true, "wasted": 2000, "offset": 0, "total": 1, "groups": [{"key": "h1", "wasted": 2000, "photos": photos}],
-                "hidden": hidden, "hidden_total": hidden.as_array().map_or(0, Vec::len)}),
+                "hidden": hidden, "hidden_total": n}),
         );
         p
     }
