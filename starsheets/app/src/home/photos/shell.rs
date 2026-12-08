@@ -1296,7 +1296,7 @@ mod tests {
         // The folder opens in the Library and its row is the highlighted one.
         click(&mut h, "photos:tree:row:h:shared");
         click(&mut h, "photos:tree:row:s:sam/Holiday 2024");
-        assert_eq!(h.state().photos.ftree.selected.as_deref(), Some("s:sam/Holiday 2024"));
+        assert_eq!(h.state().photo_nav.photos_folder.as_deref(), Some("sam/Holiday 2024"), "the path, without the s: prefix");
         assert!(h.state().photos.ftree.node("h:shared").is_some_and(|n| n.parent.is_none()));
     }
 
