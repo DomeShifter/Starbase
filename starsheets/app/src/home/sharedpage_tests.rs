@@ -64,8 +64,9 @@ fn kittest_card316_s2_heading_opens_the_page_and_the_view_row_is_gone() {
     assert_eq!(h.state().ftree.selected.as_deref(), Some("h:shared"), "the heading is highlighted");
     let _ = h.get_by_label("FOLDERS");
     let _ = h.get_by_label("FILES");
-    let _ = h.get_by_label("Reports");
-    assert!(y(&h, "Budget.csv") > y(&h, "FILES"), "Budget.csv sits under FILES");
+    let ty = |k: &str| house::targets(&h.ctx).get(k).unwrap_or_else(|| panic!("missing {k}"))[1].as_f64().unwrap();
+    assert!(ty("item:Reports") > y(&h, "FOLDERS") as f64 && ty("item:Reports") < y(&h, "FILES") as f64, "Reports sits under FOLDERS");
+    assert!(ty("item:Budget.csv") > y(&h, "FILES") as f64, "Budget.csv sits under FILES");
     assert!(y(&h, "FILES") > y(&h, "FOLDERS"));
 }
 
@@ -89,7 +90,7 @@ fn kittest_card316_s2_every_old_way_in_lands_on_the_page() {
     // A Drive with no space of its own starts on it.
     let mut only = Home::default();
     only.take_list(json!({
-        "space": "", "admin": false, "files": [], "folders": ["sam/Reports"],
+        "space": "bob", "admin": false, "my_files_library": null, "files": [], "folders": ["sam/Reports"],
         "shared": {"folders": ["sam/Reports"], "files": [], "roles": {"sam/Reports": "view"}},
     }));
     assert_eq!(only.view, Some(View::Shared(None)), "start without My files");
@@ -120,7 +121,9 @@ fn kittest_card316_s2_empty_loading_and_unavailable_states() {
     let h = screen(empty);
     let _ = h.get_by_label("Nothing is shared with you yet");
 
-    let mut loading = bob();
+    let mut loading = Home::default();
+    loading.accounts = true;
+    loading.space = "bob".into();
     loading.navigate(View::Shared(None));
     loading.loading = true;
     let h = screen(loading);
