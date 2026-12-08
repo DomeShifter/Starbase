@@ -674,6 +674,8 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let got = tokio::task::spawn_blocking(move || {
         let svc = service(&a.store)?;
         let _ = answer(&a, &svc, me.as_ref(), stars, "taken", false, None);
+        // Counted before the kept list is locked (it takes the store lock itself).
+        let shared = shared_counts(&a, &svc, me.as_ref());
         let slot = kept().get(&key_of(&svc, me.as_ref())).cloned()?;
         let e = slot.lock().unwrap_or_else(|e| e.into_inner());
         let mut folders: HashMap<String, u64> = HashMap::new();
@@ -685,9 +687,8 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
             *folders.entry(p.folder.to_string()).or_default() += 1;
             fav += u64::from(p.starred);
         }
-        drop(e);
         // Folders shared with me: their own rows count them, the total (All photos) does not.
-        for (f, n) in shared_counts(&a, &svc, me.as_ref()) {
+        for (f, n) in shared {
             *folders.entry(f).or_default() += n;
         }
         Some(json!({"folders": folders, "favourites": fav, "total": all.len() - hidden.len(), "gen": gen_of(&e), "waiting": waiting(&svc)}))
