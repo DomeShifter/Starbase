@@ -1587,6 +1587,61 @@ mod tests {
         assert_eq!(n.version, "v2");
     }
 
+    /// Card 311 D (silent loss): a change made while a save is in flight is not marked saved by that save's answer.
+    #[test]
+    fn card311d_a_second_change_during_a_save_is_sent_next() {
+        use crate::home::notes::state::Response;
+        let mut n = Notes { writable: true, id: "a1".into(), book: Some(book::Notebook::default()), ..Notes::default() };
+        n.book.as_mut().unwrap().add("n1", "First", "one", "2026-01-01T00:00:00Z");
+        n.dirty = true;
+        let first = n.begin_save().expect("bytes to send");
+        n.pending = true;
+        // A second change while the first save is still in flight.
+        n.book.as_mut().unwrap().add("n2", "Second", "two", "2026-01-01T00:00:01Z");
+        n.dirty = true;
+        n.take_answers(vec![("a1".to_string(), Response::Saved("v2".into()))]);
+        assert!(!n.pending && n.dirty, "the first save's answer must not mark the second change saved");
+        assert_eq!(n.version, "v2");
+        // The next tick (dirty and not pending) sends the whole notebook, second change included.
+        let second = n.begin_save().expect("bytes to send");
+        assert_ne!(first, second);
+        assert!(String::from_utf8_lossy(&second).contains("Second"));
+        n.pending = true;
+        n.take_answers(vec![("a1".to_string(), Response::Saved("v3".into()))]);
+        assert!(!n.pending && !n.dirty, "nothing changed since the second save: now saved");
+    }
+
+    /// Card 311 D: a change that is typed and undone while saving leaves nothing to send; a failed save keeps it dirty.
+    #[test]
+    fn card311d_unchanged_during_a_save_is_clean_and_a_failed_save_stays_dirty() {
+        use crate::home::notes::state::Response;
+        let mut n = Notes { writable: true, id: "a1".into(), book: Some(book::Notebook::default()), ..Notes::default() };
+        n.dirty = true;
+        n.begin_save();
+        n.pending = true;
+        n.take_answers(vec![("a1".to_string(), Response::Saved("v2".into()))]);
+        assert!(!n.dirty, "nothing changed while saving");
+        n.dirty = true;
+        n.begin_save();
+        n.pending = true;
+        n.take_answers(vec![("a1".to_string(), Response::Failed("no".into()))]);
+        assert!(n.dirty && !n.pending && n.error.is_some() && n.sent.is_none());
+    }
+
+    /// Card 311 D (the delete path): deleting the open notebook drops its unsaved state; a late save answer cannot revive it.
+    #[test]
+    fn card311d_deleting_the_notebook_drops_a_save_in_flight() {
+        use crate::home::notes::state::Response;
+        let mut n = Notes { writable: true, id: "a1".into(), book: Some(book::Notebook::default()), ..Notes::default() };
+        n.dirty = true;
+        n.begin_save();
+        n.pending = true;
+        n.reply("delete", 200, &serde_json::json!({ "ok": true, "bin": "k9" }));
+        assert!(!n.dirty && n.book.is_none() && n.sent.is_none());
+        n.take_answers(vec![("a1".to_string(), Response::Saved("v2".into()))]);
+        assert!(!n.dirty, "a late answer for the deleted notebook is dropped");
+    }
+
     /// Review round 2 (10): no "Empty Notes Bin" while the Bin can't be reached (the rows are an old list).
     #[test]
     fn card311_empty_notes_bin_is_hidden_when_the_bin_cannot_be_reached() {
