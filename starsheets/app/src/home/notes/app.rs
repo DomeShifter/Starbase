@@ -93,7 +93,7 @@ impl Notes {
     ) {
         self.pending = true;
         self.error = None;
-        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let response = match fetch(method, &url, bytes, version).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
@@ -104,16 +104,22 @@ impl Notes {
                 Ok((status, _, bytes)) => Err(crate::home::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
                 Err(error) => Err(error),
             };
-            inbox.borrow_mut().push_back(response.unwrap_or_else(Response::Failed));
+            inbox.borrow_mut().push_back((from, response.unwrap_or_else(Response::Failed)));
             ctx.request_repaint();
         });
     }
 
     fn accept_reply(&mut self) {
         // Several calls can be in flight at once: keep every answer, in the order they arrived.
-        let answers: Vec<Response> = self.inbox.borrow_mut().drain(..).collect();
-        for response in answers {
-            self.take_answer(response);
+        // Answers about a notebook opened before this one are dropped (see `Notes::next_book`).
+        let answers: Vec<(String, Response)> = self.inbox.borrow_mut().drain(..).collect();
+        for (from, response) in answers {
+            if let Response::Reply(what, status, value) = &response {
+                self.pending = false;
+                self.reply_from(&from, what, *status, value);
+            } else if self.answer_is_mine(&from, &response) {
+                self.take_answer(response);
+            }
         }
     }
 
@@ -138,10 +144,9 @@ impl Notes {
         }
     }
 
-    fn open(ctx: &egui::Context, row: &ShelfRow, shelf: Shelf, me: String) -> Self {
-        let writable = row.role == "owner" || row.role == "edit";
-        let mut app = Self { id: row.id.clone(), name: row.name.clone(), writable, shelf, me, ..Self::default() };
-        app.shelf.bin_open = false;
+    /// The screen for notebook `row`, taking over what belongs to Notes as a whole from `old`.
+    fn open(ctx: &egui::Context, row: &ShelfRow, old: &mut Notes) -> Self {
+        let mut app = old.next_book(row);
         app.request(ctx, Method::Get, format!("api/notes/{}", enc(&row.id)), None, None, |headers, bytes| {
             let version = headers.get("ETag").ok().flatten().ok_or("The notebook version is unavailable.")?;
             Ok(Response::Opened(Notebook::parse(&bytes)?, version.trim_matches('"').into()))
@@ -151,14 +156,14 @@ impl Notes {
 
     /// An `api/notes` call whose answer (any status) goes to [`Notes::reply`] as `what`.
     fn call(&mut self, ctx: &egui::Context, what: &'static str, method: Method, url: String, body: Option<serde_json::Value>) {
-        let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
+        let (inbox, ctx, from) = (self.inbox.clone(), ctx.clone(), self.id.clone());
         let bytes = body.map(|b| b.to_string().into_bytes());
         wasm_bindgen_futures::spawn_local(async move {
             let response = match fetch(method, &url, bytes, None).await {
                 Ok((status, _, bytes)) => Response::Reply(what, status, serde_json::from_slice(&bytes).unwrap_or_default()),
                 Err(_) => Response::Reply(what, 0, serde_json::Value::Null),
             };
-            inbox.borrow_mut().push_back(response);
+            inbox.borrow_mut().push_back((from, response));
             ctx.request_repaint();
         });
     }
@@ -453,9 +458,7 @@ impl Home {
         let leave = notes.ui(ui, photos, can_create, &books);
         // The list said which notebook to open: open it, keeping the list and the Bin.
         if let Some(row) = notes.pending_open.take() {
-            let shelf = std::mem::take(&mut notes.shelf);
-            let me = notes.me.clone();
-            let app = Notes::open(&ctx, &row, shelf, me);
+            let app = Notes::open(&ctx, &row, notes);
             set_notes_url(Some(&row.id), true);
             self.notes = Some(app);
         }
@@ -492,8 +495,7 @@ impl Home {
             return true;
         };
         let Some(row) = old.shelf.row(id).cloned().filter(ShelfRow::reachable) else { return false };
-        let (shelf, me) = (std::mem::take(&mut old.shelf), old.me.clone());
-        let app = Notes::open(ctx, &row, shelf, me);
+        let app = Notes::open(ctx, &row, old);
         set_notes_url(Some(id), push);
         self.notes = Some(app);
         true

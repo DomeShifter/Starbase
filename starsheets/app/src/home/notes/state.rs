@@ -242,7 +242,10 @@ pub(in crate::home) struct Notes {
     pub(super) dirty: bool,
     pub(super) error: Option<String>,
     pub(super) book: Option<Notebook>,
-    pub(super) inbox: Rc<RefCell<std::collections::VecDeque<Response>>>,
+    /// Answers as they arrive, each with the notebook id that was open when it was asked. Opening
+    /// another notebook keeps this inbox (`next_book`), so the list and Bin answers still in flight
+    /// land; answers about the notebook that was open before are dropped (`answer_is_mine`).
+    pub(super) inbox: Rc<RefCell<std::collections::VecDeque<(String, Response)>>>,
     /// "Notes" was picked in the app switcher: waiting for the file list to choose the notebook.
     pub(super) finding: bool,
     pub(super) draft_title: String,
@@ -300,6 +303,8 @@ pub(in crate::home) struct Notes {
     /// The Notes Bin key of the notebook deleted last (for its Undo), and the one on the bar now.
     pub(super) book_undo: Option<String>,
     pub(super) book_undo_said: Option<String>,
+    /// When the notebook Undo ends (seconds, `ctx.input(|i| i.time)`): it waits under another message until then.
+    pub(super) book_undo_until: Option<f64>,
     /// My username, for the Share window's "you".
     pub(super) me: String,
     pub(super) share: Option<ShareUi>,
@@ -317,6 +322,59 @@ impl Notes {
 
     pub(super) fn is_owner(&self) -> bool {
         self.role() == "owner"
+    }
+
+    /// The next notebook's screen (a side-menu click, the list opening one, Back / Forward). It keeps
+    /// what belongs to Notes as a whole: the list and Bin, the inbox with the answers still on their way,
+    /// what is waiting to be sent, a notebook delete's Undo and a toast. The notebook's own state starts
+    /// fresh. (Card 311 slice C: a fresh screen here dropped the Undo and the Bin answer after a delete.)
+    pub(super) fn next_book(&mut self, row: &ShelfRow) -> Notes {
+        let mut shelf = std::mem::take(&mut self.shelf);
+        shelf.bin_open = false;
+        Notes {
+            id: row.id.clone(),
+            name: row.name.clone(),
+            writable: row.role == "owner" || row.role == "edit",
+            shelf,
+            me: self.me.clone(),
+            inbox: self.inbox.clone(),
+            todo: std::mem::take(&mut self.todo),
+            last_used: self.last_used.clone(),
+            book_undo: self.book_undo.take(),
+            book_undo_said: self.book_undo_said.take(),
+            book_undo_until: self.book_undo_until.take(),
+            said: self.said.take(),
+            ..Notes::default()
+        }
+    }
+
+    /// Whether an answer asked for while notebook `from` was open still applies. List and Bin answers
+    /// (and made / restored notebooks) belong to Notes as a whole; a notebook's load, save, rename and
+    /// Share answers only to that notebook.
+    pub(super) fn answer_is_mine(&self, from: &str, response: &Response) -> bool {
+        match response {
+            Response::Reply("list" | "bin" | "forever" | "create" | "restore", ..) => true,
+            _ => from == self.id,
+        }
+    }
+
+    /// An answer from the inbox: applied, dropped when it was about another notebook, except that a
+    /// delete of a notebook no longer open still gets its Undo and the refreshed list and Bin.
+    pub(super) fn reply_from(&mut self, from: &str, what: &'static str, status: u16, v: &serde_json::Value) {
+        let response = Response::Reply(what, status, serde_json::Value::Null);
+        if self.answer_is_mine(from, &response) {
+            return self.reply(what, status, v);
+        }
+        if what == "delete"
+            && status == 200
+            && let Some(key) = v["bin"].as_str()
+        {
+            self.book_undo = Some(key.to_string());
+            self.book_undo_said = None;
+            self.book_undo_until = None;
+            self.todo.push(Todo::List);
+            self.todo.push(Todo::BinList);
+        }
     }
 
     /// An `api/notes` answer arrived (the browser side calls this; no network here, so the screens test it).
@@ -342,7 +400,7 @@ impl Notes {
                     if let Some(id) = pick {
                         self.todo.push(Todo::Open(id));
                         if asked {
-                            // One answer is kept at a time, so the Bin is asked for only after the list's answer is in.
+                            // A made or restored notebook: the Bin may have changed too.
                             self.todo.push(Todo::BinList);
                         }
                     }
@@ -374,6 +432,7 @@ impl Notes {
                     self.error = None;
                     self.book_undo = Some(key.to_string());
                     self.book_undo_said = None;
+                    self.book_undo_until = None;
                     self.book = None;
                     self.id.clear();
                     self.dirty = false;

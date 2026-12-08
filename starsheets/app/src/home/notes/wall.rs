@@ -849,17 +849,29 @@ impl Notes {
             }
             return;
         };
-        if self.book_undo_said.as_deref() != Some(key.as_str()) {
-            bar::say(ctx, "notes-book", "Notebook moved to the Notes Bin.", Some("Undo"));
-            self.book_undo_said = Some(key.clone());
-        }
-        if bar::take_action(ctx, "notes-book") {
-            self.todo.push(Todo::Restore(key));
-            self.book_undo = None;
-            self.book_undo_said = None;
-        } else if bar::current(ctx).is_none_or(|m| m.owner != "notes-book") {
-            self.book_undo = None;
-            self.book_undo_said = None;
+        // The Undo lasts its own time (8 s) until clicked or closed. Another message (a toast, the
+        // note bar) may cover it meanwhile: it comes back once that one has gone, if time is left.
+        const OWNER: &str = "notes-book";
+        const WORDS: &str = "Notebook moved to the Notes Bin.";
+        let now = ctx.input(|i| i.time);
+        let say = |n: &mut Self| {
+            bar::say(ctx, OWNER, WORDS, Some("Undo"));
+            n.book_undo_said = Some(key.clone());
+        };
+        if bar::take_action(ctx, OWNER) {
+            self.todo.push(Todo::Restore(key.clone()));
+            (self.book_undo, self.book_undo_said, self.book_undo_until) = (None, None, None);
+        } else {
+            match (self.book_undo_until, bar::current(ctx)) {
+                (None, _) => {
+                    self.book_undo_until = Some(starbase_design::ui::Message::new(now, OWNER, WORDS, Some("Undo")).until);
+                    say(self);
+                }
+                (Some(_), Some(m)) if m.owner == OWNER => {}
+                (Some(_), Some(_)) => self.book_undo_said = None,
+                (Some(until), None) if self.book_undo_said.is_none() && now < until => say(self),
+                (Some(_), None) => (self.book_undo, self.book_undo_said, self.book_undo_until) = (None, None, None),
+            }
         }
         if self.book.is_none() || !self.can_edit() {
             house::show_message(ctx);
@@ -1318,6 +1330,7 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::home::notes::state::Response;
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -1573,6 +1586,78 @@ mod tests {
         h.get_by_label("Undo").click();
         h.run_steps(3);
         assert!(h.state().todo.contains(&Todo::Restore("k9".into())), "{:?}", h.state().todo);
+    }
+
+    /// Delete a notebook while another is left: the list answer opens the other one (a new screen,
+    /// as `app.rs` swaps it), and the Bin answer comes before or after that. Either way the Undo bar
+    /// shows, the Bin counts the deleted one and Undo asks for its restore (the browser run of
+    /// 4aed0103 found Bin 0 and no Undo).
+    #[test]
+    fn card311_delete_keeps_undo_and_bin_across_the_next_notebook_opening() {
+        for bin_first in [false, true] {
+            let rows = || vec![row("a1", "Work", "owner", ""), row("b2", "Home", "owner", "")];
+            let mut n = listed(rows());
+            n.id = "a1".into();
+            n.book = Some(book::Notebook::default());
+            n.writable = true;
+            let mut h = body_of(n);
+            h.get_by_label("Notebook").click();
+            h.run();
+            h.get_by_label("Delete notebook").click();
+            h.run();
+            assert_eq!(h.state().todo, vec![Todo::Delete("a1".into())]);
+            h.state_mut().todo.clear();
+            // The calls in flight hold this inbox; each answer is tagged with the notebook open when asked.
+            let wire = h.state().inbox.clone();
+            let answer = |what: &'static str, v: serde_json::Value| (String::from("a1"), Response::Reply(what, 200, v));
+            wire.borrow_mut().push_back(answer("delete", serde_json::json!({ "ok": true, "bin": "k9" })));
+            let drain = |n: &mut Notes| {
+                let answers: Vec<_> = n.inbox.borrow_mut().drain(..).collect();
+                for (from, r) in answers {
+                    if let Response::Reply(what, status, v) = r {
+                        n.reply_from(&from, what, status, &v);
+                    }
+                }
+            };
+            drain(h.state_mut());
+            h.run_steps(2);
+            assert_eq!(h.state().todo, vec![Todo::List, Todo::BinList]);
+            h.state_mut().todo.clear();
+            let list = answer("list", serde_json::json!({ "state": "ok", "rows": [row("b2", "Home", "owner", "")] }));
+            let bin = || answer("bin", serde_json::json!({ "state": "ok", "items": [{ "key": "k9", "name": "Work", "days_left": 30 }] }));
+            if bin_first {
+                wire.borrow_mut().push_back(bin());
+            }
+            wire.borrow_mut().push_back(list);
+            drain(h.state_mut());
+            assert_eq!(h.state().todo, vec![Todo::Open("b2".into())], "the list opens the notebook left");
+            // app.rs: the Open becomes a new screen for that notebook.
+            let next = {
+                let n = h.state_mut();
+                n.todo.clear();
+                let r = n.shelf.row("b2").cloned().expect("b2 listed");
+                n.next_book(&r)
+            };
+            *h.state_mut() = next;
+            h.state_mut().book = Some(book::Notebook::default());
+            if !bin_first {
+                wire.borrow_mut().push_back(bin());
+            }
+            drain(h.state_mut());
+            h.run_steps(3);
+            assert_eq!(h.state().shelf.bin.len(), 1, "bin_first={bin_first}: the Bin counts the deleted notebook");
+            h.get_by_label("Notebook moved to the Notes Bin.");
+            // A toast in between covers the Undo; it comes back once the toast has gone.
+            house::toast(&h.ctx, "Sharing saved");
+            h.run_steps(2);
+            assert!(h.state().book_undo.is_some(), "bin_first={bin_first}: another message does not end the Undo");
+            starbase_design::ui::message_bar::clear(&h.ctx, "app");
+            h.run_steps(2);
+            h.get_by_label("Notebook moved to the Notes Bin.");
+            h.get_by_label("Undo").click();
+            h.run_steps(3);
+            assert!(h.state().todo.contains(&Todo::Restore("k9".into())), "bin_first={bin_first}: {:?}", h.state().todo);
+        }
     }
 
     /// A made (or restored) notebook is opened once the refreshed list has its row (the first browser run found it stayed on the old one).
