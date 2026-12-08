@@ -19,6 +19,8 @@ mod auth;
 mod avatar;
 mod backup;
 #[cfg(test)]
+mod bin_roles_tests;
+#[cfg(test)]
 mod binpurge_route_tests;
 mod changesource;
 mod commenting;
@@ -1848,7 +1850,28 @@ async fn gate(
                     _ => need(a.folder_role(&path), Role::Owner)?,
                 }
             }
-            (["bin" | "usage", ..], _) => {
+            // The Bin of the space named in the call (card 148 step 1; the item's space comes back
+            // with the delete, so a co-editor's Undo finds it), else the person's own. Whose Bin it is
+            // decides what they may do there (store/binroles.rs); the one rule that needs no look at
+            // the Bin is here: only the owner of a space deletes in its Bin for good.
+            (["bin", ..], _) => {
+                let space = match q.get("space").map(String::as_str) {
+                    Some(s) if !s.is_empty() => {
+                        let s = path_q(&q, "space")?;
+                        if s.is_empty() || s.contains('/') {
+                            return Err(error(400, "which bin?"));
+                        }
+                        s
+                    }
+                    _ => home.clone(),
+                };
+                let forever = m == "DELETE" || (p.get(1).map(String::as_str) == Some("batch") && json["op"] == "forget");
+                if space != home && forever {
+                    return Err(error(403, "Only its owner can delete things there for good."));
+                }
+                q.insert("space".into(), space);
+            }
+            (["usage", ..], _) => {
                 q.insert("space".into(), home.clone());
             }
             _ => {}
@@ -3245,6 +3268,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         {
             let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
             return app2.store.bin_page(&q, listing);
+        }
+        // The Delete forever / Empty Bin confirm's count and size (card 148 step 1): picked under
+        // the store lock, measured after it.
+        if p.len() == 2 && p[0] == "bin" && p[1] == "summary" && (m == "GET" || m == "POST") {
+            let listing = app2.store.bin_page_listing(&q).ok_or_else(|| store::Bad::new(400, "which bin?"))?;
+            let pick = {
+                let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
+                app2.store.bin_summary_pick(&q, &body, listing)?
+            };
+            return Ok(Reply::Json(app2.store.bin_summary_size(pick), 200));
         }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)

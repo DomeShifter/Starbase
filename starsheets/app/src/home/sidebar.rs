@@ -98,10 +98,6 @@ impl Home {
             if house::menu_row(ui, Some("starkanban"), "New Kanban board", "", true) {
                 self.new_kanban(&folder);
             }
-            #[cfg(target_arch = "wasm32")]
-            if house::menu_row(ui, Some("starnotes"), "New notebook", "", true) {
-                self.new_notebook(&folder);
-            }
         });
         self.new_open = open.is_some();
     }

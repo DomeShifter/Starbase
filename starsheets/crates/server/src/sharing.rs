@@ -501,7 +501,7 @@ impl Access {
         !me.is_empty() && crate::store::space_of(path) != me && self.role_from(self.shares_above(path).cloned(), true) > Role::None
     }
 
-    fn me(&self) -> &str {
+    pub(crate) fn me(&self) -> &str {
         self.user.as_ref().map_or("", |u| u.username.as_str())
     }
 
