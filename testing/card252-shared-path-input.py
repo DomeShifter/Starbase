@@ -41,9 +41,9 @@ with starbase_ui.Session("chromium" if os.environ.get("SBK_BROWSER", "chromium")
     u.double_click_text("item:Inner"); time.sleep(2); u.shot("inner"); check("opened Inner")
     assert "item:Inner1.csv" in (u.snapshot("targets") or {}), "Inner not opened: no Inner1.csv"
     # the owner question: bob's own file moved into ada's shared folder
-    mine = sorted(t for t in (u.snapshot("targets") or {}) if t.startswith("drive:tree:row:m:"))
-    print("MINE", mine[:5], flush=True); assert mine, "no My files tree row"
-    u.click_text(mine[0]); time.sleep(2)
+    mrows = sorted(t for t in (u.snapshot("targets") or {}) if t.startswith("drive:tree:row:m:"))
+    print("MINE", mrows[:5], flush=True); assert mrows, "no My files tree row"
+    u.click_text(mrows[0]); time.sleep(2)
     fid = None
     for f in u.snapshot("home") and []: pass
     lst = u.ctx.request.get(base + "/api/files").json()
