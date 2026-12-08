@@ -1885,3 +1885,27 @@ fn expanded_comments_show_cards_at_1280_and_1920_with_an_unanchored_comment() {
         assert!(widths.len() >= 3 && widths.iter().all(|w| *w > 100.0), "{width}: a full card for each anchored comment, {widths:?}");
     }
 }
+
+/// Card 293 S8, test 23 (Docs): File > New opens the shared New popup saving in the open file's
+/// folder with "Opens in a new tab", and the File menu has no "New from a template…".
+#[test]
+fn t23_docs_file_new_opens_the_popup_in_this_folder() {
+    fn has_template_row(items: &[crate::shell::Item]) -> bool {
+        use crate::shell::Item;
+        items.iter().any(|i| match i {
+            Item::Cmd(label, id, ..) => label.contains("template") || id.contains("template"),
+            Item::Sub(_, inner) => has_template_row(inner),
+            _ => false,
+        })
+    }
+    assert!(!crate::shell::MENUS.iter().any(|(_, items)| has_template_row(items)), "no menu row mentions templates any more");
+    let mut h = window(1280.0);
+    h.state_mut().shell.open_new("ann/Home projects", "ann");
+    steps(&mut h, 6);
+    h.get_by_label("New document");
+    h.get_by_label_contains("Home projects");
+    h.get_by_label("Opens in a new tab");
+    h.get_by_label("Cancel").click();
+    steps(&mut h, 6);
+    assert!(h.query_by_label("Opens in a new tab").is_none(), "Cancel closes the popup and makes nothing");
+}
