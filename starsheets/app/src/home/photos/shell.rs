@@ -691,7 +691,7 @@ impl Home {
             while let Some((path, name, parent)) = stack.pop() {
                 let id = format!("{pre}{path}");
                 let kids = self.folder_children(&path);
-                let owner = (kind == Kind::Shared && parent.is_none()).then(|| self.person(path.split('/').next().unwrap_or("")));
+                let owner = (kind == Kind::Shared && parent.is_none()).then(|| self.person(&self.owner_of(&path)));
                 out.push(Node {
                     id: id.clone(),
                     parent,
