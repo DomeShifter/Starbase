@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Card 309 part B (list E: browser-drawn pixels): the white-sheet "Add more rows" line and the filter menu in dark mode.
-Run: starbase-browser-kit run c309b testing/card309b-dark-colours-input.py   (append `firefox` for Firefox)
+Run: starbase-browser-kit run c309b testing/card309b-dark-colours-input.py   (SBK_BROWSER=firefox for Firefox)
 Takes a shot of each; the unit proof is dark_colours_tests (kittest). Shots are looked at by eye."""
 import os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
