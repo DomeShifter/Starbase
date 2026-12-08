@@ -3,9 +3,9 @@
 //! "Shared with me" view row is gone; every old way in lands on the page.
 
 use super::*;
+use super::sidebar::key_drive_view;
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::json;
-use super::sidebar::key_drive_view;
 
 /// Bob: his own space, one folder Sam shared with him and one file Ada shared on its own.
 fn bob() -> Home {
