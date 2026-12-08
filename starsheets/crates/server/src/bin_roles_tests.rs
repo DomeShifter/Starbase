@@ -536,7 +536,6 @@ async fn the_owner_in_anns_linked_folder_never_sees_the_folders_above_the_shared
     let w = world().await;
     let linked = format!("ann/starbase-mounts/{MARK}");
     let photos = format!("{linked}/Photos");
-    w.app.store.root.join(&photos);
     std::fs::create_dir_all(w.app.store.full(&photos)).unwrap();
     let ann = crate::auth::users(&w.app.store).into_iter().find(|u| u.username == "ann").unwrap();
     let key = crate::mounts::account_key(&w.app.store, &ann).unwrap();
@@ -549,9 +548,8 @@ async fn the_owner_in_anns_linked_folder_never_sees_the_folders_above_the_shared
     let id = w.upload(&w.boss, &photos, "Pic.txt", b"pic").await;
     let r = w.go(&w.boss, "DELETE", &format!("/api/files/{id}")).await;
     assert_eq!(r.status, 200, "{}", r.json);
-    let reply = Got { status: r.status, headers: r.headers.clone(), json: r.json.clone(), bytes: r.bytes.clone() };
     for what in [MARK, "starbase-mounts", "ann/"] {
-        assert_hidden(&reply, what, "owner delete reply");
+        assert_hidden(&r, what, "owner delete reply");
     }
     let l = w.go(&w.boss, "GET", "/api/bin?space=ann").await;
     assert_eq!(names(&l), ["Pic.txt"], "{}", l.json);
