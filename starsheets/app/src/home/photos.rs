@@ -39,6 +39,8 @@ mod scrub;
 pub(super) mod search;
 mod share;
 pub(super) mod shell;
+#[cfg(test)]
+mod smooth_tests;
 pub(super) mod stats;
 mod timeline;
 pub(in crate::home) use timeline::FolderChip;
