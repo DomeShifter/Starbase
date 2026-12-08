@@ -281,10 +281,27 @@ impl PhotoMode {
         self.ask_dups(ctx, store, self.dups.tab, 0);
     }
 
+    /// Clear many's reply: the groups done leave the list, one toast with one Undo for all of them.
+    pub(super) fn dups_kept_many(&mut self, ctx: &egui::Context, store: &Backend, v: Json) {
+        let now = ctx.input(|i| i.time);
+        let until = starbase_design::ui::Message::new(now, "photos-keep", "", Some("Undo")).until;
+        let (text, undo) = self.dups.take_many(&v);
+        self.dups.look.kept = Some((text, undo, until));
+        self.ask_dups(ctx, store, 0, 0);
+    }
+
     /// Undo's reply: say what came back, and the list again.
     pub(super) fn dup_undone(&mut self, ctx: &egui::Context, store: &Backend, v: Json) {
         let now = ctx.input(|i| i.time);
         let until = starbase_design::ui::Message::new(now, "photos-keep", "", None).until;
+        // Clear many's Undo answers per group: the put-backs of all of them in one line.
+        let v = match v["done"].as_array() {
+            Some(done) => {
+                let all = |k: &str| done.iter().flat_map(|d| d["reply"][k].as_array().cloned().unwrap_or_default()).collect::<Vec<_>>();
+                json!({"unbinned": all("unbinned"), "left": all("left")})
+            }
+            None => v,
+        };
         self.dups.look.kept = Some((kd::undo_toast(&v), None, until));
         self.ask_dups(ctx, store, self.dups.tab, 0);
     }
@@ -298,7 +315,9 @@ impl PhotoMode {
         if out.action_clicked {
             self.dups.look.kept = None;
             if let Some(body) = undo {
-                post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/undo", body, Got::DupUndone);
+                // Clear many's one Undo puts back every group (`undomany`), else one group.
+                let url = if body.get("groups").is_some() { "api/photos/duplicates/undomany" } else { "api/photos/duplicates/undo" };
+                post_get(ctx, store, &self.library_inbox, url, body, Got::DupUndone);
             }
         } else if out.closed || msg.is_none() {
             self.dups.look.kept = None;

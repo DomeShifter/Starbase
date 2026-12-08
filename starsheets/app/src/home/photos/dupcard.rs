@@ -74,7 +74,8 @@ pub(super) fn title(g: &LGroup, exact: bool) -> String {
 
 /// The tab's link at the right of the title, if it has one.
 fn secondary(exact: bool) -> Option<&'static str> {
-    (!exact).then_some("Not duplicates")
+    // Exact copies: "Keep all" hides a group kept on purpose (James 7 Dec, Q2), with Undo.
+    Some(if exact { "Keep all" } else { "Not duplicates" })
 }
 
 /// A file name that fits a tile: shortened in the middle so the extension stays visible.
