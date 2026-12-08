@@ -18,6 +18,7 @@ use egui::{Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 use serde_json::Value as Json;
 
 pub(super) mod albums;
+mod dispatch;
 mod dupcard;
 mod dups;
 mod empty;
@@ -60,8 +61,12 @@ pub(super) const LARGE: u32 = 1024;
 /// original is only downloaded, never fetched just to look at it.
 pub(super) const SCREEN: u32 = 2560;
 pub(super) const ORIGINAL: u32 = 0;
-/// Pictures asked for at once.
-const AT_ONCE: usize = 6;
+/// Pictures asked for at once (card 312 S2: 6 -> 12 so the browser's own queue never runs dry).
+const AT_ONCE: usize = 12;
+/// Requests kept waiting for a free slot: the pictures on screen and a screen ahead.
+const QUEUE_MAX: usize = 32;
+/// How long a decoded picture nobody asks for any more (and not on screen) waits for its upload (s).
+const UNWANTED_FOR: f64 = 2.0;
 /// The gap between pictures (the rows' target height: justify.rs).
 const GAP: f32 = 4.0;
 /// How long to wait before asking again for a thumbnail the server is still making (s).
@@ -516,6 +521,16 @@ pub(super) struct PhotoMode {
     library_inbox: Arc<Mutex<Vec<Got>>>,
     pub tex: Textures,
     asking: HashSet<Key>,
+    /// Picture requests: queued, sent when a slot is free (card 312 S2).
+    disp: std::rc::Rc<dispatch::Dispatch>,
+    /// Decoded grid pictures waiting for their texture upload, at most `uploads_per_frame` a frame.
+    ready: std::collections::VecDeque<(Key, egui::ColorImage, f64)>,
+    /// Grid tiles drawn this frame / last frame (the ones on screen upload first).
+    drawn_now: HashSet<Key>,
+    drawn_prev: HashSet<Key>,
+    /// When each picture was last asked for (the upload queue drops pictures nobody wants).
+    last_wanted: HashMap<Key, f64>,
+    uploads_per_frame: usize,
     retry_at: HashMap<Key, f64>,
     /// The real width / height of pictures whose thumbnail has loaded and differs from the
     /// listing's (turned by EXIF or by an edit): the grid lays out with it.
@@ -637,6 +652,12 @@ impl Default for PhotoMode {
             library_inbox: Arc::default(),
             tex: Textures { budget: BUDGET, ..Default::default() },
             asking: HashSet::new(),
+            disp: dispatch::Dispatch::new(AT_ONCE),
+            ready: Default::default(),
+            drawn_now: HashSet::new(),
+            drawn_prev: HashSet::new(),
+            last_wanted: HashMap::new(),
+            uploads_per_frame: stats::UPLOADS_PER_FRAME,
             retry_at: HashMap::new(),
             ratios: HashMap::new(),
             ratios_gen: 0,
@@ -758,9 +779,6 @@ impl PhotoMode {
     }
 
     fn push(inbox: &Arc<Mutex<Vec<Got>>>, ctx: &egui::Context, g: Got) {
-        if matches!(g, Got::Image(..) | Got::NotYet(_)) {
-            stats::reply_arrived();
-        }
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push(g);
         ctx.request_repaint();
     }
@@ -789,6 +807,10 @@ impl PhotoMode {
         self.editor = None;
         self.retry_at.clear();
         self.failed.clear();
+        // Pictures of the old folder still waiting for an upload or a free slot are forgotten.
+        for k in self.disp.clear().into_iter().chain(self.ready.drain(..).map(|r| r.0)) {
+            self.asking.remove(&k);
+        }
     }
 
     pub(super) fn reset_library(&mut self) {
@@ -1056,8 +1078,15 @@ impl PhotoMode {
         }
         let mut got = std::mem::take(&mut *self.inbox.lock().unwrap_or_else(|e| e.into_inner()));
         got.append(&mut self.library_inbox.lock().unwrap_or_else(|e| e.into_inner()));
-        let replies = got.iter().filter(|g| matches!(g, Got::Image(..) | Got::NotYet(_))).count();
-        self.stats.begin(self.asking.len().saturating_sub(replies), AT_ONCE, replies > 0);
+        self.stats.begin(self.disp.inflight(), self.disp.limit(), self.disp.queued());
+        self.stats.add_gaps(self.disp.take_gaps());
+        self.image_requests = self.disp.sent();
+        // Requests not sent yet are asked for again by this frame's drawing (the ones still on
+        // screen); the ones for pictures scrolled past are gone.
+        for k in self.disp.clear() {
+            self.asking.remove(&k);
+        }
+        self.drawn_prev = std::mem::take(&mut self.drawn_now);
         for g in got {
             let g = match g {
                 Got::PeopleRead(sent, _) if self.alb.ppl.instant.is_stale(sent) => continue,
@@ -1200,19 +1229,18 @@ impl PhotoMode {
                         self.list(ctx, store, &f);
                     }
                 }
-                Got::Image(k, img) => {
-                    self.asking.remove(&k);
-                    match img {
-                        Some(img) => {
-                            let t = ctx.load_texture(format!("photo-{}-{}", k.0, k.1), img, egui::TextureOptions::LINEAR);
-                            self.stats.uploaded(t.size()[0] * t.size()[1] * 4);
-                            self.tex.insert(k, t, self.frame);
-                        }
-                        None => {
-                            self.failed.insert(k);
-                        }
+                Got::Image(k, img) => match img {
+                    // Grid pictures wait for their upload (a few a frame); they stay "asked" until then.
+                    Some(img) if k.1 == SMALL => self.ready.push_back((k, img, now)),
+                    Some(img) => {
+                        self.asking.remove(&k);
+                        self.upload(ctx, k, img);
                     }
-                }
+                    None => {
+                        self.asking.remove(&k);
+                        self.failed.insert(k);
+                    }
+                },
                 Got::NotYet(k) => {
                     self.asking.remove(&k);
                     self.retry_at.insert(k, now + RETRY);
@@ -1225,6 +1253,7 @@ impl PhotoMode {
                 }
             }
         }
+        self.upload_ready(ctx, now);
         if !self.on {
             return;
         }
@@ -1281,11 +1310,11 @@ impl PhotoMode {
     pub fn want_id(&mut self, ctx: &egui::Context, store: &Backend, id: &str, v: Option<&str>, size: u32) {
         let k: Key = (id.to_string(), size);
         let now = ctx.input(|inp| inp.time);
+        self.last_wanted.insert(k.clone(), now);
         if self.tex.has(&k) || self.asking.contains(&k) || self.failed.contains(&k) || self.retry_at.get(&k).is_some_and(|t| *t > now) {
             return;
         }
-        if self.asking.len() >= AT_ONCE {
-            self.stats.blocked();
+        if self.disp.queued() >= QUEUE_MAX {
             return;
         }
         let url = if let Some(t) = id.strip_prefix("tile/") {
@@ -1321,23 +1350,76 @@ impl PhotoMode {
             url
         };
         self.asking.insert(k.clone());
-        self.image_requests += 1;
-        self.stats.sent(stats::now_ms());
         let max = ctx.input(|inp| inp.max_texture_side).min(8192) as u32;
         let max = if size != ORIGINAL && self.browser_drawn(id) { max.min(size) } else { max };
         let inbox = if id.starts_with("face/") { self.library_inbox.clone() } else { self.inbox.clone() };
-        let ctx2 = ctx.clone();
-        store.call(
-            ctx,
-            Method::Get,
-            &url,
-            None,
-            Box::new(move |a| match a {
-                Ok((200, bytes)) => decode(bytes, max, k, inbox, ctx2),
-                Ok((202, _)) => Self::push(&inbox, &ctx2, Got::NotYet(k)),
-                _ => Self::push(&inbox, &ctx2, Got::Image(k, None)),
-            }),
-        );
+        self.disp.push(dispatch::Req { k, url, max, inbox, ctx: ctx.clone() }, size != SMALL);
+        self.disp.pump(&store.0);
+        self.image_requests = self.disp.sent();
+    }
+
+    /// Makes `img` picture `k`'s texture.
+    fn upload(&mut self, ctx: &egui::Context, k: Key, img: egui::ColorImage) {
+        let t = ctx.load_texture(format!("photo-{}-{}", k.0, k.1), img, egui::TextureOptions::LINEAR);
+        self.stats.uploaded(t.size()[0] * t.size()[1] * 4);
+        self.tex.insert(k, t, self.frame);
+    }
+
+    /// Uploads at most `uploads_per_frame` waiting grid pictures: the ones that were on screen last
+    /// frame first, then the rest in the order they arrived. One nobody has asked for in
+    /// `UNWANTED_FOR` seconds and that is not on screen is dropped (its bytes are in the HTTP cache).
+    fn upload_ready(&mut self, ctx: &egui::Context, now: f64) {
+        if self.ready.is_empty() {
+            return;
+        }
+        let (last, prev) = (&self.last_wanted, &self.drawn_prev);
+        let mut dropped = Vec::new();
+        self.ready.retain(|(k, _, arrived)| {
+            let keep = prev.contains(k) || now - last.get(k).copied().unwrap_or(*arrived) <= UNWANTED_FOR;
+            if !keep {
+                dropped.push(k.clone());
+            }
+            keep
+        });
+        for k in dropped {
+            self.asking.remove(&k);
+        }
+        let mut n = 0;
+        let mut i = 0;
+        while n < self.uploads_per_frame && i < self.ready.len() {
+            if self.drawn_prev.contains(&self.ready[i].0) {
+                let Some((k, img, _)) = self.ready.remove(i) else { break };
+                self.asking.remove(&k);
+                self.upload(ctx, k, img);
+                n += 1;
+            } else {
+                i += 1;
+            }
+        }
+        while n < self.uploads_per_frame {
+            let Some((k, img, _)) = self.ready.pop_front() else { break };
+            self.asking.remove(&k);
+            self.upload(ctx, k, img);
+            n += 1;
+        }
+        if !self.ready.is_empty() {
+            ctx.request_repaint();
+        }
+        // Old "last asked" times are not needed once they are past the drop time.
+        if self.last_wanted.len() > 4096 {
+            self.last_wanted.retain(|_, t| now - *t <= 2.0 * UNWANTED_FOR);
+        }
+    }
+
+    /// The test call `home:photos:set_limits`: uploads per frame and requests in flight.
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub fn set_limits(&mut self, uploads: Option<usize>, at_once: Option<usize>) {
+        if let Some(n) = uploads {
+            self.uploads_per_frame = n.max(1);
+        }
+        if let Some(n) = at_once {
+            self.disp.set_limit(n);
+        }
     }
 
     /// Asks which faces are in picture `id` (the viewer's Info panel), once per picture.
@@ -1817,6 +1899,7 @@ impl PhotoMode {
     fn tile_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, i: usize, rect: Rect) -> Option<Hit> {
         let resp = ui.interact(rect, ui.auto_id_with(("photo_tile", i)), Sense::click());
         self.want(ctx, store, i, SMALL);
+        self.drawn_now.insert((self.pics[i].id.clone(), SMALL));
         let p = &self.pics[i];
         let (name, date, state) = (p.name.clone(), date_label(p.taken.as_deref(), p.modified), p.state.clone());
         let painter = ui.painter_at(rect);
@@ -2051,7 +2134,7 @@ impl PhotoMode {
             "lockedHint": { "shown": self.hint_shown, "dismissed": self.hint_dismissed },
             "upload": self.up.test_state(),
             "bestFormat": match best_format() { Some(true) => "jxl", Some(false) => "jpeg", None => "unknown" },
-            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "requests": self.image_requests, "onscreen": self.stats.onscreen(), "max_uploads_frame": self.stats.max_uploads_frame, "frames_over_budget": self.stats.frames_over_budget },
+            "textures": { "count": self.tex.len(), "bytes": self.tex.total, "budget": self.tex.budget, "asking": self.asking.len(), "waiting": self.ready.len(), "queued": self.disp.queued(), "inflight": self.disp.inflight(), "requests": self.image_requests, "onscreen": self.stats.onscreen(), "max_uploads_frame": self.stats.max_uploads_frame, "frames_over_budget": self.stats.frames_over_budget },
             "requests": { "total": self.image_requests, "gap_ms_max": self.stats.gap_max(), "gap_ms_p95": self.stats.gap_p95(), "underfilled_frames": self.stats.underfilled_frames },
             "items": self.pics.iter().take(60).map(|p| json!({
                 "id": p.id, "name": p.name, "starred": p.starred, "taken": p.taken, "place": p.place, "state": p.state, "v": p.v, "media": p.media, "width": p.width, "height": p.height, "duration": p.duration, "stack": p.stack.iter().map(|f| &f.name).collect::<Vec<_>>(),

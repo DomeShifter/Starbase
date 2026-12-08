@@ -267,6 +267,10 @@ impl Home {
         match id {
             "home:photos" => pm.set_on(&self.store, flag("on", true)),
             "home:photos:reset_stats" => pm.stats.reset(),
+            "home:photos:set_limits" => pm.set_limits(
+                params.get("uploads").and_then(Json::as_u64).map(|n| n as usize),
+                params.get("at_once").and_then(Json::as_u64).map(|n| n as usize),
+            ),
             "home:photos:enable" => {
                 let f = folder.ok_or("no folder is shown as photos")?;
                 pm.switch(ctx, &self.store, &f, true);
