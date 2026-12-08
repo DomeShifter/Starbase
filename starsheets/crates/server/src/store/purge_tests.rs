@@ -468,6 +468,7 @@ fn an_item_swapped_or_put_back_after_the_listing_is_never_deleted() {
     fs::rename(own.join("renamed.txt"), own.join("renamed-2.txt")).unwrap();
     fs::write(own.join(".new"), b"other").unwrap();
     fs::rename(own.join(".new"), own.join("renamed.txt")).unwrap();
+    // Only now, after the swaps, let the job go on to its locked step.
     super::purge::PURGE_HELD.lock().unwrap().remove(&dir);
     let run = job.join().unwrap();
     super::purge::PURGE_REACHED.lock().unwrap().remove(&dir);
