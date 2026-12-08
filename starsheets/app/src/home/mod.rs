@@ -117,7 +117,6 @@ struct FileRow {
     /// Who mentioned you in a comment here (username), until you open the file.
     mentioned_by: String,
     /// A notebook's active notes, counted by the server (card 125; Notes is web-only).
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     #[allow(dead_code)] // the server still sends it; Notes counts through api/notes now (card 311)
     notes: Option<usize>,
 }
