@@ -79,7 +79,8 @@ fn kittest_card316_s2_every_old_way_in_lands_on_the_page() {
         assert_eq!(t.get(name), Some(&heading), "{name} is the heading row");
     }
     h.state_mut().navigate(View::Recent);
-    h.state_mut().run_command(&h.ctx.clone(), "go.shared");
+    let ctx = h.ctx.clone();
+    h.state_mut().run_command(&ctx, "go.shared");
     assert_eq!(h.state().view, Some(View::Shared(None)), "go.shared");
     h.state_mut().navigate(View::Recent);
     click(&mut h, "Shared with me");
