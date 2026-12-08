@@ -73,13 +73,14 @@ fn best_copy_says_why() {
 
 #[test]
 fn ticks_and_labels() {
-    assert_eq!(why_not(true, false, false, false, false, None), None);
-    assert_eq!(why_not(false, false, false, false, false, None).as_deref(), Some("Stays: shared with you"));
-    assert!(why_not(true, true, false, false, false, None).unwrap().contains("album"));
-    assert!(why_not(true, false, true, false, false, None).unwrap().contains("starred"));
-    assert_eq!(why_not(true, false, false, true, false, None).as_deref(), Some("Left: has a rating"), "rated copies stay (data review 5)");
-    assert!(why_not(true, false, false, false, true, None).unwrap().contains("edited"));
-    assert!(why_not(true, false, false, false, false, Some("belongs to ann")).unwrap().contains("belongs to ann"));
+    assert_eq!(why_not(true, false, false, None, false, None), None);
+    assert_eq!(why_not(false, false, false, None, false, None).as_deref(), Some("Stays: shared with you"));
+    assert!(why_not(true, true, false, None, false, None).unwrap().contains("album"));
+    assert!(why_not(true, false, true, None, false, None).unwrap().contains("starred"));
+    assert_eq!(why_not(true, false, false, Some(super::dups_keep::RATED), false, None).as_deref(), Some("Left: has a rating"), "rated copies stay (data review 5)");
+    assert!(why_not(true, false, false, None, true, None).unwrap().contains("edited"));
+    assert!(why_not(true, false, false, None, false, Some("belongs to ann")).unwrap().contains("belongs to ann"));
+    assert_eq!(why_not(true, false, false, Some(super::dups_keep::UNCHECKED), false, None).as_deref(), Some("Couldn't check its edits, so it's kept"), "review 7 N1");
     assert_eq!(label("smaller", 0), "Smaller copy");
     assert_eq!(label("cropped", 30), "Cropped (about 30% cut)");
     assert_eq!(label("cropped bw", 30), "Cropped (about 30% cut), black and white");
