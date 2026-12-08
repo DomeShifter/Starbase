@@ -871,6 +871,16 @@ impl Notes {
         use starbase_design::ui::share_dialog::ShareEvent;
         let Some(s) = self.share.as_mut() else { return };
         let out = s.dialog.show(ctx, &house::house_look(), "notes_share");
+        // Test targets, named as in Drive's Share window (share.rs), so a browser check can tick a person and press Done.
+        if let Some(r) = out.dialog {
+            house::target(ctx, "share:dialog", r);
+        }
+        for (u, tick, _) in &out.rows {
+            house::target(ctx, &format!("share: tick {u}"), *tick);
+        }
+        if s.dialog.loaded && let Some(r) = out.buttons.get(1) {
+            house::target(ctx, "share: done", *r);
+        }
         starbase_design::typing::consume_escape(ctx);
         let id = s.id.clone();
         match out.event {
