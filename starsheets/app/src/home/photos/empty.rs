@@ -192,4 +192,30 @@ mod tests {
         assert_eq!(b.count_for(Some("b")), None);
         assert_eq!(b.count_for(None), None);
     }
+
+    /// Card 292: an empty folder shared with me as "Can view" says so and offers no Upload (I
+    /// can't add files there); a folder I may edit still offers it.
+    #[test]
+    fn kittest_a_view_only_folder_offers_no_upload() {
+        use egui_kittest::kittest::Queryable;
+        for (role, upload) in [("view", false), ("edit", true)] {
+            let store = Backend::default();
+            let mut p = PhotoMode::default();
+            p.shell.scope = Scope::Folder;
+            p.folder = Some("ann/Dupes".into());
+            p.take_list(&serde_json::json!({"folder": "ann/Dupes", "role": role, "enabled": true, "photos": []}));
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(900.0, 700.0))
+                .with_accessibility_check(false)
+                .build_ui_state(move |ui, p: &mut PhotoMode| p.folder_ui(ui, &store, "ann/Dupes"), p);
+            crate::fonts::install();
+            h.ctx.set_fonts(gridcraft_ui_egui::theme::font_definitions());
+            theme::install(&h.ctx);
+            h.run_steps(3);
+            assert_eq!(h.query_by_label("Upload").is_some(), upload, "{role}: Upload button");
+            assert_eq!(h.query_by_label("No photos in this folder yet").is_some(), !upload, "{role}: view-only words");
+            assert_eq!(h.query_by_label("No photos yet").is_some(), upload, "{role}: upload words");
+            h.get_by_label("Show all photos");
+        }
+    }
 }

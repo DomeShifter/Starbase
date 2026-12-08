@@ -498,6 +498,8 @@ pub(super) struct PhotoMode {
     pub enabled: Option<bool>,
     pub can_enable: bool,
     pub can_disable: bool,
+    /// I may add files to the open folder (card 292: a folder shared as "Can view" offers no Upload).
+    pub can_add: bool,
     pub loading: bool,
     pub error: Option<String>,
     /// A refused change whose reason is temporary: what Retry sends again (card 257).
@@ -620,6 +622,7 @@ impl Default for PhotoMode {
             enabled: None,
             can_enable: false,
             can_disable: false,
+            can_add: true,
             loading: false,
             error: None,
             people_retry: None,
@@ -933,6 +936,7 @@ impl PhotoMode {
         self.enabled = v["enabled"].as_bool();
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
+        self.can_add = v["role"].as_str().is_none_or(|r| r == "edit" || r == "owner");
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
         self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
@@ -1647,6 +1651,16 @@ impl PhotoMode {
                 house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
             } else if self.shell.scope == shell::Scope::All {
                 house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
+            } else if !self.can_add {
+                // Card 292: shared with me as "Can view": nothing I could upload or paste here.
+                house::empty_state(
+                    ui,
+                    Some("photo_library"),
+                    "No photos in this folder yet",
+                    "It was shared with you to view, so you can't add pictures.",
+                    None,
+                );
+                self.empty_offers_ui(ui, store);
             } else {
                 let empty_rect = ui.available_rect_before_wrap();
                 self.bg_menu(ui, empty_rect);
