@@ -83,6 +83,71 @@ async fn viewer_lists(owner_on: bool) {
     assert_eq!(g.status, 200, "{}", g.json);
 }
 
+/// Card 292 (James 8 Dec): the SERVER OWNER, given a folder as "Can view" by another account,
+/// opened it in Photos and saw "0 pictures". The same for a normal account, as a control.
+#[tokio::test]
+async fn the_server_owner_sees_a_folder_shared_with_them_as_view() {
+    receiver_sees("boss").await;
+}
+
+#[tokio::test]
+async fn a_normal_account_sees_a_folder_shared_with_them_as_view() {
+    receiver_sees("bob").await;
+}
+
+async fn receiver_sees(who: &str) {
+    use crate::sharing::{self, Item};
+    let root = tmp(&format!("shared-292-{who}"));
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let p = "ann/Duplicates test/PXL_2-edited.jpg";
+    std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+    std::fs::write(s.full(p), jpeg(&halves(60, 40))).unwrap();
+    let _ = s.synced_index().unwrap();
+    let id = s.synced_folders().unwrap().iter().find(|(_, f)| *f == "ann/Duplicates test").unwrap().0.clone();
+    sharing::update(&s, Item::Folder(&id), "ann/Duplicates test", &json!({"people": {who: "view"}}), sharing::Role::Owner).unwrap();
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root,
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    // The app opens a shared folder by its id (the side menu's "Shared with me" row).
+    let url = format!("/api/photos?folder_id={id}");
+    let t = Instant::now();
+    let mut last = json!(null);
+    while t.elapsed() < Duration::from_secs(20) {
+        let g = get(&app, &url, Some(who), &[]).await;
+        assert_eq!(g.status, 200, "{who}: {}", g.json);
+        last = g.json;
+        if last.to_string().contains("PXL_2-edited.jpg") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(last.to_string().contains("PXL_2-edited.jpg"), "{who} sees the shared folder's picture: {last}");
+    // The side menu's count and the whole library know it too.
+    let t = Instant::now();
+    let mut c = json!(null);
+    while t.elapsed() < Duration::from_secs(10) {
+        c = get(&app, "/api/photos?counts=1", Some(who), &[]).await.json;
+        if c["folders"].as_object().is_some_and(|m| m.values().any(|v| v.as_u64() == Some(1))) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(c["folders"].as_object().is_some_and(|m| m.values().any(|v| v.as_u64() == Some(1))), "{who}: side-menu count: {c}");
+    let g = get(&app, "/api/photos?all=1", Some(who), &[]).await;
+    assert!(g.json.to_string().contains("PXL_2-edited.jpg"), "{who}: library: {}", g.json);
+}
+
 /// Card 252: Photos for a folder reached only by its link (`lib.shown`, each photo's `folder` and
 /// `where`) never names the owner's folders above it; the owner still sees the real path.
 #[tokio::test]
