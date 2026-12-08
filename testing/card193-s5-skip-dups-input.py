@@ -77,6 +77,7 @@ def run(b, base):
         ok = s.wait_text("Skip them", secs=40) and "Upload anyway" in tg(s)
         s.shot(f"c193-{b}-card")
         check(ok, f"{b}: the card offers Skip them and Upload anyway (text itself read from the shot)")
+        s.wait_for(lambda: cnt(s.ctx.request.get(s.base + "/api/photos?all=1&sort=taken").json()) >= 4, secs=40)
         before = s.ctx.request.get(s.base + "/api/photos?all=1&sort=taken").json()
         n_before = cnt(before)
         check(n_before == 4 and "copy0" not in json.dumps(before) and "copy1" not in json.dumps(before), f"{b}: before the click only the 2 new files were saved, no copy (library {n_before}, wanted 2 held + 2 new)")
