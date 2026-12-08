@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::sharing::{self, Item, Role};
 use crate::store::{BIN_DAYS, Store, clean_name, random_hex};
 
 /// The notebook folder inside each account's own space (a dot name: Drive never shows it).
@@ -72,6 +73,9 @@ pub static CRASH_BEFORE_RENAME: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mute
 /// Folders where a delete stops after the file moved into the Bin, before the index is saved.
 #[cfg(test)]
 pub static CRASH_AFTER_BIN_MOVE: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// Hand-overs out of these notebook folders fail at the Nth copy (1 = the first).
+#[cfg(test)]
+pub static FAIL_HAND_OVER_AT: std::sync::Mutex<Vec<(PathBuf, usize)>> = std::sync::Mutex::new(Vec::new());
 
 /// Server time in seconds (tests can move it for one notebook folder).
 #[allow(unused_variables)]
@@ -187,6 +191,7 @@ fn save_obj(pl: &Place, path: &Path, m: &Map<String, Value>) -> io::Result<()> {
 }
 
 /// The index: notebooks and the create requests already answered.
+#[derive(Clone)]
 struct Index {
     notebooks: Map<String, Value>,
     requests: Map<String, Value>,
@@ -306,10 +311,12 @@ fn joined(pl: &Place) -> Option<(Index, Vec<String>)> {
 /// Deletes for good what has been in the Bin for BIN_DAYS (by the server's own record), the same
 /// rules as the Drive Bin: unrecorded items count from when first seen, a `.purging-` name first
 /// so a crash can't leave a half-deleted item listed, never anything touched in the last minute,
-/// and a clock that jumped forward pauses one pass. Returns whether the clock paused it.
-fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<bool> {
+/// and a clock that jumped forward pauses one pass. Returns whether the clock paused it and the
+/// ids deleted for good (their shares end with them).
+fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<(bool, Vec<String>)> {
     let now = now_s(&pl.dir);
     let mut changed = false;
+    let mut gone = Vec::new();
     let mut present = Vec::new();
     for e in fs::read_dir(&pl.bin)?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
@@ -356,14 +363,15 @@ fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<bool> {
             .map(|(id, _)| id.clone())
             .collect();
         for id in old {
-            if let Err(e) = forget(pl, bin, &id) {
-                eprintln!("notes bin: couldn't delete {id}: {e}");
+            match forget(pl, bin, &id) {
+                Ok(()) => gone.push(id),
+                Err(e) => eprintln!("notes bin: couldn't delete {id}: {e}"),
             }
         }
     }
     let _ = changed;
     save_obj(pl, &pl.bin.join(BIN_INDEX), bin)?;
-    Ok(jumped)
+    Ok((jumped, gone))
 }
 
 /// Deletes one Bin item for good: renamed to `.purging-<id>` first, then removed, then its record.
@@ -409,6 +417,62 @@ fn create(pl: &Place, ix: &mut Index, name: &str) -> io::Result<String> {
     Ok(id)
 }
 
+/// The notebook `id` for `who`: in their own store (Owner), or given to them by name (View/Edit,
+/// read from the OWNER's store, where it lives). Anything else, including a notebook that is in
+/// the owner's Bin (shares are paused there) or whose owner's store is gone, is the one 404.
+/// Returns the store it lives in, its index, its files, the caller's role and the owner's account.
+fn reach(store: &Store, who: &str, mine: &Place, id: &str) -> Result<(Place, Index, Vec<String>, Role, String), Answer> {
+    let Some((ix, files)) = joined(mine) else { return Err(unavailable()) };
+    if ix.notebooks.contains_key(id) {
+        return Ok((place(store, who).ok_or_else(unavailable)?, ix, files, Role::Owner, who.to_string()));
+    }
+    let Some((_, owner, role)) = sharing::notebooks_for(store, who).into_iter().find(|(n, _, _)| n == id) else { return Err(bad(404, NOT_YOURS)) };
+    let Some(opl) = place(store, &owner) else { return Err(unavailable()) };
+    let Some((oix, ofiles)) = joined(&opl) else { return Err(unavailable()) };
+    if !oix.notebooks.contains_key(id) {
+        return Err(bad(404, NOT_YOURS));
+    }
+    Ok((opl, oix, ofiles, role, owner))
+}
+
+/// The rows for notebooks other people gave `who` by name: read-only looks at the owner's store
+/// (nothing written there), the owner shown by display name only, never a path.
+fn shared_rows(store: &Store, who: &str) -> Vec<Value> {
+    let users = crate::auth::users(store);
+    let mut out = Vec::new();
+    for (id, owner, role) in sharing::notebooks_for(store, who) {
+        let owner_name = users.iter().find(|u| u.username == owner).map_or(owner.clone(), |u| u.name.clone());
+        let found = place(store, &owner).and_then(|opl| load_index(&opl).zip(files_in(&opl.dir)).map(|(ix, files)| (opl, ix, files)));
+        let Some((opl, ix, files)) = found else {
+            out.push(json!({ "id": id, "name": "A shared notebook", "role": role.name(), "owner": owner_name, "state": "unavailable" }));
+            continue;
+        };
+        // In the owner's Bin (or gone for good): paused, not listed.
+        let Some(e) = ix.notebooks.get(&id) else { continue };
+        let mut r = row(&opl, &id, e, &files);
+        r["role"] = json!(role.name());
+        r["owner"] = json!(owner_name);
+        r["shared"] = json!(true);
+        out.push(r);
+    }
+    out
+}
+
+/// A notebook is shared with named people only: roles view/edit (or remove), no link, no public link.
+fn named_people_only(body: &Value) -> Result<(), &'static str> {
+    if body.get("link").and_then(Value::as_str).is_some_and(|l| l != "none") {
+        return Err("Notebooks are shared with named people only, not by link.");
+    }
+    if body.get("public").is_some_and(|p| p.get("on").and_then(Value::as_bool) != Some(false) && !p.is_null()) {
+        return Err("Notebooks can't have public links.");
+    }
+    match body.get("people") {
+        None => Ok(()),
+        Some(Value::Object(m)) if m.values().all(|r| matches!(r.as_str(), Some("view" | "edit" | "remove"))) => Ok(()),
+        Some(_) => Err("A person can view or edit a notebook."),
+    }
+}
+
 /// Answers `api/notes/...` for `space` (the signed-in account; "" with sign-in off).
 pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<String, String>, if_match: Option<&str>, body: &[u8]) -> Answer {
     let Some(pl) = place(store, space) else { return unavailable() };
@@ -422,8 +486,11 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
         ([], "GET") => {
             let Some((mut ix, mut files)) = joined(&pl) else { return unavailable() };
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
-            if purge(&pl, &mut bin).is_err() {
-                return unavailable();
+            match purge(&pl, &mut bin) {
+                Ok((_, gone)) => {
+                    let _ = sharing::forget_notebooks(store, space, &gone);
+                }
+                Err(_) => return unavailable(),
             }
             // A first visit: the store answered, with no notebook and nothing in the Bin.
             if ix.notebooks.is_empty() && files.is_empty() && items(&mut bin).is_empty() {
@@ -432,7 +499,16 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     Err(e) => return io_err(e),
                 }
             }
-            let mut rows: Vec<Value> = ix.notebooks.iter().map(|(id, e)| row(&pl, id, e, &files)).collect();
+            let mut rows: Vec<Value> = ix
+                .notebooks
+                .iter()
+                .map(|(id, e)| {
+                    let mut r = row(&pl, id, e, &files);
+                    r["shared_with"] = json!(sharing::get(store, Item::Notebook(id)).people.len());
+                    r
+                })
+                .collect();
+            rows.extend(shared_rows(store, space));
             rows.sort_by(|a, b| a["name"].as_str().unwrap_or("").to_lowercase().cmp(&b["name"].as_str().unwrap_or("").to_lowercase()));
             ok(json!({ "state": "ok", "rows": rows }))
         }
@@ -467,7 +543,10 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
         (["bin"], "GET") => {
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
             let paused = match purge(&pl, &mut bin) {
-                Ok(p) => p,
+                Ok((p, gone)) => {
+                    let _ = sharing::forget_notebooks(store, space, &gone);
+                    p
+                }
                 Err(_) => return unavailable(),
             };
             let now = now_s(&pl.dir);
@@ -507,6 +586,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             if let Err(e) = save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin) {
                 return io_err(e);
             }
+            let _ = sharing::forget_notebooks(store, space, &ids);
             ok(json!({ "ok": true, "deleted": ids.len() }))
         }
         (["bin", key, rest @ ..], _) => {
@@ -556,15 +636,29 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     if let Err(e) = forget(&pl, &mut bin, key).and_then(|_| save_obj(&pl, &pl.bin.join(BIN_INDEX), &bin)) {
                         return io_err(e);
                     }
+                    let _ = sharing::forget_notebooks(store, space, &[key.to_string()]);
                     ok(json!({ "ok": true }))
                 }
                 _ => bad(404, "not found"),
             }
         }
         ([id, rest @ ..], _) => {
-            let Some((mut ix, files)) = joined(&pl) else { return unavailable() };
-            // Not mine, or not there: the same answer (never tells whether it exists elsewhere).
+            // The access check every notebook route goes through: mine, or given to me by name.
+            // Not mine and not given, or not there: the same answer (never tells whether it
+            // exists elsewhere). The server owner has no automatic access (James, decision 5).
+            let (pl, mut ix, files, role, owner) = match reach(store, space, &pl, id) {
+                Ok(r) => r,
+                Err(a) => return a,
+            };
             let Some(entry) = ix.notebooks.get(*id).cloned() else { return bad(404, NOT_YOURS) };
+            let only_owner = || bad(403, "Only the owner of this notebook can do that.");
+            // Share records are keyed by id: one recorded for another account's store belongs to
+            // that notebook, never to a same-id copy here (it is neither shown nor moved).
+            let not_this_share = || {
+                sharing::notebook_owner(store, id)
+                    .is_some_and(|o| o != owner)
+                    .then(|| bad(409, "This notebook's sharing can't be shown or changed here. Nothing has been changed."))
+            };
             let file = entry.get("file").and_then(Value::as_str).unwrap_or("").to_string();
             let full = pl.dir.join(&file);
             let present = files.contains(&file);
@@ -579,6 +673,9 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     }
                 }
                 ([], "PUT") => {
+                    if role < Role::Edit {
+                        return bad(403, "You can only view this notebook.");
+                    }
                     if !present {
                         return bad(404, "That notebook can't be found in its folder.");
                     }
@@ -608,7 +705,39 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     let v = version(body);
                     Answer { code: 200, json: json!({ "ok": true, "etag": v }), bytes: None, etag: Some(v) }
                 }
+                (["share"], "GET") => {
+                    if role < Role::Edit {
+                        return bad(403, starbase_design::share_rule::NOT_YOURS);
+                    }
+                    if let Some(a) = not_this_share() {
+                        return a;
+                    }
+                    ok(sharing::describe(store, Item::Notebook(id), &format!("{owner}/{file}"), role))
+                }
+                (["share"], "PUT") => {
+                    if role < Role::Edit {
+                        return bad(403, starbase_design::share_rule::NOT_YOURS);
+                    }
+                    if let Some(a) = not_this_share() {
+                        return a;
+                    }
+                    if let Err(why) = named_people_only(&json) {
+                        return bad(400, why);
+                    }
+                    let rel = format!("{owner}/{file}");
+                    let skipped = match sharing::update(store, Item::Notebook(id), &rel, &json, role) {
+                        Ok(s) => s,
+                        Err((code, why)) => return bad(code, &why),
+                    };
+                    if let Err(e) = sharing::set_notebook_owner(store, id, &owner) {
+                        return io_err(e);
+                    }
+                    ok(sharing::saved(store, Item::Notebook(id), &rel, role, skipped))
+                }
                 (["rename"], "POST") => {
+                    if role != Role::Owner {
+                        return only_owner();
+                    }
                     let name = display_name(json.get("name").and_then(Value::as_str));
                     if names(&ix, id).contains(&name.to_lowercase()) {
                         return bad(409, &format!("There's already a notebook called {name}"));
@@ -623,6 +752,9 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     ok(json!({ "id": id, "name": name }))
                 }
                 ([], "DELETE") => {
+                    if role != Role::Owner {
+                        return only_owner();
+                    }
                     if !present {
                         return bad(404, "That notebook can't be found in its folder.");
                     }
@@ -662,4 +794,218 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
 /// enter dot folders (the uploads sweep, the change watcher).
 pub fn is_notes_dir(name: &std::ffi::OsStr) -> bool {
     name == DIR
+}
+
+/// The hourly job: every account's Notes Bin loses what has been there 30 days (the same rules as
+/// the routes' purge). A store that isn't there or can't be read is skipped, never made or
+/// emptied; every folder is checked to be a plain one by `place` before anything is deleted.
+/// Callers hold the store lock. Returns how many notebooks were deleted for good.
+pub fn purge_all(store: &Store) -> usize {
+    let accounts: Vec<String> = if store.spaces { crate::auth::users(store).into_iter().map(|u| u.username).collect() } else { vec![String::new()] };
+    let mut total = 0;
+    for who in accounts {
+        let home = if store.spaces { store.root.join(&who) } else { store.root.clone() };
+        if !fs::symlink_metadata(home.join(DIR)).is_ok_and(|m| m.is_dir()) {
+            continue;
+        }
+        let Some(pl) = place(store, &who) else { continue };
+        let Some(mut bin) = load_bin(&pl) else {
+            eprintln!("notes bin: {who:?}'s Bin list can't be read; left alone");
+            continue;
+        };
+        match purge(&pl, &mut bin) {
+            Ok((_, gone)) => {
+                total += gone.len();
+                let _ = sharing::forget_notebooks(store, &who, &gone);
+            }
+            Err(e) => eprintln!("notes bin: {who:?}: {e}"),
+        }
+    }
+    total
+}
+
+/// A removed account's notebooks (live ones and its Notes Bin, with the days they have left)
+/// come to the server owner `to`, named "<name> (from <person>)". All or nothing: every notebook
+/// is copied, flushed and read back byte for byte first; only then are the owner's list and Bin
+/// list saved and the shares moved (the owner's record moves with the notebook). If anything
+/// fails (a store that can't be read, a copy that doesn't match, a list that can't be saved),
+/// every copy this run made is removed and the owner's lists are put back as they were, so the
+/// owner never holds a notebook of someone who is still there, and the caller must stop the
+/// removal. A store root that isn't there (an unmounted NAS) is "can't hand over", never
+/// "nothing to hand over". Their own store is left untouched. Safe to run again.
+/// Callers hold the store lock.
+pub fn hand_over(store: &Store, from: &str, to: &str) -> Result<(), String> {
+    if !store.spaces || from.is_empty() || to.is_empty() || from == to {
+        return Ok(());
+    }
+    let who = crate::auth::users(store).into_iter().find(|u| u.username == from).map_or(from.to_string(), |u| u.name);
+    let refuse = |why: &str| format!("{who}'s notebooks couldn't be handed over: {why}. Nothing was changed.");
+    // The store root first: a root that isn't there (an unmounted share) stops here instead of
+    // looking like an account with no notebooks. A root that is there but has no folder yet for
+    // the owner or for their Notes is a normal, reachable store, not a failure.
+    if !fs::metadata(&store.root).is_ok_and(|m| m.is_dir()) {
+        return Err(refuse("the owner's notebook folder can't be read"));
+    }
+    match fs::symlink_metadata(store.root.join(from)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        _ => {}
+    }
+    match fs::symlink_metadata(store.root.join(from).join(DIR)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Ok(m) if m.is_dir() => {}
+        _ => return Err(refuse("their notebook folder can't be read")),
+    }
+    // Notebooks to hand over: the owner's folder is made if they have never used the server's
+    // space yet (`place` then makes their Notes folder); anything odd there still stops it.
+    if to.contains('/') || to.starts_with('.') {
+        return Err(refuse("the owner's notebook folder can't be read"));
+    }
+    match fs::symlink_metadata(store.root.join(to)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(store.root.join(to)).map_err(|_| refuse("the owner's folder couldn't be made"))?;
+        }
+        _ => {}
+    }
+    let opl = place(store, to).ok_or_else(|| refuse("the owner's notebook folder can't be read"))?;
+    let spl = place(store, from).ok_or_else(|| refuse("their notebook folder can't be read"))?;
+    let (six, sfiles) = joined(&spl).ok_or_else(|| refuse("their notebook list can't be read"))?;
+    let sbin = load_bin(&spl).ok_or_else(|| refuse("their Bin list can't be read"))?;
+    let (oix0, _) = joined(&opl).ok_or_else(|| refuse("the owner's notebook list can't be read"))?;
+    let obin0 = load_bin(&opl).ok_or_else(|| refuse("the owner's Bin list can't be read"))?;
+
+    let (mut oix, mut obin) = (oix0.clone(), obin0.clone());
+    let mut written: Vec<PathBuf> = Vec::new();
+    let mut saved = (false, false);
+    let done = copy_all(&spl, &opl, &six, &sfiles, sbin, &mut oix, &mut obin, &who, &mut written).map_err(|e| refuse(&e)).and_then(|moved| {
+        save_index(&opl, &oix).map_err(|e| refuse(&format!("the owner's list couldn't be saved ({e})")))?;
+        saved.0 = true;
+        save_obj(&opl, &opl.bin.join(BIN_INDEX), &obin).map_err(|e| refuse(&format!("the owner's Bin couldn't be saved ({e})")))?;
+        saved.1 = true;
+        sharing::hand_over_notebooks(store, from, to, &moved).map_err(|e| refuse(&format!("the shares couldn't be moved ({e})")))
+    });
+    if done.is_err() {
+        // Back as it was: the lists first (so nothing lists a removed copy), then the copies.
+        if saved.0 {
+            let _ = save_index(&opl, &oix0);
+        }
+        if saved.1 {
+            let _ = save_obj(&opl, &opl.bin.join(BIN_INDEX), &obin0);
+        }
+        for p in &written {
+            let _ = fs::remove_file(p);
+        }
+    }
+    done
+}
+
+/// Copies every notebook of `spl` (live, then its Bin) into `opl`'s folders and checks each copy,
+/// adding it to `oix`/`obin` in memory only. Every file it makes is pushed to `written` first.
+/// Returns old id -> id in the owner's store.
+#[allow(clippy::too_many_arguments)]
+fn copy_all(
+    spl: &Place,
+    opl: &Place,
+    six: &Index,
+    sfiles: &[String],
+    mut sbin: Map<String, Value>,
+    oix: &mut Index,
+    obin: &mut Map<String, Value>,
+    who: &str,
+    written: &mut Vec<PathBuf>,
+) -> Result<HashMap<String, String>, String> {
+    let mut moved: HashMap<String, String> = HashMap::new();
+    let read = |p: &Path| fs::read(p).map_err(|e| format!("a notebook couldn't be read ({e})"));
+    let same = |p: &Path, bytes: &[u8]| fs::read(p).is_ok_and(|b| b == bytes);
+    let fresh = |oix: &Index, obin: &Map<String, Value>, id: &str| {
+        !oix.notebooks.contains_key(id) && !obin.get("items").and_then(Value::as_object).is_some_and(|i| i.contains_key(id))
+    };
+    let new_id = |oix: &Index, obin: &Map<String, Value>, id: &str| {
+        if fresh(oix, obin, id) {
+            return id.to_string();
+        }
+        loop {
+            let c = random_hex(6);
+            if fresh(oix, obin, &c) {
+                break c;
+            }
+        }
+    };
+    let _copies = std::cell::Cell::new(0usize);
+    let copy = |target: PathBuf, bytes: &[u8], written: &mut Vec<PathBuf>| -> Result<(), String> {
+        #[cfg(test)]
+        {
+            _copies.set(_copies.get() + 1);
+            if FAIL_HAND_OVER_AT.lock().unwrap().iter().any(|(d, n)| *d == spl.dir && *n == _copies.get()) {
+                return Err("a copy failed (test)".into());
+            }
+        }
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err("a file with that name is in the way".into());
+        }
+        written.push(target.clone());
+        write_atomic(&opl.incoming, &target, bytes).map_err(|e| format!("a copy failed ({e})"))?;
+        if !same(&target, bytes) {
+            return Err("a copy didn't match the original".into());
+        }
+        Ok(())
+    };
+
+    for (id, e) in six.notebooks.iter() {
+        let file = e.get("file").and_then(Value::as_str).unwrap_or("");
+        if !sfiles.iter().any(|f| f == file) {
+            continue;
+        }
+        let bytes = read(&spl.dir.join(file))?;
+        let base = e.get("name").and_then(Value::as_str).unwrap_or("Notebook");
+        // The same id already there with the same bytes = an earlier run did it.
+        if let Some(oe) = oix.notebooks.get(id) {
+            let of = oe.get("file").and_then(Value::as_str).unwrap_or("");
+            if same(&opl.dir.join(of), &bytes) {
+                moved.insert(id.clone(), id.clone());
+                continue;
+            }
+        }
+        let nid = new_id(oix, obin, id);
+        let name = unique(&format!("{base} (from {who})"), &names(oix, ""));
+        copy(opl.dir.join(file_name(&name, &nid)), &bytes, written)?;
+        oix.notebooks.insert(
+            nid.clone(),
+            json!({ "file": file_name(&name, &nid), "name": name, "created": e.get("created").cloned().unwrap_or(json!(now_s(&opl.dir))) }),
+        );
+        moved.insert(id.clone(), nid);
+    }
+
+    // The Notes Bin: every item file, recorded or not (unrecorded ones count from now).
+    let now = now_s(&spl.dir);
+    let mut keys: Vec<String> = items(&mut sbin).keys().cloned().collect();
+    for e in fs::read_dir(&spl.bin).map_err(|e| format!("their Bin can't be read ({e})"))?.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if let Some(id) = n.strip_suffix(".notes").filter(|id| valid_id(id))
+            && e.file_type().is_ok_and(|t| t.is_file())
+            && !keys.iter().any(|k| k == id)
+        {
+            keys.push(id.to_string());
+        }
+    }
+    for id in keys {
+        let item = spl.bin.join(format!("{id}.notes"));
+        if !fs::symlink_metadata(&item).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let bytes = read(&item)?;
+        let rec = items(&mut sbin).get(&id).cloned().unwrap_or_else(|| json!({ "name": "Recovered notebook", "deleted": now }));
+        if items(obin).contains_key(&id) && same(&opl.bin.join(format!("{id}.notes")), &bytes) {
+            moved.insert(id.clone(), id);
+            continue;
+        }
+        let nid = new_id(oix, obin, &id);
+        let base = rec.get("name").and_then(Value::as_str).unwrap_or("Notebook");
+        let name = unique(&format!("{base} (from {who})"), &names(oix, ""));
+        copy(opl.bin.join(format!("{nid}.notes")), &bytes, written)?;
+        // The deleted date is kept, so it has the same days left.
+        let deleted = rec.get("deleted").and_then(Value::as_i64).unwrap_or(now);
+        items(obin).insert(nid.clone(), json!({ "name": name, "file": file_name(&name, &nid), "created": rec.get("created").cloned().unwrap_or(Value::Null), "deleted": deleted }));
+        moved.insert(id, nid);
+    }
+    Ok(moved)
 }
