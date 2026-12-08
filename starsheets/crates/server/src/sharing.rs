@@ -103,6 +103,8 @@ impl Share {
 pub enum Item<'a> {
     File(&'a str),
     Folder(&'a str),
+    /// A notebook in Notes' own store (card 311): named people only, never a link.
+    Notebook(&'a str),
 }
 
 impl Item<'_> {
@@ -110,11 +112,12 @@ impl Item<'_> {
         match self {
             Item::File(_) => "files",
             Item::Folder(_) => "folders",
+            Item::Notebook(_) => "notebooks",
         }
     }
     fn id(self) -> String {
         match self {
-            Item::File(id) | Item::Folder(id) => id.to_string(),
+            Item::File(id) | Item::Folder(id) | Item::Notebook(id) => id.to_string(),
         }
     }
 }
@@ -192,7 +195,7 @@ pub fn set(store: &Store, item: Item, share: &Share) -> std::io::Result<()> {
 pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
     let mut all = load(store);
     let mut changed = false;
-    for group in ["files", "folders"] {
+    for group in ["files", "folders", "notebooks"] {
         let Some(Value::Object(items)) = all.get_mut(group) else { continue };
         for item in items.values_mut() {
             if let Some(Value::Array(people)) = item.get_mut("people") {
@@ -204,6 +207,78 @@ pub fn forget_person(store: &Store, username: &str) -> std::io::Result<()> {
     }
     if !changed {
         return Ok(());
+    }
+    let saved = store.save_json(&path(store), &Value::Object(all));
+    crate::listcache::changed();
+    saved
+}
+
+/// Notebook shares (card 311). The record is {people, link, owner}: `owner` = the account whose
+/// Notes store holds the notebook, written by the server when the notebook is shared.
+pub fn notebook_owner(store: &Store, id: &str) -> Option<String> {
+    load(store).get("notebooks")?.get(id)?.get("owner")?.as_str().map(str::to_string)
+}
+
+/// Records whose store holds the notebook (after `set`, which does not know the owner).
+pub fn set_notebook_owner(store: &Store, id: &str, owner: &str) -> std::io::Result<()> {
+    let mut all = load(store);
+    let Some(Value::Object(group)) = all.get_mut("notebooks") else { return Ok(()) };
+    let Some(rec) = group.get_mut(id) else { return Ok(()) };
+    if rec.get("owner").and_then(Value::as_str) == Some(owner) {
+        return Ok(());
+    }
+    rec["owner"] = json!(owner);
+    let saved = store.save_json(&path(store), &Value::Object(all));
+    crate::listcache::changed();
+    saved
+}
+
+/// Every notebook `username` is given by name: (notebook id, its owner's account, role).
+pub fn notebooks_for(store: &Store, username: &str) -> Vec<(String, String, Role)> {
+    let all = load(store);
+    let Some(Value::Object(group)) = all.get("notebooks") else { return Vec::new() };
+    let mut out = Vec::new();
+    for (id, rec) in group {
+        let Some(owner) = rec.get("owner").and_then(Value::as_str) else { continue };
+        let role = parse(rec).people.iter().find(|(u, _)| u == username).map(|(_, r)| *r).unwrap_or(Role::None);
+        if matches!(role, Role::View | Role::Edit) && owner != username {
+            out.push((id.clone(), owner.to_string(), role));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Drops the share records of `owner`'s notebooks that are gone for good. Records are keyed by
+/// id only, so a record another account owns (the same id in someone else's store) is kept.
+pub fn forget_notebooks(store: &Store, owner: &str, ids: &[String]) -> std::io::Result<()> {
+    let mut all = load(store);
+    let Some(Value::Object(group)) = all.get_mut("notebooks") else { return Ok(()) };
+    let before = group.len();
+    group.retain(|id, r| !ids.contains(id) || r.get("owner").and_then(Value::as_str).is_some_and(|o| o != owner));
+    if group.len() == before {
+        return Ok(());
+    }
+    let saved = store.save_json(&path(store), &Value::Object(all));
+    crate::listcache::changed();
+    saved
+}
+
+/// A removed account's notebooks now belong to `to`: each record owned by `from` is re-owned (and
+/// re-keyed when the notebook got a new id, `moved` old -> new); `to` is never listed as a sharer;
+/// a record for a notebook that wasn't handed over is dropped. Nobody else gains or loses access.
+pub fn hand_over_notebooks(store: &Store, from: &str, to: &str, moved: &HashMap<String, String>) -> std::io::Result<()> {
+    let mut all = load(store);
+    let Some(Value::Object(group)) = all.get_mut("notebooks") else { return Ok(()) };
+    let mine: Vec<String> = group.iter().filter(|(_, r)| r.get("owner").and_then(Value::as_str) == Some(from)).map(|(id, _)| id.clone()).collect();
+    for id in mine {
+        let Some(mut rec) = group.remove(&id) else { continue };
+        let Some(new_id) = moved.get(&id) else { continue };
+        rec["owner"] = json!(to);
+        if let Some(Value::Array(people)) = rec.get_mut("people") {
+            people.retain(|p| p.get("username").and_then(Value::as_str) != Some(to));
+        }
+        group.insert(new_id.clone(), rec);
     }
     let saved = store.save_json(&path(store), &Value::Object(all));
     crate::listcache::changed();
@@ -722,7 +797,7 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
     people.extend(share.people.iter().filter(|(u, _)| *u != owner).map(|(u, r)| person(u, r.name())));
     let public = match item {
         Item::File(id) => crate::publiclink::describe(store, id),
-        Item::Folder(_) => json!({ "on": false }),
+        Item::Folder(_) | Item::Notebook(_) => json!({ "on": false }),
     };
     json!({ "people": people, "link": share.link.name(), "link_since": share.link_since, "keep_location": share.keep_location, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
 }

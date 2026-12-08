@@ -18,6 +18,8 @@ mod audiotags;
 mod auth;
 mod avatar;
 mod backup;
+#[cfg(test)]
+mod binpurge_route_tests;
 mod changesource;
 mod commenting;
 mod compress;
@@ -34,6 +36,7 @@ mod live;
 mod log;
 mod mounts;
 mod newfile;
+mod notes;
 mod oidc;
 mod photos;
 mod playable;
@@ -812,6 +815,28 @@ async fn accounts(
             let v = tokio::task::spawn_blocking(move || linkpreview::preview(&url)).await.unwrap_or_else(|_| json!({ "state": "none" }));
             send_json(&v, 200)
         }
+        // The hourly Bin clean-up (card 148 step 0), owner only: GET its state (`paused` after a
+        // clock jump, `now` = server time), POST resumes it. Settings > Storage shows these in a later step.
+        (["bin-purge"], "GET" | "POST") => {
+            if me.as_ref().is_none_or(|u| !u.owner) {
+                return Some(error(403, "Only the owner can do that."));
+            }
+            let posting = m == "POST";
+            let r = blocking(app, move |app| {
+                let st = if posting { app.store.resume_purge().map(|()| app.store.purge_status()) } else { Ok(app.store.purge_status()) };
+                // The server's own time, shown next to Resume (a clock still wrong is visible).
+                st.map(|mut st| {
+                    st.insert("now".into(), json!(store::now() as i64));
+                    st
+                })
+            })
+            .await;
+            match r {
+                Some(Ok(st)) => send_json(&Value::Object(st), 200),
+                Some(Err(e)) => error(500, &e.to_string()),
+                None => error(500, "server error"),
+            }
+        }
         (["signup", "settings"], "GET" | "POST") => {
             if me.as_ref().is_none_or(|u| !u.owner) {
                 return Some(error(403, "Only the owner can do that."));
@@ -1116,6 +1141,8 @@ async fn accounts(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
+                    // Their notebooks come to the server owner first; if that can't finish, the account stays.
+                    spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
                     auth::remove(&app.store, &who)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
@@ -2180,6 +2207,23 @@ fn backup_unchanged(base: &Path, if_match: &Option<String>) -> Result<(), (u16, 
     }
 }
 
+/// Card 148 step 0: the Bin clean-up, once an hour (first at start-up), on its own thread so its
+/// idle disk priority never sticks to a shared worker. Each run is logged.
+async fn bin_purge_schedule(app: Shared) {
+    let mut tick = tokio::time::interval(store::purge::PURGE_EVERY);
+    loop {
+        tick.tick().await;
+        let app2 = app.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let run = app2.store.purge_bins(store::now() as i64);
+            if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
+                log::note(&app2.store, &run.summary());
+            }
+        })
+        .await;
+    }
+}
+
 /// Checks once a minute whether a scheduled backup is due (backup::due) and makes it.
 async fn backup_schedule(app: Shared) {
     let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -2672,10 +2716,26 @@ fn accepted_encodings(headers: &HeaderMap) -> Vec<String> {
 // ---------------------------------------------------------------- requests
 
 /// Requests whose body can be a whole file (up to MAX_BYTES); every other body is small JSON.
+/// A Notes answer as a response: JSON, or a notebook's bytes with its version (ETag).
+fn notes_reply(a: Option<notes::Answer>) -> Response<Body> {
+    let Some(a) = a else { return error(500, "server error") };
+    let mut b = Response::builder().status(a.code).header(header::CACHE_CONTROL, "no-store");
+    if let Some(v) = &a.etag {
+        b = b.header(header::ETAG, format!("\"{v}\""));
+    }
+    match a.bytes {
+        Some(bytes) => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(bytes)).unwrap(),
+        None => b.header(header::CONTENT_TYPE, "application/json").body(Body::from(a.json.to_string())).unwrap(),
+    }
+}
+
 fn takes_a_file(m: &str, p: &[String]) -> bool {
     let p: Vec<&str> = p.iter().map(String::as_str).collect();
     // A piece of an upload (card 193) is at most this big too.
-    matches!((m, p.as_slice()), ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]))
+    matches!(
+        (m, p.as_slice()),
+        ("POST", ["files"]) | ("PUT", ["files", _]) | ("POST", ["files", _, "add-sheets"]) | ("PUT", ["files", "uploads", _]) | ("PUT", ["notes", _])
+    )
 }
 
 /// Paths answered before (or without) sign-in: accounts (single sign-on too) and, while
@@ -2873,6 +2933,18 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return send_json(&json!({ "roots": changesource::status() }), 200);
     }
     let me = current_user(&app, &headers);
+    // Notes' own store (card 311): never through Drive's routes.
+    if p.first().map(String::as_str) == Some("notes") {
+        let space = match (&me, app.auth) {
+            (Some(u), true) => u.username.clone(),
+            (None, true) => return please_sign_in(&app, &headers),
+            _ => String::new(),
+        };
+        let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok()).map(str::to_string);
+        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
+        let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
+        return notes_reply(a);
+    }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
         return resp;
@@ -3056,6 +3128,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 app2.store.list_snapshot(&mut app2.store.load_index())
             };
             return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
+        }
+        // The Bin page: its bins (server folders may be slow shares) are listed before the store
+        // lock, with a time limit per share, so a hung share never holds up everyone's files.
+        if m == "GET"
+            && p.len() == 1
+            && p[0] == "bin"
+            && let Some(listing) = app2.store.bin_page_listing(&q)
+        {
+            let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
+            return app2.store.bin_page(&q, listing);
         }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
         app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
@@ -3377,6 +3459,7 @@ async fn serve() {
     }
     start_change_source(&app.store);
     tokio::spawn(backup_schedule(app.clone()));
+    tokio::spawn(bin_purge_schedule(app.clone()));
     // Card 193 (review 1 L7): once a day, uploads in pieces nobody carried on for a day go (the
     // records under the store lock; the walk for part files left in moved folders without it).
     {
@@ -3393,6 +3476,26 @@ async fn serve() {
                     let m = a.store.sweep_orphan_parts();
                     if n + m > 0 {
                         log::note(&a.store, &format!("uploads: removed {n} unfinished upload(s) and {m} left-over part file(s)"));
+                    }
+                })
+                .await;
+            }
+        });
+    }
+    // Card 311: once an hour, notebooks that have been in a Notes Bin for 30 days go for good.
+    {
+        let app = app.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+                let a = app.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    let n = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        notes::purge_all(&a.store)
+                    };
+                    if n > 0 {
+                        log::note(&a.store, &format!("notes bin: {n} notebook(s) deleted after 30 days"));
                     }
                 })
                 .await;
@@ -5354,6 +5457,15 @@ mod tests {
             let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
+        // Baseline: the same list with no job running. A busy build machine slows every request, so
+        // the bound below scales with how slow this machine is right now (a fixed 1.5 s bound failed
+        // at 1.6 s under load on unrelated branches). A list blocked for the whole job still fails.
+        let mut baseline = std::time::Duration::ZERO;
+        for _ in 0..5 {
+            let t = std::time::Instant::now();
+            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
+            baseline = baseline.max(t.elapsed());
+        }
         let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
         assert_eq!(started.status, 202, "{}", started.json);
         let job = started.json["job"].as_str().unwrap().to_string();
@@ -5371,7 +5483,8 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(during >= 2, "the list was asked while the job ran ({during} times)");
-        assert!(slowest < std::time::Duration::from_millis(1500), "the slowest list took {slowest:?}");
+        let bound = std::time::Duration::from_millis(1500).max(baseline * 8);
+        assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
     }
 
     /// own files go; the owner's private file in the same list fails alone; only ann sees the job.
@@ -5428,6 +5541,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod notes_tests;
 #[cfg(test)]
 #[path = "storage_watch_tests.rs"]
 mod storage_watch_tests;

@@ -93,9 +93,9 @@ impl CustomCurrency {
                     any = true;
                     let on = i == self.picked;
                     let r = ui.add(
-                        egui::Button::new(RichText::new(format!("{name} ({iso})")).size(house::BODY).color(theme::TEXT))
-                            .shortcut_text(RichText::new(sample(&codes(sym, iso)[0])).size(house::NOTE).color(theme::TEXT_DIM))
-                            .fill(if on { house::SELECTED } else { egui::Color32::TRANSPARENT })
+                        egui::Button::new(RichText::new(format!("{name} ({iso})")).size(house::BODY).color(theme::text()))
+                            .shortcut_text(RichText::new(sample(&codes(sym, iso)[0])).size(house::NOTE).color(theme::text_dim()))
+                            .fill(if on { theme::look().selected } else { egui::Color32::TRANSPARENT })
                             .frame_when_inactive(on)
                             .min_size(vec2(ui.available_width(), house::ROW_HEIGHT)),
                     );
@@ -105,7 +105,7 @@ impl CustomCurrency {
                     if r.double_clicked() {
                         apply = true;
                     }
-                    ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::DIVIDER));
+                    ui.painter().hline(r.rect.x_range(), r.rect.bottom(), Stroke::new(1.0, theme::divider()));
                 }
                 if !any {
                     house::note(ui, "No currencies match your search.");
