@@ -9227,6 +9227,7 @@ dependencies = [
  "egui_kittest",
  "js-sys",
  "log",
+ "png 0.18.1",
  "pulldown-cmark",
  "serde_json",
  "starbase-savestate",
