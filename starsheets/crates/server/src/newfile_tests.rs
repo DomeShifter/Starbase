@@ -52,7 +52,7 @@ async fn user(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
 async fn each_kind_makes_a_blank_file_in_the_folder() {
     let (app, ip, boss) = owned().await;
     let home = owner(&app);
-    let kinds = [("doc", "docx"), ("sheet", "xlsx"), ("slides", "pptx"), ("board", "kanban"), ("notes", "notes")];
+    let kinds = [("doc", "docx"), ("sheet", "xlsx"), ("slides", "pptx"), ("board", "kanban")];
     for (i, (kind, ext)) in kinds.into_iter().enumerate() {
         let g = new(&app, &ip, &boss, kind, "  Garden jobs ", &home, "", &format!("t{i}")).await;
         assert_eq!(g.status, 201, "{kind}: {}", g.json);
@@ -173,6 +173,22 @@ async fn a_template_is_copied_with_the_new_name() {
     assert_eq!(again.json["name"].as_str(), Some("My one (2).docx"), "{}", again.json);
     let v: Value = again.json;
     assert!(v["id"].as_str().is_some());
+}
+
+/// Card 311: `api/new?kind=notes` makes the notebook in Notes' own store (never a Drive file), and the same token twice makes one.
+#[tokio::test]
+async fn a_new_notebook_is_made_in_notes_not_in_drive() {
+    let (app, ip, boss) = owned().await;
+    let home = owner(&app);
+    let a = new(&app, &ip, &boss, "notes", "Garden", &home, "", "n1").await;
+    assert_eq!(a.status, 201, "{}", a.json);
+    let id = a.json["id"].as_str().unwrap().to_string();
+    let b = new(&app, &ip, &boss, "notes", "Garden", &home, "", "n1").await;
+    assert_eq!(b.json["id"], a.json["id"], "same token, one notebook");
+    assert!(!names(&app, &ip, &boss, &home).await.iter().any(|n| n.ends_with(".notes")), "nothing in Drive");
+    let rows = send(&app, &ip, "GET", "/api/notes", &boss, &[], vec![]).await.json["rows"].clone();
+    assert!(rows.as_array().unwrap().iter().any(|r| r["id"] == id.as_str() && r["name"] == "Garden"), "{rows}");
+    assert_eq!(new(&app, &ip, &boss, "notes", "a/b", &home, "", "n2").await.status, 400);
 }
 
 /// Card 293 S7 review fix 1: a name of "." or ".." gets the kind's default name, never a file
