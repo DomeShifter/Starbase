@@ -35,6 +35,10 @@ fn id_of(url: &str) -> String {
 
 impl Store for Held {
     fn call(&self, _: &egui::Context, _: Method, url: &str, _: Option<Vec<u8>>, done: Done) {
+        // Main's upload-resume list is not a picture request: these tests count pictures only.
+        if url.starts_with("api/files/uploads") {
+            return;
+        }
         self.calls.borrow_mut().push((url.to_string(), Some(done)));
     }
     fn open(&self, _: &str, _: &str) -> Result<(), String> {
@@ -168,7 +172,7 @@ fn a_waiting_picture_nobody_wants_any_more_is_dropped() {
 fn at_least_twelve_pictures_are_asked_for_at_once() {
     let mut r = Rig::new(200);
     r.frame(true);
-    assert_eq!(r.held.urls().len(), AT_ONCE);
+    assert_eq!(r.held.urls().len(), AT_ONCE, "{:?}", r.held.urls());
     assert!(AT_ONCE >= 12, "AT_ONCE is {AT_ONCE}");
 }
 
