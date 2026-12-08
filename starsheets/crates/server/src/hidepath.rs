@@ -94,7 +94,15 @@ impl Aliases {
     }
 
     pub fn for_user(store: &Store, user: &crate::auth::User) -> Option<Aliases> {
-        let accounts: Vec<String> = crate::auth::users(store).into_iter().map(|u| u.username).collect();
+        let mut accounts: Vec<String> = crate::auth::users(store).into_iter().map(|u| u.username).collect();
+        // A top-level folder that is not an account's space (a future shared drive) is treated as
+        // someone else's too: hidden unless reachable (card 303 adds drives to the allow-list).
+        for path in store.folder_index().keys() {
+            let top = crate::store::space_of(path);
+            if !top.is_empty() && !accounts.iter().any(|a| a == top) {
+                accounts.push(top.to_string());
+            }
+        }
         Self::for_access(&Access::cached(store, true, Some(user), false), &accounts)
     }
 
