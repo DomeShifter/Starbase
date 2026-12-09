@@ -368,7 +368,9 @@ fn s6_board_pill_opens_the_popup_and_create_makes_one_board() {
     h.get_by_label("Create").click();
     settle(&mut h);
     // A second press (double click) must not make a second board; the popup may already be gone.
-    if let Some(b) = h.query_by_label("Create") { b.click(); }
+    if let Some(b) = h.query_by_label("Create") {
+        b.click();
+    }
     settle(&mut h);
     let sent = posts(&fake);
     assert_eq!(sent.len(), 1, "one request: {sent:?}");
