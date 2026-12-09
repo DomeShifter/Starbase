@@ -814,7 +814,9 @@ impl Home {
     }
 }
 
-pub(crate) use starbase_design::ui::move_file::join_path;
+// Drive's move_folders tests still read it from here.
+#[cfg(test)]
+use starbase_design::ui::move_file::join_path;
 
 /// Drive's folder rows as the shared Move to… flow's rows.
 fn move_rows(folders: &[FolderRow]) -> Vec<starbase_design::ui::move_file::MoveFolder> {
