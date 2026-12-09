@@ -928,7 +928,7 @@ mod tests {
                     Part::MoreGroup(_) => None,
                     Part::BeforeShare if app == "slides" => {
                         ui.add_space(topbar::GAP);
-                        Some(ui.add(crate::ui::plain_button(&look, "\u{25b6} Slideshow").min_size(vec2(0.0, SHARE_H))))
+                        Some(ui.add(crate::ui::plain_button(&look, "\u{25b6} Slideshow").min_size(vec2(0.0, SHARE_H)).exact_height(SHARE_H)))
                     }
                     Part::BeforeShare | Part::Extras => None,
                 });

@@ -641,7 +641,8 @@ impl Shell {
                     }
                     let level = if starbase_design::headerfit::share_wide(ui.ctx().content_rect().width()) { 0 } else { 4 };
                     let words = starbase_design::ui::section_head::slideshow_word(level);
-                    let present = starbase_design::ui::plain_button(&look, words).min_size(vec2(0.0, 36.0));
+                    let present =
+                        starbase_design::ui::plain_button(&look, words).min_size(vec2(0.0, 32.0)).exact_height(starbase_design::topbar::CONTROL_H);
                     let r = ui.add_enabled(deckcraft_ui_egui::ribbon::enabled(app, "show.fromStart"), present);
                     named(ui, &r, "Slideshow");
                     target(ui.ctx(), "Slideshow", r.rect);

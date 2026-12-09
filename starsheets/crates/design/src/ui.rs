@@ -238,6 +238,7 @@ pub fn primary_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        height: None,
         font: None,
     }
 }
@@ -254,6 +255,7 @@ pub fn danger_button(look: &Look, label: &str) -> Pill {
         min: None,
         icon: None,
         painted: None,
+        height: None,
         font: None,
     }
 }
@@ -270,6 +272,7 @@ pub fn secondary_button(look: &Look, label: &str) -> Pill {
         icon: None,
         font: None,
         painted: None,
+        height: None,
     }
 }
 
@@ -293,6 +296,8 @@ pub struct Pill {
     /// The text font; `None` = the proportional font at BODY.
     font: Option<egui::FontId>,
     painted: Option<fn(&Ui, Rect, Color32)>,
+    /// Exact height (the top bar's 32 px controls) instead of the 36 px button height.
+    height: Option<f32>,
 }
 
 impl Pill {
@@ -306,6 +311,12 @@ impl Pill {
     /// equal-width buttons, a button that may be narrower than the usual minimum).
     pub fn min_size(mut self, min: egui::Vec2) -> Self {
         self.min = Some(min);
+        self
+    }
+
+    /// Exactly this tall (the top bar's controls are `topbar::CONTROL_H`, shorter than a dialog button).
+    pub fn exact_height(mut self, h: f32) -> Self {
+        self.height = Some(h);
         self
     }
 
@@ -349,7 +360,7 @@ impl egui::Widget for Pill {
         let galley = ui.painter().layout_no_wrap(self.label.clone(), font, self.text);
         let min = self.min.unwrap_or(vec2(BUTTON_MIN_WIDTH, size::BUTTON_HEIGHT));
         let width = self.width(ui);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, size::BUTTON_HEIGHT.max(min.y)), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(vec2(width, self.height.unwrap_or_else(|| size::BUTTON_HEIGHT.max(min.y))), Sense::click());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), &self.label));
         if ui.is_rect_visible(rect) {
             let enabled = ui.is_enabled();
