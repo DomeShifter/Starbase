@@ -27,6 +27,8 @@ pub(in crate::home) enum Tab {
     Events,
     Duplicates,
     Locked,
+    /// The Shared with me page (the side-menu heading; sharedpage.rs).
+    Shared,
 }
 
 impl Tab {
@@ -45,6 +47,7 @@ impl Tab {
             Tab::Events => "events",
             Tab::Duplicates => "duplicates",
             Tab::Locked => "locked",
+            Tab::Shared => "shared",
         }
     }
 }
@@ -195,7 +198,7 @@ pub(in crate::home) struct Albums {
 
 /// An album card's size (card 127 step 7): a 4:3 cover with the name and a count line under it.
 /// The smallest card width; card 231: cards widen from this to fill the row.
-const CARD_W: f32 = 200.0;
+pub(super) const CARD_W: f32 = 200.0;
 /// The cover's width to height (4:3), at every card width.
 const COVER_RATIO: f32 = 4.0 / 3.0;
 
@@ -507,7 +510,7 @@ impl Albums {
                 self.fav = favourites_card(&self.fav_lib);
                 self.got_favs = true;
             }
-            Tab::Photos | Tab::Duplicates | Tab::Locked => {}
+            Tab::Photos | Tab::Duplicates | Tab::Locked | Tab::Shared => {}
         }
     }
 
@@ -588,6 +591,9 @@ impl PhotoMode {
     pub(in crate::home) fn go(&mut self, t: Tab) {
         if self.alb.tab != t {
             self.alb.tab = t;
+            if t == Tab::Shared {
+                self.shared.load = super::sharedpage::Load::Idle;
+            }
             if t == Tab::People {
                 // Card 224: a skipped "Same person?" comes back when People is next opened.
                 self.alb.ppl.skipped.clear();
@@ -816,7 +822,7 @@ impl PhotoMode {
         r.clicked()
     }
 
-    fn card_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, cw: f32) -> bool {
+    pub(super) fn card_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, store: &Backend, c: &Card, cw: f32) -> bool {
         let cover_h = cw / COVER_RATIO;
         let (rect, resp) = ui.allocate_exact_size(vec2(cw, cover_h + 44.0), Sense::click());
         let img = egui::Rect::from_min_size(rect.min, vec2(cw, cover_h));
