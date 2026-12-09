@@ -1376,6 +1376,7 @@ impl Shell {
     }
 
     /// The file is made. If the browser blocked its tab, the "Made … Open" bar offers it (card 293, test 30).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "only the browser makes the file; tests call it"))]
     pub(crate) fn new_made(&mut self, ctx: &egui::Context, id: &str, name: &str, opened: bool) {
         if !opened {
             starbase_design::ui::editor_new::say_made(ctx, name);
