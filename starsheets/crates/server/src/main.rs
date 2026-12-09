@@ -3637,12 +3637,12 @@ async fn serve() {
                 tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
                 let a = app.clone();
                 let _ = tokio::task::spawn_blocking(move || {
-                    let n = {
+                    let (n, k) = {
                         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
                         notes::purge_all(&a.store)
                     };
-                    if n > 0 {
-                        log::note(&a.store, &format!("notes bin: {n} notebook(s) deleted after 30 days"));
+                    if n + k > 0 {
+                        log::note(&a.store, &format!("notes bin: {n} notebook(s) and {k} note(s) deleted after 30 days"));
                     }
                 })
                 .await;
@@ -5833,6 +5833,8 @@ mod tests {
 
 #[cfg(test)]
 mod notes_bin_items_tests;
+#[cfg(test)]
+mod notes_purge_tests;
 #[cfg(test)]
 mod notes_tests;
 #[cfg(test)]
