@@ -30,6 +30,8 @@ mod devices;
 mod docx_comments;
 mod drives;
 #[cfg(test)]
+mod drives_sweep_tests;
+#[cfg(test)]
 mod drives_tests;
 mod findpath;
 mod folderlive;
@@ -1154,8 +1156,10 @@ async fn accounts(
                     // retired.json that can't be written stops the removal with the account still there.
                     crate::drives::retire_name(&app.store, &who).map_err(|e| e.to_string())?;
                     // Their notebooks come to the server owner first; if that can't finish, the account stays.
-                    spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
-                    auth::remove(&app.store, &who)?;
+                    // Card 303 1b: a later step that fails says the drive memberships are already gone.
+                    let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
+                    spaces::notes_to_owner(&app.store, &who).map_err(|e| after(e.to_string()))?;
+                    auth::remove(&app.store, &who).map_err(after)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
                     app.rooms.recheck_access();

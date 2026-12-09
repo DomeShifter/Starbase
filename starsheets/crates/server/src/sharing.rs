@@ -507,7 +507,8 @@ impl Access {
     /// 316 decision 4 / card 69 answer 4). Those show only in the shared folder itself, its
     /// side-menu row and Shared with me; [`Access::photo_allowed`] still lets me open them.
     pub fn photo_in_library(&self, store: &Store, path: &str) -> bool {
-        crate::mounts::photo_allows(self.photo_root(store), path) && !self.shared_with_me_by_name(path)
+        // Card 303 1b (James 8 Dec): drive pictures never join anyone's library, the owner's too.
+        !self.in_drive(path) && crate::mounts::photo_allows(self.photo_root(store), path) && !self.shared_with_me_by_name(path)
     }
 
     /// A folder (or file) outside my own space that a share naming me covers.
@@ -702,8 +703,9 @@ impl Access {
     pub fn shown_folder(&self, relpath: &str) -> String {
         // Card 303: a drive folder shows as it is to its members; the server owner gets no
         // "see everything" view of a drive they aren't in (D7).
-        if self.in_drive(relpath) && self.drive_role(relpath) > Role::None {
-            return relpath.to_string();
+        if self.in_drive(relpath) {
+            // Card 303 1b: a drive I'm not in has no name at all for me (not even its `+<id>`).
+            return if self.drive_role(relpath) > Role::None { relpath.to_string() } else { String::new() };
         }
         let elsewhere = crate::mounts::private_path(relpath) && !self.in_given_folder(relpath);
         if !elsewhere && ((self.admin() && !self.in_drive(relpath)) || crate::store::space_of(relpath) == self.me()) {
@@ -932,6 +934,10 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
     if !share_rule::may_share(me) {
         return Err(refuse(share_rule::NOT_YOURS));
     }
+    // Card 303 1b (T5): a drive has named members only, no per-item shares and no links.
+    if in_a_drive(store, relpath) {
+        return Err(refuse(DRIVE_NO_SHARES));
+    }
     let mut share = get(store, item);
     let owner = owner_of(store, relpath);
     let known: std::collections::HashSet<String> = auth::users(store).into_iter().map(|u| u.username).collect();
@@ -997,6 +1003,14 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
 
 /// The reply to a sharing save: the fresh settings ([`describe`]) plus `skipped`, the deleted
 /// accounts left out, and a `note` about them for the message bar.
+/// Card 303 1b: why a share or link inside a shared drive is refused.
+pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared by adding people to the drive.";
+
+/// Whether `relpath` is inside a shared drive (`+<id>` at the top of a spaces server).
+pub fn in_a_drive(store: &Store, relpath: &str) -> bool {
+    store.spaces && crate::drives::is_drive_space(crate::store::space_of(relpath))
+}
+
 pub fn saved(store: &Store, item: Item, relpath: &str, you: Role, skipped: Vec<String>) -> Value {
     let mut v = describe(store, item, relpath, you);
     if !skipped.is_empty() {

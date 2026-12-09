@@ -400,6 +400,10 @@ pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
     for (id, p) in &acc.file_paths {
         let parent = store::parent_of(p);
         let ok = *seen.entry(parent.clone()).or_insert_with(|| {
+            // Card 303 1b (James 8 Dec): drive pictures stay out of the library, the owner's too.
+            if acc.in_drive(&parent) {
+                return None;
+            }
             let role = acc.folder_role(&parent);
             (role >= sharing::Role::View && acc.folder_listed(&parent) && acc.photo_allowed(&a.store, &parent)).then_some(role >= sharing::Role::Edit)
         });
