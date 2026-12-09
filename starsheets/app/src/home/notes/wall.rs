@@ -1867,7 +1867,7 @@ mod tests {
         let mut n = listed(vec![row("f1", "Work", role, "")]);
         n.id = "f1".into();
         n.version = "v1".into();
-        n.writable = role != "view";
+        n.writable = starbase_design::Role::parse(role).is_some_and(|r| r.can_edit());
         let mut b = book::Notebook::default();
         assert!(b.add("a", "Milk", "words", "t1") && b.add("b", "Eggs", "words", "t1"));
         assert!(b.archive("a", "t1") && b.bin("a", "t2") && b.archive("b", "t2"));
