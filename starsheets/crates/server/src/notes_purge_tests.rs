@@ -219,3 +219,32 @@ async fn a_purge_that_fails_part_way_leaves_the_notebook_whole_and_tries_again()
     assert_eq!(ids_in(&f), ["k"]);
     unshift(&app, &["ann"]);
 }
+
+/// Card 148 M2: the purge repairs duplicate ids before it removes anything, so the ids a tab was shown
+/// never shift: Delete forever on the recent "three" (the tab's fixed-2) hits "three", and one aimed at
+/// the purged "two" (fixed-1) is a 404, never another note.
+#[tokio::test]
+async fn m2_a_purge_of_a_duplicate_id_file_never_shifts_ids() {
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"}]}"#).await;
+    list(&app, &ip, &ann).await; // the Bin's clock has looked once
+    let f = file_of(&app, "ann", &id);
+    let now = store::now() as i64;
+    let (old, recent) = (iso_at(now - 31 * DAY), iso_at(now));
+    let bin = |text: &str, t: &str| json!({"id": "a", "text": text, "state": "binned", "binned": t, "deleted_by": "ann", "from_state": "active"});
+    let book = json!({"format": 1, "notes": [{"id": "a", "text": "one"}, bin("two", &old), bin("three", &recent)]});
+    std::fs::write(&f, serde_json::to_vec(&book).unwrap()).unwrap();
+    // What the app shows (the shared rule on file order): a, fixed-1 = "two", fixed-2 = "three".
+    assert_eq!(note(&app, &ip, &id, &ann, "fixed-2").await["text"], "three", "the tab's view before the purge");
+    shift(&app, "ann", 120);
+    assert_eq!(notes::purge_all(&app.store), (0, 1), "only the 31-day-old note goes");
+    assert_eq!(ids_in(&f), ["a", "fixed-2"], "stored with the ids the tab was shown");
+    assert_eq!(op(&app, &ip, &id, "fixed-1", "forget", &ann).await.status, 404, "the purged one is gone, nothing else is hit");
+    assert_eq!(note(&app, &ip, &id, &ann, "fixed-2").await["text"], "three", "still there after the stale forget");
+    let g = op(&app, &ip, &id, "fixed-2", "forget", &ann).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(ids_in(&f), ["a"], "Delete forever on fixed-2 removed \"three\"");
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await["text"], "one");
+    unshift(&app, &["ann"]);
+}

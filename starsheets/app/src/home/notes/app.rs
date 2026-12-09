@@ -153,6 +153,12 @@ impl Notes {
                     let Some(row) = self.shelf.row(&id).cloned() else { continue };
                     self.pending_open = Some(row);
                 }
+                Todo::Reload(id) => {
+                    self.request(ctx, Method::Get, book(&id), None, None, |headers, bytes| {
+                        let version = headers.get("ETag").ok().flatten().ok_or("The notebook version is unavailable.")?;
+                        Ok(Response::Opened(Notebook::parse(&bytes)?, version.trim_matches('"').into()))
+                    });
+                }
                 Todo::Create(name) => {
                     let request = new_id();
                     self.call(ctx, "create", Method::Post, "api/notes".into(), Some(serde_json::json!({ "name": name, "request": request })));

@@ -438,6 +438,10 @@ fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
     let stamp = format!("{}Z", crate::photos::routes::iso(now));
     let before = list.len();
     let mut restamped = false;
+    // Card 148 M2: repair duplicate ids first (as every other writer does), so removing a note never
+    // shifts another's fixed-N id: a stale tab's Delete forever then hits the note it showed, or 404s.
+    let repaired = repair_ids(&mut book);
+    let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else { return Ok(0) };
     list.retain_mut(|n| {
         if n["state"].as_str() != Some("binned") {
             return true;
@@ -452,7 +456,7 @@ fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
         }
     });
     let gone = before - list.len();
-    if gone > 0 || restamped {
+    if gone > 0 || restamped || repaired {
         let out = serde_json::to_vec(&book).map_err(io::Error::other)?;
         write_atomic(&pl.incoming, path, &out)?;
     }
