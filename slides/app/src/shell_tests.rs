@@ -358,9 +358,10 @@ fn the_text_toolbar_sets_size_and_colour_and_they_survive_a_pptx() {
     // Fill colour, typed into the colour grid's hex field.
     h.get_by_label("Fill colour").click();
     h.run_steps(3);
-    h.get_by_role(egui::accesskit::Role::TextInput).click();
+    // The toolbar's shared font-size box is a text input too (card 129); the colour grid's hex field opened last.
+    h.get_all_by_role(egui::accesskit::Role::TextInput).last().expect("the colour grid's hex field").click();
     h.run_steps(2);
-    h.get_by_role(egui::accesskit::Role::TextInput).type_text("FF0000");
+    h.get_all_by_role(egui::accesskit::Role::TextInput).last().expect("the colour grid's hex field").type_text("FF0000");
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     let s = h.state_mut();
@@ -660,7 +661,8 @@ fn t30_slides_failure_stays_in_the_popup_and_a_blocked_tab_shows_the_bar() {
 fn slideshow_button_and_shared_size_box() {
     let h = harness();
     let b = h.get_by_label("Slideshow");
-    assert!((b.rect().height() - 36.0).abs() <= 1.0, "36 px high like Share, got {}", b.rect().height());
+    let want = starbase_design::header::SHARE_H;
+    assert!((b.rect().height() - want).abs() <= 1.0, "{want} px high like Share, got {}", b.rect().height());
     let size = h.get_by_label("Font size");
     assert_eq!(size.value().as_deref(), Some("18"), "the default size shows with nothing selected");
 }
