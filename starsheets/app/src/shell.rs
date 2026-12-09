@@ -1179,6 +1179,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
         search: true,
         app: "sheets",
         me,
+        place: None,
     };
     let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
     let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
