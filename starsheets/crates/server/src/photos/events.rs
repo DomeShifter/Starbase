@@ -108,7 +108,13 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
     let stars = stars_of(app, me.as_ref()).await;
     let mine = blocking(app, move |a| {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
-        acc.file_paths.keys().filter_map(|id| seen(a, &acc, id)).collect::<Vec<Seen>>()
+        // My library only (card 292): not what others shared with me, nor folders on only for a share.
+        let share_only = super::service(&a.store).map(|s| s.share_only());
+        acc.file_paths
+            .keys()
+            .filter_map(|id| seen(a, &acc, id))
+            .filter(|s| acc.photo_in_library(&a.store, &s.1) && !share_only.as_ref().is_some_and(|f| f(&s.1)))
+            .collect::<Vec<Seen>>()
     })
     .await
     .unwrap_or_default();

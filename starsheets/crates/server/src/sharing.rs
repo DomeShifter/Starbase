@@ -317,6 +317,23 @@ pub fn server_owner(store: &Store) -> String {
     auth::users(store).into_iter().find(|u| u.owner).map(|u| u.username).unwrap_or_default()
 }
 
+/// Every folder shared by name with someone other than the account it belongs to (card 292).
+/// Photos reads these for the people they are shared with, whatever the sharer's own Photos
+/// folder picks: those shape only the sharer's own Library.
+pub fn folders_shared_by_name(store: &Store) -> Vec<String> {
+    let all = load(store);
+    let Some(by_id) = all.get("folders").and_then(Value::as_object) else { return Vec::new() };
+    let index = store.folder_index();
+    index
+        .iter()
+        .filter(|(id, p)| {
+            let owner = owner_of(store, p);
+            by_id.get(id.as_str()).map(parse).is_some_and(|s| s.people.iter().any(|(u, r)| *u != owner && *r > Role::None))
+        })
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
 /// Who owns a path: the person whose folder it's in (or the server's owner without spaces).
 pub fn owner_of(store: &Store, relpath: &str) -> String {
     if store.spaces { crate::store::space_of(relpath).to_string() } else { server_owner(store) }
@@ -478,8 +495,16 @@ impl Access {
         crate::mounts::photo_allows(self.photo_root(store), path) || self.shared_with_me_by_name(path)
     }
 
+    /// Whether `path` belongs in my Photos library (All photos and its total, People, Places,
+    /// Moments): my own Photos folders, never what someone shared with me by name (James, card
+    /// 316 decision 4 / card 69 answer 4). Those show only in the shared folder itself, its
+    /// side-menu row and Shared with me; [`Access::photo_allowed`] still lets me open them.
+    pub fn photo_in_library(&self, store: &Store, path: &str) -> bool {
+        crate::mounts::photo_allows(self.photo_root(store), path) && !self.shared_with_me_by_name(path)
+    }
+
     /// A folder (or file) outside my own space that a share naming me covers.
-    fn shared_with_me_by_name(&self, path: &str) -> bool {
+    pub(crate) fn shared_with_me_by_name(&self, path: &str) -> bool {
         let me = self.me();
         !me.is_empty() && crate::store::space_of(path) != me && self.role_from(self.shares_above(path).cloned(), true) > Role::None
     }

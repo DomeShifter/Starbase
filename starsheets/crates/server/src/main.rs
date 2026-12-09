@@ -1584,8 +1584,9 @@ async fn gate(
                 if q.get("name").is_some_and(|n| photos::media_of(n).is_some_and(|(_, ok)| ok))
                     && mounts::photos_whole_space(store, &me, &folder)
                     && let Some(svc) = photos::service(store)
-                    && !svc.covers(&folder)
+                    && !svc.covers_own(&folder)
                 {
+                    // A switch made only for a share is not hers: hers takes it over (card 292).
                     let _ = svc.enable(&folder, &me.username);
                 }
                 q.insert("folder".into(), folder);
@@ -1817,7 +1818,18 @@ async fn gate(
                                     return Err(error(409, &why));
                                 }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
-                                    Ok(skipped) => send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200),
+                                    Ok(skipped) => {
+                                        // Card 292: people with Photos on see the newly shared folder's pictures now,
+                                        // and an un-share takes back what only the share switched on. On its own
+                                        // thread: this runs under the store lock (gate), and the switch, recursive
+                                        // watch and scan must not; share_changed waits for this lock to be released
+                                        // before it reads the share, and this reply does not wait for it.
+                                        if let Some(service) = photos::service(store) {
+                                            let (id, path) = (id.clone(), path.clone());
+                                            std::thread::spawn(move || service.share_changed(&id, &path));
+                                        }
+                                        send_json(&sharing::saved(store, Item::Folder(&id), &path, role, skipped), 200)
+                                    }
                                     Err((code, why)) => error(code, &why),
                                 }
                             }
