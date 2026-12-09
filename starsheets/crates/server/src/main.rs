@@ -1977,6 +1977,12 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
         // People's own folders (and what's in them) are StarSheets' own: never a place to choose.
         let spaces: Vec<String> = auth::users(&app.store).into_iter().map(|u| store::join(&current, &u.username)).collect();
         folders.retain(|f| !spaces.iter().any(|s| f == s || f.starts_with(&format!("{s}/"))));
+        // Card 303: shared drives (`+<id>` beside the spaces) are StarSheets' own too, and their
+        // names are only for members (D7): never listed here, not even to the server owner.
+        folders.retain(|f| {
+            let rel = f.strip_prefix(current.as_str()).unwrap_or(f).trim_start_matches('/');
+            !rel.split('/').next().is_some_and(|top| top.starts_with('+'))
+        });
         let ready: Vec<String> = folders.iter().filter(|f| has_starsheets(&app.base.join(f))).cloned().collect();
         return send_json(
             &json!({ "location": app.location, "current": current, "folders": folders, "has_files": ready, "top_has_files": has_starsheets(&app.base) }),
