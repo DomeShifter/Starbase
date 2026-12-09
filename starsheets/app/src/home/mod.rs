@@ -393,6 +393,8 @@ pub struct Home {
     move_to: Option<MoveTo>,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
     new_popup: Option<newfile::NewPopup>,
+    /// A New popup asked for on the command line (`--home --new sheet`), opened on the first frame.
+    want_new: Option<String>,
     thumbs: HashMap<String, (String, Thumb)>,
     fetching: usize,
     /// "View as photos" (photos.rs, viewer.rs).

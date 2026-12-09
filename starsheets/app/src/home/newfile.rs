@@ -197,9 +197,16 @@ impl Home {
         }
     }
 
-    /// `?new=<kind>` on arrival: the popup in `?dir=` (or My files).
+    /// The desktop's `--home --new <kind>`: the popup opens on the first frame, as `?new=` does.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn ask_new(&mut self, kind: &str) {
+        self.want_new = Some(kind.to_string());
+    }
+
+    /// `?new=<kind>` on arrival (or the desktop's `--new <kind>`): the popup in `?dir=` (or My files).
     pub(super) fn start_new(&mut self, ctx: &egui::Context) {
-        let Some(kind) = self.store.start_new().as_deref().and_then(kind_of) else { return };
+        let asked = self.want_new.take().or_else(|| self.store.start_new());
+        let Some(kind) = asked.as_deref().and_then(kind_of) else { return };
         if kind == NewKind::Presentation && !self.store.has_slides() {
             return;
         }

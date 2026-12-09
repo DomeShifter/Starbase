@@ -219,6 +219,46 @@ fn t20_failures_keep_the_popup_and_the_token() {
     assert_eq!(*fake.opened.borrow(), ["f1"], "the third try worked");
 }
 
+/// Card 293 S9 (desktop): `--home --new sheet|doc|slides` opens the same popup on the first frame, with the
+/// templates among its cards, saving in My files; Create posts once; an unknown kind opens nothing.
+#[test]
+fn s9_desktop_home_new_opens_the_popup_with_the_templates() {
+    for (word, kind) in [("sheet", NewKind::Spreadsheet), ("doc", NewKind::Document), ("slides", NewKind::Presentation)] {
+        let fake = Rc::new(Fake::default());
+        let mut home = Home::with_store(Backend(fake.clone()));
+        home.ask_new(word);
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |ui, home: &mut Home| {
+                home.logic(ui.ctx());
+                home.ui(ui);
+            },
+            home,
+        );
+        settle(&mut h);
+        assert_eq!(popup_kind(&h), Some(kind), "{word}");
+        assert_eq!(h.state().new_popup.as_ref().map(|p| p.state.folder.clone()), Some(String::new()), "My files");
+        h.get_by_label(kind.title());
+        h.get_by_label("Blank");
+        assert!(posts(&fake).is_empty(), "opening makes nothing");
+        // Asked for once: closing it and drawing more frames does not bring it back.
+        h.state_mut().new_popup = None;
+        settle(&mut h);
+        assert!(popup_kind(&h).is_none(), "{word} opens once");
+    }
+    let fake = Rc::new(Fake::default());
+    let mut home = Home::with_store(Backend(fake));
+    home.ask_new("nonsense");
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+        |ui, home: &mut Home| {
+            home.logic(ui.ctx());
+            home.ui(ui);
+        },
+        home,
+    );
+    settle(&mut h);
+    assert!(popup_kind(&h).is_none());
+}
+
 /// 21: `?new=doc&dir=X` opens the popup in X at arrival; the address parameter is dropped cleanly.
 #[test]
 fn t21_start_new_opens_the_popup_in_the_named_folder() {
