@@ -62,3 +62,18 @@ async fn an_old_tab_save_keeps_the_boards_bin_through_the_route() {
         assert_eq!(read(&app, &ip, &ann, &id).await, after, "{bad} changed nothing");
     }
 }
+
+/// Review N2: when the stored board can't be read (here: a folder where the file should be), the
+/// save is refused with 503 and nothing on disk changes.
+#[tokio::test]
+async fn an_unreadable_stored_board_refuses_the_save_through_the_route() {
+    let (app, ip, ann, _bob) = two().await;
+    let board = json!({"columns": []});
+    let id = upload(&app, &ip, &ann, "Unreadable.kanban", &board).await;
+    let path = app.store.full(&app.store.path_of(&id).unwrap().unwrap());
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], serde_json::to_vec(&board).unwrap()).await;
+    assert_eq!(r.status, 503, "{:?}", r.json);
+    assert!(path.is_dir(), "the stored board is untouched");
+}

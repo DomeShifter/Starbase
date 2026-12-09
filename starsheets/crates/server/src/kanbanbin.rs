@@ -120,6 +120,7 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
     sent = board;
     let mut bin: Vec<Value> = Vec::new();
     let mut stored: HashSet<(u64, String)> = HashSet::new();
+    let mut added = 0usize;
     for card in &disk {
         stored.insert(key(card));
         if !live.contains(&(uid(card), content(card))) {
@@ -148,8 +149,11 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
         }
         stored.insert(key(&card));
         bin.push(card);
+        added += 1;
     }
-    if bin.len() > MAX_BIN {
+    // Review N3: only cards this save adds count against the cap, so a stored Bin already at or
+    // over it never blocks a save that adds nothing.
+    if added > 0 && bin.len() > MAX_BIN {
         return Err((413, "That board's Bin is full (5,000 cards), so it wasn't saved."));
     }
     if bin == sent_bin && (had || bin.is_empty()) {
@@ -285,6 +289,14 @@ mod tests {
         assert!(run(&old, &json!({"columns": []})).is_ok());
         let one_more = json!({"columns": [], "bin": [c(MAX_BIN as u64 + 1, "y")]});
         assert_eq!(run(&old, &one_more).map_err(|e| e.0), Err(413));
+    }
+
+    /// Review N3: a stored Bin over the cap never blocks a save that adds nothing to it.
+    #[test]
+    fn a_stored_bin_over_the_cap_still_lets_a_save_through() {
+        let over: Vec<Value> = (1..=MAX_BIN as u64 + 1).map(|n| with(c(n, "x"), json!({"binned": NOW}))).collect();
+        let old = json!({"columns": [], "bin": over});
+        assert!(run(&old, &json!({"columns": [{"name": "A", "limit": null, "cards": [c(99999, "live")]}]})).is_ok());
     }
 
     /// Review M2: a stored board that can't be read refuses the save; no file yet is no Bin.
