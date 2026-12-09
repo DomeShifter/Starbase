@@ -109,3 +109,60 @@ fn t24_old_new_links_redirect_to_drive() {
     assert_eq!(old_new_redirect("?new=sheet&dir=x", "sheet"), None);
     assert_eq!(old_new_redirect("", "sheet"), None);
 }
+
+/// Follow-up to 293 S8: Create is single-shot. After the popup gave up waiting (30 s), a second
+/// Create is not sent while the first request is still out; once it failed for real, Create works again.
+#[test]
+fn a_second_create_is_not_sent_while_the_first_is_on_its_way() {
+    let mut h = harness(EditorNew::open(NewKind::Document, "ann", "ann", "t"));
+    h.get_by_label("Create").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(h.state().outs.len(), 1, "the first press sends");
+    h.state_mut().n.state.failed(OFFLINE);
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label("Create").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(h.state().outs.len(), 1, "no second request while the first is out: {:?}", h.state().outs);
+    h.state_mut().n.failed("Could not reach Starbase.");
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label("Create").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert_eq!(h.state().outs.len(), 2, "after a real failure the person can try again");
+}
+
+/// Follow-up to 293 S8 (spec test 30): a blocked new tab leaves the "Made … Open" bar.
+#[test]
+fn a_blocked_tab_leaves_a_made_bar_with_an_open_button() {
+    let clicked = std::rc::Rc::new(std::cell::Cell::new(false));
+    let c = clicked.clone();
+    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui(move |ui| {
+        let ctx = ui.ctx().clone();
+        crate::ui::message_bar::show(&ctx, Look::pick(true));
+        if made_open_clicked(&ctx) {
+            c.set(true);
+        }
+    });
+    for _ in 0..2 {
+        h.step();
+    }
+    say_made(&h.ctx, "Garden jobs.xlsx");
+    for _ in 0..4 {
+        h.step();
+    }
+    h.get_by_label_contains("Made \u{201c}Garden jobs\u{201d}.");
+    h.get_by_label("Open").click();
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(clicked.get(), "Open was heard");
+}

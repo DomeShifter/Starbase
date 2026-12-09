@@ -48,11 +48,26 @@ pub trait Drive {
     }
     /// The Starbase home screen (Drive), at this presentation's folder.
     fn home(&self);
-    /// File › New presentation: a new, named .pptx in this presentation's folder, in a new tab.
-    fn new_presentation(&self);
-    /// File › New from a template…: the Drive's gallery, for this presentation's folder (the
-    /// browser only; the desktop hides the item).
-    fn templates(&self) {}
+    /// File › New presentation on the desktop: a new window (its own New; card 293 AR #11).
+    fn new_presentation(&self) {}
+    /// File › New presentation in the browser (card 293 S9): the New popup's place, (this
+    /// presentation's folder, the signed-in person's own folder); `None` on the desktop. Also starts
+    /// fetching the folder listing the popup needs.
+    fn new_place(&self) -> Option<(String, String)> {
+        None
+    }
+    /// The folders and files (folder, name) the popup's Save in and name check use.
+    fn new_listing(&self) -> (Vec<String>, Vec<(String, String)>) {
+        (Vec::new(), Vec::new())
+    }
+    /// Create pressed in the popup: open the blank tab on the click, make the file, point the tab at it.
+    fn create_in_new_tab(&self, _ask: starbase_design::ui::new_dialog::NewAsk) {}
+    /// The server's answer to [`Drive::create_in_new_tab`], once: (id, name, a tab was opened) or the words.
+    fn take_new_result(&self) -> Option<Result<(String, String, bool), String>> {
+        None
+    }
+    /// The "Made … Open" bar's Open: the file in a new tab.
+    fn open_file_tab(&self, _id: &str) {}
     fn rename(&self, stem: &str);
     /// What the title row says once saved.
     fn saved_text(&self) -> String {
@@ -139,7 +154,6 @@ pub const MENUS: &[(&str, &[Item])] = &[
         "File",
         &[
             Cmd("New presentation", "slides.new", NO, ""),
-            Cmd("New from a template…", "slides.templates", NO, ""),
             Cmd("Open from Starbase", "slides.home", NO, ""),
             Desktop,
             Sep,
@@ -377,6 +391,10 @@ pub struct Shell {
     /// The account's light/dark choice as the browser holds it; when set, `mode` follows it every
     /// frame, so flipping Settings › Appearance › Dark restyles an open presentation (card 117).
     pub appearance: Option<Rc<Cell<bool>>>,
+    /// File › New presentation (card 293 S9): the shared New popup, while it is open.
+    new_popup: Option<starbase_design::ui::editor_new::EditorNew>,
+    /// The file the "Made … Open" bar offers (the browser blocked its tab).
+    made_id: Option<String>,
     /// Alt+/ was taken out of the raw input (see [`take_alt_slash`]): open the menu search.
     pub search_key: bool,
     /// The rename box's text while renaming.
@@ -495,6 +513,7 @@ impl Shell {
         });
         if let Some(d) = drive {
             d.dialogs(&ctx);
+            self.new_popup_ui(&ctx, d, pal.dark);
             let look = starbase_design::ui::Look::pick(pal.dark);
             let top = ui.available_rect_before_wrap().top();
             let out = starbase_design::ui::message_bar::moving_bar(&ctx, look, d.moving(), top);
@@ -512,6 +531,53 @@ impl Shell {
                 self.run(app, drive, "insert.picture", json!({"name": name, "data": data}));
             }
         }
+    }
+
+    /// Opens the New popup for a presentation, saving in `folder` (the open file's folder); `root`
+    /// is the signed-in person's own folder.
+    pub(crate) fn open_new(&mut self, folder: &str, root: &str) {
+        use starbase_design::ui::new_dialog::NewKind;
+        self.new_popup = Some(starbase_design::ui::editor_new::EditorNew::open(NewKind::Presentation, folder, root, &new_token()));
+    }
+
+    /// The file is made. If the browser blocked its tab, the "Made … Open" bar offers it (card 293, test 30).
+    pub(crate) fn new_made(&mut self, ctx: &egui::Context, id: &str, name: &str, opened: bool) {
+        if !opened {
+            starbase_design::ui::editor_new::say_made(ctx, name);
+            self.made_id = Some(id.to_string());
+        }
+    }
+
+    /// The New popup, each frame while it is open; Create goes to the server link.
+    fn new_popup_ui(&mut self, ctx: &egui::Context, d: &dyn Drive, dark: bool) {
+        use starbase_design::ui::editor_new::{EditorListing, EditorOut};
+        if starbase_design::ui::editor_new::made_open_clicked(ctx)
+            && let Some(id) = self.made_id.take()
+        {
+            d.open_file_tab(&id);
+        }
+        let Some(mut n) = self.new_popup.take() else { return };
+        let (folders, files) = d.new_listing();
+        let l = EditorListing { folders: &folders, files: &files };
+        let look = starbase_design::ui::Look::pick(dark);
+        let out = n.show(ctx, look, &|name, c| icons::icon(name, c), &l);
+        for (name, rect) in &n.targets {
+            target(ctx, name, *rect);
+        }
+        match out {
+            EditorOut::Cancel => return,
+            EditorOut::Create(ask) => d.create_in_new_tab(ask),
+            EditorOut::Nothing => {}
+        }
+        match d.take_new_result() {
+            Some(Ok((id, name, opened))) => {
+                self.new_made(ctx, &id, &name, opened);
+                return;
+            }
+            Some(Err(words)) => n.failed(&words),
+            None => {}
+        }
+        self.new_popup = Some(n);
     }
 
     /// Hides or shows the menus and remembers the choice in this browser.
@@ -947,8 +1013,6 @@ impl Shell {
         let width = menu_width(ui, items);
         for item in items {
             match item {
-                // Templates live in the Drive: the desktop program hides the item (its Drive has them).
-                Cmd(_, "slides.templates", ..) if drive.is_none_or(|d| d.desktop()) => {}
                 // So are the Drive's pictures.
                 Cmd(_, "slides.driveImage", ..) if drive.is_none_or(|d| d.desktop()) => {}
                 Cmd(label, id, p, keys) => {
@@ -1091,7 +1155,10 @@ impl Shell {
             "compact" => self.set_compact(!self.compact),
             "fullscreen" => starbase_design::browser::toggle_fullscreen(),
             "new" => match drive {
-                Some(d) => d.new_presentation(),
+                Some(d) => match d.new_place() {
+                    Some((folder, root)) => self.open_new(&folder, &root),
+                    None => d.new_presentation(),
+                },
                 None => {
                     app.run("file.new", json!({}))?;
                     crate::fonts::default_look(&mut app.session);
@@ -1099,7 +1166,6 @@ impl Shell {
             },
             "home" => drive.ok_or("not opened from Starbase")?.home(),
             "driveImage" => drive.filter(|d| !d.desktop()).ok_or("the Drive's pictures need a presentation opened from Starbase")?.pick_image(),
-            "templates" => drive.ok_or("not opened from Starbase")?.templates(),
             "share" => drive.filter(|d| d.file_id().is_some()).ok_or("sharing needs a presentation saved on a Starbase server")?.share(),
             "history" => drive.filter(|d| d.file_id().is_some()).ok_or("version history needs a presentation saved on a Starbase server")?.history(),
             "print" => {
@@ -1243,7 +1309,6 @@ const READ_ONLY_OK: &[&str] = &[
     "slides.fullscreen",
     "slides.home",
     "slides.new",
-    "slides.templates",
     "app.exportDialog",
     "app.palette",
     "app.about",
@@ -1544,4 +1609,16 @@ mod share_rule_tests {
         assert_eq!(probe_share(Some(share_state(false, false, true))), greyed, "commenter");
         assert_eq!(probe_share(Some(share_state(false, true, true))), ShareProbe { shown: true, opened: true, note: false }, "editor");
     }
+}
+
+/// 16 random hex digits: one New popup's token (kept across retries, so a retry makes no second file).
+fn new_token() -> String {
+    #[cfg(target_arch = "wasm32")]
+    let (a, b) = ((js_sys::Math::random() * 4_294_967_296.0) as u64, (js_sys::Math::random() * 4_294_967_296.0) as u64);
+    #[cfg(not(target_arch = "wasm32"))]
+    let (a, b) = {
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        (t & 0xffff_ffff, t >> 32)
+    };
+    format!("{:016x}", (a << 32) | (b & 0xffff_ffff))
 }
