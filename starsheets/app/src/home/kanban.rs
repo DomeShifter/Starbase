@@ -48,7 +48,6 @@ fn drag_grip(ui: &mut Ui, enabled: bool) -> egui::Response {
 
 enum Response {
     Opened(Board, String),
-    Created(String, String, Board, String),
     Saved(String),
     /// The save hit a newer board (409): fetch it and merge.
     Conflict,
@@ -94,7 +93,6 @@ pub(super) struct Kanban {
     column: Option<ColumnEditor>,
     dragging: Option<CardPosition>,
     filter: String,
-    create_in: Option<String>,
     confirm_close: Option<Workspace>,
     leave_after_save: Option<Workspace>,
     archive_open: bool,
@@ -472,18 +470,6 @@ impl Kanban {
                     self.board = Some(board);
                     self.version = version;
                 }
-                Response::Created(id, name, board, version) => {
-                    self.writable = true;
-                    self.moving = Default::default();
-                    // A new history entry, so Back returns to the Kanban home.
-                    set_board_url(Some(&id), true);
-                    self.id = id;
-                    self.name = name;
-                    self.base = Some(board.clone());
-                    self.board = Some(board);
-                    self.version = version;
-                    self.create_in = None;
-                }
                 Response::Saved(version) => {
                     self.retries = 0;
                     self.version = version;
@@ -712,16 +698,6 @@ impl Kanban {
 
     fn get_string(value: &serde_json::Value, key: &str) -> Result<String, String> {
         value[key].as_str().filter(|s| !s.is_empty()).map(str::to_string).ok_or_else(|| format!("Missing board {key}."))
-    }
-
-    fn create(&mut self, ctx: &egui::Context, folder: &str) {
-        let board = Board::default();
-        let name = format!("{}.kanban", self.name.trim());
-        let url = format!("api/files?name={}&folder={}&as_is=1", enc(&name), enc(folder));
-        self.request(ctx, Method::Post, url, serde_json::to_vec(&board).ok(), None, move |_, bytes| {
-            let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the new board details.")?;
-            Ok(Response::Created(Self::get_string(&value, "id")?, Self::get_string(&value, "name")?, board, Self::get_string(&value, "version")?))
-        });
     }
 
     fn save(&mut self, ctx: &egui::Context) {
@@ -1478,14 +1454,6 @@ impl Kanban {
                 if self.pending {
                     ui.spinner();
                 }
-                if let Some(folder) = self.create_in.clone() {
-                    ui.label("Board name");
-                    house::text_box(ui, "kanban:board-name", &mut self.name, "");
-                    let create = ui.add_enabled(!self.pending && !self.name.trim().is_empty(), blocks::primary_button(theme::look(), "Create board"));
-                    if target(ui, "kanban:create", create) {
-                        self.create(&ctx, &folder);
-                    }
-                }
                 if self.board.is_some() {
                     ui.horizontal(|ui| {
                         ui.heading(self.name.strip_suffix(".kanban").unwrap_or(&self.name));
@@ -1652,9 +1620,12 @@ impl Home {
         }
     }
 
-    pub(super) fn new_kanban(&mut self, folder: &str) {
-        set_board_url(None, false);
-        self.kanban = Some(Kanban { create_in: Some(folder.into()), writable: true, ..Kanban::default() });
+    /// Card 293 step 6: a board the New popup just made (`api/new`) opens here, with a history
+    /// entry so Back returns to Drive (the old full-page "Board name" screen is gone).
+    pub(super) fn open_made_board(&mut self, ctx: &egui::Context, id: &str, name: &str) {
+        self.kanban = Some(Kanban::open(ctx, id, name, true));
+        set_board_url(Some(id), true);
+        self.refresh(ctx);
     }
 
     /// Opens without touching the address: used at start-up and by Back/Forward, where the address already names the board.

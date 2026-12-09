@@ -761,7 +761,7 @@ impl Notes {
             if house::empty_view(ui, "notes-none", "notebook", "No notebooks yet", "Make one to start keeping notes.", Some("New notebook"), None)
                 .is_some()
             {
-                self.naming = Some(String::new());
+                self.ask_new_book();
             }
         } else {
             house::empty_view(ui, "notes-pick", "notebook", "Choose a notebook", "Pick one from the menu on the left.", None, None);
@@ -979,7 +979,7 @@ impl Notes {
                 draft = Some(true);
             }
             if house::menu_row(ui, Some("notebook"), "Notebook", "", can_create) {
-                self.naming = Some(String::new());
+                self.ask_new_book();
                 self.drawer = false;
                 ui.close();
             }
@@ -1094,7 +1094,7 @@ impl Notes {
         }
         let add = if can_create { Some(("add", "notes:new-notebook")) } else { None };
         if house::side_heading(ui, "Notebooks", add).is_some_and(|r| r.clicked()) {
-            self.naming = Some(String::new());
+            self.ask_new_book();
             acted = true;
         }
         // A count on every notebook row, as drawn: the server's count of active notes in the file
@@ -1327,6 +1327,40 @@ impl Notes {
     }
 }
 
+impl Notes {
+    /// Opens the shared New popup for a notebook (card 293 step 6): the wall's "+" › Notebook,
+    /// the side list's "+" and the empty list's "New notebook".
+    pub(super) fn ask_new_book(&mut self) {
+        use starbase_design::ui::new_dialog::{NewKind, NewState};
+        self.new_book = Some(NewState::new(NewKind::Notebook, "", "", &super::state::new_id()));
+    }
+
+    /// The popup, each frame while it is open. No "Save in" (notebooks have no folder, card 311)
+    /// and no templates (James, card 293 Q3+Q6). Create sends one `api/notes` create whose request
+    /// is the popup's token; Cancel, ✕ and Esc make nothing.
+    pub(super) fn new_book_ui(&mut self, ctx: &egui::Context) {
+        use starbase_design::ui::new_dialog::{NewEvent, NewView, clean_stem, new_dialog};
+        let Some(mut p) = self.new_book.take() else { return };
+        // No clash note: two notebooks may share a name (the server does not number them).
+        let view = NewView { place_words: "", place_name: "My notebooks", taken: &[], view_only: None, fell_back_from: None, choices: &[], new_tab: false };
+        let out = new_dialog(ctx, theme::look(), &mut p, &view, &|n, c| crate::icons::icon_in(n, c));
+        for (name, rect) in &out.targets {
+            house::target(ctx, name, *rect);
+        }
+        let mut keep = true;
+        for e in out.events {
+            match e {
+                NewEvent::Create(ask) => self.todo.push(Todo::Create(clean_stem(ask.kind, &ask.name), ask.token)),
+                NewEvent::Cancel => keep = false,
+                _ => {}
+            }
+        }
+        if keep {
+            self.new_book = Some(p);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1480,6 +1514,73 @@ mod tests {
         h.get_by_label("Notebook Bin");
     }
 
+    /// The list plus the New popup, as the app draws them (app.rs is browser-only).
+    fn with_popup(n: Notes) -> Harness<'static, Notes> {
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+            |ui, n: &mut Notes| {
+                let books = n.shelf.mine();
+                n.side(ui, &books, true, false);
+                n.body(ui, &books, true, false);
+                n.new_book_ui(ui.ctx());
+            },
+            n,
+        );
+        h.run();
+        h
+    }
+
+    fn created(h: &Harness<'static, Notes>) -> Vec<(String, String)> {
+        h.state().todo.iter().filter_map(|t| if let Todo::Create(n, r) = t { Some((n.clone(), r.clone())) } else { None }).collect()
+    }
+
+    /// Card 293 S6 (fail-first: the old dialog had no Cancel and no token): "New notebook" opens
+    /// the shared popup (no Save in, no templates); Create sends one create carrying the popup's
+    /// token even when pressed twice, and the made notebook closes it.
+    #[test]
+    fn s6_new_notebook_uses_the_shared_popup_and_creates_once() {
+        let mut h = with_popup(listed(vec![]));
+        h.get_by_label("New notebook").click();
+        h.run();
+        let token = h.state().new_book.as_ref().map(|p| p.token.clone()).expect("the popup is open");
+        assert_eq!(h.get_all_by_label("New notebook").count(), 2, "the popup's title beside the empty list's button");
+        assert!(h.query_by_label("Save in").is_none() && h.query_by_label("Start from").is_none(), "Name only (card 311, Q3+Q6)");
+        h.get_by_label("Create").click();
+        h.run();
+        h.get_by_label("Create").click();
+        h.run();
+        assert_eq!(created(&h), vec![("Untitled notebook".to_string(), token)], "one create, the popup's token");
+        h.state_mut().todo.clear();
+        h.state_mut().reply("create", 201, &serde_json::json!({ "id": "nb1" }));
+        h.run();
+        assert!(h.state().new_book.is_none(), "made: the popup is gone");
+        assert_eq!(h.state().want.as_deref(), Some("nb1"), "and the new notebook opens");
+    }
+
+    /// Card 293 S6, test 17 for notebooks: Cancel makes nothing; a refused create keeps the popup
+    /// with the reason, and Create again sends the same token.
+    #[test]
+    fn s6_notebook_cancel_makes_nothing_and_a_failure_keeps_the_token() {
+        let mut h = with_popup(listed(vec![]));
+        h.get_by_label("New notebook").click();
+        h.run();
+        h.get_by_label("Cancel").click();
+        h.run();
+        assert!(h.state().new_book.is_none() && created(&h).is_empty(), "nothing made");
+        h.get_by_label("New notebook").click();
+        h.run();
+        h.get_by_label("Create").click();
+        h.run();
+        let first = created(&h);
+        h.state_mut().todo.clear();
+        h.state_mut().reply("create", 403, &serde_json::json!({ "error": "Not allowed." }));
+        h.run();
+        assert!(h.state().new_book.is_some(), "kept open");
+        h.get_by_label("Not allowed.");
+        h.get_by_label("Create").click();
+        h.run();
+        assert_eq!(created(&h), first, "the retry reuses the token");
+    }
+
     /// The empty state: a really empty list says so and offers a new notebook; nothing is made on its own.
     #[test]
     fn card311_an_empty_list_offers_a_new_notebook_and_makes_none() {
@@ -1488,7 +1589,7 @@ mod tests {
         assert!(h.state().todo.is_empty(), "no notebook is made over an empty answer");
         h.get_by_label("New notebook").click();
         h.run();
-        assert!(h.state().naming.is_some());
+        assert!(h.state().new_book.is_some());
     }
 
     /// Can't be reached: never "no notebooks", nothing made, and "Try again" asks again.
@@ -1504,7 +1605,7 @@ mod tests {
             let mut h = body_of(n);
             h.get_by_label("Notes can't be reached right now");
             assert!(h.query_by_label("No notebooks yet").is_none(), "{status}");
-            assert!(h.state().todo.is_empty() && h.state().naming.is_none());
+            assert!(h.state().todo.is_empty() && h.state().new_book.is_none());
             h.get_by_label("Try again").click();
             h.run_steps(3);
             assert_eq!(h.state().todo, vec![Todo::List], "{status}");

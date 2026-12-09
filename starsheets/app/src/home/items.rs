@@ -1450,19 +1450,12 @@ impl Home {
     /// The top of a file-type page (app selector, card 68): a button that makes a new file of this
     /// type in My files; the list below holds every one I can open, newest first.
     /// An app home's New pill was pressed: make one in My files.
-    /// Card 293: documents, spreadsheets and presentations through the shared New popup.
+    /// Card 293: every kind through the shared New popup.
     pub(super) fn kind_new(&mut self, ctx: &egui::Context, kind: &'static str) {
         let Some(root) = self.mine_root().map(str::to_string) else { return };
-        match kind {
-            #[cfg(target_arch = "wasm32")]
-            "board" => self.new_kanban(&root),
-            #[cfg(not(target_arch = "wasm32"))]
-            "board" => {}
-            _ => {
-                if let Some(k) = super::newfile::kind_of(kind) {
-                    self.open_new(ctx, k, &root);
-                }
-            }
+        // Card 293 step 6: boards too (the pill is offered in the browser app only, `kind_pill`).
+        if let Some(k) = super::newfile::kind_of(kind) {
+            self.open_new(ctx, k, &root);
         }
     }
 }
