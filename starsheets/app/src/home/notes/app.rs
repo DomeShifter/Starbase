@@ -338,7 +338,7 @@ impl Notes {
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
-            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
+            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "typed_lost": self.typed_lost,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
