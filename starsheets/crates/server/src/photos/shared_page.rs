@@ -25,7 +25,7 @@ use axum::body::Body;
 use axum::http::Response;
 use serde_json::{Value, json};
 
-use super::albums::{Seen, cover, rows_of, seen_in};
+use super::albums::{Seen, cover, index_of, rows_from, seen_in};
 use super::{media_of, service};
 use crate::{Shared, auth, blocking, error, send_json, sharing, store};
 
@@ -120,6 +120,8 @@ pub async fn route(app: &Shared, q: &HashMap<String, String>, me: Option<auth::U
             (Some(svc), true) => super::library::shared_counts(&app, svc, me.as_ref()),
             _ => HashMap::new(),
         };
+        // The Photos index, read once for every folder, album and photo on this page.
+        let by_path = svc.as_deref().map(index_of).unwrap_or_default();
         let shows = svc.as_ref().map(|s| s.shows());
         let read = |p: &str| shows.as_ref().is_some_and(|f| f(p));
         let folders: Vec<Value> = if first {
@@ -129,7 +131,7 @@ pub async fn route(app: &Shared, q: &HashMap<String, String>, me: Option<auth::U
                     let (count, cover) = if read(&f.path) {
                         let inside = format!("{}/", f.path);
                         let n: u64 = counts.iter().filter(|(k, _)| **k == f.path || k.starts_with(&inside)).map(|(_, n)| n).sum();
-                        let (rows, _) = rows_of(&app, f.seen);
+                        let rows = rows_from(&by_path, f.seen);
                         (json!(n), cover(&rows))
                     } else {
                         (Value::Null, Value::Null)
@@ -144,7 +146,7 @@ pub async fn route(app: &Shared, q: &HashMap<String, String>, me: Option<auth::U
         let albums: Vec<Value> = albums
             .into_iter()
             .map(|(mut card, vis)| {
-                let (rows, _) = rows_of(&app, vis);
+                let rows = rows_from(&by_path, vis);
                 card["count"] = json!(rows.len());
                 card["cover"] = cover(&rows);
                 card
@@ -155,8 +157,7 @@ pub async fn route(app: &Shared, q: &HashMap<String, String>, me: Option<auth::U
         let next = (after + page.len() < total).then(|| (after + page.len()).to_string());
         // Index rows only for what is already read; nothing is indexed for this page.
         let seen: Vec<Seen> = page.iter().map(|s| (s.id.clone(), s.path.clone(), false)).collect();
-        let rows: HashMap<String, Value> = rows_of(&app, seen)
-            .0
+        let rows: HashMap<String, Value> = rows_from(&by_path, seen)
             .into_iter()
             .map(|(id, r, _)| {
                 let v = super::routes::photo_json(&r, &id, false);

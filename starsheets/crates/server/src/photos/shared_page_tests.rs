@@ -154,6 +154,70 @@ async fn shared_page_lists_only_what_was_named_for_me_without_the_owners_paths()
     no_leak(&g, "after the share ended");
 }
 
+/// An album shared with bob holds a picture from a folder its owner can no longer see: that
+/// picture is not counted and never becomes the cover (card 316 S3 review). Shared albums judge
+/// each picture by what the album's owner (or whoever added it) can see, so the folder is
+/// zoe's, shared with carl, and carl's album is shared with bob. zoe's path sorts first, so
+/// while the share lasts her picture is the cover.
+#[tokio::test]
+async fn shared_page_album_drops_a_picture_whose_folder_is_no_longer_shared() {
+    let root = tmp("shared-page-316-album");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    for (u, n) in [("boss", "Boss"), ("zoe", "Zoe"), ("carl", "Carl"), ("bob", "Bob")] {
+        auth::add(&s, u, n, &format!("{u}password")).unwrap();
+    }
+    let trip = format!("zoe/{MARK}/Trip");
+    for (p, b) in [(format!("{trip}/x.jpg"), jpeg(&halves(60, 40))), ("carl/Mine/y.jpg".to_string(), jpeg(&halves(40, 60)))] {
+        std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(&p), b).unwrap();
+    }
+    let files = s.synced_index().unwrap();
+    let folders = s.synced_folders().unwrap();
+    let fid = folders.iter().find(|(_, f)| **f == trip).unwrap().0.clone();
+    let id = |p: &str| files.iter().find(|(_, f)| *f == p).unwrap_or_else(|| panic!("no file {p}")).0.clone();
+    let (x, y) = (id(&format!("{trip}/x.jpg")), id("carl/Mine/y.jpg"));
+    sharing::update(&s, Item::Folder(&fid), &trip, &json!({"people": {"carl": "view"}}), Role::Owner).unwrap();
+    let app = app_of(s, root);
+
+    // carl puts zoe's picture and his own in an album and shares it with bob.
+    let g = send(&app, "POST", "/api/photos/albums", Some("carl"), &[], &json!({"name": "Both", "files": [x, y]}).to_string()).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let al = g.json["id"].as_str().unwrap().to_string();
+    let m = json!({"members": [["bob", "viewer"]]}).to_string();
+    assert_eq!(send(&app, "POST", &format!("/api/photos/albums/carl/{al}/members"), Some("carl"), &[], &m).await.status, 200);
+
+    // Photos reads both pictures (carl opening the shared folder and his own), then bob's page
+    // counts two and shows zoe's picture as the cover.
+    let shown = get(&app, "/api/photos/shared", Some("carl"), &[]).await.json["folders"][0]["folder"].as_str().unwrap_or_default().to_string();
+    let t = Instant::now();
+    let mut last = json!(null);
+    while t.elapsed() < Duration::from_secs(20) {
+        for u in [format!("/api/photos?folder={}", urlencode(&shown)), "/api/photos?folder=Mine".into(), "/api/photos".into()] {
+            let _ = get(&app, &u, Some("carl"), &[]).await;
+        }
+        last = get(&app, "/api/photos/shared", Some("bob"), &[]).await.json;
+        if last["albums"][0]["count"] == json!(2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(names(&last, "albums"), ["Both"], "{last}");
+    assert_eq!(last["albums"][0]["count"], json!(2), "{last}");
+    assert_eq!(last["albums"][0]["cover"]["id"], json!(x), "zoe's picture sorts first: {last}");
+
+    // zoe stops sharing the folder with carl: bob's album counts one and the cover is carl's.
+    sharing::update(&app.store, Item::Folder(&fid), &trip, &json!({"people": {}}), Role::Owner).unwrap();
+    crate::listcache::changed();
+    let g = get(&app, "/api/photos/shared", Some("bob"), &[]).await;
+    assert_eq!(names(&g.json, "albums"), ["Both"], "{}", g.json);
+    assert_eq!(g.json["albums"][0]["count"], json!(1), "{}", g.json);
+    assert_eq!(g.json["albums"][0]["cover"]["id"], json!(y), "{}", g.json);
+    let text = String::from_utf8_lossy(&g.bytes);
+    for mark in [MARK, x.as_str(), "zoe/", "zoe%2F"] {
+        assert!(!text.contains(mark), "{mark} in {text}");
+    }
+}
+
 fn urlencode(s: &str) -> String {
     form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
