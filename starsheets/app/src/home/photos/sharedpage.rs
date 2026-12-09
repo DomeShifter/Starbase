@@ -256,7 +256,8 @@ fn folder_row(ui: &mut Ui, ctx: &egui::Context, f: &SharedFolder, w: f32) -> boo
         i.paint_at(ui, Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(22.0, 22.0)));
     }
     let count = f.count.map_or("\u{2026}".to_string(), |n| n.to_string());
-    let cr = p.text(rect.right_center() - vec2(14.0, 0.0), egui::Align2::RIGHT_CENTER, count, egui::FontId::proportional(house::NOTE), theme::text_dim());
+    let cr =
+        p.text(rect.right_center() - vec2(14.0, 0.0), egui::Align2::RIGHT_CENTER, count, egui::FontId::proportional(house::NOTE), theme::text_dim());
     // A long name ends in "…" before the count instead of running under it.
     let mut job = egui::text::LayoutJob::simple_singleline(f.name.clone(), egui::FontId::proportional(house::BODY), theme::text());
     job.wrap = egui::text::TextWrapping::truncate_at_width((cr.left() - 12.0 - (rect.left() + 48.0)).max(20.0));
