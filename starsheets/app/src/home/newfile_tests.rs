@@ -367,7 +367,8 @@ fn s6_board_pill_opens_the_popup_and_create_makes_one_board() {
     assert!(h.query_by_label("Start from").is_none() && h.query_by_label("Number cards").is_none(), "no templates for boards (Q3+Q6)");
     h.get_by_label("Create").click();
     settle(&mut h);
-    h.get_by_label("Create").click();
+    // A second press (double click) must not make a second board; the popup may already be gone.
+    if let Some(b) = h.query_by_label("Create") { b.click(); }
     settle(&mut h);
     let sent = posts(&fake);
     assert_eq!(sent.len(), 1, "one request: {sent:?}");
