@@ -33,7 +33,9 @@ pub use selection_bar::*;
 mod view_bar;
 pub use view_bar::*;
 pub mod section_head;
+pub mod size_box;
 pub use section_head::{HeadIcons, HeadItem, HeadSelection, SectionHead, SectionHeadOut, section_head, sort_pill, toggle_switch, view_pill};
+pub use size_box::{SIZE_BOX_LABEL, SizeBoxOut, SizeShown, size_box};
 pub mod folder_picker;
 pub use folder_picker::*;
 pub mod pages;
@@ -1585,19 +1587,12 @@ pub fn fit_count(widths: &[f32], room: f32, more: f32) -> usize {
 }
 
 /// A toolbar that lays its `items` out left to right and, when the width runs out, moves the last
-/// ones into a "..." (More) button at the right end, like Docs' More menu. `reserve_right` is
-/// width kept free at the right (Docs' mode box and arrow). `more_icon` is the button's picture
-/// (Docs: `more_vert`; none = the text "..."). Item widths are measured as drawn and remembered in
+/// ones into a "..." (More) button at the right end, one look in Sheets, Docs and Slides (card 129):
+/// the button and its three dots are drawn here, not by the app. `reserve_right` is width kept
+/// free at the right (Docs' mode box and arrow). Item widths are measured as drawn and remembered in
 /// egui's memory under `id_salt`; the first frame uses guesses and repaints when a width changed,
 /// so a wrong guess lasts one frame. Clicks on hidden items act exactly like the bar's.
-pub fn overflow_toolbar(
-    ui: &mut Ui,
-    look: &Look,
-    id_salt: &str,
-    reserve_right: f32,
-    more_icon: Option<egui::Image<'static>>,
-    items: &mut [ToolbarItem<'_>],
-) -> ToolbarOut {
+pub fn overflow_toolbar(ui: &mut Ui, look: &Look, id_salt: &str, reserve_right: f32, items: &mut [ToolbarItem<'_>]) -> ToolbarOut {
     let id = ui.scope_id().with(("overflow_toolbar", id_salt));
     let before: Option<Vec<f32>> = ui.data(|d| d.get_temp(id));
     let mut widths = before.clone().unwrap_or_default();
@@ -1618,10 +1613,15 @@ pub fn overflow_toolbar(
                     (it.draw)(ui, Place::Menu);
                 }
             };
-            let r = match more_icon {
-                Some(img) => ui.menu_image_button(img.fit_to_exact_size(vec2(ICON_SIZE, ICON_SIZE)), menu).response,
-                None => ui.menu_button("...", menu).response,
-            };
+            let (rect, r) = ui.allocate_exact_size(vec2(MORE_WIDTH - 2.0, size::ROW_HEIGHT - 4.0), Sense::click());
+            if r.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(radius::BUTTON), look.hover);
+            }
+            for dx in [-6.0, 0.0, 6.0] {
+                ui.painter().circle_filled(rect.center() + vec2(dx, 0.0), 1.8, look.text);
+            }
+            let r = r.on_hover_text("More");
+            egui::Popup::menu(&r).show(menu);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "More"));
             out.more = Some(r.rect);
         }

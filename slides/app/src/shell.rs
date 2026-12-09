@@ -634,24 +634,24 @@ impl Shell {
                     self.menu_items(app, ui, drive, MENUS[i].1, pal);
                     None
                 }
-                starbase_design::header::Part::Extras => {
-                    // Slideshow, just left of your avatar.
-                    let present = Button::image_and_text(
-                        icons::icon("slideshow", pal.present_text).unwrap_or_else(|| icons::logo(20.0)),
-                        RichText::new("Slideshow").size(14.0).color(pal.present_text),
-                    )
-                    .fill(pal.present)
-                    .corner_radius(18.0)
-                    .min_size(vec2(118.0, 36.0));
+                starbase_design::header::Part::BeforeShare => {
+                    // Slideshow: the house outlined button just left of Share (card 129).
+                    if share.is_some() {
+                        ui.add_space(starbase_design::topbar::GAP);
+                    }
+                    let level = if starbase_design::headerfit::share_wide(ui.ctx().content_rect().width()) { 0 } else { 4 };
+                    let words = starbase_design::ui::section_head::slideshow_word(level);
+                    let present = starbase_design::ui::plain_button(&look, words).min_size(vec2(0.0, 36.0));
                     let r = ui.add_enabled(deckcraft_ui_egui::ribbon::enabled(app, "show.fromStart"), present);
                     named(ui, &r, "Slideshow");
                     target(ui.ctx(), "Slideshow", r.rect);
                     // For the browser's full screen, which must be asked for in the click itself.
                     ui.ctx().data_mut(|d| d.insert_temp(slideshow_rect_id(), r.rect));
-                    let r = r.on_hover_text("Present from the current slide (Ctrl+Enter); from the start: Ctrl+Shift+Enter");
+                    let r = r.on_hover_text("Slideshow: present from the current slide (Ctrl+Enter); from the start: Ctrl+Shift+Enter");
                     slideshow = r.clicked();
                     Some(r)
                 }
+                starbase_design::header::Part::Extras => None,
             })
         });
         // A row of the shared account menu (card 155): Sign out here, in place; the dialogs
@@ -782,14 +782,8 @@ impl Shell {
                         }
                     })
                     .collect();
-                let out = starbase_design::ui::overflow_toolbar(
-                    ui,
-                    look,
-                    "slides-tools",
-                    if compact { SHOW_MENUS_ROOM } else { ARROW_ROOM },
-                    icons::icon("more_vert", pal.text),
-                    &mut items,
-                );
+                let out =
+                    starbase_design::ui::overflow_toolbar(ui, look, "slides-tools", if compact { SHOW_MENUS_ROOM } else { ARROW_ROOM }, &mut items);
                 split = (out.shown, out.hidden);
                 if let Some(r) = out.more {
                     target(ui.ctx(), "toolbar:more", r);
@@ -891,7 +885,6 @@ impl Shell {
     fn tools_font(&mut self, app: &mut SlideApp, ui: &mut Ui, drive: Option<&dyn Drive>, pal: &Palette) {
         let f = app.session.execute("format.state", &json!({})).unwrap_or_default();
         let family = f.get("font").and_then(Value::as_str).unwrap_or("").to_string();
-        let size = f.get("size").and_then(Value::as_f64).map(|s| format!("{}", (s * 10.0).round() / 10.0)).unwrap_or_default();
         let config = || egui::containers::menu::MenuConfig::new().style(menu_style(*pal));
         let label = if family.is_empty() { "Font".to_string() } else { family };
         let b = Button::new(RichText::new(label).size(14.0).color(pal.text)).min_size(vec2(110.0, 28.0));
@@ -911,17 +904,19 @@ impl Shell {
         if tool(ui, pal, "remove", "Decrease font size", false) {
             self.run(app, drive, "format.shrink", json!({}));
         }
-        let b = Button::new(RichText::new(size).size(14.0).color(pal.text)).min_size(vec2(36.0, 28.0));
-        let r = egui::containers::menu::MenuButton::from_button(b).config(config()).ui(ui, |ui| {
-            menu_look(ui, pal);
-            for s in deckcraft_engine::cmd::format::SIZES.iter().chain([72.0, 96.0].iter()) {
-                if ui.add(Button::new(RichText::new(format!("{s}")).size(14.0).color(pal.text)).min_size(vec2(60.0, ROW))).clicked() {
-                    self.run(app, drive, "format.size", json!({ "size": s }));
-                    ui.close();
-                }
-            }
-        });
-        named(ui, &r.0, "Font size");
+        let look = starbase_design::ui::Look::pick(pal.dark);
+        let shown = f
+            .get("size")
+            .and_then(Value::as_f64)
+            .map_or(starbase_design::ui::SizeShown::Default(18.0), |s| starbase_design::ui::SizeShown::Size((s * 10.0).round() / 10.0));
+        let sizes: Vec<f64> = deckcraft_engine::cmd::format::SIZES.iter().copied().chain([72.0, 96.0]).collect();
+        let out = starbase_design::ui::size_box(ui, &look, shown, &sizes);
+        if let Some(v) = out.chosen {
+            self.run(app, drive, "format.size", json!({ "size": v }));
+        }
+        if let Some(r) = &out.response {
+            target(ui.ctx(), "toolbar:size", r.rect);
+        }
         if tool(ui, pal, "add", "Increase font size", false) {
             self.run(app, drive, "format.grow", json!({}));
         }

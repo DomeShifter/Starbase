@@ -653,3 +653,14 @@ fn t30_slides_failure_stays_in_the_popup_and_a_blocked_tab_shows_the_bar() {
     assert_eq!(said.text, "Made \u{201c}Untitled presentation\u{201d}.");
     assert_eq!(said.action.as_deref(), Some("Open"));
 }
+
+/// Card 129: Slideshow is an outlined house button and the toolbar has the shared size box
+/// (the default size, 18, shows with nothing selected).
+#[test]
+fn slideshow_button_and_shared_size_box() {
+    let h = harness();
+    let b = h.get_by_label("Slideshow");
+    assert!((b.rect().height() - 36.0).abs() <= 1.0, "36 px high like Share, got {}", b.rect().height());
+    let size = h.get_by_label("Font size");
+    assert_eq!(size.value().as_deref(), Some("18"), "the default size shows with nothing selected");
+}

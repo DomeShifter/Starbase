@@ -79,6 +79,9 @@ pub enum Part {
     Menu(usize),
     /// Menu `i`'s items inside "More" (the heading is drawn already).
     MoreGroup(usize),
+    /// An app-only button just left of Share (Slides' Slideshow, card 129). Draw nothing for the
+    /// apps without one; add your own [`topbar::GAP`] first when a Share button is there.
+    BeforeShare,
     /// App-only buttons just left of the account picture (Slides' Slideshow, Sheets' people here).
     Extras,
 }
@@ -582,6 +585,8 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
             faces(ui, n, look);
         }
     }
+    let before = ui.scope(|ui| draw(ui, Part::BeforeShare)).response.rect;
+    out.at("header:before_share", before);
     if bar.search {
         ui.add_space(topbar::GAP);
         let wide = headerfit::search_wide(window);
@@ -920,12 +925,29 @@ mod tests {
                         ui.label("x");
                     })),
                     Part::MoreGroup(_) => None,
-                    Part::Extras => None,
+                    Part::BeforeShare if app == "slides" => {
+                        ui.add_space(topbar::GAP);
+                        Some(ui.add(crate::ui::plain_button(&look, "\u{25b6} Slideshow").min_size(vec2(0.0, SHARE_H))))
+                    }
+                    Part::BeforeShare | Part::Extras => None,
                 });
             });
         });
         frame.textures_delta.clear();
         got
+    }
+
+    /// Card 129: Slideshow (Slides' own part) sits just left of Share, as tall as Share, with
+    /// Share and the picture still at the right edge.
+    #[test]
+    fn before_share_part_sits_left_of_share() {
+        for (w, dark) in [(1280.0, false), (960.0, true), (640.0, false)] {
+            let out = run_app_in(&egui::Context::default(), w, Some(Share { enabled: true, shared_with: None }), "slides", dark, vec![]);
+            let (before, share) = (rect(&out, "header:before_share"), rect(&out, "bar:share"));
+            assert!(before.width() > 30.0, "Slideshow drew at {w}");
+            assert!(before.max.x <= share.min.x + 0.5 && share.min.x - before.max.x < 16.0, "Slideshow just left of Share at {w}");
+            assert!((before.height() - share.height()).abs() <= 1.0, "same height as Share at {w}");
+        }
     }
 
     fn rect(out: &Out, name: &str) -> Rect {
