@@ -1747,7 +1747,7 @@ async fn gate(
                     (["sharing"], "POST") => {
                         need(role, Role::View)?;
                         if let Some(why) = store.being_moved(&path) {
-                            return Err(error(409, &why));
+                            return Err(error(409, &place::busy_text(&a, &path, why)));
                         }
                         return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
@@ -1839,7 +1839,7 @@ async fn gate(
                             (["sharing"], "POST") => {
                                 need(role, Role::View)?;
                                 if let Some(why) = store.being_moved(&path) {
-                                    return Err(error(409, &why));
+                                    return Err(error(409, &place::busy_text(&a, &path, why)));
                                 }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => {
@@ -3786,7 +3786,8 @@ mod tests {
         assert_eq!(setting_from("STARBASE_AUTH", &both), None);
     }
 
-    fn app(auth: bool) -> Shared {
+    /// pub(crate) for place_tests.rs (card 310: the sign-in-off route).
+    pub(crate) fn app(auth: bool) -> Shared {
         let dir = std::env::temp_dir().join(format!("starsheets-main-{}", store::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: auth };

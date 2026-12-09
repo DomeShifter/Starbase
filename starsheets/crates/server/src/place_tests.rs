@@ -35,8 +35,22 @@ async fn place(app: &Shared, ip: &str, id: &str, cookie: &str) -> Got {
     send(app, ip, "GET", &format!("/api/files/{id}/place"), cookie, &[], vec![]).await
 }
 
-#[tokio::test]
-async fn place_says_where_a_file_is_in_the_askers_own_words() {
+/// Ann, bob, eve and the server's owner (boss), with ann's folders and files, the
+/// `Holiday 2026` folder shared with bob (edit) and `Notes.csv` with bob (view).
+struct World {
+    app: Shared,
+    ip: String,
+    boss: String,
+    ann: String,
+    bob: String,
+    eve: String,
+    work: String,
+    beach: String,
+    day: String,
+    notes: String,
+}
+
+async fn world() -> World {
     let (app, ip, boss) = owned().await;
     for (u, name) in [("ann", "Ann"), ("bob", "Bob"), ("eve", "Eve")] {
         let r = post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": name, "password": format!("{u}password1")})).await;
@@ -67,6 +81,12 @@ async fn place_says_where_a_file_is_in_the_askers_own_words() {
     assert_eq!(g.status, 200, "{}", g.json);
     let g = post(&app, &ip, &format!("/api/files/{notes}/sharing"), &ann, json!({"people": {"bob": "view"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
+    World { app, ip, boss, ann, bob, eve, work, beach, day, notes }
+}
+
+#[tokio::test]
+async fn place_says_where_a_file_is_in_the_askers_own_words() {
+    let World { app, ip, boss, ann, bob, eve, work, beach, day, notes } = world().await;
 
     // The owner: their own words and real folders.
     let r = place(&app, &ip, &work, &ann).await;
@@ -116,9 +136,13 @@ async fn place_says_where_a_file_is_in_the_askers_own_words() {
     assert_eq!(labels(&place(&app, &ip, &mine, &boss).await), ["My files"]);
 
     // Someone with no share learns nothing, not even that the file exists.
+    // Her answer for ann's real file is the same, status and body, as for a made-up id.
     let r = place(&app, &ip, &work, &eve).await;
     assert!(r.status == 403 || r.status == 404, "eve: {} {}", r.status, r.json);
     no_leak(&r, "eve's refused place");
+    let made_up: String = work.chars().map(|c| if c == '0' { '1' } else { '0' }).collect();
+    let none = place(&app, &ip, &made_up, &eve).await;
+    assert_eq!((r.status, &r.bytes), (none.status, &none.bytes), "eve can tell a real file from a made-up id");
     // A path for an id is a bad request; a stand-in (of ann's folder, or made up) is no file.
     for bad in ["..", "%2E%2E", "a.b"] {
         let r = place(&app, &ip, bad, &bob).await;
@@ -132,4 +156,118 @@ async fn place_says_where_a_file_is_in_the_askers_own_words() {
         let r = place(&app, &ip, &enc(foreign), &eve).await;
         assert!(r.status == 403 || r.status == 404, "eve {foreign}: {} {}", r.status, r.json);
     }
+}
+
+/// Review M1 + L2: while ann moves `ann/Private` (a big move, as across disks), bob's place and
+/// his sharing changes in `Holiday 2026` say the folder is busy without naming `Private`; ann,
+/// in her own space, still gets the store's own words.
+#[tokio::test]
+async fn a_move_above_a_share_is_never_named_to_the_share() {
+    use crate::store::job_test::{move_as_job, pause_next, resume_job, wait_job, wait_job_copying};
+    let World { app, ip, ann, bob, beach, .. } = world().await;
+    let list = send(&app, &ip, "GET", "/api/files", &bob, &[], vec![]).await;
+    let stand_in = list.json["shared"]["folders"][0].as_str().unwrap_or_else(|| panic!("{}", list.json)).to_string();
+    pause_next(&app.store);
+    let job = move_as_job(&app.store, "folders/move?path=ann/Private&to=ann/Work");
+    wait_job_copying(&app.store, &job);
+    crate::listcache::changed();
+
+    let r = place(&app, &ip, &beach, &bob).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    no_leak(&r, "bob's place while Private moves");
+    assert_eq!(r.json["can_move"], json!(false), "{}", r.json);
+    assert_eq!(r.json["why_not"], json!(crate::place::MOVING), "M1: bob's why_not while a folder above his share moves");
+
+    let file = post(&app, &ip, &format!("/api/files/{beach}/sharing"), &bob, json!({"people": {"eve": "view"}})).await;
+    assert_eq!(file.status, 409, "{}", file.json);
+    no_leak(&file, "bob's refused file share");
+    assert_eq!(file.json["error"], json!(crate::place::MOVING), "L2: the file sharing 409 for bob");
+    let folder = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&stand_in)), &bob, json!({"people": {"eve": "view"}})).await;
+    assert_eq!(folder.status, 409, "{}", folder.json);
+    no_leak(&folder, "bob's refused folder share");
+    assert_eq!(folder.json["error"], json!(crate::place::MOVING), "L2: the folder sharing 409 for bob");
+
+    // Ann's own space: the store's words, naming her own folder.
+    let own = post(&app, &ip, &format!("/api/files/{beach}/sharing"), &ann, json!({"people": {"eve": "view"}})).await;
+    assert_eq!(own.status, 409, "{}", own.json);
+    assert!(own.json["error"].as_str().unwrap_or("").contains("Private"), "{}", own.json);
+    let mine = place(&app, &ip, &beach, &ann).await;
+    assert_eq!(mine.json["why_not"], json!(crate::place::MOVING), "{}", mine.json);
+    resume_job(&job);
+    wait_job(&app.store, &job);
+}
+
+/// Review L4 + L6: a server folder given to ada (change) and bob (view) is named as Drive lists
+/// it; bob can't move from it.
+#[tokio::test]
+async fn place_in_a_given_server_folder() {
+    let (app, ip, boss) = owned().await;
+    let mut cookies = std::collections::HashMap::new();
+    for n in ["ada", "bob"] {
+        let pw = format!("{n}password");
+        assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": n, "name": n, "password": pw})).await.status, 200);
+        cookies.insert(n, cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": n, "password": pw})).await));
+    }
+    let root = "ada/starbase-mounts/Shared Stuff";
+    let pics = format!("{root}/Pics");
+    std::fs::create_dir_all(app.store.full(&pics)).unwrap();
+    let file = format!("{pics}/Note.txt");
+    std::fs::write(app.store.full(&file), b"hello").unwrap();
+    crate::mounts::fake_mount(&app.store, root);
+    crate::mounts::give_folder(&app.store, root, "change", "boss", Some("ada")).unwrap();
+    crate::mounts::give_folder(&app.store, root, "view", "boss", Some("bob")).unwrap();
+    let id = app.store.give_id(&file);
+    // Drive lists it by its mounts::choices key, not the folder's own name ("Shared Stuff").
+    let key = |who: &str| {
+        let user = crate::auth::users(&app.store).into_iter().find(|u| u.username == who).unwrap();
+        crate::mounts::choices(&app.store, &user).into_iter().find(|(_, p)| p.as_str() == root).map(|(k, _)| k).unwrap()
+    };
+    let (ada_key, bob_key) = (key("ada"), key("bob"));
+    assert_ne!(ada_key, "Shared Stuff", "the test needs a key that differs from the folder's name");
+
+    let r = place(&app, &ip, &id, &cookies["ada"]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(labels(&r), [ada_key.as_str(), "Pics"], "L6: ada's label");
+    assert_eq!(r.json["can_move"], json!(true), "{}", r.json);
+    let r = place(&app, &ip, &id, &cookies["bob"]).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(labels(&r), [bob_key.as_str(), "Pics"], "L6: bob's label");
+    assert_eq!(r.json["can_move"], json!(false), "a Can view server folder: {}", r.json);
+    assert_eq!(r.json["why_not"], json!(crate::place::VIEW_ONLY));
+}
+
+/// Review L4: with sign-in off there is one space and nobody to hide anything from.
+#[tokio::test]
+async fn place_with_sign_in_off() {
+    let app = crate::tests::app(false);
+    let ip = "10.31.0.7".to_string();
+    let r = send(&app, &ip, "POST", "/api/folders?path=&name=Work", "", &[], vec![]).await;
+    assert!(r.status < 300, "{} {}", r.status, r.json);
+    let up = send(&app, &ip, "POST", "/api/files?name=A.csv&as_is=1&folder=Work", "", &[], b"a\n".to_vec()).await;
+    let id = up.json["id"].as_str().unwrap_or_else(|| panic!("{} {}", up.status, up.json)).to_string();
+    let r = place(&app, &ip, &id, "").await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(labels(&r), ["My files", "Work"]);
+    assert_eq!(r.json["can_move"], json!(true), "{}", r.json);
+}
+
+/// Review L4: inside a folder ann shared with the server's owner (card 265) the owner is like
+/// anyone shared with: "Shared with me", never "Ann's files", and a viewer can't move.
+#[tokio::test]
+async fn the_owner_inside_a_share_sees_shared_with_me() {
+    let World { app, ip, boss, ann, beach, .. } = world().await;
+    let g = post(
+        &app,
+        &ip,
+        &format!("/api/folders/sharing?path={}", enc("ann/Private/Holiday 2026")),
+        &ann,
+        json!({"people": {"bob": "edit", "boss": "view"}}),
+    )
+    .await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let r = place(&app, &ip, &beach, &boss).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    no_leak(&r, "the owner's place inside ann's share");
+    assert_eq!(labels(&r), ["Shared with me", "Holiday 2026"]);
+    assert_eq!(r.json["can_move"], json!(false), "{}", r.json);
 }

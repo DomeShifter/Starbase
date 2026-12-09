@@ -8,7 +8,7 @@
 //! | Where | Crumbs |
 //! |---|---|
 //! | My own space | My files › Work › 2026 |
-//! | A server folder given to me | <its name> › Sub |
+//! | A server folder given to me | <its name in Drive> › Sub |
 //! | Inside a folder shared with me | Shared with me › Holiday 2026 › Day 1 (from the shared folder down) |
 //! | A file shared with me on its own | Shared with me |
 //! | The server's owner, someone else's file | Ann's files › Work |
@@ -22,6 +22,16 @@ use crate::store::{self, Store};
 pub const SHARED: &str = "Shared with me";
 /// What a person sees when they can see the file but not change where it is.
 pub const VIEW_ONLY: &str = "Only people who can change this file can move it.";
+/// What everyone sees while the file's folder is being moved (card 310 §5). Never the store's own
+/// text: that names the folder being moved, which may sit above a share (card 252).
+pub const MOVING: &str = "Its folder is being moved; try again when that finishes.";
+
+/// The 409 text for a change refused because `path` is being moved (`why`, the store's text):
+/// the store's words only in the caller's own space (or with sign-in off); anyone else gets
+/// [`MOVING`], as the moving folder may be one they were never shown.
+pub fn busy_text(a: &Access, path: &str, why: String) -> String {
+    if a.user.is_none() || store::space_of(path) == a.me() { why } else { MOVING.to_string() }
+}
 
 /// One crumb: its words, and the folder it opens (None: a view, not a folder).
 fn crumb(label: &str, folder: Option<&str>) -> Value {
@@ -51,7 +61,13 @@ pub fn describe(store: &Store, a: &Access, path: &str, role: Role) -> Value {
     let mut crumbs = Vec::new();
     if let Some(root) = a.given_root(&folder) {
         // A server folder given to me (card 116): Drive shows it by its own name.
-        crumbs.push(crumb(&store::base_of(&root), Some(&root)));
+        // Its name is the one Drive lists it by (the key in mounts::choices).
+        let name = a
+            .user
+            .as_ref()
+            .and_then(|u| crate::mounts::choices(store, u).into_iter().find(|(_, p)| *p == root).map(|(k, _)| k))
+            .unwrap_or_else(|| store::base_of(&root));
+        crumbs.push(crumb(&name, Some(&root)));
         below(&root, &folder, &mut crumbs);
     } else if a.user.is_none() {
         // Sign-in off: one space, no account folder at the top.
@@ -76,7 +92,7 @@ pub fn describe(store: &Store, a: &Access, path: &str, role: Role) -> Value {
         }
     }
     let text = crumbs.iter().filter_map(|c| c["label"].as_str()).collect::<Vec<_>>().join(" › ");
-    let why_not = if role < Role::Edit { Some(VIEW_ONLY.to_string()) } else { store.being_moved(path) };
+    let why_not = if role < Role::Edit { Some(VIEW_ONLY.to_string()) } else { store.being_moved(path).map(|_| MOVING.to_string()) };
     let mut reply = json!({
         "crumbs": crumbs,
         "text": text,
