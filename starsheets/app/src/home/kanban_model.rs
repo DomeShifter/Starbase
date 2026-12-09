@@ -32,6 +32,13 @@ pub(super) struct Board {
     pub(super) last_number: u64,
     #[serde(default)]
     pub(super) archive: Vec<Card>,
+    /// Card 148 step 2e: cards in the Bin (30 days, then gone). The server keeps this list on every
+    /// save, so a tab from before it (which drops the list) can't lose it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) bin: Vec<Card>,
+    /// Fields a newer version wrote that this one doesn't know: kept on save (card 148 step 2e).
+    #[serde(flatten)]
+    pub(super) extra: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -55,6 +62,20 @@ pub(super) struct Card {
     pub(super) label: String,
     pub(super) due: String,
     pub(super) checklist: Vec<(bool, String)>,
+    /// Card 148 step 2e: when the card went to the Bin (server time, ISO), who put it there (username
+    /// and account id, as Drive's Bin) and where it came from (a column name, or "archive"). Set by
+    /// the server only; absent on cards that aren't in the Bin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) binned: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) deleted_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) deleted_by_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) from: Option<String>,
+    /// Fields a newer version wrote that this one doesn't know: kept on save (card 148 step 2e).
+    #[serde(flatten)]
+    pub(super) extra: serde_json::Map<String, serde_json::Value>,
 }
 
 /// The note after a same-card clash: wraps to the window width, Dismiss on its own line so it is
@@ -96,6 +117,8 @@ impl Default for Board {
             numbering: false,
             last_number: 0,
             archive: Vec::new(),
+            bin: Vec::new(),
+            extra: serde_json::Map::new(),
             columns: ["To do", "In progress", "Done"]
                 .into_iter()
                 .map(|name| Column { name: name.into(), limit: None, colour: None, cards: Vec::new() })
@@ -125,7 +148,7 @@ impl Board {
     }
 
     pub(super) fn normalize_numbering(&mut self) {
-        let cards = self.columns.iter().flat_map(|column| &column.cards).chain(&self.archive);
+        let cards = self.columns.iter().flat_map(|column| &column.cards).chain(&self.archive).chain(&self.bin);
         self.last_number = self.last_number.max(cards.filter_map(|card| card.number).max().unwrap_or_default());
         if self.numbering {
             self.number_cards();
@@ -224,6 +247,28 @@ mod notice_tests {
             let r = h.get_by_label("Dismiss note").rect();
             assert!(r.right() <= width && r.left() >= 0.0, "Dismiss off screen at {width}: {r:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod bin_model_tests {
+    use super::*;
+
+    /// Card 148 step 2e: fields this version doesn't know (on the board and on a card) and the Bin
+    /// list come back unchanged after a read and save; a board with no Bin saves without one.
+    #[test]
+    fn a_save_keeps_the_bin_and_fields_it_does_not_know() {
+        let text = r#"{"columns":[{"name":"To do","limit":null,"cards":[{"uid":5,"title":"a","number":3,"description":"","label":"","due":"","checklist":[],"later":{"x":1}}]}],"numbering":true,"last_number":3,"archive":[],"bin":[{"uid":9,"title":"gone","number":7,"description":"","label":"","due":"","checklist":[],"binned":"2026-12-09T10:00:00Z","deleted_by":"ben","deleted_by_id":"u2","from":"To do"}],"future":[1,2]}"#;
+        let board: Board = serde_json::from_str(text).unwrap();
+        assert_eq!(board.bin.len(), 1);
+        assert_eq!(board.bin[0].deleted_by.as_deref(), Some("ben"));
+        let back: serde_json::Value = serde_json::to_value(&board).unwrap();
+        assert_eq!(back, serde_json::from_str::<serde_json::Value>(text).unwrap());
+        let mut fresh = board.clone();
+        fresh.normalize_numbering();
+        assert_eq!(fresh.last_number, 7, "a binned card's number is never given again");
+        let plain = serde_json::to_value(Board::default()).unwrap();
+        assert!(plain.get("bin").is_none());
     }
 }
 

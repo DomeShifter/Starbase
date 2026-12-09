@@ -304,8 +304,13 @@ impl Notebook {
         self.set_state(id, State::Active, State::Binned, now) || self.set_state(id, State::Archived, State::Binned, now)
     }
 
+    /// Back to where it was deleted from (the server's `from_state`: the wall, or the Archive).
     pub(super) fn restore(&mut self, id: &str, now: &str) -> bool {
-        self.set_state(id, State::Binned, State::Active, now)
+        let back = match self.get(id).and_then(|n| n.extra.get("from_state")).and_then(|v| v.as_str()) {
+            Some("archived") => State::Archived,
+            _ => State::Active,
+        };
+        self.set_state(id, State::Binned, back, now)
     }
 
     /// Moves a note out of the wall into the archive (it is unpinned: the archive has no pinned group).

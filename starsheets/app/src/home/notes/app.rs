@@ -259,28 +259,18 @@ impl Notes {
         self.labels_ui(&ctx);
         self.new_book_ui(&ctx);
 
-        if self.dirty
-            && let Some(destination) = exit.take()
-        {
-            if self.error.is_none() {
-                self.leave_after_save = Some(destination);
-            } else {
-                self.confirm_close = Some(destination);
-            }
+        if let Some(destination) = self.hold_leave(&mut exit) {
+            return Some(destination);
         }
-        if !self.pending
-            && let Some(destination) = self.leave_after_save.take()
-        {
-            if !self.dirty {
-                return Some(destination);
+        let (op, save_now) = self.next_send(save);
+        if let Some(op) = op {
+            let mut url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
+            if let Some(b) = &op.binned {
+                url.push_str(&format!("?binned={}", enc(b)));
             }
-            if self.error.is_some() {
-                self.confirm_close = Some(destination);
-            } else {
-                self.leave_after_save = Some(destination);
-            }
+            self.call(&ctx, "item", Method::Post, url, None);
         }
-        if self.dirty && !self.pending && (self.error.is_none() || save) {
+        if save_now {
             self.save(&ctx);
         }
         if let Some(destination) = self.confirm_close.clone() {
@@ -328,6 +318,7 @@ impl Notes {
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
+            "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
             "draftFocus": self.draft_focused,
