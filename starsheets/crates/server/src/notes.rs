@@ -396,7 +396,7 @@ fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<(bool, Vec<Stri
 
 /// The server's own Bin stamp (`YYYY-MM-DDTHH:MM:SSZ`, as [`own_bin_fields`] and the item ops
 /// write it) in seconds. Anything else (a browser's date, a made-up day) is None: unknown.
-fn stamp_secs(s: &str) -> Option<i64> {
+pub(crate) fn stamp_secs(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
         return None;

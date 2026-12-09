@@ -63,20 +63,121 @@ async fn an_old_tab_save_keeps_the_boards_bin_through_the_route() {
     }
 }
 
-/// Review N2: when the stored board can't be read (here: a folder where the file should be), the
-/// save is refused with 503 and nothing on disk changes.
+/// Review N2 + T1: when the stored board can't be read (an injected read error inside
+/// read_board), the save is refused with 503 exactly and nothing on disk changes.
 #[tokio::test]
 async fn an_unreadable_stored_board_refuses_the_save_through_the_route() {
     let (app, ip, ann, _bob) = two().await;
-    let board = json!({"columns": []});
+    let board = json!({"columns": [], "bin": [card(9, "kept")]});
     let id = upload(&app, &ip, &ann, "Unreadable.kanban", &board).await;
     let path = app.store.full(&app.store.path_of(&id).unwrap().unwrap());
-    std::fs::remove_file(&path).unwrap();
-    std::fs::create_dir(&path).unwrap();
-    let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], serde_json::to_vec(&board).unwrap()).await;
-    // A folder in place of the file is refused by the file lookup (404) before the board is read; a
-    // read error past it (503) is covered by the read_board unit test (tests run as root, so a
-    // permission-denied file can't be staged here). Either way: refused, nothing written.
-    assert!(r.status == 404 || r.status == 503, "{} {:?}", r.status, r.json);
-    assert!(path.is_dir(), "the stored board is untouched");
+    let before = std::fs::read(&path).unwrap();
+    kanbanbin::FAIL_READ.lock().unwrap().push(path.clone());
+    let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], br#"{"columns":[]}"#.to_vec()).await;
+    let op = post(&app, &ip, &format!("/api/files/{id}/kanban/9/forget"), &ann, json!({})).await;
+    kanbanbin::FAIL_READ.lock().unwrap().retain(|p| p != &path);
+    assert_eq!(r.status, 503, "{:?}", r.json);
+    assert_eq!(op.status, 503, "{:?}", op.json);
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing written");
+}
+
+fn card(uid: u64, title: &str) -> Value {
+    json!({"uid": uid, "title": title, "number": uid, "description": "", "label": "", "due": "", "checklist": []})
+}
+
+async fn op(app: &Shared, ip: &str, cookie: &str, id: &str, uid: u64, what: &str) -> (u16, Value) {
+    let r = post(app, ip, &format!("/api/files/{id}/kanban/{uid}/{what}"), cookie, json!({})).await;
+    (r.status, r.json)
+}
+
+/// Card 148 step 2f through HTTP: an editor bins a card (server time, the editor, its column),
+/// can't delete it forever (owner only) and can restore it (back in its column, Bin fields gone);
+/// a second restore is told it isn't in the Bin; a viewer can't bin.
+#[tokio::test]
+async fn an_editor_bins_and_restores_a_card_but_only_the_owner_deletes_forever() {
+    let (app, ip, ann, bob) = two().await;
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "a")]}, {"name": "Done", "limit": null, "cards": [card(2, "b")]}], "numbering": true, "last_number": 2});
+    let id = upload(&app, &ip, &ann, "Ops.kanban", &board).await;
+    let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+
+    let (code, binned) = op(&app, &ip, &bob, &id, 2, "bin").await;
+    assert_eq!(code, 200, "{binned:?}");
+    let got = read(&app, &ip, &ann, &id).await;
+    assert_eq!(got["columns"][1]["cards"], json!([]));
+    let b = &got["bin"][0];
+    assert_eq!((b["deleted_by"].as_str(), b["from"].as_str(), b["title"].as_str()), (Some("bob"), Some("Done"), Some("b")));
+    assert_eq!(b["deleted_by_id"].as_str(), Some(auth::account_id(&app.store, "bob").as_str()));
+
+    let (code, why) = op(&app, &ip, &bob, &id, 2, "forget").await;
+    assert_eq!(code, 403, "{why:?}");
+    assert_eq!(read(&app, &ip, &ann, &id).await, got, "a refused delete forever changes nothing");
+
+    let (code, back) = op(&app, &ip, &bob, &id, 2, "restore").await;
+    assert_eq!(code, 200, "{back:?}");
+    let after = read(&app, &ip, &ann, &id).await;
+    assert_eq!(after["columns"][1]["cards"], json!([card(2, "b")]));
+    assert!(after.get("bin").is_none(), "{after}");
+    let (code, why) = op(&app, &ip, &bob, &id, 2, "restore").await;
+    assert_eq!((code, why["error"].as_str()), (409, Some("That isn't in the Bin any more.")));
+
+    let s = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "view"}})).await;
+    assert_eq!(s.status, 200, "{:?}", s.json);
+    let (code, _) = op(&app, &ip, &bob, &id, 1, "bin").await;
+    assert!(code == 403 || code == 404, "a viewer can't bin: {code}");
+    assert_eq!(read(&app, &ip, &ann, &id).await, after);
+}
+
+/// Review L1 + L2 + L3 through HTTP: the owner deletes a card forever; a stale tab's save that
+/// still has it in the Bin can't bring it back, and its new card with the old number gets a new
+/// number; restoring a card whose column was removed puts it in the first column.
+#[tokio::test]
+async fn a_card_deleted_forever_stays_gone_and_its_number_is_never_reused() {
+    let (app, ip, ann, _bob) = two().await;
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "a")]}, {"name": "Done", "limit": null, "cards": [card(2, "b"), card(4, "d")]}], "numbering": true, "last_number": 4});
+    let id = upload(&app, &ip, &ann, "Numbers.kanban", &board).await;
+    assert_eq!(op(&app, &ip, &ann, &id, 4, "bin").await.0, 200);
+    assert_eq!(op(&app, &ip, &ann, &id, 4, "forget").await.0, 200);
+    let (code, why) = op(&app, &ip, &ann, &id, 4, "restore").await;
+    assert_eq!((code, why["error"].as_str()), (404, Some("That card was deleted for good.")));
+
+    let mut new = card(77, "new");
+    new["number"] = json!(4);
+    let mut stale_bin = card(4, "d");
+    stale_bin["binned"] = json!("2026-01-01T00:00:00Z");
+    let stale = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "a"), new]}, {"name": "Done", "limit": null, "cards": [card(2, "b")]}], "numbering": true, "last_number": 3, "bin": [stale_bin]});
+    assert!(save(&app, &ip, &ann, &id, &stale).await < 300);
+    let got = read(&app, &ip, &ann, &id).await;
+    assert!(got.get("bin").is_none_or(|b| b == &json!([])), "the card deleted forever is not back in the Bin: {got}");
+    assert_eq!(got["columns"][0]["cards"][1]["number"], 5, "number 4 is never given again");
+    assert_eq!(got["last_number"], 5);
+
+    // L3: Done is removed after card 2 was binned; Restore puts it in the first column.
+    assert_eq!(op(&app, &ip, &ann, &id, 2, "bin").await.0, 200);
+    let mut one = read(&app, &ip, &ann, &id).await;
+    one["columns"].as_array_mut().unwrap().truncate(1);
+    assert!(save(&app, &ip, &ann, &id, &one).await < 300);
+    assert_eq!(op(&app, &ip, &ann, &id, 2, "restore").await.0, 200);
+    let last = read(&app, &ip, &ann, &id).await;
+    assert_eq!(last["columns"][0]["cards"][2]["title"], "b");
+    assert_eq!(last["columns"][0]["cards"][2]["number"], 2);
+}
+
+/// 30 days through the real store: the hourly pass deletes a card binned 31 days ago, but not on
+/// the pass right after a clock jump (paused), and it records the card as gone.
+#[tokio::test]
+async fn the_hourly_pass_deletes_after_30_days_and_pauses_on_a_clock_jump() {
+    let (app, ip, ann, _bob) = two().await;
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "a"), card(2, "b")]}]});
+    let id = upload(&app, &ip, &ann, "Thirty.kanban", &board).await;
+    assert_eq!(op(&app, &ip, &ann, &id, 2, "bin").await.0, 200);
+    let now = store::now() as i64;
+    assert_eq!(kanbanbin::purge_boards(&app.store, now + 3600), 0, "a fresh card stays");
+    assert_eq!(kanbanbin::purge_boards(&app.store, now + 31 * 86400), 0, "the clock jumped: paused");
+    assert_eq!(read(&app, &ip, &ann, &id).await["bin"].as_array().map(Vec::len), Some(1));
+    assert_eq!(kanbanbin::purge_boards(&app.store, now + 31 * 86400 + 3600), 1);
+    let got = read(&app, &ip, &ann, &id).await;
+    assert!(got.get("bin").is_none(), "{got}");
+    assert_eq!(got["gone"], json!(["u2"]));
+    assert_eq!(got["columns"][0]["cards"], json!([card(1, "a")]));
 }
