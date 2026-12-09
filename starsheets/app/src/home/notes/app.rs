@@ -153,12 +153,6 @@ impl Notes {
                     let Some(row) = self.shelf.row(&id).cloned() else { continue };
                     self.pending_open = Some(row);
                 }
-                Todo::Reload(id) => {
-                    self.request(ctx, Method::Get, book(&id), None, None, |headers, bytes| {
-                        let version = headers.get("ETag").ok().flatten().ok_or("The notebook version is unavailable.")?;
-                        Ok(Response::Opened(Notebook::parse(&bytes)?, version.trim_matches('"').into()))
-                    });
-                }
                 Todo::Create(name) => {
                     let request = new_id();
                     self.call(ctx, "create", Method::Post, "api/notes".into(), Some(serde_json::json!({ "name": name, "request": request })));
@@ -344,7 +338,7 @@ impl Notes {
         });
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
-            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
+            "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "typed_lost": self.typed_lost,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,

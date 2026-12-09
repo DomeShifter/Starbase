@@ -418,7 +418,7 @@ impl Notes {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal(|ui| {
                 ui.colored_label(house::ERROR, error);
-                if (self.dirty || self.op_held) && self.can_edit() {
+                if (self.dirty || self.op_held) && self.can_edit() && !self.typed_lost {
                     let again = ui.add(house::secondary("Try again"));
                     house::target(ui.ctx(), "notes:retry", again.rect);
                     self.retry |= again.clicked();
@@ -2070,11 +2070,12 @@ mod tests {
         assert!(n.ops.is_empty());
     }
 
-    /// Card 148 L7 (two-tab race): a queued restore answered 409 "deleted again since" keeps what was typed
-    /// into the restored note here as a new active note (the next save would drop it from the binned one),
-    /// says so, and an editor still open on the note moves to the copy.
+    /// Card 148 L7 + M1 (scope cut): a queued restore answered 409 "deleted again since" keeps what was typed
+    /// into the restored note here on screen as a new active note, and an editor still open on the note moves
+    /// to it. The tab's version is stale (the other tab wrote the file), so it is NOT saved: the notebook is
+    /// never replaced, no reload, no save (not even "Try again"), and the plain message says it wasn't saved.
     #[test]
-    fn card148_l7_typing_after_a_restore_survives_a_409() {
+    fn card148_l7_typing_after_a_restore_409_stays_on_screen_and_is_said_not_saved() {
         let mut n = bin_book("owner");
         n.queue_op("a", "restore");
         {
@@ -2089,59 +2090,47 @@ mod tests {
         item_answer(&mut n, 409, serde_json::json!({ "error": "That note was deleted again since. Nothing has been changed.", "note": stored }));
         let book = n.book.as_ref().unwrap();
         assert_eq!(book.get("a").unwrap().state, State::Binned);
-        let copy = book.notes.iter().find(|x| x.id != "a" && x.id != "b").expect("the typed text is kept as a new note");
+        let copy = book.notes.iter().find(|x| x.id != "a" && x.id != "b").expect("the typed text stays on screen");
         assert_eq!((copy.title.as_str(), copy.text.as_str(), copy.state), ("Milk", "typed after the restore", State::Active));
         assert!(!copy.extra.contains_key("binned") && !copy.extra.contains_key("deleted_by"));
         assert_eq!(n.editor.as_ref().map(|e| e.id.clone()), Some(copy.id.clone()), "the open editor writes to the copy");
         assert!(n.ops.is_empty());
-        let copy_id = copy.id.clone();
-        // M1: this tab's version is stale (the other tab wrote the file): no save from it, the notebook is
-        // fetched again first, and nothing says "kept" yet.
-        assert_eq!(n.said, None, "not kept until it is saved");
-        assert!(n.todo.contains(&Todo::Reload("f1".into())), "{:?}", n.todo);
+        assert_eq!(n.error.as_deref(), Some(crate::home::notes::state::TYPED_NOT_SAVED), "said plainly");
+        assert_eq!(n.said, None, "no toast, nothing says kept");
+        assert!(n.todo.is_empty(), "no reload: the notebook on screen is never replaced: {:?}", n.todo);
         assert_eq!(n.next_send(false), (None, false), "never a save from the stale version");
-        n.todo.clear();
-        n.pending = true;
-        n.take_answers(vec![("f1".into(), Response::Opened(fresh_after_rebin(), "v7".into()))]);
-        assert_eq!(n.version, "v7", "the fresh version");
-        let on_fresh = n.book.as_ref().unwrap().get(&copy_id).expect("the copy is put onto the fresh notebook");
-        assert_eq!((on_fresh.text.as_str(), on_fresh.state), ("typed after the restore", State::Active));
-        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Binned, "the other tab's delete stands");
-        assert_eq!(n.next_send(false), (None, true), "now the save, from the fresh version");
-        let sent = String::from_utf8(n.begin_save().unwrap()).unwrap();
-        assert!(sent.contains("typed after the restore"), "the save carries the typed text");
-        n.pending = true;
-        n.take_answers(vec![("f1".into(), Response::Saved("v8".into()))]);
-        assert_eq!(n.said.as_deref(), Some(crate::home::notes::state::KEPT_AS_NEW), "said once it is saved");
-        assert!(!n.dirty && n.rescue.is_none());
+        assert_eq!(n.next_send(true), (None, false), "not on Try again either");
+        assert!(n.dirty && n.typed_lost);
     }
 
-    /// The notebook as the server holds it after the other tab binned "a" again (what the reload returns).
-    fn fresh_after_rebin() -> book::Notebook {
-        let json = r#"{"format":1,"notes":[
-            {"id":"a","title":"Milk","text":"words","state":"binned","binned":"2026-12-09T11:00:00Z","from_state":"archived","deleted_by":"ann"},
-            {"id":"b","title":"Eggs","text":"words","state":"archived"}]}"#;
-        book::Notebook::parse(json.as_bytes()).unwrap()
-    }
-
-    /// Card 148 M1: if the kept copy can't be saved, say so plainly; the copy stays on screen to copy by hand.
+    /// Card 148 M1 (review N1): restore A, type in A, edit another note B, then the 409: the notebook still
+    /// holds A's typed text AND B's edit (nothing replaced), the plain message shows, nothing says kept, and
+    /// leaving asks "Unsaved notes" first.
     #[test]
-    fn card148_m1_a_copy_that_cannot_be_saved_is_said_plainly_and_stays_shown() {
+    fn card148_m1_a_restore_409_keeps_every_edit_of_this_tab_and_asks_before_leaving() {
         let mut n = bin_book("owner");
         n.queue_op("a", "restore");
-        n.book.as_mut().unwrap().notes.iter_mut().find(|x| x.id == "a").unwrap().text = "typed here".into();
+        {
+            let book = n.book.as_mut().unwrap();
+            book.notes.iter_mut().find(|x| x.id == "a").unwrap().text = "typed into A".into();
+            book.notes.iter_mut().find(|x| x.id == "b").unwrap().text = "edited B".into();
+        }
+        n.dirty = true;
         assert!(n.next_op().is_some());
-        let stored = serde_json::json!({ "id": "a", "title": "Milk", "text": "words", "state": "binned", "binned": "2026-12-09T11:00:00Z" });
-        item_answer(&mut n, 409, serde_json::json!({ "error": "That note was deleted again since.", "note": stored }));
-        n.pending = true;
-        n.take_answers(vec![("f1".into(), Response::Opened(fresh_after_rebin(), "v7".into()))]);
-        assert!(n.next_send(false).1);
-        let _ = n.begin_save();
-        n.pending = true;
-        n.take_answers(vec![("f1".into(), Response::Failed("The server's disk is full.".into()))]);
-        assert_eq!(n.said.as_deref(), Some(crate::home::notes::state::NOT_KEPT));
-        assert!(n.book.as_ref().unwrap().notes.iter().any(|x| x.text == "typed here" && x.state == State::Active), "still shown");
-        assert!(n.dirty, "still unsaved, so leaving asks first");
+        item_answer(
+            &mut n,
+            409,
+            serde_json::json!({ "error": "That note was deleted again since.", "note": { "id": "a", "text": "words", "state": "binned" } }),
+        );
+        let book = n.book.as_ref().unwrap();
+        assert!(book.notes.iter().any(|x| x.text == "typed into A" && x.state == State::Active), "A's typed text: {:?}", book.notes);
+        assert_eq!(book.get("b").unwrap().text, "edited B", "B's edit is still in the notebook");
+        assert_eq!(n.error.as_deref(), Some(crate::home::notes::state::TYPED_NOT_SAVED));
+        assert!(n.said.is_none() && n.todo.is_empty());
+        assert_eq!(n.next_send(true), (None, false), "no save from the stale version");
+        let mut exit = Some(Leave::Drive);
+        assert!(n.hold_leave(&mut exit).is_none() && exit.is_none(), "leaving waits");
+        assert!(matches!(n.confirm_close, Some(Leave::Drive)), "it asks \"Unsaved notes\" first");
     }
 
     /// Card 148 L1: the editor open on the note but nothing typed since the restore: no copy, the plain message.
@@ -2158,7 +2147,7 @@ mod tests {
         );
         assert_eq!(n.book.as_ref().unwrap().notes.len(), 2, "no copy");
         assert_eq!(n.said.as_deref(), Some("That note was deleted again since."));
-        assert!(n.todo.is_empty() && n.rescue.is_none());
+        assert!(n.todo.is_empty() && !n.typed_lost && n.error.is_none());
     }
 
     /// Card 148 L1: text typed in the open editor (not yet written back) counts, and the copy carries it.
