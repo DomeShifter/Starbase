@@ -554,8 +554,8 @@ impl Home {
                     (Some(mine), Some(lib)) if path == mine && lib != mine => lib.to_string(),
                     _ => path,
                 };
-                // The headings (Shared with me, Everyone's files) only open and close; shared
-                // rows are `s:<path>`, Everyone's `e:<path>`. Shared with me gets its page in a later step.
+                // Shared with me opens its page; Everyone's files only opens and closes. Shared
+                // rows are `s:<path>`, Everyone's `e:<path>`.
                 if path == foldertree::sources::HEAD_SHARED {
                     // Card 316 step 4: the heading's name opens the Shared with me page.
                     self.photos.go(Tab::Shared);
@@ -1330,11 +1330,11 @@ mod tests {
         assert_eq!(depth("s:sam/Holiday 2024"), Some(1));
         let y = |id: &str| house::targets(&h.ctx)[&format!("photos:tree:row:{id}")][1].as_f64().unwrap();
         assert!(y("me") < y("h:shared") && y("h:shared") < y("s:sam/Holiday 2024") && y("s:sam/Holiday 2024") < y("e:"));
-        // The heading only opens and closes for now.
+        // Card 316 step 4: the heading's name opens the Shared with me page and leaves the heading open.
         click(&mut h, "photos:tree:row:h:shared");
-        assert!(!h.state().photos.ftree.expanded.contains("h:shared"), "a click on the heading closed it");
+        assert_eq!(h.state().photos.alb.tab, crate::home::photos::albums::Tab::Shared, "the heading opens its page");
+        assert!(h.state().photos.ftree.expanded.contains("h:shared"), "the heading stays open");
         // The folder opens in the Library and its row is the highlighted one.
-        click(&mut h, "photos:tree:row:h:shared");
         click(&mut h, "photos:tree:row:s:sam/Holiday 2024");
         assert_eq!(h.state().photo_nav.photos_folder.as_deref(), Some("sam/Holiday 2024"), "the path, without the s: prefix");
         assert!(h.state().photos.ftree.node("h:shared").is_some_and(|n| n.parent.is_none()));
