@@ -143,7 +143,9 @@ async fn shared_page_lists_only_what_was_named_for_me_without_the_owners_paths()
     assert_eq!((names(&g.json, "folders"), names(&g.json, "photos")), (vec![], vec![]), "{}", g.json);
 
     // A share that ends is gone at once: the folder and one picture.
-    let none = json!({"people": {}});
+    // `{"people": {}}` names nobody and so changes nothing (sharing::update only acts on the
+    // people it is given); ending bob's share is `"bob": "remove"`, as the share dialog sends.
+    let none = json!({"people": {"bob": "remove"}});
     sharing::update(&app.store, Item::Folder(&fid(&holiday)), &holiday, &none, Role::Owner).unwrap();
     let p = format!("ada/{MARK}/Single1.jpg");
     sharing::update(&app.store, Item::File(&id(&p)), &p, &none, Role::Owner).unwrap();
@@ -186,27 +188,28 @@ async fn shared_page_album_drops_a_picture_whose_folder_is_no_longer_shared() {
     let m = json!({"members": [["bob", "viewer"]]}).to_string();
     assert_eq!(send(&app, "POST", &format!("/api/photos/albums/carl/{al}/members"), Some("carl"), &[], &m).await.status, 200);
 
-    // Photos reads both pictures (carl opening the shared folder and his own), then bob's page
-    // counts two and shows zoe's picture as the cover.
-    let shown = get(&app, "/api/photos/shared", Some("carl"), &[]).await.json["folders"][0]["folder"].as_str().unwrap_or_default().to_string();
+    // Photos reads both pictures: each owner switches their folder on (as shared_albums_tests
+    // does) and the reader finishes; then bob's page counts two, zoe's picture the cover.
+    for (f, who) in [(trip.as_str(), "zoe"), ("carl/Mine", "carl")] {
+        let u = format!("/api/photos/enable?folder={}", urlencode(f));
+        assert_eq!(send(&app, "POST", &u, Some(who), &[], "").await.status, 200, "{f}");
+    }
     let t = Instant::now();
-    let mut last = json!(null);
-    while t.elapsed() < Duration::from_secs(20) {
-        for u in [format!("/api/photos?folder={}", urlencode(&shown)), "/api/photos?folder=Mine".into(), "/api/photos".into()] {
-            let _ = get(&app, &u, Some("carl"), &[]).await;
-        }
-        last = get(&app, "/api/photos/shared", Some("bob"), &[]).await.json;
-        if last["albums"][0]["count"] == json!(2) {
+    loop {
+        let st = get(&app, "/api/photos/status", Some("boss"), &[]).await;
+        if st.json["pictures"]["ready"].as_u64().unwrap_or(0) >= 2 && st.json["pictures"]["pending"].as_u64() == Some(0) {
             break;
         }
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(t.elapsed() < Duration::from_secs(60), "never read: {}", st.json);
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    let last = get(&app, "/api/photos/shared", Some("bob"), &[]).await.json;
     assert_eq!(names(&last, "albums"), ["Both"], "{last}");
     assert_eq!(last["albums"][0]["count"], json!(2), "{last}");
     assert_eq!(last["albums"][0]["cover"]["id"], json!(x), "zoe's picture sorts first: {last}");
 
     // zoe stops sharing the folder with carl: bob's album counts one and the cover is carl's.
-    sharing::update(&app.store, Item::Folder(&fid), &trip, &json!({"people": {}}), Role::Owner).unwrap();
+    sharing::update(&app.store, Item::Folder(&fid), &trip, &json!({"people": {"carl": "remove"}}), Role::Owner).unwrap();
     crate::listcache::changed();
     let g = get(&app, "/api/photos/shared", Some("bob"), &[]).await;
     assert_eq!(names(&g.json, "albums"), ["Both"], "{}", g.json);
