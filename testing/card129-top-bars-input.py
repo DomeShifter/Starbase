@@ -42,7 +42,7 @@ def wait_target(s, name, secs=6):
 
 
 def top_bars(s, theme):
-    s.open("slides", path="/slides/?new=1&test"); time.sleep(4)
+    s.open("slides"); time.sleep(4)
     for _ in range(2): s.hook("slide.new")
     time.sleep(1)
     for w in ((1280, 960, 640) if theme == "light" else (1280,)):
@@ -50,7 +50,8 @@ def top_bars(s, theme):
         t = tgts(s)
         ss, sh = t.get("Slideshow"), t.get("Share")
         check(f"slides {w} {theme}: Slideshow is just left of Share", bool(ss and sh) and ss[0] < sh[0] and sh[0] - ss[0] < 150, (ss, sh))
-        check(f"slides {w} {theme}: size box in the toolbar", "toolbar:size" in t, list(t))
+        if w >= 960:  # at 640 the size box lives in the "..." menu by design
+            check(f"slides {w} {theme}: size box in the toolbar", "toolbar:size" in t, list(t))
         s.shot(f"{br}-slides-top-{theme}-{w}")
     if theme != "light":
         return
@@ -68,7 +69,7 @@ def top_bars(s, theme):
     if not tb:
         return
     cx, cy = tb[0], tb[1]
-    s.click_xy(cx - 120, cy + 140); time.sleep(1)
+    s.hook("insert.textBox"); time.sleep(1)  # a blank deck has no text to click: add a text box (enters editing)
     s.pg.keyboard.type("Hello", delay=40); time.sleep(1)
     check("slides smoke: typed text reached the slide", "Hello" in (s.snapshot("shapeDump") or ""), (s.snapshot("shapeDump") or "")[:200])
     s.key("Escape")
@@ -81,7 +82,7 @@ def top_bars(s, theme):
 
 
 def docs_bar(s, theme):
-    s.open("docs", path="/docs/?new=1&test"); time.sleep(3)
+    s.open("docs"); time.sleep(3)
     for w in ((1280, 960, 640) if theme == "light" else (1280,)):
         s.pg.set_viewport_size({"width": w, "height": 800}); time.sleep(1.5)
         t = tgts(s)
