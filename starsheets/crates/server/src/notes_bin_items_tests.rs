@@ -370,3 +370,52 @@ async fn a_viewer_gets_403_on_every_item_op() {
     }
     assert_eq!(etag(&open(&app, &ip, &id, &ann).await), v, "nothing written");
 }
+
+/// Writes `json` over notebook `id`'s file on disk (a file made by hand or by an old version).
+fn put_file(app: &Shared, id: &str, json: &str) {
+    let d = dir(app, "ann");
+    let ix: Value = serde_json::from_slice(&std::fs::read(d.join("notebooks.json")).unwrap()).unwrap();
+    let file = ix["notebooks"][id]["file"].as_str().unwrap().to_string();
+    std::fs::write(d.join(file), json).unwrap();
+}
+
+/// Card 148 L6: two notes in the stored file share an id. A save that names only the first (the app's
+/// copy of the second has its repaired id) never drops the second: it goes to the Bin, text kept.
+#[tokio::test]
+async fn l6_a_duplicate_id_note_is_never_dropped_by_a_save() {
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"}]}"#).await;
+    put_file(&app, &id, r#"{"format":1,"notes":[{"id":"a","text":"one"},{"id":"a","text":"two"},{"text":"three"}]}"#);
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one, edited"}]}"#).await;
+    let b: Value = serde_json::from_slice(&open(&app, &ip, &id, &ann).await.bytes).unwrap();
+    let texts: Vec<(&str, &str, &str)> = b["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap_or(""), n["text"].as_str().unwrap_or(""), n["state"].as_str().unwrap_or("active")))
+        .collect();
+    assert_eq!(texts, vec![("a", "one, edited", "active"), ("fixed-1", "two", "binned"), ("fixed-2", "three", "binned")], "{b}");
+}
+
+/// Card 148 L6: the app calls the second duplicate `fixed-1` (the same shared rule); a Bin op on that
+/// id reaches it (it used to answer 404 "deleted for good", and the app then dropped the note).
+#[tokio::test]
+async fn l6_a_bin_op_reaches_the_duplicate_by_its_repaired_id() {
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"}]}"#).await;
+    let t = now_iso();
+    put_file(
+        &app,
+        &id,
+        &format!(
+            r#"{{"format":1,"notes":[{{"id":"a","text":"one"}},{{"id":"a","text":"two","state":"binned","binned":"{t}","deleted_by":"ann","from_state":"active"}}]}}"#
+        ),
+    );
+    let g = op(&app, &ip, &id, "fixed-1", "restore", &ann).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let two = note(&app, &ip, &id, &ann, "fixed-1").await;
+    assert_eq!((two["text"].as_str(), two["state"].as_str()), (Some("two"), Some("active")), "{two}");
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await["text"], "one");
+}

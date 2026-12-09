@@ -438,6 +438,10 @@ fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
     let stamp = format!("{}Z", crate::photos::routes::iso(now));
     let before = list.len();
     let mut restamped = false;
+    // Card 148 M2: repair duplicate ids first (as every other writer does), so removing a note never
+    // shifts another's fixed-N id: a stale tab's Delete forever then hits the note it showed, or 404s.
+    let repaired = repair_ids(&mut book);
+    let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else { return Ok(0) };
     list.retain_mut(|n| {
         if n["state"].as_str() != Some("binned") {
             return true;
@@ -452,7 +456,7 @@ fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
         }
     });
     let gone = before - list.len();
-    if gone > 0 || restamped {
+    if gone > 0 || restamped || repaired {
         let out = serde_json::to_vec(&book).map_err(io::Error::other)?;
         write_atomic(&pl.incoming, path, &out)?;
     }
@@ -567,6 +571,23 @@ const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_st
 /// its state on disk (active or archived); a note already binned on disk keeps the server's fields
 /// whatever is sent (one binned before this change, with no `binned`, is counted from now: a full
 /// 30 days, nobody named); a note that isn't binned carries none. Returns whether `new` changed.
+/// Card 148 L6: notes in a stored notebook that share an id (or have none) are all kept: the first
+/// keeps its id, each later one gets the next free `fixed-N`, by the same rule the app uses when it
+/// reads the file (shared), so a Bin op or save names the same note on both sides. Never drops one.
+fn repair_ids(book: &mut Value) -> bool {
+    let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else { return false };
+    let ids: Vec<String> = list.iter().map(|n| n["id"].as_str().unwrap_or("").to_string()).collect();
+    let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let mut changed = false;
+    for (n, new) in list.iter_mut().zip(starbase_design::note_ids::repair(&refs)) {
+        if let (Some(id), Some(obj)) = (new, n.as_object_mut()) {
+            obj.insert("id".into(), json!(id));
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// Step 2c (review L1/L2): a binned note that the save still shows binned is kept exactly as on
 /// disk (its text, id and Bin fields can't be changed by a save). A note on disk that the save
 /// leaves OUT is never removed by it: it moves to the Bin, stamped as deleted by the caller now.
@@ -575,7 +596,9 @@ const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_st
 /// uses the `forget` item op), which only the owner may do. Step 2d: a save can't un-bin a note
 /// (only the `restore` item op can), so restoring always goes back to `from_state`.
 fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &str, owner: bool) -> bool {
-    let old: Value = serde_json::from_slice(old).unwrap_or(Value::Null);
+    let mut old: Value = serde_json::from_slice(old).unwrap_or(Value::Null);
+    repair_ids(&mut old);
+    let mut changed = repair_ids(new);
     let mut before: HashMap<&str, &Value> = HashMap::new();
     for n in old["notes"].as_array().into_iter().flatten() {
         if let Some(id) = n["id"].as_str() {
@@ -583,7 +606,6 @@ fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &st
         }
     }
     let state = |n: &Value| n["state"].as_str().unwrap_or("active").to_string();
-    let mut changed = false;
     // L1: notes on disk that this save leaves out.
     let sent: std::collections::HashSet<String> =
         new["notes"].as_array().into_iter().flatten().filter_map(|n| n["id"].as_str().map(str::to_string)).collect();
@@ -934,6 +956,8 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                     }
                     let Ok(now) = fs::read(&full) else { return unavailable() };
                     let Ok(mut book @ Value::Object(_)) = serde_json::from_slice::<Value>(&now) else { return unavailable() };
+                    // L6: the same ids the app gave duplicate notes; a write below stores them.
+                    repair_ids(&mut book);
                     let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else {
                         return bad(404, "That note was deleted for good.");
                     };
