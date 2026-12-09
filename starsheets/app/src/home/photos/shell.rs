@@ -698,7 +698,9 @@ impl Home {
     /// `s:<path>`), then for the owner Everyone's files (`e:<path>`, never my own space).
     fn photo_other_nodes(&self) -> Vec<Node> {
         let counts = self.photos.counts.as_ref();
-        let total = |p: &str| counts.map(|c| c.iter().filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
+        // Folders shared with me count from their own map (card 292); All photos never sees it.
+        let shared = &self.photos.shared_counts;
+        let total = |p: &str| counts.map(|c| c.iter().chain(shared).filter(|(k, _)| under(k, p)).map(|(_, n)| *n).sum::<u64>());
         let shared = self
             .shared_folders
             .iter()
@@ -1282,6 +1284,20 @@ mod tests {
         let h = photos_menu(photos_family(false));
         assert_eq!(top_names(&h), ["My files", "nas", "Shared with me"]);
         assert!(!h.state().photos.ftree.lines().contains(&foldertree::Line::Gap));
+    }
+
+    /// kittest, card 292: a folder shared with me comes as a stand-in (`~<id>/Holiday`) that names
+    /// nobody; the row still says whose it is, as Drive does ("Ada", never "someone"; under the
+    /// Shared with me heading since card 316 S1, so no "From").
+    #[test]
+    fn kittest_photos_menu_shared_standin_row_names_the_owner() {
+        let mut h = photos_home();
+        h.people.insert("ada".into(), crate::home::Person { name: "Ada".into(), ..Default::default() });
+        h.folders.push(FolderRow { path: "~f1/Holiday".into(), role: "viewer".into(), owner: "ada".into(), ..Default::default() });
+        h.shared_folders = vec!["~f1/Holiday".into()];
+        let h = photos_menu(h);
+        let notes = h.state().photos.ftree.snapshot()["notes"].clone();
+        assert!(notes.as_array().is_some_and(|n| n.iter().any(|w| w == "Ada · Can view")), "{notes}");
     }
 
     /// kittest, card 316 step 1 in Photos (dark): the shared folder sits under the "Shared with

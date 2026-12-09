@@ -339,6 +339,11 @@ pub struct Photos {
     network: bool,
     /// The folders Photos is on for (as in the index).
     enabled: Mutex<Vec<String>>,
+    /// The folders shared by name, with the sharing counter they were read at (card 292: read
+    /// once per sharing change, not once per picture read).
+    shared_dirs: Mutex<Option<(u64, Vec<String>)>>,
+    /// One share change handled at a time (each reads the share as stored now).
+    share_sync: Mutex<()>,
     scans: Mutex<Scans>,
     scans_wake: Condvar,
     /// "inotify", or why there's no watcher.
@@ -593,6 +598,8 @@ impl Photos {
             network: on_network(&store.root),
             cfg,
             enabled: Mutex::new(enabled),
+            shared_dirs: Mutex::default(),
+            share_sync: Mutex::default(),
             scans: Mutex::default(),
             scans_wake: Condvar::new(),
             watching: Mutex::new("not started".into()),
@@ -701,6 +708,13 @@ impl Photos {
         self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|f| inside(path, f))
     }
 
+    /// Whether a switch someone made themselves covers `path` (card 292): a switch made only
+    /// for a share doesn't count, so an owner's own pick or "all of My files" still switches the
+    /// folder on for her (taking the share's switch over) and her own view is as without the share.
+    pub fn covers_own(&self, path: &str) -> bool {
+        self.covers(path) && !self.share_only()(path)
+    }
+
     /// A folder Photos is switched on for (or one above it) was renamed or moved (card 275):
     /// the switch follows it, so Photos stays on for it under the new name.
     fn folder_renamed(&self, from: &str, to: &str) {
@@ -724,12 +738,98 @@ impl Photos {
 
     /// Turns Photos on for `folder` (by `who`) and starts indexing it.
     pub fn enable(&self, folder: &str, who: &str) -> Result<(), String> {
+        let took_over = who != index::SHARE_ON && self.share_only()(folder);
         self.db().enable(folder, who).map_err(|e| e.to_string())?;
+        if took_over {
+            // Same rows, new owner: kept library lists must be built again (card 292).
+            crate::sharing::bump_access_gen(&self.store.root);
+        }
         let list = self.db().enabled().map_err(|e| e.to_string())?;
         *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
         self.watch_folder(folder);
         self.request_scan(folder, true, true);
         Ok(())
+    }
+
+    /// A folder's sharing changed (card 292). Runs AFTER the sharing reply, on its own thread:
+    /// the store lock is taken only to read the share as stored now, never for the switch, the
+    /// recursive watch or the scan. When someone it is shared with by name has Photos on (an
+    /// enabled folder in their space), Photos is switched on for it as [`index::SHARE_ON`], so
+    /// its pictures are read for them at once (whatever its owner's own picks). The owner's
+    /// library leaves those pictures out ([`Photos::share_only`]), and nobody's settings change.
+    /// The share removed (nobody left it names): that switch is dropped and its pictures
+    /// forgotten, unless another switch covers them. It only acts on the stored state, so any
+    /// caller (even a viewer's sharing POST that changes nothing) can only redo the same.
+    pub fn share_changed(&self, id: &str, folder: &str) {
+        let _one = self.share_sync.lock().unwrap_or_else(|e| e.into_inner());
+        let owner = crate::sharing::owner_of(&self.store, folder);
+        let people: Vec<String> = {
+            let _g = crate::store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            crate::sharing::get(&self.store, crate::sharing::Item::Folder(id))
+                .people
+                .into_iter()
+                .filter(|(u, r)| *u != owner && *r > crate::sharing::Role::None)
+                .map(|(u, _)| u)
+                .collect()
+        };
+        let on = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let wanted = people.iter().any(|u| on.iter().any(|f| crate::store::space_of(f) == u));
+        if people.is_empty() {
+            // The share ended: its switch goes. Still shared, but nobody with Photos on: a switch
+            // a viewer's opening made stays (their previews), none is made here.
+            self.drop_share_switch(folder);
+        } else if wanted && self.covers(folder) {
+            self.request_scan(folder, true, true);
+        } else if wanted && let Err(e) = self.enable(folder, index::SHARE_ON) {
+            eprintln!("Photos: couldn't switch on a folder shared with someone: {e}");
+        }
+    }
+
+    /// Takes away a switch made only for a share (card 292) and forgets the pictures no other
+    /// switch covers. Switches inside it that someone made themselves are kept.
+    fn drop_share_switch(&self, folder: &str) {
+        match self.db().drop_switch(folder, index::SHARE_ON) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                eprintln!("Photos: couldn't take back a share's switch: {e}");
+                return;
+            }
+        }
+        if let Ok(list) = self.db().enabled() {
+            *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
+        }
+        if !self.covers(folder)
+            && let Some(w) = self.watcher.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+        {
+            use notify::Watcher;
+            let _ = w.unwatch(&self.store.full(folder));
+        }
+        let rows = self.db().in_folder(folder, true).unwrap_or_default();
+        let mut thumbs = Vec::new();
+        for r in rows.iter().filter(|r| !self.covers(&r.path)) {
+            if let Some(k) = r.thumb_key() {
+                thumbs.push(k.to_string());
+            }
+            let _ = self.db().remove(&r.path);
+        }
+        let on = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let keep = |p: &String| !inside(p, folder) || on.iter().any(|f| inside(p, f));
+        {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.order.retain(keep);
+            q.set.retain(keep);
+        }
+        self.forget_thumbs(thumbs);
+    }
+
+    /// Whether a picture is in a folder switched on only for a share (card 292): it is read for
+    /// the people it is shared with, but nobody's library (All photos, People, Places, Moments)
+    /// lists it; only the folder itself shows it. Read once per listing.
+    pub(crate) fn share_only(&self) -> impl Fn(&str) -> bool + use<> {
+        let share = self.db().enabled_by(index::SHARE_ON).unwrap_or_default();
+        let others: Vec<String> = self.enabled.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|f| !share.contains(f)).cloned().collect();
+        move |p: &str| share.iter().any(|f| inside(p, f)) && !others.iter().any(|f| inside(p, f))
     }
 
     /// Turns Photos on for every folder an account listed for Photos in Settings > Folders, so
@@ -743,12 +843,17 @@ impl Photos {
         let mut added = Vec::new();
         for user in crate::auth::users(&self.store) {
             for folder in crate::mounts::listed_photo_folders(&self.store, &user) {
-                if !self.covers(&folder) && !added.iter().any(|a: &String| inside(&folder, a)) && self.db().enable(&folder, &user.username).is_ok() {
+                if !self.covers_own(&folder)
+                    && !added.iter().any(|a: &String| inside(&folder, a))
+                    && self.db().enable(&folder, &user.username).is_ok()
+                {
                     added.push(folder);
                 }
             }
         }
         if !added.is_empty() {
+            // A pick that took over a share's switch keeps the same rows: kept lists are rebuilt (card 292).
+            crate::sharing::bump_access_gen(&self.store.root);
             if let Ok(list) = self.db().enabled() {
                 *self.enabled.lock().unwrap_or_else(|e| e.into_inner()) = list;
             }
@@ -1124,15 +1229,39 @@ impl Photos {
             || libraries.values().any(|roots| crate::mounts::photo_allows(Some(roots), path))
     }
 
-    /// Every account's Photos library now (account → its folders); empty without spaces.
+    /// Every account's Photos library now (account → its folders), plus the folders shared by
+    /// name; empty without spaces.
     fn libraries(&self) -> HashMap<String, Vec<crate::mounts::Root>> {
         if !self.store.spaces {
             return HashMap::new();
         }
-        crate::auth::users(&self.store)
+        let mut out: HashMap<String, Vec<crate::mounts::Root>> = crate::auth::users(&self.store)
             .into_iter()
             .filter_map(|user| crate::mounts::photo_scope(&self.store, &user).map(|roots| (user.username, roots)))
-            .collect()
+            .collect();
+        // A folder shared by name is read for the people it is shared with, whatever its owner's
+        // own Photos picks (card 292: the owner's "Only these folders" left a shared folder out,
+        // so it was never read and its viewer saw 0 pictures). Still only while Photos is on for
+        // it (a viewer opening it turns that on); the owner's own Library keeps following the
+        // picks, as it checks them itself. The key is no account name (names never hold a NUL).
+        let shared: Vec<_> = self.shared_dirs().into_iter().map(crate::mounts::Root::Available).collect();
+        if !shared.is_empty() {
+            out.insert("\u{0}shared".into(), shared);
+        }
+        out
+    }
+
+    /// The folders shared by name, read again only when sharing changed (card 292 review: it was
+    /// loaded for every picture the workers read).
+    fn shared_dirs(&self) -> Vec<String> {
+        let now = crate::sharing::access_gen(&self.store.root);
+        let mut kept = self.shared_dirs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, dirs)) = kept.as_ref().filter(|(at, _)| *at == now) {
+            return dirs.clone();
+        }
+        let dirs = crate::sharing::folders_shared_by_name(&self.store);
+        *kept = Some((now, dirs.clone()));
+        dirs
     }
 
     /// Whether Photos shows a picture at a path (card 275): Photos is on for it and it sits in

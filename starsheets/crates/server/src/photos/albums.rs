@@ -386,7 +386,13 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all
     // Pictures whose position I may know: ids by path, under the store lock.
     let mine = blocking(app, move |a| {
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
-        acc.file_paths.keys().filter_map(|id| seen(a, &acc, id)).filter(|s| s.2).collect::<Vec<Seen>>()
+        // My library only (card 292): not what others shared with me, nor folders on only for a share.
+        let share_only = service(&a.store).map(|s| s.share_only());
+        acc.file_paths
+            .keys()
+            .filter_map(|id| seen(a, &acc, id))
+            .filter(|s| s.2 && acc.photo_in_library(&a.store, &s.1) && !share_only.as_ref().is_some_and(|f| f(&s.1)))
+            .collect::<Vec<Seen>>()
     })
     .await
     .unwrap_or_default();
