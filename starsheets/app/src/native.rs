@@ -7,6 +7,7 @@
 //! starsheets [FILE…]     open spreadsheets from disk (each further file in its own window)
 //! starsheets --new [DIR] a new spreadsheet, saved in DIR (default: the local Drive folder)
 //! starsheets --home      Starbase Drive: the home screen over ~/Documents/Starbase
+//! starsheets --home --new sheet|doc|slides   the same with the New popup open
 //! starsheets             the same as --home
 //! ```
 //!
@@ -41,6 +42,9 @@ pub enum Start {
     Version,
     Help,
     Home,
+    /// The home screen with the New popup already open for this kind (`--home --new sheet|doc|slides`,
+    /// card 293 S9: the editors' "templates" request).
+    HomeNew(String),
     /// A new spreadsheet, saved in this folder.
     New(PathBuf),
     /// Open these files: the first here, the others each in a window of their own.
@@ -60,7 +64,13 @@ pub fn parse_args(args: &[String]) -> Start {
         match args[i].as_str() {
             "--version" | "-V" => return Start::Version,
             "--help" | "-h" => return Start::Help,
-            "--home" => return Start::Home,
+            "--home" => {
+                let kind = (args.get(i + 1).map(String::as_str) == Some("--new")).then(|| args.get(i + 2)).flatten();
+                return match kind {
+                    Some(k) if ["doc", "sheet", "slides"].contains(&k.as_str()) => Start::HomeNew(k.clone()),
+                    _ => Start::Home,
+                };
+            }
             "--server-file" => {
                 let id = args.get(i + 1).cloned().unwrap_or_default();
                 let name = args.iter().position(|a| a == "--name").and_then(|n| args.get(n + 1)).cloned().unwrap_or_default();
@@ -78,6 +88,11 @@ pub fn parse_args(args: &[String]) -> Start {
         i += 1;
     }
     if files.is_empty() { Start::Home } else { Start::Open(files) }
+}
+
+/// The command line that opens the desktop Drive with the New popup for a spreadsheet.
+fn new_popup_args() -> [&'static std::ffi::OsStr; 3] {
+    ["--home".as_ref(), "--new".as_ref(), "sheet".as_ref()]
 }
 
 pub fn main() -> eframe::Result<()> {
@@ -123,7 +138,7 @@ pub fn main() -> eframe::Result<()> {
     };
     let _ = env_logger_lite();
     crate::fonts::install();
-    let home = start == Start::Home;
+    let home = matches!(start, Start::Home | Start::HomeNew(_));
     let (title, app_id, icon) = if home {
         ("Starbase Drive".to_string(), DRIVE_ID, &include_bytes!("../stardrive-touch-icon.png")[..])
     } else {
@@ -171,6 +186,11 @@ fn creator(start: Start) -> eframe::AppCreator<'static> {
         let mut files = LocalFiles::default();
         let home = match start {
             Start::Home => Some(crate::home::Home::with_store(crate::remote::backend())),
+            Start::HomeNew(kind) => {
+                let mut h = crate::home::Home::with_store(crate::remote::backend());
+                h.ask_new(&kind);
+                Some(h)
+            }
             Start::Server { id, name } => {
                 match crate::remote::RemoteDoc::fetch(&id) {
                     Ok((doc, path)) => {
@@ -713,7 +733,9 @@ impl LocalFiles {
             }
             "new" => shown(launch("starsheets", &["--new".as_ref(), here.as_os_str()]), app),
             // The desktop Drive has the gallery (New › From a template…).
-            "home" | "home_tab" | "templates" => shown(launch("starsheets", &["--home".as_ref()]), app),
+            "home" | "home_tab" => shown(launch("starsheets", &["--home".as_ref()]), app),
+            // Card 293 S9: the desktop Drive with the shared New popup open (it offers the templates).
+            "templates" => shown(launch("starsheets", &new_popup_args()), app),
             "copy" => {
                 let Some(d) = app.session.active() else { return };
                 let made = xlsx(&d.wb, "copy.xlsx").and_then(|bytes| {
@@ -989,6 +1011,11 @@ mod tests {
     fn command_line() {
         assert_eq!(parse_args(&[]), Start::Home);
         assert_eq!(parse_args(&s(&["--home"])), Start::Home);
+        assert_eq!(parse_args(&s(&["--home", "--new", "sheet"])), Start::HomeNew("sheet".into()));
+        assert_eq!(parse_args(&s(&["--home", "--new", "nonsense"])), Start::Home);
+        // The editor's "templates" request starts exactly that (card 293 S9).
+        let sent: Vec<String> = new_popup_args().iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(parse_args(&sent), Start::HomeNew("sheet".into()));
         assert_eq!(parse_args(&s(&["--version"])), Start::Version);
         assert_eq!(parse_args(&s(&["--new", "/tmp/x"])), Start::New("/tmp/x".into()));
         assert_eq!(parse_args(&s(&["a.xlsx", "file:///b.csv", "%F"])), Start::Open(vec!["a.xlsx".into(), "/b.csv".into()]));
