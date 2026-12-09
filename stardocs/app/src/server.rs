@@ -107,8 +107,7 @@ struct State {
     /// File › New (card 293 S8): the folders and files the popup's Save in / name check use, the
     /// tab opened on Create, and the server's answer waiting for the popup.
     new_listing: Option<(Vec<String>, Vec<(String, String)>)>,
-    new_tab: Option<web_sys::Window>,
-    new_result: Option<Result<(String, String), String>>,
+    new_result: Option<Result<(String, String, bool), String>>,
     /// The server's id for the file; `None` until a new document's first save.
     id: Option<String>,
     /// The folder a new document goes into (and the home screen returns to).
@@ -518,8 +517,8 @@ impl Link {
     /// Create pressed: open the blank tab on the click itself (so the browser allows it), make the
     /// file on the server, then point that tab at it (see [`Self::take_new_result`]).
     pub fn create_in_new_tab(&self, ask: starbase_design::ui::new_dialog::NewAsk) {
+        // The tab belongs to this request alone (a later Create can never take it over).
         let tab = web_sys::window().and_then(|w| w.open_with_url_and_target("about:blank", "_blank").ok().flatten());
-        self.state.borrow_mut().new_tab = tab;
         let link = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let made = match fetch("POST", &api(&ask.query()), None, None).await {
@@ -533,14 +532,14 @@ impl Link {
                 }
                 Err(_) => Err(starbase_design::ui::new_dialog::OFFLINE.to_string()),
             };
-            let tab = link.state.borrow_mut().new_tab.take();
             let made = match (made, tab) {
                 (Ok((id, name)), Some(t)) => {
                     let path = web_sys::window().and_then(|w| w.location().pathname().ok()).unwrap_or_default();
                     let _ = t.location().set_href(&format!("{path}?file={id}"));
-                    Ok((id, name))
+                    Ok((id, name, true))
                 }
-                (Ok((id, name)), None) => Ok((id, name)),
+                // The browser blocked the tab: the file is made all the same.
+                (Ok((id, name)), None) => Ok((id, name, false)),
                 (Err(e), t) => {
                     if let Some(t) = t {
                         let _ = t.close();
@@ -553,9 +552,17 @@ impl Link {
         });
     }
 
-    /// The server's answer to [`Self::create_in_new_tab`], once: (id, name) or the words.
-    pub fn take_new_result(&self) -> Option<Result<(String, String), String>> {
+    /// The server's answer to [`Self::create_in_new_tab`], once: (id, name, a tab was opened) or the words.
+    pub fn take_new_result(&self) -> Option<Result<(String, String, bool), String>> {
         self.state.borrow_mut().new_result.take()
+    }
+
+    /// The "Made … Open" bar's Open: the new file in a tab (a fresh click, so it is allowed).
+    pub fn open_file_tab(&self, id: &str) {
+        if let Some(w) = web_sys::window() {
+            let path = w.location().pathname().unwrap_or_default();
+            let _ = w.open_with_url_and_target(&format!("{path}?file={id}"), "_blank");
+        }
     }
 
     /// The server's id for the file (`None` until a new document's first save).
