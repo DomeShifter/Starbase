@@ -243,6 +243,8 @@ pub(in crate::home) struct Notes {
     pub(super) newer: bool,
     pub(super) pending: bool,
     pub(super) dirty: bool,
+    /// What the save in flight carried (card 311 D): its answer only clears `dirty` if nothing changed since.
+    pub(super) sent: Option<Vec<u8>>,
     pub(super) error: Option<String>,
     pub(super) book: Option<Notebook>,
     /// Answers as they arrive, each with the notebook id that was open when it was asked. Opening
@@ -439,6 +441,7 @@ impl Notes {
                     self.book = None;
                     self.id.clear();
                     self.dirty = false;
+                    self.sent = None;
                     self.finding = true;
                     self.todo.push(Todo::List);
                     // The Bin now holds it: ask for the Bin too, so the Bin view and Undo agree.
@@ -516,6 +519,13 @@ pub(super) fn empty_bin_url(tickets: &[String]) -> String {
 }
 
 impl Notes {
+    /// The bytes for a save; remembers them so the answer can tell whether anything changed meanwhile.
+    pub(super) fn begin_save(&mut self) -> Option<Vec<u8>> {
+        let bytes = self.book.as_ref().and_then(Notebook::to_bytes)?;
+        self.sent = Some(bytes.clone());
+        Some(bytes)
+    }
+
     /// Applies the answers that arrived, in order (the browser side calls this; the screens test it). Answers
     /// about a notebook opened before this one are dropped. A list/Bin/share answer is not the answer to a
     /// save or open in flight: only that call's own answer clears `pending`. Returns the id of a notebook
@@ -536,9 +546,16 @@ impl Notes {
                     }
                     Response::Saved(version) => {
                         self.version = version;
-                        self.dirty = false;
+                        // Only what was sent is saved: a change made while it was in flight stays dirty
+                        // and the next tick sends it.
+                        let now = self.book.as_ref().and_then(Notebook::to_bytes);
+                        self.dirty = self.dirty && self.sent.is_some() && now.is_some() && now != self.sent;
+                        self.sent = None;
                     }
-                    Response::Failed(error) => self.error = Some(error),
+                    Response::Failed(error) => {
+                        self.sent = None;
+                        self.error = Some(error);
+                    }
                     Response::Reply(..) => {}
                 }
             }

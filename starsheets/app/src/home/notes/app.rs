@@ -185,7 +185,7 @@ impl Notes {
     /// Saves the whole file, naming the version it started from: if someone else saved first the
     /// server refuses (409) and nothing of theirs is overwritten.
     fn save(&mut self, ctx: &egui::Context) {
-        let Some(bytes) = self.book.as_ref().and_then(Notebook::to_bytes) else { return };
+        let Some(bytes) = self.begin_save() else { return };
         self.request(ctx, Method::Put, format!("api/notes/{}", enc(&self.id)), Some(bytes), Some(self.version.clone()), |_, bytes| {
             let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the saved notebook version.")?;
             Ok(Response::Saved(Self::get_string(&value, "etag")?))

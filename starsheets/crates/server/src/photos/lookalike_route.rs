@@ -259,7 +259,7 @@ pub fn edited(reason: &str) -> bool {
 }
 
 /// Why a copy is not ticked for the Bin (None: ticked).
-pub fn why_not(can_bin: bool, in_album: bool, starred: bool, rated: bool, edits: bool, theirs: Option<&str>) -> Option<String> {
+pub fn why_not(can_bin: bool, in_album: bool, starred: bool, held: Option<&str>, edits: bool, theirs: Option<&str>) -> Option<String> {
     // `theirs`: "belongs to <name>" when the copy isn't in my own space (card 302).
     if let Some(t) = theirs {
         Some(format!("Stays: {t}"))
@@ -271,7 +271,10 @@ pub fn why_not(can_bin: bool, in_album: bool, starred: bool, rated: bool, edits:
         Some("Left: starred".into())
     } else if edits {
         Some("Left: edited in Starbase".into())
-    } else if rated {
+    } else if held == Some(super::dups_keep::UNCHECKED) {
+        // Its sidecar or folder can't be read: say so, never "edited" or "rated" (review 7, N1).
+        Some("Couldn't check its edits, so it's kept".into())
+    } else if held.is_some() {
         // Its sidecar (and the rating) would go to the Bin with it (data review 5, a).
         Some("Left: has a rating".into())
     } else {
@@ -506,7 +509,15 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| albums.contains(i))),
                     units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| stars_on.contains(&format!("f:{i}")))),
                     // Read only for a copy of mine that would otherwise be ticked (one sidecar read each).
-                    can_bin && units[u].rows.iter().any(|r| super::dups_keep::rated_at(&store.store, &r.path)),
+                    if can_bin {
+                        units[u]
+                            .rows
+                            .iter()
+                            .filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path))
+                            .min_by_key(|h| *h != super::dups_keep::UNCHECKED)
+                    } else {
+                        None
+                    },
                     units[u].rows.iter().any(|r| r.edits.is_some()),
                     theirs.as_deref(),
                 )

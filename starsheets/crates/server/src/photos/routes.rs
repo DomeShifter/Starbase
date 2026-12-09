@@ -207,8 +207,9 @@ async fn status(app: &Shared, me: Option<auth::User>) -> Response<Body> {
 }
 
 /// A folder checked for a listing: its path, the store's ids of the files in it (path → id), my
-/// role there, and whether that role is mine by name (not through a link).
-type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, Option<String>);
+/// role there, whether that role is mine by name (not through a link), whether I was given it to
+/// view, whether that came from a share (not a server folder), and who chose all of My files.
+type Checked = (String, HashMap<String, String>, sharing::Role, bool, bool, bool, Option<String>);
 
 async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let deep = q.get("sub").is_some_and(|v| v == "1" || v == "true");
@@ -240,13 +241,15 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         // Same for a folder another account shared with me by name (card 292): the owner never
         // turned Photos on for it, and I can't, so it read as an empty folder.
         let given_view = acc.view_only(&folder) || (named && role == sharing::Role::View);
+        // A share's switch, not a server one (card 292): the owner's library leaves it out.
+        let by_share = given_view && !acc.view_only(&folder);
         // My files under "all of My files" (Settings > Folders) is chosen already: no asking (card 170).
         let chosen = me.as_ref().filter(|u| crate::mounts::photos_whole_space(&a.store, u, &folder)).map(|u| u.username.clone());
-        Ok((folder, ids, role, named, given_view, chosen))
+        Ok((folder, ids, role, named, given_view, by_share, chosen))
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
-    let (folder, ids, role, named, given_view, chosen) = match checked {
+    let (folder, ids, role, named, given_view, by_share, chosen) = match checked {
         Ok(c) => c,
         Err(r) => return r,
     };
@@ -254,16 +257,20 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     let f2 = folder.clone();
     let got = off(move || {
         let svc = service(&a.store)?;
-        if !svc.covers(&f2) && given_view {
+        // The owner's own view of a folder she shared is as without the share (card 292): a
+        // switch made only for the share is not hers, and her own choice takes it over.
+        let owner = role >= sharing::Role::Owner;
+        let covered = |svc: &super::Photos| if owner { svc.covers_own(&f2) } else { svc.covers(&f2) };
+        if !covered(&svc) && given_view {
             // Previews only: the pictures themselves don't change, so a viewer needn't ask.
-            svc.enable(&f2, "server").ok()?;
+            svc.enable(&f2, if by_share { super::index::SHARE_ON } else { "server" }).ok()?;
         }
-        if !svc.covers(&f2)
+        if !covered(&svc)
             && let Some(by) = chosen.as_deref()
         {
             svc.enable(&f2, by).ok()?;
         }
-        if !svc.covers(&f2) {
+        if !svc.covers(&f2) || (owner && !svc.covers_own(&f2)) {
             return Some((false, Vec::new(), 0));
         }
         // Rescanned by the scanner thread; one folder is waited for (briefly), a whole tree not.
@@ -403,7 +410,9 @@ pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
 /// The index rows Photos is on for (each folder checked once), with the services' switch list.
 pub(super) fn library_rows(svc: &super::Photos) -> Vec<super::index::Row> {
     let mut on: HashMap<String, bool> = HashMap::new();
-    svc.rows("", true).into_iter().filter(|r| *on.entry(r.folder.clone()).or_insert_with(|| svc.covers(&r.folder))).collect()
+    // Pictures switched on only for a share stay out of everyone's library (card 292), as in All photos.
+    let share_only = svc.share_only();
+    svc.rows("", true).into_iter().filter(|r| *on.entry(r.folder.clone()).or_insert_with(|| svc.covers(&r.folder) && !share_only(&r.path))).collect()
 }
 
 /// GET /api/photos/duplicates: groups of pictures with exactly the same content across my whole
@@ -412,10 +421,11 @@ pub(super) fn library_rows(svc: &super::Photos) -> Vec<super::index::Row> {
 async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
     let offset = page_of(q);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
-    let Some(lib) = blocking(app, move |a| {
+    let Some((lib, protect)) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
-        library(a, &acc)
+        // Starred and album copies stay on every Keep (lead decision until card 267): the list says so.
+        (library(a, &acc), super::dups_keep::Protect::load(a, me.as_ref()))
     })
     .await
     else {
@@ -477,6 +487,16 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 j["where"] = json!(shown);
                 j["best"] = json!(i == 0);
                 j["reason"] = json!(why);
+                // Why a copy stays unticked (the same words as Look-alikes; Keep and Clear many leave
+                // it too): starred, in an album, edited, rated, or a sidecar that can't be read.
+                let held = (i > 0 && can_bin && mine).then(|| super::dups_keep::sidecar_hold(&app.store, &r.path)).flatten();
+                let why_not = (i > 0).then(|| {
+                    let theirs = super::dups_keep::theirs(&me_name, &r.path);
+                    let (album, star) = (protect.why(id) == Some(super::dups_keep::IN_ALBUM), protect.why(id) == Some(super::dups_keep::STARRED));
+                    super::lookalike_route::why_not(can_bin && mine, album, star, held, r.edits.is_some(), theirs.as_deref())
+                });
+                j["why_not"] = json!(why_not.flatten());
+                j["ticked"] = json!(i > 0 && can_bin && mine && j["why_not"].is_null());
                 // Width and height for the tile's size line (card 302: the same tile as Look-alikes).
                 j["pixels"] = json!([r.meta.width, r.meta.height]);
                 j
@@ -540,7 +560,7 @@ pub(super) fn photo_json(r: &super::index::Row, id: &str, places: bool) -> Value
 }
 
 /// Seconds since 1970 as `YYYY-MM-DDTHH:MM:SS` (UTC), to sort pictures without an EXIF date.
-pub(super) fn iso(secs: i64) -> String {
+pub(crate) fn iso(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Civil date from days since 1970 (Howard Hinnant's algorithm).
     let z = days + 719_468;

@@ -341,6 +341,8 @@ pub(super) enum Got {
     /// Keep's reply (the kept copy's id first) and Undo's reply.
     DupKept(String, Json),
     DupUndone(Json),
+    /// Clear many's reply (card 302 B2).
+    DupsKeptMany(Json),
     Opened(albums::Tab, String, Json),
     /// An album's Share dialog (share.rs): its members (album OWNER/ID, the album), and the
     /// accounts on this server.
@@ -505,6 +507,8 @@ pub(super) struct PhotoMode {
     pub enabled: Option<bool>,
     pub can_enable: bool,
     pub can_disable: bool,
+    /// I may add files to the open folder (card 292: a folder shared as "Can view" offers no Upload).
+    pub can_add: bool,
     pub loading: bool,
     pub error: Option<String>,
     /// A refused change whose reason is temporary: what Retry sends again (card 257).
@@ -584,6 +588,8 @@ pub(super) struct PhotoMode {
     pub ftree: crate::foldertree::Tree,
     /// Pictures directly in each folder, from the last whole-library listing (None: not yet).
     pub counts: Option<std::collections::BTreeMap<String, u64>>,
+    /// The side-menu counts of folders shared with me (card 292): their rows only, never All photos.
+    pub shared_counts: std::collections::BTreeMap<String, u64>,
     /// The counts request is out (or answered): ask once, not every listing.
     counts_asked: bool,
     /// The count line the folder header drew this frame (the grid bar then leaves its own out).
@@ -637,6 +643,7 @@ impl Default for PhotoMode {
             enabled: None,
             can_enable: false,
             can_disable: false,
+            can_add: true,
             loading: false,
             error: None,
             people_retry: None,
@@ -685,6 +692,7 @@ impl Default for PhotoMode {
             folder_chip: None,
             ftree: crate::foldertree::Tree::default(),
             counts: None,
+            shared_counts: Default::default(),
             counts_asked: false,
             header_count: None,
             slideshow_in_menu: false,
@@ -957,10 +965,12 @@ impl PhotoMode {
         self.enabled = v["enabled"].as_bool();
         self.can_enable = v["can_enable"].as_bool().unwrap_or(false);
         self.can_disable = v["can_disable"].as_bool().unwrap_or(false);
+        self.can_add = v["role"].as_str().is_none_or(|r| starbase_design::Role::parse(r).is_some_and(|x| x.can_edit()));
         self.waiting = v["waiting"].as_u64().unwrap_or(0);
         self.repaired = v["repaired"].as_str().map(str::to_string);
         if self.shell.scope == shell::Scope::All && self.alb.tab == albums::Tab::Photos {
             self.counts = Some(folder_counts(v));
+            self.shared_counts = shared_folder_counts(v);
         }
         let pics = Self::parse_pics(v);
         // The whole library (same test as `list`): the side menu's Favourites count comes from it.
@@ -1130,6 +1140,7 @@ impl PhotoMode {
                 Got::DupPreview(k, sig, v) => self.dups.take_preview(&k, &sig, &v),
                 Got::DupKept(keep, v) => self.dup_kept(ctx, store, keep, v),
                 Got::DupUndone(v) => self.dup_undone(ctx, store, v),
+                Got::DupsKeptMany(v) => self.dups_kept_many(ctx, store, v),
                 Got::Changed => self.alb.changed(ctx, store, &self.library_inbox),
                 Got::PersonIs(id) => self.people_settled(ctx, store, None, id, None),
                 Got::PeopleFailed(m, r) => self.people_settled(ctx, store, Some(m), None, r),
@@ -1220,6 +1231,7 @@ impl PhotoMode {
                 }
                 Got::Counted(v) => {
                     self.counts = Some(folder_counts(&v));
+                    self.shared_counts = shared_folder_counts(&v);
                     // Asked oldest first (`list`): also the side menu's Favourites count.
                     self.alb.take_library(Self::parse_pics(&v), false);
                 }
@@ -1731,6 +1743,16 @@ impl PhotoMode {
                 house::empty_view(ui, "no-matches", "search", "No matches", "No pictures match the search or the type.", None, None);
             } else if self.shell.scope == shell::Scope::All {
                 house::empty_state(ui, Some("photo_library"), "No photos yet", "Turn on Photos in a folder to see its pictures here.", None);
+            } else if !self.can_add {
+                // Card 292: shared with me as "Can view": nothing I could upload or paste here.
+                house::empty_state(
+                    ui,
+                    Some("photo_library"),
+                    "No photos in this folder yet",
+                    "It was shared with you to view, so you can't add pictures.",
+                    None,
+                );
+                self.empty_offers_ui(ui, store);
             } else {
                 let empty_rect = ui.available_rect_before_wrap();
                 self.bg_menu(ui, empty_rect);
@@ -2068,7 +2090,7 @@ impl PhotoMode {
         use serde_json::json;
         let has = |id: &str, s: u32| self.tex.has(&(id.to_string(), s));
         let count_lines: Vec<String> = [self.header_count.clone(), self.bar_count.clone()].into_iter().flatten().collect();
-        json!({
+        let mut s = json!({
             "on": self.on,
             "bgMenuOpen": self.bg_open,
             "keysFree": self.keys_free,
@@ -2115,6 +2137,9 @@ impl PhotoMode {
             "repaired": self.repaired,
             "error": self.error,
             "count": self.pics.len(),
+            // The side menu's row counts (card 292: a shared folder's row keeps its number).
+            "side_counts": self.counts.iter().flatten().chain(&self.shared_counts).collect::<std::collections::BTreeMap<_, _>>(),
+            // All photos' number as the side menu shows it (card 292: shared pictures never in it).
             "tileHeights": self.tile_heights.iter().take(16).map(|(i, h)| json!([i, (h * 10.0).round() / 10.0])).collect::<Vec<_>>(),
             "countLines": count_lines,
             "library": self.dated_state(),
@@ -2150,7 +2175,10 @@ impl PhotoMode {
                     "info": v.info, "info_width": v.info_width, "info_pushed": v.info_pushed, "info_sheet": v.info_sheet, "info_sections": p.map(|p| super::viewer::info_heads(&super::viewer::info_sections(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone()), &[]))), "menu": v.menu, "with": v.with, "slideshow": v.show, "toast": crate::house::toast_text(), "people": self.info_faces.as_ref().filter(|f| p.is_some_and(|p| p.id == f.0)).map(|f| f.1.clone()), "info_edit": self.info_edit, "info_detail": self.info_detail.as_ref().map(|f| f.1.clone()), "info_rows": p.map(|p| super::viewer::info_lines(p, &self.alb.albums_of(&p.id), &self.info_detail.as_ref().filter(|f| f.0 == p.id && !f.1.is_null()).map_or(json!({}), |f| f.1.clone())).iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()), "zoom": v.zoom, "scale": v.scale, "playing": v.playing, "shuffle": v.shuffle, "every": v.every, "showing": v.showing, "cant_play": v.cant_play.is_some(), "moving": p.and_then(|p| super::animated::known(&p.id)), "moving_img": super::animated::present(), "playable": v.prep.as_ref().filter(|p| v.cant_play.as_deref() == Some(p.id.as_str())).map(|p| p.snapshot()), "raw": v.raw, "zoom_label": super::viewer::zoom_label(v.scale),
                 })
             }),
-        })
+        });
+        // Kept outside the json! above: one more key there passes the macro's recursion limit.
+        s["all_photos_count"] = json!(shell::library_total(self.counts.as_ref()));
+        s
     }
 }
 
@@ -2581,13 +2609,13 @@ mod tests {
     }
 }
 
-/// Pictures directly in each folder, from a listing's `folder` fields.
 /// A text box has the keyboard (its own Ctrl+Z, Ctrl+A and Esc win). A focused button or tick
 /// box does not count: it keeps focus after a click, and Photos' keys must still work then.
 fn typing(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused()).is_some_and(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
 }
 
+/// Pictures directly in each folder, from a listing's `folder` fields.
 fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
     let mut c = std::collections::BTreeMap::new();
     for p in v["photos"].as_array().into_iter().flatten() {
@@ -2596,6 +2624,12 @@ fn folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
         }
     }
     c
+}
+
+/// The side-menu counts of folders shared with me (card 292), sent beside the all=1 list.
+/// Kept apart from [`folder_counts`]: All photos' number sums those, and must never count these.
+pub(super) fn shared_folder_counts(v: &Json) -> std::collections::BTreeMap<String, u64> {
+    v["shared_folders"].as_object().into_iter().flatten().map(|(f, n)| (f.clone(), n.as_u64().unwrap_or(0))).collect()
 }
 
 impl PhotoMode {
@@ -2682,7 +2716,7 @@ pub(crate) fn merge_listings(parts: Vec<Json>, newest_first: bool) -> Json {
 
 #[cfg(test)]
 mod picked_tests {
-    use super::{merge_listings, picked_below};
+    use super::{folder_counts, merge_listings, picked_below, shared_folder_counts};
     use serde_json::json;
 
     #[test]
@@ -2710,5 +2744,15 @@ mod picked_tests {
         assert_eq!(ids(&merge_listings(vec![a.clone(), b.clone()], true)), ["3", "1", "2"]);
         assert_eq!(ids(&merge_listings(vec![a, b], false)), ["2", "1", "3"]);
         assert_eq!(merge_listings(vec![], true)["enabled"], json!(true));
+    }
+
+    /// Card 292: a folder shared with me is not in the all=1 list, but its side-menu row keeps
+    /// its count, sent beside the list in its own map; All photos' number never includes it.
+    #[test]
+    fn side_menu_counts_include_shared_folders_from_beside_the_list() {
+        let v = json!({"photos": [{"folder": "bob/Own"}, {"folder": "bob/Own"}], "shared_folders": {"~ab12/X": 1}});
+        let own = folder_counts(&v);
+        assert_eq!(super::shell::library_total(Some(&own)), Some(2), "All photos counts my own pictures only: {own:?}");
+        assert_eq!(shared_folder_counts(&v).get("~ab12/X"), Some(&1), "the shared row keeps its count");
     }
 }

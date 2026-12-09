@@ -15,6 +15,10 @@ use crate::{house, theme};
 use egui::{FontId, Rect, RichText, Sense, Ui, vec2};
 use std::collections::BTreeSet;
 
+pub mod sources;
+#[cfg(test)]
+mod sources_tests;
+
 /// Indent stops growing after this many levels (deeper rows line up with level six).
 pub const MAX_INDENT: usize = 6;
 /// Pixels per indent level.
@@ -31,6 +35,8 @@ pub enum Kind {
     MyFiles,
     Added,
     Shared,
+    /// Shared drives (card 303 fills it; the heading is absent until then).
+    Drives,
     Everyone,
 }
 
@@ -40,7 +46,7 @@ impl Kind {
         match self {
             Kind::MyFiles => "home",
             Kind::Added => "folder",
-            Kind::Shared => "folder_shared",
+            Kind::Shared | Kind::Drives => "folder_shared",
             Kind::Everyone => "group",
         }
     }
@@ -150,6 +156,9 @@ pub struct Tree {
     pub expanded: BTreeSet<String>,
     /// Text in "Find a folder".
     pub find: String,
+    /// Headings whose open/closed default was already set this session (never set twice, so
+    /// the user's own clicks win).
+    pub defaulted: BTreeSet<String>,
     /// Keyboard focus (a row id).
     pub focus: Option<String>,
     /// The folder shown on the right.
@@ -262,6 +271,24 @@ impl Tree {
         self.nodes.iter().filter(|n| n.parent.is_none()).count()
     }
 
+    /// The rows that make the folder part long: the tops plus the folders under the Shared with
+    /// me and Shared drives headings. "Find a folder" shows above [`FIND_ABOVE`] (card 316).
+    pub fn source_count(&self) -> usize {
+        let under_heading = |n: &&Node| matches!(n.parent.as_deref(), Some(sources::HEAD_SHARED | sources::HEAD_DRIVES));
+        self.top_count() + self.nodes.iter().filter(under_heading).count()
+    }
+
+    /// Sets the open/closed start of the headings, once per session: Shared with me is open
+    /// when it holds up to [`sources::SHARED_OPEN_UP_TO`] folders and closed above that; Shared
+    /// drives and Everyone's files start closed. It waits for the first folder under Shared
+    /// with me, and never touches a heading again after that (card 316).
+    pub fn apply_defaults(&mut self) {
+        let shared = self.nodes.iter().filter(|n| n.parent.as_deref() == Some(sources::HEAD_SHARED)).count();
+        if shared > 0 && self.defaulted.insert(sources::HEAD_SHARED.to_string()) && shared <= sources::SHARED_OPEN_UP_TO {
+            self.expanded.insert(sources::HEAD_SHARED.to_string());
+        }
+    }
+
     /// The grey words of a row: "All accounts" (Everyone's files), "From Sam · Can view"
     /// (shared with me), else the access word of an exception; an unreachable row says so.
     pub fn note(&self, n: &Node) -> Option<String> {
@@ -269,6 +296,13 @@ impl Tree {
             return Some(UNREACHABLE.to_string());
         }
         match (n.parent.is_none(), n.kind, &n.owner) {
+            // A folder under the Shared with me heading: the heading says "shared", so the note
+            // is just who and what ("Sam · Can view").
+            (false, Kind::Shared, Some(o)) if n.parent.as_deref() == Some(sources::HEAD_SHARED) => Some(match n.access {
+                Access::CanView => format!("{o} · Can view"),
+                Access::CanEdit => format!("{o} · Can edit"),
+                _ => o.clone(),
+            }),
             (true, Kind::Everyone, _) => Some("All accounts".to_string()),
             (true, Kind::Shared, Some(o)) => Some(match n.access {
                 Access::CanView => format!("From {o} · Can view"),
@@ -680,7 +714,7 @@ pub fn side_menu(ui: &mut Ui, p: &str, tree: &mut Tree, menu: Menu<'_>, slot: im
     }
     tree.apply_reveal();
     let one = menu.drawer || menu.height < ONE_SCROLL_BELOW;
-    let show_find = menu.folders && tree.top_count() > FIND_ABOVE;
+    let show_find = menu.folders && tree.source_count() > FIND_ABOVE;
     if !show_find {
         tree.find.clear();
     }

@@ -8,7 +8,7 @@ use std::rc::Rc;
 use egui::{RichText, Ui};
 use serde_json::Value as Json;
 
-use super::albums::{get, post_get};
+use super::albums::{get, post, post_get};
 use super::{Got, PhotoMode, Pic};
 use crate::house;
 use crate::store::Backend;
@@ -21,8 +21,12 @@ pub(in crate::home) struct Group {
     pub pics: Vec<(Pic, String, bool)>,
     /// Each copy's width and height in pixels (card 302: the tile's size line, as Look-alikes).
     pub px: Vec<(u64, u64)>,
-    #[cfg_attr(not(test), allow(dead_code))] // read by the unit-test Keep
     pub wasted: u64,
+    /// The server's group key ("Keep all" marks it, card 302 B2).
+    pub key: String,
+    /// Per copy, from the server: its reason line and why it stays unticked (starred, in an album,
+    /// edited, rated, its edits couldn't be checked, someone else's).
+    pub info: Vec<(String, Option<String>)>,
 }
 
 impl Group {
@@ -34,6 +38,9 @@ impl Group {
 
 /// Asked for, and a page has come in: the whole library has no folder, so this marks one visit.
 pub(super) const ALL: &str = "*";
+
+/// Clear many covers at most this many shown groups (the server's own cap, one page).
+pub(super) const MANY: usize = 100;
 
 /// A copy's folder line (both tabs): a long path keeps its END, the part that differs between
 /// copies ("…/Photos from 2025"; card 302: keeping the start showed "james/starba…" on every copy).
@@ -96,6 +103,14 @@ pub(in crate::home) struct Dups {
     /// The tab: 0 Exact copies, 1 Look-alikes (card #199).
     pub tab: usize,
     pub look: super::lookalikes::Looks,
+    /// Exact groups kept on purpose ("Keep all", card 302 B2) and whether their list is open.
+    pub hidden: Vec<Group>,
+    pub hidden_total: usize,
+    pub show_hidden: bool,
+    /// The last "Keep all": its key and ids, for the Undo bar, and when the bar goes.
+    pub keep_all_undo: Option<(String, Vec<String>, f64)>,
+    /// "Keep best in N groups" asked: the confirm box is open.
+    pub confirm_many: bool,
 }
 
 pub(super) fn human(b: u64) -> String {
@@ -110,6 +125,31 @@ pub(super) fn human(b: u64) -> String {
 }
 
 impl Dups {
+    /// One group as the server sends it.
+    fn group_of(g: &Json) -> Group {
+        Group {
+            pics: PhotoMode::parse_pics(g)
+                .into_iter()
+                .zip(g["photos"].as_array().into_iter().flatten())
+                .map(|(p, j)| (p, j["where"].as_str().unwrap_or("").to_string(), j["can_bin"].as_bool().unwrap_or(false)))
+                .collect(),
+            px: g["photos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|j| (j["pixels"][0].as_u64().unwrap_or(0), j["pixels"][1].as_u64().unwrap_or(0)))
+                .collect(),
+            wasted: g["wasted"].as_u64().unwrap_or(0),
+            key: g["key"].as_str().unwrap_or("").to_string(),
+            info: g["photos"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|j| (j["reason"].as_str().unwrap_or("").to_string(), j["why_not"].as_str().map(str::to_string)))
+                .collect(),
+        }
+    }
+
     pub fn take(&mut self, folder: &str, v: &Json) {
         if self.asked.as_deref() != Some(folder) {
             return;
@@ -117,25 +157,14 @@ impl Dups {
         self.loaded = true;
         self.enabled = v["enabled"].as_bool().unwrap_or(false);
         self.wasted = v["wasted"].as_u64().unwrap_or(0);
-        let page: Vec<Group> = v["groups"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|g| Group {
-                pics: PhotoMode::parse_pics(g)
-                    .into_iter()
-                    .zip(g["photos"].as_array().into_iter().flatten())
-                    .map(|(p, j)| (p, j["where"].as_str().unwrap_or("").to_string(), j["can_bin"].as_bool().unwrap_or(false)))
-                    .collect(),
-                px: g["photos"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|j| (j["pixels"][0].as_u64().unwrap_or(0), j["pixels"][1].as_u64().unwrap_or(0)))
-                    .collect(),
-                wasted: g["wasted"].as_u64().unwrap_or(0),
-            })
-            .collect();
+        let page: Vec<Group> = v["groups"].as_array().into_iter().flatten().map(Self::group_of).collect();
+        if v["offset"].as_u64().unwrap_or(0) == 0
+            && let Some(h) = v["hidden"].as_array()
+        {
+            // The groups kept on purpose ("Keep all"), for the "Show again" list.
+            self.hidden = h.iter().map(Self::group_of).collect();
+            self.hidden_total = v["hidden_total"].as_u64().unwrap_or(h.len() as u64) as usize;
+        }
         let n = page.len();
         let groups = Rc::make_mut(&mut self.groups);
         if v["offset"].as_u64().unwrap_or(0) == 0 {
@@ -159,6 +188,93 @@ impl Dups {
         } else {
             self.look.take_preview(key, sig, v);
         }
+    }
+
+    /// "Keep all" on Exact group `g`: it moves to the kept-on-purpose list; returns its key and ids
+    /// for the server (and the Undo bar).
+    pub fn keep_all(&mut self, g: usize) -> Option<(String, Vec<String>)> {
+        let grp = self.groups.get(g)?;
+        let (key, ids) = (grp.key.clone(), grp.pics.iter().map(|(p, _, _)| p.id.clone()).collect::<Vec<_>>());
+        let grp = Rc::make_mut(&mut self.groups).remove(g);
+        Rc::make_mut(&mut self.exact).remove(g);
+        self.wasted = self.wasted.saturating_sub(grp.wasted);
+        self.page.total = self.page.total.saturating_sub(1);
+        self.page.sent = self.page.sent.saturating_sub(1);
+        self.hidden.push(grp);
+        self.hidden_total += 1;
+        Some((key, ids))
+    }
+
+    /// "Show again" (or Undo): a kept-on-purpose group comes back to the list.
+    pub fn show_again(&mut self, key: &str) -> Option<Vec<String>> {
+        let i = self.hidden.iter().position(|h| h.key == key)?;
+        let grp = self.hidden.remove(i);
+        self.hidden_total = self.hidden_total.saturating_sub(1);
+        let ids = grp.pics.iter().map(|(p, _, _)| p.id.clone()).collect();
+        self.wasted += grp.wasted;
+        self.page.total += 1;
+        self.page.sent += 1;
+        Rc::make_mut(&mut self.exact).push(super::lookalikes::LGroup::from_exact(&grp));
+        Rc::make_mut(&mut self.groups).push(grp);
+        Some(ids)
+    }
+
+    /// Clear many (card 302 B2, James 7 Dec): the shown Exact groups (at most [`MANY`]) that have
+    /// something ticked to bin. Returns the keepmany body, the copies it bins and the bytes it frees.
+    pub fn many(&self) -> Option<(Json, usize, u64)> {
+        let (mut groups, mut n, mut bytes) = (Vec::new(), 0, 0);
+        for g in self.exact.iter().take(MANY) {
+            let (Some(body), Some(_)) = (g.keep_body(g.preview.as_ref().map_or("", |p| p.etag.as_str())), g.best_id()) else { continue };
+            n += g.bin_ids().len();
+            bytes += g.pics.iter().filter(|p| p.ticked && !p.best && p.can_bin).map(|p| p.pic.size).sum::<u64>();
+            groups.push(body);
+        }
+        (!groups.is_empty()).then(|| (serde_json::json!({ "groups": groups }), n, bytes))
+    }
+
+    /// What binning the ticked copies frees: the loaded groups' ticked copies (they follow the
+    /// boxes), plus, for groups on pages not loaded yet, the server's own figure for them.
+    pub fn ticked_free(&self) -> u64 {
+        let loaded: u64 = self.exact.iter().map(|g| g.free()).sum();
+        let loaded_all: u64 = self.groups.iter().map(|g| g.wasted).sum();
+        loaded + self.wasted.saturating_sub(loaded_all)
+    }
+
+    /// How many groups Clear many covers now.
+    pub fn many_groups(&self) -> usize {
+        self.exact.iter().take(MANY).filter(|g| g.best_id().is_some() && !g.bin_ids().is_empty()).count()
+    }
+
+    /// Clear many's reply: the groups done leave the list; returns the toast and the one Undo body.
+    pub fn take_many(&mut self, v: &Json) -> (String, Option<Json>) {
+        let done = v["done"].as_array().cloned().unwrap_or_default();
+        let kept: Vec<&str> = done.iter().filter_map(|d| d["keep"].as_str()).collect();
+        let gone: Vec<usize> =
+            self.exact.iter().enumerate().filter(|(_, g)| g.best_id().is_some_and(|k| kept.contains(&k.as_str()))).map(|(i, _)| i).collect();
+        for &i in gone.iter().rev() {
+            Rc::make_mut(&mut self.exact).remove(i);
+            let g = Rc::make_mut(&mut self.groups).remove(i);
+            self.wasted = self.wasted.saturating_sub(g.wasted);
+            self.page.total = self.page.total.saturating_sub(1);
+            self.page.sent = self.page.sent.saturating_sub(1);
+        }
+        let binned: usize = done.iter().map(|d| d["reply"]["binned"].as_array().map_or(0, Vec::len)).sum();
+        let left: usize = done.iter().map(|d| d["reply"]["skipped"].as_array().map_or(0, Vec::len)).sum();
+        let refused = v["refused"].as_array().map_or(0, Vec::len);
+        let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+        let mut t =
+            format!("Kept the best copy in {}, moved {} to the bin.", plural(done.len(), "group", "groups"), plural(binned, "copy", "copies"));
+        if left > 0 {
+            t.push_str(&format!(" {} kept: starred, in an album, edited, or not yours.", plural(left, "copy", "copies")));
+        }
+        if refused > 0 {
+            t.push_str(&format!(" {} left as they were.", plural(refused, "group", "groups")));
+        }
+        let undo: Vec<Json> = done
+            .iter()
+            .map(|d| serde_json::json!({"keep": d["keep"], "etag": d["reply"]["etag"], "keep_id": d["reply"]["keep_id"], "binned": d["reply"]["binned"]}))
+            .collect();
+        (t, (!undo.is_empty()).then(|| serde_json::json!({ "groups": undo })))
     }
 
     pub fn reset(&mut self) {
@@ -266,28 +382,149 @@ impl PhotoMode {
             ui.label(dim("Turn Photos on for a folder first (Photos tab).".into()));
             return;
         }
-        if self.dups.groups.is_empty() {
+        if self.dups.groups.is_empty() && self.dups.hidden.is_empty() {
             ui.label(dim("No duplicates found.".into()));
+            self.kept_note(&ctx, store);
+            self.keep_all_note(&ctx, store);
             return;
         }
         self.ask_previews(&ctx, store);
         // The same page line, group card and tile as Look-alikes (dupcard.rs, card 302).
-        ui.label(RichText::new(super::dupcard::page_line(self.dups.page.total, self.dups.wasted)).size(house::BODY).color(theme::text()));
+        let line = if self.dups.groups.is_empty() {
+            "No duplicates left to clear.".to_string()
+        } else {
+            super::dupcard::page_line(self.dups.page.total, self.dups.ticked_free())
+        };
+        let mut ask_many = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(line).size(house::BODY).color(theme::text()));
+            // Clear many (James 7 Dec, Q3): Exact copies only, the groups shown (at most 100).
+            let n = self.dups.many_groups();
+            if n > 1 {
+                let r = ui.add(house::secondary(&format!("Keep best in {} groups", starbase_design::ui::thousands(n as u64))));
+                house::target(&ctx, "dups:many", r.rect);
+                ask_many = r.clicked();
+            }
+        });
+        if ask_many {
+            self.dups.confirm_many = true;
+        }
         ui.add_space(house::S);
         let exact = Rc::clone(&self.dups.exact);
-        let (mut act, mut more) = (None, false);
+        let (mut act, mut more, mut toggle, mut again) = (None, false, false, None);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             act = self.dup_groups(ui, store, true, &exact);
             more = Self::more_button(ui, "dups", self.dups.page);
+            again = self.kept_list(ui, &mut toggle);
         });
+        if toggle {
+            self.dups.show_hidden = !self.dups.show_hidden;
+        }
+        if let Some(ids) = again.and_then(|k| self.dups.show_again(&k).map(|ids| (k, ids))) {
+            post(&ctx, store, &self.library_inbox, "api/photos/duplicates/unkeepall", serde_json::json!({"key": ids.0, "ids": ids.1}));
+        }
         if more {
             self.ask_dups(&ctx, store, 0, self.dups.page.sent);
         }
-        if let Some(a) = act {
-            self.dup_act(&ctx, store, true, a);
+        if let Some(super::dupcard::Act::Secondary(g)) = act.and_then(|a| self.dup_act(&ctx, store, true, a))
+            && let Some((key, ids)) = self.dups.keep_all(g)
+        {
+            // "Keep all": the group is kept on purpose and hidden, with Undo and a Show again list.
+            post(&ctx, store, &self.library_inbox, "api/photos/duplicates/keepall", serde_json::json!({"key": key, "ids": ids}));
+            let until = starbase_design::ui::Message::new(ctx.input(|i| i.time), "photos-keepall", "", Some("Undo")).until;
+            self.dups.keep_all_undo = Some((key, ids, until));
         }
+        self.many_confirm(&ctx, store);
         self.compare_ui(&ctx);
         self.kept_note(&ctx, store);
+        self.keep_all_note(&ctx, store);
+    }
+
+    /// The groups kept on purpose, under the list: a link that opens them, each with "Show again".
+    /// Returns the key of the group to show again.
+    fn kept_list(&self, ui: &mut Ui, toggle: &mut bool) -> Option<String> {
+        let d = &self.dups;
+        if d.hidden.is_empty() {
+            return None;
+        }
+        ui.add_space(house::S);
+        let text = if d.show_hidden {
+            "Hide groups kept on purpose".to_string()
+        } else {
+            format!("Show groups kept on purpose ({})", d.hidden_total.max(d.hidden.len()))
+        };
+        let r = ui.add(house::link(&text));
+        house::target(ui.ctx(), "dups:hidden-link", r.rect);
+        *toggle = r.clicked();
+        let mut again = None;
+        if d.show_hidden {
+            for (hi, g) in d.hidden.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let names: Vec<String> = g.pics.iter().map(|(p, f, _)| format!("{} in {}", p.name, where_line(f))).collect();
+                    ui.label(RichText::new(names.join(", ")).size(house::BODY).color(theme::text_dim()));
+                    let r = ui.add(house::link("Show again"));
+                    house::target(ui.ctx(), &format!("dups:show-again:{hi}"), r.rect);
+                    if r.clicked() {
+                        again = Some(g.key.clone());
+                    }
+                });
+            }
+        }
+        again
+    }
+
+    /// The confirm box for "Keep best in N groups": how many groups and copies, the space
+    /// freed, and that starred and album copies are kept. One Undo afterwards.
+    fn many_confirm(&mut self, ctx: &egui::Context, store: &Backend) {
+        if !self.dups.confirm_many {
+            return;
+        }
+        let Some((body, n, bytes)) = self.dups.many() else {
+            self.dups.confirm_many = false;
+            return;
+        };
+        let groups = body["groups"].as_array().map_or(0, Vec::len);
+        let line = format!(
+            "Keep the best copy in {groups} groups and move {n} {} to the bin, freeing {}. Starred copies and copies in an album are kept. You can undo this.",
+            if n == 1 { "copy" } else { "copies" },
+            human(bytes)
+        );
+        let (answer, rects) = starbase_design::ui::confirm_dialog_at(ctx, theme::look(), "dups-many", "Clear many groups", &line, "Keep best");
+        if let (Some(c), Some(k)) = (rects.first(), rects.get(1)) {
+            house::target(ctx, "dups:many:cancel", *c);
+            house::target(ctx, "dups:many:yes", *k);
+        }
+        match answer {
+            starbase_design::ui::Confirm::Open => {}
+            starbase_design::ui::Confirm::Cancel => self.dups.confirm_many = false,
+            starbase_design::ui::Confirm::Yes => {
+                self.dups.confirm_many = false;
+                post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/keepmany", body, Got::DupsKeptMany);
+            }
+        }
+    }
+
+    /// The bar after "Keep all": "Kept all copies of this picture · Undo".
+    fn keep_all_note(&mut self, ctx: &egui::Context, store: &Backend) {
+        let Some((key, ids, until)) = self.dups.keep_all_undo.clone() else { return };
+        let mut msg = Some(starbase_design::ui::Message {
+            text: "Kept all copies of this picture".into(),
+            action: Some("Undo".into()),
+            owner: "photos-keepall".into(),
+            until,
+        });
+        let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
+        house::name_message_targets(ctx, &out);
+        if out.action_clicked {
+            self.dups.keep_all_undo = None;
+            if self.dups.show_again(&key).is_some() {
+                post(ctx, store, &self.library_inbox, "api/photos/duplicates/unkeepall", serde_json::json!({"key": key, "ids": ids}));
+            }
+        } else if out.closed || msg.is_none() {
+            self.dups.keep_all_undo = None;
+        } else if let (Some(u), Some(m)) = (self.dups.keep_all_undo.as_mut(), msg) {
+            u.2 = m.until;
+        }
     }
 
     /// Opens picture `i` of a Duplicates group in the viewer: over the grid's own list when it is
@@ -610,5 +847,137 @@ mod tests {
         // Only visible tiles ask for thumbnails (the asking set holds ids of drawn tiles only).
         let asked: Vec<String> = h.state().asking.iter().map(|k| k.0.clone()).collect();
         assert!(asked.iter().all(|id| id.starts_with("g0p") || id.starts_with("g1p") || id.starts_with("g2p")), "{asked:?}");
+    }
+
+    // ---- card 302 B2: best copy reason, Keep all, clear many ----
+
+    fn page_with(photos: Json, hidden: Json) -> PhotoMode {
+        let mut p = base(0);
+        let n = hidden.as_array().map_or(0, Vec::len);
+        p.dups.take(
+            ALL,
+            &serde_json::json!({"enabled": true, "wasted": 2000, "offset": 0, "total": 1, "groups": [{"key": "h1", "wasted": 2000, "photos": photos}],
+                "hidden": hidden, "hidden_total": n}),
+        );
+        p
+    }
+
+    fn three(why: Option<&str>) -> Json {
+        serde_json::json!([
+            {"id": "p0", "name": "IMG_1.jpg", "size": 1000, "where": "james/A", "can_bin": true, "best": true, "reason": "Has place"},
+            {"id": "p1", "name": "IMG_2.jpg", "size": 1000, "where": "james/B", "can_bin": true, "reason": "Same file", "why_not": why},
+            {"id": "p2", "name": "IMG_3.jpg", "size": 1000, "where": "james/C", "can_bin": true, "reason": "Same file"}
+        ])
+    }
+
+    fn run(p: PhotoMode) -> egui_kittest::Harness<'static, PhotoMode> {
+        let mut h = harness(p);
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn kittest_best_copy_says_why_from_the_server() {
+        let h = run(page_with(three(None), serde_json::json!([])));
+        assert!(h.query_by_label("Same picture in 3 folders").is_some());
+        assert!(h.query_by_label("Has place").is_some(), "the best copy's reason line");
+        assert_eq!(h.query_all_by_label("Same file").count(), 2);
+    }
+
+    #[test]
+    fn kittest_a_starred_copy_is_kept_and_says_so() {
+        let h = run(page_with(three(Some("Left: starred")), serde_json::json!([])));
+        assert!(h.query_by_label("Left: starred").is_some(), "the starred copy says why it stays");
+        assert!(h.query_by_label("Keep best, bin 1").is_some(), "only the plain copy is binned");
+        assert_eq!(h.state().dups.exact[0].bin_ids(), vec!["p2".to_string()]);
+    }
+
+    #[test]
+    fn kittest_keep_all_hides_the_group_and_undo_brings_it_back() {
+        let mut h = run(page_with(three(None), serde_json::json!([])));
+        h.get_by_label("Keep all").click();
+        h.run_steps(3);
+        assert!(h.state().dups.groups.is_empty() && h.state().dups.exact.is_empty(), "the group is hidden");
+        assert!(h.query_by_label("Kept all copies of this picture").is_some());
+        assert!(h.query_by_label("Same picture in 3 folders").is_none());
+        h.get_by_label("Undo").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dups.groups.len(), 1, "Undo brings the group back");
+        assert!(h.query_by_label("Same picture in 3 folders").is_some());
+    }
+
+    #[test]
+    fn kittest_show_again_lists_groups_kept_on_purpose() {
+        let hidden = serde_json::json!([{"key": "h2", "wasted": 1000, "photos": [
+            {"id": "q0", "name": "dog.jpg", "size": 1000, "where": "james/X", "can_bin": true, "best": true},
+            {"id": "q1", "name": "dog.jpg", "size": 1000, "where": "james/Y", "can_bin": true}]}]);
+        let mut h = run(page_with(three(None), hidden));
+        h.get_by_label("Show groups kept on purpose (1)").click();
+        h.run_steps(3);
+        h.get_by_label("Show again").click();
+        h.run_steps(3);
+        assert_eq!(h.state().dups.groups.len(), 2, "the kept group is back in the list");
+        assert!(h.state().dups.hidden.is_empty());
+    }
+
+    #[test]
+    fn kittest_clear_many_confirms_count_and_space_then_one_undo() {
+        let mut h = exact(3, &["A", "B"]);
+        h.get_by_label("Keep best in 3 groups").click();
+        h.run_steps(3);
+        let _ = h.get_by_label_contains("Keep the best copy in 3 groups and move 3 copies to the bin, freeing 2.9 KB.");
+        let _ = h.get_by_label_contains("Starred copies and copies in an album are kept.");
+        h.get_by_label("Cancel").click();
+        h.run_steps(3);
+        assert!(!h.state().dups.confirm_many && h.state().dups.groups.len() == 3, "Cancel changes nothing");
+        // The server's answer: two groups done, one refused. They leave the list, one Undo for both.
+        let reply = serde_json::json!({"done": [
+            {"keep": "g0p0", "reply": {"binned": [{"id": "g0p1"}], "etag": "e0", "keep_id": "k0"}},
+            {"keep": "g1p0", "reply": {"binned": [{"id": "g1p1"}], "etag": "e1", "keep_id": "k1"}}],
+            "refused": [{"keep": "g2p0", "error": "x"}]});
+        let (text, undo) = h.state_mut().dups.take_many(&reply);
+        assert_eq!(h.state().dups.groups.len(), 1, "the groups done are gone");
+        assert!(text.starts_with("Kept the best copy in 2 groups, moved 2 copies to the bin.") && text.contains("1 group left"), "{text}");
+        let undo = undo.unwrap();
+        assert_eq!(undo["groups"].as_array().unwrap().len(), 2, "one Undo puts back every group: {undo}");
+        assert_eq!(undo["groups"][1]["keep_id"], "k1");
+    }
+
+    #[test]
+    fn clear_many_sends_only_the_shown_groups_at_most_100() {
+        let mut d = Dups { asked: Some(ALL.into()), ..Dups::default() };
+        d.take(ALL, &exact_page(150, &["A", "B"]));
+        let (body, n, bytes) = d.many().unwrap();
+        assert_eq!((body["groups"].as_array().unwrap().len(), n, bytes), (100, 100, 100_000));
+        assert_eq!(d.many_groups(), 100);
+        assert_eq!(body["groups"][0]["keep"], "g0p0");
+        assert_eq!(body["groups"][0]["others"], serde_json::json!(["g0p1"]));
+    }
+
+    #[test]
+    fn kittest_header_total_is_only_the_ticked_copies_and_follows_the_boxes() {
+        // The group's server "wasted" is 2000 (every non-best copy); the starred copy is kept and
+        // not ticked, so only IMG_3 (1000 B) is going to the bin (James 8 Dec).
+        let mut h = run(page_with(three(Some("Left: starred")), serde_json::json!([])));
+        assert!(
+            h.query_by_label("1 group across your Photos folders · binning the ticked copies frees 1000 B").is_some(),
+            "header counts only the ticked copy"
+        );
+        h.get_by_label("Bin this copy: IMG_3.jpg in C").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("binning the ticked copies frees 0 B").is_some(), "unticked: nothing frees");
+        h.get_by_label("Bin this copy: IMG_3.jpg in C").click();
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("binning the ticked copies frees 1000 B").is_some(), "ticked again: back");
+    }
+
+    #[test]
+    fn kittest_keep_best_in_all_counts_only_groups_with_something_ticked() {
+        let mut h = exact(3, &["A", "B"]);
+        let _ = h.get_by_label("Keep best in 3 groups");
+        assert!(h.query_by_label_contains("shown groups").is_none());
+        h.get_by_label("Keep best in 3 groups").click();
+        h.run_steps(3);
+        let _ = h.get_by_label_contains("Keep the best copy in 3 groups and move 3 copies");
     }
 }
