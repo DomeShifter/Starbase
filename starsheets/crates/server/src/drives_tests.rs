@@ -71,7 +71,7 @@ async fn a_new_drive_is_listed_for_its_manager_only() {
     assert!(app.store.full(&format!("+{}", odd["id"].as_str().unwrap())).is_dir());
     assert!(!app.store.root.join("x").exists() && !app.store.root.parent().unwrap().join("x").exists());
     // Not signed in: sign in first, never a drive.
-    assert_ne!(get(&app, &ip, "/api/drives", "").await.status, 200);
+    assert_eq!(get(&app, &ip, "/api/drives", "").await.status, 401, "signed out");
 }
 
 #[tokio::test]
@@ -214,4 +214,72 @@ async fn a_missing_drive_and_one_not_mine_get_the_same_answer() {
     // An unreadable retired list: no drive is anyone's (never "nobody was retired").
     std::fs::write(app.store.meta().join("retired.json"), b"[broken").unwrap();
     assert_eq!(drives::access_roles(&app.store, "ann").len(), 0);
+}
+
+// Review M1: the name is retired before anything else; a retired list that can't be written stops
+// the removal and the account stays (never a removed account whose drive entries still count).
+#[tokio::test]
+async fn an_unwritable_retired_list_stops_the_account_removal() {
+    let (app, ip, boss) = owned().await;
+    account(&app, &ip, &boss, "bob").await;
+    std::fs::write(app.store.meta().join("retired.json"), b"[broken").unwrap();
+    let r = send(&app, &ip, "DELETE", "/api/users?username=bob", &boss, &[], vec![]).await;
+    assert_ne!(r.status, 200, "removal must stop: {}", r.json);
+    assert!(auth::users(&app.store).iter().any(|u| u.username == "bob"), "bob's account is still there");
+}
+
+// Review M2: a drive is never left without a Manager when its Managers' accounts go.
+#[tokio::test]
+async fn the_earliest_member_manages_when_the_only_manager_is_removed() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    account(&app, &ip, &boss, "cat").await;
+    let id = create(&app, &ip, &ann, "Team").await["id"].as_str().unwrap().to_string();
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"]])).await.status, 200);
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"], ["cat", "viewer"]])).await.status, 200);
+    assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await.status, 200);
+    let seen = get(&app, &ip, &format!("/api/drives/{id}"), &bob).await;
+    assert_eq!(seen.json["role"], "manager", "bob joined first: {}", seen.json);
+    assert_eq!(set(&app, &ip, &id, &bob, json!([["bob", "manager"], ["cat", "editor"]])).await.status, 200, "bob can change members");
+}
+
+#[tokio::test]
+async fn the_server_owner_manages_a_drive_nobody_is_left_in() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let id = create(&app, &ip, &ann, "Team").await["id"].as_str().unwrap().to_string();
+    assert_eq!(access(&app, &owner_name(&app)).folder_role(&format!("+{id}")), sharing::Role::None, "not the owner's while ann is in");
+    assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await.status, 200);
+    assert_eq!(access(&app, &owner_name(&app)).folder_role(&format!("+{id}")), sharing::Role::Owner, "the owner manages it");
+    let me = owner_name(&app);
+    assert_eq!(set(&app, &ip, &id, &boss, json!([[me, "manager"]])).await.status, 200, "the owner can change members");
+}
+
+// Review M3 (lead decision, D7): the server owner lists and finds nothing inside a drive they are
+// not in; a member does.
+#[tokio::test]
+async fn the_server_owner_lists_and_finds_nothing_in_a_drive_they_are_not_in() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let id = create(&app, &ip, &ann, "Team").await["id"].as_str().unwrap().to_string();
+    let up = send(&app, &ip, "POST", &format!("/api/files?name=Zebrafile.csv&as_is=1&folder=%2B{id}"), &ann, &[], b"quokka,1\n".to_vec()).await;
+    assert_eq!(up.status, 200, "ann uploads into her drive: {}", up.json);
+    let found = |g: &Got| String::from_utf8_lossy(&g.bytes).contains("Zebrafile") || g.json.to_string().contains(&format!("+{id}"));
+    // The member finds it (the search works).
+    let hers = get(&app, &ip, "/api/content-search?q=quokka", &ann).await;
+    assert_eq!(hers.json["hits"].as_array().map(Vec::len), Some(1), "ann finds her file: {}", hers.json);
+    for url in ["/api/files".to_string(), format!("/api/files?folder=%2B{id}"), "/api/files?q=Zebrafile".to_string()] {
+        let r = get(&app, &ip, &url, &boss).await;
+        assert!(!found(&r), "owner lists the drive at {url}: {}", r.json);
+    }
+    let theirs = get(&app, &ip, "/api/content-search?q=quokka", &boss).await;
+    assert_eq!(theirs.json["hits"].as_array().map(Vec::len), Some(0), "owner search: {}", theirs.json);
+    let a = access(&app, &owner_name(&app));
+    assert!(!a.folder_listed(&format!("+{id}")), "folder_listed");
+    let sub = format!("+{id}/Plans");
+    assert_ne!(a.shown_folder(&sub), sub, "no as-is drive path for the owner");
+    let me = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    assert_eq!(crate::hidepath::shown_folder(&app.store, Some(&me), &sub), "", "live rooms show the owner nothing");
 }

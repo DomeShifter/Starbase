@@ -96,22 +96,35 @@ fn load(store: &Store, id: &str) -> Option<Value> {
 }
 
 /// The members that count: a known role, and added after any retirement of their name.
-fn members(rec: &Value, retired: &HashMap<String, i64>) -> Vec<(String, Role, i64)> {
-    rec["members"]
+///
+/// A drive is never left without a Manager (D4): when no counted member is a Manager (every
+/// Manager's account was removed), the member who joined first (ties by name) counts as Manager;
+/// when nobody counts at all, the server owner (`owner`) counts as its Manager. Nothing is
+/// written: the next members change saves it.
+fn members(rec: &Value, retired: &HashMap<String, i64>, owner: &str) -> Vec<(String, Role, i64)> {
+    let mut list: Vec<(String, Role, i64)> = rec["members"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|m| Some((m["u"].as_str()?.to_string(), Role::parse(m["role"].as_str()?)?, m["since"].as_i64()?)))
         .filter(|(u, _, since)| !u.is_empty() && retired.get(u).is_none_or(|at| since > at))
-        .collect()
+        .collect();
+    if !list.iter().any(|(_, r, _)| *r == Role::Manager) {
+        match list.iter_mut().min_by(|a, b| (a.2, &a.0).cmp(&(b.2, &b.0))) {
+            Some(first) => first.1 = Role::Manager,
+            None if !owner.is_empty() => list.push((owner.to_string(), Role::Manager, now_ms())),
+            None => {}
+        }
+    }
+    list
 }
 
 /// My role in an available drive record.
-fn role_in(rec: &Value, retired: &HashMap<String, i64>, me: &str) -> Option<Role> {
+fn role_in(rec: &Value, retired: &HashMap<String, i64>, owner: &str, me: &str) -> Option<Role> {
     if me.is_empty() {
         return None;
     }
-    members(rec, retired).into_iter().find(|(u, _, _)| u == me).map(|(_, r, _)| r)
+    members(rec, retired, owner).into_iter().find(|(u, _, _)| u == me).map(|(_, r, _)| r)
 }
 
 /// Every available drive I'm a member of: (id, record, my role). Empty while `retired.json`
@@ -122,11 +135,12 @@ pub(crate) fn mine(store: &Store, me: &str) -> Vec<(String, Value, Role)> {
         return Vec::new();
     }
     let Ok(dir) = fs::read_dir(&store.root) else { return Vec::new() };
+    let owner = crate::sharing::server_owner(store);
     dir.flatten()
         .filter_map(|e| {
             let id = e.file_name().to_str()?.strip_prefix('+')?.to_string();
             let rec = load(store, &id)?;
-            let role = role_in(&rec, &retired, me)?;
+            let role = role_in(&rec, &retired, &owner, me)?;
             Some((id, rec, role))
         })
         .collect()
@@ -141,13 +155,13 @@ fn not_available() -> Response<Body> {
     error(404, NOT_AVAILABLE)
 }
 
-fn summary(id: &str, rec: &Value, role: Role, retired: &HashMap<String, i64>) -> Value {
-    json!({ "id": id, "name": rec["name"], "role": role.name(), "members": members(rec, retired).len() })
+fn summary(id: &str, rec: &Value, role: Role, retired: &HashMap<String, i64>, owner: &str) -> Value {
+    json!({ "id": id, "name": rec["name"], "role": role.name(), "members": members(rec, retired, owner).len() })
 }
 
 fn detail(store: &Store, id: &str, rec: &Value, role: Role, retired: &HashMap<String, i64>) -> Value {
     let names: HashMap<String, String> = auth::users(store).into_iter().map(|u| (u.username, u.name)).collect();
-    let list: Vec<Value> = members(rec, retired)
+    let list: Vec<Value> = members(rec, retired, &crate::sharing::server_owner(store))
         .into_iter()
         .map(|(u, r, _)| json!({ "username": u, "name": names.get(&u).cloned().unwrap_or_else(|| u.clone()), "role": r.name() }))
         .collect();
@@ -163,7 +177,8 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], body: &[u8])
     let b: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     match (m, p.len()) {
         ("GET", 1) => {
-            let mut all: Vec<Value> = mine(store, me).iter().map(|(id, rec, r)| summary(id, rec, *r, &retired)).collect();
+            let owner = crate::sharing::server_owner(store);
+            let mut all: Vec<Value> = mine(store, me).iter().map(|(id, rec, r)| summary(id, rec, *r, &retired, &owner)).collect();
             let key = |v: &Value| (v["name"].as_str().unwrap_or("").to_lowercase(), v["id"].as_str().unwrap_or("").to_string());
             all.sort_by_key(key);
             send_json(&json!({ "drives": all }), 200)
@@ -171,7 +186,8 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], body: &[u8])
         ("POST", 1) => create(store, me, &b, &retired),
         ("GET", 2) => {
             let id = p[1].as_str();
-            match load(store, id).and_then(|rec| Some((role_in(&rec, &retired, me)?, rec))) {
+            let owner = crate::sharing::server_owner(store);
+            match load(store, id).and_then(|rec| Some((role_in(&rec, &retired, &owner, me)?, rec))) {
                 Some((role, rec)) => send_json(&detail(store, id, &rec, role, &retired), 200),
                 None => not_available(),
             }
@@ -233,7 +249,8 @@ fn create(store: &Store, me: &str, b: &Value, retired: &HashMap<String, i64>) ->
 /// only; accounts on this server; at least one Manager stays (D4).
 fn set_members(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<String, i64>) -> Response<Body> {
     let Some(mut rec) = load(store, id) else { return not_available() };
-    match role_in(&rec, retired, me) {
+    let owner = crate::sharing::server_owner(store);
+    match role_in(&rec, retired, &owner, me) {
         None => return not_available(),
         Some(Role::Manager) => {}
         Some(_) => return error(403, "Only a Manager can change who is in this shared drive."),
@@ -246,7 +263,7 @@ fn set_members(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<S
         return error(400, "A shared drive can have up to 200 members.");
     }
     let accounts: std::collections::HashSet<String> = auth::users(store).into_iter().map(|u| u.username).collect();
-    let old: HashMap<String, i64> = members(&rec, retired).into_iter().map(|(u, _, s)| (u, s)).collect();
+    let old: HashMap<String, i64> = members(&rec, retired, &owner).into_iter().map(|(u, _, s)| (u, s)).collect();
     let now = now_ms();
     let mut list: Vec<(String, Role, i64)> = Vec::new();
     for m in asked {
@@ -271,7 +288,7 @@ fn set_members(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<S
         eprintln!("shared drive: can't write the record for {id}: {e}");
         return error(500, "The members couldn't be saved. Please try again.");
     }
-    match role_in(&rec, retired, me) {
+    match role_in(&rec, retired, &owner, me) {
         Some(role) => send_json(&detail(store, id, &rec, role, retired), 200),
         // I took myself off: the drive is no longer mine to see.
         None => send_json(&json!({ "ok": true }), 200),

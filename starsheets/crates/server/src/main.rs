@@ -1149,6 +1149,9 @@ async fn accounts(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
+                    // Shared drives first (card 303 D13): the name is retired before anything else, so a
+                    // retired.json that can't be written stops the removal with the account still there.
+                    crate::drives::retire_name(&app.store, &who).map_err(|e| e.to_string())?;
                     // Their notebooks come to the server owner first; if that can't finish, the account stays.
                     spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
                     auth::remove(&app.store, &who)?;

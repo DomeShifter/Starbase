@@ -666,6 +666,10 @@ impl Access {
     /// in). A file opened only through its link isn't listed, as in Drive.
     pub fn file_listed(&self, file: &str) -> bool {
         let Some(path) = self.file_paths.get(file) else { return false };
+        // Card 303 D7: inside a shared drive only its members list anything, the server owner too.
+        if self.in_drive(path) {
+            return self.drive_role(path) > Role::None;
+        }
         let elsewhere = crate::mounts::private_path(path) && !self.in_given_folder(path);
         if !elsewhere && (self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path)) {
             return true;
@@ -675,6 +679,10 @@ impl Access {
     }
 
     pub fn folder_listed(&self, relpath: &str) -> bool {
+        // Card 303 D7: inside a shared drive only its members list anything, the server owner too.
+        if self.in_drive(relpath) {
+            return self.drive_role(relpath) > Role::None;
+        }
         if crate::mounts::private_path(relpath) {
             // The owner and anyone it was given to (Can view too) list its subfolders; anyone
             // else only what is shared with them by name (card 246).
@@ -692,8 +700,13 @@ impl Access {
     /// as it is; a folder shared with me starts at the shared folder's own name, so the path above
     /// it (whose space, which folders) is never shown.
     pub fn shown_folder(&self, relpath: &str) -> String {
+        // Card 303: a drive folder shows as it is to its members; the server owner gets no
+        // "see everything" view of a drive they aren't in (D7).
+        if self.in_drive(relpath) && self.drive_role(relpath) > Role::None {
+            return relpath.to_string();
+        }
         let elsewhere = crate::mounts::private_path(relpath) && !self.in_given_folder(relpath);
-        if !elsewhere && (self.admin() || crate::store::space_of(relpath) == self.me()) {
+        if !elsewhere && ((self.admin() && !self.in_drive(relpath)) || crate::store::space_of(relpath) == self.me()) {
             return relpath.to_string();
         }
         let me = self.me();
