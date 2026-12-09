@@ -1,6 +1,6 @@
 //! The toolbar and menu icons: Material Symbols (app/icons, Apache License 2.0) drawn by
-//! egui_extras' SVG loader, white in the files and tinted here for the light or dark theme; and
-//! Starbase Slides' own logo.
+//! egui_extras' SVG loader, white in the files and tinted here for the light or dark theme (the
+//! logo is the shared one in the design crate).
 
 use egui::{Color32, Image, ImageSource, vec2};
 
@@ -100,9 +100,4 @@ pub fn icon(name: &str, tint: Color32) -> Option<Image<'static>> {
 
 pub fn icon_px(name: &str, px: f32, tint: Color32) -> Option<Image<'static>> {
     source(name).map(|s| Image::new(s).fit_to_exact_size(vec2(px, px)).tint(tint))
-}
-
-/// Starbase Slides' logo at `px` (the shared one from the design crate).
-pub fn logo(px: f32) -> Image<'static> {
-    starbase_design::topbar::app_logo_or_drive("slides", px)
 }

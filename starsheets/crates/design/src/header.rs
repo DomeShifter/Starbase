@@ -236,7 +236,10 @@ pub const FIXED: &[(&str, bool)] = &[
 
 /// The reference header at `w` px: the shared panel, frame and place, with the given Share and
 /// account. Each app's kittest compares its real frame against this (same window, same data).
-pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool) -> Vec<(String, Rect)> {
+/// `before` = the width of the app's own [`Part::BeforeShare`] button (Slides' Slideshow, card
+/// 129), if it draws one: the reference reserves that width (plus the gap after Share), so the
+/// name and search box are checked against where they belong with that button there.
+pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool, before: Option<f32>) -> Vec<(String, Rect)> {
     let ctx = egui::Context::default();
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), ..Default::default() };
     let titles = ["File"];
@@ -253,6 +256,12 @@ pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool) -> Vec<(Str
                             None
                         }
                         Part::Menu(_) => Some(ui.button("File")),
+                        Part::BeforeShare => before.map(|bw| {
+                            if share.is_some() {
+                                ui.add_space(topbar::GAP);
+                            }
+                            ui.allocate_exact_size(vec2(bw, SHARE_H), Sense::hover()).1
+                        }),
                         _ => None,
                     });
                 });
@@ -273,7 +282,9 @@ pub fn check_app(ctx: &egui::Context, w: f32) -> Vec<String> {
     let has = |n: &str| got.iter().any(|t| t.0 == n);
     let share = has("bar:share").then_some(Share { enabled: true, shared_with: None });
     let root = ctx.data(|d| d.get_temp(egui::Id::unique(ROOT_KEY))).unwrap_or_else(|| Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0)));
-    compare(&got, &reference(w, root, share, has("bar:account")))
+    // The app's own part left of Share (header:before_share is a zero rect when it drew none).
+    let before = got.iter().find(|t| t.0 == "header:before_share").map(|t| t.1.width()).filter(|bw| *bw > 0.5);
+    compare(&got, &reference(w, root, share, has("bar:account"), before))
 }
 
 /// Compares an app's real header (`got`, from [`last_targets`]) with [`reference`]; returns the
@@ -906,6 +917,19 @@ mod tests {
     }
 
     fn run_app_in(ctx: &egui::Context, w: f32, share: Option<Share>, app: &'static str, dark: bool, events: Vec<egui::Event>) -> Out {
+        run_with_part(ctx, w, share, app, dark, events, app == "slides")
+    }
+
+    /// [`run_app_in`], with or without a Slideshow button as the app's [`Part::BeforeShare`].
+    fn run_with_part(
+        ctx: &egui::Context,
+        w: f32,
+        share: Option<Share>,
+        app: &'static str,
+        dark: bool,
+        events: Vec<egui::Event>,
+        slideshow: bool,
+    ) -> Out {
         let mut got = Out::default();
         let titles = ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Help"];
         let name = "A".repeat(150);
@@ -926,7 +950,7 @@ mod tests {
                         ui.label("x");
                     })),
                     Part::MoreGroup(_) => None,
-                    Part::BeforeShare if app == "slides" => {
+                    Part::BeforeShare if slideshow => {
                         ui.add_space(topbar::GAP);
                         Some(ui.add(crate::ui::plain_button(&look, "\u{25b6} Slideshow").min_size(vec2(0.0, SHARE_H)).exact_height(SHARE_H)))
                     }
@@ -1076,7 +1100,7 @@ mod tests {
     fn editors_bar_lines_up_with_drive() {
         for w in [1440.0, 900.0] {
             let root = Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0));
-            let got = reference(w, root, Some(Share { enabled: true, shared_with: None }), true);
+            let got = reference(w, root, Some(Share { enabled: true, shared_with: None }), true, None);
             let find = |n: &str| got.iter().find(|t| t.0 == n).unwrap_or_else(|| panic!("no {n}: {got:?}")).1;
             let side = f32::from(SIDE);
             let logo = find("bar:logo");
@@ -1093,12 +1117,22 @@ mod tests {
             for dark in [false, true] {
                 let share = Some(Share { enabled: true, shared_with: Some(2) });
                 let base = run_app(w, share, "sheets", dark);
+                // Slides adds its own Slideshow button left of Share (card 129): it is compared
+                // with the same shared header carrying that button; every other piece must match.
+                let with_part = run_with_part(&egui::Context::default(), w, share, "sheets", dark, Vec::new(), true);
                 for app in ["docs", "slides"] {
                     let other = run_app(w, share, app, dark);
+                    let base = if app == "slides" { &with_part } else { &base };
                     for name in shared {
-                        assert_eq!(rect(&base, name), rect(&other, name), "{app} {w} dark={dark}: {name}");
+                        assert_eq!(rect(base, name), rect(&other, name), "{app} {w} dark={dark}: {name}");
                     }
                 }
+                // The button only takes room from the name and search: logo, Share and the
+                // picture stay put.
+                for name in ["bar:logo", "bar:share", "bar:account"] {
+                    assert_eq!(rect(&base, name), rect(&with_part, name), "slideshow moved {name} at {w}");
+                }
+                assert!(rect(&with_part, "bar:search").max.x < rect(&with_part, "header:before_share").min.x, "search left of Slideshow at {w}");
                 let acc = rect(&base, "bar:account");
                 assert_eq!(acc.size(), vec2(crate::account::SIZE, crate::account::SIZE), "{w}");
                 assert!((acc.max.x - w).abs() < 40.0, "{w}: account is rightmost {acc:?}");
@@ -1189,7 +1223,7 @@ mod tests {
     /// The shown name is a plain label: its text starts at the name's left edge in every app.
     #[test]
     fn the_name_text_starts_where_the_name_does() {
-        let t = reference(1280.0, Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), None, false);
+        let t = reference(1280.0, Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), None, false, None);
         let get = |n: &str| t.iter().find(|x| x.0 == n).map(|x| x.1).expect(n);
         assert!((get("header:name_text").min.x - get("header:name").min.x).abs() < 0.5);
     }
