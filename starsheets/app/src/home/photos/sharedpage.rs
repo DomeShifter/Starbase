@@ -4,7 +4,7 @@
 //! opens them looking only). Nothing here touches All photos, People, Places or Moments.
 //! Targets: `shared:folder:<name>`, `shared:photo:<i>`; the states use the Drive page's parts.
 
-use super::albums::{Card, Tab, cards};
+use super::albums::{Card, cards};
 use super::{Got, Hit, PhotoMode, justify};
 use crate::house;
 use crate::store::{Backend, Method};
@@ -38,7 +38,7 @@ pub(super) struct SharedFolder {
 }
 
 #[derive(Default)]
-pub(super) struct Shared {
+pub(crate) struct Shared {
     pub load: Load,
     pub folders: Vec<SharedFolder>,
     pub albums: Vec<Card>,
@@ -268,6 +268,7 @@ fn folder_row(ui: &mut Ui, ctx: &egui::Context, f: &SharedFolder, w: f32) -> boo
 mod tests {
     use super::*;
     use crate::home::Home;
+    use crate::home::photos::albums::Tab;
     use egui_kittest::{Harness, kittest::Queryable};
     use serde_json::json;
 
