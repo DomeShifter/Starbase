@@ -1815,7 +1815,9 @@ async fn gate(
                     }
                     (["sharing" | "star" | "colour"], _) => {
                         let role = a.folder_role(&path);
-                        let Some(id) = a.folder_ids.get(&path).cloned() else { return Err(error(404, "no such folder")) };
+                        // Card 303 1b: a drive I'm not in answers like a folder that doesn't exist.
+                        let hidden = a.in_drive(&path) && role == Role::None;
+                        let Some(id) = a.folder_ids.get(&path).cloned().filter(|_| !hidden) else { return Err(error(404, "no such folder")) };
                         if sub == ["sharing"] && (path == home || (!path.contains('/') && !path.is_empty())) {
                             return Err(error(400, "Share the folders inside it instead."));
                         }
