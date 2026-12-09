@@ -453,17 +453,17 @@ async fn the_hourly_job_purges_every_bin_at_30_days_and_ends_the_shares() {
     let keep_bytes = get(&app, &ip, &format!("/api/notes/{keep}"), &ann).await.bytes;
     shift(&app, "ann", 29 * 86400);
     shift(&app, "bob", 29 * 86400);
-    assert_eq!(notes::purge_all(&app.store), 0, "a clock that jumped pauses one pass");
-    assert_eq!(notes::purge_all(&app.store), 0, "day 29 kept");
+    assert_eq!(notes::purge_all(&app.store).0, 0, "a clock that jumped pauses one pass");
+    assert_eq!(notes::purge_all(&app.store).0, 0, "day 29 kept");
     shift(&app, "ann", 30 * 86400 + 60);
     shift(&app, "bob", 30 * 86400 + 60);
-    assert_eq!(notes::purge_all(&app.store), 2, "both accounts' Bins");
+    assert_eq!(notes::purge_all(&app.store).0, 2, "both accounts' Bins");
     assert_eq!(get(&app, &ip, "/api/notes/bin", &ann).await.json["count"], 0);
     assert_eq!(get(&app, &ip, &format!("/api/notes/{keep}"), &ann).await.bytes, keep_bytes, "the live notebook is untouched");
     assert_eq!(sharing::notebooks_for(&app.store, "bob"), vec![]);
     // A store that can't be read is left alone, never emptied.
     std::fs::write(dir(&app, "ann").join(".bin/bin.json"), "not json").unwrap();
-    assert_eq!(notes::purge_all(&app.store), 0);
+    assert_eq!(notes::purge_all(&app.store).0, 0);
     assert_eq!(std::fs::read_to_string(dir(&app, "ann").join(".bin/bin.json")).unwrap(), "not json");
     for w in ["ann", "bob"] {
         notes::CLOCK_SHIFT.lock().unwrap().retain(|(d, _)| *d != dir(&app, w));

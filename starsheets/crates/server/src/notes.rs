@@ -321,11 +321,13 @@ fn joined(pl: &Place) -> Option<(Index, Vec<String>)> {
 /// rules as the Drive Bin: unrecorded items count from when first seen, a `.purging-` name first
 /// so a crash can't leave a half-deleted item listed, never anything touched in the last minute,
 /// and a clock that jumped forward pauses one pass. Returns whether the clock paused it and the
-/// ids deleted for good (their shares end with them).
-fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<(bool, Vec<String>)> {
+/// ids deleted for good (their shares end with them), and how many binned notes went (step 2b:
+/// [`purge_notes`] on every notebook, live or in this Bin, in the same unpaused pass).
+fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<(bool, Vec<String>, usize)> {
     let now = now_s(&pl.dir);
     let mut changed = false;
     let mut gone = Vec::new();
+    let mut notes_gone = 0;
     let mut present = Vec::new();
     for e in fs::read_dir(&pl.bin)?.flatten() {
         let n = e.file_name().to_string_lossy().into_owned();
@@ -377,10 +379,84 @@ fn purge(pl: &Place, bin: &mut Map<String, Value>) -> io::Result<(bool, Vec<Stri
                 Err(e) => eprintln!("notes bin: couldn't delete {id}: {e}"),
             }
         }
+        // Card 148 step 2b: binned notes inside every notebook (live ones, and ones in this Bin).
+        let mut books: Vec<PathBuf> = files_in(&pl.dir).unwrap_or_default().iter().map(|f| pl.dir.join(f)).collect();
+        books.extend(present.iter().filter(|id| !gone.contains(id)).map(|id| pl.bin.join(format!("{id}.notes"))));
+        for f in books {
+            match purge_notes(pl, &f, now) {
+                Ok(n) => notes_gone += n,
+                Err(e) => eprintln!("notes bin: couldn't clear old notes from a notebook: {e}"),
+            }
+        }
     }
     let _ = changed;
     save_obj(pl, &pl.bin.join(BIN_INDEX), bin)?;
-    Ok((jumped, gone))
+    Ok((jumped, gone, notes_gone))
+}
+
+/// The server's own Bin stamp (`YYYY-MM-DDTHH:MM:SSZ`, as [`own_bin_fields`] and the item ops
+/// write it) in seconds. Anything else (a browser's date, a made-up day) is None: unknown.
+fn stamp_secs(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T' || b[13] != b':' || b[16] != b':' || b[19] != b'Z' {
+        return None;
+    }
+    let n = |a: usize, z: usize| s.get(a..z).filter(|t| t.bytes().all(|c| c.is_ascii_digit())).and_then(|t| t.parse::<i64>().ok());
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let secs_of_day = n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?;
+    // Days since 1970 from a civil date (Howard Hinnant's algorithm, the inverse of `iso`).
+    let yy = if m <= 2 { y - 1 } else { y };
+    let era = yy.div_euclid(400);
+    let yoe = yy - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let secs = (era * 146_097 + doe - 719_468) * 86_400 + secs_of_day;
+    // Round trip: a day or time that doesn't exist (30 February, 25:00) is unknown, not guessed.
+    (format!("{}Z", crate::photos::routes::iso(secs)) == s).then_some(secs)
+}
+
+/// Card 148 step 2b: one notebook loses the notes that have been binned for BIN_DAYS by the
+/// server's own `binned` stamp (never the file's date or the browser's). A binned note with no
+/// stamp, one that can't be read, or one in the future (a clock that was wrong when it was
+/// binned) is stamped now: a full 30 days, never guessed shorter. A notebook written in the last
+/// minute, or that isn't a plain readable notebook, is left as it is this pass. One atomic write
+/// (temp + fsync + rename): a crash leaves the old notebook whole and the next pass tries again.
+/// Returns how many notes went.
+fn purge_notes(pl: &Place, path: &Path, now: i64) -> io::Result<usize> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() {
+        return Ok(0);
+    }
+    let written = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+    if written.is_none_or(|w| w > now - GRACE) {
+        return Ok(0);
+    }
+    let bytes = fs::read(path)?;
+    let Ok(mut book @ Value::Object(_)) = serde_json::from_slice::<Value>(&bytes) else { return Ok(0) };
+    let Some(list) = book.get_mut("notes").and_then(Value::as_array_mut) else { return Ok(0) };
+    let too_old = now - BIN_DAYS * 86400;
+    let stamp = format!("{}Z", crate::photos::routes::iso(now));
+    let before = list.len();
+    let mut restamped = false;
+    list.retain_mut(|n| {
+        if n["state"].as_str() != Some("binned") {
+            return true;
+        }
+        match n["binned"].as_str().and_then(stamp_secs) {
+            Some(t) if t <= now + GRACE => t >= too_old,
+            _ => {
+                n["binned"] = json!(stamp);
+                restamped = true;
+                true
+            }
+        }
+    });
+    let gone = before - list.len();
+    if gone > 0 || restamped {
+        let out = serde_json::to_vec(&book).map_err(io::Error::other)?;
+        write_atomic(&pl.incoming, path, &out)?;
+    }
+    Ok(gone)
 }
 
 /// Deletes one Bin item for good: renamed to `.purging-<id>` first, then removed, then its record.
@@ -605,7 +681,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
             let Some((mut ix, mut files)) = joined(&pl) else { return unavailable() };
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
             match purge(&pl, &mut bin) {
-                Ok((_, gone)) => {
+                Ok((_, gone, _)) => {
                     let _ = sharing::forget_notebooks(store, space, &gone);
                 }
                 Err(_) => return unavailable(),
@@ -661,7 +737,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
         (["bin"], "GET") => {
             let Some(mut bin) = load_bin(&pl) else { return unavailable() };
             let paused = match purge(&pl, &mut bin) {
-                Ok((p, gone)) => {
+                Ok((p, gone, _)) => {
                     let _ = sharing::forget_notebooks(store, space, &gone);
                     p
                 }
@@ -998,10 +1074,11 @@ pub fn is_notes_dir(name: &std::ffi::OsStr) -> bool {
 /// The hourly job: every account's Notes Bin loses what has been there 30 days (the same rules as
 /// the routes' purge). A store that isn't there or can't be read is skipped, never made or
 /// emptied; every folder is checked to be a plain one by `place` before anything is deleted.
-/// Callers hold the store lock. Returns how many notebooks were deleted for good.
-pub fn purge_all(store: &Store) -> usize {
+/// Callers hold the store lock. Returns how many notebooks and how many binned notes (step 2b:
+/// inside every notebook, live, in the Bin or shared with others) were deleted for good.
+pub fn purge_all(store: &Store) -> (usize, usize) {
     let accounts: Vec<String> = if store.spaces { crate::auth::users(store).into_iter().map(|u| u.username).collect() } else { vec![String::new()] };
-    let mut total = 0;
+    let (mut total, mut notes) = (0, 0);
     for who in accounts {
         let home = if store.spaces { store.root.join(&who) } else { store.root.clone() };
         if !fs::symlink_metadata(home.join(DIR)).is_ok_and(|m| m.is_dir()) {
@@ -1013,14 +1090,15 @@ pub fn purge_all(store: &Store) -> usize {
             continue;
         };
         match purge(&pl, &mut bin) {
-            Ok((_, gone)) => {
+            Ok((_, gone, n)) => {
                 total += gone.len();
+                notes += n;
                 let _ = sharing::forget_notebooks(store, &who, &gone);
             }
             Err(e) => eprintln!("notes bin: {who:?}: {e}"),
         }
     }
-    total
+    (total, notes)
 }
 
 /// A removed account's notebooks (live ones and its Notes Bin, with the days they have left)
