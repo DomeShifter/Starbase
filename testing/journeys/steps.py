@@ -84,3 +84,22 @@ def pick_files(s, paths, tries=3):
         except AssertionError as e:
             s.shot(f"upload-try-{i + 1}-failed")
     raise CheckError("file picker never opened after %d tries" % tries)
+
+
+def new_file(s, kind, base):
+    """Make a new file the way a person does since card 293 (steps 7-8): Drive's New popup (`?new=<kind>`, the page an old
+    `?new=1` editor link redirects to), a typed unique name, Create. Returns the new file's id; the caller opens it with
+    `?file=<id>&test`. kind: "sheet" or "doc"."""
+    ext = {"sheet": ".xlsx", "doc": ".docx"}[kind]
+    name = s.unique(base)
+    s.open("drive", path=f"/?new={kind}&test")
+    tg = lambda: s.snapshot("targets") or {}
+    check(s.wait_for(lambda: "new:create" in tg(), secs=20), f"Drive's New popup opened for a {kind}", sorted(tg())[:20])
+    s.click_text("new:name"); s.key("Control+a"); s.pg.keyboard.type(name); time.sleep(0.8)
+    s.click_text("new:create")
+    made = lambda: next((f for f in files(s) if f.get("name") == name + ext), None)
+    check(s.wait_for(made, secs=30), f"Create made {name}{ext} on the server")
+    time.sleep(2)
+    for pg in list(s.ctx.pages):  # Create opens the new file in a new tab: the journey reopens it in its own page
+        if pg is not s.pg: pg.close()
+    return made()["id"]

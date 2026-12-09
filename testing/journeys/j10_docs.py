@@ -1,7 +1,7 @@
-"""J10 smoke: new document, type two paragraphs (real keys), make a heading, wait for save, reopen; text and heading are
+"""J10 smoke: new document (Drive's New popup), type two paragraphs (real keys), make a heading, wait for save, reopen; text and heading are
 back; the mouse wheel moves the page."""
 import time
-from steps import check, typed
+from steps import check, typed, new_file
 from starbase_ui import dig
 
 JOURNEY = {"id": "J10", "app": "Docs", "smoke": True}
@@ -13,7 +13,8 @@ def st(s):
 
 def run(s):
     s.sign_in("ada")
-    s.open("docs", path="/docs/?new=1&test"); time.sleep(2)
+    fid0 = new_file(s, "doc", "J10 doc")  # File > New / old ?new=1 links go through Drive's New popup (card 293)
+    s.open("docs", path=f"/docs/?file={fid0}&test"); time.sleep(2)
     r = (st(s).get("pageRects") or [[400, 100, 600, 800]])[0]
     mid = (r[0] + r[2] / 2, 300)
     s.click_xy(*mid)
