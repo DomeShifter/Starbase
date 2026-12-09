@@ -1660,6 +1660,10 @@ async fn gate(
                     }
                     (["versions", _, "name" | "restore"], "POST") => need(role, Role::Edit)?,
                     ([], "PUT") | (["rename"], "POST") | ([], "DELETE") => need(role, Role::Edit)?,
+                    // Card 148 step 2f: a Kanban card's Bin ops: editors bin and restore; delete forever
+                    // is the owner's (the store also checks it is the caller's own space).
+                    (["kanban", _, "bin" | "restore"], "POST") => need(role, Role::Edit)?,
+                    (["kanban", _, "forget"], "POST") => need(role, Role::Owner)?,
                     (["copy"], "POST") => {
                         need(role, Role::View)?;
                         let parent = store::parent_of(&path);
