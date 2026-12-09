@@ -70,6 +70,7 @@ pub mod raw;
 pub mod routes;
 mod scan_now;
 pub mod shared_albums;
+mod shared_page;
 pub mod sidecar;
 pub mod sidecar_meta;
 pub mod strip;

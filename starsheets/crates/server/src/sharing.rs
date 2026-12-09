@@ -825,6 +825,19 @@ impl Access {
         (folders, files)
     }
 
+    /// What the share on the single file `id` gives me, whatever more I may do as the server's
+    /// owner (card 316 slice 3: the share's role for everyone, as [`Access::given_folder_role`]).
+    pub fn given_file_role(&self, id: &str) -> Role {
+        let me = self.me();
+        self.files.get(id).and_then(|s| s.people.iter().find(|(p, _)| p == me).map(|(_, r)| *r)).unwrap_or(Role::None)
+    }
+
+    /// When the share on a folder (`folder` true) or file id was given to me (None: not recorded).
+    pub fn given_since(&self, folder: bool, key: &str) -> Option<f64> {
+        let me = self.me();
+        if folder { self.folders.get(key) } else { self.files.get(key) }.and_then(|s| s.since.get(me).copied())
+    }
+
     /// What the share on `folder` gives me ("From Bob · Can view"), whatever more I may do as
     /// the server's owner (card 170: a folder shared with me reads and acts as it was given).
     pub fn given_folder_role(&self, folder: &str) -> Role {

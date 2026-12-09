@@ -72,6 +72,13 @@ pub async fn route(
     {
         return Some(r);
     }
+    if p.len() == 2 && p[1] == "shared" {
+        // Everything shared with me, for Photos' Shared with me page (card 316, shared_page.rs).
+        if m != "GET" {
+            return Some(error(405, "use GET"));
+        }
+        return Some(super::shared_page::route(app, q, me).await);
+    }
     if p.len() >= 2 && (p[1] == "people" || p[1] == "faces") {
         return Some(super::people::route(app, m, p, q, me, body).await);
     }
