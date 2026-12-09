@@ -23,7 +23,12 @@ fn no_leak(r: &Got, what: &str) {
 }
 
 fn labels(r: &Got) -> Vec<String> {
-    r.json["crumbs"].as_array().unwrap_or_else(|| panic!("no crumbs: {} {}", r.status, r.json)).iter().map(|c| c["label"].as_str().unwrap().to_string()).collect()
+    r.json["crumbs"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no crumbs: {} {}", r.status, r.json))
+        .iter()
+        .map(|c| c["label"].as_str().unwrap().to_string())
+        .collect()
 }
 
 async fn place(app: &Shared, ip: &str, id: &str, cookie: &str) -> Got {
@@ -57,7 +62,8 @@ async fn place_says_where_a_file_is_in_the_askers_own_words() {
     let beach = upload("ann/Private/Holiday 2026", "Beach.csv").await;
     let day = upload("ann/Private/Holiday 2026/Day1", "Day.csv").await;
     let notes = upload("ann/Private", "Notes.csv").await;
-    let g = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc("ann/Private/Holiday 2026")), &ann, json!({"people": {"bob": "edit"}})).await;
+    let g =
+        post(&app, &ip, &format!("/api/folders/sharing?path={}", enc("ann/Private/Holiday 2026")), &ann, json!({"people": {"bob": "edit"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let g = post(&app, &ip, &format!("/api/files/{notes}/sharing"), &ann, json!({"people": {"bob": "view"}})).await;
     assert_eq!(g.status, 200, "{}", g.json);
