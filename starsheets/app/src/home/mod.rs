@@ -229,18 +229,11 @@ enum Thumb {
     None,
 }
 
-/// The Move to… / Copy to… picker (card #71): what's being moved or copied, and the picker.
+/// The Move to… / Copy to… picker (card #71): what's being moved or copied, and the shared
+/// Move to… flow (design `ui::move_file`, card 310), which the editors' folder icon uses too.
 struct MoveTo {
     items: Vec<Item>,
-    /// Move (true) or copy (false).
-    cut: bool,
-    pick: crate::folderpick::FolderPick,
-    /// "My Drive \u{203a} Budgets": where the items are now.
-    now_in: String,
-    /// The folder they are in now (its full path).
-    current: String,
-    /// The picker's search box.
-    search: String,
+    flow: starbase_design::ui::move_file::MoveFlow,
 }
 
 /// A move that hands things to someone else, waiting for "Move" in the question.

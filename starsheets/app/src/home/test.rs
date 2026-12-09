@@ -66,7 +66,7 @@ impl Home {
             "photoPaste": self.photo_paste_log,
             // The shared "Press Ctrl+V now" card is showing (a menu Paste on http, card 108).
             "pastePromptShown": starbase_clipboard::prompt_shown(),
-            "move_to": self.move_to.as_ref().map(|m| { let mut j = m.pick.snapshot(); j["cut"] = json!(m.cut); j["count"] = json!(m.items.len()); j }),
+            "move_to": self.move_to.as_ref().map(|m| { let mut j = crate::folderpick::snapshot_of(&m.flow.pick); j["cut"] = json!(m.flow.cut); j["error"] = json!(m.flow.error); j["count"] = json!(m.items.len()); j }),
             "clipboard": self.clipboard.as_ref().map(|(items, cut)| json!({ "count": items.len(), "cut": cut })),
             // The music bar (musicbar.rs): null while closed.
             "musicBar": self.music.as_ref().map(|m| m.test_state()),

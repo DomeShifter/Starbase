@@ -154,7 +154,7 @@ fn shortcuts_dialog_is_two_columns_wide_one_narrow_and_closes() {
 }
 
 fn rows() -> Vec<PickRow> {
-    ["Budgets", "Keele MSc", "House"].iter().map(|n| PickRow { name: (*n).into(), current: *n == "Budgets" }).collect()
+    ["Budgets", "Keele MSc", "House"].iter().map(|n| PickRow { name: (*n).into(), current: *n == "Budgets", blocked: None }).collect()
 }
 
 fn pick_harness(w: f32, hgt: f32, look: &'static Look, main_on: bool) -> Harness<'static, (String, Option<PickOut>)> {
@@ -171,6 +171,7 @@ fn pick_harness(w: f32, hgt: f32, look: &'static Look, main_on: bool) -> Harness
                 main: "Move here",
                 main_on,
                 new_folder: true,
+                error: None,
             };
             st.1 = Some(folder_picker(&ui.ctx().clone(), look, &mut st.0, &v, &no_icon));
         },

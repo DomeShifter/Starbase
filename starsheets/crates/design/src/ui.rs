@@ -53,6 +53,9 @@ pub use job_bar::{
 mod dialog_fill_tests;
 pub mod editor_new;
 pub mod folder_browse;
+pub mod move_file;
+#[cfg(test)]
+mod move_file_tests;
 pub mod new_dialog;
 #[cfg(test)]
 mod new_dialog_tests;
