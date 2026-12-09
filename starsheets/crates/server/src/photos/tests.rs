@@ -631,6 +631,8 @@ fn inotify_sees_a_new_picture() {
 mod albums_tests;
 #[path = "counts_tests.rs"]
 mod counts_tests;
+#[path = "shared_page_tests.rs"]
+mod shared_page_tests;
 #[path = "dups_keep_tests.rs"]
 mod dups_keep_tests;
 #[path = "dups_tests.rs"]
