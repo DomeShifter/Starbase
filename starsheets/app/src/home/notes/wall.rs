@@ -1541,18 +1541,18 @@ mod tests {
     fn s6_new_notebook_uses_the_shared_popup_and_creates_once() {
         let mut h = with_popup(listed(vec![]));
         h.get_by_label("New notebook").click();
-        h.run();
+        h.run_steps(3);
         let token = h.state().new_book.as_ref().map(|p| p.token.clone()).expect("the popup is open");
         assert_eq!(h.get_all_by_label("New notebook").count(), 2, "the popup's title beside the empty list's button");
         assert!(h.query_by_label("Save in").is_none() && h.query_by_label("Start from").is_none(), "Name only (card 311, Q3+Q6)");
         h.get_by_label("Create").click();
-        h.run();
+        h.run_steps(3);
         h.get_by_label("Create").click();
-        h.run();
+        h.run_steps(3);
         assert_eq!(created(&h), vec![("Untitled notebook".to_string(), token)], "one create, the popup's token");
         h.state_mut().todo.clear();
         h.state_mut().reply("create", 201, &serde_json::json!({ "id": "nb1" }));
-        h.run();
+        h.run_steps(3);
         assert!(h.state().new_book.is_none(), "made: the popup is gone");
         assert_eq!(h.state().want.as_deref(), Some("nb1"), "and the new notebook opens");
     }
@@ -1563,22 +1563,22 @@ mod tests {
     fn s6_notebook_cancel_makes_nothing_and_a_failure_keeps_the_token() {
         let mut h = with_popup(listed(vec![]));
         h.get_by_label("New notebook").click();
-        h.run();
+        h.run_steps(3);
         h.get_by_label("Cancel").click();
-        h.run();
+        h.run_steps(3);
         assert!(h.state().new_book.is_none() && created(&h).is_empty(), "nothing made");
         h.get_by_label("New notebook").click();
-        h.run();
+        h.run_steps(3);
         h.get_by_label("Create").click();
-        h.run();
+        h.run_steps(3);
         let first = created(&h);
         h.state_mut().todo.clear();
         h.state_mut().reply("create", 403, &serde_json::json!({ "error": "Not allowed." }));
-        h.run();
+        h.run_steps(3);
         assert!(h.state().new_book.is_some(), "kept open");
         h.get_by_label("Not allowed.");
         h.get_by_label("Create").click();
-        h.run();
+        h.run_steps(3);
         assert_eq!(created(&h), first, "the retry reuses the token");
     }
 
@@ -1589,7 +1589,7 @@ mod tests {
         h.get_by_label("No notebooks yet");
         assert!(h.state().todo.is_empty(), "no notebook is made over an empty answer");
         h.get_by_label("New notebook").click();
-        h.run();
+        h.run_steps(3);
         assert!(h.state().new_book.is_some());
     }
 
