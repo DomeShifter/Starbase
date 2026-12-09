@@ -317,9 +317,9 @@ mod tests {
         let _ = h.get_by_label("ALBUMS");
         let _ = h.get_by_label("PHOTOS");
         let t = crate::house::targets(&h.ctx);
-        assert!(t.contains_key("shared:folder:Duplicates test"), "the folder row");
-        assert!(t.contains_key("album-card:Christmas 2025"), "the album card");
-        assert!(t.contains_key("shared:photo:0"), "the photo tile");
+        assert!(t.get("shared:folder:Duplicates test").is_some(), "the folder row");
+        assert!(t.get("album-card:Christmas 2025").is_some(), "the album card");
+        assert!(t.get("shared:photo:0").is_some(), "the photo tile");
         click(&mut h, "shared:photo:0");
         let pm = &h.state().photos;
         assert!(pm.viewer.is_some(), "the tile opens the viewer");
