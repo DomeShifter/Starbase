@@ -265,7 +265,7 @@ async fn the_server_owner_lists_and_finds_nothing_in_a_drive_they_are_not_in() {
     let ann = account(&app, &ip, &boss, "ann").await;
     let id = create(&app, &ip, &ann, "Team").await["id"].as_str().unwrap().to_string();
     let up = send(&app, &ip, "POST", &format!("/api/files?name=Zebrafile.csv&as_is=1&folder=%2B{id}"), &ann, &[], b"quokka,1\n".to_vec()).await;
-    assert_eq!(up.status, 200, "ann uploads into her drive: {}", up.json);
+    assert_eq!(up.status, 201, "ann uploads into her drive: {}", up.json);
     let found = |g: &Got| String::from_utf8_lossy(&g.bytes).contains("Zebrafile") || g.json.to_string().contains(&format!("+{id}"));
     // The member finds it (the search works).
     let hers = get(&app, &ip, "/api/content-search?q=quokka", &ann).await;
