@@ -283,7 +283,7 @@ impl Notes {
         if let Some(destination) = self.hold_leave(&mut exit) {
             return Some(destination);
         }
-        let (op, save_now) = self.to_send(save);
+        let (op, save_now) = self.next_send(save);
         if let Some(op) = op {
             let mut url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
             if let Some(b) = &op.binned {

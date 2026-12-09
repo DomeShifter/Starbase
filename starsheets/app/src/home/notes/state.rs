@@ -643,7 +643,7 @@ impl Notes {
 
     /// What to send this frame (`retry` = "Try again" was clicked): the next queued Bin op first, and
     /// whether a save may go (only once no op is queued or out, never alongside one).
-    pub(super) fn to_send(&mut self, retry: bool) -> (Option<ItemOp>, bool) {
+    pub(super) fn next_send(&mut self, retry: bool) -> (Option<ItemOp>, bool) {
         if retry {
             self.op_held = false;
         }

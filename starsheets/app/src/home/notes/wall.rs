@@ -2000,7 +2000,7 @@ mod tests {
         assert!(n.confirm_close.is_some(), "held: asks, like a failed save");
         // Once the op is answered, leaving goes ahead.
         n.confirm_close = None;
-        let (op, _) = n.to_send(true);
+        let (op, _) = n.next_send(true);
         assert!(op.is_some());
         item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
         let mut exit = Some(Leave::Drive);
@@ -2014,15 +2014,15 @@ mod tests {
         let mut n = bin_book("owner");
         n.dirty = true;
         n.queue_op("b", "bin");
-        let (op, save) = n.to_send(false);
+        let (op, save) = n.next_send(false);
         assert!(op.is_some() && !save, "the op first, no save with it");
-        assert_eq!(n.to_send(false), (None, false), "op out: no save");
+        assert_eq!(n.next_send(false), (None, false), "op out: no save");
         item_answer(&mut n, 0, serde_json::Value::Null);
-        assert_eq!(n.to_send(false), (None, false), "op held: no save");
-        let (op, save) = n.to_send(true);
+        assert_eq!(n.next_send(false), (None, false), "op held: no save");
+        let (op, save) = n.next_send(true);
         assert!(op.is_some() && !save, "Try again resends the op, still no save");
         item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
-        assert_eq!(n.to_send(false), (None, true), "all answered: now the save");
+        assert_eq!(n.next_send(false), (None, true), "all answered: now the save");
     }
 
     /// Done when (data review 3): a restore the server refuses for any reason but 404/409 stays held with
