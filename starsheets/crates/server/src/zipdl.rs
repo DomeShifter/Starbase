@@ -74,10 +74,13 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
     };
     for id in ids {
         let role = acc.file_role(id);
-        if role < sharing::Role::View {
+        // Card 303 sweep: a drive file one is not in is answered as a made-up id (the server
+        // owner's made-up id gets past the role check and is then "no such file").
+        let unseen = role == sharing::Role::None && app.store.path_of(id).ok().flatten().is_some_and(|p| sharing::in_a_drive(&app.store, &p));
+        if role < sharing::Role::View && !(unseen && acc.admin()) {
             return Err(error(403, "You don't have access to that."));
         }
-        let path = acc.file_paths.get(id).ok_or_else(|| error(404, "no such file"))?;
+        let path = acc.file_paths.get(id).filter(|_| !unseen).ok_or_else(|| error(404, "no such file"))?;
         let name = unique(&mut taken, &store::base_of(path));
         add(name, path, strip_for(id, path, role), &mut entries)?;
     }

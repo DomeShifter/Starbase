@@ -85,6 +85,8 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
             (format!("/api/files/{fid}/sharing"), format!("/api/files/{fake}/sharing")),
             (format!("/api/files/{fid}/place"), format!("/api/files/{fake}/place")),
             (format!("/api/files/{fid}/activity"), format!("/api/files/{fake}/activity")),
+            (format!("/api/files/{fid}/picture"), format!("/api/files/{fake}/picture")),
+            (format!("/api/zip?files={fid}"), format!("/api/zip?files={fake}")),
             (format!("/api/drives/{id}"), format!("/api/drives/{fake_drive}")),
             (format!("/api/folders/sharing?path=%2B{id}"), format!("/api/folders/sharing?path=%2B{fake_drive}")),
             (format!("/api/files?folder=%2B{id}%2Fx"), format!("/api/files?folder=%2B{fake_drive}%2Fx")),
@@ -93,6 +95,8 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
             let b = get(&app, &ip, &made_up, cookie).await;
             assert!(!leaks(&a, &id), "{who} sees the drive at {real}: {} {}", a.status, String::from_utf8_lossy(&a.bytes));
             assert_eq!((a.status, &a.bytes), (b.status, &b.bytes), "{who}: {real} answers unlike a made-up id");
+            let heads = |g: &Got| g.headers.iter().filter(|(k, _)| *k != "date").map(|(k, v)| format!("{k}: {v:?}")).collect::<Vec<_>>();
+            assert_eq!(heads(&a), heads(&b), "{who}: {real} sends other headers than a made-up id");
         }
     }
     // Live rooms name nothing for the owner who is not in it (hidepath).

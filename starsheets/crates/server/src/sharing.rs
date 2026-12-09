@@ -1007,6 +1007,22 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
 pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared by adding people to the drive.";
 
 /// Whether `relpath` is inside a shared drive (`+<id>` at the top of a spaces server).
+/// Card 303 sweep: `file` is inside a shared drive that `user` is not in, so every item route must
+/// answer as for an id with no file at all (the server owner included: his rights stop at drives).
+pub fn unseen_drive_file(store: &Store, user: Option<&User>, file: &str) -> bool {
+    store.path_of(file).ok().flatten().is_some_and(|p| in_a_drive(store, &p)) && Access::new(store, true, user).file_role(file) == Role::None
+}
+
+/// An id that names no file, for [`unseen_drive_file`]: `file` backwards (same characters, so
+/// every route reads it as it reads a made-up id), longer if that ever names one.
+pub fn no_file_id(store: &Store, file: &str) -> String {
+    let mut fake: String = file.chars().rev().collect();
+    while store.path_of(&fake).ok().flatten().is_some() || fake == file {
+        fake.push('0');
+    }
+    fake
+}
+
 pub fn in_a_drive(store: &Store, relpath: &str) -> bool {
     store.spaces && crate::drives::is_drive_space(crate::store::space_of(relpath))
 }

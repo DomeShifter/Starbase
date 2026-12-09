@@ -3087,6 +3087,17 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         return send_json(&json!({ "roots": changesource::status() }), 200);
     }
     let me = current_user(&app, &headers);
+    // Card 303 sweep, in one place: reading a file in a shared drive one is not in (the server
+    // owner too) answers exactly as an id with no file does: status, body and headers, every route.
+    let mut p = p;
+    if app.auth && (m == "GET" || m == "HEAD") && p.len() >= 2 && p[0] == "files" {
+        let (id, me2) = (p[1].clone(), me.clone());
+        if let Some(Some(fake)) =
+            blocking(&app, move |a| sharing::unseen_drive_file(&a.store, me2.as_ref(), &id).then(|| sharing::no_file_id(&a.store, &id))).await
+        {
+            p[1] = fake;
+        }
+    }
     // Notes' own store (card 311): never through Drive's routes.
     if p.first().map(String::as_str) == Some("notes") {
         let space = match (&me, app.auth) {
