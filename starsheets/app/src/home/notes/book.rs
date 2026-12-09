@@ -158,19 +158,12 @@ impl Notebook {
         if book.notes.len() > MAX_NOTES {
             return Err(format!("This notebook holds more than {MAX_NOTES} notes."));
         }
-        let taken: std::collections::HashSet<String> = book.notes.iter().map(|n| n.id.clone()).collect();
-        let mut seen = std::collections::HashSet::new();
-        let mut spare = 0usize;
-        for note in &mut book.notes {
-            if note.id.is_empty() || !seen.insert(note.id.clone()) {
-                note.id = loop {
-                    spare += 1;
-                    let id = format!("fixed-{spare}");
-                    if !taken.contains(&id) && !seen.contains(&id) {
-                        break id;
-                    }
-                };
-                seen.insert(note.id.clone());
+        // Card 148 L6: the same rule as the server's (shared), so both agree which note is which.
+        let ids: Vec<&str> = book.notes.iter().map(|n| n.id.as_str()).collect();
+        let fixed = starbase_design::note_ids::repair(&ids);
+        for (note, new) in book.notes.iter_mut().zip(fixed) {
+            if let Some(id) = new {
+                note.id = id;
             }
         }
         Ok(book)

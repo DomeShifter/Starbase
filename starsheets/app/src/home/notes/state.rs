@@ -324,6 +324,18 @@ pub(in crate::home) struct Notes {
     pub(super) op_out: bool,
     /// The server couldn't be reached for the first of `ops`: wait for "Try again".
     pub(super) op_held: bool,
+    /// Card 148 L1: each queued restore's note as it was when restored, to tell whether this tab typed into it since.
+    pub(super) restored_as: Vec<(String, Content)>,
+    /// Card 148 M1: a restore met a delete made in another tab, and text typed here since could not be saved.
+    /// The notebook on screen keeps it (never replaced), stays unsaved and sends no save (its version is stale).
+    pub(super) typed_lost: bool,
+}
+
+/// What a note says (title, text, rows, colour, labels, pinned): what typing can change.
+pub(super) type Content = (String, String, Vec<Item>, Option<String>, Vec<String>, bool);
+
+fn content(n: &Note) -> Content {
+    (n.title.clone(), n.text.clone(), n.items.clone(), n.colour.clone(), n.labels.clone(), n.pinned)
 }
 
 /// One note's Bin op for `api/notes/<notebook>/items/<note>/<what>` (card 148 step 2d).
@@ -339,6 +351,11 @@ pub(super) struct ItemOp {
 
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
 pub(super) const GONE_FOR_GOOD: &str = "That note was deleted for good.";
+
+/// Card 148 M1: a restore met a delete made in another tab since, and what was typed here is not saved
+/// (the tab's version is stale). It stays on screen to copy by hand; nothing claims it was kept.
+pub(super) const TYPED_NOT_SAVED: &str =
+    "This note was deleted again in another tab, so what you typed was not saved. Copy it somewhere safe, then reload the page.";
 
 /// The Bin fields the server owns on each note (mirrors the server's list).
 const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
@@ -565,6 +582,7 @@ impl Notes {
                 match response {
                     Response::Opened(book, version) => {
                         self.newer = book.newer();
+                        self.typed_lost = false;
                         self.book = Some(book);
                         self.version = version;
                         opened = Some(self.id.clone());
@@ -648,7 +666,8 @@ impl Notes {
             self.op_held = false;
         }
         let op = self.next_op();
-        let save = self.dirty && !self.pending && self.save_may_go() && (self.error.is_none() || retry);
+        // M1: never a save from the stale version once typed text met a delete from another tab ("Try again" too).
+        let save = self.dirty && !self.pending && !self.typed_lost && self.save_may_go() && (self.error.is_none() || retry);
         (op, save)
     }
 
@@ -657,6 +676,13 @@ impl Notes {
         let binned = (what == "restore")
             .then(|| self.book.as_ref()?.notes.iter().find(|n| n.id == note)?.extra.get("binned")?.as_str().map(str::to_string))
             .flatten();
+        if what == "restore"
+            && let Some(n) = self.book.as_ref().and_then(|b| b.notes.iter().find(|n| n.id == note))
+        {
+            let was = content(n);
+            self.restored_as.retain(|(id, _)| id != note);
+            self.restored_as.push((note.to_string(), was));
+        }
         self.ops.push(ItemOp { note: note.to_string(), what, binned });
     }
 
@@ -689,6 +715,46 @@ impl Notes {
         }
     }
 
+    /// Card 148 L7: a restore answered 409 (deleted again in another tab). If this tab typed into the note
+    /// since the restore (the note here, or the editor open on it, differs from the note as restored), a copy
+    /// is added as a new note and the editor (if open on it) moves to it, so the text stays on screen. The tab's
+    /// version is stale (the other tab wrote the file), so it is NOT saved (M1, scope cut: the rebase is card
+    /// 176): the notebook is never replaced, stays unsaved (leaving asks "Unsaved notes"), sends no save, and
+    /// says so plainly. True if a copy was made.
+    fn keep_typed(&mut self, id: &str) -> bool {
+        let Some(at) = self.restored_as.iter().position(|(n, _)| n == id) else { return false };
+        let (_, was) = self.restored_as.remove(at);
+        let typed_in_editor = self
+            .editor
+            .as_ref()
+            .filter(|e| e.id == id)
+            .is_some_and(|e| (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned) != was);
+        let Some(book) = &mut self.book else { return false };
+        let Some(local) = book.notes.iter().find(|n| n.id == id) else { return false };
+        if content(local) == was && !typed_in_editor {
+            return false;
+        }
+        let mut copy = local.clone();
+        copy.id = new_id();
+        copy.state = State::Active;
+        for k in BIN_FIELDS {
+            copy.extra.remove(k);
+        }
+        copy.created = now();
+        copy.modified = copy.created.clone();
+        if let Some(e) = self.editor.as_mut().filter(|e| e.id == id) {
+            // What is typed in the open editor goes into the copy now, so the save carries it.
+            (copy.title, copy.text, copy.items, copy.colour, copy.labels, copy.pinned) =
+                (e.title.clone(), e.text.clone(), e.items.clone(), e.colour.clone(), e.labels.clone(), e.pinned);
+            e.id = copy.id.clone();
+        }
+        book.notes.push(copy);
+        self.dirty = true;
+        self.typed_lost = true;
+        self.error = Some(TYPED_NOT_SAVED.into());
+        true
+    }
+
     /// The server answered the first queued op.
     fn took_op(&mut self, status: u16, v: &serde_json::Value) {
         self.op_out = false;
@@ -702,6 +768,9 @@ impl Notes {
             return;
         }
         let op = self.ops.remove(0);
+        if op.what == "restore" && matches!(status, 200 | 404) {
+            self.restored_as.retain(|(n, _)| *n != op.note);
+        }
         match status {
             200 => {
                 // Take the op's version only if it started from ours: else someone saved meanwhile
@@ -734,8 +803,12 @@ impl Notes {
             }
             409 => {
                 // Deleted again since (another tab): the answer carries the note, so it shows binned again here.
+                // Card 148 L7: what was typed into it here since the restore would be dropped by the next
+                // save (a binned note stays as stored), so it is kept as a new note first.
+                let kept = op.what == "restore" && self.keep_typed(&op.note);
                 self.take_note(&op.note, v);
-                self.said = Some(v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
+                // M1: if typed text met the delete, the plain "not saved" message is in the error bar instead.
+                self.said = (!kept).then(|| v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
             }
             _ => {
                 // Any other failure: nothing changed on the server, but the screen already shows the op done.
