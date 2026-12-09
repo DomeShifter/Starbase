@@ -74,7 +74,7 @@ def check(browser):
         s.click_text("notes:nav:bin")
         assert s.wait_for(lambda: title in titles())
         s.click_text(f"notes:card:{titles().index(title)}:forever")
-        s.click_text("Delete forever")
+        s.click_text("notes:confirm:ok")  # the dialog's own button: "Delete forever" is also the card's label
         assert s.wait_for(lambda: settled() and stored(title) is None), f"forget op: {stored(title)}"
 
         # Smoke: click into the main content, type, wheel-scroll (each asserted).
