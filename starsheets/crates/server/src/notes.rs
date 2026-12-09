@@ -959,6 +959,17 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                             out = n.clone();
                         }
                         _ if state != "binned" => return bad(409, "That isn't in the Bin any more."),
+                        // A queued restore names the binned time it saw: binned again since (another tab)
+                        // is a different delete, so this restore must not bring it back. The answer carries
+                        // the note so the app shows it binned again.
+                        "restore" if q.get("binned").is_some_and(|b| list[i]["binned"].as_str() != Some(b.as_str())) => {
+                            return Answer {
+                                code: 409,
+                                json: json!({ "error": "That note was deleted again since. Nothing has been changed.", "note": list[i] }),
+                                bytes: None,
+                                etag: None,
+                            };
+                        }
                         "restore" => {
                             let n = &mut list[i];
                             let back = if n["from_state"].as_str() == Some("archived") { "archived" } else { "active" };

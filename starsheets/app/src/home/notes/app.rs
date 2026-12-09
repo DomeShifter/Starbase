@@ -280,36 +280,19 @@ impl Notes {
         self.labels_ui(&ctx);
         self.naming_ui(&ctx);
 
-        if self.dirty
-            && let Some(destination) = exit.take()
-        {
-            if self.error.is_none() {
-                self.leave_after_save = Some(destination);
-            } else {
-                self.confirm_close = Some(destination);
+        if let Some(destination) = self.hold_leave(&mut exit) {
+            return Some(destination);
+        }
+        let (op, save_now) = self.to_send(save);
+        if let Some(op) = op {
+            let mut url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
+            if let Some(b) = &op.binned {
+                url.push_str(&format!("?binned={}", enc(b)));
             }
-        }
-        if !self.pending
-            && let Some(destination) = self.leave_after_save.take()
-        {
-            if !self.dirty {
-                return Some(destination);
-            }
-            if self.error.is_some() {
-                self.confirm_close = Some(destination);
-            } else {
-                self.leave_after_save = Some(destination);
-            }
-        }
-        if save {
-            self.op_held = false;
-        }
-        if self.dirty && !self.pending && !self.op_out && (self.error.is_none() || save) {
-            self.save(&ctx);
-        }
-        if let Some(op) = self.next_op() {
-            let url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
             self.call(&ctx, "item", Method::Post, url, None);
+        }
+        if save_now {
+            self.save(&ctx);
         }
         if let Some(destination) = self.confirm_close.clone() {
             let (mut close, mut keep) = (false, false);

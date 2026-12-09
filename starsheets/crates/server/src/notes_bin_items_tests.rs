@@ -305,6 +305,30 @@ async fn an_archived_note_restores_archived() {
 }
 
 #[tokio::test]
+async fn a_restore_queued_before_a_second_delete_does_not_undo_it() {
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"}]}"#).await;
+    assert_eq!(op(&app, &ip, &id, "a", "bin", &ann).await.status, 200);
+    let seen = note(&app, &ip, &id, &ann, "a").await["binned"].as_str().unwrap().to_string();
+    // Another tab restores it and, a minute later, deletes it again; this tab's queued restore still names the first delete.
+    assert_eq!(op(&app, &ip, &id, "a", "restore", &ann).await.status, 200);
+    let d = dir(&app, "ann");
+    notes::CLOCK_SHIFT.lock().unwrap().push((d.clone(), 60));
+    assert_eq!(op(&app, &ip, &id, "a", "bin", &ann).await.status, 200);
+    notes::CLOCK_SHIFT.lock().unwrap().retain(|(x, _)| *x != d);
+    let again = note(&app, &ip, &id, &ann, "a").await["binned"].as_str().unwrap().to_string();
+    assert_ne!(again, seen);
+    let late = send(&app, &ip, "POST", &format!("/api/notes/{id}/items/a/restore?binned={}", seen.replace(':', "%3A")), &ann, &[], vec![]).await;
+    assert_eq!(late.status, 409, "{:?}", late.json);
+    assert_eq!(late.json["note"]["state"], "binned");
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await["state"], "binned");
+    // A restore naming the current delete brings it back.
+    let now = send(&app, &ip, "POST", &format!("/api/notes/{id}/items/a/restore?binned={}", again.replace(':', "%3A")), &ann, &[], vec![]).await;
+    assert_eq!(now.status, 200, "{:?}", now.json);
+}
+
+#[tokio::test]
 async fn two_tabs_restore_the_same_note_once() {
     let (app, ip, ann, _bob) = two().await;
     let id = notebook(&app, &ip, &ann, "Work").await;

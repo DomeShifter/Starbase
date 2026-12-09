@@ -332,6 +332,9 @@ pub(super) struct ItemOp {
     pub note: String,
     /// "bin", "restore" or "forget".
     pub what: &'static str,
+    /// A restore names the server's `binned` time of the delete it undoes: if the note was binned
+    /// again since (another tab), the server answers 409 instead of undoing that later delete.
+    pub binned: Option<String>,
 }
 
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
@@ -588,19 +591,73 @@ impl Notes {
     /// The notebook the list chose, once nothing typed here is unsaved or in flight (the same rule as leaving by the side menu).
     /// Dropped if the save failed: the person is looking at that error and did not ask for the switch any more.
     pub(super) fn take_open(&mut self) -> Option<ShelfRow> {
-        if self.pending_open.is_some() && self.dirty && self.error.is_some() {
+        if self.pending_open.is_some() && self.unsent() && self.error.is_some() {
             self.pending_open = None;
             return None;
         }
-        if self.dirty || self.pending || self.op_out || (!self.ops.is_empty() && !self.op_held) {
+        if self.unsent() || self.pending {
             return None;
         }
         self.pending_open.take()
     }
 
+    /// Something here the server hasn't taken yet: typing, or a Bin op queued, out or held for "Try again".
+    /// Switching notebook or leaving the app waits for it (or asks), as for unsaved typing.
+    pub(super) fn unsent(&self) -> bool {
+        self.dirty || self.op_out || !self.ops.is_empty()
+    }
+
+    /// A save goes only once every queued Bin op is answered: ops first, so a save never runs ahead
+    /// of (or crosses) a delete or restore the person did before typing more.
+    pub(super) fn save_may_go(&self) -> bool {
+        !self.op_out && self.ops.is_empty()
+    }
+
+    /// Leaving the app (`exit`, taken here): at once if nothing is unsent; else after the save and the
+    /// Bin ops are answered, or the "Unsaved notes" question if one of them failed.
+    pub(super) fn hold_leave(&mut self, exit: &mut Option<Leave>) -> Option<Leave> {
+        if self.unsent()
+            && let Some(destination) = exit.take()
+        {
+            if self.error.is_none() {
+                self.leave_after_save = Some(destination);
+            } else {
+                self.confirm_close = Some(destination);
+            }
+        }
+        if !self.pending
+            && !self.op_out
+            && let Some(destination) = self.leave_after_save.take()
+        {
+            if !self.unsent() {
+                return Some(destination);
+            }
+            if self.error.is_some() {
+                self.confirm_close = Some(destination);
+            } else {
+                self.leave_after_save = Some(destination);
+            }
+        }
+        None
+    }
+
+    /// What to send this frame (`retry` = "Try again" was clicked): the next queued Bin op first, and
+    /// whether a save may go (only once no op is queued or out, never alongside one).
+    pub(super) fn to_send(&mut self, retry: bool) -> (Option<ItemOp>, bool) {
+        if retry {
+            self.op_held = false;
+        }
+        let op = self.next_op();
+        let save = self.dirty && !self.pending && self.save_may_go() && (self.error.is_none() || retry);
+        (op, save)
+    }
+
     /// Queues one note's Bin op (the screens already changed the note here; the server's answer settles it).
     pub(super) fn queue_op(&mut self, note: &str, what: &'static str) {
-        self.ops.push(ItemOp { note: note.to_string(), what });
+        let binned = (what == "restore")
+            .then(|| self.book.as_ref()?.notes.iter().find(|n| n.id == note)?.extra.get("binned")?.as_str().map(str::to_string))
+            .flatten();
+        self.ops.push(ItemOp { note: note.to_string(), what, binned });
     }
 
     /// The op to send now, if any: one at a time, never while a save is in flight (each answer names the
@@ -612,6 +669,24 @@ impl Notes {
         let op = self.ops.first().cloned()?;
         self.op_out = true;
         Some(op)
+    }
+
+    /// Takes the note's state and Bin fields from an op's answer, if it carries the note.
+    fn take_note(&mut self, id: &str, v: &serde_json::Value) {
+        if let Some(book) = &mut self.book
+            && let Some(srv) = v["note"].as_object()
+            && let Some(n) = book.notes.iter_mut().find(|n| n.id == id)
+        {
+            if let Some(state) = srv.get("state").cloned().and_then(|s| serde_json::from_value(s).ok()) {
+                n.state = state;
+            }
+            for k in BIN_FIELDS {
+                match srv.get(k) {
+                    Some(x) => n.extra.insert(k.into(), x.clone()),
+                    None => n.extra.remove(k),
+                };
+            }
+        }
     }
 
     /// The server answered the first queued op.
@@ -636,19 +711,14 @@ impl Notes {
                 {
                     self.version = e.to_string();
                 }
-                if let Some(book) = &mut self.book
-                    && let Some(srv) = v["note"].as_object()
-                    && let Some(n) = book.notes.iter_mut().find(|n| n.id == op.note)
+                self.take_note(&op.note, v);
+                // A restore queued after this delete undoes exactly this delete: name the server's time for it.
+                if op.what == "bin"
+                    && let Some(t) = v["note"]["binned"].as_str()
+                    && let Some(next) = self.ops.iter_mut().find(|o| o.note == op.note && o.what != "forget")
+                    && next.what == "restore"
                 {
-                    if let Some(state) = srv.get("state").cloned().and_then(|s| serde_json::from_value(s).ok()) {
-                        n.state = state;
-                    }
-                    for k in BIN_FIELDS {
-                        match srv.get(k) {
-                            Some(x) => n.extra.insert(k.into(), x.clone()),
-                            None => n.extra.remove(k),
-                        };
-                    }
+                    next.binned = Some(t.to_string());
                 }
                 if self.error.as_deref() == Some(UNREACHABLE) {
                     self.error = None;
@@ -662,8 +732,18 @@ impl Notes {
                 }
                 self.said = Some(v["error"].as_str().unwrap_or(GONE_FOR_GOOD).to_string());
             }
-            409 => self.said = Some(v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string()),
-            _ => self.error = Some(v["error"].as_str().map(str::to_string).unwrap_or_else(|| "That didn't work. Nothing has been changed.".into())),
+            409 => {
+                // Deleted again since (another tab): the answer carries the note, so it shows binned again here.
+                self.take_note(&op.note, v);
+                self.said = Some(v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
+            }
+            _ => {
+                // Any other failure: nothing changed on the server, but the screen already shows the op done.
+                // Keep it first in the queue and wait for "Try again", never drop it silently.
+                self.error = Some(v["error"].as_str().map(str::to_string).unwrap_or_else(|| "That didn't work. Nothing has been changed.".into()));
+                self.ops.insert(0, op);
+                self.op_held = true;
+            }
         }
     }
 }

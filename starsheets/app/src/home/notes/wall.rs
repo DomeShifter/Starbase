@@ -1886,12 +1886,12 @@ mod tests {
         h.get_by_label("Restore").click();
         h.run();
         let mut n = h.into_state();
-        assert_eq!(n.ops, vec![ItemOp { note: "a".into(), what: "restore" }]);
+        assert_eq!(n.ops, vec![ItemOp { note: "a".into(), what: "restore", binned: Some("2026-12-01T00:00:00Z".into()) }]);
         assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Archived, "back where it came from, at once");
         n.pending = true;
         assert_eq!(n.next_op(), None, "never while a save is in flight");
         n.pending = false;
-        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore" }));
+        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore", binned: Some("2026-12-01T00:00:00Z".into()) }));
         assert_eq!(n.next_op(), None, "one at a time");
         item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "a", "state": "archived" } }));
         assert!(n.ops.is_empty() && !n.op_out && n.version == "v2", "the op's version is taken: {}", n.version);
@@ -1919,12 +1919,15 @@ mod tests {
         h.get_by_label("Move to bin").click();
         h.run();
         let n = h.into_state();
-        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin" }]);
+        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin", binned: None }]);
         assert_eq!(n.undo.as_deref(), Some("b"), "Undo is offered");
         let gone = answer(Sure::Forever("a".into()), "Delete forever");
-        assert_eq!(gone.ops, vec![ItemOp { note: "a".into(), what: "forget" }]);
+        assert_eq!(gone.ops, vec![ItemOp { note: "a".into(), what: "forget", binned: None }]);
         let emptied = answer(Sure::EmptyBin, "Empty bin");
-        assert_eq!(emptied.ops, vec![ItemOp { note: "a".into(), what: "forget" }, ItemOp { note: "b".into(), what: "forget" }]);
+        assert_eq!(
+            emptied.ops,
+            vec![ItemOp { note: "a".into(), what: "forget", binned: None }, ItemOp { note: "b".into(), what: "forget", binned: None }]
+        );
         // Someone the notebook is shared with (Can edit) can't delete forever: nothing is removed or sent.
         let mut n = bin_book("edit");
         n.confirm = Some(Sure::Forever("a".into()));
@@ -1945,7 +1948,7 @@ mod tests {
         n.queue_op("b", "bin");
         assert!(n.next_op().is_some());
         item_answer(&mut n, 0, serde_json::Value::Null);
-        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin" }], "kept");
+        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin", binned: None }], "kept");
         assert!(n.op_held && n.next_op().is_none(), "held until Try again");
         assert_eq!(n.error.as_deref(), Some(super::super::state::UNREACHABLE));
         let mut h = body_of(n);
@@ -1954,7 +1957,7 @@ mod tests {
         let mut n = h.into_state();
         assert!(n.retry, "Try again was clicked");
         n.op_held = false; // what the browser side does with `retry`
-        assert_eq!(n.next_op(), Some(ItemOp { note: "b".into(), what: "bin" }));
+        assert_eq!(n.next_op(), Some(ItemOp { note: "b".into(), what: "bin", binned: None }));
         item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
         assert!(n.ops.is_empty() && n.error.is_none() && n.version == "v2");
     }
@@ -1974,5 +1977,90 @@ mod tests {
         assert!(n.next_op().is_some());
         item_answer(&mut n, 404, serde_json::json!({ "error": "That note was deleted for good." }));
         assert!(n.said.is_none() && n.error.is_none());
+    }
+
+    /// Done when (data review 1): a Bin op queued, out or held for "Try again" stops switching notebook
+    /// and leaving the app, exactly as unsaved typing does (it is never lost by walking away).
+    #[test]
+    fn card148_unsent_bin_ops_block_switching_notebook_and_leaving() {
+        let mut n = bin_book("owner");
+        n.queue_op("b", "bin");
+        n.pending_open = n.shelf.row("f1").cloned();
+        assert!(n.take_open().is_none(), "queued: waits");
+        let mut exit = Some(Leave::Drive);
+        assert!(n.hold_leave(&mut exit).is_none() && exit.is_none(), "queued: leaving waits");
+        assert!(n.next_op().is_some());
+        item_answer(&mut n, 0, serde_json::Value::Null);
+        assert!(n.op_held && !n.dirty);
+        n.pending_open = n.shelf.row("f1").cloned();
+        assert!(n.take_open().is_none(), "held for Try again: no switch");
+        n.leave_after_save = None;
+        let mut exit = Some(Leave::Drive);
+        assert!(n.hold_leave(&mut exit).is_none() && exit.is_none(), "held: no leaving");
+        assert!(n.confirm_close.is_some(), "held: asks, like a failed save");
+        // Once the op is answered, leaving goes ahead.
+        n.confirm_close = None;
+        let (op, _) = n.to_send(true);
+        assert!(op.is_some());
+        item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
+        let mut exit = Some(Leave::Drive);
+        assert!(n.hold_leave(&mut exit).is_none() && exit.is_some(), "nothing unsent: the exit goes ahead at once");
+    }
+
+    /// Done when (data review 2): queued Bin ops are sent before any save, and no save goes while an op
+    /// is queued, out or held.
+    #[test]
+    fn card148_bin_ops_go_before_a_save_and_never_alongside_one() {
+        let mut n = bin_book("owner");
+        n.dirty = true;
+        n.queue_op("b", "bin");
+        let (op, save) = n.to_send(false);
+        assert!(op.is_some() && !save, "the op first, no save with it");
+        assert_eq!(n.to_send(false), (None, false), "op out: no save");
+        item_answer(&mut n, 0, serde_json::Value::Null);
+        assert_eq!(n.to_send(false), (None, false), "op held: no save");
+        let (op, save) = n.to_send(true);
+        assert!(op.is_some() && !save, "Try again resends the op, still no save");
+        item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
+        assert_eq!(n.to_send(false), (None, true), "all answered: now the save");
+    }
+
+    /// Done when (data review 3): a restore the server refuses for any reason but 404/409 stays held with
+    /// the error and "Try again", never dropped while the screen shows the note restored.
+    #[test]
+    fn card148_a_failed_restore_stays_held_with_try_again() {
+        let mut n = bin_book("owner");
+        assert!(n.book.as_mut().unwrap().restore("a", "t3"));
+        n.queue_op("a", "restore");
+        assert!(n.next_op().is_some());
+        item_answer(&mut n, 500, serde_json::json!({ "error": "The server's disk is full." }));
+        assert_eq!(n.ops.len(), 1, "kept");
+        assert!(n.op_held && n.next_op().is_none(), "held until Try again");
+        assert_eq!(n.error.as_deref(), Some("The server's disk is full."));
+        let h = body_of(n);
+        let _ = h.get_by_label("Try again");
+    }
+
+    /// Done when (data review 4): a restore names the delete it undoes; a 409 "deleted again since" shows the
+    /// note binned again, and a restore queued behind an unanswered delete takes that delete's server time.
+    #[test]
+    fn card148_a_restore_names_the_delete_it_undoes() {
+        let mut n = bin_book("owner");
+        n.queue_op("b", "bin");
+        n.queue_op("b", "restore");
+        assert_eq!(n.ops[1].binned, None, "the delete isn't answered yet");
+        assert!(n.next_op().is_some());
+        item_answer(
+            &mut n,
+            200,
+            serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned", "binned": "2026-12-09T10:00:00Z" } }),
+        );
+        assert_eq!(n.ops[0].binned.as_deref(), Some("2026-12-09T10:00:00Z"));
+        assert!(n.next_op().is_some());
+        let again = serde_json::json!({ "error": "That note was deleted again since. Nothing has been changed.", "note": { "id": "b", "state": "binned", "binned": "2026-12-09T11:00:00Z" } });
+        item_answer(&mut n, 409, again);
+        let b = n.book.as_ref().unwrap().get("b").unwrap();
+        assert!(b.state == State::Binned && b.extra["binned"] == "2026-12-09T11:00:00Z", "{b:?}");
+        assert!(n.ops.is_empty());
     }
 }
