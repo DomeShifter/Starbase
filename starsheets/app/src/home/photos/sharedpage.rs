@@ -251,7 +251,7 @@ impl PhotoMode {
 fn folder_row(ui: &mut Ui, ctx: &egui::Context, f: &SharedFolder, w: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 52.0), Sense::click());
     let p = ui.painter_at(rect);
-    p.rect_filled(rect, 12, if resp.hovered() { theme::hover() } else { egui::Color32::from_gray(0x30) });
+    p.rect_filled(rect, 12, if resp.hovered() { theme::hover() } else { theme::card() });
     if let Some(i) = crate::icons::icon_in("folder_shared", theme::text()) {
         i.paint_at(ui, Rect::from_center_size(rect.left_center() + vec2(24.0, 0.0), vec2(22.0, 22.0)));
     }
