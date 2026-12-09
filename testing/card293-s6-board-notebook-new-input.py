@@ -3,11 +3,11 @@ popup; Cancel makes nothing, Create makes exactly one; plus the smoke part (clic
 wheel-scroll, each asserted). Run via the kit:
   ~/.claude/tools/starbase-browser-kit run b293s6 testing/card293-s6-board-notebook-new-input.py
 Exit 1 on any FAIL; a target that cannot be found exits 3 (INVALID, the test is broken)."""
-import json, sys, time
+import json, os, sys, time
 from starbase_browser import session
 
 FAILS = []
-BR = sys.argv[sys.argv.index("--browser") + 1] if "--browser" in sys.argv else "chromium"
+BR = sys.argv[sys.argv.index("--browser") + 1] if "--browser" in sys.argv else (os.environ.get("SBK_BROWSER") or "chromium")
 
 
 def check(ok, what):
@@ -121,7 +121,7 @@ def notes_book(s, stem):
 
 
 def main():
-    with session(BR) as s:
+    with session(browser=BR) as s:
         stamp = time.strftime("%H%M%S")
         r = s.ctx.request.post(s.base + f"/api/folders?name=b293s6-{BR}-{stamp}")
         if not r.ok:
