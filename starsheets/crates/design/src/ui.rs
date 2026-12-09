@@ -2138,7 +2138,7 @@ mod tests {
                         }),
                     })
                     .collect();
-                outs.push(overflow_toolbar(ui, &Look::LIGHT, "t", 0.0, None, &mut items));
+                outs.push(overflow_toolbar(ui, &Look::LIGHT, "t", 0.0, &mut items));
             });
             out.textures_delta.clear();
         }
