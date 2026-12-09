@@ -39,6 +39,7 @@ pub(crate) mod scan;
 mod scrub;
 pub(super) mod search;
 mod share;
+mod sharedpage;
 pub(super) mod shell;
 #[cfg(test)]
 mod smooth_tests;
@@ -319,6 +320,8 @@ pub(super) enum Got {
     Error(String),
     /// The album or place list (albums.rs), and one opened.
     Cards(albums::Tab, Json),
+    /// The Shared with me page's answer (sharedpage.rs): the reply or why it failed.
+    Shared(Result<Json, String>),
     /// A People read tagged with the change count when it was sent (people_instant.rs): dropped
     /// if a change came after it.
     PeopleRead(u32, Box<Got>),
@@ -572,6 +575,8 @@ pub(super) struct PhotoMode {
     pub editor: Option<super::photo_edit::Editor>,
     /// Albums and Places beside the grid (albums.rs).
     pub alb: albums::Albums,
+    /// The Shared with me page (sharedpage.rs).
+    pub shared: sharedpage::Shared,
     /// Places as a world map (map.rs).
     pub(super) map: map::PlacesMap,
     /// The Duplicates tab (dups.rs).
@@ -684,6 +689,7 @@ impl Default for PhotoMode {
             tile_heights: Default::default(),
             editor: None,
             alb: albums::Albums::default(),
+            shared: Default::default(),
             map: map::PlacesMap::default(),
             dups: dups::Dups::default(),
             pick: pick::Pick::default(),
@@ -1114,6 +1120,7 @@ impl PhotoMode {
                         self.open_linked(ctx, store);
                     }
                 }
+                Got::Shared(r) => self.take_shared(r),
                 Got::Map(v) => self.map.take(&v),
                 Got::FacePage(p, g, n, v) => self.take_face_page(&p, g, n, v.as_ref()),
                 Got::PersonPics(id, v) => {
@@ -1661,6 +1668,7 @@ impl PhotoMode {
             albums::Tab::People => self.people_ui(ui, store),
             albums::Tab::Duplicates => self.dups_ui(ui, store, folder),
             albums::Tab::Locked => self.locked_ui(ui, store),
+            albums::Tab::Shared => self.shared_ui(ui, store),
             _ => self.cards_ui(ui, store),
         }
     }
@@ -2104,8 +2112,10 @@ impl PhotoMode {
                 albums::Tab::Events if self.alb.open.is_none() => Some("Moments"),
                 albums::Tab::People => Some("People"),
                 albums::Tab::Duplicates => Some("Duplicates"),
+                albums::Tab::Shared => Some("Shared with me"),
                 _ => None,
             },
+            "shared": self.shared_state(),
             "pasteKeys": self.paste_keys,
             "canPaste": self.can_paste,
             "shown": shown,
