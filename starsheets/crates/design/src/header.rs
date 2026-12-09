@@ -585,8 +585,9 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
             faces(ui, n, look);
         }
     }
-    let before = ui.scope(|ui| draw(ui, Part::BeforeShare)).response.rect;
-    out.at("header:before_share", before);
+    // The button's own rect (the scope also holds the gap and spans the row's height).
+    let before = ui.scope(|ui| draw(ui, Part::BeforeShare));
+    out.at("header:before_share", before.inner.map_or(before.response.rect, |r| r.rect));
     if bar.search {
         ui.add_space(topbar::GAP);
         let wide = headerfit::search_wide(window);
@@ -946,7 +947,12 @@ mod tests {
             let (before, share) = (rect(&out, "header:before_share"), rect(&out, "bar:share"));
             assert!(before.width() > 30.0, "Slideshow drew at {w}");
             assert!(before.max.x <= share.min.x + 0.5 && share.min.x - before.max.x < 16.0, "Slideshow just left of Share at {w}");
-            assert!((before.height() - share.height()).abs() <= 1.0, "same height as Share at {w}");
+            assert!(
+                (before.height() - share.height()).abs() <= 1.0,
+                "same height as Share at {w}: Slideshow {} vs Share {}",
+                before.height(),
+                share.height()
+            );
         }
     }
 
