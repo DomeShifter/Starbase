@@ -37,6 +37,7 @@ mod grammar;
 mod guard;
 mod hidepath;
 mod imports;
+mod kanbanbin;
 mod linkpreview;
 mod listcache;
 mod live;
@@ -5843,6 +5844,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod kanbanbin_route_tests;
 #[cfg(test)]
 mod notes_bin_items_tests;
 #[cfg(test)]
