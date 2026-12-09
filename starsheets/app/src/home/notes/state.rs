@@ -340,6 +340,9 @@ pub(super) struct ItemOp {
 /// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
 pub(super) const GONE_FOR_GOOD: &str = "That note was deleted for good.";
 
+/// A restore met a delete made in another tab since, and what was typed here is kept (card 148 L7).
+pub(super) const KEPT_AS_NEW: &str = "That note was deleted again in another tab. What you typed is kept as a new note.";
+
 /// The Bin fields the server owns on each note (mirrors the server's list).
 const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
 
@@ -689,6 +692,38 @@ impl Notes {
         }
     }
 
+    /// Card 148 L7: a restore answered 409 (deleted again in another tab). If the note here differs from
+    /// the stored one (typed into since the restore) or is open in the editor, a copy of it is added as a
+    /// new note, the editor (if open on it) moves to the copy, and the notebook is saved. True if kept.
+    fn keep_typed(&mut self, id: &str, v: &serde_json::Value) -> bool {
+        let editing = self.editor.as_ref().is_some_and(|e| e.id == id);
+        let Some(book) = &mut self.book else { return false };
+        let Some(local) = book.notes.iter().find(|n| n.id == id) else { return false };
+        let stored: Option<Note> = serde_json::from_value(v["note"].clone()).ok();
+        let same = stored.is_some_and(|s| {
+            (&s.title, &s.text, &s.items, &s.colour, &s.labels, s.pinned)
+                == (&local.title, &local.text, &local.items, &local.colour, &local.labels, local.pinned)
+        });
+        if same && !editing {
+            return false;
+        }
+        let mut copy = local.clone();
+        copy.id = new_id();
+        copy.state = State::Active;
+        for k in BIN_FIELDS {
+            copy.extra.remove(k);
+        }
+        copy.created = now();
+        copy.modified = copy.created.clone();
+        let new = copy.id.clone();
+        book.notes.push(copy);
+        if let Some(e) = self.editor.as_mut().filter(|e| e.id == id) {
+            e.id = new;
+        }
+        self.dirty = true;
+        true
+    }
+
     /// The server answered the first queued op.
     fn took_op(&mut self, status: u16, v: &serde_json::Value) {
         self.op_out = false;
@@ -734,8 +769,12 @@ impl Notes {
             }
             409 => {
                 // Deleted again since (another tab): the answer carries the note, so it shows binned again here.
+                // Card 148 L7: what was typed into it here since the restore would be dropped by the next
+                // save (a binned note stays as stored), so it is kept as a new note first.
+                let kept = op.what == "restore" && self.keep_typed(&op.note, v);
                 self.take_note(&op.note, v);
-                self.said = Some(v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string());
+                self.said =
+                    Some(if kept { KEPT_AS_NEW.to_string() } else { v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string() });
             }
             _ => {
                 // Any other failure: nothing changed on the server, but the screen already shows the op done.
