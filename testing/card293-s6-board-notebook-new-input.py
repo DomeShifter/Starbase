@@ -121,14 +121,13 @@ def notes_book(s, stem):
 
 
 def main():
-    with session() as s:
-        with s.setup():
-            stamp = time.strftime("%H%M%S")
-            r = s.ctx.request.post(s.base + f"/api/folders?name=b293s6-{BR}-{stamp}")
-            if not r.ok:
-                print("INVALID: cannot seed folder", r.status)
-                raise SystemExit(3)
-            folder = r.json().get("path") or f"b293s6-{BR}-{stamp}"
+    with session(BR) as s:
+        stamp = time.strftime("%H%M%S")
+        r = s.ctx.request.post(s.base + f"/api/folders?name=b293s6-{BR}-{stamp}")
+        if not r.ok:
+            print("INVALID: cannot seed folder", r.status)
+            raise SystemExit(3)
+        folder = r.json().get("path") or f"b293s6-{BR}-{stamp}"
         print(f"SBK browser: {BR}", flush=True)
         drive_board(s, folder, f"Board {BR} {stamp}")
         notes_book(s, f"Book {BR} {stamp}")
