@@ -102,4 +102,5 @@ def new_file(s, kind, base):
     time.sleep(2)
     for pg in list(s.ctx.pages):  # Create opens the new file in a new tab: the journey reopens it in its own page
         if pg is not s.pg: pg.close()
+    s.pg.bring_to_front()  # unverified guess: J08 Firefox Ctrl+B failed 2 of 3 after the extra tab closed
     return made()["id"]
