@@ -2703,7 +2703,16 @@ impl Store {
                         self.copy_to_bin(&path, qs(q, "who").unwrap_or(""))?;
                     }
                 }
-                self.write_file(&fpath, body)?;
+                // Card 148 step 2e: a board's Bin list survives every save (a tab from before the Bin
+                // drops it) and the server stamps newly binned cards itself.
+                let kept = if is_board(&path) {
+                    let who = qs(q, "who").unwrap_or("");
+                    let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                    crate::kanbanbin::keep_bin(&fs::read(&fpath).unwrap_or_default(), body, &now, who, &crate::auth::account_id(self, who))
+                } else {
+                    None
+                };
+                self.write_file(&fpath, kept.as_deref().unwrap_or(body))?;
                 ok(json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)}))
             }
             ([], "DELETE") => {

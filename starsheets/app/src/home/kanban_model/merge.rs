@@ -139,6 +139,16 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
         }
     }
 
+    // Card 148 step 2e: merge keeps binned cards. Theirs are already in `out`; mine that they
+    // haven't got are added, unless they changed that card meanwhile (it is still on the board,
+    // as with a delete). A card back on the board (someone edited it after it was binned) leaves the Bin.
+    for card in &mine.bin {
+        if find(&out, card).is_none() && !out.bin.iter().any(|b| same_id(b, card)) {
+            out.bin.push(card.clone());
+        }
+    }
+    let live: Vec<Card> = cards(&out).map(|(_, c)| c.clone()).collect();
+    out.bin.retain(|b| !live.iter().any(|c| same_id(c, b)));
     if mine.numbering != base.numbering {
         out.numbering = mine.numbering;
     }
@@ -199,7 +209,7 @@ pub(in crate::home) fn merge_card(base: &Card, mine: &Card, theirs: &Card) -> (C
     }
     let clash = clashes > 0 || !notes.is_empty() || checklist.clashes > 0;
     let uid = if theirs.uid != 0 { theirs.uid } else { mine.uid };
-    (Card { uid, title, number: theirs.number.or(mine.number), description, label, due, checklist: checklist.items }, clash)
+    (Card { uid, title, number: theirs.number.or(mine.number), description, label, due, checklist: checklist.items, ..theirs.clone() }, clash)
 }
 
 /// Where an open card panel `(from, index, to)` belongs once `new` replaces `old`: the same card
@@ -359,6 +369,27 @@ mod tests {
         let numbers: std::collections::HashSet<_> = cards(&m.board).filter_map(|(_, c)| c.number).collect();
         assert_eq!(numbers.len(), 3);
         assert_eq!(m.board.archive.len(), 1);
+    }
+
+    /// Card 148 step 2e: a card I binned while they edited another one is in the Bin after the
+    /// merge, their own binned card stays there too, and nothing is lost.
+    #[test]
+    fn a_merge_keeps_both_peoples_binned_cards() {
+        let base = board(&[&[card(1, "a"), card(2, "b"), card(3, "c")]]);
+        let mut mine = board(&[&[card(2, "b"), card(3, "c")]]);
+        mine.bin.push(Card { binned: Some("2026-12-09T10:00:00Z".into()), ..card(1, "a") });
+        let mut theirs = board(&[&[card(1, "a"), card(2, "b edited")]]);
+        theirs.bin.push(card(3, "c"));
+        let m = merge(&base, &mine, &theirs);
+        assert_eq!(titles(&m.board), [vec!["b edited"]]);
+        let mut binned: Vec<&str> = m.board.bin.iter().map(|c| c.title.as_str()).collect();
+        binned.sort();
+        assert_eq!(binned, ["a", "c"]);
+        // A card they changed meanwhile stays on the board, not in the Bin.
+        let theirs2 = board(&[&[card(1, "a edited"), card(2, "b"), card(3, "c")]]);
+        let m = merge(&base, &mine, &theirs2);
+        assert!(m.board.bin.is_empty());
+        assert_eq!(titles(&m.board), [vec!["a edited", "b", "c"]]);
     }
 
     #[test]

@@ -1,0 +1,55 @@
+//! Card 148 step 2e: a Kanban board's Bin list through the real `api/files` routes (class 10):
+//! an old tab's save can't lose it, and the server stamps who binned a card and when.
+
+use super::notes_bin_items_tests::two;
+use super::tests::{post, send};
+use super::*;
+
+async fn upload(app: &Shared, ip: &str, cookie: &str, name: &str, board: &Value) -> String {
+    let r = send(app, ip, "POST", &format!("/api/files?name={name}&as_is=1"), cookie, &[], serde_json::to_vec(board).unwrap()).await;
+    assert!(r.status < 300, "upload: {} {:?}", r.status, r.json);
+    r.json["id"].as_str().unwrap().to_string()
+}
+
+async fn save(app: &Shared, ip: &str, cookie: &str, id: &str, board: &Value) -> u16 {
+    send(app, ip, "PUT", &format!("/api/files/{id}"), cookie, &[("if-match", "*")], serde_json::to_vec(board).unwrap()).await.status
+}
+
+async fn read(app: &Shared, ip: &str, cookie: &str, id: &str) -> Value {
+    let got = send(app, ip, "GET", &format!("/api/files/{id}"), cookie, &[], vec![]).await;
+    assert_eq!(got.status, 200);
+    serde_json::from_slice(&got.bytes).unwrap()
+}
+
+/// An editor (bob, "Can edit" on ann's board) bins a card with a made-up time and name: the
+/// server records bob (name and account id), its own time and the column. Then a tab from before
+/// the Bin saves the board without a `bin` list: the binned card is still there afterwards.
+#[tokio::test]
+async fn an_old_tab_save_keeps_the_boards_bin_through_the_route() {
+    let (app, ip, ann, bob) = two().await;
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep"}, {"uid": 2, "title": "Bin me"}]}]});
+    let id = upload(&app, &ip, &ann, "Bin plan.kanban", &board).await;
+    let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+
+    let before = store::now() as i64;
+    let binned = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep"}]}],
+        "bin": [{"uid": 2, "title": "Bin me", "binned": "1999-01-01T00:00:00Z", "deleted_by": "ann", "deleted_by_id": "x", "from": "Done"}]});
+    assert!(save(&app, &ip, &bob, &id, &binned).await < 300);
+    let got = read(&app, &ip, &ann, &id).await;
+    let card = &got["bin"][0];
+    assert_eq!((card["title"].as_str(), card["deleted_by"].as_str(), card["from"].as_str()), (Some("Bin me"), Some("bob"), Some("To do")));
+    assert_eq!(card["deleted_by_id"].as_str(), Some(auth::account_id(&app.store, "bob").as_str()));
+    assert_ne!(card["deleted_by_id"].as_str(), Some(""));
+    let stamp = card["binned"].as_str().unwrap();
+    let low = format!("{}Z", photos::routes::iso(before - 1));
+    let high = format!("{}Z", photos::routes::iso(store::now() as i64 + 1));
+    assert!(low.as_str() <= stamp && stamp <= high.as_str(), "server time, not the browser's: {stamp}");
+
+    // A tab from before the Bin: no `bin` list, its own edit.
+    let old_tab = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep edited"}]}]});
+    assert!(save(&app, &ip, &ann, &id, &old_tab).await < 300);
+    let after = read(&app, &ip, &ann, &id).await;
+    assert_eq!(after["columns"][0]["cards"][0]["title"], "Keep edited");
+    assert_eq!(after["bin"], got["bin"], "the Bin survives a save that leaves it out");
+}
