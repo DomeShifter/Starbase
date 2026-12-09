@@ -418,7 +418,7 @@ impl Notes {
             // The save-problem bar (card 125: the top bar has no save icon any more).
             ui.horizontal(|ui| {
                 ui.colored_label(house::ERROR, error);
-                if self.dirty && self.can_edit() {
+                if (self.dirty || self.op_held) && self.can_edit() {
                     let again = ui.add(house::secondary("Try again"));
                     house::target(ui.ctx(), "notes:retry", again.rect);
                     self.retry |= again.clicked();
@@ -590,6 +590,7 @@ impl Notes {
                 && book.restore(&id, &now())
             {
                 self.dirty = true;
+                self.queue_op(&id, "restore");
             }
             self.undo = None;
         } else if bar::current(&ctx).is_none_or(|m| m.owner != "notes") {
@@ -657,6 +658,11 @@ impl Notes {
         let Some((id, act)) = asked else { return };
         let Some(book) = &mut self.book else { return };
         let now = now();
+        let act_op = match act {
+            Act::Restore => Some("restore"),
+            Act::Bin => Some("bin"),
+            _ => None,
+        };
         let changed = match act {
             Act::Open => {
                 self.editor = book.get(&id).map(Editor::of);
@@ -671,7 +677,7 @@ impl Notes {
             Act::Forever => {
                 // Asked first: the confirm dialog does the deleting (`confirm_ui`).
                 if can_edit {
-                    self.confirm = Some(Sure::Forever(id));
+                    self.confirm = Some(Sure::Forever(id.clone()));
                 }
                 false
             }
@@ -679,13 +685,17 @@ impl Notes {
             Act::Bin => {
                 let binned = can_edit && book.bin(&id, &now);
                 if binned {
-                    self.undo = Some(id);
+                    self.undo = Some(id.clone());
                 }
                 binned
             }
         };
         if changed {
             self.dirty = true;
+            // Card 148 step 2d: deleting and restoring are the server's item ops, never just a save.
+            if let Some(what) = act_op {
+                self.queue_op(&id, what);
+            }
         }
     }
 
@@ -725,7 +735,17 @@ impl Notes {
                 if !self.can_edit() {
                     return;
                 }
+                if !self.is_owner() {
+                    // Card 148: only the notebook's owner deletes forever (the server says the same).
+                    self.error = Some("Only the owner of this notebook can delete it forever.".into());
+                    return;
+                }
                 let Some(book) = &mut self.book else { return };
+                let gone: Vec<String> = match &sure {
+                    Sure::Forever(id) => vec![id.clone()],
+                    Sure::EmptyBin => book.notes.iter().filter(|n| n.state == State::Binned).map(|n| n.id.clone()).collect(),
+                    Sure::BookForever(_) | Sure::EmptyBooks(_) => Vec::new(),
+                };
                 let changed = match sure {
                     Sure::Forever(id) => book.delete_forever(&id),
                     Sure::EmptyBin => book.empty_bin() > 0,
@@ -734,6 +754,9 @@ impl Notes {
                 if changed {
                     self.dirty = true;
                     self.undo = None;
+                    for id in gone {
+                        self.queue_op(&id, "forget");
+                    }
                 }
             }
         }
@@ -1296,6 +1319,7 @@ impl Notes {
         if delete || (editor.title.trim().is_empty() && editor.text.trim().is_empty() && items.is_empty()) {
             if book.bin(&editor.id, &now) {
                 self.dirty = true;
+                self.queue_op(&editor.id, "bin");
                 self.undo = Some(editor.id);
             }
         } else {
@@ -1330,7 +1354,7 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::home::notes::state::Response;
+    use crate::home::notes::state::{ItemOp, Response};
     use egui_kittest::{
         Harness,
         kittest::{NodeT, Queryable},
@@ -1828,5 +1852,127 @@ mod tests {
         assert_eq!(h.state().todo, vec![Todo::ShareLoad("a1".into())]);
         assert!(h.state().share.is_some());
         assert!(!starbase_design::ui::share_dialog::Kind::Notebook.general(), "no General access, no link");
+    }
+
+    // ---- Card 148 step 2d: the Notes UI uses the server's item ops ----
+
+    /// Notebook "f1" (role `role`) open with note "a" in the Bin (deleted from the Archive) and "b" archived.
+    fn bin_book(role: &str) -> Notes {
+        let mut n = listed(vec![row("f1", "Work", role, "")]);
+        n.id = "f1".into();
+        n.version = "v1".into();
+        n.writable = role != "view";
+        let mut b = book::Notebook::default();
+        assert!(b.add("a", "Milk", "words", "t1") && b.add("b", "Eggs", "words", "t1"));
+        assert!(b.archive("a", "t1") && b.bin("a", "t2") && b.archive("b", "t2"));
+        let a = b.notes.iter_mut().find(|x| x.id == "a").unwrap();
+        a.extra.insert("from_state".into(), serde_json::json!("archived"));
+        a.extra.insert("binned".into(), serde_json::json!("2026-12-01T00:00:00Z"));
+        n.book = Some(b);
+        n
+    }
+
+    fn item_answer(n: &mut Notes, status: u16, v: serde_json::Value) {
+        n.take_answers(vec![("f1".into(), Response::Reply("item", status, v))]);
+    }
+
+    /// Done when: Restore in the Bin is the server's `restore` item op (not a save), the note goes back to
+    /// the Archive it came from, and the app takes the op's new version only if the op started from its own.
+    #[test]
+    fn card148_restore_is_an_item_op_and_goes_back_to_the_archive() {
+        let mut n = bin_book("owner");
+        n.view = View::Bin;
+        let mut h = body_of(n);
+        h.get_by_label("Restore").click();
+        h.run();
+        let mut n = h.into_state();
+        assert_eq!(n.ops, vec![ItemOp { note: "a".into(), what: "restore" }]);
+        assert_eq!(n.book.as_ref().unwrap().get("a").unwrap().state, State::Archived, "back where it came from, at once");
+        n.pending = true;
+        assert_eq!(n.next_op(), None, "never while a save is in flight");
+        n.pending = false;
+        assert_eq!(n.next_op(), Some(ItemOp { note: "a".into(), what: "restore" }));
+        assert_eq!(n.next_op(), None, "one at a time");
+        item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "a", "state": "archived" } }));
+        assert!(n.ops.is_empty() && !n.op_out && n.version == "v2", "the op's version is taken: {}", n.version);
+        let a = n.book.as_ref().unwrap().get("a").unwrap();
+        assert!(a.state == State::Archived && !a.extra.contains_key("from_state") && !a.extra.contains_key("binned"), "{a:?}");
+        // Someone saved meanwhile: the op's version is not taken, so the next save still gets "reload".
+        n.queue_op("b", "bin");
+        assert!(n.next_op().is_some());
+        item_answer(
+            &mut n,
+            200,
+            serde_json::json!({ "ok": true, "was": "v9", "etag": "v10", "note": { "id": "b", "state": "binned", "from_state": "archived" } }),
+        );
+        assert_eq!(n.version, "v2");
+        let b = n.book.as_ref().unwrap().get("b").unwrap();
+        assert!(b.state == State::Binned && b.extra["from_state"] == "archived", "the server's Bin fields: {b:?}");
+    }
+
+    /// Done when: "Move to bin" is the `bin` item op; Delete forever and Empty bin are `forget` ops (owner only).
+    #[test]
+    fn card148_delete_and_delete_forever_are_item_ops() {
+        let mut n = bin_book("owner");
+        n.view = View::Archive;
+        let mut h = body_of(n);
+        h.get_by_label("Move to bin").click();
+        h.run();
+        let n = h.into_state();
+        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin" }]);
+        assert_eq!(n.undo.as_deref(), Some("b"), "Undo is offered");
+        let gone = answer(Sure::Forever("a".into()), "Delete forever");
+        assert_eq!(gone.ops, vec![ItemOp { note: "a".into(), what: "forget" }]);
+        let emptied = answer(Sure::EmptyBin, "Empty bin");
+        assert_eq!(emptied.ops, vec![ItemOp { note: "a".into(), what: "forget" }, ItemOp { note: "b".into(), what: "forget" }]);
+        // Someone the notebook is shared with (Can edit) can't delete forever: nothing is removed or sent.
+        let mut n = bin_book("edit");
+        n.confirm = Some(Sure::Forever("a".into()));
+        let mut h = Harness::builder().with_size(egui::vec2(700.0, 500.0)).build_ui_state(|ui, n: &mut Notes| n.confirm_ui(ui.ctx()), n);
+        h.run();
+        h.get_by_label("Delete forever").click();
+        h.run();
+        let n = h.into_state();
+        assert!(n.ops.is_empty() && n.book.as_ref().unwrap().get("a").is_some(), "kept");
+        assert_eq!(n.error.as_deref(), Some("Only the owner of this notebook can delete it forever."));
+    }
+
+    /// Done when: a delete made while the server can't be reached stays queued as the item op and is sent
+    /// again after "Try again" (never turned into a save).
+    #[test]
+    fn card148_an_offline_delete_waits_and_is_sent_again_as_an_item_op() {
+        let mut n = bin_book("owner");
+        n.queue_op("b", "bin");
+        assert!(n.next_op().is_some());
+        item_answer(&mut n, 0, serde_json::Value::Null);
+        assert_eq!(n.ops, vec![ItemOp { note: "b".into(), what: "bin" }], "kept");
+        assert!(n.op_held && n.next_op().is_none(), "held until Try again");
+        assert_eq!(n.error.as_deref(), Some(super::super::state::UNREACHABLE));
+        let mut h = body_of(n);
+        h.get_by_label("Try again").click();
+        h.run();
+        let mut n = h.into_state();
+        assert!(n.retry, "Try again was clicked");
+        n.op_held = false; // what the browser side does with `retry`
+        assert_eq!(n.next_op(), Some(ItemOp { note: "b".into(), what: "bin" }));
+        item_answer(&mut n, 200, serde_json::json!({ "ok": true, "was": "v1", "etag": "v2", "note": { "id": "b", "state": "binned" } }));
+        assert!(n.ops.is_empty() && n.error.is_none() && n.version == "v2");
+    }
+
+    /// Done when: a note deleted for good on the server shows "That note was deleted for good." and leaves this tab too.
+    #[test]
+    fn card148_a_note_forgotten_on_the_server_says_deleted_for_good() {
+        let mut n = bin_book("owner");
+        n.queue_op("a", "restore");
+        assert!(n.next_op().is_some());
+        item_answer(&mut n, 404, serde_json::json!({ "error": "That note was deleted for good." }));
+        assert!(n.ops.is_empty() && n.book.as_ref().unwrap().get("a").is_none(), "gone here too");
+        assert_eq!(n.said.as_deref(), Some(super::super::state::GONE_FOR_GOOD));
+        // A forget that finds it already gone is fine: nothing to say.
+        let mut n = bin_book("owner");
+        n.queue_op("a", "forget");
+        assert!(n.next_op().is_some());
+        item_answer(&mut n, 404, serde_json::json!({ "error": "That note was deleted for good." }));
+        assert!(n.said.is_none() && n.error.is_none());
     }
 }

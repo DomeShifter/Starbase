@@ -301,8 +301,15 @@ impl Notes {
                 self.leave_after_save = Some(destination);
             }
         }
-        if self.dirty && !self.pending && (self.error.is_none() || save) {
+        if save {
+            self.op_held = false;
+        }
+        if self.dirty && !self.pending && !self.op_out && (self.error.is_none() || save) {
             self.save(&ctx);
+        }
+        if let Some(op) = self.next_op() {
+            let url = format!("api/notes/{}/items/{}/{}", enc(&self.id), enc(&op.note), op.what);
+            self.call(&ctx, "item", Method::Post, url, None);
         }
         if let Some(destination) = self.confirm_close.clone() {
             let (mut close, mut keep) = (false, false);
@@ -349,6 +356,7 @@ impl Notes {
         serde_json::json!({
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error,
+            "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
             "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
             "draftFocus": self.draft_focused,

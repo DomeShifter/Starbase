@@ -317,7 +317,28 @@ pub(in crate::home) struct Notes {
     pub(super) said: Option<String>,
     /// The list named a notebook to open (the browser side swaps the screen).
     pub(super) pending_open: Option<ShelfRow>,
+    /// Card 148 step 2d: one note's Bin ops (delete / restore / delete forever), sent one at a time as
+    /// the server's item ops, never as a save. Kept while the server can't be reached and sent again.
+    pub(super) ops: Vec<ItemOp>,
+    /// The first of `ops` is on its way to the server.
+    pub(super) op_out: bool,
+    /// The server couldn't be reached for the first of `ops`: wait for "Try again".
+    pub(super) op_held: bool,
 }
+
+/// One note's Bin op for `api/notes/<notebook>/items/<note>/<what>` (card 148 step 2d).
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ItemOp {
+    pub note: String,
+    /// "bin", "restore" or "forget".
+    pub what: &'static str,
+}
+
+/// What a note forgotten on the server says when a tab still had it (card 148 step 2d).
+pub(super) const GONE_FOR_GOOD: &str = "That note was deleted for good.";
+
+/// The Bin fields the server owns on each note (mirrors the server's list).
+const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_state"];
 
 impl Notes {
     /// A notebook's role words: who may rename, delete and share it.
@@ -456,6 +477,7 @@ impl Notes {
                 }
                 self.todo.push(Todo::BinList);
             }
+            "item" => self.took_op(status, v),
             "share" => {
                 if let Some(s) = self.share.as_mut() {
                     if status == 200 {
@@ -570,10 +592,79 @@ impl Notes {
             self.pending_open = None;
             return None;
         }
-        if self.dirty || self.pending {
+        if self.dirty || self.pending || self.op_out || (!self.ops.is_empty() && !self.op_held) {
             return None;
         }
         self.pending_open.take()
+    }
+
+    /// Queues one note's Bin op (the screens already changed the note here; the server's answer settles it).
+    pub(super) fn queue_op(&mut self, note: &str, what: &'static str) {
+        self.ops.push(ItemOp { note: note.to_string(), what });
+    }
+
+    /// The op to send now, if any: one at a time, never while a save is in flight (each answer names the
+    /// version it started from, so the two never cross), and not while waiting for "Try again".
+    pub(super) fn next_op(&mut self) -> Option<ItemOp> {
+        if self.op_out || self.op_held || self.pending || self.id.is_empty() {
+            return None;
+        }
+        let op = self.ops.first().cloned()?;
+        self.op_out = true;
+        Some(op)
+    }
+
+    /// The server answered the first queued op.
+    fn took_op(&mut self, status: u16, v: &serde_json::Value) {
+        self.op_out = false;
+        if status == 0 || status == 503 {
+            // Offline: keep it (and every op after it) for "Try again"; deleting is never lost.
+            self.op_held = true;
+            self.error = Some(UNREACHABLE.into());
+            return;
+        }
+        if self.ops.is_empty() {
+            return;
+        }
+        let op = self.ops.remove(0);
+        match status {
+            200 => {
+                // Take the op's version only if it started from ours: else someone saved meanwhile
+                // and the next save is still told to reload (nothing of theirs is overwritten).
+                if v["was"].as_str().is_some_and(|w| w == self.version)
+                    && let Some(e) = v["etag"].as_str()
+                {
+                    self.version = e.to_string();
+                }
+                if let Some(book) = &mut self.book
+                    && let Some(srv) = v["note"].as_object()
+                    && let Some(n) = book.notes.iter_mut().find(|n| n.id == op.note)
+                {
+                    if let Some(state) = srv.get("state").cloned().and_then(|s| serde_json::from_value(s).ok()) {
+                        n.state = state;
+                    }
+                    for k in BIN_FIELDS {
+                        match srv.get(k) {
+                            Some(x) => n.extra.insert(k.into(), x.clone()),
+                            None => n.extra.remove(k),
+                        };
+                    }
+                }
+                if self.error.as_deref() == Some(UNREACHABLE) {
+                    self.error = None;
+                }
+            }
+            404 if op.what == "forget" => {}
+            404 => {
+                // Forgotten on the server (another tab, or 30 days passed): it can't come back from here.
+                if let Some(book) = &mut self.book {
+                    book.notes.retain(|n| n.id != op.note);
+                }
+                self.said = Some(v["error"].as_str().unwrap_or(GONE_FOR_GOOD).to_string());
+            }
+            409 => self.said = Some(v["error"].as_str().unwrap_or("That isn't in the Bin any more.").to_string()),
+            _ => self.error = Some(v["error"].as_str().map(str::to_string).unwrap_or_else(|| "That didn't work. Nothing has been changed.".into())),
+        }
     }
 }
 

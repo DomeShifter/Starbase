@@ -572,7 +572,8 @@ const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from_st
 /// leaves OUT is never removed by it: it moves to the Bin, stamped as deleted by the caller now.
 /// The one exception is the notebook's OWNER leaving out a note that is already binned: that is
 /// the owner deleting it for good (the app's Delete forever / Empty bin is still a save until it
-/// uses the `forget` item op), which only the owner may do.
+/// uses the `forget` item op), which only the owner may do. Step 2d: a save can't un-bin a note
+/// (only the `restore` item op can), so restoring always goes back to `from_state`.
 fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &str, owner: bool) -> bool {
     let old: Value = serde_json::from_slice(old).unwrap_or(Value::Null);
     let mut before: HashMap<&str, &Value> = HashMap::new();
@@ -621,8 +622,9 @@ fn own_bin_fields(old: &[u8], new: &mut Value, now: &str, who: &str, who_id: &st
         let was = obj.get("id").and_then(Value::as_str).and_then(|id| before.get(id).copied());
         // L2: a binned note stays exactly as stored while the save still shows it binned.
         // (A note binned before 2a, with no `binned`, is then stamped below as before.)
-        if state(n) == "binned"
-            && let Some(o) = was.filter(|o| state(o) == "binned")
+        // Step 2d (review L5): the app restores through the `restore` item op, so a save can't
+        // un-bin a note either: one binned on disk stays exactly as stored whatever the save shows.
+        if let Some(o) = was.filter(|o| state(o) == "binned")
             && *n != *o
         {
             *n = o.clone();
@@ -939,12 +941,14 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                         return bad(404, "That note was deleted for good.");
                     };
                     let state = list[i]["state"].as_str().unwrap_or("active").to_string();
+                    // The version this op started from: the app takes the new one only when it held this.
+                    let was = version(&now);
                     let mut out = Value::Null;
                     match *what {
                         "bin" => {
                             if state == "binned" {
                                 // Already in the Bin (another tab, or a queued delete): nothing to do.
-                                return ok(json!({ "ok": true, "etag": version(&now), "note": list[i] }));
+                                return ok(json!({ "ok": true, "etag": was, "was": was, "note": list[i] }));
                             }
                             let n = &mut list[i];
                             n["from_state"] = json!(if state == "archived" { "archived" } else { "active" });
@@ -978,7 +982,7 @@ pub fn route(store: &Store, space: &str, m: &str, p: &[String], q: &HashMap<Stri
                         return io_err(e);
                     }
                     let v = version(&bytes);
-                    Answer { code: 200, json: json!({ "ok": true, "etag": v, "note": out }), bytes: None, etag: Some(v) }
+                    Answer { code: 200, json: json!({ "ok": true, "etag": v, "was": was, "note": out }), bytes: None, etag: Some(v) }
                 }
                 (["share"], "GET") => {
                     if role < Role::Edit {
