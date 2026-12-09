@@ -28,7 +28,7 @@ async fn read(app: &Shared, ip: &str, cookie: &str, id: &str) -> Value {
 async fn an_old_tab_save_keeps_the_boards_bin_through_the_route() {
     let (app, ip, ann, bob) = two().await;
     let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep", "description": "", "label": "", "due": "", "checklist": []}, {"uid": 2, "title": "Bin me", "description": "", "label": "", "due": "", "checklist": []}]}]});
-    let id = upload(&app, &ip, &ann, "Bin plan.kanban", &board).await;
+    let id = upload(&app, &ip, &ann, "Bin-plan.kanban", &board).await;
     let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "edit"}})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
 
