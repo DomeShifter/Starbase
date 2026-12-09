@@ -3,6 +3,7 @@ popup; Cancel makes nothing, Create makes exactly one; plus the smoke part (clic
 wheel-scroll, each asserted). Run via the kit:
   ~/.claude/tools/starbase-browser-kit run b293s6 testing/card293-s6-board-notebook-new-input.py
 Exit 1 on any FAIL; a target that cannot be found exits 3 (INVALID, the test is broken)."""
+from urllib.parse import quote
 import json, os, sys, time
 from starbase_browser import session
 
@@ -50,11 +51,12 @@ def click_t(p, name, secs=15):
 
 
 def boards_in(s, folder):
-    r = s.ctx.request.get(s.base + f"/api/files?folder={folder}")
+    # In spaces mode GET api/files?folder= answers only mounted/shared roots (main.rs ~3241); an owner's own folder is read from the full list.
+    r = s.ctx.request.get(s.base + "/api/files")
     if not r.ok:
-        print(f"INVALID: GET api/files?folder={folder} -> {r.status} {r.text()[:200]}", flush=True)
+        print(f"INVALID: GET api/files -> {r.status} {r.text()[:200]}", flush=True)
         raise SystemExit(3)
-    return sorted(f["name"] for f in r.json().get("files", []) if f["name"].endswith(".kanban"))
+    return sorted(f["name"] for f in r.json().get("files", []) if f.get("folder") == folder and f["name"].endswith(".kanban"))
 
 
 def notebooks(s):
@@ -67,7 +69,7 @@ def notebooks(s):
 
 def drive_board(s, folder, stem):
     p = s.page
-    s.goto(f"/?test&dir={folder}")
+    s.goto(f"/?test&dir={quote(folder)}")
     time.sleep(3)
     before = boards_in(s, folder)
     # Cancel makes nothing.
@@ -129,7 +131,7 @@ def main():
         if not r.ok:
             print("INVALID: cannot seed folder", r.status)
             raise SystemExit(3)
-        folder = f"b293s6-{BR}-{stamp}"  # the reply's "path" carries the owner prefix (claude/...), which api/files?folder= refuses
+        folder = r.json()["path"]  # owner-prefixed path, as the full file list reports it
         print(f"SBK browser: {BR}", flush=True)
         drive_board(s, folder, f"Board {BR} {stamp}")
         notes_book(s, f"Book {BR} {stamp}")
