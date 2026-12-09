@@ -7,7 +7,7 @@ use super::*;
 use std::path::PathBuf;
 
 /// A server with boss (owner), ann and bob signed in: (app, ip, ann, bob).
-async fn two() -> (Shared, String, String, String) {
+pub(super) async fn two() -> (Shared, String, String, String) {
     let (app, ip, boss) = owned().await;
     for u in ["ann", "bob"] {
         assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": format!("{u}password1")})).await.status, 200);
@@ -20,7 +20,7 @@ async fn two() -> (Shared, String, String, String) {
     (app, ip, ann, bob)
 }
 
-fn dir(app: &Shared, who: &str) -> PathBuf {
+pub(super) fn dir(app: &Shared, who: &str) -> PathBuf {
     app.store.root.join(who).join(notes::DIR)
 }
 
@@ -28,12 +28,12 @@ fn etag(g: &Got) -> String {
     g.headers.get(header::ETAG).and_then(|v| v.to_str().ok()).unwrap_or("").trim_matches('"').to_string()
 }
 
-async fn open(app: &Shared, ip: &str, id: &str, c: &str) -> Got {
+pub(super) async fn open(app: &Shared, ip: &str, id: &str, c: &str) -> Got {
     send(app, ip, "GET", &format!("/api/notes/{id}"), c, &[], vec![]).await
 }
 
 /// Saves `body` from the notebook's current version (as a tab that is up to date does).
-async fn save(app: &Shared, ip: &str, id: &str, c: &str, body: &str) -> Got {
+pub(super) async fn save(app: &Shared, ip: &str, id: &str, c: &str, body: &str) -> Got {
     let v = etag(&open(app, ip, id, c).await);
     let g = send(app, ip, "PUT", &format!("/api/notes/{id}"), c, &[("if-match", &v)], body.as_bytes().to_vec()).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
@@ -41,7 +41,7 @@ async fn save(app: &Shared, ip: &str, id: &str, c: &str, body: &str) -> Got {
 }
 
 /// The note `nid` as the server stored it.
-async fn note(app: &Shared, ip: &str, id: &str, c: &str, nid: &str) -> Value {
+pub(super) async fn note(app: &Shared, ip: &str, id: &str, c: &str, nid: &str) -> Value {
     let b: Value = serde_json::from_slice(&open(app, ip, id, c).await.bytes).unwrap();
     b["notes"].as_array().unwrap().iter().find(|n| n["id"] == json!(nid)).cloned().unwrap_or(Value::Null)
 }
@@ -50,7 +50,7 @@ fn now_iso() -> String {
     format!("{}Z", photos::routes::iso(store::now() as i64))
 }
 
-async fn notebook(app: &Shared, ip: &str, c: &str, name: &str) -> String {
+pub(super) async fn notebook(app: &Shared, ip: &str, c: &str, name: &str) -> String {
     post(app, ip, "/api/notes", c, json!({"name": name})).await.json["id"].as_str().unwrap().to_string()
 }
 
@@ -177,12 +177,12 @@ async fn restoring_by_save_clears_the_bin_fields() {
 // ---- Card 148 step 2c: note item ops, and saves can't delete or change binned notes ----
 
 /// Shares notebook `id` (Ann's) with bob as `role`.
-async fn give(app: &Shared, ip: &str, id: &str, ann: &str, role: &str) {
+pub(super) async fn give(app: &Shared, ip: &str, id: &str, ann: &str, role: &str) {
     let s = send(app, ip, "PUT", &format!("/api/notes/{id}/share"), ann, &[], json!({"people": {"bob": role}}).to_string().into_bytes()).await;
     assert_eq!(s.status, 200, "{:?}", s.json);
 }
 
-async fn op(app: &Shared, ip: &str, id: &str, nid: &str, what: &str, c: &str) -> Got {
+pub(super) async fn op(app: &Shared, ip: &str, id: &str, nid: &str, what: &str, c: &str) -> Got {
     send(app, ip, "POST", &format!("/api/notes/{id}/items/{nid}/{what}"), c, &[], vec![]).await
 }
 
