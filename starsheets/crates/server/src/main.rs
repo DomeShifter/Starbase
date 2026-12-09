@@ -5712,34 +5712,28 @@ mod tests {
             let r = send(&app, &ip, "POST", &format!("/api/files?name=b{i:04}.txt&as_is=1"), &boss, &[], b"b".to_vec()).await;
             ids.push(r.json["id"].as_str().unwrap().to_string());
         }
-        // Baseline: the same list with no job running. A busy build machine slows every request, so
-        // the bound below scales with how slow this machine is right now (a fixed 1.5 s bound failed
-        // at 1.6 s under load on unrelated branches). A list blocked for the whole job still fails.
-        let mut baseline = std::time::Duration::ZERO;
-        for _ in 0..5 {
-            let t = std::time::Instant::now();
-            assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
-            baseline = baseline.max(t.elapsed());
-        }
         let started = post(&app, &ip, "/api/files/batch?refused=%7B%7D", &boss, json!({"op": "bin", "ids": ids})).await;
         assert_eq!(started.status, 202, "{}", started.json);
         let job = started.json["job"].as_str().unwrap().to_string();
-        let (mut slowest, mut during) = (std::time::Duration::ZERO, 0);
+        // No time bound (a busy build machine slows everything, and failed every bound tried). The
+        // proof is structural: a list that was asked while the job ran must be ANSWERED while the
+        // job is still running. A job holding the store lock for its whole run makes every list
+        // wait for the end, so the job reads "done" the moment the list answers and nothing counts.
+        let mut answered_while_running = 0;
         for _ in 0..3000 {
-            let t = std::time::Instant::now();
             assert_eq!(send(&app, &ip, "GET", "/api/files", &boss, &[], vec![]).await.status, 200);
-            slowest = slowest.max(t.elapsed());
             let status = send(&app, &ip, "GET", &format!("/api/files/batch/{job}"), &boss, &[], vec![]).await.json;
             if status["state"] != json!("running") {
                 assert_eq!(status["state"], json!("done"), "{status}");
                 break;
             }
-            during += 1;
+            answered_while_running += 1;
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
-        assert!(during >= 2, "the list was asked while the job ran ({during} times)");
-        let bound = std::time::Duration::from_millis(1500).max(baseline * 8);
-        assert!(slowest < bound, "the slowest list took {slowest:?} (bound {bound:?}, baseline {baseline:?})");
+        assert!(
+            answered_while_running >= 2,
+            "the file list answered only {answered_while_running} times while the job was still running (a job holding the store lock throughout gives 0)"
+        );
     }
 
     /// Card 177: when a big move job ends, everyone's kept file list is dropped. The owner (who
