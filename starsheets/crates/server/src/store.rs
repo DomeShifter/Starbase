@@ -2708,7 +2708,17 @@ impl Store {
                 let kept = if is_board(&path) {
                     let who = qs(q, "who").unwrap_or("");
                     let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
-                    crate::kanbanbin::keep_bin(&fs::read(&fpath).unwrap_or_default(), body, &now, who, &crate::auth::account_id(self, who))
+                    // Review M2: an unreadable board fails the save (never "no Bin"); M1/M3/M5: refused
+                    // saves write nothing.
+                    let refused = |(code, msg): crate::kanbanbin::Refused| Ok(Reply::Json(json!({"error": msg, "name": base_of(&path)}), code));
+                    let stored = match crate::kanbanbin::read_board(&fpath) {
+                        Ok(b) => b,
+                        Err(e) => return refused(e),
+                    };
+                    match crate::kanbanbin::keep_bin(&stored, body, &now, who, &crate::auth::account_id(self, who)) {
+                        Ok(kept) => kept,
+                        Err(e) => return refused(e),
+                    }
                 } else {
                     None
                 };

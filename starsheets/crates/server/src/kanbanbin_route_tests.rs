@@ -27,14 +27,14 @@ async fn read(app: &Shared, ip: &str, cookie: &str, id: &str) -> Value {
 #[tokio::test]
 async fn an_old_tab_save_keeps_the_boards_bin_through_the_route() {
     let (app, ip, ann, bob) = two().await;
-    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep"}, {"uid": 2, "title": "Bin me"}]}]});
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep", "description": "", "label": "", "due": "", "checklist": []}, {"uid": 2, "title": "Bin me", "description": "", "label": "", "due": "", "checklist": []}]}]});
     let id = upload(&app, &ip, &ann, "Bin plan.kanban", &board).await;
     let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "edit"}})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
 
     let before = store::now() as i64;
-    let binned = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep"}]}],
-        "bin": [{"uid": 2, "title": "Bin me", "binned": "1999-01-01T00:00:00Z", "deleted_by": "ann", "deleted_by_id": "x", "from": "Done"}]});
+    let binned = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep", "description": "", "label": "", "due": "", "checklist": []}]}],
+        "bin": [{"uid": 2, "title": "Bin me", "description": "", "label": "", "due": "", "checklist": [], "binned": "1999-01-01T00:00:00Z", "deleted_by": "ann", "deleted_by_id": "x", "from": "Done"}]});
     assert!(save(&app, &ip, &bob, &id, &binned).await < 300);
     let got = read(&app, &ip, &ann, &id).await;
     let card = &got["bin"][0];
@@ -47,9 +47,18 @@ async fn an_old_tab_save_keeps_the_boards_bin_through_the_route() {
     assert!(low.as_str() <= stamp && stamp <= high.as_str(), "server time, not the browser's: {stamp}");
 
     // A tab from before the Bin: no `bin` list, its own edit.
-    let old_tab = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep edited"}]}]});
+    let old_tab = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep edited", "description": "", "label": "", "due": "", "checklist": []}]}]});
     assert!(save(&app, &ip, &ann, &id, &old_tab).await < 300);
     let after = read(&app, &ip, &ann, &id).await;
     assert_eq!(after["columns"][0]["cards"][0]["title"], "Keep edited");
     assert_eq!(after["bin"], got["bin"], "the Bin survives a save that leaves it out");
+
+    // Review M1/M3 through the route: a body that isn't a board, or a Bin entry that isn't a card,
+    // is refused with a reason and the stored board is unchanged.
+    for bad in [json!([]), json!({"columns": [], "bin": [{"uid": 5}]})] {
+        let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &bob, &[("if-match", "*")], serde_json::to_vec(&bad).unwrap()).await;
+        assert_eq!(r.status, 400, "{bad}: {:?}", r.json);
+        assert!(r.json["error"].as_str().is_some_and(|e| !e.is_empty()));
+        assert_eq!(read(&app, &ip, &ann, &id).await, after, "{bad} changed nothing");
+    }
 }
