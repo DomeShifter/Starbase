@@ -7,6 +7,7 @@ import json, sys, time
 from starbase_browser import session
 
 FAILS = []
+BR = sys.argv[sys.argv.index("--browser") + 1] if "--browser" in sys.argv else "chromium"
 
 
 def check(ok, what):
@@ -123,14 +124,14 @@ def main():
     with session() as s:
         with s.setup():
             stamp = time.strftime("%H%M%S")
-            r = s.ctx.request.post(s.base + f"/api/folders?name=b293s6-{s.browser}-{stamp}")
+            r = s.ctx.request.post(s.base + f"/api/folders?name=b293s6-{BR}-{stamp}")
             if not r.ok:
                 print("INVALID: cannot seed folder", r.status)
                 raise SystemExit(3)
-            folder = r.json().get("path") or f"b293s6-{s.browser}-{stamp}"
-        print("SBK browser:", s.browser, flush=True)
-        drive_board(s, folder, f"Board {s.browser} {stamp}")
-        notes_book(s, f"Book {s.browser} {stamp}")
+            folder = r.json().get("path") or f"b293s6-{BR}-{stamp}"
+        print(f"SBK browser: {BR}", flush=True)
+        drive_board(s, folder, f"Board {BR} {stamp}")
+        notes_book(s, f"Book {BR} {stamp}")
     print("RESULT", "FAIL" if FAILS else "PASS", len(FAILS), flush=True)
     sys.exit(1 if FAILS else 0)
 
