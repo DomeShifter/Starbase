@@ -45,7 +45,10 @@ pub enum MoveEvent {
     Browse,
     /// Move (or copy) into `to`. `owner` is the new owner when the move would change who owns the
     /// items: ask [`OWNER_TITLE`] before sending it.
-    Use { to: String, owner: Option<String> },
+    Use {
+        to: String,
+        owner: Option<String>,
+    },
     Cancel,
 }
 
@@ -152,7 +155,11 @@ impl MoveFlow {
     }
 
     fn other_places(&self) -> Vec<usize> {
-        if self.pick.at.is_empty() && self.pick.places.len() > 1 { (0..self.pick.places.len()).filter(|i| *i != self.pick.place).collect() } else { Vec::new() }
+        if self.pick.at.is_empty() && self.pick.places.len() > 1 {
+            (0..self.pick.places.len()).filter(|i| *i != self.pick.place).collect()
+        } else {
+            Vec::new()
+        }
     }
 
     /// Draws the dialog (the approved Move dialog, shared parts F). Returns what the host should do

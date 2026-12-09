@@ -62,10 +62,7 @@ fn folder(path: &str, owner: &str, role: &str) -> MoveFolder {
 }
 
 fn places() -> Vec<Place> {
-    vec![
-        Place { id: "ada".into(), label: "My files".into() },
-        Place { id: "~7/Holiday".into(), label: "Holiday (shared by Ann)".into() },
-    ]
+    vec![Place { id: "ada".into(), label: "My files".into() }, Place { id: "~7/Holiday".into(), label: "Holiday (shared by Ann)".into() }]
 }
 
 fn list() -> Vec<MoveFolder> {
