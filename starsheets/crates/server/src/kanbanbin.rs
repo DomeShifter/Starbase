@@ -318,6 +318,14 @@ fn cards_mut(board: &mut Value) -> Vec<&mut Value> {
     out
 }
 
+/// A board's Bin list, made when missing.
+fn bin(board: &mut Map<String, Value>) -> &mut Vec<Value> {
+    if !board.get("bin").is_some_and(Value::is_array) {
+        board.insert("bin".into(), json!([]));
+    }
+    board.get_mut("bin").and_then(Value::as_array_mut).expect("just made")
+}
+
 /// Card 148 step 2f: one card's Bin op on the stored board `old`, by the card's id. Returns the
 /// bytes to store (None: nothing changed) and the card as it is now. `seen`: the binned time a
 /// queued restore saw (binned again since = a different delete, refused). Forget (delete for good)
@@ -343,12 +351,6 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, w
         } else {
             MISSING
         }
-    };
-    let bin = |board: &mut Map<String, Value>| -> &mut Vec<Value> {
-        if !board.get("bin").is_some_and(Value::is_array) {
-            board.insert("bin".into(), json!([]));
-        }
-        board.get_mut("bin").and_then(Value::as_array_mut).expect("just made")
     };
     let out = match what {
         "bin" => {
