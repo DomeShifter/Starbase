@@ -1342,7 +1342,8 @@ impl Notes {
         use starbase_design::ui::new_dialog::{NewEvent, NewView, clean_stem, new_dialog};
         let Some(mut p) = self.new_book.take() else { return };
         // No clash note: two notebooks may share a name (the server does not number them).
-        let view = NewView { place_words: "", place_name: "My notebooks", taken: &[], view_only: None, fell_back_from: None, choices: &[], new_tab: false };
+        let view =
+            NewView { place_words: "", place_name: "My notebooks", taken: &[], view_only: None, fell_back_from: None, choices: &[], new_tab: false };
         let out = new_dialog(ctx, theme::look(), &mut p, &view, &|n, c| crate::icons::icon_in(n, c));
         for (name, rect) in &out.targets {
             house::target(ctx, name, *rect);
