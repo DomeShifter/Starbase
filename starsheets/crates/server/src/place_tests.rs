@@ -267,7 +267,9 @@ async fn the_owner_inside_a_share_sees_shared_with_me() {
     assert_eq!(g.status, 200, "{}", g.json);
     let r = place(&app, &ip, &beach, &boss).await;
     assert_eq!(r.status, 200, "{}", r.json);
-    no_leak(&r, "the owner's place inside ann's share");
+    // The server owner gets real paths everywhere (no stand-ins, hidepath.rs), so no_leak does not apply;
+    // what matters is the wording: "Shared with me", never "Ann's files", and no folder link on the heading.
     assert_eq!(labels(&r), ["Shared with me", "Holiday 2026"]);
+    assert_eq!(r.json["crumbs"][0]["folder"], json!(null), "{}", r.json);
     assert_eq!(r.json["can_move"], json!(false), "{}", r.json);
 }
