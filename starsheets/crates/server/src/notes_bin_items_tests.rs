@@ -161,17 +161,47 @@ async fn a_save_with_no_bin_change_is_stored_byte_for_byte() {
 }
 
 #[tokio::test]
-async fn restoring_by_save_clears_the_bin_fields() {
-    let (app, ip, ann, _bob) = two().await;
+async fn a_save_cannot_unbin_a_note() {
+    // Card 148 step 2d (review L5): the app restores through the `restore` item op now, so a save
+    // that shows a binned note active (an old tab, or a stale copy) leaves it in the Bin, fields and all.
+    let (app, ip, ann, bob) = two().await;
     let id = notebook(&app, &ip, &ann, "Work").await;
-    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one","state":"binned"}]}"#).await;
+    save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one","state":"archived"}]}"#).await;
+    assert_eq!(op(&app, &ip, &id, "a", "bin", &ann).await.status, 200);
     let binned = note(&app, &ip, &id, &ann, "a").await;
-    assert!(binned["binned"].is_string() && binned["deleted_by"] == "ann", "{binned}");
-    save(&app, &ip, &id, &ann, &serde_json::to_string(&json!({"format": 1, "notes": [{"id": "a", "text": "one", "state": "active", "binned": binned["binned"], "deleted_by": "ann", "from_state": "active"}]})).unwrap()).await;
+    assert!(binned["binned"].is_string() && binned["from_state"] == "archived", "{binned}");
+    let unbin = serde_json::to_string(&json!({"format": 1, "notes": [{"id": "a", "text": "one", "state": "active"}]})).unwrap();
+    save(&app, &ip, &id, &ann, &unbin).await;
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await, binned, "the owner's save can't un-bin it");
+    // Nor can an editor's.
+    give(&app, &ip, &id, &ann, "edit").await;
+    save(&app, &ip, &id, &bob, &unbin).await;
+    assert_eq!(note(&app, &ip, &id, &ann, "a").await, binned, "an editor's save can't un-bin it");
+    // The item op still restores it, to where it came from.
+    let g = op(&app, &ip, &id, "a", "restore", &bob).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
     let back = note(&app, &ip, &id, &ann, "a").await;
+    assert_eq!(back["state"], "archived", "{back}");
     for k in ["binned", "deleted_by", "deleted_by_id", "from_state"] {
         assert!(back.get(k).is_none(), "{k} cleared on restore: {back}");
     }
+}
+
+#[tokio::test]
+async fn an_item_op_names_the_version_it_started_from() {
+    // Card 148 step 2d: the app takes the op's new version only when the op started from the
+    // version it holds; otherwise its next save still gets 409 (someone else saved meanwhile).
+    let (app, ip, ann, _bob) = two().await;
+    let id = notebook(&app, &ip, &ann, "Work").await;
+    let s = save(&app, &ip, &id, &ann, r#"{"format":1,"notes":[{"id":"a","text":"one"}]}"#).await;
+    let held = s.json["etag"].as_str().unwrap().to_string();
+    let g = op(&app, &ip, &id, "a", "bin", &ann).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    assert_eq!(g.json["was"].as_str(), Some(held.as_str()), "{:?}", g.json);
+    assert_eq!(g.json["etag"].as_str().unwrap(), etag(&open(&app, &ip, &id, &ann).await));
+    // Already binned: nothing written, was == etag.
+    let again = op(&app, &ip, &id, "a", "bin", &ann).await;
+    assert_eq!(again.json["was"], again.json["etag"], "{:?}", again.json);
 }
 
 // ---- Card 148 step 2c: note item ops, and saves can't delete or change binned notes ----
