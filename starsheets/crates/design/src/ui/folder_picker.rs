@@ -201,7 +201,7 @@ fn row_ui(ui: &mut Ui, look: &Look, icon: &dyn Fn(&str, Color32) -> Option<egui:
     }
     p.text(rect.left_center() + vec2(space::L + 22.0 + space::M, 0.0), Align2::LEFT_CENTER, &row.name, FontId::proportional(text::BODY), ink);
     // The row reads as its name (tests and screen readers find it by label).
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &row.name));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &row.name));
     let note = if row.current { Some("Current location") } else { row.blocked.as_deref() };
     if let Some(note) = note {
         // A real label (not paint) so the reason can be found by its words; it takes no clicks.
