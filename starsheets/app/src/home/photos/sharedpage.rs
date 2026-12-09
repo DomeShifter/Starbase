@@ -38,7 +38,7 @@ pub(super) struct SharedFolder {
 }
 
 #[derive(Default)]
-pub(crate) struct Shared {
+pub(super) struct Shared {
     pub load: Load,
     pub folders: Vec<SharedFolder>,
     pub albums: Vec<Card>,

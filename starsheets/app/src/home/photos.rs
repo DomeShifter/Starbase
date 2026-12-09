@@ -576,7 +576,7 @@ pub(super) struct PhotoMode {
     /// Albums and Places beside the grid (albums.rs).
     pub alb: albums::Albums,
     /// The Shared with me page (sharedpage.rs).
-    pub shared: sharedpage::Shared,
+    shared: sharedpage::Shared,
     /// Places as a world map (map.rs).
     pub(super) map: map::PlacesMap,
     /// The Duplicates tab (dups.rs).
