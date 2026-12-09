@@ -43,6 +43,7 @@ mod newfile;
 mod notes;
 mod oidc;
 mod photos;
+mod place;
 mod playable;
 mod preview;
 mod publicdeck;
@@ -1541,6 +1542,19 @@ async fn gate(
     body: &[u8],
 ) -> Result<HashMap<String, String>, Response<Body>> {
     if !app.auth {
+        // Card 310: with sign-in off the place route still answers (one space, "My files").
+        if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "place" {
+            let id = p[1].clone();
+            let r = blocking(app, move |app| {
+                let a = sharing::Access::new(&app.store, false, None);
+                match a.file_paths.get(&id) {
+                    Some(path) => send_json(&place::describe(&app.store, &a, path, sharing::Role::Owner), 200),
+                    None => error(404, "File not found."),
+                }
+            })
+            .await;
+            return Err(r.unwrap_or_else(|| error(503, "busy")));
+        }
         return Ok(q);
     }
     let Some(me) = me else { return Err(error(401, "please sign in")) };
@@ -1683,6 +1697,16 @@ async fn gate(
                         let mut all = activity::list(store, id);
                         activity::hide_moves(&mut all, |f| hidepath::shown_folder(store, Some(&me), f));
                         return Err(send_json(&all, 200));
+                    }
+                    // Card 310: where the file is, in this person's own words (place.rs); the
+                    // 252 layer swaps each crumb's `folder` for a stand-in on the way out.
+                    (["place"], "GET") => {
+                        // A file id is never a path: `..`, `.` or a slash is a bad request.
+                        if id.is_empty() || id.contains(['.', '/', '\\']) {
+                            return Err(error(400, "That is not a file id."));
+                        }
+                        need(role, Role::View)?;
+                        return Err(send_json(&place::describe(store, &a, &path, role), 200));
                     }
                     (["sharing"], "GET") => {
                         need(role, Role::View)?;
