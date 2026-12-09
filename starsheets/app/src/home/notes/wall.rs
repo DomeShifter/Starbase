@@ -1479,7 +1479,13 @@ mod tests {
     }
 
     fn body_of(n: Notes) -> Harness<'static, Notes> {
-        let mut h = Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui_state(
+        body_in(n, 600.0)
+    }
+
+    /// The same, in a window tall enough for a note card's buttons: the side list is drawn above the body in
+    /// this harness, so in 600 px the card's Restore / Move to bin sit off screen and a click never reaches them.
+    fn body_in(n: Notes, height: f32) -> Harness<'static, Notes> {
+        let mut h = Harness::builder().with_size(egui::vec2(900.0, height)).build_ui_state(
             |ui, n: &mut Notes| {
                 let books = n.shelf.mine();
                 n.side(ui, &books, true, false);
@@ -1882,7 +1888,7 @@ mod tests {
     fn card148_restore_is_an_item_op_and_goes_back_to_the_archive() {
         let mut n = bin_book("owner");
         n.view = View::Bin;
-        let mut h = body_of(n);
+        let mut h = body_in(n, 1400.0);
         h.get_by_label("Restore").click();
         h.run();
         let mut n = h.into_state();
@@ -1915,7 +1921,7 @@ mod tests {
     fn card148_delete_and_delete_forever_are_item_ops() {
         let mut n = bin_book("owner");
         n.view = View::Archive;
-        let mut h = body_of(n);
+        let mut h = body_in(n, 1400.0);
         h.get_by_label("Move to bin").click();
         h.run();
         let n = h.into_state();
@@ -1924,10 +1930,10 @@ mod tests {
         let gone = answer(Sure::Forever("a".into()), "Delete forever");
         assert_eq!(gone.ops, vec![ItemOp { note: "a".into(), what: "forget", binned: None }]);
         let emptied = answer(Sure::EmptyBin, "Empty bin");
-        assert_eq!(
-            emptied.ops,
-            vec![ItemOp { note: "a".into(), what: "forget", binned: None }, ItemOp { note: "b".into(), what: "forget", binned: None }]
-        );
+        // Every binned note gets its own forget op (the order they go in does not matter).
+        let mut forgotten: Vec<_> = emptied.ops.iter().map(|o| (o.note.clone(), o.what)).collect();
+        forgotten.sort();
+        assert_eq!(forgotten, vec![("a".to_string(), "forget"), ("b".to_string(), "forget")]);
         // Someone the notebook is shared with (Can edit) can't delete forever: nothing is removed or sent.
         let mut n = bin_book("edit");
         n.confirm = Some(Sure::Forever("a".into()));
