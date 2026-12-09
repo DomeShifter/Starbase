@@ -2115,7 +2115,6 @@ impl PhotoMode {
                 albums::Tab::Shared => Some("Shared with me"),
                 _ => None,
             },
-            "shared": self.shared_state(),
             "pasteKeys": self.paste_keys,
             "canPaste": self.can_paste,
             "shown": shown,
@@ -2188,6 +2187,7 @@ impl PhotoMode {
         });
         // Kept outside the json! above: one more key there passes the macro's recursion limit.
         s["all_photos_count"] = json!(shell::library_total(self.counts.as_ref()));
+        s["shared"] = self.shared_state();
         s
     }
 }
