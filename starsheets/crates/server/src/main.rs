@@ -28,6 +28,9 @@ mod compress;
 mod contentsearch;
 mod devices;
 mod docx_comments;
+mod drives;
+#[cfg(test)]
+mod drives_tests;
 mod findpath;
 mod folderlive;
 mod grammar;
@@ -38,6 +41,7 @@ mod linkpreview;
 mod listcache;
 mod live;
 mod log;
+mod members;
 mod mounts;
 mod newfile;
 mod notes;
@@ -3078,6 +3082,17 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
         let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
         return notes_reply(a);
+    }
+    // Shared drives (card 303): their own records; one "not available" answer for missing and not mine.
+    if p.first().map(String::as_str) == Some("drives") {
+        let who = match (&me, app.auth) {
+            (Some(u), true) => u.username.clone(),
+            _ => String::new(),
+        };
+        let (m, p, body) = (m.clone(), p.clone(), body.clone());
+        return blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &body))
+            .await
+            .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
     }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {

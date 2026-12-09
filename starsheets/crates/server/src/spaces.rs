@@ -120,6 +120,9 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
     // Their notebooks come to the server owner first (card 311); if that can't be done, nothing
     // else here happens (the route has already handed them over before removing the account, so
     // this is a second, harmless pass).
+    // Shared drives first (card 303 D13): from now on no drive counts a member entry for this
+    // name made before now, so a later account with the same name inherits nothing.
+    crate::drives::retire_name(store, username)?;
     notes_to_owner(store, username)?;
     sharing::forget_person(store, username)?;
     crate::commenting::forget_person(store, username);

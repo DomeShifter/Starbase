@@ -1,0 +1,217 @@
+//! Shared drives, slice 1a (card 303): the drive records, `retired.json`, the `api/drives` routes
+//! and the drive roles in `sharing::Access`, all through the real router (data checklist class 10).
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::tests::{Got, cookie_of, owned, post, send};
+
+async fn account(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
+    let made = post(app, ip, "/api/users", boss, json!({"username": name, "name": name, "password": format!("{name}password1")})).await;
+    assert_eq!(made.status, 200, "make {name}: {}", made.json);
+    cookie_of(&post(app, ip, "/api/login", "", json!({"username": name, "password": format!("{name}password1")})).await)
+}
+
+async fn get(app: &Shared, ip: &str, uri: &str, who: &str) -> Got {
+    send(app, ip, "GET", uri, who, &[], vec![]).await
+}
+
+async fn put(app: &Shared, ip: &str, uri: &str, who: &str, v: Value) -> Got {
+    send(app, ip, "PUT", uri, who, &[], serde_json::to_vec(&v).unwrap()).await
+}
+
+async fn create(app: &Shared, ip: &str, who: &str, name: &str) -> Value {
+    let r = post(app, ip, "/api/drives", who, json!({"name": name})).await;
+    assert_eq!(r.status, 200, "create {name}: {}", r.json);
+    r.json
+}
+
+fn names(g: &Got) -> Vec<String> {
+    g.json["drives"].as_array().into_iter().flatten().map(|d| d["name"].as_str().unwrap_or("").to_string()).collect()
+}
+
+fn access(app: &Shared, name: &str) -> sharing::Access {
+    let u = auth::users(&app.store).into_iter().find(|u| u.username == name).unwrap();
+    sharing::Access::new(&app.store, true, Some(&u))
+}
+
+fn owner_name(app: &Shared) -> String {
+    auth::users(&app.store).into_iter().find(|u| u.owner).unwrap().username
+}
+
+async fn set(app: &Shared, ip: &str, id: &str, who: &str, members: Value) -> Got {
+    let version = get(app, ip, &format!("/api/drives/{id}"), who).await.json["version"].clone();
+    put(app, ip, &format!("/api/drives/{id}/members"), who, json!({"members": members, "version": version})).await
+}
+
+#[tokio::test]
+async fn a_new_drive_is_listed_for_its_manager_only() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    // A forged role in the request is ignored: the maker is the Manager (T7).
+    let r = post(&app, &ip, "/api/drives", &ann, json!({"name": "Team", "role": "viewer", "request_id": "r1"})).await;
+    assert_eq!((r.status, r.json["role"].as_str()), (200, Some("manager")), "{}", r.json);
+    let id = r.json["id"].as_str().unwrap().to_string();
+    assert!(app.store.full(&format!("+{id}")).join(".drive.json").is_file());
+    // The same request again makes no second drive.
+    let again = post(&app, &ip, "/api/drives", &ann, json!({"name": "Team", "request_id": "r1"})).await;
+    assert_eq!(again.json["id"].as_str(), Some(id.as_str()));
+    let mine = get(&app, &ip, "/api/drives", &ann).await;
+    assert_eq!(names(&mine), vec!["Team"]);
+    assert_eq!(mine.json["drives"][0]["role"], "manager");
+    // Nobody else sees it, the server owner included (D7).
+    assert!(names(&get(&app, &ip, "/api/drives", &bob).await).is_empty());
+    assert!(names(&get(&app, &ip, "/api/drives", &boss).await).is_empty());
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}"), &boss).await.status, 404);
+    // A second "Team" of mine gets "(2)"; a name is a label, never a path (T8).
+    assert_eq!(create(&app, &ip, &ann, "Team").await["name"], "Team (2)");
+    let odd = create(&app, &ip, &ann, "../x").await;
+    assert_eq!(odd["name"], "../x");
+    assert!(app.store.full(&format!("+{}", odd["id"].as_str().unwrap())).is_dir());
+    assert!(!app.store.root.join("x").exists() && !app.store.root.parent().unwrap().join("x").exists());
+    // Not signed in: sign in first, never a drive.
+    assert_ne!(get(&app, &ip, "/api/drives", "").await.status, 200);
+}
+
+#[tokio::test]
+async fn a_user_named_ann_and_a_drive_named_ann_stay_separate() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let d = create(&app, &ip, &boss, "ann").await;
+    let id = d["id"].as_str().unwrap();
+    let space = format!("+{id}");
+    assert_ne!(space, "ann");
+    assert_eq!(crate::store::space_of(&format!("{space}/Plans/a.csv")), space, "D12: the drive is its own space");
+    // Ann is not in the drive called "ann", and her own space is still hers.
+    assert!(names(&get(&app, &ip, "/api/drives", &ann).await).is_empty());
+    let a = access(&app, "ann");
+    assert_eq!(a.folder_role(&space), sharing::Role::None);
+    assert_eq!(a.folder_role(&format!("{space}/Plans")), sharing::Role::None);
+    assert_eq!(a.folder_role("ann"), sharing::Role::Owner);
+    // The owner: Manager in the drive they made, and still the owner's rights in ann's space.
+    let o = access(&app, &owner_name(&app));
+    assert_eq!(o.folder_role(&space), sharing::Role::Owner);
+    assert_eq!(o.folder_role("ann"), sharing::Role::Owner);
+}
+
+#[tokio::test]
+async fn a_retired_name_inherits_nothing_even_from_a_restored_record() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    account(&app, &ip, &boss, "bob").await;
+    let id = create(&app, &ip, &ann, "Team").await["id"].as_str().unwrap().to_string();
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "editor"]])).await.status, 200);
+    let record = app.store.full(&format!("+{id}")).join(".drive.json");
+    let old = std::fs::read(&record).unwrap();
+    assert_eq!(access(&app, "bob").folder_role(&format!("+{id}")), sharing::Role::Edit);
+    // Bob's account goes; a new account takes the name.
+    assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=bob", &boss, &[], vec![]).await.status, 200);
+    let retired: Value = serde_json::from_slice(&std::fs::read(app.store.meta().join("retired.json")).unwrap()).unwrap();
+    assert!(retired["bob"].as_i64().is_some(), "{retired}");
+    let bob2 = account(&app, &ip, &boss, "bob").await;
+    let check = |what: &str| {
+        assert_eq!(access(&app, "bob").folder_role(&format!("+{id}/Plans")), sharing::Role::None, "{what}");
+    };
+    check("after removal");
+    assert!(names(&get(&app, &ip, "/api/drives", &bob2).await).is_empty());
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}"), &bob2).await.status, 404);
+    // The old record (bob as Editor) put back, as a snapshot restore would.
+    std::fs::write(&record, &old).unwrap();
+    crate::sharing::bump_access_gen(&app.store.root);
+    check("after restoring the old record");
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}"), &bob2).await.status, 404);
+    let listed = get(&app, &ip, &format!("/api/drives/{id}"), &ann).await;
+    assert_eq!(listed.json["members"].as_array().unwrap().len(), 1, "the old bob is not shown: {}", listed.json);
+    // Added again on purpose, the new bob is a member.
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"]])).await.status, 200);
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}"), &bob2).await.json["role"], "viewer");
+    assert_eq!(access(&app, "bob").folder_role(&format!("+{id}")), sharing::Role::View);
+}
+
+#[tokio::test]
+async fn only_a_manager_changes_members() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    let cy = account(&app, &ip, &boss, "cy").await;
+    let id = create(&app, &ip, &ann, "Team").await["id"].as_str().unwrap().to_string();
+    let url = format!("/api/drives/{id}/members");
+    let me = owner_name(&app);
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "editor"], ["cy", "viewer"], [me, "viewer"]])).await.status, 200);
+    for (who, role) in [("ann", sharing::Role::Owner), ("bob", sharing::Role::Edit), ("cy", sharing::Role::View)] {
+        assert_eq!(access(&app, who).folder_role(&format!("+{id}/x")), role, "{who}");
+    }
+    // The server owner has exactly their member role (D7), not the owner's rights.
+    let o = access(&app, &me);
+    assert_eq!(o.folder_role(&format!("+{id}")), sharing::Role::View);
+    assert!(!o.admin_at(&format!("+{id}")));
+    // Editor and Viewer can't, also with a forged role in the body (T7).
+    for who in [&bob, &cy] {
+        let r = set(&app, &ip, &id, who, json!([["ann", "manager"], ["bob", "manager"], ["cy", "manager"]])).await;
+        assert_eq!(r.status, 403, "{}", r.json);
+        let v = get(&app, &ip, &format!("/api/drives/{id}"), who).await.json["version"].clone();
+        let f = put(&app, &ip, &url, who, json!({"members": [["cy", "manager"]], "version": v, "role": "manager"})).await;
+        assert_eq!(f.status, 403);
+    }
+    // The Manager's mistakes are refused, nothing written.
+    let v = get(&app, &ip, &format!("/api/drives/{id}"), &ann).await.json["version"].clone();
+    for (body, code) in [
+        (json!({"members": [["ann", "manager"]], "version": 999}), 409),
+        (json!({"members": [["ann", "editor"]], "version": v}), 409),
+        (json!({"members": [["ann", "manager"], ["bob", "owner"]], "version": v}), 400),
+        (json!({"members": [["ann", "manager"], ["nobody", "viewer"]], "version": v}), 400),
+        (json!({"members": [["ann", "manager"], ["bob", "viewer"], ["bob", "editor"]], "version": v}), 400),
+    ] {
+        assert_eq!(put(&app, &ip, &url, &ann, body.clone()).await.status, code, "{body}");
+    }
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}"), &ann).await.json["version"], v);
+    // Change bob, remove cy.
+    let r = set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"]])).await;
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(access(&app, "bob").folder_role(&format!("+{id}")), sharing::Role::View);
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}"), &cy).await.status, 404);
+    assert_eq!(access(&app, "cy").folder_role(&format!("+{id}")), sharing::Role::None);
+    assert!(names(&get(&app, &ip, "/api/drives", &cy).await).is_empty());
+}
+
+#[tokio::test]
+async fn a_missing_drive_and_one_not_mine_get_the_same_answer() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    let id = create(&app, &ip, &ann, "ZZDRIVE").await["id"].as_str().unwrap().to_string();
+    let bytes = |g: &Got| {
+        let h = |k: header::HeaderName| g.headers.get(k).map(|v| v.as_bytes().to_vec());
+        (g.status, serde_json::to_vec(&g.json).unwrap(), h(header::CONTENT_TYPE), h(header::CONTENT_LENGTH))
+    };
+    for who in [&bob, &boss] {
+        for (method, tail) in [("GET", ""), ("PUT", "/members"), ("POST", "/rename"), ("DELETE", "")] {
+            let real = send(&app, &ip, method, &format!("/api/drives/{id}{tail}"), who, &[], b"{}".to_vec()).await;
+            let none = send(&app, &ip, method, &format!("/api/drives/ffffffffff{tail}"), who, &[], b"{}".to_vec()).await;
+            assert_eq!(bytes(&real), bytes(&none), "{method} {tail}");
+            assert_eq!(real.status, 404);
+            assert_eq!(real.json["error"], drives::NOT_AVAILABLE);
+            assert!(!real.json.to_string().contains("ZZDRIVE") && !real.json.to_string().contains(&id));
+        }
+    }
+    // Unavailable records give the same answer to the Manager, and are never rewritten (T8, T9).
+    let record = app.store.full(&format!("+{id}")).join(".drive.json");
+    std::fs::write(&record, b"{ not json").unwrap();
+    let missing = get(&app, &ip, "/api/drives/ffffffffff", &ann).await;
+    assert_eq!(bytes(&get(&app, &ip, &format!("/api/drives/{id}"), &ann).await), bytes(&missing));
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"]])).await.status, 404);
+    assert_eq!(std::fs::read(&record).unwrap(), b"{ not json");
+    assert_eq!(access(&app, "ann").folder_role(&format!("+{id}")), sharing::Role::None);
+    // A drive folder that is a link is not followed.
+    let other = create(&app, &ip, &ann, "Linked").await["id"].as_str().unwrap().to_string();
+    let real_dir = app.store.root.join("elsewhere");
+    std::fs::rename(app.store.full(&format!("+{other}")), &real_dir).unwrap();
+    std::os::unix::fs::symlink(&real_dir, app.store.full(&format!("+{other}"))).unwrap();
+    crate::sharing::bump_access_gen(&app.store.root);
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{other}"), &ann).await.status, 404);
+    assert!(names(&get(&app, &ip, "/api/drives", &ann).await).is_empty());
+    // An unreadable retired list: no drive is anyone's (never "nobody was retired").
+    std::fs::write(app.store.meta().join("retired.json"), b"[broken").unwrap();
+    assert_eq!(drives::access_roles(&app.store, "ann").len(), 0);
+}

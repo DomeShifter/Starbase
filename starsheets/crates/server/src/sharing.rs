@@ -358,6 +358,11 @@ pub struct Access {
     /// The other accounts (card 265): inside their spaces, where they shared something with the
     /// server's owner, the owner gets that share's role, so a view-only share stays view-only.
     others: std::collections::HashSet<String>,
+    /// Shared drives I'm a member of (card 303): space `+<id>` → my access there. Inside a drive
+    /// only this counts: no server-owner rights, no shares (D7, D11).
+    drives: HashMap<String, Role>,
+    /// Whether this server has accounts' spaces (only then is a `+` top folder a drive).
+    spaces: bool,
 }
 
 impl Access {
@@ -476,6 +481,8 @@ impl Access {
             private_roots,
             view_roots,
             photo_root: std::sync::OnceLock::new(),
+            drives: if auth && store.spaces { crate::drives::access_roles(store, me) } else { Default::default() },
+            spaces: store.spaces,
             others: if auth && store.spaces && user.is_some_and(|u| u.owner) {
                 auth::users(store).into_iter().map(|u| u.username).filter(|u| u.as_str() != me).collect()
             } else {
@@ -525,7 +532,7 @@ impl Access {
     /// that share's role, like anyone (card 265). Unshared places keep full rights, so
     /// "Everyone's files" still opens.
     pub fn admin_at(&self, path: &str) -> bool {
-        if !self.admin() {
+        if !self.admin() || self.in_drive(path) {
             return false;
         }
         !self.others.contains(crate::store::space_of(path)) || self.role_from(self.shares_above(path).cloned(), true) == Role::None
@@ -533,7 +540,7 @@ impl Access {
 
     /// [`Access::admin_at`] for a file: its own share counts as well as its folders'.
     fn admin_at_file(&self, file: &str, path: &str) -> bool {
-        if !self.admin() {
+        if !self.admin() || self.in_drive(path) {
             return false;
         }
         if !self.others.contains(crate::store::space_of(path)) {
@@ -565,8 +572,21 @@ impl Access {
             .unwrap_or(Role::None)
     }
 
+    /// Whether `path` is inside a shared drive (card 303): `+<id>` at the top of a spaces server.
+    pub fn in_drive(&self, path: &str) -> bool {
+        self.spaces && crate::drives::is_drive_space(crate::store::space_of(path))
+    }
+
+    /// My access inside a shared drive: exactly my member role, or nothing (D7, D11).
+    fn drive_role(&self, path: &str) -> Role {
+        self.drives.get(crate::store::space_of(path)).copied().unwrap_or(Role::None)
+    }
+
     /// What I may do with the folder at `relpath` ("" = the top).
     pub fn folder_role(&self, relpath: &str) -> Role {
+        if self.in_drive(relpath) {
+            return self.drive_role(relpath);
+        }
         if crate::mounts::private_path(relpath) {
             return if self.view_only(relpath) {
                 Role::View
@@ -606,6 +626,9 @@ impl Access {
     pub fn file_role(&self, file: &str) -> Role {
         if self.hidden.contains(file) {
             return Role::None;
+        }
+        if let Some(path) = self.file_paths.get(file).filter(|p| self.in_drive(p)) {
+            return self.drive_role(path);
         }
         if let Some(path) = self.file_paths.get(file).filter(|p| crate::mounts::private_path(p) && !self.in_given_folder(p)) {
             // Someone else's linked folder (card 246): only its shares count.

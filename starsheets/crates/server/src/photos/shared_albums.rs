@@ -35,42 +35,8 @@ use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 const MAX_MEMBERS: usize = 200;
 const MAX_FILES: usize = 20_000;
 
-/// A member's role in an album (the same words as Shared Drives).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Role {
-    Viewer,
-    Editor,
-    Manager,
-}
-
-impl Role {
-    fn parse(s: &str) -> Option<Role> {
-        match s {
-            "viewer" => Some(Role::Viewer),
-            "editor" => Some(Role::Editor),
-            "manager" => Some(Role::Manager),
-            _ => None,
-        }
-    }
-
-    /// The same role in the shared sharing rules' words (`starbase_design::share_rule`):
-    /// "Can view", "Can add photos" (an editor) and "Can manage" (an owner there).
-    fn shared(self) -> starbase_design::Role {
-        match self {
-            Role::Viewer => starbase_design::Role::Viewer,
-            Role::Editor => starbase_design::Role::Editor,
-            Role::Manager => starbase_design::Role::Owner,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Role::Viewer => "viewer",
-            Role::Editor => "editor",
-            Role::Manager => "manager",
-        }
-    }
-}
+/// A member's role in an album: the same three words as Shared Drives (one enum, members.rs).
+pub use crate::members::Role;
 
 fn not_found() -> Response<Body> {
     error(404, "no such album")
