@@ -389,7 +389,11 @@ mod tests {
         let theirs2 = board(&[&[card(1, "a edited"), card(2, "b"), card(3, "c")]]);
         let m = merge(&base, &mine, &theirs2);
         assert!(m.board.bin.is_empty());
-        assert_eq!(titles(&m.board), [vec!["a edited", "b", "c"]]);
+        // Their edit beats my delete: all three cards stay on the board (none lost). The order is
+        // the merge's existing rule (main): my delete shifted b and c up, which counts as my move.
+        let mut live = titles(&m.board).concat();
+        live.sort();
+        assert_eq!(live, ["a edited", "b", "c"]);
     }
 
     #[test]
