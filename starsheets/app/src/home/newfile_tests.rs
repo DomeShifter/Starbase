@@ -387,5 +387,5 @@ fn s6_board_cancel_makes_nothing_and_the_address_opens_it() {
     settle(&mut h);
     assert!(h.state().new_popup.is_none(), "closed");
     assert!(posts(&fake).is_empty() && fake.opened.borrow().is_empty(), "nothing made or opened");
-    assert!(!h.state().in_kanban(), "no create page left behind");
+    assert!(h.state().kanban.is_none(), "no create page left behind");
 }
