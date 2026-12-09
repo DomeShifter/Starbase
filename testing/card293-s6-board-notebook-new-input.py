@@ -52,6 +52,7 @@ def click_t(p, name, secs=15):
 def boards_in(s, folder):
     r = s.ctx.request.get(s.base + f"/api/files?folder={folder}")
     if not r.ok:
+        print(f"INVALID: GET api/files?folder={folder} -> {r.status} {r.text()[:200]}", flush=True)
         raise SystemExit(3)
     return sorted(f["name"] for f in r.json().get("files", []) if f["name"].endswith(".kanban"))
 
@@ -59,6 +60,7 @@ def boards_in(s, folder):
 def notebooks(s):
     r = s.ctx.request.get(s.base + "/api/notes")
     if not r.ok:
+        print(f"INVALID: GET api/notes -> {r.status} {r.text()[:200]}", flush=True)
         raise SystemExit(3)
     return sorted(row.get("name", "") for row in r.json().get("rows", []))
 
@@ -127,7 +129,7 @@ def main():
         if not r.ok:
             print("INVALID: cannot seed folder", r.status)
             raise SystemExit(3)
-        folder = r.json().get("path") or f"b293s6-{BR}-{stamp}"
+        folder = f"b293s6-{BR}-{stamp}"  # the reply's "path" carries the owner prefix (claude/...), which api/files?folder= refuses
         print(f"SBK browser: {BR}", flush=True)
         drive_board(s, folder, f"Board {BR} {stamp}")
         notes_book(s, f"Book {BR} {stamp}")
