@@ -618,6 +618,8 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
         ("POST", format!("/api/folders/move?path={}&to={}", enc(&format!("{root}/Made2")), enc(&day))),
         ("GET", format!("/api/folders/sharing?path={}", enc(&root))),
         ("GET", format!("/api/photos?folder={}", enc(&root))),
+        // Photos' Shared with me page (card 316 slice 3).
+        ("GET", "/api/photos/shared".to_string()),
         ("GET", "/api/files".to_string()),
     ] {
         hit(m, &url, vec![]).await;
@@ -643,8 +645,8 @@ async fn sweep_no_route_bob_uses_shows_the_owners_private_parent() {
         hit("POST", &format!("/api/bin/restore?name={}&expect={}&exact=1", enc(bin), enc(original)), vec![]).await;
     }
     hit("GET", "/api/files", vec![]).await;
-    // Every unconditional call above (44: lists, 4 moves x 3, the list after them, lazy, upload,
-    // the 21-route table, two batches, delete, two bins, the last list); batch polls and the
+    // Every unconditional call above (45: lists, 4 moves x 3, the list after them, lazy, upload,
+    // the 22-route table, two batches, delete, two bins, the last list); batch polls and the
     // restore come on top.
-    assert!(seen >= 44, "the sweep asked {seen} routes");
+    assert!(seen >= 45, "the sweep asked {seen} routes");
 }

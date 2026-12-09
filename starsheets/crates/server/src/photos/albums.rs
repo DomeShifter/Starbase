@@ -164,17 +164,34 @@ pub(super) fn seen_in(a: &App, acc: &sharing::Access, id: &str, dirs: &mut std::
 /// Pictures as the listing shows them, newest first, and how many are still being read.
 pub(super) fn rows_of(a: &Shared, seen: Vec<Seen>) -> (Vec<(String, Row, bool)>, u64) {
     let Some(svc) = service(&a.store) else { return (Vec::new(), 0) };
-    // One read of the index (card 188), not one lookup per picture under the index lock.
-    // Rows the Drive moved outside every folder Photos shows stay hidden (card 275).
+    let by_path = index_of(&svc);
+    let (q, w) = svc.queued();
+    (rows_from(&by_path, seen), (q + w) as u64)
+}
+
+/// The Photos index by path, read once (card 188), so a page that lists many groups
+/// (card 316: shared folders, albums and single photos) reads it once per request.
+/// Rows the Drive moved outside every folder Photos shows stay hidden (card 275).
+pub(super) fn index_of(svc: &super::Photos) -> HashMap<String, Row> {
     let shows = svc.shows();
-    let mut by_path: HashMap<String, Row> = svc.all_rows().into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect();
-    let mut out: Vec<(String, Row, bool)> = seen.into_iter().filter_map(|(id, path, gps)| by_path.remove(&path).map(|r| (id, r, gps))).collect();
+    svc.all_rows().into_iter().filter(|r| shows(&r.path)).map(|r| (r.path.clone(), r)).collect()
+}
+
+/// `seen` pictures found in `by_path`, newest first, each path at most once.
+pub(super) fn rows_from(by_path: &HashMap<String, Row>, seen: Vec<Seen>) -> Vec<(String, Row, bool)> {
+    let mut taken = HashSet::new();
+    let mut out: Vec<(String, Row, bool)> = seen
+        .into_iter()
+        .filter_map(|(id, path, gps)| {
+            let r = by_path.get(&path)?;
+            taken.insert(path).then(|| (id, r.clone(), gps))
+        })
+        .collect();
     // Newest first; each key made once (a sort compares each picture ~15 times at 18k).
     out.sort_by_cached_key(|(_, r, _)| {
         std::cmp::Reverse((r.meta.taken.as_deref().map(|t| t.chars().take(19).collect::<String>()).unwrap_or_default(), r.path.clone()))
     });
-    let (q, w) = svc.queued();
-    (out, (q + w) as u64)
+    out
 }
 
 pub(super) fn cover(rows: &[(String, Row, bool)]) -> Value {
