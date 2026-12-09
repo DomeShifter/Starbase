@@ -1,7 +1,7 @@
-"""J08 smoke: new spreadsheet, type numbers + a formula (real keys), bold (real Ctrl+B), add a sheet, wait for Saved,
+"""J08 smoke: new spreadsheet (Drive's New popup), type numbers + a formula (real keys), bold (real Ctrl+B), add a sheet, wait for Saved,
 reopen from the file id; values, formula result, bold and both sheets are back."""
 import time
-from steps import check, typed
+from steps import check, typed, new_file
 from starbase_ui import dig
 
 JOURNEY = {"id": "J08", "app": "Sheets", "smoke": True}
@@ -16,7 +16,8 @@ def cell(s, a1):
 
 def run(s):
     s.sign_in("ada")
-    s.open("sheets")
+    fid0 = new_file(s, "sheet", "J08 sheet")  # File > New / old ?new=1 links go through Drive's New popup (card 293)
+    s.open("sheets", path=f"/?file={fid0}&test")
     s.click_xy(*A1)  # a real click on cell A1 (top-left of the grid in a new sheet at 1280x800)
     check(s.wait_for(lambda: s.snapshot("active") == "A1", secs=5), "click selected A1", s.snapshot("active"))
     typed("12"); s.key("Return"); typed("30"); s.key("Return"); typed("=A1+A2"); s.key("Return")
