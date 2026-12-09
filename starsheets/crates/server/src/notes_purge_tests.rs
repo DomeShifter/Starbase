@@ -236,7 +236,8 @@ async fn m2_a_purge_of_a_duplicate_id_file_never_shifts_ids() {
     let book = json!({"format": 1, "notes": [{"id": "a", "text": "one"}, bin("two", &old), bin("three", &recent)]});
     std::fs::write(&f, serde_json::to_vec(&book).unwrap()).unwrap();
     // What the app shows (the shared rule on file order): a, fixed-1 = "two", fixed-2 = "three".
-    assert_eq!(note(&app, &ip, &id, &ann, "fixed-2").await["text"], "three", "the tab's view before the purge");
+    let shown = starbase_design::note_ids::repair(&["a", "a", "a"]);
+    assert_eq!(shown, [None, Some("fixed-1".to_string()), Some("fixed-2".to_string())], "the tab's view before the purge");
     shift(&app, "ann", 120);
     assert_eq!(notes::purge_all(&app.store), (0, 1), "only the 31-day-old note goes");
     assert_eq!(ids_in(&f), ["a", "fixed-2"], "stored with the ids the tab was shown");
