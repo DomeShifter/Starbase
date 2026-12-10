@@ -2034,6 +2034,7 @@ impl Account {
     /// The Settings window closed: Save sends every waiting choice, anything else puts them back (card 130).
     /// "Reset my settings to the defaults" (card 142 slice 3b): at once, no confirm; Undo for 8 s.
     /// It replaces any colour scheme preview waiting for Save.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
     fn reset_settings(&mut self, ctx: &egui::Context) {
         match starbase_design::scheme::reset_all() {
             Ok(u) => {
@@ -2052,6 +2053,7 @@ impl Account {
     }
 
     /// Undo for [`Self::reset_settings`]: only that reset's own values come back.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
     fn undo_reset(&mut self, ctx: &egui::Context) {
         let Some(u) = self.reset_undo.take() else { return };
         RESET_UNDO_STATE.with(|c| *c.borrow_mut() = Json::Null);
@@ -4430,6 +4432,46 @@ mod folders_strip_tests {
             assert!(strip.is_none(), "member at {width} has a strip");
             assert_eq!(user.iter().map(|x| x.1).collect::<Vec<_>>(), [0, 0, 0], "member at {width}: {user:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod card142_appearance_tests {
+    use super::*;
+    use starbase_design::scheme::{self, Scheme};
+
+    /// Card 142 slice 3b: Cancel puts "Only on this computer" back as well as the colour scheme.
+    #[test]
+    fn cancel_puts_the_switch_and_the_scheme_back() {
+        let ctx = egui::Context::default();
+        let mut acc = Account::default();
+        scheme::set_only_here(false);
+        theme::set_scheme(Scheme::Dark);
+        acc.draft.scheme = Some(Scheme::Dark);
+        acc.draft.only_here = Some(false);
+        scheme::set_only_here(true);
+        theme::set_scheme(Scheme::Light);
+        acc.end_draft(&ctx, false);
+        assert!(!scheme::only_here());
+        assert_eq!(theme::scheme(), Scheme::Dark);
+        theme::set_scheme(Scheme::System);
+    }
+
+    /// Reset that the engine refuses (nothing read from the server yet, off the browser) changes
+    /// nothing: no Undo waits and the reason shows.
+    #[test]
+    fn a_refused_reset_changes_nothing() {
+        let ctx = egui::Context::default();
+        let mut acc = Account::default();
+        scheme::set_only_here(true);
+        theme::set_scheme(Scheme::Light);
+        acc.reset_settings(&ctx);
+        assert!(acc.reset_undo.is_none());
+        assert!(acc.error.is_some());
+        assert!(scheme::only_here(), "the switch stays as it was");
+        assert_eq!(theme::scheme(), Scheme::Light);
+        scheme::set_only_here(false);
+        theme::set_scheme(Scheme::System);
     }
 }
 

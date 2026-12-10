@@ -71,6 +71,7 @@ const NOTE: &str = "Photos always uses the dark appearance, whatever you choose 
 pub const RESET: &str = "Reset my settings to the defaults";
 const RESET_NOTE: &str = "Put all your settings back to the defaults, on every computer you sign in to. Your files are not touched.";
 /// The message after a reset (mockup 142 v1, screen 3); it offers Undo for 8 seconds.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
 pub const RESET_DONE: &str = "Settings reset to the defaults.";
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -110,6 +111,42 @@ mod tests {
         theme::set_scheme(Scheme::Light);
         assert!(!theme::drive_dark());
         scheme::fake_system(None);
+        theme::set_scheme(Scheme::System);
+    }
+
+    /// Card 142 slice 3b, mockup v1 screens 1-2: the switch and Reset sit under the colour
+    /// scheme in the mockup's order; switching on says what the other computers keep.
+    #[test]
+    fn the_switch_and_reset_sit_under_the_colour_scheme_in_mockup_order() {
+        use egui_kittest::{Harness, kittest::Queryable};
+        scheme::set_only_here(false);
+        theme::set_scheme(Scheme::Light);
+        let mut h = Harness::builder().with_size(egui::vec2(560.0, 900.0)).build_ui_state(|ui, out: &mut Vec<Out>| out.push(ui(ui)), Vec::new());
+        h.run();
+        let y = |h: &Harness<'_, Vec<Out>>, w: &str| h.get_by_label_contains(w).rect().top();
+        let order = [
+            "Colour scheme",
+            "Match system follows",
+            "Only on this computer",
+            "Off: this choice is saved to your account",
+            "Photos always uses",
+            "Reset",
+            RESET,
+        ];
+        let tops: Vec<f32> = order.iter().map(|w| y(&h, w)).collect();
+        assert!(tops.windows(2).all(|p| p[0] <= p[1]), "mockup order {order:?}: {tops:?}");
+        h.get_by_label("Only on this computer switch").click();
+        h.run();
+        h.run();
+        assert!(scheme::only_here(), "the switch keeps this computer's own choice");
+        assert!(h.state().iter().any(|o| o.here_was == Some(false)), "the dialog learns the switch moved (for Cancel)");
+        assert!(h.query_by_label_contains("This computer shows Light. Your other computers keep Match system.").is_some());
+        h.state_mut().clear();
+        h.get_by_label(RESET).click();
+        h.run();
+        assert!(h.state().iter().any(|o| o.reset), "Reset acts at once, with no confirm");
+        assert!(h.query_by_label_contains("Are you sure").is_none());
+        scheme::set_only_here(false);
         theme::set_scheme(Scheme::System);
     }
 }
