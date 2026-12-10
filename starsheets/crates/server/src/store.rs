@@ -70,11 +70,14 @@ pub fn is_editable(name: &str) -> bool {
 pub struct Bad {
     pub code: u16,
     pub msg: String,
+    /// Card 318: set only by a "being moved" refusal: the real path of what is moving. `msg` is
+    /// then the safe wording (no name); `place::worded_for` names it for someone who may see it.
+    pub moving: Option<String>,
 }
 
 impl Bad {
     pub fn new(code: u16, msg: impl Into<String>) -> Self {
-        Bad { code, msg: msg.into() }
+        Bad { code, msg: msg.into(), moving: None }
     }
 }
 

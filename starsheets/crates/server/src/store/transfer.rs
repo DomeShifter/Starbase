@@ -607,7 +607,7 @@ impl Store {
                 || inside(target, path)
                 || inside(path, claimed);
             if hit {
-                return Err(Bad::new(409, format!("{} is being moved. Try again when it has finished.", quoted(&base_of(src)))));
+                return Err(crate::place::busy(src));
             }
         }
         Ok(())
@@ -617,7 +617,7 @@ impl Store {
         for r in self.open_transfers() {
             let src = s(&r, "src");
             if s(&r, "kind") == "move" && inside(folder, src) {
-                return Err(Bad::new(409, format!("{} is being moved. Try again when it has finished.", quoted(&base_of(src)))));
+                return Err(crate::place::busy(src));
             }
         }
         Ok(())
@@ -637,7 +637,7 @@ impl Store {
     pub fn moving_to(&self, path: &str) -> Option<String> {
         self.moves_running().into_iter().find(|(src, _)| inside(path, src)).map(|(_, to)| to)
     }
-    /// For main.rs (sharing changes): the reason `path` is busy, if it is.
+    /// The reason `path` is busy, if it is: the safe wording (no name, card 318).
     pub fn being_moved(&self, path: &str) -> Option<String> {
         self.not_busy(path).err().map(|b| b.msg)
     }

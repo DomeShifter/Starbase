@@ -106,7 +106,8 @@ impl Store {
                 }
                 Ok(Some(_)) => {}
                 Err(b) => {
-                    failed.insert(fid.clone(), json!(b.msg));
+                    // Card 318: worded for the starter now; a hidden name is never stored.
+                    failed.insert(fid.clone(), json!(crate::place::worded_for_starter(self, &who, b)));
                 }
             }
         }

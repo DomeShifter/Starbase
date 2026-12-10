@@ -381,7 +381,7 @@ fn t23_the_item_is_read_only_while_it_moves() {
     let note = id_of(&store, "C/Note.xlsx");
     set(&store, paused());
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
-    let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
+    let busy = crate::place::SOMETHING_MOVING;
     for (m, url) in [
         ("POST", "folders/rename?path=A/Big&name=X".to_string()),
         ("DELETE", "folders?path=A/Big".to_string()),
@@ -414,7 +414,7 @@ fn t23d_no_upload_in_pieces_into_a_moving_folder() {
     let up = v["upload"].as_str().unwrap().to_string();
     set(&store, paused());
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
-    let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
+    let busy = crate::place::SOMETHING_MOVING;
     let (code, v) = call(&store, "POST", "files/uploads?folder=A/Big/sub&name=w.bin&size=4&key=w&who=ann");
     assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "start: {v}");
     let (code, v) = {
@@ -456,7 +456,7 @@ fn t23b_writes_inside_a_moving_folder_are_refused_and_the_list_says_where_it_goe
     set(&store, paused());
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     assert_eq!(store.moves_running(), vec![("A/Big".to_string(), "B".to_string())]);
-    let busy = "\u{201c}Big\u{201d} is being moved. Try again when it has finished.";
+    let busy = crate::place::SOMETHING_MOVING;
     let (code, v) = call_if(&store, "PUT", &format!("files/{plan}"), b"changed", Some(&version));
     assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "save into a moving folder");
     let (code, v) = call_body(&store, "POST", "files?folder=A/Big&name=Up.txt&as_is=1", b"up");
