@@ -250,8 +250,12 @@ def editor_checks(s, br):
                 urls = [loc(x) for x in s.ctx.pages if x != p]
                 print("DEBUG window.open calls:", p.evaluate("window.__calls"), "tabs after click:", [u.split("/", 3)[-1][:40] for u in urls], flush=True)
                 check(bool(grew), f"{lab}: the bar's Open link opens the new file in a tab")
-                stray = [u for u in urls if "file=" not in u]
-                check(not stray, f"{lab}: Open leaves no stray blank tab ({[u.split('/', 3)[-1][:30] for u in stray]})")
+                # The first window.open(null) comes from the script's own page.evaluate (not the product): a call counts as
+                # a PRODUCT call only when its stack has a page script (http...), and then a null/empty URL is a finding.
+                calls = p.evaluate("window.__calls") or []
+                bad = [c for c in calls if (c.startswith("[null]") or c.startswith('[""') or c.startswith("[]")) and "http://" in c.split(" @ ", 1)[-1]]
+                check(not bad, f"{lab}: the product never calls window.open with a null/empty URL ({len(calls)} calls seen, {len(bad)} bad)")
+                check(any('file=' in c and '_blank' in c for c in calls), f"{lab}: the product opens /?file=<id> in _blank")
                 for x in list(s.ctx.pages):
                     if x != p:
                         x.close()
