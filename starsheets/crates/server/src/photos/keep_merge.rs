@@ -730,15 +730,20 @@ pub(super) fn fail_closed(r: Option<rusqlite::Result<Vec<bool>>>, n: usize) -> V
     }
 }
 
-/// For each path to bin: true when it has a moment pair with a picture that stays (one with a
+/// For each path to bin: true when it has a moment pair (or a SAME pair not yet re-judged at the
+/// current check version) with a picture that stays (one with a
 /// path outside `paths`), repeated until stable, since a kept moment picture keeps its partners.
 fn moment_kept(ix: &super::index::Index, paths: &[String]) -> rusqlite::Result<Vec<bool>> {
     use rusqlite::{OptionalExtension, params};
     let c = ix.conn();
     let mut thumb_of = c.prepare_cached("SELECT thumb FROM photos WHERE path = ?1")?;
-    let mut partners = c.prepare_cached(
-        "SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM lookalike_pair WHERE verdict = ?2 AND reason = 'moment' AND (a = ?1 OR b = ?1)",
-    )?;
+    // A moment pair, or any SAME pair judged under an older check version (not final yet: it may
+    // be a moment the new check would find, card 320 review 2). Fails closed: such a picture stays.
+    let mut partners = c.prepare_cached(&format!(
+        "SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM lookalike_pair
+         WHERE (a = ?1 OR b = ?1) AND verdict = ?2 AND (reason = 'moment' OR NOT {})",
+        super::lookalike::final_sql(super::lookalike::SAME)
+    ))?;
     let mut paths_of = c.prepare_cached("SELECT path FROM photos WHERE thumb = ?1")?;
     let mut stays = vec![false; paths.len()];
     let mut links: Vec<Vec<String>> = Vec::with_capacity(paths.len());
@@ -779,12 +784,16 @@ fn moments_stay(a: &App, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>
     // A picture with a moment pair to ANY picture that is not binned by this request (the kept
     // one, or anything else that stays) stays too. Pairs come from the DB, never the request;
     // a failed lookup or no photo service keeps the picture (fails closed, card 320 review).
-    let stays = fail_closed(service(&a.store).map(|svc| svc.with_db(|ix| moment_kept(ix, paths))), ids.len());
+    let r = service(&a.store).map(|svc| svc.with_db(|ix| moment_kept(ix, paths)));
+    let failed = !matches!(&r, Some(Ok(v)) if v.len() == ids.len());
+    let stays = fail_closed(r, ids.len());
+    // Couldn't check: every picture stays, ticked or not, and the person is told so plainly.
+    let why = if failed { super::lookalike_route::CHECK_FAILED } else { super::lookalike_route::MOMENT_STAYS };
     let mut i = 0;
     let mut k = 0;
     while i < ids.len() {
-        if stays[k] && !chosen.contains(ids[i].as_str()) {
-            skipped.push(json!({"id": ids[i], "why": super::lookalike_route::MOMENT_STAYS}));
+        if stays[k] && (failed || !chosen.contains(ids[i].as_str())) {
+            skipped.push(json!({"id": ids[i], "why": why}));
             others.remove(i);
             ids.remove(i);
             paths.remove(i);

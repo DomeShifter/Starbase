@@ -41,8 +41,12 @@ pub type Confirmed = (String, String, String, i64, bool);
 
 /// Confirmed pairs.
 pub fn confirmed(ix: &Index) -> rusqlite::Result<Vec<Confirmed>> {
-    let mut s = ix.conn().prepare("SELECT a, b, COALESCE(reason, ''), COALESCE(crop_pct, 0), tier FROM lookalike_pair WHERE verdict = ?1")?;
-    s.query_map([SAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? == TIER_IDENTICAL)))?.collect()
+    // Only pairs judged at the current check version (card 320 review 2): an older verdict waits.
+    let mut s = ix.conn().prepare(&format!(
+        "SELECT a, b, COALESCE(reason, ''), COALESCE(crop_pct, 0), tier FROM lookalike_pair WHERE {}",
+        lookalike::final_sql(SAME)
+    ))?;
+    s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? == TIER_IDENTICAL)))?.collect()
 }
 
 fn root(up: &mut [usize], mut i: usize) -> usize {
@@ -258,6 +262,8 @@ pub fn label(reason: &str, crop_pct: i64) -> String {
 pub const MOMENT: &str = "Taken a moment apart";
 /// Why such a photo is never ticked for the Bin (James, 10 Dec).
 pub const MOMENT_STAYS: &str = "Left: a separate photo, taken a moment apart";
+/// Keep's moment check could not run (DB error, no photo service): nothing is binned.
+pub const CHECK_FAILED: &str = "Couldn't check these photos just now; nothing was binned.";
 
 /// True for reasons that mean someone changed the picture (the group is "Edited or cropped").
 pub fn edited(reason: &str) -> bool {
@@ -332,8 +338,10 @@ fn checked(ix: &Index) -> rusqlite::Result<Checked> {
         .prepare("SELECT thumb FROM lookalike_hash WHERE version = ?1")?
         .query_map([lookalike::HASH_VERSION], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
-    let waiting =
-        c.prepare("SELECT a, b FROM lookalike_pair WHERE verdict = 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let waiting = c
+        .prepare(&format!("SELECT a, b FROM lookalike_pair WHERE {}", lookalike::not_final_sql()))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     Ok((hashed, waiting))
 }
 

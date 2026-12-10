@@ -39,6 +39,20 @@ use super::index::Index;
 pub const HASH_VERSION: i64 = 1;
 /// The close check's version: a higher one checks every pair again.
 pub const CHECK_VERSION: i64 = 2;
+
+/// SQL condition (card 320 data review 2): the pair's verdict is FINAL, judged `verdict` at the
+/// current [`CHECK_VERSION`]. A pair judged under an older version is NOT final: it counts as
+/// waiting everywhere the pairs are read (groups, "checking", Keep), never as its old verdict.
+/// Every reader of `lookalike_pair` goes through this or [`not_final_sql`].
+pub fn final_sql(verdict: i64) -> String {
+    format!("(verdict = {verdict} AND version >= {CHECK_VERSION})")
+}
+
+/// SQL condition: the pair still waits for the close check (never judged, or judged under an
+/// older [`CHECK_VERSION`]). The same set [`pending`] picks up.
+pub fn not_final_sql() -> String {
+    format!("(verdict = {WAITING} OR version < {CHECK_VERSION})")
+}
 /// Two pHashes at most this many bits apart (on one of the 8 turns) are suspects.
 pub const NEAR_BITS: u32 = 8;
 /// ... and at most this many when either picture is flat (G4).
@@ -696,8 +710,9 @@ pub fn pending(ix: &Index, n: usize) -> rusqlite::Result<Vec<Pending>> {
     let mut s = ix.conn().prepare(
         "SELECT p.a, p.b, p.turn, p.tier, MIN(ha.flat, hb.flat) FROM lookalike_pair p
          JOIN lookalike_hash ha ON ha.thumb = p.a JOIN lookalike_hash hb ON hb.thumb = p.b
-         WHERE p.verdict = ?3 OR p.version < ?1 ORDER BY p.rowid LIMIT ?2",
+         WHERE (p.verdict = ?3 OR p.version < ?1) ORDER BY p.rowid LIMIT ?2",
     )?;
+    // Same set as `not_final_sql()` (aliased table here).
     s.query_map(params![CHECK_VERSION, n as i64, WAITING], |r| {
         Ok(Pending { a: r.get(0)?, b: r.get(1)?, turn: r.get::<_, i64>(2)? as u8, tier: r.get(3)?, flat: r.get::<_, i64>(4)? < FLAT_EDGES })
     })?
@@ -779,10 +794,14 @@ pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn counts(ix: &Index) -> rusqlite::Result<[i64; 4]> {
     ix.conn().query_row(
-        "SELECT (SELECT COUNT(*) FROM lookalike_hash WHERE version = ?1),
+        &format!(
+            "SELECT (SELECT COUNT(*) FROM lookalike_hash WHERE version = ?1),
                 (SELECT COUNT(DISTINCT thumb) FROM photos WHERE thumb IS NOT NULL AND media LIKE 'image/%'),
-                (SELECT COUNT(*) FROM lookalike_pair WHERE verdict = 0),
-                (SELECT COUNT(*) FROM lookalike_pair WHERE verdict = 1)",
+                (SELECT COUNT(*) FROM lookalike_pair WHERE {waiting}),
+                (SELECT COUNT(*) FROM lookalike_pair WHERE {same})",
+            waiting = not_final_sql(),
+            same = final_sql(SAME)
+        ),
         [HASH_VERSION],
         |r| Ok([r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?]),
     )
