@@ -68,6 +68,8 @@ def main():
         fid = (r.json() or {}).get("id")
         r = own.request.delete(s.base + f"/api/files/{fid}")
         check(r.status == 200, "seed: bin the file", r.status)
+        r = own.request.post(s.base + f"/api/files?folder={quote('+' + did)}&name=live.txt&as_is=1", data=b"live")
+        check(r.status in (200, 201), "seed: a live file in the drive", r.status)
 
         def expand_drives(p):
             # Shared drives starts closed on purpose (card 316): open it the way a person does.
@@ -131,6 +133,15 @@ def main():
             check(home(p).get("bin_confirm") is None and "bin_purge:ok" not in targets(p), "stale Empty-bin dialog is closed on My bin (never asks to empty the drive's bin)", home(p).get("bin_confirm"))
             r = own.request.get(s.base + f"/api/bin?drive={did}")
             check(r.status == 200 and "old.txt" in r.text(), "stale dialog never emptied the drive's bin (old.txt still there)", r.text()[:120])
+        # Card 303 data review round 3: right-click on a drive file (as Manager) offers no Share.
+        if click(p, f"drive:tree:row:d:+{did}"):
+            it = wait(lambda: targets(p).get("item:live.txt"), 30)
+            if check(bool(it), "manager: the drive file is listed", None):
+                p.mouse.move(it[0], it[1]); p.mouse.click(it[0], it[1], button="right"); time.sleep(1.0)
+                tg = targets(p)
+                check("Open" in tg and "Share…" not in tg, "manager: right-click on a drive file has no Share", sorted(k for k in tg if not k.startswith(("drive:", "item:")))[:12])
+                snap(s, p, f"c303-{b}-drive-file-menu", "light")
+                p.keyboard.press("Escape")
         N = s.unique("c303-new")
         p.reload(); time.sleep(2); wait(lambda: drives(p).get("drives"))
         if click(p, "drive:tree:row:h:drives"):
