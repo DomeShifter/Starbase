@@ -492,6 +492,9 @@ mod tests {
         // Up from 2026's parent (Work) to My files, then into Home.
         press(&mut h, target(&t, "sheets:move:back").center());
         h.run();
+        take_requests();
+        apply(&h.ctx, Reply::List(files()));
+        h.run();
         press(&mut h, target(&t, "sheets:move:row:Home").center());
         h.run();
         press(&mut h, target(&t, "sheets:move:main").center());
