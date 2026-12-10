@@ -178,7 +178,8 @@ pub fn jpeg_quality(b: &[u8]) -> Option<u8> {
 fn jpeg_xmp(b: &[u8]) -> Option<String> {
     const MAIN: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
     const EXT: &[u8] = b"http://ns.adobe.com/xmp/extension/\0";
-    let (mut main, mut ext): (Option<&[u8]>, Vec<(u32, &[u8])>) = (None, Vec::new());
+    let mut main: Option<&[u8]> = None;
+    let mut ext: Vec<(u32, &[u8])> = Vec::new();
     for (m, p) in segments(b) {
         if m != 0xE1 {
             continue;
