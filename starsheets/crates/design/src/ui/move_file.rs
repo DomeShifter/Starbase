@@ -50,6 +50,9 @@ pub enum MoveEvent {
         owner: Option<String>,
     },
     Cancel,
+    /// "+ New folder": make a folder inside `parent` (full path), then call
+    /// [`MoveFlow::select_when_listed`] with its path.
+    NewFolder { parent: String },
 }
 
 /// The open Move to… / Copy to… dialog.
@@ -72,6 +75,10 @@ pub struct MoveFlow {
     pub error: Option<String>,
     /// The last folder list, for the owner check.
     folders: Vec<MoveFolder>,
+    /// The folder just made with "+ New folder" (full path): picked, Move here goes into it.
+    pub selected: Option<String>,
+    /// A folder made and not listed yet: picked as soon as an answer lists it.
+    waiting: Option<String>,
 }
 
 impl MoveFlow {
@@ -80,8 +87,11 @@ impl MoveFlow {
     pub fn new(what: &str, cut: bool, prefix: &str, places: Vec<Place>, here: &str) -> Self {
         let (place, at) = start_at(&places, here);
         let (title, verb) = if cut { (format!("Move {what}"), "Move to") } else { (format!("Copy {what}"), "Copy to") };
-        let pick = FolderBrowse::new(&title, verb, prefix, places, &place, &at);
-        let now_in = pick.crumbs().join(" \u{203a} ");
+        // Like the mockup: "Now in:" names the folder the items are in, and the dialog opens one
+        // level up, so that folder is a row marked "Current location".
+        let now_in = FolderBrowse::new(&title, verb, prefix, places.clone(), &place, &at).crumbs().join(" \u{203a} ");
+        let up = at.rsplit_once('/').map_or("", |(p, _)| p).to_string();
+        let pick = FolderBrowse::new(&title, verb, prefix, places, &place, &up);
         MoveFlow {
             pick,
             cut,
@@ -92,7 +102,14 @@ impl MoveFlow {
             owners: Vec::new(),
             error: None,
             folders: Vec::new(),
+            selected: None,
+            waiting: None,
         }
+    }
+
+    /// After a "+ New folder": pick `full` (and let Move here go into it) as soon as an answer lists it.
+    pub fn select_when_listed(&mut self, full: String) {
+        self.waiting = Some(full);
     }
 
     /// The folder being looked at (full path).
@@ -120,6 +137,9 @@ impl MoveFlow {
                     here = Some(ALREADY_HERE.into());
                 }
                 self.folders = list.to_vec();
+                if let Some(w) = self.waiting.take_if(|w| kids.iter().any(|k| join_path(&full, &k.name) == *w)) {
+                    self.selected = Some(w);
+                }
                 self.pick.set_folders(&place, &at, kids);
                 self.pick.block_here(&place, &at, here);
             }
@@ -148,9 +168,10 @@ impl MoveFlow {
                 name: f.name.clone(),
                 current: join_path(&join_path(self.pick.place_id(), &here), &f.name) == self.current,
                 blocked: f.blocked.clone(),
+                picked: self.selected.as_deref() == Some(join_path(&join_path(self.pick.place_id(), &here), &f.name).as_str()),
             })
             .collect();
-        rows.extend(self.other_places().iter().map(|i| PickRow { name: self.pick.places[*i].label.clone(), current: false, blocked: None }));
+        rows.extend(self.other_places().iter().map(|i| PickRow { name: self.pick.places[*i].label.clone(), current: false, blocked: None, picked: false }));
         rows
     }
 
@@ -183,8 +204,8 @@ impl MoveFlow {
             rows: &rows,
             loading: self.pick.loading,
             main,
-            main_on: self.pick.main_on() && self.error.is_none(),
-            new_folder,
+            main_on: (self.selected.is_some() || self.pick.main_on()) && self.error.is_none(),
+            new_folder: new_folder && self.error.is_none() && !self.pick.loading && self.pick.here_blocked.as_deref() != Some(VIEW_ONLY),
             error: self.error.as_deref(),
         };
         let mut search = std::mem::take(&mut self.search);
@@ -193,21 +214,30 @@ impl MoveFlow {
         let p = self.pick.prefix.clone();
         let targets = out.targets.into_iter().map(|(n, r)| (n.replacen("picker:", &format!("{p}:"), 1), r)).collect();
         let mut ask = None;
+        let mut ask_new = None;
         for a in out.actions {
             match a {
                 PickAction::Cancel => ask = Some(Ask::Cancel),
-                PickAction::Main => ask = self.pick.chosen().or(ask),
-                PickAction::Back => ask = if self.pick.at.is_empty() { Some(self.pick.go(0, Vec::new())) } else { self.pick.up() },
+                PickAction::Main => match self.selected.clone() {
+                    Some(to) => ask = Some(Ask::Use { place: String::new(), at: to }),
+                    None => ask = self.pick.chosen().or(ask),
+                },
+                PickAction::Back => {
+                    self.selected = None;
+                    ask = if self.pick.at.is_empty() { Some(self.pick.go(0, Vec::new())) } else { self.pick.up() };
+                }
                 PickAction::Retry => ask = Some(self.pick.go(self.pick.place, self.pick.at.clone())),
                 PickAction::Enter(i) if i < self.pick.folders.len() => {
                     self.search.clear();
+                    self.selected = None;
                     ask = self.pick.enter(i);
                 }
                 PickAction::Enter(i) => {
                     self.search.clear();
+                    self.selected = None;
                     ask = others.get(i - self.pick.folders.len()).map(|pl| self.pick.go(*pl, Vec::new()));
                 }
-                PickAction::NewFolder => {}
+                PickAction::NewFolder => ask_new = Some(self.looking_at()),
             }
         }
         let event = ask.map(|a| match a {
@@ -218,6 +248,7 @@ impl MoveFlow {
                 MoveEvent::Use { owner: self.owner_change(&to), to }
             }
         });
+        let event = event.or(ask_new.map(|parent| MoveEvent::NewFolder { parent }));
         (event, targets)
     }
 }

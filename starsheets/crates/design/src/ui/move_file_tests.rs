@@ -49,7 +49,7 @@ impl T {
 }
 
 fn frame(ctx: &egui::Context, t: &mut T) {
-    let (ev, targets) = t.flow.ui(ctx, t.look, false, &no_icon);
+    let (ev, targets) = t.flow.ui(ctx, t.look, true, &no_icon);
     t.targets = targets;
     if ev == Some(MoveEvent::Browse) {
         t.answer();
@@ -88,19 +88,66 @@ fn harness(look: &'static Look, here: &str, owners: &[&str], folders: Result<Vec
     h
 }
 
-/// (a) It opens at the file's folder with "Now in: My files › Work".
+/// (a) It opens one level above the file's folder, which is a greyed row "Current location";
+/// "Now in:" names the file's own folder (the mockup).
 #[test]
-fn opens_at_the_files_folder() {
+fn opens_with_the_current_location_row() {
     for look in LOOKS {
-        let h = harness(look, "ada/Work", &["ada"], Ok(list()));
-        assert!(h.query_by_label("Now in: My files \u{203a} Work").is_some(), "Now in line");
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Ok(list()));
+        assert!(h.query_by_label("Now in: My files \u{203a} Work \u{203a} 2026").is_some(), "Now in line");
         assert!(h.query_by_label("Move \u{201c}Budget\u{201d}").is_some(), "title");
         let t = h.state();
-        assert_eq!((t.flow.pick.place_id(), t.flow.pick.at().as_str()), ("ada", "Work"), "looking at the file's folder");
-        assert!(h.query_by_label("2026").is_some(), "Work's folder 2026 is listed");
+        assert_eq!((t.flow.pick.place_id(), t.flow.pick.at().as_str()), ("ada", "Work"), "looking at the folder above");
+        assert!(h.query_by_label("2026").is_some(), "the file's folder is listed");
+        assert!(h.query_by_label("Current location").is_some(), "marked Current location");
         assert!(h.query_by_label("Archive").is_none(), "a folder beside Work is not");
-        // In the folder it is in now, Move here is off.
-        assert_eq!(t.flow.pick.here_blocked.as_deref(), Some(ALREADY_HERE));
+        let rows = t.flow.rows();
+        assert_eq!(rows.iter().filter(|r| r.current).map(|r| r.name.as_str()).collect::<Vec<_>>(), ["2026"], "only it is current");
+        // Work itself is a fine place to move to; inside the current folder Move here is off.
+        assert_eq!(t.flow.pick.here_blocked, None);
+        let row = t.target("drive:move:row:2026");
+        click(&mut h, row.center());
+        h.run();
+        assert_eq!(h.state().flow.pick.here_blocked.as_deref(), Some(ALREADY_HERE));
+    }
+}
+
+/// "+ New folder" makes a folder inside the folder shown, picks it, and Move here moves into it.
+#[test]
+fn new_folder_is_made_picked_and_move_here_goes_into_it() {
+    for look in LOOKS {
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Ok(list()));
+        assert!(h.query_by_label("New folder").is_none(), "not there yet");
+        let nf = h.state().target("drive:move:new-folder");
+        click(&mut h, nf.center());
+        assert_eq!(h.state().events.last(), Some(&MoveEvent::NewFolder { parent: "ada/Work".into() }), "asks the host to make it in Work");
+        // The host makes it and answers the next list; the flow picks it.
+        let t = h.state_mut();
+        t.folders.as_mut().unwrap().push(folder("ada/Work/New folder", "ada", "owner"));
+        t.flow.select_when_listed("ada/Work/New folder".into());
+        t.answer();
+        h.run();
+        assert!(h.query_by_label("New folder").is_some(), "the new folder is listed");
+        assert_eq!(h.state().flow.selected.as_deref(), Some("ada/Work/New folder"));
+        assert!(h.state().flow.rows().iter().any(|r| r.name == "New folder" && r.picked), "its row is picked");
+        let main = h.state().target("drive:move:main");
+        click(&mut h, main.center());
+        assert_eq!(h.state().uses(), vec![("ada/Work/New folder".to_string(), None)], "Move here goes into the new folder");
+    }
+}
+
+/// "+ New folder" is not offered in a folder you can only view, nor when the list failed.
+#[test]
+fn new_folder_is_not_offered_where_it_cannot_work() {
+    for look in LOOKS {
+        let h = harness(look, "ada/Work/2026", &["ada"], Err("offline".into()));
+        assert!(h.query_by_label("+ New folder").is_none(), "no New folder after a load error");
+        let mut h = harness(look, "~7/Holiday", &["ann"], Ok(list()));
+        assert!(h.query_by_label("+ New folder").is_some(), "offered in a folder you can change");
+        let row = h.state().target("drive:move:row:Plans");
+        click(&mut h, row.center());
+        h.run();
+        assert!(h.query_by_label("+ New folder").is_none(), "not inside a view-only folder");
     }
 }
 
@@ -160,7 +207,7 @@ fn owner_question_only_for_a_real_owner_change() {
 #[test]
 fn load_error_shows_and_move_is_off() {
     for look in LOOKS {
-        let mut h = harness(look, "ada/Work", &["ada"], Err("offline".into()));
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Err("offline".into()));
         assert!(h.query_by_label(LOAD_FAILED).is_some(), "the error shows");
         assert!(h.query_by_label("No folders in here.").is_none(), "never an empty list");
         assert!(!h.state().flow.pick.main_on() || h.state().flow.error.is_some());

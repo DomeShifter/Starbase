@@ -17,6 +17,8 @@ pub struct PickRow {
     /// Why it can't be used ("You can only view this folder"): greyed with the reason at the right
     /// (card 310). You can still go inside it.
     pub blocked: Option<String>,
+    /// The folder just made with "+ New folder": picked (filled like a chosen row), Move here goes into it.
+    pub picked: bool,
 }
 
 /// What to show.
@@ -105,7 +107,7 @@ pub fn folder_picker(
         });
         ui.label(RichText::new(format!("Now in: {}", view.now_in)).size(text::BODY).color(look.dim));
         ui.add_space(space::M);
-        let s = super::search_field_icon(ui, look, "picker", search, "Search folders", icon("search", look.dim));
+        let s = super::search_field_icon_filled(ui, look, "picker", search, "Search folders", icon("search", look.dim));
         out.targets.push(("picker:search".into(), s.rect));
         ui.add_space(space::M);
         // The back arrow and where we are.
@@ -191,7 +193,7 @@ pub fn folder_picker(
 fn row_ui(ui: &mut Ui, look: &Look, icon: &dyn Fn(&str, Color32) -> Option<egui::Image<'static>>, i: usize, row: &PickRow, out: &mut PickOut) {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let p = ui.painter_at(rect);
-    if r.hovered() {
+    if r.hovered() || row.picked {
         p.rect_filled(rect, CornerRadius::same(8), look.selected);
     }
     let grey = row.current || row.blocked.is_some();

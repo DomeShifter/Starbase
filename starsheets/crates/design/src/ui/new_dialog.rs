@@ -677,7 +677,7 @@ pub(crate) fn decode_png(bytes: &[u8]) -> Option<egui::ColorImage> {
 
 fn picker(ctx: &egui::Context, look: &Look, state: &mut NewState, view: &NewView<'_>, icon: Icon<'_>, esc: bool, out: &mut NewOut) {
     let Some(b) = &state.picker else { return };
-    let rows: Vec<PickRow> = b.folders.iter().map(|f| PickRow { name: f.name.clone(), current: false, blocked: None }).collect();
+    let rows: Vec<PickRow> = b.folders.iter().map(|f| PickRow { name: f.name.clone(), current: false, blocked: None, picked: false }).collect();
     let here = b.crumbs().join(" › ");
     let pv = PickView {
         title: "Save in",

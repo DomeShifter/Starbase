@@ -33,7 +33,7 @@ fn big_fills(which: usize, look: &'static Look) -> Vec<Color32> {
                 pick_dialog(&ctx, look, "t:pick", 400.0, "Pick a sheet", "Choose one.", |ui| ui.label("Sheet 1"));
             }
             3 => {
-                let rows = [PickRow { name: "Budgets".into(), current: false, blocked: None }];
+                let rows = [PickRow { name: "Budgets".into(), current: false, blocked: None, picked: false }];
                 let v = PickView {
                     title: "Move “Budget”",
                     now_in: "My files",

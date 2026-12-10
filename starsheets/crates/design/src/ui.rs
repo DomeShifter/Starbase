@@ -401,7 +401,7 @@ fn field_frame(look: &Look, focused: bool, corner: u8) -> Frame {
 }
 
 fn framed_field(ui: &mut Ui, look: &Look, edit: egui::TextEdit<'_>, id: egui::Id, font: f32, hint: &str, corner: u8) -> Response {
-    framed_field_icon(ui, look, edit, id, font, hint, corner, None, None)
+    framed_field_icon(ui, look, edit, id, font, hint, corner, None, None, false)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -415,9 +415,18 @@ fn framed_field_icon(
     corner: u8,
     icon: Option<egui::Image<'static>>,
     paint: Option<fn(&Ui, Rect, Color32)>,
+    filled: bool,
 ) -> Response {
     let focused = ui.memory(|m| m.has_focus(id));
-    field_frame(look, focused, corner)
+    let mut frame = field_frame(look, focused, corner);
+    if filled {
+        // The dialog search box of the mockups: a grey fill, no outline until it has the focus.
+        frame = frame.fill(look.hover);
+        if !focused {
+            frame = frame.stroke(Stroke::NONE).inner_margin(Margin::symmetric(space::M as i8, space::XS as i8));
+        }
+    }
+    frame
         .show(ui, |ui| {
             ui.set_min_height(size::FIELD_HEIGHT - 2.0 * space::XS);
             if icon.is_none() && paint.is_none() {
@@ -519,7 +528,20 @@ pub fn search_field_icon(
     icon: Option<egui::Image<'static>>,
 ) -> Response {
     let id = ui.scope_id().with(("starbase_search", id_salt));
-    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon, None)
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon, None, false)
+}
+
+/// [`search_field_icon`] filled (grey, no outline) like the search box in the Move dialog mockup.
+pub fn search_field_icon_filled(
+    ui: &mut Ui,
+    look: &Look,
+    id_salt: &str,
+    value: &mut dyn egui::TextBuffer,
+    hint: &str,
+    icon: Option<egui::Image<'static>>,
+) -> Response {
+    let id = ui.scope_id().with(("starbase_search", id_salt));
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, icon, None, true)
 }
 
 /// [`search_field_icon`] with one of the design crate's painted icons (e.g. [`view_bar::search_icon`]).
@@ -532,7 +554,7 @@ pub fn search_field_painted(
     paint: fn(&Ui, Rect, Color32),
 ) -> Response {
     let id = ui.scope_id().with(("starbase_search", id_salt));
-    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, None, Some(paint))
+    framed_field_icon(ui, look, egui::TextEdit::singleline(value), id, text::BODY, hint, radius::BUTTON, None, Some(paint), false)
 }
 
 /// A two-part (or more) switch: ONE outlined pill, the chosen part filled in the accent with

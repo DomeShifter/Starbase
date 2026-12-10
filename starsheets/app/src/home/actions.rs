@@ -563,7 +563,7 @@ impl Home {
         use starbase_design::ui::move_file::MoveEvent;
         let Some(mut mv) = self.move_to.take() else { return };
         crate::input::note_modal(ctx);
-        let (asked, targets) = mv.flow.ui(ctx, theme::look(), false, &|n, c| crate::icons::icon_in(n, c));
+        let (asked, targets) = mv.flow.ui(ctx, theme::look(), true, &|n, c| crate::icons::icon_in(n, c));
         for (n, r) in targets {
             house::target(ctx, &n, r);
         }
@@ -573,6 +573,14 @@ impl Home {
                 ctx.request_repaint();
             }
             Some(MoveEvent::Cancel) => return,
+            // "+ New folder": make it inside the folder shown; the reply picks it in the list.
+            Some(MoveEvent::NewFolder { parent }) => {
+                let url = format!("api/folders?path={}&name=New%20folder", enc(&parent));
+                call(&self.store, &self.inbox, ctx, Method::Post, url, None, |b| {
+                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                    Reply::MoveNewFolder(v["path"].as_str().unwrap_or("").to_string())
+                });
+            }
             // Drive's own owner check (send_to) asks "Change who owns it?": paste and drag use it too.
             Some(MoveEvent::Use { to, .. }) => return self.send_to(ctx, mv.items, to, mv.flow.cut),
             None => {}
