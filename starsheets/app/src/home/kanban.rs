@@ -1466,7 +1466,10 @@ impl Kanban {
                     }
                     let days = super::kanban_bin::bin_days_left(card, today);
                     let colour = if days < 3 { house::ERROR } else { theme::text_dim() };
-                    let info = ui.add(egui::Label::new(egui::RichText::new(super::kanban_bin::bin_info(card, days)).size(house::NOTE).color(colour)).selectable(false));
+                    let info = ui.add(
+                        egui::Label::new(egui::RichText::new(super::kanban_bin::bin_info(card, days)).size(house::NOTE).color(colour))
+                            .selectable(false),
+                    );
                     house::target(ui.ctx(), &format!("kanban:bin-days:{index}"), info.rect);
                 });
             }
@@ -2036,7 +2039,6 @@ mod bin_tests {
         std::cell::RefCell::new(k)
     }
 
-
     /// Done when: the Bin shows each card with who deleted it and its days left; Restore puts it
     /// back in the column it came from.
     #[test]
@@ -2066,6 +2068,4 @@ mod bin_tests {
             [("Ship it", true, true)]
         );
     }
-
-
 }
