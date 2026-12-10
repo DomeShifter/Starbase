@@ -1696,8 +1696,8 @@ async fn gate(
                 // stored path; it is judged where `path_of` finds it now. In a drive I'm not in:
                 // no such file (the server owner too); in one I'm in: my member role there.
                 if !path.is_empty() && store.safe_file(&path).is_none() {
-                    match store.path_of(id).ok().flatten() {
-                        Some(now) if a.in_drive(&now) && a.folder_role(&now) == Role::None => return Err(error(404, "no such file")),
+                    match sharing::Access::path_for(store, true, Some(&me), id) {
+                        None => return Err(error(404, "no such file")),
                         Some(now) if a.in_drive(&now) => {
                             role = a.folder_role(&now);
                             path = now;
