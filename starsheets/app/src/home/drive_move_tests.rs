@@ -391,3 +391,22 @@ fn kittest_card303_move_to_for_an_unknown_drive_says_a_shared_drive_never_the_ra
     b.open_move_to(&ctx, &one[0].clone(), one, true);
     assert!(b.move_to.as_ref().unwrap().flow.now_in.contains("Team"), "Now in: {}", b.move_to.as_ref().unwrap().flow.now_in);
 }
+
+// S7b: the "added you" notice, a copy of the server's real `api/drives` reply (drives_recent_tests.rs
+// an_added_member_is_told_and_the_notice_goes_with_them), shows once as a two-button toast.
+#[test]
+fn kittest_card303_added_notice_is_a_toast_with_open_and_dismiss() {
+    let reply = r#"{"drives":[{"id":"d3608b3f","members":3,"name":"Family","role":"viewer"}],"notices":[{"kind":"added","drive":"d3608b3f","name":"Family","by":"ann","at":1765400000000}]}"#;
+    let mut b = home();
+    let ctx = egui::Context::default();
+    b.drive_notice_arrived(&ctx, drives::parse_notice(&real(reply)));
+    let m = starbase_design::ui::message_bar::current(&ctx).expect("a toast");
+    assert!(m.text.ends_with("added you to the shared drive Family"), "{}", m.text);
+    assert_eq!((m.action.as_deref(), m.second.as_deref()), (Some("Open"), Some("Dismiss")));
+    assert_eq!(b.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d3608b3f"));
+    // A later drives reload (any change reloads it) doesn't say it again this visit.
+    starbase_design::ui::message_bar::clear(&ctx, drives::NOTICE_OWNER);
+    b.drive_notice_arrived(&ctx, drives::parse_notice(&real(reply)));
+    assert!(starbase_design::ui::message_bar::current(&ctx).is_none(), "told once");
+    assert!(drives::parse_notice(&real(r#"{"drives":[],"notices":[]}"#)).is_none());
+}

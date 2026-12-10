@@ -134,7 +134,7 @@ impl Home {
             return;
         }
         let Some((id, _)) = self.drive_notice.take() else { return };
-        call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), None, |_| Reply::None);
+        call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), None, |_| Reply::DriveMade(Ok(String::new())));
         if open {
             self.navigate(View::Drive(id.clone(), format!("+{id}")));
         }
