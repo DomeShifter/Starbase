@@ -35,42 +35,8 @@ use crate::{App, Shared, auth, blocking, error, send_json, sharing};
 const MAX_MEMBERS: usize = 200;
 const MAX_FILES: usize = 20_000;
 
-/// A member's role in an album (the same words as Shared Drives).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Role {
-    Viewer,
-    Editor,
-    Manager,
-}
-
-impl Role {
-    fn parse(s: &str) -> Option<Role> {
-        match s {
-            "viewer" => Some(Role::Viewer),
-            "editor" => Some(Role::Editor),
-            "manager" => Some(Role::Manager),
-            _ => None,
-        }
-    }
-
-    /// The same role in the shared sharing rules' words (`starbase_design::share_rule`):
-    /// "Can view", "Can add photos" (an editor) and "Can manage" (an owner there).
-    fn shared(self) -> starbase_design::Role {
-        match self {
-            Role::Viewer => starbase_design::Role::Viewer,
-            Role::Editor => starbase_design::Role::Editor,
-            Role::Manager => starbase_design::Role::Owner,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Role::Viewer => "viewer",
-            Role::Editor => "editor",
-            Role::Manager => "manager",
-        }
-    }
-}
+/// A member's role in an album: the same three words as Shared Drives (one enum, members.rs).
+pub use crate::members::Role;
 
 fn not_found() -> Response<Body> {
     error(404, "no such album")
@@ -123,12 +89,15 @@ fn find(a: &App, me: &Option<auth::User>, owner: &str, id: &str) -> Result<(Vec<
 struct Sight<'a> {
     a: &'a App,
     owner: String,
+    /// Who is looking (review 7, M1): an album row for a drive picture (saved before drive pictures
+    /// were refused) shows only to the drive's members.
+    viewer: Option<auth::User>,
     accs: HashMap<String, Option<sharing::Access>>,
 }
 
 impl<'a> Sight<'a> {
-    fn new(a: &'a App, owner: &str) -> Sight<'a> {
-        Sight { a, owner: owner.to_string(), accs: HashMap::new() }
+    fn new(a: &'a App, owner: &str, viewer: Option<&auth::User>) -> Sight<'a> {
+        Sight { a, owner: owner.to_string(), viewer: viewer.cloned(), accs: HashMap::new() }
     }
 
     fn of(&mut self, al: &Value, file: &str) -> Option<Seen> {
@@ -138,6 +107,9 @@ impl<'a> Sight<'a> {
             // A removed account sees nothing (never the "no sign-in" everything).
             let acc = self.accs.entry(who.clone()).or_insert_with(|| user_named(a, &who).map(|u| sharing::Access::new(&a.store, a.auth, Some(&u))));
             if let Some(s) = acc.as_ref().and_then(|acc| seen(a, acc, file)) {
+                if sharing::in_a_drive(&a.store, &s.1) && sharing::Access::path_for(&a.store, a.auth, self.viewer.as_ref(), file).is_none() {
+                    return None;
+                }
                 return Some(s);
             }
         }
@@ -154,7 +126,7 @@ pub(super) fn pass(a: &App, me: &Option<auth::User>, album: &str, file: &str) ->
     if !files_of(&al).iter().any(|f| f == file) {
         return None;
     }
-    Sight::new(a, owner).of(&al, file).map(|s| (s.1, al))
+    Sight::new(a, owner, me.as_ref()).of(&al, file).map(|s| (s.1, al))
 }
 
 /// The albums other people shared with me: a card (no count or cover yet) and the pictures in it.
@@ -162,7 +134,7 @@ pub(super) fn shared_with_me(a: &App, me: &Option<auth::User>) -> Vec<(Value, Ve
     let Some(me) = me.as_ref().filter(|_| a.auth) else { return Vec::new() };
     let mut out = Vec::new();
     for u in auth::users(&a.store).into_iter().filter(|u| u.username != me.username) {
-        let mut sight = Sight::new(a, &u.username);
+        let mut sight = Sight::new(a, &u.username, Some(me));
         for al in albums::load_for(a, &u.username) {
             let Some(role) = role_in(&al, &u.username, &me.username) else { continue };
             let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).collect();
@@ -189,7 +161,7 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
         let (mut all, at, role) = find(a, &me, &owner, &id)?;
         let al = all.swap_remove(at);
         let places = shows(&al, "show_places");
-        let mut sight = Sight::new(a, &owner);
+        let mut sight = Sight::new(a, &owner, me.as_ref());
         // The owner keeps the usual rule for positions; guests follow the album's switch.
         let vis = files_of(&al).iter().filter_map(|f| sight.of(&al, f)).map(|(i, p, g)| (i, p, if mine { g } else { places })).collect();
         let members = people(a, &owner, &al);
@@ -330,7 +302,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 // My own star, on pictures in this album that still show in it.
                 let on = b["on"].as_bool().unwrap_or(true);
                 let have: HashSet<String> = files_of(&all[at]).into_iter().collect();
-                let mut sight = Sight::new(a, &owner);
+                let mut sight = Sight::new(a, &owner, Some(&me));
                 for f in ids.iter().filter(|f| have.contains(*f)) {
                     if sight.of(&all[at], f).is_some() {
                         crate::spaces::set_star(&a.store, &me, &format!("f:{f}"), on).map_err(|_| error(500, "couldn't save the star"))?;
@@ -345,7 +317,7 @@ pub(super) async fn change(app: &Shared, me: Option<auth::User>, owner: String, 
                 let acc = sharing::Access::new(&a.store, a.auth, Some(&me));
                 let mut files = files_of(&all[at]);
                 for f in &ids {
-                    if !files.contains(f) && files.len() < MAX_FILES && acc.file_role(f) >= sharing::Role::Edit && seen(a, &acc, f).is_some() {
+                    if !files.contains(f) && files.len() < MAX_FILES && acc.file_role(f) >= sharing::Role::Edit && albums::addable(a, &acc, f) {
                         files.push(f.clone());
                         changed.push(f.clone());
                         if me.username != owner {

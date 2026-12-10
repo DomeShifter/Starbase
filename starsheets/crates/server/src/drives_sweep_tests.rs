@@ -1,0 +1,517 @@
+//! Shared drives, slice 1b (card 303): the privacy sweep. A drive file named ZZDRIVESECRET, then
+//! every listing/reading route, for a non-member, for the server owner who is not a member and
+//! signed out: nothing may carry the secret or the drive's `+<id>`, and every "not available"
+//! answer is byte-identical to a made-up id's. Through the real router (data checklist class 10).
+
+use serde_json::json;
+
+use super::*;
+use crate::tests::{Got, cookie_of, owned, post, send};
+
+const SECRET: &str = "ZZDRIVESECRET";
+
+async fn account(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
+    let made = post(app, ip, "/api/users", boss, json!({"username": name, "name": name, "password": format!("{name}password1")})).await;
+    assert_eq!(made.status, 200, "make {name}: {}", made.json);
+    cookie_of(&post(app, ip, "/api/login", "", json!({"username": name, "password": format!("{name}password1")})).await)
+}
+
+async fn get(app: &Shared, ip: &str, uri: &str, who: &str) -> Got {
+    send(app, ip, "GET", uri, who, &[], vec![]).await
+}
+
+/// A drive made by ann (its name carries the secret too) with one file in it.
+async fn seeded() -> (Shared, String, String, String, String, String) {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    let r = post(&app, &ip, "/api/drives", &ann, json!({"name": format!("{SECRET} drive")})).await;
+    assert_eq!(r.status, 200, "create: {}", r.json);
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let up =
+        send(&app, &ip, "POST", &format!("/api/files?name={SECRET}.csv&as_is=1&folder=%2B{id}"), &ann, &[], format!("{SECRET},1\n").into_bytes())
+            .await;
+    assert_eq!(up.status, 201, "ann uploads into her drive: {}", up.json);
+    let fid = up.json["id"].as_str().unwrap().to_string();
+    // The member sees it (so the routes below do carry it to someone who may see it).
+    let hers = get(&app, &ip, "/api/files", &ann).await;
+    assert!(String::from_utf8_lossy(&hers.bytes).contains(SECRET), "ann lists her drive file: {}", hers.json);
+    (app, ip, boss, bob, id, fid)
+}
+
+/// A made-up id like `real` (same length, hex), random each run (review L2: never derived from it).
+fn made_up(real: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    while out.len() < real.len() {
+        out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
+    }
+    out.truncate(real.len());
+    assert_ne!(out, real);
+    out
+}
+
+fn leaks(g: &Got, id: &str) -> bool {
+    let text = String::from_utf8_lossy(&g.bytes);
+    text.contains(SECRET) || text.contains(&format!("+{id}")) || text.contains(&format!("%2B{id}"))
+}
+
+#[tokio::test]
+async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
+    let (app, ip, boss, bob, id, fid) = seeded().await;
+    let lists = [
+        "/api/files".to_string(),
+        format!("/api/files?folder=%2B{id}"),
+        format!("/api/files?q={SECRET}"),
+        format!("/api/content-search?q={SECRET}"),
+        "/api/recent".into(),
+        "/api/folders".into(),
+        "/api/folders/sharing".into(),
+        "/api/folders/live".into(),
+        "/api/bin".into(),
+        format!("/api/bin?space=%2B{id}"),
+        "/api/bin/summary".into(),
+        "/api/drives".into(),
+        "/api/usage".into(),
+        "/api/storage".into(),
+        "/api/photos".into(),
+        "/api/photos/people".into(),
+        "/api/photos/places".into(),
+        "/api/photos/events".into(),
+        format!("/api/find-path?q={SECRET}"),
+        format!("/api/find-path?path=%2B{id}"),
+        "/api/storage/watch".into(),
+        "/api/backup".into(),
+    ];
+    // Review L6: an extra folder recorded inside the drive (as a restore could leave) never lists.
+    let grants = app.store.meta().join("mounts.json");
+    std::fs::write(&grants, json!({"ann": {"x": format!("+{id}/{}/{SECRET}", mounts::DIRECTORY)}}).to_string()).unwrap();
+    for (who, cookie) in [("bob", bob.as_str()), ("the server owner", boss.as_str()), ("signed out", "")] {
+        for uri in &lists {
+            let r = get(&app, &ip, uri, cookie).await;
+            assert!(!leaks(&r, &id), "{who} sees the drive at {uri}: {} {}", r.status, String::from_utf8_lossy(&r.bytes));
+        }
+        // One item's routes: the same answer as a made-up id, byte for byte.
+        let (fake, fake_drive) = (made_up(&fid), made_up(&id));
+        for (real, made_up) in [
+            (format!("/api/files/{fid}"), format!("/api/files/{fake}")),
+            (format!("/api/files/{fid}/preview"), format!("/api/files/{fake}/preview")),
+            (format!("/api/files/{fid}/thumb"), format!("/api/files/{fake}/thumb")),
+            (format!("/api/files/{fid}/raw"), format!("/api/files/{fake}/raw")),
+            (format!("/api/files/{fid}/history"), format!("/api/files/{fake}/history")),
+            (format!("/api/files/{fid}/sharing"), format!("/api/files/{fake}/sharing")),
+            (format!("/api/files/{fid}/place"), format!("/api/files/{fake}/place")),
+            (format!("/api/files/{fid}/activity"), format!("/api/files/{fake}/activity")),
+            (format!("/api/files/{fid}/picture"), format!("/api/files/{fake}/picture")),
+            (format!("/api/zip?files={fid}"), format!("/api/zip?files={fake}")),
+            (format!("/api/drives/{id}"), format!("/api/drives/{fake_drive}")),
+            (format!("/api/folders/sharing?path=%2B{id}"), format!("/api/folders/sharing?path=%2B{fake_drive}")),
+            (format!("/api/files?folder=%2B{id}%2Fx"), format!("/api/files?folder=%2B{fake_drive}%2Fx")),
+        ] {
+            let a = get(&app, &ip, &real, cookie).await;
+            let b = get(&app, &ip, &made_up, cookie).await;
+            assert!(!leaks(&a, &id), "{who} sees the drive at {real}: {} {}", a.status, String::from_utf8_lossy(&a.bytes));
+            assert_eq!((a.status, &a.bytes), (b.status, &b.bytes), "{who}: {real} answers unlike a made-up id");
+            let heads = |g: &Got| g.headers.iter().filter(|(k, _)| *k != "date").map(|(k, v)| format!("{k}: {v:?}")).collect::<Vec<_>>();
+            assert_eq!(heads(&a), heads(&b), "{who}: {real} sends other headers than a made-up id");
+        }
+        // Review M1: writes too (the server owner's gate let a made-up id through but not his
+        // drive file, so the status told them apart).
+        for (m, tail) in [("POST", "/rename?name=x.csv"), ("DELETE", ""), ("PUT", ""), ("POST", "/sharing")] {
+            let a = send(&app, &ip, m, &format!("/api/files/{fid}{tail}"), cookie, &[], b"{}".to_vec()).await;
+            let b = send(&app, &ip, m, &format!("/api/files/{fake}{tail}"), cookie, &[], b"{}".to_vec()).await;
+            assert!(!leaks(&a, &id), "{who} sees the drive at {m} {tail}");
+            assert_eq!((a.status, &a.bytes), (b.status, &b.bytes), "{who}: {m} /api/files/<id>{tail} answers unlike a made-up id");
+        }
+    }
+    // Nothing above changed the drive file.
+    // Review 5: ids in a JSON body, judged by the same rule (sharing::Access), every account.
+    for (who, cookie) in [("bob", bob.as_str()), ("the server owner", boss.as_str()), ("signed out", "")] {
+        for (uri, body) in BODY_ROUTES {
+            let fake = made_up(&fid);
+            let send_with = |id: &str| send(&app, &ip, "POST", uri, cookie, &[], body.replace("ID", id).into_bytes());
+            let (a, b) = (send_with(&fid).await, send_with(&fake).await);
+            assert!(!leaks(&a, &id), "{who} sees the drive at {uri} {body}");
+            let (ta, tb) = (String::from_utf8_lossy(&a.bytes).replace(&fid, "ID"), String::from_utf8_lossy(&b.bytes).replace(&fake, "ID"));
+            assert_eq!((a.status, ta), (b.status, tb), "{who}: body {uri} {body} answers unlike a made-up id");
+        }
+    }
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    let still = get(&app, &ip, &format!("/api/files/{fid}"), &ann).await;
+    assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
+    // Review L4: live rooms (spreadsheet tabs) and folder watches judge the drive as a made-up id.
+    let users = auth::users(&app.store);
+    for u in users.iter().filter(|u| u.owner || u.username == "bob").map(Some).chain([None]) {
+        let seen = sharing::seen_id(&app.store, true, u, &fid);
+        assert_ne!(seen, fid, "live join keeps the real id");
+        let fake = made_up(&fid);
+        assert_eq!(sharing::file_role(&app.store, true, u, &seen), sharing::file_role(&app.store, true, u, &fake), "live join role");
+        let fake_drive = made_up(&id);
+        assert_eq!(
+            folderlive::can_see(&app.store, true, u, &format!("+{id}")),
+            folderlive::can_see(&app.store, true, u, &format!("+{fake_drive}")),
+            "folder watch"
+        );
+    }
+    // Live rooms name nothing for the owner who is not in it (hidepath).
+    let me = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
+    assert_eq!(crate::hidepath::shown_folder(&app.store, Some(&me), &format!("+{id}/Plans")), "", "live rooms");
+    // Review 1a Low: Access::shown_folder names no drive I am not in.
+    let bob_u = auth::users(&app.store).into_iter().find(|u| u.username == "bob").unwrap();
+    for u in [&me, &bob_u] {
+        let a = sharing::Access::new(&app.store, true, Some(u));
+        assert_eq!(a.shown_folder(&format!("+{id}/Plans")), "", "shown_folder for {}", u.username);
+    }
+}
+
+#[tokio::test]
+async fn nothing_inside_a_drive_can_be_shared_or_linked() {
+    let (app, ip, _boss, _bob, id, fid) = seeded().await;
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    for body in [json!({"people": {"bob": "view"}}), json!({"link": "view"}), json!({"public": {"on": true}})] {
+        let r = post(&app, &ip, &format!("/api/files/{fid}/sharing"), &ann, body.clone()).await;
+        assert_eq!(r.status, 403, "the Manager shares {body}: {}", r.json);
+    }
+    // A folder inside the drive goes through the same rule.
+    let folder = sharing::update(&app.store, sharing::Item::Folder("x"), &format!("+{id}/Plans"), &json!({"link": "view"}), sharing::Role::Owner);
+    assert_eq!(folder.map_err(|e| e.0), Err(403), "folder share in a drive");
+    // An old link to a file now in a drive opens nothing.
+    crate::publiclink::update(&app.store, &fid, &json!({"public": {"on": true}})).unwrap();
+    let token = crate::publiclink::describe(&app.store, &fid)["token"].as_str().map(str::to_string);
+    if let Some(t) = token {
+        let r = get(&app, &ip, &format!("/api/public/{t}"), "").await;
+        assert_eq!(r.status, 404, "old link: {}", String::from_utf8_lossy(&r.bytes));
+        assert!(!leaks(&r, &id));
+    } else {
+        panic!("no token in {}", crate::publiclink::describe(&app.store, &fid));
+    }
+}
+
+#[tokio::test]
+async fn drive_pictures_never_join_a_photos_library() {
+    let (app, _ip, _boss, _bob, id, _fid) = seeded().await;
+    let pic = format!("+{id}/{SECRET}.png");
+    for name in ["ann", "bob", "boss"] {
+        let u = auth::users(&app.store).into_iter().find(|u| u.username == name).unwrap();
+        let a = sharing::Access::new(&app.store, true, Some(&u));
+        assert!(!a.photo_in_library(&app.store, &pic), "{name}'s library takes a drive picture");
+    }
+}
+
+/// Relay 2 (regression from the all-methods swap): a file in NO drive, in odd states (a folder in
+/// its place, gone from disk), keeps its id and the stored index exactly as it was, for its owner,
+/// another account and signed out, so every route answers as on main (kanbanbin's 404, not 403).
+#[tokio::test]
+async fn a_non_drive_file_in_odd_states_is_left_as_before() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let _bob = account(&app, &ip, &boss, "bob").await;
+    for (name, odd_folder) in [("odd-folder.csv", true), ("odd-gone.csv", false)] {
+        let up = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1"), &ann, &[], b"a,1\n".to_vec()).await;
+        assert_eq!(up.status, 201, "upload {name}: {}", up.json);
+        let fid = up.json["id"].as_str().unwrap().to_string();
+        let path = app.store.full(&app.store.path_of(&fid).unwrap().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        if odd_folder {
+            std::fs::create_dir(&path).unwrap();
+        }
+        let before = app.store.load_index();
+        let users = auth::users(&app.store);
+        for u in users.iter().map(Some).chain([None]) {
+            assert_eq!(sharing::seen_id(&app.store, true, u, &fid), fid, "{name}: the id is kept");
+            assert!(!sharing::unseen_drive_file(&app.store, u, &fid), "{name}: not a drive file");
+        }
+        assert_eq!(app.store.load_index(), before, "{name}: the check leaves the stored index as it was");
+        // Through the route: the owner's save is refused as before the swap, never 403.
+        let r = send(&app, &ip, "PUT", &format!("/api/files/{fid}"), &ann, &[("if-match", "*")], b"a,2\n".to_vec()).await;
+        assert_ne!(r.status, 403, "{name}: {} {:?}", r.status, r.json);
+        if odd_folder {
+            assert!(r.status == 404 || r.status == 503, "{name}: refused as on main: {}", r.status);
+            assert!(path.is_dir(), "{name}: the folder is untouched");
+        }
+    }
+}
+
+/// Review 4: the routes that take a file id, found MECHANICALLY in the router's source, so a new
+/// one fails this test until it is listed below (and so checked). Path ids: the gate arms of
+/// `/api/files/<id>/..` (main.rs) and every photos route that hands `p[2]` on (photos/routes.rs).
+/// Body ids: every `json["ids"]` read in main.rs (the batch job; a move's `items` go the same way).
+fn enumerated() -> (usize, usize, usize) {
+    let main = include_str!("main.rs");
+    let start = main.find("([\"files\", id, sub @ ..], _) => {").expect("files gate");
+    let end = start + main[start..].find("([\"folders\", sub @ ..], _) => {").expect("folders gate");
+    let files = main[start..end].lines().skip(1).filter(|l| l.trim_start().starts_with("([") && l.contains("=>")).count();
+    let photos = include_str!("photos/routes.rs").matches("p[2].clone()").count();
+    let body = main.matches("json[\"ids\"]").count();
+    (files, photos, body)
+}
+
+/// Review 5: the census of body-id reads in EVERY server module (not only main.rs): each
+/// `["keep"]`, `["others"]`, `["pairs"]`, `["ids"]`, `["id"]`, `["file"]` and `["files"]` outside
+/// the test modules, per file. Since review 5 every such id is judged by `sharing::Access`, which
+/// leaves a drive file one is not in out of one's view; this tripwire makes whoever adds or moves
+/// such a read look at it (and add its route to `BODY_ROUTES` below if it takes a file id).
+fn body_id_reads() -> Vec<(String, usize)> {
+    const KEYS: [&str; 7] = ["[\"keep\"]", "[\"others\"]", "[\"pairs\"]", "[\"ids\"]", "[\"id\"]", "[\"file\"]", "[\"files\"]"];
+    fn walk(dir: &std::path::Path, top: &std::path::Path, out: &mut Vec<(String, usize)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).expect("src").flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if path.is_dir() {
+                walk(&path, top, out);
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Up to the file's own inline test module (`#[cfg(test)] mod x;` lines are only declarations).
+            let end = text
+                .match_indices("\n#[cfg(test)]\nmod ")
+                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .map_or(text.len(), |(i, _)| i);
+            let n: usize = KEYS.iter().map(|k| text[..end].matches(k).count()).sum();
+            if n > 0 {
+                out.push((path.strip_prefix(top).unwrap().to_string_lossy().replace('\\', "/"), n));
+            }
+        }
+    }
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = Vec::new();
+    walk(&top, &top, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn every_body_id_read_is_counted() {
+    let pinned = [
+        ("backup.rs", 3),
+        ("devices.rs", 1),
+        ("drives.rs", 2),
+        ("main.rs", 11),
+        ("notes.rs", 6),
+        ("photos/albums.rs", 10),
+        ("photos/dups_keep.rs", 6),
+        ("photos/export.rs", 2),
+        ("photos/keep_merge.rs", 3),
+        ("photos/library.rs", 2),
+        ("photos/locked.rs", 1),
+        ("photos/lookalike_route.rs", 1),
+        ("photos/people.rs", 3),
+        ("photos/people_merge.rs", 3),
+        ("photos/routes.rs", 2),
+        ("photos/shared_albums.rs", 7),
+        ("publiclink.rs", 5),
+        ("store.rs", 1),
+        ("store/batch.rs", 2),
+        ("store/batch_move.rs", 3),
+        ("store/transfer.rs", 2),
+    ];
+    let pinned: Vec<(String, usize)> = pinned.iter().map(|(f, n)| (f.to_string(), *n)).collect();
+    assert_eq!(body_id_reads(), pinned, "a body-id read was added or removed: check its route judges ids through sharing::Access, then pin it");
+}
+
+/// Photos routes that take file ids in a JSON body (review 5), each as (uri, body).
+const BODY_ROUTES: [(&str, &str); 9] = [
+    ("/api/photos/duplicates/keep", r#"{"keep": "ID", "others": []}"#),
+    ("/api/photos/duplicates/keep", r#"{"keep": "0000aaaa", "others": ["ID"]}"#),
+    ("/api/photos/duplicates/undo", r#"{"keep": "ID", "others": []}"#),
+    ("/api/photos/duplicates/preview", r#"{"keep": "ID", "others": []}"#),
+    ("/api/photos/duplicates/preview", r#"{"keep": "0000aaaa", "others": ["ID"]}"#),
+    ("/api/photos/duplicates/keepmany", r#"{"groups": [{"keep": "ID", "others": []}]}"#),
+    ("/api/photos/duplicates/keepmany", r#"{"groups": [{"keep": "0000aaaa", "others": ["ID"]}]}"#),
+    ("/api/photos/duplicates/undomany", r#"{"groups": [{"keep": "ID", "etag": "", "binned": []}]}"#),
+    // keepall: one id per call. A shared second id ("0000aaaa") was saved by the first call, so the
+    // second call counted 1 instead of 2: an order artifact, not a leak (10 Dec, round 6).
+    ("/api/photos/duplicates/keepall", r#"{"key": "k1", "ids": ["ID"]}"#),
+];
+
+async fn job_end(app: &Shared, ip: &str, cookie: &str, started: &Got) -> String {
+    let Some(job) = started.json["job"].as_str() else { return format!("{} {}", started.status, String::from_utf8_lossy(&started.bytes)) };
+    let mut status = serde_json::Value::Null;
+    for _ in 0..300 {
+        status = get(app, ip, &format!("/api/files/batch/{job}"), cookie).await.json;
+        if status["state"] != json!("running") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Times differ run to run: only what the bar shows.
+    let keep = ["state", "failed", "results", "ok", "total", "failed_n", "op"].map(|k| (k, status[k].clone()));
+    format!("{} {}", started.status, serde_json::Value::from_iter(keep.into_iter().map(|(k, v)| (k.to_string(), v))))
+}
+
+#[tokio::test]
+async fn every_id_route_answers_for_a_drive_file_as_for_a_made_up_id() {
+    let (app, ip, boss, bob, id, fid) = seeded().await;
+    // One entry per gate arm of /api/files/<id> (same order as main.rs).
+    let files_arms: [&[(&str, &str)]; 18] = [
+        &[("GET", "")],
+        &[("GET", "/versions"), ("GET", "/history")],
+        &[("POST", "/versions/v1/name"), ("POST", "/versions/v1/restore")],
+        &[("PUT", ""), ("POST", "/rename?name=x.csv"), ("DELETE", "")],
+        &[("POST", "/copy")],
+        &[("POST", "/move?folder=bob")],
+        &[("GET", "/activity")],
+        &[("GET", "/sharing")],
+        &[("POST", "/mentions")],
+        &[("POST", "/sharing")],
+        &[("GET", "/external")],
+        &[("POST", "/external")],
+        &[("GET", "/imports")],
+        &[("POST", "/imports")],
+        &[("POST", "/star")],
+        &[("GET", "/place")],
+        &[("POST", "/kanban/1/bin"), ("POST", "/kanban/1/restore")],
+        &[("POST", "/kanban/1/forget")],
+    ];
+    // One entry per photos route that takes the id as p[2] (same order as photos/routes.rs).
+    let photo_routes: [&[(&str, &str)]; 6] = [
+        &[("GET", "/api/photos/info/{}?album=ann/x"), ("GET", "/api/photos/faces/{}?album=ann/x")],
+        &[("GET", "/api/photos/edits/{}"), ("PUT", "/api/photos/edits/{}")],
+        &[("GET", "/api/photos/info/{}"), ("PUT", "/api/photos/info/{}")],
+        &[("POST", "/api/photos/rotate/{}")],
+        &[("POST", "/api/photos/export/{}")],
+        &[("GET", "/api/photos/thumb/{}/256")],
+    ];
+    let bodies: [fn(&str) -> serde_json::Value; 1] = [|i| json!({"op": "bin", "ids": [i]})];
+    assert_eq!(enumerated(), (files_arms.len(), photo_routes.len(), bodies.len()), "a file-id route was added or removed: list it here");
+    let mut routes: Vec<(String, String)> =
+        files_arms.iter().flat_map(|a| a.iter()).map(|(m, t)| (m.to_string(), format!("/api/files/{{}}{t}"))).collect();
+    routes.extend(photo_routes.iter().flat_map(|a| a.iter()).map(|(m, u)| (m.to_string(), u.to_string())));
+    routes.push(("GET".into(), "/api/photos/faces/{}".into()));
+    let mut batch: Vec<fn(&str) -> serde_json::Value> = bodies.to_vec();
+    batch.push(|i| json!({"op": "move", "ids": [i], "folder": "bob"}));
+    batch.push(|i| json!({"op": "move", "items": [{"id": i, "folder": "bob"}]}));
+    batch.push(|i| json!({"op": "copy", "ids": [i]}));
+    batch.push(|i| json!({"op": "rename", "ids": [i], "name": "x.csv"}));
+    for (who, cookie) in [("bob", bob.as_str()), ("the server owner", boss.as_str()), ("signed out", "")] {
+        for (m, uri) in &routes {
+            let fake = made_up(&fid);
+            let a = send(&app, &ip, m, &uri.replace("{}", &fid), cookie, &[], b"{}".to_vec()).await;
+            let b = send(&app, &ip, m, &uri.replace("{}", &fake), cookie, &[], b"{}".to_vec()).await;
+            assert!(!leaks(&a, &id), "{who} sees the drive at {m} {uri}");
+            let (ta, tb) = (String::from_utf8_lossy(&a.bytes).replace(&fid, "ID"), String::from_utf8_lossy(&b.bytes).replace(&fake, "ID"));
+            assert_eq!((a.status, ta), (b.status, tb), "{who}: {m} {uri} answers unlike a made-up id");
+        }
+        for body in &batch {
+            let fake = made_up(&fid);
+            let a = post(&app, &ip, "/api/files/batch", cookie, body(&fid)).await;
+            let b = post(&app, &ip, "/api/files/batch", cookie, body(&fake)).await;
+            let (ea, eb) = (job_end(&app, &ip, cookie, &a).await, job_end(&app, &ip, cookie, &b).await);
+            assert!(!ea.contains(SECRET), "{who} sees the drive in batch {}", body("ID"));
+            assert_eq!(
+                (a.status, ea.replace(&fid, "ID")),
+                (b.status, eb.replace(&fake, "ID")),
+                "{who}: batch {} answers unlike a made-up id",
+                body("ID")
+            );
+        }
+    }
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    let still = get(&app, &ip, &format!("/api/files/{fid}"), &ann).await;
+    assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
+}
+
+/// Review 7 (root cause): `Store::path_of` turns ANY id into a path, drive files one is not in
+/// included, so an id that came from a request must go through `sharing::Access::path_for`. Every
+/// raw `.path_of(` outside the test modules is counted per file; the only ones left hold ids the
+/// server itself has: imports.rs `workbook` (after `fetch` judged the id), live.rs (the room's
+/// own file, joined through `seen_id` and its role check), preview.rs `is_other` (the router's
+/// own `p[1]`, already judged by `hide_unseen_ids`), publiclink.rs (the id saved in the link,
+/// and a drive file never gets one) and sharing.rs (the resolver itself).
+#[test]
+fn raw_path_of_only_where_allowed() {
+    fn walk(dir: &std::path::Path, top: &std::path::Path, out: &mut Vec<(String, usize)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).expect("src").flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if path.is_dir() {
+                walk(&path, top, out);
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let end = text
+                .match_indices("\n#[cfg(test)]\nmod ")
+                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .map_or(text.len(), |(i, _)| i);
+            let n = text[..end].matches(".path_of(").count();
+            if n > 0 {
+                out.push((path.strip_prefix(top).unwrap().to_string_lossy().replace('\\', "/"), n));
+            }
+        }
+    }
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    walk(&top, &top, &mut found);
+    found.sort();
+    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 8), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
+        .iter()
+        .map(|(f, n)| (f.to_string(), *n))
+        .collect();
+    assert_eq!(found, allowed, "a raw store.path_of call was added or removed: use Access::path_for for ids from a request");
+}
+
+/// Review 7: ids that come in a body or in formula text (imports `source`, a live IMPORTRANGE),
+/// album items and zip folder guesses answer for a drive file one is not in as for a made-up id.
+#[tokio::test]
+async fn ids_from_bodies_and_formulas_answer_as_made_up_ids() {
+    let (app, ip, boss, bob, id, fid) = seeded().await;
+    let fake = made_up(&fid);
+    let users = auth::users(&app.store);
+    let user = |n: &str| users.iter().find(|u| u.username == n).cloned().unwrap();
+    for (who, cookie, name) in [("the server owner", boss.as_str(), "boss"), ("bob", bob.as_str(), "bob")] {
+        // H1: each one's own sheet allowing the drive file as an import source.
+        let up = send(&app, &ip, "POST", &format!("/api/files?name={name}dest.csv&as_is=1"), cookie, &[], b"1\n".to_vec()).await;
+        assert_eq!(up.status, 201, "{who} uploads: {}", up.json);
+        let dest = up.json["id"].as_str().unwrap().to_string();
+        let imports_url = format!("/api/files/{dest}/imports");
+        let allow = |src: String| post(&app, &ip, &imports_url, cookie, json!({"source": src}));
+        let (a, b) = (allow(fid.clone()).await, allow(fake.clone()).await);
+        assert!(!leaks(&a, &id), "{who} sees the drive at imports source");
+        let (ta, tb) = (String::from_utf8_lossy(&a.bytes).replace(&fid, "ID"), String::from_utf8_lossy(&b.bytes).replace(&fake, "ID"));
+        assert_eq!((a.status, ta), (b.status, tb), "{who}: imports source answers unlike a made-up id");
+        // H1: a live IMPORTRANGE of the drive id (an allow saved before this fix, as for a made-up id).
+        for src in [&fid, &fake] {
+            crate::imports::set_allowed(&app.imports, &app.store, &dest, src, name).unwrap();
+        }
+        let live = |src: &str| crate::imports::fetch_allowed(&app, &dest, src, "A1:B2").map_err(|e| e.name().to_string()).map(|j| j.to_string());
+        let (la, lb) = (live(&fid), live(&fake));
+        assert!(!format!("{la:?}").contains(SECRET), "{who}: IMPORTRANGE carries the drive file's cells");
+        assert_eq!(la, lb, "{who}: a live IMPORTRANGE of a drive file answers unlike a made-up id");
+        let u = user(name);
+        let direct = |src: &str| crate::imports::fetch(&app, &dest, Some(&u), src, "A1:B2").map_err(|e| e.name().to_string()).map(|j| j.to_string());
+        assert_eq!(direct(&fid), direct(&fake), "{who}: IMPORTRANGE fetch answers unlike a made-up id");
+        // Low: a zip of the drive's folder as a guess.
+        let fake_drive = made_up(&id);
+        let zip = |d: &str| post(&app, &ip, "/api/zip", cookie, json!({"folders": [format!("+{d}")]}));
+        let (za, zb) = (zip(&id).await, zip(&fake_drive).await);
+        assert_eq!((za.status, &za.bytes), (zb.status, &zb.bytes), "{who}: zip folder guess answers unlike a missing drive");
+    }
+    // M1: a drive picture never goes into an album, not even its own member's.
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    let up = send(&app, &ip, "POST", &format!("/api/files?name={SECRET}.jpg&as_is=1&folder=%2B{id}"), &ann, &[], b"\xff\xd8\xff\xd9".to_vec()).await;
+    assert_eq!(up.status, 201, "ann uploads a picture into her drive: {}", up.json);
+    let pic = up.json["id"].as_str().unwrap().to_string();
+    let made = post(&app, &ip, "/api/photos/albums", &ann, json!({"name": "Mine", "files": [pic]})).await;
+    assert_eq!(made.json["count"], json!(0), "a drive picture made it into a new album: {}", made.json);
+    let al = made.json["id"].as_str().unwrap_or_default().to_string();
+    let add = post(&app, &ip, &format!("/api/photos/albums/{al}/add"), &ann, json!({"files": [pic]})).await;
+    assert!(!String::from_utf8_lossy(&add.bytes).contains(&pic), "a drive picture was added to a personal album: {}", add.json);
+    let shared = post(&app, &ip, &format!("/api/photos/albums/ann/{al}/add"), &ann, json!({"files": [pic]})).await;
+    assert!(!String::from_utf8_lossy(&shared.bytes).contains(&pic), "a drive picture was added to a shared album: {}", shared.json);
+    let mut all = crate::photos::albums::load_for(&app, "ann");
+    assert!(all.iter().all(|a| !a.to_string().contains(&pic)), "an album holds the drive picture");
+    // An album row saved before (as an old server could) shows only to the drive's members.
+    all[0]["files"] = json!([pic]);
+    all[0]["members"] = json!([["bob", "viewer"]]);
+    assert!(crate::photos::albums::save_for(&app, "ann", all).is_ok());
+    let seen = get(&app, &ip, &format!("/api/photos/albums/ann/{al}"), &bob).await;
+    assert!(!leaks(&seen, &id) && !String::from_utf8_lossy(&seen.bytes).contains(&pic), "bob sees the drive picture in an album: {}", seen.json);
+}

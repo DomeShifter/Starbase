@@ -28,6 +28,11 @@ mod compress;
 mod contentsearch;
 mod devices;
 mod docx_comments;
+mod drives;
+#[cfg(test)]
+mod drives_sweep_tests;
+#[cfg(test)]
+mod drives_tests;
 mod findpath;
 mod folderlive;
 mod grammar;
@@ -39,6 +44,7 @@ mod linkpreview;
 mod listcache;
 mod live;
 mod log;
+mod members;
 mod mounts;
 mod newfile;
 mod notes;
@@ -1147,9 +1153,14 @@ async fn accounts(
                     {
                         return Err("Detach and remove the account mount directory before removing this account.".to_string());
                     }
+                    // Shared drives first (card 303 D13): the name is retired before anything else, so a
+                    // retired.json that can't be written stops the removal with the account still there.
+                    crate::drives::retire_name(&app.store, &who).map_err(|e| e.to_string())?;
                     // Their notebooks come to the server owner first; if that can't finish, the account stays.
-                    spaces::notes_to_owner(&app.store, &who).map_err(|e| e.to_string())?;
-                    auth::remove(&app.store, &who)?;
+                    // Card 303 1b: a later step that fails says the drive memberships are already gone.
+                    let after = |e: String| format!("{e} Their shared drive memberships were already removed.");
+                    spaces::notes_to_owner(&app.store, &who).map_err(|e| after(e.to_string()))?;
+                    auth::remove(&app.store, &who).map_err(after)?;
                     // Their folder goes to the owner as "Removed – <username>"; their shares go.
                     let moved = spaces::retire(&app.store, &who).map_err(|e| e.to_string())?;
                     app.rooms.recheck_access();
@@ -1619,15 +1630,26 @@ async fn gate(
                     json["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
                 };
                 for id in ids {
-                    let role = a.file_role(id);
+                    // Card 303 review 4: a drive file one is not in is judged as a made-up id
+                    // (the same rule as sharing::hide_unseen_ids for path and query ids), and if
+                    // that passes it fails as a made-up id does in the job, under the asked id.
+                    let unseen = sharing::unseen_drive_file(store, Some(&me), id);
+                    let fake = if unseen { sharing::no_file_id(store, id) } else { id.to_string() };
+                    let role = a.file_role(&fake);
                     if role < Role::Edit {
                         let why =
                             if role == Role::None { "There is no such file, or you don't have access to it." } else { "You can only view that." };
                         refused.insert(id.to_string(), json!(why));
                         continue;
                     }
-                    let Some(folder) = moves.get(id).and_then(|m| m["folder"].as_str()) else { continue };
-                    let path = a.file_paths.get(id).cloned().unwrap_or_default();
+                    let gone = || json!("It is no longer there.");
+                    let Some(folder) = moves.get(id).and_then(|m| m["folder"].as_str()) else {
+                        if unseen {
+                            refused.insert(id.to_string(), gone());
+                        }
+                        continue;
+                    };
+                    let path = a.file_paths.get(&fake).cloned().unwrap_or_default();
                     let why = match store::rel(Some(folder)) {
                         Err(_) => Some("There is no such folder."),
                         Ok(f) if a.folder_role(&f) < Role::Edit => Some("You can't add files to that folder."),
@@ -1639,6 +1661,8 @@ async fn gate(
                     };
                     if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));
+                    } else if unseen {
+                        refused.insert(id.to_string(), gone());
                     }
                 }
                 q.insert("refused".into(), Value::Object(refused).to_string());
@@ -1832,7 +1856,9 @@ async fn gate(
                     }
                     (["sharing" | "star" | "colour"], _) => {
                         let role = a.folder_role(&path);
-                        let Some(id) = a.folder_ids.get(&path).cloned() else { return Err(error(404, "no such folder")) };
+                        // Card 303 1b: a drive I'm not in answers like a folder that doesn't exist.
+                        let hidden = a.in_drive(&path) && role == Role::None;
+                        let Some(id) = a.folder_ids.get(&path).cloned().filter(|_| !hidden) else { return Err(error(404, "no such folder")) };
                         if sub == ["sharing"] && (path == home || (!path.contains('/') && !path.is_empty())) {
                             return Err(error(400, "Share the folders inside it instead."));
                         }
@@ -1992,6 +2018,12 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
         // People's own folders (and what's in them) are StarSheets' own: never a place to choose.
         let spaces: Vec<String> = auth::users(&app.store).into_iter().map(|u| store::join(&current, &u.username)).collect();
         folders.retain(|f| !spaces.iter().any(|s| f == s || f.starts_with(&format!("{s}/"))));
+        // Card 303: shared drives (`+<id>` beside the spaces) are StarSheets' own too, and their
+        // names are only for members (D7): never listed here, not even to the server owner.
+        folders.retain(|f| {
+            let rel = f.strip_prefix(current.as_str()).unwrap_or(f).trim_start_matches('/');
+            !rel.split('/').next().is_some_and(|top| top.starts_with('+'))
+        });
         let ready: Vec<String> = folders.iter().filter(|f| has_starsheets(&app.base.join(f))).cloned().collect();
         return send_json(
             &json!({ "location": app.location, "current": current, "folders": folders, "has_files": ready, "top_has_files": has_starsheets(&app.base) }),
@@ -2257,7 +2289,8 @@ fn backup_settings(app: &App, base: &Path) -> Value {
         "last": s.get("last").cloned().unwrap_or(Value::Null),
         "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
         "suggest": suggest,
-        "folders": mounts::extra_folders(&app.store),
+        // Card 303: never a folder inside a shared drive (its `+<id>` is for members only).
+        "folders": mounts::extra_folders(&app.store).into_iter().filter(|f| !sharing::drive_top(&f.path)).collect::<Vec<_>>(),
     })
 }
 
@@ -2317,10 +2350,11 @@ async fn backup_schedule(app: Shared) {
 /// its type) to the end of file ID, through its live room. Needs edit rights on ID.
 async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
     let (app2, f2, me2) = (app.clone(), file.clone(), me.clone());
-    let (role, path) =
-        blocking(app, move |a| (sharing::file_role(&a.store, a.auth, me2.as_ref(), &f2), a.store.path_of(&f2).ok().flatten().unwrap_or_default()))
-            .await
-            .unwrap_or_default();
+    let (role, path) = blocking(app, move |a| {
+        (sharing::file_role(&a.store, a.auth, me2.as_ref(), &f2), sharing::Access::path_for(&a.store, a.auth, me2.as_ref(), &f2).unwrap_or_default())
+    })
+    .await
+    .unwrap_or_default();
     // A .csv (or other one-sheet type) can't hold another tab.
     if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) && role > sharing::Role::None {
         return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
@@ -2360,7 +2394,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         if sharing::file_role(&app.store, app.auth, me.as_ref(), &f2) < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
         }
-        let path = app.store.path_of(&f2).ok().flatten().ok_or_else(|| error(404, "no such file"))?;
+        let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &f2).ok_or_else(|| error(404, "no such file"))?;
         let full = app.store.full(&path);
         let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
         let media = photos::media_of(&path);
@@ -2457,7 +2491,7 @@ async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) 
         if sharing::file_role(&app.store, app.auth, me.as_ref(), &file) < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
         }
-        let path = app.store.path_of(&file).ok().flatten().ok_or_else(|| error(404, "no such file"))?;
+        let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &file).ok_or_else(|| error(404, "no such file"))?;
         if !photos::media_of(&path).is_some_and(|(_, thumbs)| thumbs) {
             return Err(error(404, "no picture for this kind of file"));
         }
@@ -2491,7 +2525,7 @@ async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashM
     let dark = q.get("dark").is_some_and(|v| v == "1");
     let r = blocking(app, move |a| {
         let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
-        let path = a.store.path_of(&file).ok().flatten();
+        let path = sharing::Access::path_for(&a.store, a.auth, me.as_ref(), &file);
         match path {
             None if role == sharing::Role::None => Err(Bad::new(403, "You don't have access to that.")),
             None => Err(Bad::new(404, "no such file")),
@@ -3093,9 +3127,33 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         if app.auth && !current_user(&app, &headers).is_some_and(|u| u.owner) {
             return error(403, "Only the owner of this server can see this.");
         }
-        return send_json(&json!({ "roots": changesource::status() }), 200);
+        // Card 303: a drive's `+<id>` is for its members only, never in this list.
+        let roots: Vec<_> = changesource::status().into_iter().filter(|r| !sharing::drive_top(&r.label)).collect();
+        return send_json(&json!({ "roots": roots }), 200);
     }
     let me = current_user(&app, &headers);
+    // Card 303 sweep, in one place: reading a file in a shared drive one is not in (the server
+    // owner too) answers exactly as an id with no file does: status, body and headers, every route.
+    // Every method (review M1) and every route (review 4: photos info/edits/rotate/export missed
+    // it): each id in the path or query is judged here, once, by sharing::hide_unseen_ids.
+    // Review 5: the rule itself lives in sharing::Access (a drive file one is not in is not in
+    // one's view at all), which every route, body ids included, judges ids by; this rewrite stays
+    // as belt and braces for routes that look a path up from the store, not from the view.
+    // Only a request naming a drive file's id pays for it (the index snapshot decides, no store
+    // lock, no blocking hop); if the check can't run, the request is refused, never let through.
+    let (mut p, mut q) = (p, q);
+    if app.auth && sharing::names_a_drive_file(&app.store, &p, &q) {
+        let (app2, me2) = (app.clone(), me.clone());
+        match tokio::task::spawn_blocking(move || {
+            sharing::hide_unseen_ids(&app2.store, me2.as_ref(), &mut p, &mut q);
+            (p, q)
+        })
+        .await
+        {
+            Ok((p2, q2)) => (p, q) = (p2, q2),
+            Err(_) => return error(503, "the server is busy"),
+        }
+    }
     // Notes' own store (card 311): never through Drive's routes.
     if p.first().map(String::as_str) == Some("notes") {
         let space = match (&me, app.auth) {
@@ -3107,6 +3165,17 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
         let a = blocking(&app, move |a| notes::route(&a.store, &space, &m, &p, &q, if_match.as_deref(), &body)).await;
         return notes_reply(a);
+    }
+    // Shared drives (card 303): their own records; one "not available" answer for missing and not mine.
+    if p.first().map(String::as_str) == Some("drives") {
+        let who = match (&me, app.auth) {
+            (Some(u), true) => u.username.clone(),
+            _ => String::new(),
+        };
+        let (m, p, body) = (m.clone(), p.clone(), body.clone());
+        return blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &body))
+            .await
+            .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
     }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
@@ -3220,7 +3289,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     {
         let id = p[1].clone();
         blocking(&app, move |a| {
-            if a.store.path_of(&id).ok().flatten().is_some_and(|path| store::is_doc(&path)) {
+            if sharing::Access::path_for(&a.store, a.auth, Some(&u), &id).is_some_and(|path| store::is_doc(&path)) {
                 let _ = spaces::note_opened(&a.store, &u, &id);
             }
         })

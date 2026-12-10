@@ -456,6 +456,10 @@ fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
 pub fn shown_folder(store: &Store, user: Option<&crate::auth::User>, folder: &str) -> String {
     let Some(u) = user else { return folder.to_string() };
     let a = Access::cached(store, true, Some(u), false);
+    // Card 303 D7: a shared drive's folder shows only to its members, the server owner too.
+    if a.in_drive(folder) {
+        return if a.folder_role(folder) > crate::sharing::Role::None { folder.to_string() } else { String::new() };
+    }
     if a.admin() || crate::store::space_of(folder) == u.username {
         return folder.to_string();
     }

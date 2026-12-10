@@ -172,7 +172,7 @@ async fn find(app: &Shared, me: Option<auth::User>, id: String, opened: bool) ->
         if role < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
         }
-        let path = a.store.path_of(&id).ok().flatten().ok_or_else(|| error(404, "no such file"))?;
+        let path = sharing::Access::path_for(&a.store, a.auth, me.as_ref(), &id).ok_or_else(|| error(404, "no such file"))?;
         let file = a.store.open_safe(&path).ok_or_else(|| error(404, "no such file"))?;
         let version = a.store.version_of(&a.store.full(&path)).map_err(|_| error(404, "no such file"))?;
         if opened && let Some(u) = &me {
