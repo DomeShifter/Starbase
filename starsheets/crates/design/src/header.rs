@@ -94,6 +94,9 @@ pub enum Part {
     Menu(usize),
     /// Menu `i`'s items inside "More" (the heading is drawn already).
     MoreGroup(usize),
+    /// An app-only button just left of Share (Slides' Slideshow, card 129). Draw nothing for the
+    /// apps without one; add your own [`topbar::GAP`] first when a Share button is there.
+    BeforeShare,
     /// App-only buttons just left of the account picture (Slides' Slideshow, Sheets' people here).
     Extras,
 }
@@ -254,7 +257,10 @@ pub const FIXED: &[(&str, bool)] = &[
 
 /// The reference header at `w` px: the shared panel, frame and place, with the given Share and
 /// account. Each app's kittest compares its real frame against this (same window, same data).
-pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool) -> Vec<(String, Rect)> {
+/// `before` = the width of the app's own [`Part::BeforeShare`] button (Slides' Slideshow, card
+/// 129), if it draws one: the reference reserves that width (plus the gap after Share), so the
+/// name and search box are checked against where they belong with that button there.
+pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool, before: Option<f32>) -> Vec<(String, Rect)> {
     let ctx = egui::Context::default();
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), ..Default::default() };
     let titles = ["File"];
@@ -272,6 +278,12 @@ pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool) -> Vec<(Str
                             None
                         }
                         Part::Menu(_) => Some(ui.button("File")),
+                        Part::BeforeShare => before.map(|bw| {
+                            if share.is_some() {
+                                ui.add_space(topbar::GAP);
+                            }
+                            ui.allocate_exact_size(vec2(bw, SHARE_H), Sense::hover()).1
+                        }),
                         _ => None,
                     });
                 });
@@ -292,7 +304,9 @@ pub fn check_app(ctx: &egui::Context, w: f32) -> Vec<String> {
     let has = |n: &str| got.iter().any(|t| t.0 == n);
     let share = has("bar:share").then_some(Share { enabled: true, shared_with: None });
     let root = ctx.data(|d| d.get_temp(egui::Id::unique(ROOT_KEY))).unwrap_or_else(|| Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0)));
-    compare(&got, &reference(w, root, share, has("bar:account")))
+    // The app's own part left of Share (header:before_share is a zero rect when it drew none).
+    let before = got.iter().find(|t| t.0 == "header:before_share").map(|t| t.1.width()).filter(|bw| *bw > 0.5);
+    compare(&got, &reference(w, root, share, has("bar:account"), before))
 }
 
 /// Compares an app's real header (`got`, from [`last_targets`]) with [`reference`]; returns the
@@ -635,6 +649,9 @@ fn right_block(ui: &mut Ui, look: &Look, bar: &Bar, window: f32, draw: &mut dyn 
             faces(ui, n, look);
         }
     }
+    // The button's own rect (the scope also holds the gap and spans the row's height).
+    let before = ui.scope(|ui| draw(ui, Part::BeforeShare));
+    out.at("header:before_share", before.inner.map_or(before.response.rect, |r| r.rect));
     if bar.search {
         ui.add_space(topbar::GAP);
         let wide = headerfit::search_wide(window);
@@ -963,7 +980,7 @@ mod tests {
     }
 
     fn run_app_in(ctx: &egui::Context, w: f32, share: Option<Share>, app: &'static str, dark: bool, events: Vec<egui::Event>) -> Out {
-        run_full(ctx, w, share, app, dark, events, None, 150).0
+        run_full(ctx, w, share, app, dark, events, None, 150, app == "slides").0
     }
 
     /// Every piece of text painted in a frame, found in its shapes.
@@ -980,8 +997,9 @@ mod tests {
         out
     }
 
-    /// The header with an optional folder icon and a name of `name_len` letters; also returns the
-    /// text painted in the frame (tooltips included).
+    /// The header with an optional folder icon, a name of `name_len` letters, and with or without a
+    /// Slideshow button as the app's [`Part::BeforeShare`]; also returns the text painted in the
+    /// frame (tooltips included).
     #[allow(clippy::too_many_arguments)]
     fn run_full(
         ctx: &egui::Context,
@@ -992,6 +1010,7 @@ mod tests {
         events: Vec<egui::Event>,
         place: Option<&Place>,
         name_len: usize,
+        slideshow: bool,
     ) -> (Out, Vec<String>) {
         let mut got = Out::default();
         let titles = ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Help"];
@@ -1023,12 +1042,34 @@ mod tests {
                         ui.label("x");
                     })),
                     Part::MoreGroup(_) => None,
-                    Part::Extras => None,
+                    Part::BeforeShare if slideshow => {
+                        ui.add_space(topbar::GAP);
+                        Some(ui.add(crate::ui::plain_button(&look, "\u{25b6} Slideshow").min_size(vec2(0.0, SHARE_H)).exact_height(SHARE_H)))
+                    }
+                    Part::BeforeShare | Part::Extras => None,
                 });
             });
         });
         frame.textures_delta.clear();
         (got, texts(&frame.shapes))
+    }
+
+    /// Card 129: Slideshow (Slides' own part) sits just left of Share, as tall as Share, with
+    /// Share and the picture still at the right edge.
+    #[test]
+    fn before_share_part_sits_left_of_share() {
+        for (w, dark) in [(1280.0, false), (960.0, true), (640.0, false)] {
+            let out = run_app_in(&egui::Context::default(), w, Some(Share { enabled: true, shared_with: None }), "slides", dark, vec![]);
+            let (before, share) = (rect(&out, "header:before_share"), rect(&out, "bar:share"));
+            assert!(before.width() > 30.0, "Slideshow drew at {w}");
+            assert!(before.max.x <= share.min.x + 0.5 && share.min.x - before.max.x < 16.0, "Slideshow just left of Share at {w}");
+            assert!(
+                (before.height() - share.height()).abs() <= 1.0,
+                "same height as Share at {w}: Slideshow {} vs Share {}",
+                before.height(),
+                share.height()
+            );
+        }
     }
 
     fn rect(out: &Out, name: &str) -> Rect {
@@ -1151,7 +1192,7 @@ mod tests {
     fn editors_bar_lines_up_with_drive() {
         for w in [1440.0, 900.0] {
             let root = Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0));
-            let got = reference(w, root, Some(Share { enabled: true, shared_with: None }), true);
+            let got = reference(w, root, Some(Share { enabled: true, shared_with: None }), true, None);
             let find = |n: &str| got.iter().find(|t| t.0 == n).unwrap_or_else(|| panic!("no {n}: {got:?}")).1;
             let side = f32::from(SIDE);
             let logo = find("bar:logo");
@@ -1168,12 +1209,22 @@ mod tests {
             for dark in [false, true] {
                 let share = Some(Share { enabled: true, shared_with: Some(2) });
                 let base = run_app(w, share, "sheets", dark);
+                // Slides adds its own Slideshow button left of Share (card 129): it is compared
+                // with the same shared header carrying that button; every other piece must match.
+                let with_part = run_full(&egui::Context::default(), w, share, "sheets", dark, Vec::new(), None, 150, true).0;
                 for app in ["docs", "slides"] {
                     let other = run_app(w, share, app, dark);
+                    let base = if app == "slides" { &with_part } else { &base };
                     for name in shared {
-                        assert_eq!(rect(&base, name), rect(&other, name), "{app} {w} dark={dark}: {name}");
+                        assert_eq!(rect(base, name), rect(&other, name), "{app} {w} dark={dark}: {name}");
                     }
                 }
+                // The button only takes room from the name and search: logo, Share and the
+                // picture stay put.
+                for name in ["bar:logo", "bar:share", "bar:account"] {
+                    assert_eq!(rect(&base, name), rect(&with_part, name), "slideshow moved {name} at {w}");
+                }
+                assert!(rect(&with_part, "bar:search").max.x < rect(&with_part, "header:before_share").min.x, "search left of Slideshow at {w}");
                 let acc = rect(&base, "bar:account");
                 assert_eq!(acc.size(), vec2(crate::account::SIZE, crate::account::SIZE), "{w}");
                 assert!((acc.max.x - w).abs() < 40.0, "{w}: account is rightmost {acc:?}");
@@ -1264,7 +1315,7 @@ mod tests {
     /// The shown name is a plain label: its text starts at the name's left edge in every app.
     #[test]
     fn the_name_text_starts_where_the_name_does() {
-        let t = reference(1280.0, Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), None, false);
+        let t = reference(1280.0, Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), None, false, None);
         let get = |n: &str| t.iter().find(|x| x.0 == n).map(|x| x.1).expect(n);
         assert!((get("header:name_text").min.x - get("header:name").min.x).abs() < 0.5);
     }
@@ -1284,7 +1335,7 @@ mod tests {
         let (crumbs, text) = garden();
         let place = Place { crumbs: &crumbs, text, can_move: true };
         for w in [1280.0, 960.0, 640.0] {
-            let (out, _) = run_full(&egui::Context::default(), w, None, "sheets", false, Vec::new(), Some(&place), 16);
+            let (out, _) = run_full(&egui::Context::default(), w, None, "sheets", false, Vec::new(), Some(&place), 16, false);
             let (name, icon, chip) = (rect(&out, "header:name"), rect(&out, "bar:place"), rect(&out, "bar:save"));
             assert!(name.max.x <= icon.min.x + 0.5 && icon.max.x <= chip.min.x + 0.5, "{w}: {name:?} {icon:?} {chip:?}");
             assert!((icon.center().y - chip.center().y).abs() < 1.0, "{w}: same line as the chip");
@@ -1298,7 +1349,7 @@ mod tests {
         let place = Place { crumbs: &crumbs, text, can_move: true };
         for w in [1280.0, 960.0, 640.0] {
             let share = Some(Share { enabled: true, shared_with: None });
-            let (out, _) = run_full(&egui::Context::default(), w, share, "sheets", false, Vec::new(), Some(&place), 150);
+            let (out, _) = run_full(&egui::Context::default(), w, share, "sheets", false, Vec::new(), Some(&place), 150, false);
             let right = rect(&out, "header:right");
             for name in ["bar:place", "bar:save", "bar:share"] {
                 let r = rect(&out, name);
@@ -1310,6 +1361,25 @@ mod tests {
         }
     }
 
+    /// Cards 129 + 310: Slideshow and the folder icon show together, left of Share, without overlap.
+    #[test]
+    fn slideshow_and_the_folder_icon_show_together() {
+        let (crumbs, text) = garden();
+        let place = Place { crumbs: &crumbs, text, can_move: true };
+        for app_w in [1280.0, 960.0] {
+            let share = Some(Share { enabled: true, shared_with: None });
+            let (out, _) = run_full(&egui::Context::default(), app_w, share, "slides", false, Vec::new(), Some(&place), 16, true);
+            let (icon, chip, before, sh) =
+                (rect(&out, "bar:place"), rect(&out, "bar:save"), rect(&out, "header:before_share"), rect(&out, "bar:share"));
+            assert!(before.width() > 10.0 && icon.width() > 5.0, "{app_w}: both drawn {before:?} {icon:?}");
+            assert!(icon.max.x <= chip.min.x + 0.5, "{app_w}: icon left of the chip");
+            assert!(
+                chip.max.x <= before.min.x + 0.5 && before.max.x <= sh.min.x + 0.5,
+                "{app_w}: chip, Slideshow, Share in order: {chip:?} {before:?} {sh:?}"
+            );
+        }
+    }
+
     /// (c): hovering the icon shows the place, and a click is reported.
     #[test]
     fn hovering_the_icon_shows_the_place_and_a_click_is_reported() {
@@ -1317,20 +1387,20 @@ mod tests {
         let place = Place { crumbs: &crumbs, text, can_move: true };
         let ctx = egui::Context::default();
         ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
-        let first = run_full(&ctx, 1280.0, None, "sheets", false, Vec::new(), Some(&place), 16).0;
+        let first = run_full(&ctx, 1280.0, None, "sheets", false, Vec::new(), Some(&place), 16, false).0;
         assert!(texts_of(&ctx, &place, vec![]).iter().all(|t| t != text), "no tip before the pointer arrives");
         let at = rect(&first, "bar:place").center();
-        run_full(&ctx, 1280.0, None, "sheets", false, vec![egui::Event::PointerMoved(at)], Some(&place), 16);
-        let (_, shown) = run_full(&ctx, 1280.0, None, "sheets", false, Vec::new(), Some(&place), 16);
+        run_full(&ctx, 1280.0, None, "sheets", false, vec![egui::Event::PointerMoved(at)], Some(&place), 16, false);
+        let (_, shown) = run_full(&ctx, 1280.0, None, "sheets", false, Vec::new(), Some(&place), 16, false);
         assert!(shown.iter().any(|t| t == "My files \u{203a} Work \u{203a} 2026"), "hover text missing: {shown:?}");
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
-        run_full(&ctx, 1280.0, None, "sheets", false, vec![button(true)], Some(&place), 16);
-        let (click, _) = run_full(&ctx, 1280.0, None, "sheets", false, vec![button(false)], Some(&place), 16);
+        run_full(&ctx, 1280.0, None, "sheets", false, vec![button(true)], Some(&place), 16, false);
+        let (click, _) = run_full(&ctx, 1280.0, None, "sheets", false, vec![button(false)], Some(&place), 16, false);
         assert!(click.place, "a click on the folder icon is reported");
     }
 
     fn texts_of(ctx: &egui::Context, place: &Place, events: Vec<egui::Event>) -> Vec<String> {
-        run_full(ctx, 1280.0, None, "sheets", false, events, Some(place), 16).1
+        run_full(ctx, 1280.0, None, "sheets", false, events, Some(place), 16, false).1
     }
 
     /// (d): no place, nothing drawn, and the name keeps its old room.
@@ -1338,9 +1408,9 @@ mod tests {
     fn no_place_draws_nothing() {
         let (crumbs, text) = garden();
         let place = Place { crumbs: &crumbs, text, can_move: true };
-        let none = run_full(&egui::Context::default(), 1280.0, None, "sheets", false, Vec::new(), None, 150).0;
+        let none = run_full(&egui::Context::default(), 1280.0, None, "sheets", false, Vec::new(), None, 150, false).0;
         assert!(none.targets.iter().all(|t| t.0 != "bar:place"));
-        let with = run_full(&egui::Context::default(), 1280.0, None, "sheets", false, Vec::new(), Some(&place), 150).0;
+        let with = run_full(&egui::Context::default(), 1280.0, None, "sheets", false, Vec::new(), Some(&place), 150, false).0;
         assert!(none.name_room - with.name_room >= PLACE_BOX + PLACE_GAP - 0.5, "the icon takes its room from the name only");
     }
 }
