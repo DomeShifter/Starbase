@@ -1014,7 +1014,10 @@ impl Home {
                 Item::Folder(_) => None,
             };
             let snippet = match &item {
-                Item::File(id) => drive_line.clone().or_else(|| self.found_snippet(id).map(str::to_string)).or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
+                Item::File(id) => drive_line
+                    .clone()
+                    .or_else(|| self.found_snippet(id).map(str::to_string))
+                    .or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
                 Item::Folder(_) => None,
             };
             let (r, resp) = item_slot(ui, vec2(w, ROW), &item);
