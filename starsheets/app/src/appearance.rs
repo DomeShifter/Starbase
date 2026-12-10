@@ -121,7 +121,8 @@ mod tests {
         use egui_kittest::{Harness, kittest::Queryable};
         scheme::set_only_here(false);
         theme::set_scheme(Scheme::Light);
-        let mut h = Harness::builder().with_size(egui::vec2(560.0, 900.0)).build_ui_state(|ui, out: &mut Vec<Out>| out.push(ui(ui)), Vec::new());
+        let mut h =
+            Harness::builder().with_size(egui::vec2(560.0, 900.0)).build_ui_state(|ui, out: &mut Vec<Out>| out.push(super::ui(ui)), Vec::new());
         h.run();
         let y = |h: &Harness<'_, Vec<Out>>, w: &str| h.get_by_label_contains(w).rect().top();
         let order = [
