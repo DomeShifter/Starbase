@@ -210,10 +210,14 @@ def check_review(browser, testn):
         s.click_text("kanban:empty-bin")
         assert s.wait_for(lambda: kb().get("confirmEmpty"), secs=10)
         last = snap_titles()[-1]
-        assert bob_post({"X": 14, "P": 15, "Q": 16, "R": 17}[last], "restore", last).ok
+        uid_last, stamp_last = {"X": 14, "P": 15, "Q": 16, "R": 17}[last], stamp(last)
+        # The tab's poll (every 5 s) would drop the restored card from the plan, so Bob acts right after a poll.
+        polls = kb().get("polls") or 0
+        assert s.wait_for(lambda: (kb().get("polls") or 0) > polls, secs=15), "no poll"
+        assert ctxb.request.post(f"{api}/kanban/{uid_last}/restore?binned={stamp_last}", data={}).ok
         s.click_text("kanban_empty_bin:ok")
         import re
-        assert s.wait_for(lambda: re.search(r"Deleted \d+ of 4", str(kb().get("binNote"))), secs=20), f"409 note missing: {kb().get('binNote')}"
+        assert s.wait_for(lambda: re.search(r"Deleted \d+ of 4", str(kb().get("binNote"))), secs=20), f"409 note missing: {kb().get('binNote')} bin={bin_titles()} snap={snap_titles()} polls={kb().get('polls')}"
         note = kb()["binNote"]
         assert "bin changed" in note, note
         assert last in [c["title"] for c in stored()["columns"][0]["cards"]], stored()
