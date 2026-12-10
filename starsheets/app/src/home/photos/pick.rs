@@ -309,6 +309,10 @@ impl PhotoMode {
 
     /// In an album shared with me: Some(whether I may add and remove pictures). None elsewhere.
     pub(in crate::home) fn guest(&self) -> Option<bool> {
+        // The Shared with me page's single pictures: looking only (card 316).
+        if self.alb.tab == super::albums::Tab::Shared {
+            return Some(false);
+        }
         self.open_album().filter(|c| !c.owner.is_empty()).map(|_| super::albums::may(&self.alb.role).0)
     }
 
