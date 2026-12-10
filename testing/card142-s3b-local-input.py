@@ -38,9 +38,12 @@ def val(area, name): return (area.get(name) or {}).get("v")
 def choose(p, name, value):
     return json.loads(p.evaluate(f"async () => await starsheets.wait(starsheets.run('settings:set',{json.dumps({'name': name, 'value': value})}))"))
 def refocus(p):
-    p.evaluate("""() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange')); }""")
+    p.evaluate("""() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange'));
+        window.__sbf = document.activeElement; if (window.__sbf && window.__sbf.blur) window.__sbf.blur();
+        const c = document.querySelector('canvas'); if (c) c.blur(); }""")
     time.sleep(1.5)
-    p.evaluate("""() => { window.dispatchEvent(new Event('focus')); const c = document.querySelector('canvas'); if (c) c.focus(); }""")
+    p.evaluate("""() => { window.dispatchEvent(new Event('focus'));
+        const c = window.__sbf || document.querySelector('canvas'); if (c && c.focus) c.focus(); }""")
     p.bring_to_front()
 def open_settings(s, p):
     click_target(p, "account:avatar", button=3)
