@@ -163,3 +163,25 @@ fn kittest_card303_new_shared_drive_opens_a_named_dialog() {
     h.run_steps(3);
     assert!(h.state().new_drive.is_none(), "Cancel closes the dialog");
 }
+
+/// Data review Low (card 303 round 1): Empty bin in My bin, then a drive's Bin as its Manager:
+/// the old dialog must be gone and Yes must never empty the drive's bin.
+#[test]
+fn kittest_card303_stale_empty_bin_dialog_never_empties_a_drive_bin() {
+    use super::driver::{Driver, FakeServer};
+    use crate::store::Method;
+    let s = FakeServer::new();
+    let mut d = Driver::drive(&s);
+    d.home_mut().drives = Some(vec![drive("tp01", "Team plans", "owner", 4)]);
+    d.home_mut().bin = vec![BinRow { name: "a.pdf".into(), original: "a.pdf".into(), deleted: 0, folder: false }];
+    d.home_mut().view = Some(View::Bin);
+    d.frames(4);
+    d.click("Empty bin");
+    d.frames(4);
+    d.expect_text("Delete forever?");
+    d.home_mut().view = Some(View::DriveBin("tp01".into()));
+    d.frames(6);
+    d.expect_no_text("Delete forever?");
+    assert!(d.home().confirm_purge.is_none(), "the dialog for My bin is closed");
+    assert!(s.sent(Method::Delete, "api/bin").is_empty(), "no DELETE was sent for the drive bin");
+}

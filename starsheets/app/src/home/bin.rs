@@ -3,13 +3,24 @@
 use super::*;
 
 impl Home {
+    /// Open the "Delete forever?" dialog for the bin shown now (`None` = the whole bin).
+    pub(super) fn open_purge(&mut self, which: Option<String>) {
+        self.purge_bin = self.bin_query();
+        self.confirm_purge = Some(which);
+    }
+
     /// The shared "Delete forever?" dialog for one bin item or the whole bin.
     fn purge_dialog(&mut self, ctx: &egui::Context) {
         let Some(which) = self.confirm_purge.clone() else { return };
+        // The dialog belongs to the bin it was opened on; if another bin (or page) is shown now, drop it.
+        if self.purge_bin != self.bin_query() {
+            self.confirm_purge = None;
+            return;
+        }
         let line = if which.is_none() { "Everything in the bin will be gone. This can't be undone." } else { "This can't be undone." };
         match house::confirm(ctx, "bin_purge", "Delete forever?", line, "Delete forever") {
             starbase_design::ui::Confirm::Yes => {
-                let q = self.bin_query();
+                let q = self.purge_bin.clone();
                 let amp = if q.is_empty() { String::new() } else { format!("&{q}") };
                 let url = match &which {
                     Some(name) => format!("api/bin?name={}{amp}", enc(name)),
@@ -98,7 +109,7 @@ impl Home {
                 house::target(ui.ctx(), &format!("bin:purge:{}", b.name), r.rect);
                 let r = if may_purge { r } else { r.on_hover_text(drives::DRIVE_BIN_MANAGER_ONLY) };
                 if may_purge && r.clicked() {
-                    self.confirm_purge = Some(Some(b.name.clone()));
+                    self.open_purge(Some(b.name.clone()));
                 }
             }
         });

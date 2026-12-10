@@ -18,10 +18,10 @@ pub(super) struct DriveInfo {
 
 impl DriveInfo {
     pub(super) fn manager(&self) -> bool {
-        self.role == "owner"
+        starbase_design::Role::or_viewer(Some(&self.role)).is_owner()
     }
     pub(super) fn editor_or_more(&self) -> bool {
-        self.role == "owner" || self.role == "edit"
+        starbase_design::Role::or_viewer(Some(&self.role)).can_edit()
     }
 }
 
@@ -255,7 +255,11 @@ impl Home {
             house::target(ui.ctx(), "drive:bar:members", m.rect);
             let r = ui.add(starbase_design::ui::chip(
                 &house::house_look(),
-                &format!("You're {} {}", if d.role == "edit" { "an" } else { "a" }, role_label(&d.role)),
+                &format!(
+                    "You're {} {}",
+                    if starbase_design::Role::or_viewer(Some(&d.role)) == starbase_design::Role::Editor { "an" } else { "a" },
+                    role_label(&d.role)
+                ),
                 false,
             ));
             house::target(ui.ctx(), "drive:bar:role", r.rect);

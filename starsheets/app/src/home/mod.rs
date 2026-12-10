@@ -398,6 +398,9 @@ pub struct Home {
     dragging: Option<Vec<Item>>,
     /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(name))` = one item.
     confirm_purge: Option<Option<String>>,
+    /// The bin query (`bin_query()`) the open "Delete forever?" dialog was opened for: Yes uses it,
+    /// and the dialog closes if the shown page is no longer that bin.
+    purge_bin: String,
     /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
     empty_kind: Option<&'static str>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
@@ -1290,6 +1293,7 @@ impl Home {
             self.back.push(old);
         }
         self.forward.clear();
+        self.confirm_purge = None;
         self.view = Some(v);
         self.selected.clear();
         self.search.clear();

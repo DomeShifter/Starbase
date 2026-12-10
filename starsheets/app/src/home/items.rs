@@ -755,7 +755,7 @@ impl Home {
             self.navigate(v);
         }
         if out.action && self.bin_view() && self.bin_purge_allowed() {
-            self.confirm_purge = Some(None);
+            self.open_purge(None);
         }
         if out.switch {
             self.scope_all = !self.scope_all;
