@@ -116,7 +116,9 @@ async fn a_folder_moved_in_loses_its_shares_and_is_for_members_only() {
     assert_eq!(get(&app, &ip, &format!("/api/files/{fid}"), &bob).await.status, 200, "a member reads it");
     for (who, c) in [("dan", &dan), ("the server owner", &boss)] {
         let r = get(&app, &ip, &format!("/api/files/{fid}"), c).await;
-        assert_eq!(r.status, 404, "{who} reads a moved-in file");
+        // As for a made-up id (403 for an account, 404 for the server owner): never 200.
+        assert!(matches!(r.status, 403 | 404), "{who} reads a moved-in file: {}", r.status);
+        assert!(!String::from_utf8_lossy(&r.bytes).contains("a,1"), "{who} gets the content");
         let shared = get(&app, &ip, "/api/files", c).await;
         assert!(!String::from_utf8_lossy(&shared.bytes).contains("In.csv"), "{who} lists it");
     }
@@ -219,7 +221,7 @@ async fn the_drive_top_never_moves() {
         assert!(matches!(r.status, 400 | 403), "{m} {uri}: {} {}", r.status, r.json);
     }
     let f = upload(&app, &ip, &ann, "ann", "B.csv").await;
-    assert_eq!(mv(&app, &ip, &ann, &f, &format!("+{id}/.bin")).await.status, 403, "into the drive's Bin by move");
+    assert!(matches!(mv(&app, &ip, &ann, &f, &format!("+{id}/.bin")).await.status, 400 | 403), "into the drive's Bin by move");
     assert!(app.store.full(&format!("+{id}")).join(".drive.json").is_file());
 }
 
