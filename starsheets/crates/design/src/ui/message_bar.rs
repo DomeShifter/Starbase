@@ -327,10 +327,20 @@ pub fn show(ctx: &egui::Context, look: &Look) -> MessageBarOut {
     show_in(ctx, look, None)
 }
 
-/// [`show`] for the editors (Docs, Slides): the house bar colours of Sheets and Drive whatever the
-/// editor's own colour scheme is, so every app's "Made … Open" / "Undo" bar looks the same (card 293 S7).
+/// [`show`] for Docs, Sheets and Slides: the same bar colours (the dark panel one) whatever the
+/// app's own colour scheme is, so every app's "Made … Open" / "Undo" bar looks the same (card 293 S7, S8).
 pub fn show_editor(ctx: &egui::Context) -> MessageBarOut {
-    show(ctx, &Look::LIGHT)
+    show_editor_in(ctx, None)
+}
+
+/// The fill every app's [`show_editor`] bar has, in both light and dark mode (for the apps' tests).
+pub fn editor_fill() -> Color32 {
+    colours(&Look::LIGHT).0
+}
+
+/// [`show_editor`], anchored to `inside` like [`show_in`].
+pub fn show_editor_in(ctx: &egui::Context, inside: Option<Rect>) -> MessageBarOut {
+    show_in(ctx, &Look::LIGHT, inside)
 }
 
 /// Like [`show`], anchored to `inside` (see [`message_bar_at`]).
@@ -475,6 +485,45 @@ mod tests {
             seen = now;
         }
         assert!(filled, "a rect the bar's width with fill {want:?}; rects seen in the last bar frame: {seen:?}");
+    }
+
+    /// Card 293 S8: Docs, Sheets and Slides all draw this bar; with the egui dark visuals on it still
+    /// has the dark panel fill (not the light one the dark palette would give).
+    #[test]
+    fn editor_bar_in_dark_mode_is_the_dark_panel_colour() {
+        let want = editor_fill();
+        assert_ne!(want, colours(&Look::DARK).0, "the dark palette's bar is the light one, so this can tell");
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut Option<Rect>| {
+                let ctx = ui.ctx().clone();
+                ctx.set_visuals(egui::Visuals::dark());
+                if current(&ctx).is_none() {
+                    say(&ctx, "t", "Made \u{201c}Doc\u{201d}.", Some("Open"));
+                }
+                if let Some(b) = show_editor(&ctx).bar {
+                    *st = Some(b);
+                }
+            },
+            None,
+        );
+        fn rects(s: &egui::Shape, out: &mut Vec<(Color32, f32)>) {
+            match s {
+                egui::Shape::Rect(r) => out.push((r.fill, r.rect.width())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| rects(s, out)),
+                _ => {}
+            }
+        }
+        let mut filled = false;
+        for _ in 0..40 {
+            h.step();
+            let Some(bar) = *h.state() else { continue };
+            let mut now = Vec::new();
+            for cs in &h.output().shapes {
+                rects(&cs.shape, &mut now);
+            }
+            filled |= now.iter().any(|(f, w)| *f == want && *w >= bar.width() - 2.0);
+        }
+        assert!(filled, "a bar-wide rect filled {want:?}");
     }
 
     #[test]
