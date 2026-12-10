@@ -769,7 +769,7 @@ impl Shell {
                                 }
                             })
                             .collect();
-                        starbase_design::ui::overflow_toolbar(ui, look, "sheets-toolbar", COMPACT_ARROW_ROOM, icons::icon("more_vert"), &mut items)
+                        starbase_design::ui::overflow_toolbar(ui, look, "sheets-toolbar", COMPACT_ARROW_ROOM, &mut items)
                     };
                     self.toolbar_hidden = out.hidden;
                     if let Some(r) = out.more {
@@ -1195,6 +1195,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             menu_items(app, ui, MENUS[i].1);
             None
         }
+        starbase_design::header::Part::BeforeShare => None,
         starbase_design::header::Part::Extras => {
             // The other people with this file open, left of your picture.
             #[cfg(target_arch = "wasm32")]
