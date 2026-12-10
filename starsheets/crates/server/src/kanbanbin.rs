@@ -312,6 +312,14 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
         bin.push(card);
         added += 1;
     }
+    // Review round 3 (2g): every Bin row without a valid server time (made by a client, from
+    // before stamps, or edited by hand) is stamped now, in this same write, so after any saved
+    // write no stored Bin row is unstamped and no tab has to read the board back to learn it.
+    for card in &mut bin {
+        if card.get("binned").and_then(Value::as_str).and_then(crate::notes::stamp_secs).is_none() {
+            card["binned"] = json!(now);
+        }
+    }
     // Review N3: only cards this save adds count against the cap, so a stored Bin already at or
     // over it never blocks a save that adds nothing.
     if added > 0 && bin.len() > MAX_BIN {
@@ -361,6 +369,29 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
 }
 
 /// Every card on a board (columns, then archive), to change in place.
+/// Review round 3 (2g): what a board save answers about the stored Bin, so the tab takes the
+/// server's stamps from the save itself (no read back): each row's id, time and who, plus number
+/// and title for rows from before ids, and the ids deleted for good.
+pub fn stamps(stored: &[u8]) -> Value {
+    let board: Value = serde_json::from_slice(stored).unwrap_or(Value::Null);
+    let bin: Vec<Value> = board
+        .get("bin")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| is_card(c))
+        .map(|c| {
+            let mut s = json!({"uid": uid(c), "binned": c["binned"], "deleted_by": c["deleted_by"]});
+            if uid(c) == 0 {
+                s["number"] = c["number"].clone();
+                s["title"] = c["title"].clone();
+            }
+            s
+        })
+        .collect();
+    json!({"bin": bin, "gone": gone_list(&board)})
+}
+
 fn cards_mut(board: &mut Value) -> Vec<&mut Value> {
     let mut out: Vec<&mut Value> = Vec::new();
     let Some(o) = board.as_object_mut() else { return out };
@@ -681,6 +712,21 @@ mod tests {
     }
 
     /// A save that changes nothing about the Bin is stored exactly as sent.
+    /// Review round 3 (2g), sequence (b): a Bin row stored without a valid time (from before
+    /// stamps, or edited by hand) is stamped by the first save, in the same write, and the save
+    /// answer carries the stamps (no read back).
+    #[test]
+    fn every_save_stamps_every_unstamped_bin_row() {
+        let old = json!({"columns": [{"name": "A", "cards": [c(1, "a")]}], "bin": [c(0, "legacy"), with(c(3, "typo"), json!({"binned": "yesterday"})), with(c(4, "ok"), json!({"binned": "2026-12-01T00:00:00Z"}))]});
+        let new = json!({"columns": [{"name": "A", "cards": [c(1, "a edited")]}]});
+        let got = keep(old, new);
+        let times: Vec<&str> = got["bin"].as_array().unwrap().iter().map(|c| c["binned"].as_str().unwrap_or("")).collect();
+        assert_eq!(times, [NOW, NOW, "2026-12-01T00:00:00Z"], "no stored Bin row is unstamped after a save");
+        let answer = stamps(&serde_json::to_vec(&got).unwrap());
+        assert_eq!(answer["bin"][0]["binned"], json!(NOW));
+        assert_eq!(answer["bin"][0]["title"], json!("legacy"));
+    }
+
     #[test]
     fn a_save_with_no_bin_change_is_stored_as_sent() {
         let old = json!({"columns": [], "bin": [gone()]});

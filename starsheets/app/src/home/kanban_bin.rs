@@ -43,13 +43,49 @@ pub(super) fn forget_blocked(card: &Card) -> bool {
 pub(super) const BIN_READING: &str = "The Bin was just read again so the right copy is deleted. Check the card and choose Delete forever again.";
 
 /// Review M2b (2g): whether "Delete forever" must read the board first (no server time yet).
+#[cfg(test)]
 pub(super) fn forget_needs_stamp(card: &Card) -> bool {
     card.binned.is_none()
 }
 
 /// Review M2b (2g): whether a board has Bin rows still waiting for the server's time.
+#[cfg(test)]
 pub(super) fn has_unstamped(board: &Board) -> bool {
     board.bin.iter().any(forget_needs_stamp)
+}
+
+/// Review round 3 (2g): ids the server deleted for good (its `gone` list, `u<id>` entries).
+pub(super) fn gone_ids(gone: &serde_json::Value) -> Vec<u64> {
+    gone.as_array().into_iter().flatten().filter_map(|g| g.as_str()?.strip_prefix('u')?.parse().ok()).collect()
+}
+
+/// Review round 3 (2g): takes the server's stamps from a save's answer (`stamps`: the stored Bin
+/// rows' id, time and who, plus `gone`), so no read back is needed. Each row without a time gets
+/// the stamp of the stored copy it matches (id, or number + title for a card from before ids)
+/// that no other row here holds yet; a row the server deleted for good leaves the Bin. Applied to
+/// the saved board and to the board on screen; rows binned after the save was sent keep no time
+/// until the next save.
+pub(super) fn apply_stamps(board: &mut Board, stamps: &serde_json::Value) {
+    let gone = gone_ids(&stamps["gone"]);
+    board.bin.retain(|c| c.uid == 0 || c.binned.is_some() || !gone.contains(&c.uid));
+    let rows: Vec<&serde_json::Value> = stamps["bin"].as_array().into_iter().flatten().collect();
+    for i in 0..board.bin.len() {
+        if board.bin[i].binned.is_some() {
+            continue;
+        }
+        let card = &board.bin[i];
+        let held = |t: &str| board.bin.iter().any(|b| b.uid == card.uid && b.binned.as_deref() == Some(t));
+        let hit = rows.iter().find(|r| {
+            let same = r["uid"].as_u64() == Some(card.uid)
+                && (card.uid != 0 || (r["number"].as_u64() == card.number && r["title"].as_str() == Some(card.title.as_str())));
+            same && r["binned"].as_str().is_some_and(|t| !held(t))
+        });
+        if let Some(r) = hit {
+            let (t, who) = (r["binned"].as_str().map(str::to_string), r["deleted_by"].as_str().map(str::to_string));
+            board.bin[i].binned = t;
+            board.bin[i].deleted_by = who.or(board.bin[i].deleted_by.take());
+        }
+    }
 }
 
 /// Review M1 (2g): whether a live card (in a column or the archive) already has this Bin card's id
@@ -147,6 +183,37 @@ mod tests {
         assert!(has_unstamped(&b));
         b.bin[0].binned = Some("2026-12-10T05:00:00Z".into());
         assert!(!forget_needs_stamp(&b.bin[0]) && !has_unstamped(&b));
+    }
+
+    /// Done when (review round 3, sequence b): a Bin row without a time takes the server's stamp
+    /// from the save's answer (no read back); a twin copy of the same id gets the other stamp.
+    #[test]
+    fn a_save_answer_stamps_the_bin_rows_without_a_read_back() {
+        let mut b = Board::default();
+        b.bin.push(Card { binned: Some("2026-12-01T00:00:00Z".into()), ..card(5, "e") });
+        to_bin(&mut b, card(5, "e v2"), "To do");
+        to_bin(&mut b, Card { number: Some(3), ..card(0, "legacy") }, "To do");
+        let stamps = serde_json::json!({"bin": [
+            {"uid": 5, "binned": "2026-12-01T00:00:00Z", "deleted_by": "ann"},
+            {"uid": 5, "binned": "2026-12-10T06:00:00Z", "deleted_by": "ben"},
+            {"uid": 0, "binned": "2026-12-10T06:00:00Z", "number": 3, "title": "legacy"}], "gone": []});
+        apply_stamps(&mut b, &stamps);
+        let got: Vec<_> = b.bin.iter().map(|c| c.binned.as_deref()).collect();
+        assert_eq!(
+            got,
+            [Some("2026-12-01T00:00:00Z"), Some("2026-12-10T06:00:00Z"), Some("2026-12-10T06:00:00Z")],
+            "every sent Bin row takes its stored stamp from the save answer"
+        );
+        assert!(!has_unstamped(&b));
+    }
+
+    /// Done when (review round 3, sequence a): a row the server deleted for good leaves the Bin.
+    #[test]
+    fn a_save_answer_drops_a_row_deleted_for_good() {
+        let mut b = Board::default();
+        to_bin(&mut b, card(9, "X"), "To do");
+        apply_stamps(&mut b, &serde_json::json!({"bin": [], "gone": ["u9", "c00ff"]}));
+        assert!(b.bin.is_empty(), "a card deleted forever elsewhere must leave this tab's Bin");
     }
 
     /// A card whose column is gone comes back in the first column; one from the archive goes back

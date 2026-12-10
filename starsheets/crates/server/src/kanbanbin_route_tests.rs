@@ -265,3 +265,21 @@ async fn a_forget_without_a_binned_time_deletes_nothing_through_the_route() {
     assert_eq!(r.status, 409, "a forget with no binned time must delete nothing: {:?}", r.json);
     assert_eq!(read(&app, &ip, &ann, &id).await, before, "C's edit is still in the Bin");
 }
+
+/// Review round 3 (2g), sequence (b) through the route: a legacy Bin row with no time (hand-edited
+/// or from before stamps) is stamped by the first save, and the save's answer carries the stamps,
+/// so the tab never reads the board back.
+#[tokio::test]
+async fn the_first_save_stamps_a_legacy_bin_row_and_answers_with_the_stamps() {
+    let (app, ip, ann, _bob) = two().await;
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep", "description": "", "label": "", "due": "", "checklist": []}]}],
+        "bin": [{"uid": 7, "title": "Legacy", "description": "", "label": "", "due": "", "checklist": []}]});
+    let id = upload(&app, &ip, &ann, "Stamp-plan.kanban", &board).await;
+    let edit = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep 2", "description": "", "label": "", "due": "", "checklist": []}]}]});
+    let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], serde_json::to_vec(&edit).unwrap()).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let stored = read(&app, &ip, &ann, &id).await;
+    let stamp = stored["bin"][0]["binned"].as_str().unwrap_or("");
+    assert!(crate::notes::stamp_secs(stamp).is_some(), "the first save stamps the legacy Bin row: {stamp:?}");
+    assert_eq!(r.json["stamps"]["bin"][0], json!({"uid": 7, "binned": stamp, "deleted_by": null}), "the save answer carries the stored stamp");
+}
