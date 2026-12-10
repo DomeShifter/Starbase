@@ -366,7 +366,7 @@ fn pump(ctx: &egui::Context) {
                     Ok((s, _, b)) => Reply::Place(Err(fail(s, &b))),
                     Err(e) => Reply::Place(Err(e)),
                 },
-                Net::List => match {
+                Net::List => {
                     if let Ok((st, _, b)) = fetch(Method::Get, "api/users", None, None).await
                         && st < 400
                     {
@@ -378,11 +378,12 @@ fn pump(ctx: &egui::Context) {
                             .collect();
                         inbox.borrow_mut().push(Reply::Users(names));
                     }
-                    fetch(Method::Get, "api/files", None, None).await
-                } {
-                    Ok((s, _, b)) if s < 400 => Reply::List(json(&b)),
-                    _ => Reply::List(Json::Null),
-                },
+                    let files = fetch(Method::Get, "api/files", None, None).await;
+                    match files {
+                        Ok((s, _, b)) if s < 400 => Reply::List(json(&b)),
+                        _ => Reply::List(Json::Null),
+                    }
+                }
                 Net::Move { id, to, from } => {
                     let url = format!("api/files/{id}/move?folder={}&from={}", enc(&to), enc(&from));
                     Reply::Moved(match fetch(Method::Post, &url, None, None).await {
