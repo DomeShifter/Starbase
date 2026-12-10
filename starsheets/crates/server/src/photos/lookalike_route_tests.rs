@@ -999,3 +999,14 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
     assert!(!app.store.full("un/Ex2/a.jpg").exists(), "the exact copy was not binned: {}", k.json);
     assert!(app.store.full("un/Ex/a.jpg").exists());
 }
+
+/// Card 319 2b-a2 test helper: the real Look-alikes list of `user`'s space and the `{key, stamp}`
+/// of the group that holds `keep_id`, as the page sends it with Keep.
+pub(super) async fn stamp_for(app: &Shared, user: &str, keep_id: &str) -> serde_json::Value {
+    read_marks(app);
+    let g = get(app, &format!("/api/photos/lookalikes?folder={user}"), Some(user), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let quoted = format!("\"{keep_id}\"");
+    let found = g.json["groups"].as_array().into_iter().flatten().find(|x| x.to_string().contains(&quoted));
+    stamp_of(found.unwrap_or_else(|| panic!("no group with {keep_id}: {}", g.json)))
+}

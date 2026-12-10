@@ -252,8 +252,8 @@ async fn keep_and_undo_through_the_route() {
     .unwrap();
     let mine = &ids["bob/Mine/a.jpg"];
     let g = send(&app, "POST", "/api/photos/duplicates/keep", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
-    assert_eq!(g.status, 403, "{}", g.json);
-    assert!(g.json["error"].as_str().unwrap().contains("Nothing was changed"), "{}", g.json);
+    // Card 319 2b-a2: with no page stamp and no byte proof it is refused before any copy is read.
+    assert_eq!((g.status, g.json["reload"].clone()), (409, json!(true)), "{}", g.json);
     assert!(!root.join("bob/Mine/a.jpg.xmp").exists(), "a refused bin writes nothing");
     assert!(root.join("ann/Old/a.jpg").exists(), "and bins nothing");
     // Preview (slice 3): what Keep would add and each copy's details, written nowhere.
@@ -279,13 +279,15 @@ async fn keep_and_undo_through_the_route() {
     let pb = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
     assert_eq!((pb.status, pb.json["copies"].as_array().map(Vec::len), pb.json["say"].as_str()), (200, Some(1), Some("")), "{}", pb.json);
     super::dups_keep_tests::saved_pairs(&app, "ann/Trip/a.jpg", &["ann/Old/a.jpg", "ann/Phone/a.jpg"]).await;
+    // Card 319 2b-a2: Keep sends the page's stamp, as the app does.
+    let st = super::lookalike_route_tests::stamp_for(&app, "ann", k).await;
     // A stale etag: nothing written, nothing binned.
-    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale"})).await;
+    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale", "lookalike": st})).await;
     assert_eq!(g.status, 409, "{}", g.json);
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists());
     assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists());
     let info0 = get(&app, &format!("/api/photos/info/{k}"), Some("ann"), &[]).await;
-    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": info0.json["etag"]})).await;
+    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": info0.json["etag"], "lookalike": st})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert_eq!(g.json["say"], "Added date taken, place, camera, caption and 1 label", "{}", g.json);
     let side = std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap();
@@ -407,7 +409,8 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     let (k, old) = (&ids["ann/Trip/a.jpg"], &ids["ann/Old/a.jpg"]);
-    let g = keep(&app, json!({"keep": k, "others": [old]})).await;
+    let st = super::lookalike_route_tests::stamp_for(&app, "ann", k).await;
+    let g = keep(&app, json!({"keep": k, "others": [old], "lookalike": st})).await;
     assert_eq!((g.status, g.json["binned"].as_array().map(Vec::len)), (200, Some(1)), "{}", g.json);
     // The binned copy has left the index (so the group is gone)...
     while groups(&app).await != 0 {
