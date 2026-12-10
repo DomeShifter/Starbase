@@ -270,7 +270,10 @@ async fn a_deleted_drive_is_kept_30_days_and_a_cut_delete_is_finished() {
     assert!(app.store.purge_bins(t0 + 31 * DAY).paused, "a jump pauses");
     assert_eq!(tombstones(&app, &id).len(), 1, "never purged on a jump");
     app.store.resume_purge().unwrap();
-    app.store.purge_bins(t0 + 31 * DAY);
+    // Resumed at the real time: day by day from there (no jump).
+    for d in 0..=31 {
+        app.store.purge_bins(t0 + d * DAY);
+    }
     assert!(tombstones(&app, &id).is_empty(), "purged once resumed, 31 days on");
     // Directly: 29 days kept, 31 gone.
     let (app2, ip2, _b, ann2, _bo, _c, _d, id2) = team().await;
@@ -293,7 +296,7 @@ async fn the_server_owner_is_told_when_a_drive_falls_to_them() {
     set(&app, &ip, &other, &ann, json!([["ann", "manager"], ["bob", "viewer"]])).await;
     assert_eq!(send(&app, &ip, "DELETE", "/api/users?username=ann", &boss, &[], vec![]).await.status, 200);
     let mine = get(&app, &ip, "/api/drives", &boss).await;
-    let told: Vec<&str> = mine.json["notices"].as_array().unwrap().iter().filter_map(|n| n["id"].as_str()).collect();
+    let told: Vec<&str> = mine.json["notices"].as_array().unwrap().iter().filter_map(|n| n["drive"].as_str()).collect();
     assert_eq!(told, vec![id.as_str()], "told about Team only (bob took over Kept): {}", mine.json);
     assert_eq!(get(&app, &ip, &format!("/api/drives/{other}"), &bob).await.json["role"], "manager", "the longest-standing member");
     assert!(get(&app, &ip, "/api/drives", &bob).await.json["notices"].as_array().unwrap().is_empty());

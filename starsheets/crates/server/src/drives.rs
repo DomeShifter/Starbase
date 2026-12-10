@@ -89,7 +89,7 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
     for (id, rec) in all_records(store) {
         let was_in = members(&rec, &before, "").iter().any(|(u, _, _)| u == username);
         if was_in && members(&rec, &all, "").is_empty() {
-            told.push(json!({ "id": id, "name": rec["name"], "at": at }));
+            told.push(json!({ "drive": id, "name": rec["name"], "at": at }));
         }
     }
     if !told.is_empty() {
@@ -118,7 +118,7 @@ fn notices(store: &Store, me: &str) -> Value {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|n| n["id"].as_str().is_some_and(|i| ids.contains(i)))
+        .filter(|n| n["drive"].as_str().is_some_and(|i| ids.contains(i)))
         .cloned()
         .collect();
     Value::Array(list)

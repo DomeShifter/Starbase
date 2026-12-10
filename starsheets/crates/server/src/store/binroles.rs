@@ -121,7 +121,9 @@ impl Store {
         access: Option<&Access>,
     ) -> Vec<Row> {
         let mut out = Vec::new();
-        let foreign = self.spaces && !who.is_empty() && space != who;
+        // A shared drive's Bin is never "someone else's" here: Store::bin_who let only its
+        // Editors and Managers this far, and they see every item (card 303 S3).
+        let foreign = self.spaces && !who.is_empty() && space != who && !crate::drives::is_drive_space(space);
         for (name, dir) in where_ {
             let info = bins.get(&self.bin_key(space, name)).cloned().unwrap_or(json!({}));
             if foreign && !access.is_some_and(|a| self.deleter_may(a, who, &info) == Mine::Yes) {
