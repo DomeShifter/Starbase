@@ -30,6 +30,9 @@ pub enum Saved {
 /// the browser), or a file on this computer or a connected server (`localfile::Link`, the
 /// desktop program, which also has Open, Open recent and Connect).
 pub trait Drive {
+    /// Card 310: the folder icon follows the open file (its place on the server, or its folder on
+    /// this computer); a move the server made comes back to the file code here.
+    fn follow_place(&self, _ctx: &egui::Context) {}
     /// The file's name on the server ("Plan.pptx"); empty until it is known.
     fn name(&self) -> String;
     fn saved(&self) -> Saved;
@@ -602,6 +605,13 @@ impl Shell {
         let share = drive.filter(|d| !d.desktop()).map(|d| share_state(viewer, d.can_change(), d.file_id().is_some()));
         // Your avatar (the header draws it, card "One shared app header").
         let me = drive.and_then(|d| d.me());
+        // Card 310: the folder icon, once the server has said where the file is (or, on this
+        // computer, the file's folder).
+        if let Some(d) = drive {
+            d.follow_place(ui.ctx());
+        }
+        let place_info = starbase_design::ui::place_move::place();
+        let place = place_info.as_ref().map(|p| starbase_design::header::Place { crumbs: &p.crumbs, text: &p.text, can_move: p.can_move });
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: pal.dark,
@@ -614,7 +624,7 @@ impl Shell {
                 let (has_password, owner) = starbase_design::account::remembered();
                 starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
             }),
-            place: None,
+            place,
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let mut slideshow = false;
@@ -671,6 +681,11 @@ impl Shell {
         if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
         }
+        if out.place {
+            starbase_design::ui::place_move::click();
+        }
+        let tint = |n: &str, c: egui::Color32| crate::icons::icon(n, c);
+        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved, look, &tint, &target);
         for (name, rect) in &out.targets {
             target(ui.ctx(), name, *rect);
         }

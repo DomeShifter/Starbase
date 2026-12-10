@@ -2298,6 +2298,13 @@ impl Shell {
         let me = link.and_then(Link::me);
         #[cfg(not(target_arch = "wasm32"))]
         let me: Option<(String, String, String)> = None;
+        // Card 310: the folder icon, once the server has said where the file is (or, on this
+        // computer, the file's folder).
+        if let Some(l) = link {
+            l.place_sync(ui.ctx(), "docs");
+        }
+        let place_info = starbase_design::ui::place_move::place();
+        let place = place_info.as_ref().map(|p| starbase_design::header::Place { crumbs: &p.crumbs, text: &p.text, can_move: p.can_move });
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: crate::theme::is_dark(),
@@ -2310,7 +2317,7 @@ impl Shell {
                 let (has_password, owner) = starbase_design::account::remembered();
                 starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
             }),
-            place: None,
+            place,
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let (out, rect) = starbase_design::header::place(ui, |ui| {
@@ -2359,6 +2366,11 @@ impl Shell {
             }
         }
         target(ui.ctx(), "chrome:title-menus", rect);
+        if out.place {
+            starbase_design::ui::place_move::click();
+        }
+        let tint = |n: &str, c: egui::Color32| icons::icon(n).map(|i| i.tint(c));
+        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved, look, &tint, &target);
         self.bar = Some((info.kind.word(), ""));
         self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
         if out.comments {
