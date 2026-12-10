@@ -191,10 +191,12 @@ def main():
         if check(right(MV), "my own file is listed in My files", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and click(p, "Cut"):
             open_drive(p, id1)
             if check(right(DEST), "the drive's folder is listed", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and click(p, "Paste into folder"):
+                # A move into a drive asks "Change who owns it?" first (the drive owns what is in it): answer Move.
+                asked = wait(lambda: targets(p).get("drive:move:owner:move"), 8)
+                print("INFO owner question shown after Paste into a drive folder:", bool(asked), flush=True)
+                if asked: click(p, "drive:move:owner:move")
                 now = wait(lambda: (lambda n: n if n is not None and before is not None and n == before + 1 else None)((tree(p).get("counts") or {}).get(f"d:+{id1}")), 25)
-                # NOT a check: in two browsers the Paste did not move the file (it stayed in ada's space; cause not found), so the
-                # side-menu count after a move stays unproven in a browser (card 303 step 5 item 4, see the PR body).
-                print("INFO side-menu count after Cut+Paste into a drive folder (unproven, not a check):", now, before, flush=True)
+                check(now is not None, "side-menu count of the drive goes up by one after Cut+Paste (no reload)", (now, before))
                 snap(s, p, f"c303m-{b}-count-after-move")
                 _f = api("get", "/api/files").json()
                 print("DIAG where is my file now:", [(x.get("folder"), x.get("name")) for x in _f.get("files", []) if x.get("name") == MV], "| moving", json.dumps(_f.get("moving"))[:200], "| counts", {k: v for k, v in (tree(p).get("counts") or {}).items() if k in (f"d:+{id1}", "m:ada")}, flush=True)
