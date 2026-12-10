@@ -38,17 +38,18 @@ fn drive_detail() -> Json {
         {"username": "cy", "name": "Cy", "role": "editor"}]})
 }
 
-/// The server's `GET api/drives/<id>/move-preview` answer for f1 ("me/Hall hire quote.xlsx"): the
-/// same field names and rows (`{person, name, path, folder}` / `{link, path, folder}`, `kept`, `count`).
-fn sharing(people: &[(&str, &str)], public: bool) -> Json {
-    let path = "me/Hall hire quote.xlsx";
-    let mut loses: Vec<Json> =
-        people.iter().filter(|(u, _)| *u != "ann").map(|(u, n)| json!({"person": u, "name": n, "path": path, "folder": false})).collect();
-    if public {
-        loses.push(json!({"link": "public", "path": path, "folder": false}));
-    }
-    let kept: Vec<&str> = people.iter().filter(|(u, _)| *u == "ann").map(|_| "Ann").collect();
-    json!({"loses": loses, "count": loses.len(), "kept": kept})
+/// REAL answers of `GET api/drives/<id>/move-preview`, captured from the server's own route test
+/// (crates/server/src/drives_preview_tests.rs; field names exactly as the server writes them, the
+/// users there are me/ann/bob/cat/dan, whose display names are their usernames). `ann` is a member
+/// of the drive, so she is `kept`. A: "me/Hall hire quote.xlsx" shared with bob and ann + a public
+/// link; B: shared with bob only; C: never shared; D: the folder "me/Events".
+const PREVIEW_A: &str = r#"{"count":2,"kept":["ann"],"loses":[{"folder":false,"name":"bob","path":"me/Hall hire quote.xlsx","person":"bob"},{"folder":false,"link":"public","path":"me/Hall hire quote.xlsx"}]}"#;
+const PREVIEW_B: &str = r#"{"count":1,"kept":["ann"],"loses":[{"folder":false,"name":"bob","path":"me/Hall hire quote.xlsx","person":"bob"}]}"#;
+const PREVIEW_C: &str = r#"{"count":0,"kept":[],"loses":[]}"#;
+const PREVIEW_D: &str = r#"{"count":4,"kept":["ann"],"loses":[{"folder":false,"name":"bob","path":"me/Events/e1.pdf","person":"bob"},{"folder":false,"name":"bob","path":"me/Events/e2.pdf","person":"bob"},{"folder":false,"name":"cat","path":"me/Events/e2.pdf","person":"cat"},{"folder":true,"name":"dan","path":"me/Events/Never opened","person":"dan"}]}"#;
+
+fn real(body: &str) -> Json {
+    serde_json::from_str(body).expect("a real server answer")
 }
 
 /// Starts the move of f1 into Team plans and feeds the answers in the order the server sends them
@@ -67,25 +68,25 @@ fn started(share: Json) -> egui_kittest::Harness<'static, Home> {
 
 #[test]
 fn kittest_card303_move_in_warning_lists_bob_and_the_link() {
-    let h = started(sharing(&[("bob", "Bob"), ("ann", "Ann")], true));
+    let h = started(real(PREVIEW_A));
     let _ = h.get_by_label_contains("Move \u{201c}Hall hire quote.xlsx\u{201d} into Team plans?");
-    let _ = h.get_by_label_contains("Bob and anyone with the link will lose access");
+    let _ = h.get_by_label_contains("bob and anyone with the link will lose access");
     let _ = h.get_by_label_contains("Its sharing ends for good");
     let _ = h.get_by_label_contains("The 4 members of Team plans will have access");
     // Ann is a member: she keeps access, so she is never listed as losing it.
-    assert!(h.query_by_label_contains("Ann and").is_none() && h.query_by_label_contains("and Ann").is_none());
-    let _ = h.get_by_label_contains("Ann already had it shared with them");
+    assert!(h.query_by_label_contains("ann and").is_none() && h.query_by_label_contains("and ann").is_none());
+    let _ = h.get_by_label_contains("ann already had it shared with them");
 }
 
 #[test]
 fn kittest_card303_cancel_moves_nothing_and_move_sends_it() {
-    let mut h = started(sharing(&[("bob", "Bob")], false));
+    let mut h = started(real(PREVIEW_B));
     assert_eq!(h.state().undo.waiting.len(), 0);
     h.get_by_label("Cancel").click();
     h.run_steps(3);
     assert!(h.state().drive_move.is_none(), "the question is gone");
     assert_eq!(h.state().undo.waiting.len(), 0, "Cancel sent no move");
-    let mut h = started(sharing(&[("bob", "Bob")], false));
+    let mut h = started(real(PREVIEW_B));
     h.get_by_label("Move").click();
     h.run_steps(3);
     assert!(h.state().drive_move.is_none());
@@ -94,7 +95,7 @@ fn kittest_card303_cancel_moves_nothing_and_move_sends_it() {
 
 #[test]
 fn kittest_card303_move_in_with_no_shares_is_a_simple_confirm() {
-    let h = started(sharing(&[], false));
+    let h = started(real(PREVIEW_C));
     let _ = h.get_by_label_contains("The 4 members of Team plans will have access");
     assert!(h.query_by_label_contains("will lose access").is_none(), "no loss list");
     assert!(h.query_by_label_contains("ends for good").is_none());
@@ -138,19 +139,6 @@ fn folder_home() -> Home {
     b
 }
 
-/// The server's preview for the folder "me/Events": two files inside shared with Bob (and Cat), a
-/// subfolder the app never opened shared with Dan. Ann is a member, so she is `kept`.
-fn events_preview() -> Json {
-    let row = |u: &str, n: &str, p: &str, folder: bool| json!({"person": u, "name": n, "path": p, "folder": folder});
-    let loses = vec![
-        row("bob", "Bob", "me/Events/e1.pdf", false),
-        row("bob", "Bob", "me/Events/e2.pdf", false),
-        row("cat", "Cat", "me/Events/e2.pdf", false),
-        row("dan", "Dan", "me/Events/Never opened", true),
-    ];
-    json!({"loses": loses, "count": 4, "kept": ["Ann"]})
-}
-
 #[test]
 fn kittest_card303_folder_move_in_shows_the_servers_list_including_a_never_opened_subfolder() {
     let mut b = folder_home();
@@ -158,11 +146,11 @@ fn kittest_card303_folder_move_in_shows_the_servers_list_including_a_never_opene
     b.send_to(&ctx, vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
     let seq = b.drive_move.as_ref().expect("the move waits for the warning").seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
-    b.drive_move_answer(seq, Ok((Some(0), events_preview())));
+    b.drive_move_answer(seq, Ok((Some(0), real(PREVIEW_D))));
     let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.drive_move_ui(ui.ctx()), b);
     h.run_steps(3);
     let _ = h.get_by_label_contains("3 items inside are shared with 3 people");
-    let _ = h.get_by_label_contains("Bob and 2 others will lose access");
+    let _ = h.get_by_label_contains("bob and 2 others will lose access");
 }
 
 #[test]
