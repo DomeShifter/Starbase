@@ -479,6 +479,9 @@ impl Home {
             self.photo_place_ui(ui);
             self.photo_more_ui(ui);
             self.photos.tab_ui(ui, &self.store, &path);
+            if let Some(p) = self.photos.shared.open_folder.take() {
+                self.photo_open_tree_folder(ui.ctx(), &p);
+            }
         }
         self.photo_outs(ui.ctx());
     }
@@ -551,9 +554,13 @@ impl Home {
                     (Some(mine), Some(lib)) if path == mine && lib != mine => lib.to_string(),
                     _ => path,
                 };
-                // The headings (Shared with me, Everyone's files) only open and close; shared
-                // rows are `s:<path>`, Everyone's `e:<path>`. Shared with me gets its page in a later step.
-                if foldertree::sources::is_heading(&path) {
+                // Shared with me opens its page; Everyone's files only opens and closes. Shared
+                // rows are `s:<path>`, Everyone's `e:<path>`.
+                if path == foldertree::sources::HEAD_SHARED {
+                    // Card 316 step 4: the heading's name opens the Shared with me page.
+                    self.photos.go(Tab::Shared);
+                    self.photos.ftree.selected = Some(path);
+                } else if foldertree::sources::is_heading(&path) {
                     self.photos.ftree.toggle(&path);
                 } else {
                     let path = path.strip_prefix("e:").or_else(|| path.strip_prefix("s:")).map_or(path.clone(), str::to_string);
@@ -678,7 +685,14 @@ impl Home {
             top.name = "My files".to_string();
         }
         self.photos.ftree.apply_defaults();
-        let selected = if self.photo_open_view().is_some() { None } else { self.photo_folder() };
+        let on_page = self.photos.alb.tab == Tab::Shared;
+        let selected = if on_page {
+            Some(foldertree::sources::HEAD_SHARED.to_string())
+        } else if self.photo_open_view().is_some() {
+            None
+        } else {
+            self.photo_folder()
+        };
         // A folder shared with me is a row `s:<path>` (card 316).
         let selected = selected.map(|p| {
             let shared = format!("s:{p}");
@@ -1316,11 +1330,11 @@ mod tests {
         assert_eq!(depth("s:sam/Holiday 2024"), Some(1));
         let y = |id: &str| house::targets(&h.ctx)[&format!("photos:tree:row:{id}")][1].as_f64().unwrap();
         assert!(y("me") < y("h:shared") && y("h:shared") < y("s:sam/Holiday 2024") && y("s:sam/Holiday 2024") < y("e:"));
-        // The heading only opens and closes for now.
+        // Card 316 step 4: the heading's name opens the Shared with me page and leaves the heading open.
         click(&mut h, "photos:tree:row:h:shared");
-        assert!(!h.state().photos.ftree.expanded.contains("h:shared"), "a click on the heading closed it");
+        assert_eq!(h.state().photos.alb.tab, crate::home::photos::albums::Tab::Shared, "the heading opens its page");
+        assert!(h.state().photos.ftree.expanded.contains("h:shared"), "the heading stays open");
         // The folder opens in the Library and its row is the highlighted one.
-        click(&mut h, "photos:tree:row:h:shared");
         click(&mut h, "photos:tree:row:s:sam/Holiday 2024");
         assert_eq!(h.state().photo_nav.photos_folder.as_deref(), Some("sam/Holiday 2024"), "the path, without the s: prefix");
         assert!(h.state().photos.ftree.node("h:shared").is_some_and(|n| n.parent.is_none()));
@@ -1427,6 +1441,16 @@ mod tests {
         click(&mut h, "photos:menu:view:bin");
         assert_eq!(h.state().view, Some(crate::home::View::Bin));
         assert!(!h.state().photos.on, "Photos is left, Drive's Bin page opens");
+    }
+
+    /// kittest, card 316 S4: a click on the Shared with me heading opens the page and highlights it.
+    #[test]
+    fn kittest_card316_s4_heading_click_opens_the_page() {
+        let mut h = photos_menu(photos_family(false));
+        click(&mut h, "photos:tree:row:h:shared");
+        assert_eq!(h.state().photos.alb.tab, Tab::Shared);
+        h.run_steps(3);
+        assert_eq!(h.state().photos.ftree.selected.as_deref(), Some("h:shared"));
     }
 
     /// kittest, Acceptance 4: a view open (Albums, or All photos = the library with no folder)

@@ -1507,7 +1507,7 @@ pub(super) fn unreachable_line(name: &str) -> String {
 /// Upload or New folder, which would go nowhere. A space's own top ("ada") is never missing.
 /// Drive's loading page: the house grey rows while files are read (whole list or one server folder),
 /// with one line (Loading <what>…) made only here.
-fn loading_page(ui: &mut Ui, what: &str) {
+pub(in crate::home) fn loading_page(ui: &mut Ui, what: &str) {
     let text = &format!("Loading {what}\u{2026}");
     for (n, r) in starbase_design::ui::loading_rows(ui, theme::look(), 8, text) {
         house::target(ui.ctx(), &n, r);
@@ -1553,7 +1553,7 @@ fn pointer_on(ui: &Ui, r: Rect) -> bool {
 }
 
 /// "the file server can't be reached" -> "The file server can't be reached." (an error read out as a sentence).
-fn sentence(why: &str) -> String {
+pub(in crate::home) fn sentence(why: &str) -> String {
     let why = why.trim();
     let mut c = why.chars();
     let mut out: String = c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default();
