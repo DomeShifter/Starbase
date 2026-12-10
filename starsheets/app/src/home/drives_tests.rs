@@ -416,3 +416,18 @@ fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others(
     assert!(h.query_by_label_contains("is empty, so leaving deletes it. This can't be undone here.").is_some(), "plain warning");
     assert!(h.query_by_label_contains("0 other").is_none(), "never '0 other members'");
 }
+
+/// Cut + "Paste into folder" into a drive folder: the move asks "Change who owns it?" first (the
+/// drive owns what is in it), so nothing moves until that is answered Yes.
+#[test]
+fn kittest_card303_paste_into_a_drive_folder_asks_who_owns_it() {
+    let mut home = with_drives();
+    home.files.push(FileRow { id: "m1".into(), name: "mine.txt".into(), folder: "me".into(), owner: "me".into(), ..Default::default() });
+    let ctx = egui::Context::default();
+    home.set_clipboard(vec![Item::File("m1".into())], true);
+    home.paste_into(&ctx, "+tp01/Budgets".into());
+    let ask = home.pending_move.as_ref().map(|p| (p.to.clone(), p.owner.clone()));
+    assert_eq!(ask, Some(("+tp01/Budgets".to_string(), "+tp01".to_string())), "the move waits for the owner question");
+    assert!(home.clipboard.is_none(), "a cut clipboard is spent");
+    assert!(home.move_ask_text().is_some(), "the dialog has its question");
+}
