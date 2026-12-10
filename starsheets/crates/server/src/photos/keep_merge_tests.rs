@@ -214,7 +214,10 @@ async fn keep_and_undo_through_the_route() {
     // (review 5; lookalike_keep_leaves_rated_copies covers that), so this one must be unrated.
     let pic = jpeg(&halves(60, 40));
     put("ann/Trip/a.jpg", &pic);
-    put("ann/Old/a.jpg", &with_exif(&pic, &exif_block(1, "2019:07:14 18:30:05", None)));
+    // Card 319 2b-a2: Old is a slightly different picture (one row taller). With Trip's very pixels it
+    // shared Trip's thumbnail key, so Look-alikes never listed it in the group and a stamped Keep
+    // that named it was refused as "This group changed" (the page never showed it).
+    put("ann/Old/a.jpg", &with_exif(&jpeg(&halves(60, 41)), &exif_block(1, "2019:07:14 18:30:05", None)));
     let info = sidecar::Info { caption: "At the pier".into(), labels: vec!["sea".into()], ..Info::default() };
     let Merged::Write(side) = sidecar::merge_info(None, &info).unwrap() else { panic!() };
     put("ann/Old/a.jpg.xmp", &side);
