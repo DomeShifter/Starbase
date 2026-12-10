@@ -24,8 +24,16 @@ async fn create(app: &Shared, ip: &str, who: &str, name: &str) -> String {
 
 async fn set(app: &Shared, ip: &str, id: &str, who: &str, members: Value) {
     let version = get(app, ip, &format!("/api/drives/{id}"), who).await.json["version"].clone();
-    let r = send(app, ip, "PUT", &format!("/api/drives/{id}/members"), who, &[], serde_json::to_vec(&json!({"members": members, "version": version})).unwrap())
-        .await;
+    let r = send(
+        app,
+        ip,
+        "PUT",
+        &format!("/api/drives/{id}/members"),
+        who,
+        &[],
+        serde_json::to_vec(&json!({"members": members, "version": version})).unwrap(),
+    )
+    .await;
     assert_eq!(r.status, 200, "members: {}", r.json);
 }
 

@@ -69,7 +69,8 @@ async fn seeded_then_moved_in(link: bool) -> (Shared, String, String, String, St
     let (app, ip, boss) = owned().await;
     let ann = account(&app, &ip, &boss, "ann").await;
     let bob = account(&app, &ip, &boss, "bob").await;
-    let up = send(&app, &ip, "POST", &format!("/api/files?name={SECRET}.csv&as_is=1&folder=ann"), &ann, &[], format!("{SECRET},1\n").into_bytes()).await;
+    let up =
+        send(&app, &ip, "POST", &format!("/api/files?name={SECRET}.csv&as_is=1&folder=ann"), &ann, &[], format!("{SECRET},1\n").into_bytes()).await;
     assert_eq!(up.status, 201, "upload: {}", up.json);
     let fid = up.json["id"].as_str().unwrap().to_string();
     let body = if link { json!({"public": {"on": true}}) } else { json!({"people": {"bob": "edit"}, "link": "view"}) };
