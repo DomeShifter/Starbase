@@ -551,16 +551,16 @@ fn a_failed_read_of_the_id_list_never_replaces_it_with_an_empty_one() {
     let path = store.index_path();
     let ids: Vec<String> = (0..20).map(|i| upload(&store, &format!("n{i}.txt"))).collect();
     snap::forget(&path);
-    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.clone()));
+    FAIL_READ.with(|f| *f.borrow_mut() = Some((path.clone(), 0, false)));
     assert!(store.index().is_empty(), "the injected failure reads as nothing");
     // The empty copy was not kept: the next read is the real list.
     assert_eq!(store.index().len(), 1_020);
     // A whole write built on the failed read is refused.
-    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.clone()));
+    FAIL_READ.with(|f| *f.borrow_mut() = Some((path.clone(), 0, false)));
     let empty = store.load_index();
     assert!(store.save_index(&empty).is_err(), "an empty map went over the id list");
     // A rename right after a failed read: refused or done, never losing ids.
-    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.clone()));
+    FAIL_READ.with(|f| *f.borrow_mut() = Some((path.clone(), 0, false)));
     let q: HashMap<String, String> = [("name".to_string(), "renamed.txt".to_string())].into();
     let _ = store.route("POST", &["files".into(), ids[0].clone(), "rename".into()], &q, None, b"");
     snap::forget(&path);
