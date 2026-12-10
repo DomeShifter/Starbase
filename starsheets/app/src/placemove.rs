@@ -62,6 +62,8 @@ pub enum Reply {
     Moved(Result<(String, String), String>),
     Undone(Result<(), String>),
     FolderMade(Result<String, String>),
+    /// The people list: username -> display name.
+    Users(std::collections::HashMap<String, String>),
 }
 
 struct Undo {
@@ -88,6 +90,8 @@ struct St {
     /// The move sent and not answered yet (name, folder before).
     sent: Option<(String, String)>,
     undo: Option<Undo>,
+    /// username -> display name (the owner question names people by it).
+    names: std::collections::HashMap<String, String>,
     say: Option<String>,
     queue: Vec<Net>,
     #[cfg(any(test, target_arch = "wasm32"))]
@@ -160,6 +164,7 @@ fn open_flow(s: &mut St) {
     let tops: Vec<Top> = s.tops.iter().map(|(id, label)| Top { id: id.clone(), label: label.clone() }).collect();
     let title = s.name.rsplit_once('.').map_or(s.name.as_str(), |(t, _)| t);
     let mut flow = MoveFlow::new(&format!("\u{201c}{title}\u{201d}"), true, PREFIX, tops, &s.folder);
+    flow.person = starbase_design::ui::move_file::person_namer(crate::account::me().map(|m| m.username).unwrap_or_default(), s.names.clone());
     flow.owners = s.place.iter().map(|p| p.owner.clone()).filter(|o| !o.is_empty()).collect();
     answer(s, &mut flow);
     s.flow = Some(flow);
@@ -179,6 +184,7 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
             s.place = Some(p);
         }
         Reply::Place(Err(e)) => s.error = Some(e),
+        Reply::Users(n) => s.names = n,
         Reply::List(v) => {
             let (rows, tops) = crate::home::move_source(&v);
             s.rows = rows;
@@ -360,7 +366,20 @@ fn pump(ctx: &egui::Context) {
                     Ok((s, _, b)) => Reply::Place(Err(fail(s, &b))),
                     Err(e) => Reply::Place(Err(e)),
                 },
-                Net::List => match fetch(Method::Get, "api/files", None, None).await {
+                Net::List => match {
+                    if let Ok((st, _, b)) = fetch(Method::Get, "api/users", None, None).await
+                        && st < 400
+                    {
+                        let names = json(&b)
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|p| Some((p["username"].as_str()?.to_string(), p["name"].as_str()?.to_string())))
+                            .collect();
+                        inbox.borrow_mut().push(Reply::Users(names));
+                    }
+                    fetch(Method::Get, "api/files", None, None).await
+                } {
                     Ok((s, _, b)) if s < 400 => Reply::List(json(&b)),
                     _ => Reply::List(Json::Null),
                 },
@@ -576,6 +595,7 @@ mod tests {
             open_with_file(&mut h);
             press(&mut h, target(&t, "bar:place").center());
             take_requests();
+            apply(&h.ctx, Reply::Users([("bob".to_string(), "Bob Smith".to_string())].into()));
             apply(&h.ctx, Reply::List(shared.clone()));
             h.run();
             press(&mut h, target(&t, "sheets:move:back").center());
@@ -586,7 +606,7 @@ mod tests {
             h.run();
             assert!(take_requests().iter().all(|n| !matches!(n, Net::Move { .. })), "no move request before the answer");
             assert!(h.query_by_label_contains("Change who owns it?").is_some(), "the owner question shows");
-            assert!(test_state()["owner_ask"].as_str().is_some_and(|q| q.contains("bob")), "the hook reads it");
+            assert!(test_state()["owner_ask"].as_str().is_some_and(|q| q.contains("Bob Smith") && !q.contains("bob")), "names the display name, not the username");
             press(&mut h, target(&t, answer).center());
             h.run();
             let moves: Vec<Net> = take_requests().into_iter().filter(|n| matches!(n, Net::Move { .. })).collect();

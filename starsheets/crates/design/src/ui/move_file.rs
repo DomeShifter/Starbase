@@ -98,6 +98,21 @@ pub struct MoveFlow {
     pub person: Box<dyn Fn(&str) -> String>,
 }
 
+/// How the owner question names a person: "me" for the account itself, the display name when the
+/// server's people list has one (never the username), "someone" for a shared-folder id or no owner.
+/// Drive and every app that moves a file use this one.
+pub fn person_namer(me: String, names: std::collections::HashMap<String, String>) -> Box<dyn Fn(&str) -> String> {
+    Box::new(move |u: &str| {
+        if u == me {
+            "me".into()
+        } else if u.is_empty() || u.starts_with('~') {
+            "someone".into()
+        } else {
+            names.get(u).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| u.to_string())
+        }
+    })
+}
+
 impl MoveFlow {
     /// A flow for `what` ("\u{201c}Budget\u{201d}", "3 items") now in `here`, opened at `here`
     /// inside the place holding it. Call [`Self::answer`] next.

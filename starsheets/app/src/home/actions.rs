@@ -518,15 +518,7 @@ impl Home {
                 .collect();
             let (space, names): (String, HashMap<String, String>) =
                 (self.space.clone(), self.people.iter().map(|(u, p)| (u.clone(), p.name.clone())).collect());
-            flow.person = Box::new(move |u: &str| {
-                if u == space {
-                    "me".into()
-                } else if u.is_empty() || u.starts_with('~') {
-                    "someone".into()
-                } else {
-                    names.get(u).cloned().unwrap_or_else(|| u.to_string())
-                }
-            });
+            flow.person = starbase_design::ui::move_file::person_namer(space, names);
         }
         self.answer_move_browse(&mut flow, &items);
         self.move_to = Some(MoveTo { items, flow });
