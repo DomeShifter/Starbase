@@ -145,7 +145,6 @@ fn open_flow(s: &mut St) {
     s.flow = Some(flow);
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
 fn answer(s: &St, flow: &mut MoveFlow) {
     let here = s.folder.clone();
     flow.answer(Ok(&s.rows), |_| true, |full| full == here);
