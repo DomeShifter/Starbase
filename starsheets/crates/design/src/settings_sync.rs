@@ -1,0 +1,420 @@
+//! The browser's copy of the settings that follow the account (card 142 slice 2), shared by
+//! Sheets/Drive, Docs and Slides. [`Local`] is the whole engine and does no I/O, so it is tested
+//! as plain data; the browser glue at the bottom only moves its requests and answers.
+//!
+//! - A choice made here is used at once, kept in this browser (`starbase.settings`, stamped with
+//!   the account it belongs to) and sent a moment later ([`DEBOUNCE_MS`]), so a run of changes is
+//!   one save. Until the server has answered it stays "pending" and wins locally.
+//! - Coming back to the page (focus) asks the server again, so a choice made on another computer
+//!   shows here; anything still pending is sent again at the same time.
+//! - Every answer is read with the same rules as the server ([`crate::settings`]); an answer that
+//!   is not what the server sends (or a cache from another account) is thrown away, never guessed
+//!   at. Signing out forgets the copy ([`forget`]).
+
+use crate::settings::{Entry, check, tidy};
+use serde_json::{Map, Value, json};
+
+/// Where the copy lives in the browser.
+pub const CACHE_KEY: &str = "starbase.settings";
+/// How long after the last change the save is sent.
+pub const DEBOUNCE_MS: u64 = 800;
+/// How long to wait before trying again after a save the server could not take.
+pub const RETRY_MS: u64 = 30_000;
+
+/// This browser's copy of one person's settings.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Local {
+    owner: String,
+    /// The server's last answer, `{name: {"v", "t"}}`.
+    known: Map<String, Value>,
+    /// Chosen here, not yet taken by the server, `{name: {"v", "t"}}`.
+    pending: Map<String, Value>,
+    /// What the save on its way holds (none on its way = `None`).
+    sending: Option<Map<String, Value>>,
+    last_edit: u64,
+    retry_after: u64,
+    focused: bool,
+}
+
+/// Reads `{name: {"v", "t"}}` strictly: `None` if anything in it is not a valid entry.
+fn read_area(x: &Value) -> Option<Map<String, Value>> {
+    let o = x.as_object()?;
+    for (name, e) in o {
+        check(name, &Entry::read(e)?.v).ok()?;
+    }
+    Some(o.clone())
+}
+
+fn time_of(area: &Map<String, Value>, name: &str) -> Option<u64> {
+    area.get(name).and_then(Entry::read).map(|e| e.t)
+}
+
+impl Local {
+    /// An empty copy for `owner`.
+    pub fn new(owner: &str) -> Local {
+        Local { owner: owner.to_string(), focused: true, ..Local::default() }
+    }
+
+    /// The copy kept in this browser, if it belongs to `owner` and reads cleanly; else empty (the
+    /// server's answer fills it). Another person's copy is never used.
+    pub fn from_cache(text: Option<&str>, owner: &str) -> Local {
+        let mut l = Local::new(owner);
+        let Some(c) = text.and_then(|t| serde_json::from_str::<Value>(t).ok()) else { return l };
+        if owner.is_empty() || c["owner"].as_str() != Some(owner) {
+            return l;
+        }
+        if let (Some(known), Some(pending)) = (read_area(&c["known"]), read_area(&c["pending"])) {
+            l.known = known;
+            l.pending = pending;
+        }
+        l
+    }
+
+    /// What to keep in the browser.
+    pub fn to_cache(&self) -> String {
+        json!({ "owner": self.owner, "known": self.known, "pending": self.pending }).to_string()
+    }
+
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
+    /// The value in use for `name`: a pending choice, else the server's; `None` = the default.
+    pub fn get(&self, name: &str) -> Option<Value> {
+        let e = self.pending.get(name).or_else(|| self.known.get(name)).and_then(Entry::read)?;
+        (!e.v.is_null()).then_some(e.v)
+    }
+
+    /// Names chosen here and not yet taken by the server.
+    pub fn pending(&self) -> Vec<&str> {
+        self.pending.keys().map(String::as_str).collect()
+    }
+
+    /// Chooses `v` for `name` (`Value::Null` = back to the default) at `now` (millis). Refused,
+    /// with nothing changed, if the server would refuse it.
+    pub fn set(&mut self, name: &str, v: Value, now: u64) -> Result<(), String> {
+        let v = tidy(name, &v);
+        check(name, &v)?;
+        // Never older than what this copy already holds for it (a clock that stepped back).
+        let t = now.max(time_of(&self.pending, name).or(time_of(&self.known, name)).map_or(0, |t| t + 1));
+        self.pending.insert(name.to_string(), Entry { v, t }.to_value());
+        self.last_edit = now;
+        Ok(())
+    }
+
+    /// The save to send now (`{"changes": ..}`), if one is due: something is pending, nothing is
+    /// on its way, the last change is [`DEBOUNCE_MS`] old (or the page just lost focus) and no
+    /// failed save is waiting out [`RETRY_MS`].
+    pub fn save_due(&mut self, now: u64, leaving: bool) -> Option<Value> {
+        if self.pending.is_empty() || self.sending.is_some() || now < self.retry_after {
+            return None;
+        }
+        if !leaving && now < self.last_edit + DEBOUNCE_MS {
+            return None;
+        }
+        self.sending = Some(self.pending.clone());
+        // Stamped with whose choices these are: the server refuses it if another person is
+        // signed in by now (409), so a tab left open across a sign-out saves nothing for them.
+        Some(json!({ "for": self.owner, "changes": self.pending }))
+    }
+
+    /// Checks the copy still belongs to `who`, the person this browser last knew to be signed in.
+    /// If not, the copy and everything pending is dropped at once (nothing is sent for them).
+    pub fn owned_by(&mut self, who: &str) -> bool {
+        if self.owner == who {
+            return true;
+        }
+        self.drop_all();
+        false
+    }
+
+    fn drop_all(&mut self) {
+        *self = Local::default();
+        self.focused = true;
+    }
+
+    /// True once the copy has been dropped (another person is signed in): ask who it is again.
+    pub fn dropped(&self) -> bool {
+        self.owner.is_empty()
+    }
+
+    /// The page's focus this frame. True when it just came back: ask the server again
+    /// ([`Local::fetched`]); a failed save waits no longer.
+    pub fn focus(&mut self, focused: bool) -> bool {
+        let back = focused && !self.focused;
+        self.focused = focused;
+        if back {
+            self.retry_after = 0;
+        }
+        back
+    }
+
+    /// The server's answer to a read (`GET api/me/settings`, or `api/info`'s `settings`). An
+    /// answer that does not read cleanly changes nothing (`Err`).
+    pub fn fetched(&mut self, settings: &Value) -> Result<(), String> {
+        let area = read_area(settings).ok_or("The settings answer did not read cleanly.")?;
+        self.known = area;
+        // A pending choice the server already has something as new as stays only if newer.
+        let known = &self.known;
+        self.pending.retain(|n, e| Entry::read(e).is_some_and(|e| time_of(known, n).is_none_or(|k| e.t > k)));
+        Ok(())
+    }
+
+    /// The server's answer to the save on its way: `status` and its JSON. 200: the server's merge
+    /// is the truth; what was sent and not changed since is no longer pending. 400 (refused): the
+    /// sent choices are dropped (sending them again cannot work). 409 (another person is signed in): the whole copy is dropped. Anything else (offline, 503,
+    /// a damaged answer): everything stays pending and is tried again after [`RETRY_MS`].
+    pub fn sent(&mut self, status: u16, body: Option<&Value>, now: u64) {
+        let Some(sent) = self.sending.take() else { return };
+        if status == 409 {
+            // "Signed in as someone else": nothing was saved; this copy is not theirs.
+            self.drop_all();
+            return;
+        }
+        let unchanged = |p: &Map<String, Value>, n: &str, e: &Value| p.get(n) == Some(e);
+        match (status, body.map(|b| &b["settings"])) {
+            (200, Some(s)) if read_area(s).is_some() => {
+                for (n, e) in &sent {
+                    if unchanged(&self.pending, n, e) {
+                        self.pending.remove(n);
+                    }
+                }
+                let _ = self.fetched(s);
+            }
+            (400, _) => {
+                for (n, e) in &sent {
+                    if unchanged(&self.pending, n, e) {
+                        self.pending.remove(n);
+                    }
+                }
+            }
+            _ => self.retry_after = now + RETRY_MS,
+        }
+    }
+}
+
+/// Signing out: forget this browser's copy, so the next person never sees it.
+pub fn forget() {
+    #[cfg(target_arch = "wasm32")]
+    web::forget();
+}
+
+/// The value in use for `name` for the person signed in here (`None` = default or not known yet).
+pub fn get(name: &str) -> Option<Value> {
+    #[cfg(target_arch = "wasm32")]
+    return web::with(|l| l.get(name)).flatten();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+/// Chooses a setting for the person signed in here (used at once, saved shortly). `Err` when it
+/// is refused or nobody is known to be signed in yet.
+pub fn set(name: &str, v: Value) -> Result<(), String> {
+    #[cfg(target_arch = "wasm32")]
+    return web::set(name, v);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (name, v);
+        Err("Settings are kept by the browser build.".into())
+    }
+}
+
+/// Call every frame from each app: `base` is the way to the server's `api/` from this page
+/// (`""` for Drive/Sheets, `"../"` for Docs and Slides); `focused` is whether the page has focus.
+/// Learns who is signed in (once), sends due saves and asks again when focus comes back.
+pub fn tick(base: &str, focused: bool) {
+    #[cfg(target_arch = "wasm32")]
+    web::tick(base, focused);
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (base, focused);
+}
+
+/// Test hook support (`?test` pages only): `settings:set` `{name, value}` chooses a setting as
+/// the person signed in here would. `None` = not a settings command.
+pub fn test_run(id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id != "settings:set" {
+        return None;
+    }
+    let Some(name) = params["name"].as_str() else { return Some(Err("settings:set needs `name`".into())) };
+    Some(set(name, params["value"].clone()).map(|()| json!({ "set": name })))
+}
+
+/// Test hook support: adds `settings` (who this copy belongs to, the value in use for each name,
+/// the names still waiting to be saved) to a snapshot object.
+pub fn test_state(snapshot: &mut Value) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let s = web::with(|l| {
+            let names = ["scheme", "compact"];
+            let values: Map<String, Value> = names.iter().filter_map(|n| l.get(n).map(|v| (n.to_string(), v))).collect();
+            json!({ "owner": l.owner(), "values": values, "pending": l.pending() })
+        });
+        if let Some(o) = snapshot.as_object_mut() {
+            o.insert("settings".into(), s.unwrap_or(Value::Null));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = snapshot;
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::{CACHE_KEY, Local};
+    use serde_json::Value;
+    use std::cell::{Cell, RefCell};
+    use wasm_bindgen::JsCast;
+
+    thread_local! {
+        static LOCAL: RefCell<Option<Local>> = const { RefCell::new(None) };
+        /// A request (who am I, a read, a save) is on its way.
+        static BUSY: Cell<bool> = const { Cell::new(false) };
+        static STARTED: Cell<bool> = const { Cell::new(false) };
+        static WAS_FOCUSED: Cell<bool> = const { Cell::new(true) };
+        /// Who `api/info` last said is signed in here.
+        static KNOWN: RefCell<String> = const { RefCell::new(String::new()) };
+    }
+
+    fn now() -> u64 {
+        js_sys::Date::now() as u64
+    }
+
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok().flatten()
+    }
+
+    pub fn forget() {
+        LOCAL.with(|l| *l.borrow_mut() = None);
+        KNOWN.with(|k| k.borrow_mut().clear());
+        if let Some(s) = storage() {
+            let _ = s.remove_item(CACHE_KEY);
+        }
+    }
+
+    pub fn with<R>(f: impl FnOnce(&mut Local) -> R) -> Option<R> {
+        LOCAL.with(|l| l.borrow_mut().as_mut().map(f))
+    }
+
+    /// Drops a copy that is not the known person's, or one the server said is not theirs, and
+    /// makes the next tick ask who is signed in. True = the copy is fine.
+    fn check_owner() -> bool {
+        let who = KNOWN.with(|k| k.borrow().clone());
+        let ok = with(|l| !l.dropped() && l.owned_by(&who)).unwrap_or(false);
+        if !ok {
+            LOCAL.with(|l| *l.borrow_mut() = None);
+            KNOWN.with(|k| k.borrow_mut().clear());
+            STARTED.with(|s| s.set(false));
+            if let Some(s) = storage() {
+                let _ = s.remove_item(CACHE_KEY);
+            }
+        }
+        ok
+    }
+
+    /// Keeps the copy in the browser, never one stamped for someone but the known person.
+    fn keep() {
+        if !check_owner() {
+            return;
+        }
+        if let (Some(text), Some(s)) = (with(|l| l.to_cache()), storage()) {
+            let _ = s.set_item(CACHE_KEY, &text);
+        }
+    }
+
+    pub fn set(name: &str, v: Value) -> Result<(), String> {
+        with(|l| l.set(name, v, now())).ok_or("Not signed in yet.")??;
+        keep();
+        Ok(())
+    }
+
+    async fn call(method: &str, url: String, body: Option<String>) -> Result<(u16, Option<Value>), String> {
+        let init = web_sys::RequestInit::new();
+        init.set_method(method);
+        init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+        if let Some(b) = &body {
+            init.set_body(&b.into());
+        }
+        let req = web_sys::Request::new_with_str_and_init(&url, &init).map_err(|e| format!("{e:?}"))?;
+        let w = web_sys::window().ok_or("no window")?;
+        let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(w.fetch_with_request(&req))
+            .await
+            .map_err(|_| "offline".to_string())?
+            .dyn_into()
+            .map_err(|_| "bad reply".to_string())?;
+        let text = match resp.text() {
+            Ok(p) => wasm_bindgen_futures::JsFuture::from(p).await.ok().and_then(|t| t.as_string()).unwrap_or_default(),
+            Err(_) => String::new(),
+        };
+        Ok((resp.status(), serde_json::from_str(&text).ok()))
+    }
+
+    fn spawn(f: impl std::future::Future<Output = ()> + 'static) {
+        BUSY.with(|b| b.set(true));
+        wasm_bindgen_futures::spawn_local(async move {
+            f.await;
+            BUSY.with(|b| b.set(false));
+        });
+    }
+
+    pub fn tick(base: &str, focused: bool) {
+        if BUSY.with(Cell::get) {
+            return;
+        }
+        // Not started, or the first "who is signed in" failed: try again when focus comes back.
+        let back_now = focused && !WAS_FOCUSED.with(|w| w.replace(focused));
+        if LOCAL.with(|l| l.borrow().is_none()) && back_now {
+            STARTED.with(|s| s.set(false));
+        }
+        if !STARTED.with(|s| s.replace(true)) {
+            // Who is signed in, and their settings for the first answer.
+            let url = format!("{base}api/info");
+            spawn(async move {
+                let Ok((200, Some(info))) = call("GET", url, None).await else { return };
+                let Some(owner) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else { return };
+                let cached = storage().and_then(|s| s.get_item(CACHE_KEY).ok().flatten());
+                // Another person's (or a damaged) copy reads as empty and is written over now.
+                KNOWN.with(|k| *k.borrow_mut() = owner.to_string());
+                let mut l = Local::from_cache(cached.as_deref(), owner);
+                let _ = l.fetched(&info["settings"]);
+                LOCAL.with(|x| *x.borrow_mut() = Some(l));
+                keep();
+            });
+            return;
+        }
+        // The copy must be the known person's before anything is sent.
+        if LOCAL.with(|l| l.borrow().is_some()) && !check_owner() {
+            return;
+        }
+        let t = now();
+        let Some((back, save)) = with(|l| {
+            let back = l.focus(focused);
+            (back, l.save_due(t, !focused))
+        }) else {
+            return;
+        };
+        if let Some(body) = save {
+            let url = format!("{base}api/me/settings");
+            spawn(async move {
+                let r = call("POST", url, Some(body.to_string())).await;
+                let (status, json) = r.unwrap_or((0, None));
+                with(|l| l.sent(status, json.as_ref(), now()));
+                // A 409 dropped the copy: forget it here too and ask who is signed in again.
+                keep();
+            });
+        } else if back {
+            let url = format!("{base}api/me/settings");
+            spawn(async move {
+                if let Ok((200, Some(v))) = call("GET", url, None).await {
+                    let _ = with(|l| l.fetched(&v["settings"]));
+                    keep();
+                }
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_sync_tests.rs"]
+mod tests;

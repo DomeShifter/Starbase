@@ -1,0 +1,182 @@
+//! Card 142 slice 2: the settings copy as plain data. Answers are shaped exactly like the
+//! server's (`{"settings": {name: {"v", "t"}}, "now": millis}`, spaces.rs / main.rs routes).
+use super::*;
+
+fn answer(settings: Value) -> Value {
+    json!({ "settings": settings, "now": 5000 })
+}
+
+#[test]
+fn a_choice_is_used_at_once_and_sent_once_after_the_pause() {
+    let mut l = Local::new("ann");
+    l.set("drive.view", json!("grid"), 1000).unwrap();
+    l.set("compact", json!(true), 1100).unwrap();
+    assert_eq!(l.get("drive.view"), Some(json!("grid")), "used before the server answers");
+    assert_eq!(l.save_due(1500, false), None, "a run of changes waits for the pause");
+    let body = l.save_due(1100 + DEBOUNCE_MS, false).expect("due after the pause");
+    assert_eq!(body["changes"]["drive.view"], json!({"v": "grid", "t": 1000}));
+    assert_eq!(body["changes"]["compact"], json!({"v": true, "t": 1100}));
+    assert_eq!(l.save_due(9999, false), None, "one save on its way at a time");
+    l.sent(200, Some(&answer(json!({"drive.view": {"v": "grid", "t": 1000}, "compact": {"v": true, "t": 1100}}))), 3000);
+    assert!(l.pending().is_empty());
+    assert_eq!(l.save_due(99_999, false), None, "nothing left to send");
+    assert_eq!(l.get("compact"), Some(json!(true)));
+}
+
+#[test]
+fn leaving_the_page_sends_at_once() {
+    let mut l = Local::new("ann");
+    l.set("compact", json!(true), 1000).unwrap();
+    assert!(l.save_due(1001, true).is_some());
+}
+
+#[test]
+fn a_refused_value_is_never_kept_or_sent() {
+    let mut l = Local::new("ann");
+    assert!(l.set("scheme", json!("purple"), 1).is_err());
+    assert!(l.set("bank", json!("x"), 1).is_err());
+    assert!(l.pending().is_empty());
+    l.set("author_name", json!("A\u{202E}nn"), 1).unwrap();
+    assert_eq!(l.get("author_name"), Some(json!("Ann")), "tidied the same way as the server");
+}
+
+#[test]
+fn another_computers_choice_shows_after_focus_and_a_newer_one_here_is_kept() {
+    let mut l = Local::new("ann");
+    l.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
+    assert!(!l.focus(true), "already focused");
+    assert!(!l.focus(false));
+    assert!(l.focus(true), "focus came back: ask the server again");
+    // Computer B chose dark and grid meanwhile; here compact was chosen later, not yet sent.
+    l.set("compact", json!(false), 50).unwrap();
+    l.fetched(&json!({"scheme": {"v": "dark", "t": 40}, "drive.view": {"v": "grid", "t": 41}, "compact": {"v": true, "t": 30}})).unwrap();
+    assert_eq!(l.get("scheme"), Some(json!("dark")));
+    assert_eq!(l.get("drive.view"), Some(json!("grid")));
+    assert_eq!(l.get("compact"), Some(json!(false)), "a newer choice here is not undone by an older one there");
+    assert_eq!(l.pending(), vec!["compact"]);
+    // And an older pending choice gives way to the newer one on the server.
+    l.fetched(&json!({"compact": {"v": true, "t": 60}})).unwrap();
+    assert_eq!(l.get("compact"), Some(json!(true)));
+    assert!(l.pending().is_empty());
+}
+
+#[test]
+fn a_reset_reads_as_the_default() {
+    let mut l = Local::new("ann");
+    l.fetched(&json!({"scheme": {"v": null, "t": 10}})).unwrap();
+    assert_eq!(l.get("scheme"), None);
+    l.set("scheme", Value::Null, 20).unwrap();
+    assert_eq!(l.save_due(20 + DEBOUNCE_MS, false).unwrap()["changes"]["scheme"], json!({"v": null, "t": 20}));
+}
+
+#[test]
+fn an_answer_that_does_not_read_cleanly_changes_nothing() {
+    let mut l = Local::new("ann");
+    l.fetched(&json!({"scheme": {"v": "dark", "t": 10}})).unwrap();
+    for bad in [Value::Null, json!("junk"), json!({"scheme": {"v": "purple", "t": 11}}), json!({"scheme": {"v": "light"}})] {
+        assert!(l.fetched(&bad).is_err(), "{bad}");
+        assert_eq!(l.get("scheme"), Some(json!("dark")), "{bad}");
+    }
+}
+
+#[test]
+fn a_failed_save_stays_pending_and_is_tried_again_later_or_on_focus() {
+    let mut l = Local::new("ann");
+    l.set("compact", json!(true), 1000).unwrap();
+    assert!(l.save_due(2000, false).is_some());
+    l.sent(0, None, 2000); // offline
+    assert_eq!(l.pending(), vec!["compact"]);
+    assert_eq!(l.save_due(3000, false), None, "waits before trying again");
+    assert!(l.save_due(2000 + RETRY_MS, false).is_some());
+    l.sent(503, Some(&json!({"error": "Your saved settings are damaged; nothing changed."})), 40_000);
+    assert_eq!(l.save_due(41_000, false), None);
+    l.focus(false);
+    l.focus(true);
+    assert!(l.save_due(41_001, false).is_some(), "focus coming back tries again at once");
+    // A 200 whose body is not the server's shape is not believed either.
+    l.sent(200, Some(&json!({"settings": "junk"})), 42_000);
+    assert_eq!(l.pending(), vec!["compact"]);
+}
+
+#[test]
+fn a_change_made_while_a_save_is_on_its_way_is_not_lost() {
+    let mut l = Local::new("ann");
+    l.set("drive.view", json!("grid"), 1000).unwrap();
+    assert!(l.save_due(2000, false).is_some());
+    l.set("drive.view", json!("list"), 2100).unwrap();
+    l.sent(200, Some(&answer(json!({"drive.view": {"v": "grid", "t": 1000}}))), 2200);
+    assert_eq!(l.get("drive.view"), Some(json!("list")));
+    assert_eq!(l.save_due(2100 + DEBOUNCE_MS, false).unwrap()["changes"]["drive.view"]["v"], "list");
+}
+
+#[test]
+fn a_refused_save_is_dropped_not_sent_forever() {
+    let mut l = Local::new("ann");
+    l.set("compact", json!(true), 1000).unwrap();
+    assert!(l.save_due(2000, false).is_some());
+    l.sent(400, Some(&json!({"error": "That is not a value 'compact' can take."})), 2000);
+    assert!(l.pending().is_empty());
+}
+
+#[test]
+fn a_fast_browser_clock_clamped_by_the_server_is_not_pending_forever() {
+    let mut l = Local::new("ann");
+    l.set("compact", json!(true), 9_000_000).unwrap();
+    assert!(l.save_due(9_000_000 + DEBOUNCE_MS, false).is_some());
+    l.sent(200, Some(&answer(json!({"compact": {"v": true, "t": 5000}}))), 9_001_000);
+    assert!(l.pending().is_empty(), "the server's answer settles it");
+    assert_eq!(l.get("compact"), Some(json!(true)));
+}
+
+#[test]
+fn the_copy_belongs_to_one_person_only() {
+    let mut ann = Local::new("ann");
+    ann.fetched(&json!({"scheme": {"v": "dark", "t": 10}})).unwrap();
+    ann.set("compact", json!(true), 20).unwrap();
+    let kept = ann.to_cache();
+    let again = Local::from_cache(Some(&kept), "ann");
+    assert_eq!((again.get("scheme"), again.get("compact"), again.pending()), (Some(json!("dark")), Some(json!(true)), vec!["compact"]));
+    let bob = Local::from_cache(Some(&kept), "bob");
+    assert_eq!((bob.get("scheme"), bob.get("compact")), (None, None), "Bob never sees Ann's copy");
+    assert!(bob.pending().is_empty(), "and never sends Ann's choices as his");
+    assert_eq!(Local::from_cache(Some(&kept), "").get("scheme"), None);
+    // A damaged or tampered copy is not used.
+    for bad in ["{not json", r#"{"owner":"ann","known":{"scheme":{"v":"purple","t":1}},"pending":{}}"#, r#"{"owner":"ann"}"#] {
+        assert_eq!(Local::from_cache(Some(bad), "ann"), Local::new("ann"), "{bad}");
+    }
+}
+
+#[test]
+fn the_test_hook_only_answers_its_own_command_and_checks_its_input() {
+    assert!(super::test_run("home:open", &json!({})).is_none());
+    assert!(super::test_run("settings:set", &json!({"value": "dark"})).unwrap().is_err(), "needs a name");
+    // Natively nobody is signed in, so a choice is refused rather than silently kept.
+    assert!(super::test_run("settings:set", &json!({"name": "scheme", "value": "dark"})).unwrap().is_err());
+    let mut snap = json!({"screen": "home"});
+    super::test_state(&mut snap);
+    assert_eq!(snap, json!({"screen": "home"}));
+}
+
+#[test]
+fn another_person_signing_in_drops_the_copy_and_nothing_is_stored_under_the_first() {
+    // Review M1: Ann's tab left open, Ann signs out, Bob signs in, the tab gets focus again.
+    let mut l = Local::new("ada");
+    l.set("compact", json!(true), 1000).unwrap();
+    let body = l.save_due(2000, true).expect("due");
+    assert_eq!(body["for"], "ada", "every save says whose choices it holds");
+    // Before the send, the browser learns the owner is now bob: the copy goes, nothing is sent.
+    let mut early = l.clone();
+    early.sending = None;
+    assert!(!early.owned_by("bob"));
+    assert!(early.pending().is_empty() && early.save_due(9000, true).is_none());
+    // Or the send went out and the server said 409 (written nothing): dropped, not kept for ada.
+    l.sent(409, Some(&json!({"error": "signed in as someone else"})), 2100);
+    assert!(l.dropped() && l.pending().is_empty());
+    assert_eq!(l.get("compact"), None);
+    assert_eq!(l.save_due(99_999, true), None, "nothing is sent again");
+    let cache: Value = serde_json::from_str(&l.to_cache()).unwrap();
+    assert_eq!(cache["owner"], "", "nothing stored under ada");
+    assert_eq!(cache["pending"], json!({}));
+    assert_eq!(cache["known"], json!({}));
+    assert!(Local::from_cache(Some(&l.to_cache()), "ada").pending().is_empty());
+}
