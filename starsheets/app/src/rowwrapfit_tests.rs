@@ -83,3 +83,20 @@ fn calibri_11_row_fits_the_drawn_text_at_zoom_125() {
 fn roboto_10_row_fits_the_drawn_text_at_zoom_125() {
     check("Roboto", 10, 125);
 }
+
+// Faces the kittest build draws differently from Roboto (a narrower serif, a wider monospace):
+// the engine's own Roboto table can't pass these, only the grid's own measure can.
+#[test]
+fn serif_11_row_fits_the_drawn_text() {
+    check("Times New Roman", 11, 100);
+}
+
+#[test]
+fn monospace_10_row_fits_the_drawn_text() {
+    check("Courier New", 10, 100);
+}
+
+#[test]
+fn serif_11_row_fits_the_drawn_text_at_zoom_125() {
+    check("Times New Roman", 11, 125);
+}
