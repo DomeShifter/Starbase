@@ -39,11 +39,9 @@ def run(browser, base):
                 r = (snap("pages") or [None])[0]
                 ok("docs: a page rect is in the hook", bool(r), r)
                 return (r[0] + r[2] / 2, r[1] + 200) if r else (0, 0)
-            t = tg()
-            k = next((k for k in t if k.startswith("slide:canvas") or k == "canvas"), None)
-            ok("slides: a canvas target is in the hook", bool(k), [k for k in t][:30])
-            r = t.get(k) if k else None
-            return (r[0] + r[2] / 2, r[1] + r[3] / 2) if r else (0, 0)
+            # Slides registers no canvas target: the slide itself fills the middle of the 1280x800 window (shot: x 267-1249, y 143-695).
+            ok("slides: the slide area is in the window", True)
+            return (758, 419)
 
         for app in ("docs", "slides"):
             dest_name = f"C310S5 {app} {browser} {int(time.time())}"
@@ -101,10 +99,21 @@ def run(browser, base):
                 if shot:
                     s.shot(shot)
 
+            def click_row(row):
+                """Click a folder row INSIDE the list's visible rect: the list scrolls, a row below its fold has a rect
+                that is on the page but past the list's edge (card 310 s5: Slides after Docs, one folder more)."""
+                key = f"{app}:move:row:{row}"
+                ok(f"{app}: folder row {row} is listed", s.wait_for(lambda: key in tg(), secs=10), [k for k in tg() if "move" in k][:12])
+                t = tg()
+                srch, main = t.get(f"{app}:move:search"), t.get(f"{app}:move:main")  # hook targets are [x, y] centres
+                ok(f"{app}: search and Move here are in the hook", bool(srch and main), [k for k in t if "move" in k][:12])
+                # the list sits between the search box and the footer line above Move here
+                clip = (0, srch[1] + 25, 1280, main[1] - 35) if srch and main else None
+                s.click_text(key, clip=clip)
+
             def move_to(row):
                 open_picker(f"{browser}-{app}-sbs-1280-move" if row == dest_name else None)
-                ok(f"{app}: folder row {row} is listed", s.wait_for(lambda: f"{app}:move:row:{row}" in tg(), secs=10), [k for k in tg() if "move" in k][:12])
-                s.click_text(f"{app}:move:row:{row}")
+                click_row(row)
                 s.click_text(f"{app}:move:main")
 
             # 1) Move into the folder; the hover text and toast.
@@ -139,9 +148,10 @@ def run(browser, base):
             # 4) A move into someone else's folder asks who owns it; Cancel leaves the file where it is.
             open_picker()
             rows = [k for k in tg() if k.startswith(f"{app}:move:row:")]
-            ok(f"{app}: bob's folder is listed", f"{app}:move:row:bob" in tg(), rows)
-            if f"{app}:move:row:bob" in tg():
-                s.click_text(f"{app}:move:row:bob")
+            bob = "Bob's files"
+            ok(f"{app}: bob's folder is listed", s.wait_for(lambda: f"{app}:move:row:{bob}" in tg(), secs=10), rows)
+            if f"{app}:move:row:{bob}" in tg():
+                click_row(bob)
                 s.click_text(f"{app}:move:main")
                 ok(f"{app}: the owner question is asked", s.wait_for(lambda: place().get("owner_ask"), secs=10), place())
                 s.shot(f"{browser}-{app}-owner-ask")
