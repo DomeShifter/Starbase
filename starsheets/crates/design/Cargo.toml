@@ -30,6 +30,8 @@ egui = ["dep:egui", "dep:starbase-savestate", "dep:png"]
 note = ["dep:pulldown-cmark"]
 # Version history data half (card 163): reply parsing, rows, dates, requests, undo rules. Needs egui.
 history-client = ["egui", "dep:serde_json"]
+# Settings that follow the account (card 142): names, value rules, merge. Server and apps share it.
+settings = ["dep:serde_json"]
 
 # Full screen + localStorage helpers (`browser`): the browser build only.
 [target.'cfg(target_arch = "wasm32")'.dependencies]

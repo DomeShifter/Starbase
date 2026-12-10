@@ -690,7 +690,7 @@ async fn accounts(
             let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
             let signup = on && !setup && s.on && !only;
             send_json(
-                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "sso": sso }),
+                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "settings": me.as_ref().and_then(|u| spaces::settings(&app.store, u).ok()), "sso": sso }),
                 200,
             )
         }
@@ -991,6 +991,32 @@ async fn accounts(
         }
         (["oidc", ..], _) => sso(app, &path, m, q, headers, &json, ask).await,
         (["devices", ..], _) => device_api(app, &path, m, q, headers, &json, ask).await,
+        // Settings that follow the account (card 142 slice 1). Only the signed-in person's own:
+        // no route names anyone else, and the server owner has no way to read others'.
+        (["me", "settings"], "GET") => {
+            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
+            match blocking(app, move |app| spaces::settings(&app.store, &me)).await {
+                Some(Ok(all)) => send_json(&json!({ "settings": all, "now": spaces::now_millis() }), 200),
+                Some(Err(why)) => error(503, why.message()),
+                None => error(500, "server error"),
+            }
+        }
+        (["me", "settings"], "POST") => {
+            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
+            if body.len() > starbase_design::settings::MAX_POST_BYTES {
+                return Some(error(413, "Too many settings in one save."));
+            }
+            let Some(changes) = json.get("changes").cloned() else {
+                return Some(error(400, "Send {\"changes\": {\"name\": {\"v\": value}}}."));
+            };
+            let now = spaces::now_millis();
+            match blocking(app, move |app| spaces::change_settings(&app.store, &me, &changes, now)).await {
+                Some(Ok(all)) => send_json(&json!({ "settings": all, "now": now }), 200),
+                Some(Err(why @ spaces::SettingsError::Refused(_))) => error(400, why.message()),
+                Some(Err(why)) => error(503, why.message()),
+                None => error(500, "server error"),
+            }
+        }
         (["me", "appearance"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
             let word = json.get("scheme").and_then(Value::as_str).unwrap_or("").to_string();
@@ -4014,6 +4040,56 @@ mod tests {
         let ann2 = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
         assert_eq!(send(&app, &ip, "GET", "/api/info", &ann2, &[], vec![]).await.json["appearance"], "dark");
         assert_eq!(send(&app, &ip, "GET", "/api/info", &bob, &[], vec![]).await.json["appearance"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn settings_follow_the_account_and_only_the_persons_own() {
+        let (app, ip, boss) = owned().await;
+        for (u, pw) in [("ann", "annpassword"), ("bob", "bobpassword")] {
+            assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": pw})).await.status, 200);
+        }
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let bob = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "bob", "password": "bobpassword"})).await);
+        let get = |c: String| {
+            let (app, ip) = (app.clone(), ip.clone());
+            async move { send(&app, &ip, "GET", "/api/me/settings", &c, &[], vec![]).await }
+        };
+        assert_eq!(get(ann.clone()).await.json["settings"], json!({}), "nothing chosen yet");
+        let r = post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"drive.view": {"v": "grid"}, "compact": {"v": true}}})).await;
+        assert_eq!(r.status, 200, "{:?}", r.json);
+        assert_eq!(r.json["settings"]["drive.view"]["v"], "grid");
+        // A second browser for Ann sees them, at once and in /api/info for the first paint.
+        let ann2 = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        assert_eq!(get(ann2.clone()).await.json["settings"]["compact"]["v"], true);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann2, &[], vec![]).await.json["settings"]["drive.view"]["v"], "grid");
+        // Nobody else does: not Bob, and not the server owner (no route names another person).
+        assert_eq!(get(bob.clone()).await.json["settings"], json!({}));
+        assert_eq!(get(boss.clone()).await.json["settings"], json!({}));
+        let r = post(&app, &ip, "/api/me/settings?username=ann", &bob, json!({"username": "ann", "changes": {"compact": {"v": false}}})).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(get(ann.clone()).await.json["settings"]["compact"]["v"], true, "Bob's save must not reach Ann's settings");
+        assert_eq!(get(bob.clone()).await.json["settings"]["compact"]["v"], false);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &bob, &[], vec![]).await.json["settings"]["drive.view"], Value::Null);
+        // Signed out, refused names and values, and too much at once.
+        assert_eq!(get(String::new()).await.status / 100, 4, "signed out refused");
+        assert_eq!(post(&app, &ip, "/api/me/settings", "", json!({"changes": {"compact": {"v": true}}})).await.status / 100, 4);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"bank": {"v": "x"}}})).await.status, 400);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"scheme": {"v": "purple"}}})).await.status, 400);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"scheme": "dark"})).await.status, 400, "no changes object");
+        let big = json!({"changes": {"author_name": {"v": "x".repeat(9000)}}});
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, big).await.status, 413);
+        // The colour scheme route saves the same setting.
+        assert_eq!(post(&app, &ip, "/api/me/appearance", &ann, json!({"scheme": "dark"})).await.status, 200);
+        assert_eq!(get(ann.clone()).await.json["settings"]["scheme"]["v"], "dark");
+        // A damaged settings area: GET says so (never an empty answer) and a save is refused.
+        let path = app.store.meta().join("people").join("ann.json");
+        let mut p: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        p["settings"] = json!("junk");
+        std::fs::write(&path, p.to_string()).unwrap();
+        assert_eq!(get(ann.clone()).await.status, 503);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann, &[], vec![]).await.json["settings"], Value::Null, "unknown, not empty");
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"compact": {"v": true}}})).await.status, 503);
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["settings"], "junk", "left untouched");
     }
 
     #[tokio::test]
