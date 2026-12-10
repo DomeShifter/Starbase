@@ -247,9 +247,12 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
         // Review L1: a card deleted for good (by its owner or after 30 days) can't be put back in
         // the Bin by a tab that still shows it there.
         // Review M1 (2f): a card that is live on the stored board was never deleted for good.
-        // Review Medium (2f re-review): the stored Bin copy must be the SAME card (id and content);
+        // Review Medium (2f re-review): when the card is live on the stored board, the Bin copy must
+        // be the SAME card (id and content);
         // an edited live card binned next to an old Bin copy of it (the N1 state) keeps its edit.
-        if stored.find(&card, true).is_some() || (was.find(&card, false).is_none() && is_gone(&gone, &card)) {
+        // A Bin copy changed by a tab (no live card with that id) still can't rewrite the entry.
+        let live_before = was.find(&card, false).is_some();
+        if stored.find(&card, true).is_some() || (!live_before && (stored.find(&card, false).is_some() || is_gone(&gone, &card))) {
             continue;
         }
         let from = was.find(&card, false).cloned();
