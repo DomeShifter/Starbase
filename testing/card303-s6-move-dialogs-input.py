@@ -169,17 +169,17 @@ def main():
         if check(bool(sr), "mixed: the search box is on screen", sr):
             click(p, "drive:search"); p.keyboard.type("te"); time.sleep(1.5)
             # Ctrl+A in the search box selects the typed text, not files: click one result, Ctrl-click the other.
-            ok2 = wait(lambda: targets(p).get("item:team-two.txt") and targets(p).get("item:quote-shared.txt"), 20)
+            ok2 = wait(lambda: targets(p).get("item:team-two.txt") and targets(p).get("item:plain-note.txt"), 20)
             check(bool(ok2), "mixed: both files are in the search results", sorted(k for k in targets(p) if k.startswith("item:")))
-            click(p, "item:team-two.txt"); t2 = targets(p).get("item:quote-shared.txt")
+            click(p, "item:team-two.txt"); t2 = targets(p).get("item:plain-note.txt")
             if t2: p.keyboard.down("Control"); p.mouse.click(*t2[:2]); p.keyboard.up("Control"); time.sleep(0.8)
             print("INFO mixed: selected", home(p).get("selected"), flush=True)
-            before = (where(indrive2), where(shared))
+            before = (where(indrive2), where(plain))
             if click(p, "drive:head:sel:move", secs=8) or click(p, "bar:sel:move", secs=8):
                 time.sleep(1.0); snap(s, p, f"c303s6-{b}-mixed-after-move")
                 print("DIAG mixed after Move:", {k: v for k, v in home(p).items() if k in ("error", "selected", "dialog", "move", "picker", "search", "path", "folder")}, flush=True)
                 check("separately from your other files" in str(home(p).get("error") or ""), "mixed selection is refused with the message", home(p).get("error"))
-                check((where(indrive2), where(shared)) == before, "mixed refused: nothing moved (server)", (before, where(indrive2), where(shared)))
+                check((where(indrive2), where(plain)) == before, "mixed refused: nothing moved (server)", (before, where(indrive2), where(plain)))
             else:
                 check(False, "mixed: the selection bar's Move to... is reachable", sorted(targets(p))[:30])
         c.close()
