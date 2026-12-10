@@ -52,8 +52,8 @@ def main():
         r = api("put", f"/api/drives/{did}/members", {"members": [["ada", "manager"], [bob, "viewer"]], "version": d.get("version")})
         check(r.status == 200, "seed: bob is a member of Family", r.status)
         word = "zq" + secrets.token_hex(3)
-        name = f"{word}-budget.txt"
-        r = api("post", f"/api/files?folder=%2B{did}&name={name}&as_is=1", b"data " + name.encode()); assert r.status in (200, 201), r.status
+        name = f"{word}-budget.csv"
+        r = api("post", f"/api/files?folder=%2B{did}&name={name}&as_is=1", b"a,b\n1,2\n"); assert r.status in (200, 201), r.status
         fid = r.json()["id"]
 
         # bob: search, menu, star, open
