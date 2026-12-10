@@ -775,10 +775,10 @@ pub(super) mod tests {
     #[test]
     fn kittest_make_best_copy_moves_the_badge_and_keeps_the_count() {
         let mut h = exact(1, &["A", "B", "C"]);
-        h.get_by_label("Make best copy: IMG_2.jpg in B").click();
+        h.get_by_label("Make this the best copy: IMG_2.jpg in B").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Make best copy: IMG_2.jpg in B").is_none(), "tile 2 is the best copy now");
-        assert!(h.query_by_label("Make best copy: IMG_1.jpg in A").is_some(), "tile 1 is not");
+        assert!(h.query_by_label("Make this the best copy: IMG_2.jpg in B").is_none(), "tile 2 is the best copy now");
+        assert!(h.query_by_label("Make this the best copy: IMG_1.jpg in A").is_some(), "tile 1 is not");
         assert!(h.state().dups.exact[0].pics[1].best && !h.state().dups.exact[0].pics[0].best);
         assert!(h.query_by_label("Keep best, bin 2").is_some(), "still two copies to bin");
     }
@@ -835,8 +835,8 @@ pub(super) mod tests {
         let _ = h.get_by_label("Bin this copy: IMG_2.jpg in B");
         let _ = h.get_by_label("Open IMG_1.jpg in A");
         let h = looks(1, None);
-        let _ = h.get_by_label("Bin this copy: b.jpg in B");
-        let _ = h.get_by_label("Make best copy: b.jpg in B");
+        let _ = h.get_by_label("Bin this copy (1 file): b.jpg in B");
+        let _ = h.get_by_label("Make this the best copy: b.jpg in B");
     }
 
     #[test]

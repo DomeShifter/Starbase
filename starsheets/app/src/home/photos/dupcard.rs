@@ -82,12 +82,13 @@ fn versions_chip(c: &super::lookalikes::Counts) -> String {
     format!("{} {}", starbase_design::ui::thousands(c.versions), if c.versions == 1 { unit.0 } else { unit.1 })
 }
 
-/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before.
+/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before. `bn`
+/// is what Keep sends (`bin_ids`), and the header's Bin count is the same number.
 fn keep_label(g: &LGroup, bn: usize) -> String {
-    match g.tally() {
-        Some((_, bin, _)) if bin == bn as u64 => format!("Keep best, bin {}", super::lookalikes::files_word(bin)),
-        _ if g.counts.is_some() => format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)),
-        _ => format!("Keep best, bin {bn}"),
+    if g.counts.is_some() {
+        format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64))
+    } else {
+        format!("Keep best, bin {bn}")
     }
 }
 
@@ -423,9 +424,18 @@ impl PhotoMode {
             let ui = &mut ui.new_child(left(egui::Rect::from_min_size(tick_row.min, vec2(TILE_W, 22.0))));
             let mut on = p.ticked;
             // Always the same words (card 259); a copy left unticked on purpose says why under the box.
-            let r = ui.checkbox(&mut on, RichText::new("Bin this copy").size(house::NOTE));
+            // Look-alikes say how many files the tick sends (the picture and its exact copies);
+            // photos taken a moment apart are "photos", not copies (James 10 Dec).
+            let what = match (exact, self.dups.look.groups.get(gi)) {
+                (false, Some(g)) => {
+                    let word = if g.counts.as_ref().is_some_and(|c| c.kind == "moment") { "photo" } else { "copy" };
+                    format!("Bin this {word} ({})", super::lookalikes::files_word(1 + p.copies.len() as u64))
+                }
+                _ => "Bin this copy".to_string(),
+            };
+            let r = ui.checkbox(&mut on, RichText::new(what.clone()).size(house::NOTE));
             let now = on;
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("Bin this copy: {whose}")));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("{what}: {whose}")));
             house::target(&ctx, &format!("{pre}:tick:{gi}:{pi}"), r.rect);
             if r.changed() {
                 act = Some(Act::Tick(gi, pi, on));
@@ -447,8 +457,8 @@ impl PhotoMode {
             painter.galley(at.min, galley, theme::text_dim());
         }
         let ui = &mut ui.new_child(left(link_row));
-        let r = ui.add(house::link("Make best copy"));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Make best copy: {whose}")));
+        let r = ui.add(house::link("Make this the best copy")).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Make this the best copy: {whose}")));
         house::target(&ctx, &format!("{pre}:best:{gi}:{pi}"), r.rect);
         if r.clicked() {
             act = Some(Act::Best(gi, pi));

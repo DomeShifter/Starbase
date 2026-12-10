@@ -120,10 +120,12 @@ impl LGroup {
     /// "Make this the best copy" the same buckets worked out here. `None` without server counts.
     pub fn tally(&self) -> Option<(u64, u64, u64)> {
         let c = self.counts.as_ref()?;
-        if self.as_sent() {
-            return Some((c.keep, c.bin, c.stay));
-        }
+        // Bin is always what Keep will send (the ticked files), so the header, the Keep button and
+        // the request can never disagree; only Stay may come from the server's answer.
         let bin = self.bin_ids().len() as u64;
+        if self.as_sent() {
+            return Some((c.files.saturating_sub(bin + c.stay), bin, c.stay));
+        }
         let stay: u64 = self
             .pics
             .iter()
