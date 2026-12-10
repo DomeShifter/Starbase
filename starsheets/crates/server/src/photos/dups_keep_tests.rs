@@ -783,7 +783,9 @@ async fn lookalike_keep_leaves_rated_copies() {
             )
             .unwrap();
     });
-    let body = json!({"keep": ids["ann/A/g.jpg"], "others": [ids["ann/B/g.jpg"], ids["ann/C/g.jpg"]]}).to_string();
+    // Card 319 2b-a2: Keep sends the page's stamp, as the app does.
+    let st = super::lookalike_route_tests::stamp_for(&app, "ann", &ids["ann/A/g.jpg"]).await;
+    let body = json!({"keep": ids["ann/A/g.jpg"], "others": [ids["ann/B/g.jpg"], ids["ann/C/g.jpg"]], "lookalike": st}).to_string();
     let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(r.status, 200, "{}", r.json);
     assert!(root.join("ann/B/g.jpg").exists() && root.join("ann/B/g.jpg.xmp").exists(), "the rated copy stays: {}", r.json);
