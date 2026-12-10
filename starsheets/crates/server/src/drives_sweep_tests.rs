@@ -471,7 +471,8 @@ async fn ids_from_bodies_and_formulas_answer_as_made_up_ids() {
         let up = send(&app, &ip, "POST", &format!("/api/files?name={name}dest.csv&as_is=1"), cookie, &[], b"1\n".to_vec()).await;
         assert_eq!(up.status, 201, "{who} uploads: {}", up.json);
         let dest = up.json["id"].as_str().unwrap().to_string();
-        let allow = |src: String| post(&app, &ip, &format!("/api/files/{dest}/imports"), cookie, json!({"source": src}));
+        let imports_url = format!("/api/files/{dest}/imports");
+        let allow = |src: String| post(&app, &ip, &imports_url, cookie, json!({"source": src}));
         let (a, b) = (allow(fid.clone()).await, allow(fake.clone()).await);
         assert!(!leaks(&a, &id), "{who} sees the drive at imports source");
         let (ta, tb) = (String::from_utf8_lossy(&a.bytes).replace(&fid, "ID"), String::from_utf8_lossy(&b.bytes).replace(&fake, "ID"));
