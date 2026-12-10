@@ -361,7 +361,8 @@ fn every_body_id_read_is_counted() {
         ("photos/people_merge.rs", 3),
         ("photos/routes.rs", 2),
         ("photos/shared_albums.rs", 7),
-        ("publiclink.rs", 5),
+        // 6: file_ids_with_link reads the link store's own "file" field (card 303 S6), not a request body.
+        ("publiclink.rs", 6),
         ("store.rs", 1),
         ("store/batch.rs", 2),
         ("store/batch_move.rs", 3),
