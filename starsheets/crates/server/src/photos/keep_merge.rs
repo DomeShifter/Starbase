@@ -528,7 +528,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         // Card 319 S1b: a Look-alikes Keep that names its group's stamp keeps exactly what the
         // page said, or nothing if the group changed since (`lookalike_keep::verify_keep`).
         if !matches!(what.as_str(), "undo" | "preview") {
-            let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+            let user = super::lookalike_keep::owner(&a.store.root, &me.as_ref().map(|u| u.username.clone()).unwrap_or_default());
             let svc = service(&a.store);
             let now = |p: &str| -> Option<(u64, i64)> {
                 let q = "SELECT size, mtime_ns FROM photos WHERE path = ?1";
