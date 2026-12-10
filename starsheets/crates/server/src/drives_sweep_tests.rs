@@ -323,7 +323,9 @@ const BODY_ROUTES: [(&str, &str); 9] = [
     ("/api/photos/duplicates/keepmany", r#"{"groups": [{"keep": "ID", "others": []}]}"#),
     ("/api/photos/duplicates/keepmany", r#"{"groups": [{"keep": "0000aaaa", "others": ["ID"]}]}"#),
     ("/api/photos/duplicates/undomany", r#"{"groups": [{"keep": "ID", "etag": "", "binned": []}]}"#),
-    ("/api/photos/duplicates/keepall", r#"{"key": "k1", "ids": ["ID", "0000aaaa"]}"#),
+    // keepall: one id per call. A shared second id ("0000aaaa") was saved by the first call, so the
+    // second call counted 1 instead of 2: an order artifact, not a leak (10 Dec, round 6).
+    ("/api/photos/duplicates/keepall", r#"{"key": "k1", "ids": ["ID"]}"#),
 ];
 
 async fn job_end(app: &Shared, ip: &str, cookie: &str, started: &Got) -> String {
