@@ -657,8 +657,13 @@ impl Home {
         let sel_rules = self.sel_rules();
         let mut head = head;
         if !self.selected.is_empty() {
+            // A drive file is shared through the drive's members: the bar has no Share for it at all
+            // (hidden like the right-click menu, not greyed).
+            let in_drive =
+                self.selected.iter().any(|i| !self.may_share_item(i) && self.item_path(i).is_some_and(|p| super::drives::drive_id_of(&p).is_some()));
             let actions = sel_rules
                 .iter()
+                .filter(|(a, _, _)| !(in_drive && matches!(a, SelAct::Share)))
                 .map(|&(a, enabled, tip)| {
                     (a.name().to_string(), RowAction { icon: icon(a.icon()), label: a.label().into(), enabled, tip: tip.map(str::to_string) })
                 })

@@ -24,6 +24,11 @@ impl Home {
     /// and calls as Drive's folder menu; Rename edits the name in the row itself.
     pub(super) fn photo_tree_menu(&mut self, ui: &mut Ui, id: &str) {
         let root = self.photos.ftree.node(id).is_none_or(|n| n.parent.is_none() && n.kind == crate::foldertree::Kind::MyFiles);
+        // A shared drive's rows have no menu here (browsing only, card 303).
+        if id.starts_with("d:") {
+            ui.close();
+            return;
+        }
         let path = id.strip_prefix("e:").or_else(|| id.strip_prefix("s:")).unwrap_or(id).to_string();
         // The headings are not folders: no menu (card 316).
         if root || path.is_empty() || crate::foldertree::sources::is_heading(id) {

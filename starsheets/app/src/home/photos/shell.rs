@@ -563,7 +563,11 @@ impl Home {
                 } else if foldertree::sources::is_heading(&path) {
                     self.photos.ftree.toggle(&path);
                 } else {
-                    let path = path.strip_prefix("e:").or_else(|| path.strip_prefix("s:")).map_or(path.clone(), str::to_string);
+                    let path = path
+                        .strip_prefix("e:")
+                        .or_else(|| path.strip_prefix("s:"))
+                        .or_else(|| path.strip_prefix("d:"))
+                        .map_or(path.clone(), str::to_string);
                     self.photo_nav.tree_open = true;
                     self.photo_open_tree_folder(&ctx, &path);
                 }
@@ -753,7 +757,14 @@ impl Home {
         foldertree::sources::source_nodes(&foldertree::sources::Sources {
             shared,
             shared_extra: 0,
-            drives: None,
+            drives: self.drive_nodes(&folder_node).map(|v| {
+                v.into_iter()
+                    .map(|mut n| {
+                        n.count = None;
+                        n
+                    })
+                    .collect()
+            }),
             spaces,
             me: &self.space,
             admin: self.admin,

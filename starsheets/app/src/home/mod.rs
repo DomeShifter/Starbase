@@ -195,6 +195,11 @@ enum Reply {
     Drives(Option<Vec<drives::DriveInfo>>),
     /// A new shared drive was made (its id) or refused (why).
     DriveMade(Result<String, String>),
+    /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
+    /// a member save, Leave or Delete: (what, status, body).
+    DriveDetail(String, Json),
+    DriveUsers(Json),
+    DriveAnswer(drives::Step, u16, Json),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
@@ -310,6 +315,10 @@ pub struct Home {
     /// The "New shared drive" dialog's name while it is open.
     new_drive: Option<String>,
     new_drive_err: Option<String>,
+    /// The Members window of the shown drive (card 303 S5).
+    drive_members: Option<drives::DriveMembers>,
+    /// A Leave / Delete drive question (card 303 S5).
+    drive_ask: Option<drives::DriveAsk>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -2045,6 +2054,9 @@ impl Home {
                         self.navigate(View::Drive(id.clone(), format!("+{id}")));
                     }
                 }
+                Reply::DriveDetail(id, v) => self.take_drive_detail(&id, v),
+                Reply::DriveUsers(v) => self.take_drive_users(v),
+                Reply::DriveAnswer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
                 Reply::DriveMade(Err(e)) => {
                     self.new_drive = Some(String::new());
                     self.new_drive_err = Some(e);
@@ -2374,6 +2386,8 @@ impl Home {
         self.commands_ui(&ctx);
         self.new_popup_ui(&ctx);
         self.new_drive_ui(&ctx);
+        self.drive_members_ui(&ctx);
+        self.drive_ask_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
         egui::Panel::top("home_top")
