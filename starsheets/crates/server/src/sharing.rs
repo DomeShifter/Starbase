@@ -1032,7 +1032,7 @@ pub fn hide_unseen_ids(store: &Store, user: Option<&User>, p: &mut [String], q: 
         }
     }
     for v in q.values_mut() {
-        if v.split(',').any(|x| unseen(x)) {
+        if v.split(',').any(&unseen) {
             *v = v.split(',').map(|x| if unseen(x) { no_file_id(store, x) } else { x.to_string() }).collect::<Vec<_>>().join(",");
         }
     }
