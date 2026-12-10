@@ -249,3 +249,106 @@ fn folder_kinds_and_dates() {
     assert_eq!(iso(0), "1970-01-01T00:00:00Z");
     assert_eq!(iso(1_575_291_605), "2019-12-02T13:00:05Z");
 }
+
+// Card 319 S1b: the owner's answers (10 Dec) through the one decision.
+fn guards(n: usize) -> Vec<Guard> {
+    vec![Guard::default(); n]
+}
+
+#[test]
+fn edit_against_original_keeps_both() {
+    // Q1: the -edited copy saved at higher quality vs the camera original: neither is ticked.
+    let (mut a, mut b) = (v("a/IMG_1.jpg"), v("a/IMG_1-edited.jpg"));
+    a.quality = Fact::Rec(91);
+    b.quality = Fact::Rec(93);
+    b.edit = true;
+    let vs = [a, b];
+    let r = rank(&vs, None);
+    let d = decide(&r, &vs, &guards(2));
+    let other = 1 - r.best;
+    assert_eq!(d[other], (Bucket::Stay, Some("edit")), "{r:?}");
+    assert_eq!(why_key(&r, other, false), "edit");
+}
+
+#[test]
+fn close_call_stays_and_is_never_ticked() {
+    // Q2: the kept copy (centre) is beaten pairwise: the better one stays.
+    let (a, mut b) = (v("a"), v("b"));
+    b.pixels = (8000, 6000);
+    let vs = [a, b];
+    let r = rank(&vs, Some(0));
+    assert_eq!(r.per[1].close_call, Some(Check::Pixels));
+    assert_eq!(decide(&r, &vs, &guards(2))[1], (Bucket::Stay, Some("close_call")));
+}
+
+#[test]
+fn rating_inside_the_file_does_not_protect() {
+    // Q3: only Starbase ratings (the route's guard) protect; an xmp:Rating is information only.
+    let (mut a, mut b) = (v("a"), v("b"));
+    a.pixels = (8000, 6000);
+    b.people = Fact::Rec(People { names: Vec::new(), rating: Some(5) });
+    let vs = [a, b];
+    let r = rank(&vs, None);
+    assert_eq!(r.best, 0);
+    assert_eq!(decide(&r, &vs, &guards(2))[1], (Bucket::Bin, None));
+    let g = vec![Guard::default(), Guard { stay: Some("rated"), ..Guard::default() }];
+    assert_eq!(decide(&r, &vs, &g)[1], (Bucket::Stay, Some("rated")), "a Starbase rating protects");
+}
+
+#[test]
+fn still_reading_and_moments_are_never_ticked() {
+    let (mut a, mut b) = (v("a"), v("b"));
+    a.pixels = (8000, 6000);
+    b.notes = Fact::Unread;
+    let vs = [a, b];
+    let r = rank(&vs, None);
+    assert!(r.reading);
+    assert_eq!(decide(&r, &vs, &guards(2))[1], (Bucket::Stay, Some("reading")));
+    let mut vs = vs;
+    vs[1].notes = Fact::Rec(true);
+    let r = rank(&vs, None);
+    let g = vec![Guard::default(), Guard { moment: true, ..Guard::default() }];
+    assert_eq!(decide(&r, &vs, &g)[1], (Bucket::Keep, Some("moment_default")));
+    assert_eq!(decide(&r, &vs, &guards(2))[1], (Bucket::Bin, None));
+}
+
+#[test]
+fn camera_details_are_the_maker_note() {
+    // Q4: "camera details" = the MakerNote; a copy without it is not the camera original.
+    let m = ShotMarks { notes: Some(false), version: Some(2), ..ShotMarks::default() };
+    assert_eq!(original_of(&m, false), Fact::Rec(Original { yes: false, why: vec!["no_notes"], software: None }));
+    let m = ShotMarks { notes: Some(true), version: Some(2), ..ShotMarks::default() };
+    assert!(matches!(original_of(&m, false), Fact::Rec(Original { yes: true, .. })));
+    assert_eq!(original_of(&ShotMarks::default(), false), Fact::None, "no EXIF: not recorded");
+}
+
+#[test]
+fn old_capped_reads_count_as_unread() {
+    let old = ShotMarks { version: Some(1), notes: None, ..ShotMarks::default() };
+    assert!(marks_unread(None, 10), "no row");
+    assert!(marks_unread(Some(&old), 5 << 20), "a big file read capped before 319 S1b is read again");
+    assert!(!marks_unread(Some(&old), 1000), "a small file was read whole");
+    let now = ShotMarks { version: Some(super::copy_marks::MARKS_VERSION), ..ShotMarks::default() };
+    assert!(!marks_unread(Some(&now), 5 << 20));
+}
+
+/// James, 10 Dec: only "saved" (and no crop-sized cut) may be ticked; any other label stays.
+#[test]
+fn only_saved_again_is_tickable() {
+    assert!(tickable("saved", 0) && tickable("saved", 1));
+    for (r, c) in [
+        ("saved", 2),
+        ("saved", 4),
+        ("saved", 5),
+        ("cropped", 30),
+        ("cropped bw", 8),
+        ("cropped colours", 8),
+        ("colours", 0),
+        ("turned", 0),
+        ("smaller", 0),
+        ("", 0),
+        ("moment", 0),
+    ] {
+        assert!(!tickable(r, c), "{r} {c}");
+    }
+}

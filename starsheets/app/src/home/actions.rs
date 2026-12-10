@@ -24,6 +24,11 @@ impl Home {
     /// and calls as Drive's folder menu; Rename edits the name in the row itself.
     pub(super) fn photo_tree_menu(&mut self, ui: &mut Ui, id: &str) {
         let root = self.photos.ftree.node(id).is_none_or(|n| n.parent.is_none() && n.kind == crate::foldertree::Kind::MyFiles);
+        // A shared drive's rows have no menu here (browsing only, card 303).
+        if id.starts_with("d:") {
+            ui.close();
+            return;
+        }
         let path = id.strip_prefix("e:").or_else(|| id.strip_prefix("s:")).unwrap_or(id).to_string();
         // The headings are not folders: no menu (card 316).
         if root || path.is_empty() || crate::foldertree::sources::is_heading(id) {
@@ -110,9 +115,10 @@ impl Home {
         house::menu_sep(ui);
         // One Share rule (starbase_design::share_rule, James 2026-11-30): editors and owners
         // share; viewers and commenters see it greyed, with the note on hover and on click/tap.
-        let may_share = drive_share_allowed(self.role_of(item));
-        let share_row = self.accounts && row(ui, "person_add", "Share…", "", single && !is_space && may_share);
-        if self.accounts && single && !is_space && !may_share {
+        let may_share = self.may_share_item(item);
+        let in_drive = self.item_path(item).is_some_and(|p| super::drives::drive_id_of(&p).is_some());
+        let share_row = self.accounts && !in_drive && row(ui, "person_add", "Share…", "", single && !is_space && may_share);
+        if self.accounts && single && !is_space && !may_share && !in_drive {
             let r = rects.borrow().last().map(|(_, r)| *r);
             if let Some(r) = r
                 && starbase_design::share_rule::note(ui, r, ui.scope_id().with("drive_share_note"))

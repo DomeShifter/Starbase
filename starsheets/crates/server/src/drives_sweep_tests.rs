@@ -224,6 +224,11 @@ async fn nothing_inside_a_drive_can_be_shared_or_linked() {
     for body in [json!({"people": {"bob": "view"}}), json!({"link": "view"}), json!({"public": {"on": true}})] {
         let r = post(&app, &ip, &format!("/api/files/{fid}/sharing"), &ann, body.clone()).await;
         assert_eq!(r.status, 403, "the Manager shares {body}: {}", r.json);
+        assert_eq!(r.json["error"].as_str(), Some(sharing::DRIVE_NO_SHARES), "message: {}", r.json);
+        assert_eq!(sharing::DRIVE_NO_SHARES, "Files in a shared drive are shared through the drive's members");
+        // Nothing was written: no share, no link, no public token.
+        assert!(!sharing::get(&app.store, sharing::Item::File(&fid)).is_shared(), "a share was written for {body}");
+        assert!(crate::publiclink::describe(&app.store, &fid)["token"].as_str().is_none(), "a link was written for {body}");
     }
     // A folder inside the drive goes through the same rule.
     let folder = sharing::update(&app.store, sharing::Item::Folder("x"), &format!("+{id}/Plans"), &json!({"link": "view"}), sharing::Role::Owner);
@@ -348,9 +353,14 @@ fn every_body_id_read_is_counted() {
         ("photos/albums.rs", 10),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
-        ("photos/keep_merge.rs", 3),
+        // 4: card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
+        // caller's own list, and keep_with still judges each id via look() + Protect::not_mine.
+        ("photos/keep_merge.rs", 4),
         ("photos/library.rs", 2),
         ("photos/locked.rs", 1),
+        // 2: card 319 S1b verify_keep reads keep/others only to match them against the caller's own
+        // snapshot (per user); an id not in it is refused (409), nothing is written there.
+        ("photos/lookalike_keep.rs", 2),
         ("photos/lookalike_route.rs", 1),
         ("photos/people.rs", 3),
         ("photos/people_merge.rs", 3),

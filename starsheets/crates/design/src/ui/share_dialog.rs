@@ -49,6 +49,8 @@ pub enum Kind {
     Album,
     /// A Notes notebook (card 311): named people only, Can view / Can edit, no link of any kind.
     Notebook,
+    /// A shared drive's members (card 303): Viewer, Editor, Manager; named people only, no link.
+    Drive,
 }
 
 impl Kind {
@@ -62,13 +64,14 @@ impl Kind {
             Kind::Folder => "Untitled folder",
             Kind::Album => "Untitled album",
             Kind::Notebook => "Untitled notebook",
+            Kind::Drive => "Untitled shared drive",
         }
     }
     /// The roles a person can be given, weakest first. "Can comment" only where comments exist.
     pub fn roles(self) -> &'static [Role] {
         match self {
             Kind::Doc | Kind::Slides => &[Role::Viewer, Role::Commenter, Role::Editor],
-            Kind::Album => &[Role::Viewer, Role::Editor, Role::Owner],
+            Kind::Album | Kind::Drive => &[Role::Viewer, Role::Editor, Role::Owner],
             _ => &[Role::Viewer, Role::Editor],
         }
     }
@@ -78,19 +81,20 @@ impl Kind {
             Kind::Folder => Some("People you add see this folder and everything in it."),
             Kind::Album => Some(ALBUM_HINT),
             Kind::Notebook => Some(NOTEBOOK_HINT),
+            Kind::Drive => Some(DRIVE_HINT),
             _ => None,
         }
     }
     /// Whether the window has General access: not for albums (they have [`ALBUM_LINK`]).
     pub fn general(self) -> bool {
-        !matches!(self, Kind::Album | Kind::Notebook)
+        !matches!(self, Kind::Album | Kind::Notebook | Kind::Drive)
     }
     /// A role's words in this kind's menus.
     pub fn label(self, r: Role) -> &'static str {
         match (self, r) {
-            (Kind::Album, Role::Viewer | Role::Commenter) => "Viewer",
-            (Kind::Album, Role::Editor) => "Editor",
-            (Kind::Album, Role::Owner) => "Manager",
+            (Kind::Album | Kind::Drive, Role::Viewer | Role::Commenter) => "Viewer",
+            (Kind::Album | Kind::Drive, Role::Editor) => "Editor",
+            (Kind::Album | Kind::Drive, Role::Owner) => "Manager",
             _ => role_label(r),
         }
     }
@@ -100,16 +104,19 @@ impl Kind {
             (Kind::Album, Role::Viewer | Role::Commenter) => "See the pictures",
             (Kind::Album, Role::Editor) => "Also add and remove pictures",
             (Kind::Album, Role::Owner) => "Also rename the album and share it",
+            (Kind::Drive, Role::Viewer | Role::Commenter) => "Open and download files",
+            (Kind::Drive, Role::Editor) => "Also add, change, organise and bin files",
+            (Kind::Drive, Role::Owner) => "Also manage members, empty the bin, delete the drive",
             _ => role_sub(r),
         }
     }
     /// The server's word for a role ("remove" for none).
     pub fn word(self, r: Option<Role>) -> &'static str {
         match (self, r) {
-            (Kind::Album, None) => "remove",
-            (Kind::Album, Some(Role::Viewer | Role::Commenter)) => "viewer",
-            (Kind::Album, Some(Role::Editor)) => "editor",
-            (Kind::Album, Some(Role::Owner)) => "manager",
+            (Kind::Album | Kind::Drive, None) => "remove",
+            (Kind::Album | Kind::Drive, Some(Role::Viewer | Role::Commenter)) => "viewer",
+            (Kind::Album | Kind::Drive, Some(Role::Editor)) => "editor",
+            (Kind::Album | Kind::Drive, Some(Role::Owner)) => "manager",
             _ => role_word(r),
         }
     }
@@ -117,6 +124,10 @@ impl Kind {
 
 /// The line under an album's title.
 pub const ALBUM_HINT: &str = "Viewers see the pictures. Editors also add and remove pictures. Managers also rename the album and share it.";
+/// The line under a shared drive's title (card 303, mockup 3-members).
+pub const DRIVE_HINT: &str = "Viewers open and download. Editors also add, change, organise and bin files. Managers also manage members, empty the bin and delete the drive once it's empty.";
+/// Where the people added find a shared drive.
+pub const DRIVE_SHARED_NOTE: &str = "They'll see it under Shared drives";
 /// The line under a notebook's title (card 311).
 pub const NOTEBOOK_HINT: &str = "Only the people you add can open this notebook. They can view it or edit it.";
 /// The album's second note (as before step D).
@@ -860,7 +871,8 @@ impl ShareDialog {
             // An album shows Copy link only while its link is on (as before step D).
             let note = if kind.general() { fold && !self.link_settings_open } else { self.link.is_none() };
             let (copy, b) = if note {
-                let (r, b) = dialog_footer_note(ui, look, SHARED_NOTE, &["Cancel", "Done"], !self.busy);
+                let (r, b) =
+                    dialog_footer_note(ui, look, if kind == Kind::Drive { DRIVE_SHARED_NOTE } else { SHARED_NOTE }, &["Cancel", "Done"], !self.busy);
                 out.note = Some(r);
                 (None, b)
             } else {

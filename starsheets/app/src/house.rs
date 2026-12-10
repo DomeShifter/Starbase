@@ -843,7 +843,9 @@ pub const TIP_PICKED: Color32 = rgb(d::house::TIP_PICKED);
 pub const TIP_HOVER: Color32 = rgb(d::house::TIP_HOVER);
 
 pub fn style_tooltips(ctx: &egui::Context) {
-    let layers: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Tooltip).collect());
+    // The shared bars keep their own colours (card 293 S8: the "Made" bar went mid grey here in dark mode).
+    let layers: Vec<egui::LayerId> =
+        ctx.memory(|m| m.layer_ids().filter(|l| l.order == egui::Order::Tooltip && !starbase_design::ui::message_bar::is_bar_layer(l.id)).collect());
     if layers.is_empty() {
         return;
     }
@@ -1630,7 +1632,7 @@ pub fn show_message(ctx: &egui::Context) -> starbase_design::ui::MessageBarOut {
 
 /// Like [`show_message`], on the bottom-left edge of `inside` (a dialog) when given.
 pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starbase_design::ui::MessageBarOut {
-    let out = starbase_design::ui::message_bar::show_in(ctx, crate::theme::look(), inside);
+    let out = starbase_design::ui::message_bar::show_editor_in(ctx, inside);
     *TOAST_SEEN.lock().unwrap_or_else(|e| e.into_inner()) = starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
     name_message_targets(ctx, &out);
     out
@@ -1724,5 +1726,49 @@ mod switch_tests {
         h.run();
         drop(h);
         assert!(!on.get());
+    }
+}
+
+#[cfg(test)]
+mod made_bar_tests {
+    use egui::{Color32, Shape};
+
+    fn rects(s: &Shape, out: &mut Vec<(Color32, f32)>) {
+        match s {
+            Shape::Rect(r) => out.push((r.fill, r.rect.width())),
+            Shape::Vec(v) => v.iter().for_each(|s| rects(s, out)),
+            _ => {}
+        }
+    }
+
+    /// Card 293 S8: in Sheets' dark mode the "Made ... Open" bar has the same dark panel fill as in
+    /// Docs and Slides (it went mid grey: the tooltip restyle caught it).
+    #[test]
+    fn made_bar_in_dark_mode_is_the_dark_panel_colour() {
+        let want = starbase_design::ui::message_bar::editor_fill();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).allow_missing_glyphs().build_ui(|ui| {
+            let ctx = ui.ctx().clone();
+            if starbase_design::ui::message_bar::current(&ctx).is_none() {
+                starbase_design::ui::editor_new::say_made(&ctx, "Untitled spreadsheet");
+            }
+            super::show_message(&ctx);
+            super::style_tooltips(&ctx);
+        });
+        crate::theme::set_photo_dark(true);
+        crate::theme::sync_dark(&h.ctx, true);
+        let mut seen = Vec::new();
+        let mut filled = false;
+        for _ in 0..40 {
+            h.step();
+            let mut now = Vec::new();
+            for cs in &h.output().shapes {
+                rects(&cs.shape, &mut now);
+            }
+            filled |= now.iter().any(|(f, w)| *f == want && *w > 300.0);
+            seen = now;
+        }
+        drop(h);
+        crate::theme::set_photo_dark(false);
+        assert!(filled, "a bar-wide rect filled {want:?}; rects in the last frame: {seen:?}");
     }
 }

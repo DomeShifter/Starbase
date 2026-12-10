@@ -8,7 +8,7 @@
 use std::io::Cursor;
 
 /// Bump when what [`copy_marks`] reads changes: the back-fill reads every older row again.
-pub const MARKS_VERSION: i64 = 1;
+pub const MARKS_VERSION: i64 = 2;
 /// Header reads stop here (the back-fill): the marks live before the picture data.
 pub const HEADER_CAP: u64 = 1 << 20;
 const MAX_NAMES: usize = 20;
@@ -268,4 +268,34 @@ fn xml_docs(text: &str) -> Vec<&str> {
         }
     }
     out
+}
+
+/// True when a header read holds everything before the picture data: a JPEG whose segment walk
+/// reaches the SOS marker inside `b`. Anything else (not a JPEG, cut before SOS) is false, so a
+/// read that hit [`HEADER_CAP`] is read again whole (card 319 S1b: late EXIF/XMP never stored as none).
+pub fn header_complete(b: &[u8]) -> bool {
+    if b.len() < 4 || b[0] != 0xFF || b[1] != 0xD8 {
+        return false;
+    }
+    let mut i = 2;
+    while i + 4 <= b.len() {
+        if b[i] != 0xFF {
+            return false;
+        }
+        let m = b[i + 1];
+        if m == 0xFF {
+            i += 1;
+            continue;
+        }
+        if m == 0xDA {
+            return true;
+        }
+        if (0xD0..=0xD9).contains(&m) || m == 0x01 {
+            i += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([b[i + 2], b[i + 3]]) as usize;
+        i += 2 + len;
+    }
+    false
 }
