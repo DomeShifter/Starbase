@@ -194,7 +194,7 @@ fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
     use crate::store::Method;
     let s = FakeServer::new();
     s.on(Method::Get, "api/files", serde_json::json!({"space": "me", "files": [], "folders": []}));
-    s.on(Method::Get, "api/drives", serde_json::json!([{"id": "tp01", "name": "Team plans", "role": "owner", "members": 4}]));
+    s.on(Method::Get, "api/drives", serde_json::json!({"drives": [{"id": "tp01", "name": "Team plans", "role": "manager", "members": 4}]}));
     let mut d = Driver::new(&s);
     for _ in 0..4 {
         d.idle("first loads");
@@ -202,4 +202,5 @@ fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
     assert!(!s.sent(Method::Get, "api/drives").is_empty(), "the drives request was sent after accounts became true");
     let names: Vec<String> = d.home().drives.iter().flatten().map(|x| x.name.clone()).collect();
     assert_eq!(names, ["Team plans"], "the drives section has its drive");
+    assert_eq!(d.home().drives.as_ref().unwrap()[0].role, "owner", "the server's `manager` is read as the app's owner");
 }

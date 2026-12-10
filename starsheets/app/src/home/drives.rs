@@ -64,7 +64,13 @@ pub(super) fn parse_drives(v: &Json) -> Vec<DriveInfo> {
             Some(DriveInfo {
                 id: d["id"].as_str()?.to_string(),
                 name: d["name"].as_str().unwrap_or("").to_string(),
-                role: d["role"].as_str().unwrap_or("view").to_string(),
+                // The server names roles manager/editor/viewer; the app's own words are owner/edit/view.
+                role: match d["role"].as_str() {
+                    Some("manager" | "owner") => "owner",
+                    Some("editor" | "edit") => "edit",
+                    _ => "view",
+                }
+                .to_string(),
                 members: d["members"].as_u64().unwrap_or(0),
             })
         })
