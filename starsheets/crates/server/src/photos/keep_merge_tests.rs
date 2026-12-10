@@ -214,10 +214,7 @@ async fn keep_and_undo_through_the_route() {
     // (review 5; lookalike_keep_leaves_rated_copies covers that), so this one must be unrated.
     let pic = jpeg(&halves(60, 40));
     put("ann/Trip/a.jpg", &pic);
-    // Card 319 2b-a2: Old is a slightly different picture (one row taller). With Trip's very pixels it
-    // shared Trip's thumbnail key, so Look-alikes never listed it in the group and a stamped Keep
-    // that named it was refused as "This group changed" (the page never showed it).
-    put("ann/Old/a.jpg", &with_exif(&jpeg(&halves(60, 41)), &exif_block(1, "2019:07:14 18:30:05", None)));
+    put("ann/Old/a.jpg", &with_exif(&pic, &exif_block(1, "2019:07:14 18:30:05", None)));
     let info = sidecar::Info { caption: "At the pier".into(), labels: vec!["sea".into()], ..Info::default() };
     let Merged::Write(side) = sidecar::merge_info(None, &info).unwrap() else { panic!() };
     put("ann/Old/a.jpg.xmp", &side);
@@ -285,6 +282,11 @@ async fn keep_and_undo_through_the_route() {
     let pb = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
     assert_eq!((pb.status, pb.json["copies"].as_array().map(Vec::len), pb.json["say"].as_str()), (200, Some(1), Some("")), "{}", pb.json);
     super::dups_keep_tests::saved_pairs(&app, "ann/Trip/a.jpg", &["ann/Old/a.jpg", "ann/Phone/a.jpg"]).await;
+    // Card 319 2b-a2: Look-alikes groups are stars around the best copy (lookalike_route::stars), so
+    // every two of the three are paired, as the checker pairs three copies of one picture. With only
+    // Trip's two pairs, the page left out whichever copy was not paired with the best, and the
+    // stamped Keep that named it was refused as "This group changed".
+    super::dups_keep_tests::saved_pairs(&app, "ann/Old/a.jpg", &["ann/Phone/a.jpg"]).await;
     // Card 319 2b-a2: Keep sends the page's stamp, as the app does.
     let st = super::lookalike_route_tests::stamp_for(&app, "ann", k).await;
     // A stale etag: nothing written, nothing binned.
