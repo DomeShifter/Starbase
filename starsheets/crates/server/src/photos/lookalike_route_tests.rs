@@ -765,3 +765,97 @@ async fn changed_copies_are_never_ticked_or_binned() {
     assert!(app.store.full("ann/Ch/b.jpg").exists(), "a cropped copy is never binned");
     assert!(!app.store.full("ann/Ch/f.jpg").exists(), "the copy saved again is binned");
 }
+
+/// Card 319 review round 2 (blocker): Keep bins a copy ONLY with a final, current-version pair
+/// "saved" again DIRECTLY with the kept picture. A is best, B saved again from A, C recoloured
+/// from B (no A-C pair), B starred: "Keep A, bin C" never bins C, stamped or not. A pair still
+/// waiting (D) keeps its copy too; B itself (saved from A) may go.
+#[tokio::test]
+async fn only_a_direct_saved_pair_lets_keep_bin() {
+    let root = tmp("lookalikes-chain");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let files = [("a.jpg", (80, 60)), ("b.jpg", (64, 48)), ("c.jpg", (72, 54)), ("d.jpg", (60, 45))];
+    for (n, (w, h)) in files {
+        let p = format!("ann/Abc/{n}");
+        std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(&p), jpeg(&halves(w, h))).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Abc", Some("ann"), &[], "").await.status, 200);
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
+        let _ = get(&app, "/api/photos/lookalikes?folder=ann/Abc", Some("ann"), &[]).await;
+        let rows = service(&app.store).unwrap().rows("ann/Abc", true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == files.len() {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        // (x, y, version, verdict, reason): D's pair with A still waits for the close check.
+        for (x, y, version, verdict, why) in
+            [("a.jpg", "b.jpg", 3, 1, "saved"), ("b.jpg", "c.jpg", 3, 1, "colours"), ("a.jpg", "d.jpg", 3, 0, "saved")]
+        {
+            let (ta, tb) = (thumbs[x].clone(), thumbs[y].clone());
+            let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, ?3, ?4, ?5, 0)",
+                    rusqlite::params![ta, tb, version, verdict, why],
+                )
+                .unwrap();
+        }
+    });
+    read_marks(&app);
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let id = |n: &str| ids[&format!("ann/Abc/{n}")].clone();
+    let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("ann"), &[], r#"{"on":true}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Abc", Some("ann"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    let g0 = groups[0].clone();
+    let ph = g0["photos"].as_array().unwrap().clone();
+    let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
+    assert_eq!(pic("a.jpg")["best"], true, "{g0}");
+    assert_eq!(pic("c.jpg")["ticked"], false, "C has no direct pair with A: never ticked: {g0}");
+    // Unstamped (an old page): nothing proves C a re-save of A, so it stays.
+    let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
+    assert!(app.store.full("ann/Abc/c.jpg").exists(), "unstamped Keep binned C through B: {}", k.json);
+    assert_eq!(k.status, 409, "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::keep_merge::NOT_COMPARED), "{}", k.json);
+    // Stamped: refused too.
+    let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
+    assert!(app.store.full("ann/Abc/c.jpg").exists(), "stamped Keep binned C: {}", k.json);
+    assert_eq!(k.status, 409, "{}", k.json);
+    // A pair still waiting keeps its copy.
+    let body = json!({"keep": id("a.jpg"), "others": [id("d.jpg")]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
+    assert!(app.store.full("ann/Abc/d.jpg").exists(), "a waiting pair's copy was binned: {}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::keep_merge::STILL_COMPARING), "{}", k.json);
+    // B (starred, so unstar first) is saved again from A: it may go, and C still stays.
+    let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("ann"), &[], r#"{"on":false}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let body = json!({"keep": id("a.jpg"), "others": [id("b.jpg"), id("c.jpg")]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(!app.store.full("ann/Abc/b.jpg").exists(), "the copy saved again from A is binned: {}", k.json);
+    assert!(app.store.full("ann/Abc/c.jpg").exists(), "C (linked only through B) stays: {}", k.json);
+}

@@ -523,3 +523,40 @@ fn identical_picture_data_is_always_saved_again() {
     assert_ne!(super::decode::shot_marks(&other).1, pa.1);
     assert_eq!(super::decode::shot_marks(b"not a jpeg"), (None, None));
 }
+
+/// Card 319 review round 2 (James 10 Dec: only true re-saves may be binned): "saved" needs
+/// evidence of the same framing. A 2% cut on every side (saved small or scaled back up) and a 4%
+/// cut on one side are "cropped"; a uniform resize and a lower-quality re-save stay "saved", and
+/// a half-size copy is "smaller" (which stays too).
+#[test]
+fn saved_needs_the_same_framing() {
+    for seed in [3u64, 11, 19] {
+        let o = original(seed);
+        let (w, h) = o.dimensions();
+        let label = |c: &RgbImage| -> &'static str {
+            match same_frame(&thumb(&o, 1024), &thumb(c, 1024), 0, false) {
+                Verdict::Same { colours, shift_pct, .. } => super::lookalike_ai::crop_reason(
+                    0,
+                    colours,
+                    false,
+                    shift_pct,
+                    ((u64::from(w), u64::from(h)), (u64::from(c.width()), u64::from(c.height()))),
+                ),
+                v => panic!("scene {seed}: {v:?}"),
+            }
+        };
+        let (cx, cy) = (w / 50, h / 50);
+        let all = imageops::crop_imm(&o, cx, cy, w - 2 * cx, h - 2 * cy).to_image();
+        let all_up = imageops::resize(&all, w, h, imageops::FilterType::Lanczos3);
+        let one = imageops::crop_imm(&o, 0, 0, w - w / 25, h).to_image();
+        assert_eq!(label(&all), "cropped", "scene {seed}: 2% off every side");
+        assert_eq!(label(&all_up), "cropped", "scene {seed}: 2% off every side, scaled back up");
+        assert_eq!(label(&one), "cropped", "scene {seed}: 4% off one side");
+        assert_eq!(label(&scaled(&o, 0.9)), "saved", "scene {seed}: a uniform 90% resize");
+        assert_eq!(label(&jpeg(&o, 40)), "saved", "scene {seed}: saved again at quality 40");
+        assert_eq!(label(&scaled(&o, 0.5)), "smaller", "scene {seed}: half size");
+    }
+    assert!(same_framing((1600, 1200), (800, 600), 0) && same_framing((1600, 1200), (1600, 1200), 1));
+    assert!(!same_framing((1600, 1200), (1600, 1190), 0), "a shape 0.8% off");
+    assert!(!same_framing((0, 0), (1600, 1200), 0) && !same_framing((1600, 1200), (1600, 1200), 2));
+}
