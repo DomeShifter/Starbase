@@ -749,7 +749,11 @@ mod tests {
         ];
         let stray: Vec<_> = found.iter().filter(|l| !l.starts_with("spaces.rs:") || !allowed.iter().any(|a| l.ends_with(a))).collect();
         assert!(stray.is_empty(), "the person's file is touched outside update_prefs: {stray:#?}");
-        assert_eq!(found.iter().filter(|l| l.ends_with("let path = prefs_path(store, username);")).count(), 2, "update_prefs and account removal only: {found:#?}");
+        assert_eq!(
+            found.iter().filter(|l| l.ends_with("let path = prefs_path(store, username);")).count(),
+            2,
+            "update_prefs and account removal only: {found:#?}"
+        );
     }
 
     /// Through the real routes: a file star and a folder colour posted at the same moment, 50 times.
@@ -765,7 +769,10 @@ mod tests {
             let (a, b) = (app.clone(), app.clone());
             let (ia, ib, ca, cb) = (ip.clone(), ip.clone(), boss.clone(), boss.clone());
             let star = tokio::spawn(async move { post(&a, &ia, &format!("/api/files/{file}/star"), &ca, json!({"on": true})).await.status });
-            let colour = tokio::spawn(async move { post(&b, &ib, &format!("/api/folders/colour?path=boss/F{i}"), &cb, json!({"colour": "#0000ff"})).await.status });
+            let colour =
+                tokio::spawn(
+                    async move { post(&b, &ib, &format!("/api/folders/colour?path=boss/F{i}"), &cb, json!({"colour": "#0000ff"})).await.status },
+                );
             assert_eq!((star.await.unwrap(), colour.await.unwrap()), (200, 200), "round {i}");
             let me = person("boss");
             assert_eq!(starred(&app.store, &me).len(), i + 1, "round {i}: a star vanished");
