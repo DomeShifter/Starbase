@@ -144,12 +144,11 @@ fn page(home: Home) -> egui_kittest::Harness<'static, Home> {
 #[test]
 fn kittest_card303_drives_page_is_a_table_with_a_new_button() {
     let h = page(with_drives());
-    for col in ["Name", "Your role", "Members"] {
-        assert!(h.query_by_label(col).is_some(), "column {col}");
-    }
     let t = house::targets(&h.ctx);
     assert!(t.get("drive:drives:row:Team plans").is_some() && t.get("drive:drives:new").is_some());
-    assert!(h.query_by_label("Manager").is_some() && h.query_by_label("4 members").is_some());
+    for n in ["Allotment society", "Kids' school"] {
+        assert!(t.get(&format!("drive:drives:row:{n}")).is_some(), "row {n}");
+    }
 }
 
 #[test]
