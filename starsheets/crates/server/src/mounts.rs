@@ -17,7 +17,7 @@ use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::auth::{self, User};
 use crate::spaces;
@@ -322,7 +322,18 @@ pub fn set_roots(store: &Store, user: &User, my_files: Option<&str>, photos: Opt
 }
 
 fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<PhotosChoice>, table: &MountTable) -> io::Result<Roots> {
-    let mut prefs = spaces::prefs(store, &user.username);
+    spaces::try_update_prefs(store, &user.username, |prefs| set_in(store, user, my_files, photos, table, prefs))
+}
+
+/// [`set_with`] under the person's lock ([`spaces::try_update_prefs`]).
+fn set_in(
+    store: &Store,
+    user: &User,
+    my_files: Option<&str>,
+    photos: Option<PhotosChoice>,
+    table: &MountTable,
+    prefs: &mut Map<String, Value>,
+) -> io::Result<Roots> {
     let first_scope = saved_paths(store, user).is_none().then(|| legacy_face_scope(store, user));
     let choices = choices_with(store, user, prefs.get(KEY), table);
     let assigned = |id: &str| -> io::Result<Assignment> {
@@ -375,7 +386,6 @@ fn set_with(store: &Store, user: &User, my_files: Option<&str>, photos: Option<P
             json!(SavedPaths { drive: one(&resolved.my_files), photos: one(&resolved.photos), face_scope, ..SavedPaths::default() }),
         );
     }
-    spaces::save_prefs(store, &user.username, &prefs)?;
     Ok(resolved)
 }
 
@@ -730,12 +740,12 @@ fn change<T>(store: &Store, user: &User, table: &MountTable, edit: impl FnOnce(&
     let mut saved = materialise(store, user, table);
     let done = edit(&mut saved)?;
     saved.version = VERSION;
-    let mut prefs = spaces::prefs(store, &user.username);
-    if !prefs.get(KEY).and_then(Value::as_str).is_some_and(valid_key) {
-        prefs.insert(KEY.to_string(), json!(store::random_hex(16)));
-    }
-    prefs.insert(PATHS.to_string(), json!(saved));
-    spaces::save_prefs(store, &user.username, &prefs)?;
+    spaces::update_prefs(store, &user.username, |prefs| {
+        if !prefs.get(KEY).and_then(Value::as_str).is_some_and(valid_key) {
+            prefs.insert(KEY.to_string(), json!(store::random_hex(16)));
+        }
+        prefs.insert(PATHS.to_string(), json!(saved));
+    })?;
     Ok(done)
 }
 
@@ -747,23 +757,22 @@ pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
         return;
     }
     for user in crate::auth::users(store) {
-        let mut prefs = spaces::prefs(store, &user.username);
-        let Some(Value::Object(lists)) = prefs.get_mut(PATHS) else { continue };
-        let mut changed = false;
-        for key in ["photos", "photos_only"] {
-            let Some(Value::Array(entries)) = lists.get_mut(key) else { continue };
-            for entry in entries.iter_mut() {
-                let Some(Value::String(path)) = entry.get_mut("path") else { continue };
-                if path == from {
-                    *path = to.to_string();
-                    changed = true;
-                } else if let Some(tail) = path.strip_prefix(&format!("{from}/")) {
-                    *path = format!("{to}/{tail}");
-                    changed = true;
+        // Nothing is written when no path changed (try_update_prefs compares).
+        let moved = spaces::update_prefs(store, &user.username, |prefs| {
+            let Some(Value::Object(lists)) = prefs.get_mut(PATHS) else { return };
+            for key in ["photos", "photos_only"] {
+                let Some(Value::Array(entries)) = lists.get_mut(key) else { continue };
+                for entry in entries.iter_mut() {
+                    let Some(Value::String(path)) = entry.get_mut("path") else { continue };
+                    if path == from {
+                        *path = to.to_string();
+                    } else if let Some(tail) = path.strip_prefix(&format!("{from}/")) {
+                        *path = format!("{to}/{tail}");
+                    }
                 }
             }
-        }
-        if changed && let Err(e) = spaces::save_prefs(store, &user.username, &prefs) {
+        });
+        if let Err(e) = moved {
             eprintln!("Photos: couldn't move {}'s Photos folders: {e}", user.username);
         }
     }
@@ -1271,20 +1280,21 @@ fn give_with(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>
     if !auth::users(store).iter().any(|u| u.username == to) || !safe_folder(store, path) {
         return Err(not_found());
     }
-    let mut prefs = spaces::prefs(store, &to);
-    let key = match prefs.get(KEY).and_then(Value::as_str).filter(|k| valid_key(k)) {
-        Some(key) => key.to_string(),
-        None => store::random_hex(16),
-    };
-    prefs.insert(KEY.to_string(), json!(key));
-    if !folder.accounts.contains(&to) && to != by {
-        let mut notes: Vec<Value> = prefs.get(NOTICE).and_then(Value::as_array).cloned().unwrap_or_default();
-        if !notes.iter().any(|n| n.as_str() == Some(&folder.name)) {
-            notes.push(json!(folder.name));
+    let key = spaces::update_prefs(store, &to, |prefs| {
+        let key = match prefs.get(KEY).and_then(Value::as_str).filter(|k| valid_key(k)) {
+            Some(key) => key.to_string(),
+            None => store::random_hex(16),
+        };
+        prefs.insert(KEY.to_string(), json!(key));
+        if !folder.accounts.contains(&to) && to != by {
+            let mut notes: Vec<Value> = prefs.get(NOTICE).and_then(Value::as_array).cloned().unwrap_or_default();
+            if !notes.iter().any(|n| n.as_str() == Some(&folder.name)) {
+                notes.push(json!(folder.name));
+            }
+            prefs.insert(NOTICE.to_string(), Value::Array(notes));
         }
-        prefs.insert(NOTICE.to_string(), Value::Array(notes));
-    }
-    spaces::save_prefs(store, &to, &prefs)?;
+        key
+    })?;
     let file = store.meta().join("mounts.json");
     let mut grants = store.load_json(&file);
     let mine = grants.entry(key).or_insert_with(|| json!({}));
@@ -1371,11 +1381,9 @@ pub fn notices(store: &Store, username: &str) -> Vec<String> {
 }
 
 pub fn clear_notices(store: &Store, username: &str) -> io::Result<()> {
-    let mut prefs = spaces::prefs(store, username);
-    if prefs.remove(NOTICE).is_some() {
-        spaces::save_prefs(store, username, &prefs)?;
-    }
-    Ok(())
+    spaces::update_prefs(store, username, |prefs| {
+        prefs.remove(NOTICE);
+    })
 }
 
 #[cfg(test)]
@@ -1772,7 +1780,7 @@ mod tests {
             PATHS.into(),
             json!({"drive": [entry("main", "ann", ""), entry("d1", mount, "Other Files")], "photos": [entry("main", "ann", "")], "face_scope": "k"}),
         );
-        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
+        spaces::replace_prefs(&f.store, "ann", &prefs).unwrap();
         let current = configured_roots(&f.store, &f.ann).unwrap();
         assert_eq!(current.my_files, Root::Available("ann".into()), "My files is the own space after the upgrade");
         assert_eq!(current.photos, Root::Available("ann".into()));
@@ -1790,7 +1798,7 @@ mod tests {
         let bob_key = account_key(&f.store, &f.bob).unwrap();
         f.provision(json!({ (key.as_str()): {"other": mount}, (bob_key.as_str()): {"media": bob_mount} }));
         prefs.insert(SELECTION.into(), json!({"my_files": {"id": "media", "path": bob_mount}}));
-        spaces::save_prefs(&f.store, "bob", &prefs).unwrap();
+        spaces::replace_prefs(&f.store, "bob", &prefs).unwrap();
         let bob_table = f.table(&[(bob_mount, "/srv/media")]);
         assert_eq!(configured_roots(&f.store, &f.bob).unwrap().my_files, Root::Available("bob".into()));
         let drive: Vec<_> = library_paths_with(&f.store, &f.bob, Kind::Drive, &bob_table).into_iter().map(|(e, _)| e.path).collect();
@@ -1811,7 +1819,7 @@ mod tests {
         let save = |user: &str, lists: Value| {
             let mut prefs = spaces::prefs(&f.store, user);
             prefs.insert(PATHS.into(), lists);
-            spaces::save_prefs(&f.store, user, &prefs).unwrap();
+            spaces::replace_prefs(&f.store, user, &prefs).unwrap();
         };
         let bob_lists = json!({"drive": [entry("b1", "bob", "")], "photos": [entry("b2", "bob/Pics", "Mine")], "face_scope": "x"});
         save("bob", bob_lists.clone());
@@ -1958,7 +1966,7 @@ mod tests {
         // An account saved before lists existed: a selection and no list.
         let mut prefs = spaces::prefs(&f.store, "ann");
         prefs.remove(PATHS);
-        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
+        spaces::replace_prefs(&f.store, "ann", &prefs).unwrap();
         let first = face_model(&f.store, Some(&f.ann), "m");
         let b = add(&f, &f.ann, Kind::PhotosOnly, "ann/B").unwrap();
         assert_eq!(face_model(&f.store, Some(&f.ann), "m"), first);
@@ -2086,7 +2094,7 @@ mod tests {
         // Undo the list the PUT wrote, to model an account saved before lists existed.
         let mut prefs = spaces::prefs(&f.store, "ann");
         prefs.remove(PATHS);
-        spaces::save_prefs(&f.store, "ann", &prefs).unwrap();
+        spaces::replace_prefs(&f.store, "ann", &prefs).unwrap();
         let before = face_model(&f.store, Some(&f.ann), "m");
         assert!(before.starts_with("m:"), "{before} {ann_key}");
         fs::remove_dir(f.store.full("ann/Lib")).unwrap();

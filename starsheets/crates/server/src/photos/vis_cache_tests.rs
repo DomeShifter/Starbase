@@ -244,7 +244,7 @@ async fn pick_only(app: &Shared, pick: &str) {
         "library_paths".into(),
         json!({"version": 2, "drive": [], "photos": [{"id": "b1", "path": "ada/Pics", "label": ""}], "face_scope": "x"}),
     );
-    crate::spaces::save_prefs(&app.store, "bob", &prefs).unwrap();
+    crate::spaces::replace_prefs(&app.store, "bob", &prefs).unwrap();
 }
 
 /// The Photos folders `who` has listed, and the folders Photos is switched on for.

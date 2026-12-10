@@ -258,6 +258,12 @@ fn person_lock(path: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<()>> {
 /// wrote everything back, so the slower one silently undid the other. Nothing else may write the
 /// file (`only_update_prefs_writes_the_persons_file` checks the source).
 pub(crate) fn update_prefs<R>(store: &Store, username: &str, change: impl FnOnce(&mut Map<String, Value>) -> R) -> io::Result<R> {
+    try_update_prefs(store, username, |p| Ok(change(p)))
+}
+
+/// [`update_prefs`] for a change that may fail: on `Err` nothing is written. A change that
+/// leaves the map as it was writes nothing either.
+pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl FnOnce(&mut Map<String, Value>) -> io::Result<R>) -> io::Result<R> {
     let path = prefs_path(store, username);
     let lock = person_lock(&path);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -271,10 +277,19 @@ pub(crate) fn update_prefs<R>(store: &Store, username: &str, change: impl FnOnce
         fs::rename(&path, &bad)?;
     }
     let mut p = store.load_json(&path);
-    let out = change(&mut p);
-    fs::create_dir_all(store.meta().join("people"))?;
-    store.save_json(&path, &Value::Object(p))?;
+    let before = p.clone();
+    let out = change(&mut p)?;
+    if p != before {
+        fs::create_dir_all(store.meta().join("people"))?;
+        store.save_json(&path, &Value::Object(p))?;
+    }
     Ok(out)
+}
+
+/// Tests: puts a whole map in place, through [`update_prefs`].
+#[cfg(test)]
+pub(crate) fn replace_prefs(store: &Store, username: &str, p: &Map<String, Value>) -> io::Result<()> {
+    update_prefs(store, username, |now| *now = p.clone())
 }
 
 /// A list inside the person's map, as strings.

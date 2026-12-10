@@ -163,7 +163,7 @@ async fn a_name_is_seen_only_by_the_account_that_gave_it() {
         // Choosing a library no longer changes an account's scope (its faces would be orphaned); give each its own, as accounts that chose one before lists existed have.
         let mut prefs = crate::spaces::prefs(&app.store, name);
         prefs.get_mut("library_paths").unwrap()["face_scope"] = json!(format!("scope-{name}"));
-        crate::spaces::save_prefs(&app.store, name, &prefs).unwrap();
+        crate::spaces::replace_prefs(&app.store, name, &prefs).unwrap();
         let scoped = crate::mounts::face_model(&app.store, Some(&account), &model);
         assert_ne!(scoped, model);
         let active = std::collections::HashMap::from([(scoped.clone(), thumbs.iter().cloned().collect())]);
