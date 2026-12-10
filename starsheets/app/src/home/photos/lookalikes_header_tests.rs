@@ -97,11 +97,11 @@ fn scene_c_d_e_bin_agrees() {
 #[test]
 fn tick_and_best_copy_words() {
     let h = page(&reply(|_| {}));
-    assert!(h.query_by_label_contains("Bin this copy (2 files)").is_some(), "{{picture + 1 exact copy}}");
-    assert!(h.query_by_label_contains("Bin this copy (3 files)").is_some());
-    assert!(h.query_by_label_contains("Make this the best copy").is_some());
+    assert!(h.query_all_by_label_contains("Bin this copy (2 files)").next().is_some(), "{{picture + 1 exact copy}}");
+    assert!(h.query_all_by_label_contains("Bin this copy (3 files)").next().is_some());
+    assert!(h.query_all_by_label_contains("Make this the best copy").next().is_some());
     let h = page(&reply(|g| g["kind_id"] = "moment".into()));
-    assert!(h.query_by_label_contains("Bin this photo (2 files)").is_some(), "moment groups say photo");
+    assert!(h.query_all_by_label_contains("Bin this photo (2 files)").next().is_some(), "moment groups say photo");
 }
 
 #[test]
