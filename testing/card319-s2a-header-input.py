@@ -90,6 +90,16 @@ def seed(s, tag):
         st, _ = api(s, "POST", f"/api/files?folder={quote(j['path'])}&name={names[role]}&as_is=1", data=data,
                     headers={"content-type": "application/octet-stream"})
         assert st in (200, 201), f"upload {role}: {st}"
+    api(s, "POST", "/api/photos/enable?folder=ada")
+    t0 = time.time()
+    while time.time() - t0 < 300:  # like card 199: wait until the photo index has read all three
+        st, j = api(s, "GET", "/api/photos?folder=ada&sub=1")
+        rows = {p["name"]: p for p in (j.get("photos") or [])}
+        if all(n in rows and rows[n]["state"] != "pending" for n in names.values()):
+            break
+        time.sleep(2)
+    else:
+        raise AssertionError(f"photo index did not read the three files: {sorted(rows)}")
     t0 = time.time()
     while time.time() - t0 < 600:
         st, j = api(s, "GET", "/api/photos/lookalikes?folder=ada")
@@ -97,7 +107,7 @@ def seed(s, tag):
             if len([p for p in g["photos"] if p["name"].startswith(f"h{tag}-")]) >= 3:
                 return names
         time.sleep(5)
-    raise AssertionError("no look-alike group of the three files after 600 s")
+    raise AssertionError(f"no look-alike group of the three files after 600 s; index rows {[(n, r.get('state')) for n, r in rows.items()]}; groups {len(j.get('groups') or [])}")
 
 
 def mine(s, tag):
