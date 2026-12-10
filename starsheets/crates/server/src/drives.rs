@@ -95,12 +95,14 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
     if !told.is_empty() {
         // The handover itself needs no write (it is worked out from the record on every read),
         // so a failed notice never leaves a drive half handed over: it is logged and skipped.
-        let mut prefs = crate::spaces::prefs(store, &owner);
-        let list = prefs.entry(NOTICES).or_insert_with(|| json!([]));
-        if let Some(a) = list.as_array_mut() {
-            a.extend(told);
-        }
-        if let Err(e) = crate::spaces::save_prefs(store, &owner, &prefs) {
+        let told_owner = crate::spaces::try_update_prefs(store, &owner, |prefs| {
+            let list = prefs.entry(NOTICES).or_insert_with(|| json!([]));
+            if let Some(a) = list.as_array_mut() {
+                a.extend(told);
+            }
+            Ok(())
+        });
+        if let Err(e) = told_owner {
             eprintln!("shared drive: couldn't tell the server owner about drives handed to them: {e}");
         }
     }
@@ -113,7 +115,7 @@ const NOTICES: &str = "drive_notices";
 fn notices(store: &Store, me: &str) -> Value {
     // Only drives I'm still in: a drive I've since left or that was deleted is never named.
     let ids: std::collections::HashSet<String> = mine(store, me).into_iter().map(|(id, _, _)| id).collect();
-    let list: Vec<Value> = crate::spaces::prefs(store, me)
+    let list: Vec<Value> = crate::spaces::prefs_for_display(store, me)
         .get(NOTICES)
         .and_then(Value::as_array)
         .into_iter()
@@ -125,11 +127,10 @@ fn notices(store: &Store, me: &str) -> Value {
 }
 
 fn clear_notices(store: &Store, me: &str) -> io::Result<()> {
-    let mut prefs = crate::spaces::prefs(store, me);
-    if prefs.remove(NOTICES).is_some() {
-        crate::spaces::save_prefs(store, me, &prefs)?;
-    }
-    Ok(())
+    crate::spaces::try_update_prefs(store, me, |prefs| {
+        prefs.remove(NOTICES);
+        Ok(())
+    })
 }
 
 /// Every available drive record (id, record), whoever is in it.
