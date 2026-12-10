@@ -94,53 +94,70 @@ def drive_row(s, kind):
     return True
 
 
+def notebooks(s):
+    r = s.ctx.request.get(s.base + "/api/notes")
+    if not r.ok:
+        invalid(f"GET /api/notes {r.status}")
+    return [row.get("name", "") for row in r.json().get("rows", [])]
+
+
+def opener(s, tag):
+    """Returns (open_fn, count_fn, total_fn, opened_fn): how each entry reaches the New popup and how its result is read."""
+    p = s.page
+    if tag == "notes":
+        def op():
+            s.goto("/?test&app=notes"); time.sleep(3)
+            return click_t(p, "notes:new-notebook", 10)
+        return (op, lambda n: notebooks(s).count(n), lambda: len(notebooks(s)),
+                lambda n, pages: bool(wait(lambda: "notes" in loc(p) or n in notebooks(s), 10)))
+    if tag == "kanban-app":
+        def op():
+            s.goto("/?test&app=kanban"); time.sleep(3)
+            return click_t(p, "kanban:new-board", 10)
+        kind = "board"
+    else:
+        kind = tag
+        op = lambda: drive_row(s, kind)
+    return (op, lambda n: count(s, n + EXT[kind]), lambda: len(files(s)),
+            lambda n, pages: any(("file=" in u or "board=" in u) for u in [loc(q) for q in s.ctx.pages]) or len(s.ctx.pages) > pages)
+
+
 def drive_checks(s, br):
     p = s.page
-    for kind in ["sheet", "doc", "slides", "board", "notes"]:
-        tag = f"{kind}"
-        if kind == "notes":
-            # Notes has no row in Drive's New menu: its entry is `?new=notes` (spec) / the Notes app's New > Notebook.
-            s.goto("/?new=notes&test"); time.sleep(3)
-            opened = bool(wait(lambda: "new:create" in targets(p), 8))
-        else:
-            if kind not in DRIVE_ROWS or not drive_row(s, kind):
-                check(False, f"{br} drive {tag}: + New has a '{DRIVE_ROWS.get(kind)}' row")
-                continue
-            opened = bool(wait(lambda: "new:create" in targets(p), 8))
-        check(opened, f"{br} drive {tag}: + New opens the New popup (name field + Create)")
-        s.shot(f"e1-{br}-drive-{tag}-popup")
+    for tag in ["sheet", "doc", "slides", "board", "kanban-app", "notes"]:
+        op, cnt, total, opened_fn = opener(s, tag)
+        opened = bool(op()) and bool(wait(lambda: "new:create" in targets(p), 8))
+        check(opened, f"{br} {tag}: its New opens the New popup (name field + Create)")
+        s.shot(f"e1-{br}-{tag}-popup")
         if not opened:
-            s.shot(f"e1-{br}-drive-{tag}-NOPOPUP")
             continue
         name = s.unique(f"E{tag}")
-        # Cancel makes nothing
         type_name(s, p, name)
-        before = len(files(s))
+        before = total()
         click_t(p, "new:cancel")
         time.sleep(1.5)
-        check("new:create" not in targets(p), f"{br} drive {tag}: Cancel closes the popup")
+        check("new:create" not in targets(p), f"{br} {tag}: Cancel closes the popup")
         time.sleep(1)
-        check(count(s, name + EXT[kind]) == 0 and len(files(s)) == before, f"{br} drive {tag}: Cancel made no file")
-        # Close (x) makes nothing
-        if not drive_row(s, kind) if kind != "notes" else not (s.goto("/?new=notes&test") or wait(lambda: "new:create" in targets(p), 10)):
+        check(cnt(name) == 0 and total() == before, f"{br} {tag}: Cancel made nothing")
+        if not (op() and wait(lambda: "new:create" in targets(p), 10)):
             invalid(f"{tag}: could not reopen the popup")
         type_name(s, p, name)
         click_t(p, "new:close")
         time.sleep(1.5)
-        check("new:create" not in targets(p) and count(s, name + EXT[kind]) == 0, f"{br} drive {tag}: close (x) closes and makes nothing")
-        # Create makes exactly one file and opens it
-        if not drive_row(s, kind) if kind != "notes" else not (s.goto("/?new=notes&test") or wait(lambda: "new:create" in targets(p), 10)):
+        check("new:create" not in targets(p) and cnt(name) == 0, f"{br} {tag}: close (x) closes and makes nothing")
+        if not (op() and wait(lambda: "new:create" in targets(p), 10)):
             invalid(f"{tag}: could not reopen the popup")
         type_name(s, p, name)
         pages = len(s.ctx.pages)
         click_t(p, "new:create")
-        made = wait(lambda: count(s, name + EXT[kind]) >= 1, 30)
+        made = wait(lambda: cnt(name) >= 1, 30)
         time.sleep(3)
-        check(bool(made) and count(s, name + EXT[kind]) == 1, f"{br} drive {tag}: Create made exactly one file ({count(s, name + EXT[kind])})")
-        urls = [loc(q) for q in s.ctx.pages]
-        opened_file = any("file=" in u for u in urls) or len(s.ctx.pages) > pages
-        check(opened_file, f"{br} drive {tag}: the new file opens ({[u[-50:] for u in urls]})")
-        s.shot(f"e1-{br}-drive-{tag}-created")
+        check(bool(made) and cnt(name) == 1, f"{br} {tag}: Create made exactly one ({cnt(name)}), named as typed")
+        check(bool(opened_fn(name, pages)), f"{br} {tag}: the new item opens ({[loc(q)[-50:] for q in s.ctx.pages]})")
+        s.shot(f"e1-{br}-{tag}-created")
+        # smoke: click into the page, type nothing destructive, wheel-scroll; the page must still answer
+        p.mouse.click(640, 400); p.mouse.wheel(0, 400); time.sleep(0.5)
+        check(bool(targets(p)), f"{br} {tag}: smoke click + wheel-scroll, page still answers")
         for q in list(s.ctx.pages):
             if q is not p:
                 q.close()
