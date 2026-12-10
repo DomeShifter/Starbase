@@ -68,7 +68,14 @@ def main():
         r = own.request.post(s.base + "/api/files/batch", headers=J, data=json.dumps({"op": "bin", "paths": [f"+{did}/old.txt"]}))
         print("seed: bin the file", r.status, flush=True)
 
+        def expand_drives(p):
+            # Shared drives starts closed on purpose (card 316): open it the way a person does.
+            wait(lambda: "Shared drives" in (home(p).get("tree") or {}).get("labels", []), 40)
+            if "h:drives" not in ((home(p).get("tree") or {}).get("expanded") or []):
+                click(p, "drive:tree:toggle:h:drives")
+
         def side(p, who, role):
+            expand_drives(p)
             t = wait(lambda: (lambda t: t if D in " ".join(t.get("labels", [])) else None)((home(p).get("tree") or {}), ), 40) or (home(p).get("tree") or {})
             labels, notes = t.get("labels", []), t.get("notes", [])
             check("Shared drives" in labels, f"{who}: Shared drives heading in the side menu", labels[:8])
