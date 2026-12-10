@@ -29,6 +29,9 @@ mod audioface;
 mod batch;
 mod bigmove;
 mod bin;
+mod drives;
+#[cfg(test)]
+mod drives_tests;
 mod filepreview;
 mod filters;
 mod folder_upload;
@@ -178,10 +181,18 @@ enum View {
     /// I can open ("sheet", "doc", "slides", as in the Type chip), newest first, with a New button.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Kind(&'static str),
+    /// Card 303: the Shared drives page (every drive I'm in).
+    Drives,
+    /// Card 303: a folder in a shared drive: (drive id, path `+<id>/…`).
+    Drive(String, String),
+    /// Card 303: a shared drive's own Bin.
+    DriveBin(String),
 }
 
 enum Reply {
     Listed(Json),
+    /// `api/drives` (card 303); None = no shared drives on this server.
+    Drives(Option<Vec<drives::DriveInfo>>),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
@@ -292,6 +303,8 @@ pub struct Home {
     shared_folders: Vec<String>,
     /// What each folder in `shared_folders` was given to me as ("view", "edit"), from the share.
     shared_roles: HashMap<String, String>,
+    /// Shared drives I'm in (card 303); None until `api/drives` answers, or none on this server.
+    drives: Option<Vec<drives::DriveInfo>>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -754,9 +767,10 @@ impl Home {
         }
         self.loading = true;
         call(&self.store, &self.inbox, ctx, Method::Get, "api/files".into(), None, |b| Reply::Listed(serde_json::from_slice(&b).unwrap_or_default()));
-        if self.view == Some(View::Bin) {
+        if self.bin_view() {
             self.load_bin(ctx);
         }
+        self.load_drives(ctx);
         self.load_storage(ctx);
     }
 
@@ -933,7 +947,9 @@ impl Home {
     }
 
     fn load_bin(&mut self, ctx: &egui::Context) {
-        call(&self.store, &self.inbox, ctx, Method::Get, "api/bin".into(), None, |b| {
+        let q = self.bin_query();
+        let url = if q.is_empty() { "api/bin".to_string() } else { format!("api/bin?{q}") };
+        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
             Reply::Bin(
                 v.as_array()
@@ -1317,6 +1333,9 @@ impl Home {
             View::Shared(Some(p)) if self.shared_folders.contains(&p) => Some(View::Shared(None)),
             View::Shared(Some(p)) => Some(View::Shared(Some(parent_of(&p).to_string()))),
             View::Everyone(p) if !p.is_empty() => Some(View::Everyone(parent_of(&p).to_string())),
+            View::Drive(_, p) if !p.contains('/') => Some(View::Drives),
+            View::Drive(id, p) => Some(View::Drive(id, parent_of(&p).to_string())),
+            View::DriveBin(id) => Some(View::Drive(id.clone(), format!("+{id}"))),
             _ => None,
         }
     }
@@ -1463,7 +1482,7 @@ impl Home {
     /// folder missing from the list takes the role of the nearest listed folder above it.
     pub(super) fn view_only_here(&self) -> bool {
         let path = match self.view.as_ref() {
-            Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p,
+            Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) | Some(View::Drive(_, p)) => p,
             _ => return false,
         };
         let folders: Vec<(&str, &str)> = self.folders.iter().map(|f| (f.path.as_str(), f.role.as_str())).collect();
@@ -1481,7 +1500,7 @@ impl Home {
     /// Include subfolders is on for the open folder (and it has subfolders to include).
     pub(super) fn subfolders_on(&self) -> bool {
         match self.view.as_ref() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) => {
                 self.scope() == crate::foldertree::Scope::WithSubfolders && self.has_subfolders(p)
             }
             _ => false,
@@ -1543,6 +1562,7 @@ impl Home {
     /// The shown folder is one I can only look at (shared with me as a viewer).
     pub(super) fn view_only(&self) -> bool {
         matches!(self.view.as_ref(), Some(View::Shared(Some(p))) if self.folder(p).is_some_and(|f| !may_edit(&f.role)))
+            || self.shown_drive().is_some_and(|d| !d.editor_or_more())
     }
 
     /// The folder new things go into from here (None: nowhere here, e.g. Recent).
@@ -1551,6 +1571,7 @@ impl Home {
             // Card 116: a server folder given as "Can view" takes nothing new.
             View::Mine(p) => (!self.view_only_here()).then(|| p.clone()),
             View::Shared(Some(p)) => self.folder(p).filter(|f| may_edit(&f.role)).map(|_| p.clone()),
+            View::Drive(id, p) => self.drive_info(id).filter(|d| d.editor_or_more()).map(|_| p.clone()),
             View::Everyone(p) if !p.is_empty() && !self.view_only_here() => Some(p.clone()),
             _ => None,
         }
@@ -1631,10 +1652,10 @@ impl Home {
             return (folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) if self.scope_all => {
                 (Vec::new(), drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect())
             }
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => (
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) => (
                 drive_folders().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
                 drive_files().filter(|f| f.folder == p).cloned().collect(),
             ),
@@ -1661,7 +1682,7 @@ impl Home {
                 files.truncate(200);
                 return (Vec::new(), files);
             }
-            Some(View::Bin) | None => (Vec::new(), Vec::new()),
+            Some(View::Bin | View::Drives | View::DriveBin(_)) | None => (Vec::new(), Vec::new()),
         };
         self.sorted(folders, files)
     }
@@ -1856,6 +1877,18 @@ impl Home {
                     walk(&mut parts, &top, if label == "me" { "My files".into() } else { label }, &p, &View::Everyone);
                 }
             }
+            Some(View::Drives) => parts.push(("Shared drives".into(), Some(View::Drives))),
+            Some(View::Drive(id, p)) => {
+                parts.push(("Shared drives".into(), Some(View::Drives)));
+                let name = self.drive_info(&id).map_or_else(|| "Shared drive".to_string(), |d| d.name.clone());
+                walk(&mut parts, &format!("+{id}"), name, &p, &|x| View::Drive(id.clone(), x));
+            }
+            Some(View::DriveBin(id)) => {
+                parts.push(("Shared drives".into(), Some(View::Drives)));
+                let name = self.drive_info(&id).map_or_else(|| "Shared drive".to_string(), |d| d.name.clone());
+                parts.push((name, Some(View::Drive(id.clone(), format!("+{id}")))));
+                parts.push(("Bin".into(), None));
+            }
             Some(View::Sharing) => parts.push(("Sharing".into(), None)),
             Some(View::Recent) => parts.push(("Recent".into(), None)),
             Some(View::Starred) => parts.push(("Starred".into(), None)),
@@ -1948,6 +1981,7 @@ impl Home {
                     #[cfg(target_arch = "wasm32")]
                     self.notes_listed(ctx);
                 }
+                Reply::Drives(d) => self.drives = d,
                 Reply::Bin(b) => {
                     self.bin = b;
                     self.loading = false;

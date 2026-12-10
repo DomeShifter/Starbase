@@ -135,9 +135,16 @@ impl Home {
             self.filter_chips(ui);
         }
         ui.add_space(house::M);
-        if self.view == Some(View::Bin) && self.search.trim().is_empty() {
+        if self.bin_view() && self.search.trim().is_empty() {
             self.bin_ui(ui);
             return;
+        }
+        if self.view == Some(View::Drives) && self.search.trim().is_empty() {
+            self.drives_page_ui(ui);
+            return;
+        }
+        if matches!(self.view, Some(View::Drive(..))) && self.search.trim().is_empty() {
+            self.drive_bar_ui(ui);
         }
         if self.view == Some(View::Sharing) && self.search.trim().is_empty() {
             self.sharing_ui(ui);
@@ -155,7 +162,7 @@ impl Home {
         // wider cards are taller, which brought the bar back, so the cards jumped every frame.
         let fit = self.fit_grid(house::grid_width(ui));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
+            let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_)) | View::Drive(..)));
             if (folders.is_empty() && files.is_empty()) || (a_folder && self.unreachable_shown().is_some()) {
                 self.empty_page(ui, a_folder);
             } else {
@@ -537,7 +544,7 @@ impl Home {
         use starbase_design::ui::{HeadIcons, HeadItem, HeadSelection, RowAction, SectionHead};
         let icon = crate::icons::icon;
         let top = match self.view.as_ref() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if !searching => Some(p.clone()),
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) if !searching => Some(p.clone()),
             _ => None,
         };
         let mut left = Vec::new();
@@ -595,13 +602,13 @@ impl Home {
             let (full, short) = starbase_design::ui::section_head::count_words((fo.len() + fi.len()) as u64, None, kind_noun(kind));
             snap = serde_json::json!({ "count": full, "new": label });
             left.push(HeadItem::Count { longest: full.clone(), full, short });
-        } else if self.view == Some(View::Bin) && !searching {
+        } else if self.bin_view() && !searching {
             // Bin's own page items (card 250): its count line and Empty bin.
             let meta = house::bin_meta(self.bin.len());
             snap = serde_json::json!({ "count": meta });
             left.push(HeadItem::Count { full: meta.clone(), short: meta.clone(), longest: meta });
-            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() });
-        } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::Sharing | View::Storage)) {
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && self.bin_purge_allowed() });
+        } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::DriveBin(_) | View::Drives | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
             let (fo, fi) = self.contents();
             let n = (fo.len() + fi.len()) as u64;
@@ -680,8 +687,8 @@ impl Home {
         for (name, r) in &out.targets {
             house::target(&ctx, &format!("drive:head:{name}"), *r);
             let old = match name.as_str() {
-                "action" if self.view == Some(View::Bin) => "bin:empty".to_string(),
-                "count" if self.view == Some(View::Bin) => "bin:meta".to_string(),
+                "action" if self.bin_view() => "bin:empty".to_string(),
+                "count" if self.bin_view() => "bin:meta".to_string(),
                 "back" => "drive:nav:arrow_back".to_string(),
                 "forward" => "drive:nav:arrow_forward".to_string(),
                 "up" => "drive:nav:arrow_upward".to_string(),
@@ -747,7 +754,7 @@ impl Home {
         if let Some(v) = out.crumb.and_then(|i| crumbs.get(i)).and_then(|c| c.1.clone()) {
             self.navigate(v);
         }
-        if out.action && self.view == Some(View::Bin) {
+        if out.action && self.bin_view() && self.bin_purge_allowed() {
             self.confirm_purge = Some(None);
         }
         if out.switch {
@@ -818,7 +825,7 @@ impl Home {
             return None;
         }
         let top = match self.view.as_ref()? {
-            View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) => p,
+            View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p) => p,
             _ => return None,
         };
         sub_folder_line(top, &f.folder)
@@ -1509,7 +1516,7 @@ pub(in crate::home) fn loading_page(ui: &mut Ui, what: &str) {
 
 pub(super) fn folder_missing(view: &Option<View>, known: impl Fn(&str) -> bool) -> bool {
     match view {
-        Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p.contains('/') && !known(p),
+        Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) | Some(View::Drive(_, p)) => p.contains('/') && !known(p),
         _ => false,
     }
 }

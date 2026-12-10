@@ -1,0 +1,134 @@
+//! Card 303 slice 4 kittests: the Shared drives side-menu part, browsing a drive, its crumbs,
+//! the Viewer's greyed New and the drive Bin's buttons by role.
+
+use egui::vec2;
+
+use super::drives::{DRIVE_BIN_MANAGER_ONLY, DRIVE_VIEW_ONLY, DriveInfo};
+use super::*;
+
+fn drive(id: &str, name: &str, role: &str, members: u64) -> DriveInfo {
+    DriveInfo { id: id.into(), name: name.into(), role: role.into(), members }
+}
+
+/// Me with my own files, a folder Sam shared with me, and three drives (Manager, Viewer, Editor).
+fn with_drives() -> Home {
+    let mut h = Home { accounts: true, space: "me".into(), ..Default::default() };
+    for (p, role) in [
+        ("me", "owner"),
+        ("sam", "view"),
+        ("sam/Holiday", "view"),
+        ("+tp01", "owner"),
+        ("+tp01/Budgets", "owner"),
+        ("+al02", "view"),
+        ("+ks03", "edit"),
+    ] {
+        h.folders.push(FolderRow { path: p.into(), role: role.into(), ..Default::default() });
+    }
+    h.shared_folders = vec!["sam/Holiday".into()];
+    h.drives =
+        Some(vec![drive("al02", "Allotment society", "view", 9), drive("ks03", "Kids' school", "edit", 12), drive("tp01", "Team plans", "owner", 4)]);
+    h
+}
+
+fn menu(home: Home, size: egui::Vec2) -> egui_kittest::Harness<'static, Home> {
+    let mut h = egui_kittest::Harness::builder().with_size(size).build_ui_state(move |ui, h: &mut Home| h.left_ui(ui, size.y - 80.0), home);
+    h.run_steps(3);
+    h
+}
+
+fn tops(h: &egui_kittest::Harness<'_, Home>) -> Vec<String> {
+    let rows: Vec<String> = serde_json::from_value(h.state().ftree.snapshot()["rows"].clone()).unwrap_or_default();
+    rows.iter().filter_map(|id| h.state().ftree.node(id)).filter(|n| n.parent.is_none()).map(|n| n.name.clone()).collect()
+}
+
+#[test]
+fn kittest_card303_drives_section_sits_below_shared_with_me() {
+    let h = menu(with_drives(), vec2(1280.0, 800.0));
+    let t = tops(&h);
+    let shared = t.iter().position(|n| n == "Shared with me").expect("Shared with me");
+    let drives = t.iter().position(|n| n == "Shared drives").expect("Shared drives heading");
+    assert_eq!(drives, shared + 1, "Shared drives comes right below Shared with me: {t:?}");
+    let nodes = h.state().tree_nodes();
+    let names: Vec<&str> = nodes.iter().filter(|n| n.parent.as_deref() == Some(foldertree::sources::HEAD_DRIVES)).map(|n| n.name.as_str()).collect();
+    assert_eq!(names, ["Allotment society", "Kids' school", "Team plans"], "drives listed by name");
+    let team = nodes.iter().find(|n| n.id == "d:+tp01").expect("Team plans row");
+    assert_eq!(h.state().ftree.note(team).as_deref(), Some("Manager"), "the role shows on the row");
+    assert!(nodes.iter().any(|n| n.id == "d:+tp01/Budgets" && n.parent.as_deref() == Some("d:+tp01")), "folders inside a drive");
+}
+
+#[test]
+fn kittest_card303_drive_rows_open_the_drive() {
+    assert_eq!(sidebar::id_view("d:+tp01/Budgets"), Some(View::Drive("tp01".into(), "+tp01/Budgets".into())));
+    assert_eq!(sidebar::id_view("h:drives"), Some(View::Drives));
+    assert_eq!(sidebar::view_id(&View::Drive("tp01".into(), "+tp01".into())).as_deref(), Some("d:+tp01"));
+}
+
+#[test]
+fn kittest_card303_viewer_sees_new_greyed_with_its_reason() {
+    let mut home = with_drives();
+    home.view = Some(View::Drive("al02".into(), "+al02".into()));
+    let h = menu(home, vec2(1280.0, 800.0));
+    assert!(h.state().view_only(), "a Viewer's drive is view-only");
+    assert!(h.state().here().is_none(), "nothing new goes into a Viewer's drive");
+    let t = house::targets(&h.ctx);
+    assert!(t.get("drive:menu:new:reason").is_some(), "the reason shows under the greyed New");
+    let new = h.query_by_label("New").expect("New is drawn, never hidden");
+    assert!(new.is_disabled(), "a Viewer's New is greyed");
+    assert!(h.query_by_label(DRIVE_VIEW_ONLY).is_some(), "reason words: {DRIVE_VIEW_ONLY}");
+}
+
+#[test]
+fn kittest_card303_editor_new_is_live() {
+    let mut home = with_drives();
+    home.view = Some(View::Drive("ks03".into(), "+ks03".into()));
+    let h = menu(home, vec2(1280.0, 800.0));
+    assert!(!h.state().view_only());
+    assert_eq!(h.state().here().as_deref(), Some("+ks03"));
+}
+
+fn bin_page(mut home: Home, id: &str) -> egui_kittest::Harness<'static, Home> {
+    home.view = Some(View::DriveBin(id.into()));
+    home.bin = vec![BinRow { name: "trip.pdf".into(), original: format!("+{id}/Trips/trip.pdf"), deleted: 0, folder: false }];
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.bin_ui(ui), home);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn kittest_card303_editor_bin_restores_but_cannot_delete_for_good() {
+    let h = bin_page(with_drives(), "ks03");
+    assert!(!h.state().bin_purge_allowed(), "Editor: Delete forever and Empty bin are greyed");
+    let t = house::targets(&h.ctx);
+    assert!(t.get("bin:restore:trip.pdf").is_some(), "Restore is there");
+    assert!(t.get("bin:purge:trip.pdf").is_some(), "Delete forever is drawn, greyed, never hidden");
+    assert!(h.query_by_label(DRIVE_BIN_MANAGER_ONLY).is_some(), "the reason shows");
+    assert_eq!(h.state().bin_query(), "drive=ks03");
+}
+
+#[test]
+fn kittest_card303_manager_bin_has_all_three() {
+    let h = bin_page(with_drives(), "tp01");
+    assert!(h.state().bin_purge_allowed(), "Manager: Delete forever and Empty bin work");
+    let t = house::targets(&h.ctx);
+    assert!(t.get("bin:restore:trip.pdf").is_some() && t.get("bin:purge:trip.pdf").is_some());
+    assert!(h.query_by_label(DRIVE_BIN_MANAGER_ONLY).is_none(), "no reason line for a Manager");
+}
+
+#[test]
+fn kittest_card303_drawer_640_lists_the_drives() {
+    let h = menu(with_drives(), vec2(640.0, 800.0));
+    let t = tops(&h);
+    assert!(t.iter().any(|n| n == "Shared drives"), "{t:?}");
+}
+
+#[test]
+fn kittest_card303_crumbs_show_the_drive_name() {
+    let mut home = with_drives();
+    home.view = Some(View::Drive("tp01".into(), "+tp01/Budgets".into()));
+    let words: Vec<String> = home.title().into_iter().map(|p| p.0).collect();
+    assert_eq!(words, ["Shared drives", "Team plans", "Budgets"]);
+    assert_eq!(home.up_view(), Some(View::Drive("tp01".into(), "+tp01".into())));
+    home.view = Some(View::DriveBin("tp01".into()));
+    let words: Vec<String> = home.title().into_iter().map(|p| p.0).collect();
+    assert_eq!(words, ["Shared drives", "Team plans", "Bin"]);
+}

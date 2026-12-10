@@ -19,6 +19,9 @@ impl Home {
             Some(View::Storage) => json!("storage"),
             Some(View::Everyone(p)) => json!({ "everyone": p }),
             Some(View::Kind(k)) => json!({ "kind": k }),
+            Some(View::Drives) => json!("drives"),
+            Some(View::Drive(id, p)) => json!({ "drive": id, "path": p }),
+            Some(View::DriveBin(id)) => json!({ "drive_bin": id }),
             None => Json::Null,
         };
         // The app selector's other-apps panel (card 68): its icons are targets "apps:<slug>".
@@ -77,6 +80,7 @@ impl Home {
             // Drive's left list has the "Locked" entry (target "drive:locked").
             "lockedEntry": LOCKED_PHOTOS_VISIBLE && self.photos_available(),
             "view": view,
+            "shared_drives": self.drives_state(),
             // The breadcrumb words above the files, in order (card 170: the folder root is "My files").
             "crumbs": self.title().into_iter().map(|(l, _)| l).collect::<Vec<_>>(),
             // Card 133: the extra folders on the left, how many folder reads were asked, and

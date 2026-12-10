@@ -60,6 +60,10 @@ impl Home {
             // A folder I can only view (shared with me, or a "Can view" server folder): New is
             // greyed with the reason on hover (card 170 mockup frame 11).
             let r = ui.add_enabled_ui(false, drive_new_button).inner;
+            if self.shown_drive().is_some() {
+                let n = ui.label(RichText::new(super::drives::DRIVE_VIEW_ONLY).color(theme::text_dim()).size(12.0));
+                house::target(ui.ctx(), "drive:menu:new:reason", n.rect);
+            }
             r.on_disabled_hover_text(super::VIEW_ONLY);
             return;
         }
@@ -111,6 +115,10 @@ impl Home {
         if view_only {
             let r = ui.add_enabled_ui(false, |ui| house::side_top_button(ui, "photos:menu:upload", "upload", "Upload")).inner;
             house::target(ui.ctx(), "photos:new", r.rect);
+            if self.shown_drive().is_some() {
+                let n = ui.label(RichText::new(super::drives::DRIVE_VIEW_ONLY).color(theme::text_dim()).size(12.0));
+                house::target(ui.ctx(), "drive:menu:new:reason", n.rect);
+            }
             r.on_disabled_hover_text(super::VIEW_ONLY);
             return;
         }
@@ -336,7 +344,11 @@ impl Home {
     /// The shown folder, when it is a server folder that could not be read (card 170 frame 7).
     pub(super) fn unreachable_shown(&self) -> Option<String> {
         match self.view.as_ref() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.shown_state().1 == foldertree::Load::Failed => Some(p.clone()),
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p))
+                if self.shown_state().1 == foldertree::Load::Failed =>
+            {
+                Some(p.clone())
+            }
             _ => None,
         }
     }
@@ -344,7 +356,7 @@ impl Home {
     /// The shown folder's access and load, for Share and the switch.
     pub(super) fn shown_state(&self) -> (foldertree::Access, foldertree::Load) {
         let p = match self.view.as_ref() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => p.as_str(),
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) => p.as_str(),
             _ => return (foldertree::Access::OnlyYou, foldertree::Load::Ready),
         };
         // The same words as the folder's row: a share given to me as "Can view" turns Share off.
@@ -472,7 +484,7 @@ impl Home {
             shared,
             // The heading counts what its page lists: shared folders (added ones too) and single files.
             shared_extra: (self.shared_folders.len() - shared_len) as u64 + self.shared_files.len() as u64,
-            drives: None,
+            drives: self.drive_nodes(&folder_node),
             spaces,
             me: &self.space,
             admin: self.admin,
@@ -531,6 +543,8 @@ pub(super) fn view_id(v: &View) -> Option<String> {
         View::Mine(p) => Some(format!("m:{p}")),
         View::Shared(Some(p)) => Some(format!("s:{p}")),
         View::Shared(None) => Some(foldertree::sources::HEAD_SHARED.into()),
+        View::Drives => Some(foldertree::sources::HEAD_DRIVES.into()),
+        View::Drive(_, p) => Some(format!("d:{p}")),
         View::Everyone(p) if p.is_empty() => Some("e:".into()),
         View::Everyone(p) => Some(format!("e:{p}")),
         _ => None,
@@ -543,6 +557,7 @@ pub(super) fn tree_path(id: &str) -> Option<String> {
     match id_view(id)? {
         View::Mine(p) => Some(p),
         View::Shared(Some(p)) | View::Everyone(p) if !p.is_empty() => Some(p),
+        View::Drive(_, p) if p.contains('/') => Some(p),
         _ => None,
     }
 }
@@ -554,6 +569,8 @@ pub(super) fn id_view(id: &str) -> Option<View> {
     match pre {
         // The Shared with me heading opens the page of everything shared with me.
         "h" if p == "shared" => Some(View::Shared(None)),
+        "h" if p == "drives" => Some(View::Drives),
+        "d" => Some(View::Drive(drives::drive_id_of(&p)?.to_string(), p)),
         "m" | "x" => Some(View::Mine(p)),
         "s" => Some(View::Shared(Some(p))),
         "e" => Some(View::Everyone(p)),
