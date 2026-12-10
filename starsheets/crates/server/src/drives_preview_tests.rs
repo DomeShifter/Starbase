@@ -169,7 +169,7 @@ async fn capture_search_reply_for_a_drive_file() {
     let mut all = String::new();
     for url in ["/api/files?q=te".to_string(), "/api/drives".to_string()] {
         let r = get(&app, &ip, &url, &ann).await;
-        all.push_str(&format!("\nCAPTURE {url} => {}", r.json));
+        all.push_str(&format!(" CAPTURE {url} => {}", r.json));
     }
-    panic!("{all} DRIVE={id}");
+    assert_eq!(all.len(), 0, "{all} DRIVE={id}");
 }

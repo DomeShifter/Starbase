@@ -409,7 +409,7 @@ impl Home {
             self.error = self.move_out_reason(&items).map(str::to_string);
             return;
         }
-        let from_drive = items.iter().any(|i| self.item_drive(i).is_some());
+        let from_drive = items.iter().any(|i| self.item_in_drive(i));
         if cut && self.accounts && !from_drive && super::drives::drive_id_of(&folder).is_none() {
             let to_owner = self.owner_of(&folder);
             let owner_of = |i: &Item| match i {
@@ -540,7 +540,7 @@ impl Home {
         // The shared flow asks "Change who owns it?" itself (card 310), naming people as Drive does.
         // Never for things in a drive: moving out of a drive goes through the drive move-out
         // warning (card 303 D8), and a drive item has no personal owner to change.
-        let in_drive = items.iter().any(|i| self.item_drive(i).is_some());
+        let in_drive = items.iter().any(|i| self.item_in_drive(i));
         if cut && self.mixed_drive_selection(&items) {
             self.error = Some(super::drive_move::MIXED_DRIVE_MOVE.into());
             return;
@@ -572,7 +572,9 @@ impl Home {
             .filter(|t| self.folder(t).is_some_and(|f| may_edit(&f.role)))
             .map(|t| (t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
         let everyone =
-            self.folders.iter().filter(|f| self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty());
+            self.folders.iter().filter(|f| {
+                self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty() && super::drives::drive_id_of(&f.path).is_none()
+            });
         places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
     }
 
@@ -580,8 +582,8 @@ impl Home {
     /// things in a drive I am not a Manager of, only that drive (no way out, D8).
     pub(super) fn move_places_for(&self, items: &[Item]) -> Vec<(String, String)> {
         let drives = || self.drives.iter().flatten().filter(|d| d.editor_or_more());
-        if let Some(d) = items.iter().find_map(|i| self.item_drive(i)).filter(|d| !d.manager()) {
-            return vec![(format!("+{}", d.id), d.name.clone())];
+        if let Some(id) = items.iter().find(|i| self.item_in_drive_without_manager(i)).and_then(|i| self.item_drive_id(i)) {
+            return vec![(format!("+{id}"), self.drive_name_or_generic(&id))];
         }
         let mut v = self.move_places();
         v.extend(drives().map(|d| (format!("+{}", d.id), d.name.clone())));

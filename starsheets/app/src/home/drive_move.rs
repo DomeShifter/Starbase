@@ -123,25 +123,48 @@ pub(super) fn build_ask(what: &str, many: bool, drive_name: &str, members: usize
 pub(super) const MIXED_DRIVE_MOVE: &str = "Move items from a shared drive separately from your other files";
 
 impl Home {
-    /// Whether `items` hold BOTH things in a shared drive and things outside one.
+    /// Whether `items` hold BOTH things in a shared drive and things outside one. Decided by the
+    /// path alone (a "+<id>" first segment, the server's own rule), never by the drive list.
     pub(super) fn mixed_drive_selection(&self, items: &[Item]) -> bool {
-        let n = items.iter().filter(|i| self.item_drive(i).is_some()).count();
+        let n = items.iter().filter(|i| self.item_in_drive(i)).count();
         n > 0 && n < items.len()
     }
 
-    /// The drive (and my role in it) that holds `item`, if any.
+    /// The drive id in `item`'s path (None: not in a drive). Needs no drive list, so a search
+    /// result or a drive made a moment ago is still seen as a drive item (card 303 S6 round 3).
+    pub(super) fn item_drive_id(&self, item: &Item) -> Option<String> {
+        self.item_path(item).and_then(|p| drive_id_of(&p).map(str::to_string))
+    }
+
+    pub(super) fn item_in_drive(&self, item: &Item) -> bool {
+        self.item_drive_id(item).is_some()
+    }
+
+    /// The drive (and my role in it) that holds `item`, when the drive list knows it.
     pub(super) fn item_drive(&self, item: &Item) -> Option<&drives::DriveInfo> {
-        self.item_path(item).and_then(|p| drive_id_of(&p).and_then(|id| self.drive_info(id)))
+        self.item_drive_id(item).and_then(|id| self.drive_info(&id))
+    }
+
+    /// Whether `item` is in a drive where I am NOT known to be a Manager: an unknown drive (list
+    /// not loaded, or not up to date) counts as no Manager, so nothing leaves it (fail closed).
+    pub(super) fn item_in_drive_without_manager(&self, item: &Item) -> bool {
+        self.item_drive_id(item).is_some_and(|id| !self.drive_info(&id).is_some_and(|d| d.manager()))
+    }
+
+    /// The drive's name for a sentence: its own name, or "a shared drive" when not known.
+    pub(super) fn drive_name_or_generic(&self, id: &str) -> String {
+        self.drive_info(id).map_or_else(|| "a shared drive".to_string(), |d| d.name.clone())
     }
 
     /// Why moving these items out of their drive is greyed (None: allowed or not in a drive).
     pub(super) fn move_out_reason(&self, items: &[Item]) -> Option<&'static str> {
-        items.iter().any(|i| self.item_drive(i).is_some_and(|d| !d.manager())).then_some(MOVE_OUT_MANAGER_ONLY)
+        items.iter().any(|i| self.item_in_drive_without_manager(i)).then_some(MOVE_OUT_MANAGER_ONLY)
     }
 
-    /// Whether a move of `items` into `folder` leaves a drive an Editor or Viewer is in.
+    /// Whether a move of `items` into `folder` leaves a drive an Editor, a Viewer (or someone the
+    /// drive list doesn't know) is in.
     pub(super) fn leaves_drive_unallowed(&self, items: &[Item], folder: &str) -> bool {
-        items.iter().any(|i| self.item_drive(i).is_some_and(|d| !d.manager() && drive_id_of(folder) != Some(d.id.as_str())))
+        items.iter().any(|i| self.item_in_drive_without_manager(i) && self.item_drive_id(i).as_deref() != drive_id_of(folder))
     }
 
     /// The first step of every move into a drive: ask the server who has the items and who the
@@ -193,13 +216,14 @@ impl Home {
     /// A move OUT of a drive into somewhere that is not that drive (Managers only; D8): the
     /// members lose access and the item becomes the mover's. Asks first; false = not a move out.
     fn start_move_out(&mut self, items: &[Item], folder: &str) -> bool {
-        let Some(from) = items.iter().find_map(|i| self.item_drive(i).filter(|d| drive_id_of(folder) != Some(d.id.as_str())).cloned()) else {
+        let Some(from_id) = items.iter().find_map(|i| self.item_drive_id(i).filter(|id| drive_id_of(folder) != Some(id.as_str()))) else {
             return false;
         };
-        if from.members == 0 {
+        // A drive the list doesn't know has no member count to warn with: nothing moves.
+        let Some(from) = self.drive_info(&from_id).cloned().filter(|d| d.members > 0) else {
             self.error = Some("Couldn't check who is in the drive, so nothing was moved. Try again.".into());
             return true;
-        }
+        };
         let what = if items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&items[0])) } else { format!("{} items", items.len()) };
         let (n, drive) = (from.members, from.name.clone());
         let ask = DriveMoveAsk {
