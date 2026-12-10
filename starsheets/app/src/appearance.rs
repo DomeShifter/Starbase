@@ -123,9 +123,15 @@ mod tests {
         let mut h =
             Harness::builder().with_size(egui::vec2(560.0, 900.0)).build_ui_state(|ui, out: &mut Vec<Out>| out.push(super::ui(ui)), Vec::new());
         h.run();
-        // "Reset" alone is both the section heading and part of the button: ask for the heading exactly.
+        // A word can name more than one node (the switch row and its own switch, the "Reset" heading and the
+        // button): the top of a thing is the highest of the nodes that carry the word. "Reset" alone must be the
+        // heading exactly (the button's own label only contains it).
         let y = |h: &Harness<'_, Vec<Out>>, w: &str| {
-            if w == "Reset" { h.get_by_label("Reset").rect().top() } else { h.get_by_label_contains(w).rect().top() }
+            if w == "Reset" {
+                h.get_by_label("Reset").rect().top()
+            } else {
+                h.get_all_by_label_contains(w).map(|n| n.rect().top()).fold(f32::INFINITY, f32::min)
+            }
         };
         let order = [
             "Colour scheme",
