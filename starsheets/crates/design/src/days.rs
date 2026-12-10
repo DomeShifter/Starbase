@@ -47,6 +47,21 @@ pub fn iso(n: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// Days a Bin item has left of its 30, from the server's `binned` stamp (`YYYY-MM-DD...`). An item
+/// with no readable stamp (binned in this tab, not yet read back) shows a full 30. Shared by the
+/// Kanban Bin and the Notes Bin (card 148).
+pub fn bin_days_left(binned: Option<&str>, today: i64) -> i64 {
+    let Some(b) = binned.filter(|b| b.len() >= 10) else { return 30 };
+    let n = |r: std::ops::Range<usize>| b.get(r).and_then(|t| t.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d)) = (n(0..4), n(5..7), n(8..10)) else { return 30 };
+    (30 - (today - day(y, m, d))).clamp(0, 30)
+}
+
+/// "1 day left" / "12 days left": the words under every Bin item.
+pub fn days_left_words(days: i64) -> String {
+    if days == 1 { "1 day left".to_string() } else { format!("{days} days left") }
+}
+
 fn valid(y: i64, m: i64, d: i64) -> Option<i64> {
     if !(1900..=9999).contains(&y) || !(1..=12).contains(&m) || d < 1 {
         return None;

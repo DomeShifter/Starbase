@@ -79,7 +79,19 @@ impl LGroup {
     pub fn keep_body(&self, etag: &str) -> Option<Json> {
         let keep = self.best_id()?;
         let bins = self.bin_ids();
-        (!bins.is_empty()).then(|| kd::keep_body(&keep, &bins, etag, &self.choose))
+        let mut body = (!bins.is_empty()).then(|| kd::keep_body(&keep, &bins, etag, &self.choose))?;
+        // Ticked by the person although the server left it (e.g. taken a moment apart, card 320):
+        // the server bins such a picture only when it is named here.
+        let chosen: Vec<String> = self
+            .pics
+            .iter()
+            .filter(|p| p.ticked && !p.best && p.can_bin && p.why_not.is_some())
+            .flat_map(|p| std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()))
+            .collect();
+        if !chosen.is_empty() {
+            body["chosen"] = serde_json::json!(chosen);
+        }
+        Some(body)
     }
     /// Files "Keep best, bin N" moves to the bin: ticked pictures and their exact copies.
     pub fn bin_ids(&self) -> Vec<String> {

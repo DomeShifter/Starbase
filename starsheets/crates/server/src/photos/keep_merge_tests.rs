@@ -396,7 +396,7 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
     service(&app.store).unwrap().with_db(|ix| {
         ix.conn()
             .execute(
-                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, 'saved', 0)",
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, 'saved', 0)",
                 rusqlite::params![ka, kb],
             )
             .unwrap();
