@@ -1967,7 +1967,7 @@ impl Home {
                         self.photos.list(ctx, &self.store, &f);
                     }
                 }
-                Reply::Made(token, made) => self.new_made(&token, made),
+                Reply::Made(token, made) => self.new_made(ctx, &token, made),
                 Reply::MoveNewFolder(path) => {
                     self.refresh(ctx);
                     if !path.is_empty() {
