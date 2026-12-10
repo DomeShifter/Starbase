@@ -543,7 +543,7 @@ impl Home {
                 house::note(ui, "Only a Manager can add people, change roles or remove members.");
                 ui.add_space(house::S);
                 if !loaded {
-                    house::note(ui, "Loading the members");
+                    starbase_design::ui::loading_line(ui, crate::theme::look());
                 }
                 for (n, u, r) in &list {
                     ui.horizontal(|ui| {
