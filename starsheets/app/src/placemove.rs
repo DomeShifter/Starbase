@@ -606,7 +606,10 @@ mod tests {
             h.run();
             assert!(take_requests().iter().all(|n| !matches!(n, Net::Move { .. })), "no move request before the answer");
             assert!(h.query_by_label_contains("Change who owns it?").is_some(), "the owner question shows");
-            assert!(test_state()["owner_ask"].as_str().is_some_and(|q| q.contains("Bob Smith") && !q.contains("bob")), "names the display name, not the username");
+            assert!(
+                test_state()["owner_ask"].as_str().is_some_and(|q| q.contains("Bob Smith") && !q.contains("bob")),
+                "names the display name, not the username"
+            );
             press(&mut h, target(&t, answer).center());
             h.run();
             let moves: Vec<Net> = take_requests().into_iter().filter(|n| matches!(n, Net::Move { .. })).collect();
