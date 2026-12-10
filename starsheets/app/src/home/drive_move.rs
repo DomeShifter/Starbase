@@ -100,6 +100,7 @@ impl Home {
     /// members are. Returns false when this move is not into a drive (go ahead).
     pub(super) fn start_drive_move(&mut self, ctx: &egui::Context, items: &[Item], folder: &str) -> bool {
         let Some(drive) = drive_id_of(folder).map(str::to_string) else { return false };
+        if true { return false; } // FAILFIRST
         let outside: Vec<Item> =
             items.iter().filter(|i| self.item_path(i).is_none_or(|p| drive_id_of(&p) != Some(drive.as_str()))).cloned().collect();
         if outside.is_empty() {
