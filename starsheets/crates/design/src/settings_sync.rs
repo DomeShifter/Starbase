@@ -205,6 +205,34 @@ pub fn tick(base: &str, focused: bool) {
     let _ = (base, focused);
 }
 
+/// Test hook support (`?test` pages only): `settings:set` `{name, value}` chooses a setting as
+/// the person signed in here would. `None` = not a settings command.
+pub fn test_run(id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id != "settings:set" {
+        return None;
+    }
+    let Some(name) = params["name"].as_str() else { return Some(Err("settings:set needs `name`".into())) };
+    Some(set(name, params["value"].clone()).map(|()| json!({ "set": name })))
+}
+
+/// Test hook support: adds `settings` (who this copy belongs to, the value in use for each name,
+/// the names still waiting to be saved) to a snapshot object.
+pub fn test_state(snapshot: &mut Value) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let s = web::with(|l| {
+            let names = ["scheme", "compact"];
+            let values: Map<String, Value> = names.iter().filter_map(|n| l.get(n).map(|v| (n.to_string(), v))).collect();
+            json!({ "owner": l.owner(), "values": values, "pending": l.pending() })
+        });
+        if let Some(o) = snapshot.as_object_mut() {
+            o.insert("settings".into(), s.unwrap_or(Value::Null));
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = snapshot;
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
     use super::{CACHE_KEY, Local};

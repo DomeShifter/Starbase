@@ -145,3 +145,14 @@ fn the_copy_belongs_to_one_person_only() {
         assert_eq!(Local::from_cache(Some(bad), "ann"), Local::new("ann"), "{bad}");
     }
 }
+
+#[test]
+fn the_test_hook_only_answers_its_own_command_and_checks_its_input() {
+    assert!(super::test_run("home:open", &json!({})).is_none());
+    assert!(super::test_run("settings:set", &json!({"value": "dark"})).unwrap().is_err(), "needs a name");
+    // Natively nobody is signed in, so a choice is refused rather than silently kept.
+    assert!(super::test_run("settings:set", &json!({"name": "scheme", "value": "dark"})).unwrap().is_err());
+    let mut snap = json!({"screen": "home"});
+    super::test_state(&mut snap);
+    assert_eq!(snap, json!({"screen": "home"}));
+}
