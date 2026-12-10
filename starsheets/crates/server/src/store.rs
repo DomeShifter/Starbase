@@ -852,6 +852,12 @@ fn read_failed(path: &Path) -> bool {
     READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
 }
 
+/// Tests: the next read of `path` (on this thread) fails once, as a network share blip does.
+#[cfg(test)]
+pub(crate) fn fail_next_read(path: &Path) {
+    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.to_path_buf()));
+}
+
 /// `fs::read`, with the test hook above.
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(test)]
@@ -1244,6 +1250,17 @@ impl Store {
 
     pub fn load_json(&self, path: &Path) -> Map<String, Value> {
         self.load_full(path).map
+    }
+
+    /// [`Self::load_json`] for a read-change-write: a read that fails (anything but "missing") or a
+    /// file refused as damaged with journals beside it is an error, never an empty map, so the
+    /// caller writes nothing over it (card 142 slice 0 review).
+    pub(crate) fn try_load_json(&self, path: &Path) -> io::Result<Map<String, Value>> {
+        let loaded = self.load_full(path);
+        if loaded.refused {
+            return Err(io::Error::other(format!("{} could not be read; not writing over it", path.display())));
+        }
+        Ok(loaded.map)
     }
 
     /// Reads a map file and replays the journal lines added since it was last written whole

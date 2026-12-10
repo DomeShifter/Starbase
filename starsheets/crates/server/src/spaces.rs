@@ -132,7 +132,8 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
         let path = prefs_path(store, username);
         let lock = person_lock(&path);
         let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = fs::remove_file(path);
+        let _ = fs::remove_file(&path);
+        RETIRED.lock().unwrap_or_else(|e| e.into_inner()).insert(path);
     }
     crate::words::forget(store, username);
     let owner = sharing::server_owner(store);
@@ -243,6 +244,9 @@ pub(crate) fn prefs(store: &Store, username: &str) -> Map<String, Value> {
     store.load_json(&prefs_path(store, username))
 }
 
+/// Person files whose account was removed ([`retire`]): no late save may bring one back.
+static RETIRED: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
 /// One lock per person's file (keyed by its path, so separate stores never share one).
 fn person_lock(path: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<()>> {
     static LOCKS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>> =
@@ -267,16 +271,36 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
     let path = prefs_path(store, username);
     let lock = person_lock(&path);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    if let Ok(bytes) = fs::read(&path)
-        && !bytes.is_empty()
-        && !matches!(serde_json::from_slice::<Value>(&bytes), Ok(Value::Object(_)))
-    {
+    // A late save for an account removed since (a file opened just before): nothing comes back.
+    if RETIRED.lock().unwrap_or_else(|e| e.into_inner()).contains(&path) {
+        if !crate::auth::users(store).iter().any(|u| u.username == username) {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{username}'s account was removed; nothing saved")));
+        }
+        // A new account with the same name: it starts from an empty file.
+        RETIRED.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+    }
+    // Only "missing" means empty. Any other read error (a network share blip, EIO) stops here,
+    // before `change` runs, so the change is never applied to an empty map and saved over the
+    // stars and colours (card 142 slice 0 review, blocker 1).
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    if !bytes.is_empty() && !matches!(serde_json::from_slice::<Value>(&bytes), Ok(Value::Object(_))) {
         // Damaged (by hand or a disk fault; a save never leaves it so): kept aside, never lost.
-        let bad = std::path::PathBuf::from(format!("{}.bad", path.display()));
+        // Each damaged copy gets its own name, so an earlier one is never overwritten.
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        let mut bad = std::path::PathBuf::from(format!("{}.bad-{stamp}", path.display()));
+        let mut n = 1;
+        while fs::symlink_metadata(&bad).is_ok() {
+            n += 1;
+            bad = std::path::PathBuf::from(format!("{}.bad-{stamp}-{n}", path.display()));
+        }
         eprintln!("{} is damaged: kept as {} and started again.", path.display(), bad.display());
         fs::rename(&path, &bad)?;
     }
-    let mut p = store.load_json(&path);
+    let mut p = store.try_load_json(&path)?;
     let before = p.clone();
     let out = change(&mut p)?;
     if p != before {
@@ -717,8 +741,80 @@ mod tests {
         // A file damaged some other way (by hand, a disk fault) is kept aside, never silently lost.
         fs::write(&path, b"{\"starred\": [\"f:a\"").unwrap();
         set_star(&s, &ann, "f:c", true).unwrap();
-        assert_eq!(fs::read(format!("{}.bad", path.display())).unwrap(), b"{\"starred\": [\"f:a\"", "the damaged copy is kept as .bad");
         assert_eq!(starred(&s, &ann), vec!["f:c".to_string()], "saving works again after the damage");
+        // Damaged again: the second copy gets its own name; the first is never overwritten.
+        fs::write(&path, b"{\"starred\": [\"f:z\"").unwrap();
+        set_star(&s, &ann, "f:d", true).unwrap();
+        let mut bads: Vec<Vec<u8>> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("ann.json.bad"))
+            .map(|e| fs::read(e.path()).unwrap())
+            .collect();
+        bads.sort();
+        assert_eq!(bads, vec![b"{\"starred\": [\"f:a\"".to_vec(), b"{\"starred\": [\"f:z\"".to_vec()], "both damaged copies are kept");
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
+    /// Review blocker 1: a read that fails (not "missing") saves nothing and says so; before, the
+    /// change went onto an empty map and was saved over the stars and colours.
+    #[test]
+    fn a_read_error_saves_nothing_and_returns_an_error() {
+        let s = store();
+        let ann = person("ann");
+        set_star(&s, &ann, "f:a", true).unwrap();
+        set_colour(&s, &ann, "d1", "#00ff00").unwrap();
+        let path = prefs_path(&s, "ann");
+        let was = fs::read(&path).unwrap();
+        crate::store::fail_next_read(&path);
+        assert!(set_star(&s, &ann, "f:b", true).is_err(), "a failed read is an error, not an empty file");
+        assert_eq!(fs::read(&path).unwrap(), was, "the file is untouched after a failed read");
+        // A read that fails outright (here: a folder where the file should be) stops it too.
+        let aside = s.root.join("ann.json.aside");
+        fs::rename(&path, &aside).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        assert!(set_star(&s, &ann, "f:b", true).is_err(), "an unreadable file is an error");
+        assert!(path.is_dir(), "nothing was written over it");
+        fs::remove_dir(&path).unwrap();
+        fs::rename(&aside, &path).unwrap();
+        assert_eq!(starred(&s, &ann), vec!["f:a".to_string()]);
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
+    /// Opening a file (every open writes "opened") during a read error keeps stars and colours.
+    #[test]
+    fn a_file_opened_during_a_read_error_keeps_stars_and_colours() {
+        let s = store();
+        let ann = person("ann");
+        set_star(&s, &ann, "f:a", true).unwrap();
+        set_colour(&s, &ann, "d1", "#00ff00").unwrap();
+        note_opened(&s, &ann, "f:a").unwrap();
+        crate::store::fail_next_read(&prefs_path(&s, "ann"));
+        assert!(note_opened(&s, &ann, "f:b").is_err(), "the open is not recorded over a failed read");
+        let after: Value = serde_json::from_slice(&fs::read(prefs_path(&s, "ann")).unwrap()).unwrap();
+        assert_eq!(after["starred"], json!(["f:a"]), "the stars survive a read error during an open");
+        assert_eq!(after["colours"], json!({"d1": "#00FF00"}), "the colours survive a read error during an open");
+        note_opened(&s, &ann, "f:b").unwrap();
+        assert_eq!(starred(&s, &ann), vec!["f:a".to_string()], "the next open works and keeps them");
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
+    /// Review low 4: a late save for a removed account brings nothing back; a new account with
+    /// the same name saves normally.
+    #[test]
+    fn a_late_save_after_the_account_is_removed_writes_nothing() {
+        let s = store();
+        auth::add_hashed(&s, "boss", "Boss", String::new()).unwrap();
+        let ann = auth::add_hashed(&s, "ann", "Ann", String::new()).unwrap();
+        set_star(&s, &ann, "f:a", true).unwrap();
+        auth::remove(&s, "ann").unwrap();
+        retire(&s, "ann").unwrap();
+        assert!(note_opened(&s, &ann, "f:a").is_err(), "a late open for a removed account is refused");
+        assert!(!prefs_path(&s, "ann").exists(), "no file comes back for a removed account");
+        let ann = auth::add_hashed(&s, "ann", "New Ann", String::new()).unwrap();
+        assert!(starred(&s, &ann).is_empty(), "the new account starts empty");
+        set_star(&s, &ann, "f:n", true).unwrap();
+        assert_eq!(starred(&s, &ann), vec!["f:n".to_string()], "the new account saves normally");
         let _ = fs::remove_dir_all(&s.root);
     }
 
