@@ -36,6 +36,8 @@ def loc(pg):
 
 def targets(p, hook=None):
     h = "window." + hook if hook else "(window.starsheets||window.stardocs||window.starslides)"
+    # 10 Dec: right after Create the page is still loading the new app, so the hook can be undefined for a moment.
+    p.wait_for_function(f"() => !!({h})", timeout=60000)
     got = json.loads(p.evaluate(f"async () => {{ const h = {h}; return await h.wait(h.state()); }}"))
     return (got.get("ok") or {}).get("targets") or {}
 
