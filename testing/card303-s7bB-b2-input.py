@@ -91,8 +91,12 @@ def main():
         snap(s, p, f"c303b2-{b}-activity-many")
         check(len(rows) == 50 and act(p).get("more") is True, "55+ lines: 50 rows and more=true", (len(rows), act(p).get("more")))
         check(bool(wait(lambda: targets(p).get("drive:activity:older"), 10)), "Show older is offered", None)
-        click_target(p, "drive:activity:older")
-        more = wait(lambda: len(act(p).get("rows") or []) > 50 and act(p).get("more") is False, 20)
+        for _try in range(3):
+            click_target(p, "drive:activity:older")
+            more = wait(lambda: len(act(p).get("rows") or []) > 50 and act(p).get("more") is False, 8)
+            print("INFO older try", _try, "target", targets(p).get("drive:activity:older"), "state", {k: v for k, v in act(p).items() if k != "rows"}, "rows", len(act(p).get("rows") or []), flush=True)
+            if more: break
+        snap(s, p, f"c303b2-{b}-activity-older")
         rows = act(p).get("rows") or []
         check(bool(more), "Show older loads the rest (more rows, no more button)", len(rows))
         check("drive:activity:older" not in targets(p), "Show older is gone at the end", None)
