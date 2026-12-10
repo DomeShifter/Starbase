@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Real-input check, card 321: a row only grows when its wrapped text really does not fit.
-Types 'KLEVV CRAS C925 / C925G' into A1 (Wrap on), sets column A to 170 px (the text is 163.7 px wide
-in the cell font, so it fits with spare room) and expects the row to keep the default height;
+Types 'KLEVV CRAS C925 / C925G' into A1 (Wrap on), sets column A to 190 px (the 11 pt text is 180.1 px wide,
+so it fits with ~4 px to spare) and expects the row to keep the default height;
 then 150 px (too narrow) must give a taller row. Smoke: click, type, wheel-scroll each take effect.
     card321-wrap-fit-input.py --testn 42     (Chromium; shots in ./shots)
 """
@@ -11,6 +11,8 @@ sys.path.insert(0, os.environ.get("STARBASE_UI_DIR", os.path.expanduser("~/.clau
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
+# 11 pt (the new-sheet default): the text is 12.28 em = 180.1 px wide; plus 5 px of padding and ~4 px to spare.
+FIT = 190
 TEXT = "KLEVV CRAS C925 / C925G"
 
 
@@ -33,7 +35,7 @@ def run(testn):
                 ok = c0.get("input") == TEXT
                 print(f"{'PASS' if ok else 'FAIL'} [{br}] typed A1 input={c0.get('input')!r}", flush=True); fails += not ok
                 # Wrap on and the widths go through the page's command hook, as the ribbon does.
-                for width, want_tall in ((170, False), (150, True)):
+                for width, want_tall in ((FIT, False), (150, True)):
                     s.hook("home.wrapText", range="A1", on=True)
                     s.hook("home.columnWidth", cols="A:A", width=width)
                     time.sleep(1)
