@@ -508,6 +508,7 @@ impl PhotoMode {
     fn keep_all_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((key, ids, until)) = self.dups.keep_all_undo.clone() else { return };
         let mut msg = Some(starbase_design::ui::Message {
+            second: None,
             text: "Kept all copies of this picture".into(),
             action: Some("Undo".into()),
             owner: "photos-keepall".into(),
