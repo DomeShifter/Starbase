@@ -21,13 +21,16 @@ pub struct Out {
 
 /// The Appearance tab (mockup 142 v1, screens 1-2). Targets: `appearance:scheme:system|light|dark`
 /// (the three parts), `appearance:here` (the "Only on this computer" switch), `appearance:reset`
-/// (the Reset button) and `appearance:now` (the card).
+/// (the Reset button) and `appearance:now` (the "Colour scheme" heading).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn ui(ui: &mut egui::Ui) -> Out {
     let mut out = Out::default();
     house::section(ui, "Appearance");
     house::gap(ui);
-    ui.label(egui::RichText::new("Colour scheme").size(house::LABEL).strong().color(theme::text()));
+    let head = ui.label(egui::RichText::new("Colour scheme").size(house::LABEL).strong().color(theme::text()));
+    // `appearance:now` is the "Settings is open on Appearance" marker many scripts wait for and click;
+    // the "Right now" card the mockup leaves out is gone, so the heading carries it (a click is harmless).
+    house::target(ui.ctx(), "appearance:now", head.rect);
     house::note(ui, "Match system follows your computer: dark at night if it is set that way.");
     house::gap(ui);
     let chosen = Scheme::ALL.iter().position(|s| *s == theme::scheme()).unwrap_or(0);
@@ -50,10 +53,6 @@ pub fn ui(ui: &mut egui::Ui) -> Out {
     }
     house::note(ui, NOTE);
     house::gap(ui);
-    let (line, hint) = theme::scheme().right_now(scheme::system_dark());
-    let rect = starbase_design::ui::info_card(ui, theme::look(), "Right now", &line, hint);
-    house::target(ui.ctx(), "appearance:now", rect);
-    house::gap(ui);
     ui.separator();
     house::gap(ui);
     ui.label(egui::RichText::new("Reset").size(house::LABEL).strong().color(theme::text()));
@@ -72,7 +71,7 @@ pub const RESET: &str = "Reset my settings to the defaults";
 const RESET_NOTE: &str = "Put all your settings back to the defaults, on every computer you sign in to. Your files are not touched.";
 /// The message after a reset (mockup 142 v1, screen 3); it offers Undo for 8 seconds.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
-pub const RESET_DONE: &str = "Settings reset to the defaults.";
+pub const RESET_DONE: &str = "Settings reset to the defaults.\nUndo is available for 8 seconds.";
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 /// What the test hook reports: the choice, what the computer says, and what is showing.
@@ -124,7 +123,10 @@ mod tests {
         let mut h =
             Harness::builder().with_size(egui::vec2(560.0, 900.0)).build_ui_state(|ui, out: &mut Vec<Out>| out.push(super::ui(ui)), Vec::new());
         h.run();
-        let y = |h: &Harness<'_, Vec<Out>>, w: &str| h.get_by_label_contains(w).rect().top();
+        // "Reset" alone is both the section heading and part of the button: ask for the heading exactly.
+        let y = |h: &Harness<'_, Vec<Out>>, w: &str| {
+            if w == "Reset" { h.get_by_label("Reset").rect().top() } else { h.get_by_label_contains(w).rect().top() }
+        };
         let order = [
             "Colour scheme",
             "Match system follows",
@@ -143,6 +145,8 @@ mod tests {
         assert!(h.state().iter().any(|o| o.here_was == Some(false)), "the dialog learns the switch moved (for Cancel)");
         assert!(h.query_by_label_contains("This computer shows Light. Your other computers keep Match system.").is_some());
         h.state_mut().clear();
+        assert!(RESET_DONE.ends_with("Undo is available for 8 seconds."), "the toast's second line (mockup screen 3)");
+        assert!(h.query_by_label_contains("Right now").is_none(), "the mockup has no Right now card");
         h.get_by_label(RESET).click();
         h.run();
         assert!(h.state().iter().any(|o| o.reset), "Reset acts at once, with no confirm");
