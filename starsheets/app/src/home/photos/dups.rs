@@ -986,3 +986,6 @@ pub(super) mod tests {
 #[cfg(test)]
 #[path = "lookalikes_header_tests.rs"]
 mod header_tests;
+#[cfg(test)]
+#[path = "lookalikes_tile_tests.rs"]
+mod tile_tests;

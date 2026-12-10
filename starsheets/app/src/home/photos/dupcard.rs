@@ -352,7 +352,14 @@ impl PhotoMode {
     /// One tile: the picture (Best copy badge on it; a click opens the viewer), then fixed rows:
     /// name, folder end, size, date / place / camera, reason, then "Will be kept" on the best copy
     /// or the tick (or why not) and "Make best copy" on the others.
-    fn dup_tile(&mut self, ui: &mut Ui, store: &Backend, exact: bool, (gi, pi, (rows, rich, versions)): (usize, usize, (usize, bool, usize)), p: &LPic) -> Option<Act> {
+    fn dup_tile(
+        &mut self,
+        ui: &mut Ui,
+        store: &Backend,
+        exact: bool,
+        (gi, pi, (rows, rich, versions)): (usize, usize, (usize, bool, usize)),
+        p: &LPic,
+    ) -> Option<Act> {
         let ctx = ui.ctx().clone();
         let pre = if exact { "dups" } else { "look" };
         let look = theme::look();
@@ -412,7 +419,11 @@ impl PhotoMode {
         let mut job = egui::text::LayoutJob::default();
         for (k, (t, c)) in parts.iter().enumerate() {
             let sep = if k > 0 { " · " } else { "" };
-            job.append(&format!("{sep}{t}"), 0.0, egui::TextFormat { font_id: egui::FontId::proportional(house::NOTE), color: *c, ..Default::default() });
+            job.append(
+                &format!("{sep}{t}"),
+                0.0,
+                egui::TextFormat { font_id: egui::FontId::proportional(house::NOTE), color: *c, ..Default::default() },
+            );
         }
         let at = egui::pos2(x, y0 + 2.0 * LINE);
         let galley = painter.layout_job(job);
@@ -469,9 +480,9 @@ impl PhotoMode {
             // Always the same words (card 259); a copy left unticked on purpose says why under the box.
             // Card 319 (design v2 B12): the tick says how many files it bins.
             let label = if rich { format!("Bin this copy ({})", super::lookalikes::files_word(p.files_total)) } else { "Bin this copy".into() };
-            let r = ui.checkbox(&mut on, RichText::new(label).size(house::NOTE));
+            let r = ui.checkbox(&mut on, RichText::new(label.clone()).size(house::NOTE));
             let now = on;
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("Bin this copy: {whose}")));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("{label}: {whose}")));
             house::target(&ctx, &format!("{pre}:tick:{gi}:{pi}"), r.rect);
             if r.changed() {
                 act = Some(Act::Tick(gi, pi, on));
