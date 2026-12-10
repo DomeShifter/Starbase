@@ -232,6 +232,8 @@ enum Reply {
     Versions(String, Json),
     /// One request of an undoable action answered: what it did (None: nothing), or why not.
     Did(u64, Result<Option<undo::Step>, String>),
+    /// One item of a move answered: (group, its name, result); a refusal is kept to say which stayed.
+    DidMove(u64, String, Result<Option<undo::Step>, String>),
     /// A many-file job answer (batch.rs).
     Batch(batch::BatchAsk, Result<Json, String>),
     /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
@@ -2148,22 +2150,13 @@ impl Home {
                         *a = Some(v);
                     }
                 }
-                Reply::Did(group, r) => {
-                    let now = ctx.input(|i| i.time);
-                    let step = match r {
-                        Ok(step) => step,
-                        Err(e) => {
-                            if !e.is_empty() {
-                                self.error = Some(e);
-                            }
-                            None
-                        }
-                    };
-                    self.undo.answered(group, step, now);
-                    if !self.undo.waiting.contains_key(&group) {
-                        self.refresh(ctx);
-                        self.reload_access(ctx);
+                Reply::Did(group, r) => self.did(ctx, group, r, false),
+                Reply::DidMove(group, name, r) => {
+                    if let Err(e) = &r {
+                        self.undo.stayed(group, &name, e);
                     }
+                    let many = self.undo.is_many(group);
+                    self.did(ctx, group, r, many);
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),

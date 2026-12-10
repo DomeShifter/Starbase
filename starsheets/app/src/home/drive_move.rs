@@ -23,6 +23,20 @@ pub(super) struct DriveMove {
     members: Option<Vec<(String, String)>>,
     /// One sharing answer per outside item; None until read.
     shares: Vec<Option<Json>>,
+    /// Items inside a moved folder that have sharing, as the server's own list says (D8).
+    inner: Vec<Inner>,
+    /// A move OUT of a drive: the question is ready at once (the member count is known).
+    out: Option<DriveMoveAsk>,
+}
+
+/// One file or folder inside a moved folder that is shared (from the server's `api/files` rows).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Inner {
+    pub(super) folder: bool,
+    /// (username, name) of everyone it is shared with by name.
+    pub(super) people: Vec<(String, String)>,
+    /// A link (signed-in or public) is on.
+    pub(super) link: bool,
 }
 
 impl DriveMove {
@@ -33,7 +47,7 @@ impl DriveMove {
 
 /// The words of the question from the server's own answers (`GET api/drives/<id>` and the items'
 /// `…/sharing`). Members never lose access; the mover (`owner` rows) is not listed.
-pub(super) fn build_ask(what: &str, many: bool, drive_name: &str, members: &[(String, String)], shares: &[Json]) -> DriveMoveAsk {
+pub(super) fn build_ask(what: &str, many: bool, drive_name: &str, members: &[(String, String)], shares: &[Json], inner: &[Inner]) -> DriveMoveAsk {
     let mut names: Vec<String> = Vec::new();
     let mut kept: Vec<String> = Vec::new();
     let mut links = false;
@@ -51,6 +65,47 @@ pub(super) fn build_ask(what: &str, many: bool, drive_name: &str, members: &[(St
         }
         links |= s["public"]["on"] == true || !matches!(s["link"].as_str(), None | Some("none" | ""));
     }
+    // Inside a folder: every item that someone outside the drive (or a link) can open.
+    let (mut inside_files, mut inside_folders, mut inside_people): (usize, usize, Vec<&str>) = (0, 0, Vec::new());
+    let mut inside_links = false;
+    for it in inner {
+        let outsiders: Vec<&(String, String)> = it.people.iter().filter(|(u, _)| !members.iter().any(|(m, _)| m == u)).collect();
+        if outsiders.is_empty() && !it.link {
+            continue;
+        }
+        if it.folder {
+            inside_folders += 1;
+        } else {
+            inside_files += 1;
+        }
+        inside_links |= it.link;
+        for (u, name) in outsiders {
+            if !inside_people.contains(&u.as_str()) {
+                inside_people.push(u);
+                if !names.contains(name) {
+                    names.push(name.clone());
+                }
+            }
+        }
+    }
+    links |= inside_links;
+    let inside = inside_files + inside_folders;
+    let inside_line = (inside > 0).then(|| {
+        let what = match (inside_files, inside_folders) {
+            (1, 0) => "1 file inside is".to_string(),
+            (n, 0) => format!("{n} files inside are"),
+            (0, 1) => "1 folder inside is".to_string(),
+            _ => format!("{inside} items inside are"),
+        };
+        let who = match (inside_people.len(), inside_links) {
+            (0, _) => "shared by a link".to_string(),
+            (1, false) => "shared with 1 person".to_string(),
+            (n, false) => format!("shared with {n} people"),
+            (1, true) => "shared with 1 person and a link".to_string(),
+            (n, true) => format!("shared with {n} people and a link"),
+        };
+        format!("{what} {who}.")
+    });
     let n = members.len();
     let gains = (
         format!("The {n} members of {drive_name} will have access"),
@@ -66,7 +121,8 @@ pub(super) fn build_ask(what: &str, many: bool, drive_name: &str, members: &[(St
             [a] => format!("{a} isn't in {drive_name}. "),
             _ => format!("They aren't in {drive_name}. "),
         };
-        (h, format!("{why}Its sharing ends for good: Undo moves it back but doesn't bring the sharing back."))
+        let tail = "Its sharing ends for good: Undo moves it back but doesn't bring the sharing back.";
+        (h, format!("{why}{}{tail}", inside_line.map(|l| format!("{l} ")).unwrap_or_default()))
     });
     DriveMoveAsk {
         title: format!("Move {what} into {drive_name}?"),
@@ -99,12 +155,20 @@ impl Home {
     /// The first step of every move into a drive: ask the server who has the items and who the
     /// members are. Returns false when this move is not into a drive (go ahead).
     pub(super) fn start_drive_move(&mut self, ctx: &egui::Context, items: &[Item], folder: &str) -> bool {
-        let Some(drive) = drive_id_of(folder).map(str::to_string) else { return false };
+        let Some(drive) = drive_id_of(folder).map(str::to_string) else { return self.start_move_out(items, folder) };
         let outside: Vec<Item> =
             items.iter().filter(|i| self.item_path(i).is_none_or(|p| drive_id_of(&p) != Some(drive.as_str()))).cloned().collect();
         if outside.is_empty() {
             return false;
         }
+        // Folders: what the server's list says is shared INSIDE them. A list that has not been read
+        // (still loading, or it failed) can't be trusted: drop the move, as for an unreadable share.
+        let folders: Vec<&str> = outside.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.as_str()) } else { None }).collect();
+        if !folders.is_empty() && (self.loading || self.load_failed.is_some()) {
+            self.error = Some("Couldn't check who has access, so nothing was moved. Try again.".into());
+            return true;
+        }
+        let inner = self.inner_shares(&folders);
         self.drive_move_seq += 1;
         let seq = self.drive_move_seq;
         call_any(&self.store, &self.inbox, ctx, Method::Get, format!("api/drives/{drive}"), None, move |r| {
@@ -127,8 +191,87 @@ impl Home {
             to: folder.to_string(),
             drive,
             members: None,
+            inner,
+            out: None,
         });
         true
+    }
+
+    /// Files and folders inside `folders` that have sharing, from the server's `api/files` rows.
+    fn inner_shares(&self, folders: &[&str]) -> Vec<Inner> {
+        let name = |u: &str| self.people.get(u).map(|p| p.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| u.to_string());
+        let make = |folder: bool, s: &sharing::MyShare| Inner {
+            folder,
+            people: s.people.iter().map(|(u, _)| (u.clone(), name(u))).collect(),
+            link: s.public || !matches!(s.link.as_str(), "" | "none"),
+        };
+        let mut out = Vec::new();
+        for top in folders {
+            out.extend(self.files.iter().filter(|f| under(&f.folder, top)).filter_map(|f| f.sharing.as_ref().map(|s| make(false, s))));
+            out.extend(
+                self.folders.iter().filter(|f| f.path != *top && under(&f.path, top)).filter_map(|f| f.sharing.as_ref().map(|s| make(true, s))),
+            );
+        }
+        out
+    }
+
+    /// A move OUT of a drive into somewhere that is not that drive (Managers only; D8): the
+    /// members lose access and the item becomes the mover's. Asks first; false = not a move out.
+    fn start_move_out(&mut self, items: &[Item], folder: &str) -> bool {
+        let Some(from) = items.iter().find_map(|i| self.item_drive(i).filter(|d| drive_id_of(folder) != Some(d.id.as_str())).cloned()) else {
+            return false;
+        };
+        if from.members == 0 {
+            self.error = Some("Couldn't check who is in the drive, so nothing was moved. Try again.".into());
+            return true;
+        }
+        let what = if items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&items[0])) } else { format!("{} items", items.len()) };
+        let (n, drive) = (from.members, from.name.clone());
+        let ask = DriveMoveAsk {
+            title: format!("Move {what} out of {drive}?"),
+            intro: "Drive members lose access; it becomes yours.".into(),
+            loses: Some((
+                format!("The {n} members of {drive} will lose access"),
+                "It stops being the drive's and becomes yours alone. Their stars and recent rows for it go too.".into(),
+            )),
+            gains: (format!("It goes into {}", self.folder_label(folder)), "Only you can open it, unless you share it again.".into()),
+        };
+        self.drive_move_seq += 1;
+        self.drive_move = Some(DriveMove {
+            seq: self.drive_move_seq,
+            items: items.to_vec(),
+            all: items.to_vec(),
+            to: folder.to_string(),
+            drive: from.id.clone(),
+            members: Some(Vec::new()),
+            shares: Vec::new(),
+            inner: Vec::new(),
+            out: Some(ask),
+        });
+        true
+    }
+
+    /// One item of a move answered (see `Reply::DidMove`); a refusal in a bigger move is summed up
+    /// once all have answered ("Moved 2 of 3. Stayed where they were: …").
+    pub(super) fn did(&mut self, ctx: &egui::Context, group: u64, r: Result<Option<undo::Step>, String>, quiet: bool) {
+        let now = ctx.input(|i| i.time);
+        let step = match r {
+            Ok(step) => step,
+            Err(e) => {
+                if !e.is_empty() && !quiet {
+                    self.error = Some(e);
+                }
+                None
+            }
+        };
+        self.undo.answered(group, step, now);
+        if let Some(all) = self.undo.all_stayed.take() {
+            self.error = Some(all);
+        }
+        if !self.undo.waiting.contains_key(&group) {
+            self.refresh(ctx);
+            self.reload_access(ctx);
+        }
     }
 
     /// A sharing or members answer. `None` = the server could not tell: the move is dropped.
@@ -159,10 +302,13 @@ impl Home {
     /// The words the open question shows (None while the answers are still coming or no move waits).
     pub(super) fn drive_move_ask(&self) -> Option<DriveMoveAsk> {
         let dm = self.drive_move.as_ref().filter(|d| d.ready())?;
+        if let Some(out) = &dm.out {
+            return Some(out.clone());
+        }
         let name = self.drive_info(&dm.drive).map_or_else(|| "the drive".to_string(), |d| d.name.clone());
         let what = if dm.items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&dm.items[0])) } else { format!("{} items", dm.items.len()) };
         let shares: Vec<Json> = dm.shares.iter().flatten().cloned().collect();
-        Some(build_ask(&what, dm.items.len() > 1, &name, dm.members.as_deref().unwrap_or(&[]), &shares))
+        Some(build_ask(&what, dm.items.len() > 1, &name, dm.members.as_deref().unwrap_or(&[]), &shares, &dm.inner))
     }
 
     pub(super) fn drive_move_ui(&mut self, ctx: &egui::Context) {

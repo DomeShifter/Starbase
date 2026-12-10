@@ -403,7 +403,8 @@ impl Home {
             self.error = self.move_out_reason(&items).map(str::to_string);
             return;
         }
-        if cut && self.accounts && super::drives::drive_id_of(&folder).is_none() {
+        let from_drive = items.iter().any(|i| self.item_drive(i).is_some());
+        if cut && self.accounts && !from_drive && super::drives::drive_id_of(&folder).is_none() {
             let to_owner = self.owner_of(&folder);
             let owner_of = |i: &Item| match i {
                 Item::File(id) => self.file(id).map(|f| f.owner.clone()).unwrap_or_default(),
@@ -504,7 +505,7 @@ impl Home {
                 if v["moving"] == true {
                     return Reply::Moving(start, v);
                 }
-                Reply::Did(group, r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
+                Reply::DidMove(group, name.clone(), r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
             });
         }
     }

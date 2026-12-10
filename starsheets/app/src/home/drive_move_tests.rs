@@ -125,3 +125,109 @@ fn kittest_card303_editor_move_out_is_greyed_with_its_reason() {
     // The Editor's Move to… only offers its own drive.
     assert_eq!(b.move_places_for(&[Item::File("k1".into())]), vec![("+ks03".to_string(), "Kids' school".to_string())]);
 }
+
+/// The server's `api/files` answer for a folder "Events" holding shared files, in the real shape:
+/// `sharing` = {people: [{username, role}], link, public}, `people` = [{username, name}].
+fn listing_with_inner() -> Json {
+    let shared = |id: &str, who: &[&str], public: bool| {
+        let people: Vec<Json> = who.iter().map(|u| json!({"username": u, "role": "view"})).collect();
+        json!({"id": id, "name": format!("{id}.pdf"), "folder": "me/Events", "owner": "me", "role": "owner", "shared": true,
+               "sharing": {"people": people, "link": "none", "public": public}})
+    };
+    json!({"space": "me", "files": [
+        shared("e1", &["bob"], false), shared("e2", &["bob", "cat"], false), shared("e3", &["ann"], false),
+        {"id": "e4", "name": "plain.pdf", "folder": "me/Events", "owner": "me", "role": "owner"}],
+        "folders": ["me", "me/Events"], "folder_info": {"me/Events": {"id": "d1", "owner": "me", "role": "owner"}},
+        "people": [{"username": "bob", "name": "Bob"}, {"username": "cat", "name": "Cat"}, {"username": "ann", "name": "Ann"}]})
+}
+
+fn folder_home() -> Home {
+    let mut b = home();
+    b.take_list(listing_with_inner());
+    b.drives = Some(vec![DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 4 }]);
+    b
+}
+
+#[test]
+fn kittest_card303_folder_move_in_counts_shares_inside_it() {
+    let mut b = folder_home();
+    let ctx = egui::Context::default();
+    b.send_to(&ctx, vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
+    let seq = b.drive_move.as_ref().expect("the move waits for the warning").seq;
+    b.drive_move_answer(seq, Ok((None, drive_detail())));
+    b.drive_move_answer(seq, Ok((Some(0), sharing(&[], false))));
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.drive_move_ui(ui.ctx()), b);
+    h.run_steps(3);
+    // Ann is a member of Team plans, so only Bob and Cat lose access; e3 (Ann only) is not counted.
+    let _ = h.get_by_label_contains("2 files inside are shared with 2 people");
+    let _ = h.get_by_label_contains("Bob and Cat will lose access");
+}
+
+#[test]
+fn kittest_card303_folder_move_in_drops_when_the_list_cannot_be_read() {
+    let mut b = folder_home();
+    b.load_failed = Some("down".into());
+    b.send_to(&egui::Context::default(), vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
+    assert!(b.drive_move.is_none() && b.error.is_some(), "fail closed: nothing moves");
+    assert_eq!(b.undo.waiting.len(), 0);
+}
+
+fn manager_home() -> Home {
+    let mut m = home();
+    m.files.push(FileRow {
+        id: "t1".into(),
+        name: "Rota.xlsx".into(),
+        folder: "+tp01".into(),
+        role: "owner".into(),
+        owner: "tp01".into(),
+        ..Default::default()
+    });
+    m
+}
+
+#[test]
+fn kittest_card303_move_out_warns_with_the_member_count_and_cancel_moves_nothing() {
+    let mut b = manager_home();
+    b.send_to(&egui::Context::default(), vec![Item::File("t1".into())], "me".into(), true);
+    assert!(b.drive_move.is_some(), "nothing moves before the warning");
+    assert!(b.pending_move.is_none(), "one question, not two");
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.drive_move_ui(ui.ctx()), b);
+    h.run_steps(3);
+    let _ = h.get_by_label_contains("Move \u{201c}Rota.xlsx\u{201d} out of Team plans?");
+    let _ = h.get_by_label_contains("Drive members lose access; it becomes yours");
+    let _ = h.get_by_label_contains("The 4 members of Team plans will lose access");
+    assert_eq!(h.state().undo.waiting.len(), 0);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().drive_move.is_none());
+    assert_eq!(h.state().undo.waiting.len(), 0, "Cancel moved nothing");
+}
+
+#[test]
+fn kittest_card303_move_out_sends_the_move_on_confirm() {
+    let mut b = manager_home();
+    b.send_to(&egui::Context::default(), vec![Item::File("t1".into())], "me".into(), true);
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.drive_move_ui(ui.ctx()), b);
+    h.run_steps(3);
+    h.get_by_label("Move").click();
+    h.run_steps(3);
+    assert_eq!(h.state().undo.waiting.len(), 1, "Move sent the move");
+}
+
+#[test]
+fn kittest_card303_partial_move_says_which_stayed_and_why() {
+    let mut b = manager_home();
+    let ctx = egui::Context::default();
+    let g = b.undo.start("3 items moved to Team plans".into(), 3, true);
+    let step = |n: &str| Some(undo::Step::File { id: n.into(), was: format!("me/{n}"), now: format!("+tp01/{n}") });
+    let refused = "Only the owner can move it into a drive.".to_string();
+    // The server's own order: first ok, then the refusal, then ok.
+    b.inbox.borrow_mut().push(Reply::DidMove(g, "A.xlsx".into(), Ok(step("A.xlsx"))));
+    b.inbox.borrow_mut().push(Reply::DidMove(g, "B.xlsx".into(), Err(refused.clone())));
+    b.inbox.borrow_mut().push(Reply::DidMove(g, "C.xlsx".into(), Ok(step("C.xlsx"))));
+    b.logic(&ctx);
+    let text = b.undo.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+    assert_eq!(text, "Moved 2 of 3. Stayed where it was: B.xlsx (Only the owner can move it into a drive)");
+    assert_eq!(b.undo.done.len(), 1, "the two that moved can be undone");
+    assert!(b.error.is_none(), "one summary, not a toast per refusal");
+}
