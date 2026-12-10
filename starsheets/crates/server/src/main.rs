@@ -1698,6 +1698,10 @@ async fn gate(
                     }
                     (["versions", _, "name" | "restore"], "POST") => need(role, Role::Edit)?,
                     ([], "PUT") | (["rename"], "POST") | ([], "DELETE") => need(role, Role::Edit)?,
+                    // Card 148 step 2f: a Kanban card's Bin ops: editors bin and restore; delete forever
+                    // is the owner's (the store also checks it is the caller's own space).
+                    (["kanban", _, "bin" | "restore"], "POST") => need(role, Role::Edit)?,
+                    (["kanban", _, "forget"], "POST") => need(role, Role::Owner)?,
                     (["copy"], "POST") => {
                         need(role, Role::View)?;
                         let parent = store::parent_of(&path);
@@ -3736,6 +3740,14 @@ async fn serve() {
                     };
                     if n + k > 0 {
                         log::note(&a.store, &format!("notes bin: {n} notebook(s) and {k} note(s) deleted after 30 days"));
+                    }
+                    // Card 148 step 2f: Kanban cards in a board's Bin for 30 days go too.
+                    let c = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        kanbanbin::purge_boards(&a.store, store::now() as i64)
+                    };
+                    if c > 0 {
+                        log::note(&a.store, &format!("kanban bin: {c} card(s) deleted after 30 days"));
                     }
                 })
                 .await;
