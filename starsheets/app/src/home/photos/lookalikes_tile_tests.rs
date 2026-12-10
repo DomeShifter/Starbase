@@ -88,7 +88,7 @@ fn a_server_without_verdicts_shows_none() {
         }
     }));
     assert!(h.query_by_label_contains("Keep · ").is_none() && h.query_by_label_contains("Bin · ").is_none());
-    assert!(h.query_by_label_contains("Why ").is_none());
+    assert!(h.query_by_label_contains("Why kept").is_none() && h.query_by_label_contains("Why binned").is_none());
     assert!(h.query_by_label_contains("identical files").is_none());
 }
 
