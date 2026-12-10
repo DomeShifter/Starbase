@@ -121,7 +121,9 @@ impl TestHook {
         loop {
             let Some((n, request)) = self.queue.borrow_mut().pop_front() else { break };
             let answer = match request {
-                Request::Run(id, params) => starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| shell.command(app, drive, &id, params)),
+                Request::Run(id, params) => {
+                    starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| shell.command(app, drive, &id, params))
+                }
                 Request::State => Ok(with_settings(snapshot(app, shell, drive, ctx))),
             };
             let answer = match answer {

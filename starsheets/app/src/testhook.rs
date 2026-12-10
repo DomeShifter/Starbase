@@ -157,7 +157,9 @@ impl TestHook {
             // Take one at a time: a command may not hold the queue while the page adds to it.
             let Some((n, request)) = self.queue.borrow_mut().pop_front() else { break };
             let answer = match request {
-                Request::Run(id, params) => starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| run(ctx, &mut *p.app, &mut *p.home, &id, params)),
+                Request::Run(id, params) => {
+                    starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| run(ctx, &mut *p.app, &mut *p.home, &id, params))
+                }
                 Request::State => Ok(with_settings(snapshot(ctx, &p))),
                 Request::Type(text) => type_text(p.app, p.home.active, &text),
                 Request::Key(name) => key(p.app, p.home.active, &name),
