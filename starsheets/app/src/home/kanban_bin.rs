@@ -37,6 +37,21 @@ pub(super) fn forget_blocked(card: &Card) -> bool {
     card.uid == 0
 }
 
+/// Review M2b (2g): a Bin row this tab binned itself has no server time until the board is read
+/// again. "Delete forever" must name the exact copy, so such a row is not sent: the board is read
+/// first (it brings the server's times), then the user sees the copy that would go.
+pub(super) const BIN_READING: &str = "The Bin was just read again so the right copy is deleted. Check the card and choose Delete forever again.";
+
+/// Review M2b (2g): whether "Delete forever" must read the board first (no server time yet).
+pub(super) fn forget_needs_stamp(card: &Card) -> bool {
+    card.binned.is_none()
+}
+
+/// Review M2b (2g): whether a board has Bin rows still waiting for the server's time.
+pub(super) fn has_unstamped(board: &Board) -> bool {
+    board.bin.iter().any(forget_needs_stamp)
+}
+
 /// Review M1 (2g): whether a live card (in a column or the archive) already has this Bin card's id
 /// (an edit a merge kept while the Bin kept the older copy).
 pub(super) fn live_twin(board: &Board, index: usize) -> bool {
@@ -120,6 +135,18 @@ mod tests {
         assert!(forget_blocked(&card(0, "Legacy")));
         assert!(!forget_blocked(&card(5, "Normal")));
         assert!(LEGACY_FORGET.contains("30 days"));
+    }
+
+    /// Done when (review M2b): a Bin row this tab binned (no server time yet) is never sent for
+    /// Delete forever; once the board brings the server's time it is.
+    #[test]
+    fn delete_forever_without_a_server_time_reads_the_board_first() {
+        let mut b = Board::default();
+        to_bin(&mut b, card(5, "X"), "To do");
+        assert!(forget_needs_stamp(&b.bin[0]), "a row binned here has no server time yet");
+        assert!(has_unstamped(&b));
+        b.bin[0].binned = Some("2026-12-10T05:00:00Z".into());
+        assert!(!forget_needs_stamp(&b.bin[0]) && !has_unstamped(&b));
     }
 
     /// A card whose column is gone comes back in the first column; one from the archive goes back

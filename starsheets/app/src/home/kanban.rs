@@ -494,7 +494,13 @@ impl Kanban {
                         // Edits made while the save was out are still unsaved.
                         let same = serde_json::to_vec(&saved).ok() == self.board.as_ref().and_then(|b| serde_json::to_vec(b).ok());
                         self.dirty = !same;
+                        // Review M2b (2g): the server stamped the Bin rows this save sent without a
+                        // time; read them back so Delete forever can name the exact copy.
+                        let stamps = super::kanban_bin::has_unstamped(&saved);
                         self.base = Some(saved);
+                        if stamps {
+                            self.fetch_theirs(ctx);
+                        }
                     } else {
                         self.dirty = false;
                     }
@@ -1532,11 +1538,15 @@ impl Kanban {
                     self.bin_note = Some(super::kanban_bin::LEGACY_FORGET.into());
                     return;
                 }
-                let mut url = format!("api/files/{}/kanban/{}/forget", enc(&self.id), card.uid);
-                if let Some(b) = &card.binned {
-                    url.push_str(&format!("?binned={}", enc(b)));
-                }
-                let (uid, binned) = (card.uid, card.binned.clone());
+                // Review M2b (2g): no server time = binned in this tab and not read back yet. The
+                // server refuses Delete forever without the time, so read the board first.
+                let Some(b) = card.binned.clone() else {
+                    self.bin_note = Some(super::kanban_bin::BIN_READING.into());
+                    self.fetch_theirs(ctx);
+                    return;
+                };
+                let url = format!("api/files/{}/kanban/{}/forget?binned={}", enc(&self.id), card.uid, enc(&b));
+                let (uid, binned) = (card.uid, Some(b));
                 self.request(ctx, Method::Post, url, Some(b"{}".to_vec()), None, move |_, _| Ok(Response::Forgot(uid, binned)));
                 self.bin_op = true;
             }

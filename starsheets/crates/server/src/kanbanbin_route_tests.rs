@@ -209,7 +209,11 @@ async fn a_save_that_leaves_a_card_out_bins_it_through_the_route() {
         (Some("Left out"), Some("bob"), Some("To do")),
         "{got}"
     );
+    // Review M2b (2g): a restore names the copy by its binned time.
     let r = post(&app, &ip, &format!("/api/files/{id}/kanban/2/restore"), &ann, json!({})).await;
+    assert_eq!(r.status, 409, "no binned time = no copy picked: {:?}", r.json);
+    let at = got["bin"][0]["binned"].as_str().unwrap().replace(':', "%3A");
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/2/restore?binned={at}"), &ann, json!({})).await;
     assert_eq!(r.status, 200, "{:?}", r.json);
     let got = read(&app, &ip, &ann, &id).await;
     assert_eq!(got["columns"][0]["cards"].as_array().map(Vec::len), Some(2), "{got}");
@@ -230,4 +234,22 @@ async fn twin_ids_and_a_stale_forget_are_refused_through_the_route() {
     let r = post(&app, &ip, &format!("/api/files/{id}/kanban/6/forget?binned=2026-01-01T00%3A00%3A00Z"), &ann, json!({})).await;
     assert_eq!((r.status, r.json["error"].as_str()), (409, Some("That card was deleted again since. Nothing has been changed.")));
     assert_eq!(read(&app, &ip, &ann, &id).await, before, "the stale forget deleted nothing");
+}
+
+/// Review M2b (2g), the reviewer's sequence through HTTP: tab B deletes X (its Bin row has no
+/// server time); tab C restores X, edits it and deletes it again; tab B's Delete forever with no
+/// binned time gets a 409 and C's edit stays in the Bin.
+#[tokio::test]
+async fn a_forget_without_a_binned_time_deletes_nothing_through_the_route() {
+    let (app, ip, ann, _bob) = two().await;
+    let col = |cards: Vec<Value>| json!({"columns": [{"name": "A", "limit": null, "cards": cards}]});
+    let id = upload(&app, &ip, &ann, "Forget-stamp.kanban", &col(vec![card(5, "e v2")])).await;
+    assert!(save(&app, &ip, &ann, &id, &col(vec![])).await < 300, "tab B deletes X");
+    assert!(save(&app, &ip, &ann, &id, &col(vec![card(5, "e v3")])).await < 300, "tab C restores and edits X");
+    assert!(save(&app, &ip, &ann, &id, &col(vec![])).await < 300, "tab C deletes X again");
+    let before = read(&app, &ip, &ann, &id).await;
+    assert!(before["bin"].as_array().into_iter().flatten().any(|c| c["title"] == "e v3"), "{before}");
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/5/forget"), &ann, json!({})).await;
+    assert_eq!(r.status, 409, "a forget with no binned time must delete nothing: {:?}", r.json);
+    assert_eq!(read(&app, &ip, &ann, &id).await, before, "C's edit is still in the Bin");
 }

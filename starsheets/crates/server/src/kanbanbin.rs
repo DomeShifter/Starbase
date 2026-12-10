@@ -405,12 +405,14 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, w
     let in_bin = board.get("bin").and_then(Value::as_array).and_then(|b| {
         let hit = |c: &Value| id != 0 && uid(c) == id && is_card(c);
         // Review M2 (2g): Delete forever never falls back to another copy than the one named.
+        // Review M2b (2g): restore and forget without a binned time pick nothing (409 below);
+        // a copy is never picked by its place in the list.
         match seen {
-            Some(s) => b
-                .iter()
-                .position(|c| hit(c) && c["binned"].as_str() == Some(s))
-                .or_else(|| (what != "forget").then(|| b.iter().position(hit)).flatten()),
-            None => b.iter().position(hit),
+            Some(s) => {
+                b.iter().position(|c| hit(c) && c["binned"].as_str() == Some(s)).or_else(|| (what == "bin").then(|| b.iter().position(hit)).flatten())
+            }
+            None if what == "bin" => b.iter().position(hit),
+            None => None,
         }
     });
     let mut v = Value::Object(std::mem::take(&mut board));
@@ -468,9 +470,7 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, w
             card
         }
         "restore" | "forget" => {
-            let named_other = what == "forget"
-                && seen.is_some()
-                && board.get("bin").and_then(Value::as_array).is_some_and(|b| b.iter().any(|c| id != 0 && uid(c) == id && is_card(c)));
+            let named_other = board.get("bin").and_then(Value::as_array).is_some_and(|b| b.iter().any(|c| id != 0 && uid(c) == id && is_card(c)));
             if in_bin.is_none() && named_other {
                 return Err((409, "That card was deleted again since. Nothing has been changed."));
             }
@@ -821,13 +821,13 @@ mod tests {
     fn restore_puts_it_first_when_its_column_is_gone_and_never_makes_two_cards_with_one_id() {
         let binned = with(c(2, "b"), json!({"number": 2, "binned": NOW, "deleted_by": "ann", "from": "Gone"}));
         let board = json!({"columns": [{"name": "First", "limit": null, "cards": []}], "last_number": 2, "bin": [binned.clone()]});
-        let (out, card) = item_op(&serde_json::to_vec(&board).unwrap(), "restore", 2, None, NOW, "ann", "u1").unwrap();
+        let (out, card) = item_op(&serde_json::to_vec(&board).unwrap(), "restore", 2, Some(NOW), NOW, "ann", "u1").unwrap();
         let got: Value = serde_json::from_slice(&out.unwrap()).unwrap();
         assert_eq!(got["columns"][0]["cards"], json!([card]));
         assert_eq!(card["title"], "b");
         assert!(card.get("binned").is_none() && got.get("bin").is_none());
         let twin = json!({"columns": [{"name": "First", "limit": null, "cards": [with(c(2, "b edited"), json!({"number": 2}))]}], "last_number": 2, "bin": [binned]});
-        let (out, card) = item_op(&serde_json::to_vec(&twin).unwrap(), "restore", 2, None, NOW, "ann", "u1").unwrap();
+        let (out, card) = item_op(&serde_json::to_vec(&twin).unwrap(), "restore", 2, Some(NOW), NOW, "ann", "u1").unwrap();
         let got: Value = serde_json::from_slice(&out.unwrap()).unwrap();
         let live = got["columns"][0]["cards"].as_array().unwrap();
         assert_eq!(live.len(), 2);
@@ -842,7 +842,7 @@ mod tests {
         let old_copy = with(c(5, "e"), json!({"number": 5, "binned": NOW, "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}));
         let live = with(c(5, "e edited"), json!({"number": 5}));
         let board = json!({"columns": [{"name": "A", "limit": null, "cards": [live.clone()]}], "last_number": 5, "bin": [old_copy]});
-        let (out, _) = item_op(&serde_json::to_vec(&board).unwrap(), "forget", 5, None, NOW, "ann", "u1").unwrap();
+        let (out, _) = item_op(&serde_json::to_vec(&board).unwrap(), "forget", 5, Some(NOW), NOW, "ann", "u1").unwrap();
         let stored: Value = serde_json::from_slice(&out.unwrap()).unwrap();
         let save = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "last_number": 5, "bin": [live]});
         let got = keep(stored, save);
