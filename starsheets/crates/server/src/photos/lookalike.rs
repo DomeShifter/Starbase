@@ -491,7 +491,9 @@ pub fn gate(a: &Shot, b: &Shot) -> Gate {
     {
         return Gate::Check;
     }
-    let cam = |s: &Shot| s.taken.as_deref().filter(|_| s.camera);
+    fn cam(s: &Shot) -> Option<&str> {
+        s.taken.as_deref().filter(|_| s.camera)
+    }
     if different_shots(cam(a), cam(b)) {
         return Gate::Burst;
     }
