@@ -344,6 +344,7 @@ impl Home {
             "drives": self.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role), "changed": if d.changed > 0 { ago(d.changed) } else { "-".to_string() } })).collect::<Vec<_>>()),
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
+            "move_in": self.drive_move_state(),
             // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
             "ask": self.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
             "members_open": self.drive_members.as_ref().map(|m| m.id.clone()),
