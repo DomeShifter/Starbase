@@ -12,7 +12,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from starbase_ui import Session, ship_and_run  # noqa: E402
 
 # 11 pt (the new-sheet default): the text is 12.28 em = 180.1 px wide; plus 5 px of padding and ~4 px to spare.
-FIT = 190
+# (font, size, column px, expect two lines). Drawn widths measured in the grid: Calibri 11 (the new-sheet default,
+# a narrower face than Roboto) ~158 px, Roboto 10 ~164 px, each plus 5 px of padding. The fit columns leave a few px
+# to spare yet sit under the engine's old estimate (180 / 183 px), which doubled the row.
+CASES = ((("Calibri", 11, 172, False), ("Calibri", 11, 150, True), ("Roboto", 10, 176, False), ("Roboto", 10, 155, True)))
 TEXT = "KLEVV CRAS C925 / C925G"
 
 
@@ -22,7 +25,7 @@ def cell(s):
 
 def run(testn):
     fails = 0
-    for br in ("chromium",):
+    for br in ("chromium", "firefox"):
         try:
             with Session(br, testn=testn, outdir="shots") as s:
                 s.sign_in("ada"); s.open("sheets"); time.sleep(3)
@@ -35,7 +38,9 @@ def run(testn):
                 ok = c0.get("input") == TEXT
                 print(f"{'PASS' if ok else 'FAIL'} [{br}] typed A1 input={c0.get('input')!r}", flush=True); fails += not ok
                 # Wrap on and the widths go through the page's command hook, as the ribbon does.
-                for width, want_tall in ((FIT, False), (150, True)):
+                for font, size, width, want_tall in CASES:
+                    s.hook("home.fontName", range="A1", name=font)
+                    s.hook("home.fontSize", range="A1", size=size)
                     s.hook("home.wrapText", range="A1", on=True)
                     s.hook("home.columnWidth", cols="A:A", width=width)
                     time.sleep(1)
@@ -43,9 +48,9 @@ def run(testn):
                     base = c.get("rowHeight")
                     tall = base is not None and base > 25
                     ok = c.get("colWidth") == width and tall == want_tall
-                    print(f"{'PASS' if ok else 'FAIL'} [{br}] col {c.get('colWidth')} px rowHeight={base} expect {'two lines' if want_tall else 'default height'}", flush=True)
+                    print(f"{'PASS' if ok else 'FAIL'} [{br}] {font} {size} col {c.get('colWidth')} px rowHeight={base} expect {'two lines' if want_tall else 'default height'}", flush=True)
                     fails += not ok
-                    s.shot(f"{br}-col{width}")
+                    s.shot(f"{br}-{font}-col{width}")
                 s.pg.mouse.move(600, 400); s.pg.mouse.wheel(0, 300); time.sleep(0.5)  # smoke: wheel-scroll
         except Exception as e:
             fails += 1; print(f"FAIL [{br}] {type(e).__name__}: {str(e)[:200]}", flush=True)
