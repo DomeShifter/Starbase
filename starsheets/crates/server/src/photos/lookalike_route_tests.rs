@@ -970,7 +970,7 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
     let (ex, ex2) = loop {
         let v = get(&app, "/api/photos/duplicates", Some("un"), &[]).await.json;
         let all: Vec<serde_json::Value> = v["groups"].as_array().into_iter().flatten().flat_map(|g| g["photos"].as_array().cloned().unwrap_or_default()).collect();
-        let at = |f: &str| all.iter().find(|p| p["folder"] == f).map(|p| p["id"].clone());
+        let at = |f: &str| all.iter().find(|p| p["where"] == f).map(|p| p["id"].clone());
         if let (Some(x), Some(y)) = (at("un/Ex"), at("un/Ex2")) {
             break (x, y);
         }
