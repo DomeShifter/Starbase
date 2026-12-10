@@ -88,6 +88,18 @@ pub(super) fn apply_stamps(board: &mut Board, stamps: &serde_json::Value) {
     }
 }
 
+/// Review round 3 (2g): what a save's answer does to the boards. `saved` is what was sent, `shown`
+/// the board on screen. Returns whether anything is left to save: true only if the board changed
+/// while the save was out (compared before the stamps go on, which are the server's, not edits).
+pub(super) fn after_save(saved: &mut Board, shown: Option<&mut Board>, stamps: &serde_json::Value) -> bool {
+    let same = serde_json::to_vec(&*saved).ok() == shown.as_deref().and_then(|b| serde_json::to_vec(b).ok());
+    apply_stamps(saved, stamps);
+    if let Some(board) = shown {
+        apply_stamps(board, stamps);
+    }
+    !same
+}
+
 /// Review M1 (2g): whether a live card (in a column or the archive) already has this Bin card's id
 /// (an edit a merge kept while the Bin kept the older copy).
 pub(super) fn live_twin(board: &Board, index: usize) -> bool {
@@ -208,6 +220,31 @@ mod tests {
     }
 
     /// Done when (review round 3, sequence a): a row the server deleted for good leaves the Bin.
+    /// Review round 3 (2g), sequence (a): stale tab A still shows X live; the owner deleted X
+    /// forever elsewhere. A deletes X, its save gets a 409, it merges the newer board (X in
+    /// `gone`) and saves once. That save's answer ends it: nothing left to save, X not in A's Bin.
+    #[test]
+    fn a_stale_delete_of_a_card_deleted_forever_ends_after_one_save() {
+        use super::super::kanban_model::Column;
+        let col = |cards| Column { name: "To do".into(), limit: None, colour: None, cards };
+        let mut stale = Board::default();
+        stale.columns = vec![col(vec![card(1, "a"), card(9, "X")])];
+        let mut mine = stale.clone();
+        let x = mine.columns[0].cards.remove(1);
+        to_bin(&mut mine, x, "To do");
+        let mut theirs = stale.clone();
+        theirs.columns[0].cards.truncate(1);
+        theirs.extra.insert("gone".into(), serde_json::json!(["u9"]));
+        let merged = crate::home::kanban_model::merge::merge(&stale, &mine, &theirs).board;
+        assert!(merged.bin.iter().all(|c| c.uid != 9), "the merge must not put X back in A's Bin");
+        // The one save: what was sent, and the server's answer.
+        let mut saved = merged.clone();
+        let mut shown = merged;
+        let left = after_save(&mut saved, Some(&mut shown), &serde_json::json!({"bin": [], "gone": ["u9"]}));
+        assert!(!left, "nothing is left to save after the answer: one save only");
+        assert!(shown.bin.iter().all(|c| c.uid != 9) && saved.bin.iter().all(|c| c.uid != 9), "X is not in A's Bin");
+    }
+
     #[test]
     fn a_save_answer_drops_a_row_deleted_for_good() {
         let mut b = Board::default();

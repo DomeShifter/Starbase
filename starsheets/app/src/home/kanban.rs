@@ -492,15 +492,9 @@ impl Kanban {
                     self.retries = 0;
                     self.version = version;
                     if let Some(mut saved) = self.saving.take() {
-                        // Edits made while the save was out are still unsaved.
-                        let same = serde_json::to_vec(&saved).ok() == self.board.as_ref().and_then(|b| serde_json::to_vec(b).ok());
-                        self.dirty = !same;
-                        // Review round 3 (2g): the server stamped every Bin row in this save and
-                        // answered with the stamps; take them here (never a read back, so no loop).
-                        super::kanban_bin::apply_stamps(&mut saved, &stamps);
-                        if let Some(board) = &mut self.board {
-                            super::kanban_bin::apply_stamps(board, &stamps);
-                        }
+                        // Edits made while the save was out are still unsaved; the stamps in the
+                        // answer go onto the saved board and the one on screen (never a read back).
+                        self.dirty = super::kanban_bin::after_save(&mut saved, self.board.as_mut(), &stamps);
                         self.base = Some(saved);
                     } else {
                         self.dirty = false;
@@ -2114,40 +2108,5 @@ mod bin_tests {
             done.cards.iter().map(|c| (c.title.as_str(), c.binned.is_none(), c.from.is_none())).collect::<Vec<_>>(),
             [("Ship it", true, true)]
         );
-    }
-
-    /// Review round 3 (2g), sequence (a): stale tab A still shows X live; the owner deleted X
-    /// forever in tab B. A deletes X, its save gets a 409, it merges the newer board (X in `gone`)
-    /// and saves once. That save's answer ends it: no second save, no read back, X not in A's Bin.
-    #[test]
-    fn a_stale_delete_of_a_card_deleted_forever_ends_after_one_save() {
-        let mut stale = Board::default();
-        stale.columns = vec![Column { name: "To do".into(), limit: None, colour: None, cards: vec![card(1, "a"), card(9, "X")] }];
-        let k = kanban(stale.clone());
-        let mut k = k.into_inner();
-        k.base = Some(stale.clone());
-        // A deletes X (it goes to this tab's Bin with no server time).
-        let x = k.board.as_mut().unwrap().columns[0].cards.remove(1);
-        super::super::kanban_bin::to_bin(k.board.as_mut().unwrap(), x, "To do");
-        // The 409 brings B's board: X deleted forever.
-        let mut theirs = stale.clone();
-        theirs.columns[0].cards.truncate(1);
-        theirs.extra.insert("gone".into(), serde_json::json!(["u9"]));
-        k.merge_in(theirs, "v2".into());
-        assert!(k.board.as_ref().unwrap().bin.iter().all(|c| c.uid != 9), "the merge must not put X back in A's Bin");
-        // Save 1 (what save() hands the server) and the server's answer.
-        let mut saves = 0;
-        if k.dirty {
-            k.saving = k.board.clone();
-            k.pending = true;
-            saves += 1;
-        }
-        *k.inbox.borrow_mut() = Some(Response::Saved("v3".into(), serde_json::json!({"bin": [], "gone": ["u9"]})));
-        k.accept_reply(&egui::Context::default());
-        if k.dirty || k.pending {
-            saves += 1;
-        }
-        assert_eq!(saves, 1, "one save, then no further save and no read back (dirty {}, pending {})", k.dirty, k.pending);
-        assert!(k.board.as_ref().unwrap().bin.iter().all(|c| c.uid != 9), "X is not in A's Bin");
     }
 }
