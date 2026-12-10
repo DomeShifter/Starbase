@@ -181,7 +181,8 @@ def main():
         r = api("post", f"/api/folders?path={quote('+' + id1)}&name={quote(DEST)}")
         check(r.status in (200, 201), "seed: a folder in the drive to paste into", r.status)
         print("seed folder answer", r.text()[:200], flush=True)
-        print("server files answer for the drive", api("get", f"/api/files?folder={quote('+' + id1)}").text()[:600], flush=True)
+        _full = api("get", "/api/files").json(); _mine = [x for x in json.dumps(_full).split('"') if id1 in x]
+        print("server full files answer, entries naming the drive:", _mine[:12], "| top keys", sorted(_full)[:20], flush=True)
         click(p, "My files"); expand(p); wait(lambda: drives(p).get("drives"))
         def right(name):
             it = wait(lambda: targets(p).get(f"item:{name}"))
