@@ -91,6 +91,7 @@ struct St {
     sent: Option<(String, String)>,
     undo: Option<Undo>,
     /// username -> display name (the owner question names people by it).
+    #[cfg(any(test, target_arch = "wasm32"))]
     names: std::collections::HashMap<String, String>,
     say: Option<String>,
     queue: Vec<Net>,
