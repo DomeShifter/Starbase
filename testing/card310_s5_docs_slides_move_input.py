@@ -155,7 +155,7 @@ def run(browser, base):
 if __name__ == "__main__":
     av = sys.argv[1:]
     br = av[av.index("--browser") + 1] if "--browser" in av else (os.environ.get("SBK_BROWSER") or "chromium")
-    base = os.environ.get("SBK_BASE") or (f"http://192.168.178.105:{3100 + int(av[av.index('--testn') + 1])}" if "--testn" in av else None)
+    base = os.environ.get("SBK_BASE")
     wrong = run(br or "chromium", base)
     if wrong:
         sys.exit("FAIL:\n" + "\n".join(wrong))
