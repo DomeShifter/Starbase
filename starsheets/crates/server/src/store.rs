@@ -544,6 +544,9 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
 
 mod batch;
 mod binroles;
+pub(crate) mod claims;
+#[cfg(test)]
+mod claims_tests;
 pub(crate) mod identity;
 #[cfg(test)]
 mod identity_tests;
@@ -2442,8 +2445,9 @@ impl Store {
             if fs::symlink_metadata(sidecar_of(&self.full(folder).join(&name))).is_ok() {
                 continue;
             }
-            match fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(self.full(folder).join(&name)) {
-                Ok(_) => return Ok(name),
+            // Card 277: journaled, so a stop before the real file lands leaves no empty file.
+            match self.claim_journaled(&join(folder, &name), |f| fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(f).map(drop)) {
+                Ok(()) => return Ok(name),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
             }
@@ -2459,7 +2463,7 @@ impl Store {
         }
         for n in 1..10000 {
             let candidate = numbered(&name, n, "");
-            match fs::create_dir(self.full(parent).join(&candidate)) {
+            match self.claim_journaled(&join(parent, &candidate), |f| fs::create_dir(f)) {
                 Ok(()) => return Ok(join(parent, &candidate)),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
@@ -2482,8 +2486,8 @@ impl Store {
         if own == Some(join(folder, &name).as_str()) {
             return Ok(name);
         }
-        match fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(self.full(folder).join(&name)) {
-            Ok(_) => Ok(name),
+        match self.claim_journaled(&join(folder, &name), |f| fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(f).map(drop)) {
+            Ok(()) => Ok(name),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(taken(&name)),
             Err(e) => Err(e.into()),
         }
@@ -2506,6 +2510,9 @@ impl Store {
 
     /// Answers one /api/ request (after the login check). `p` = path parts after "api".
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+        // Card 277: the name placeholders this request makes are filled (or handed to a job) by
+        // the time it ends; their journal entries go then.
+        let _claims = claims::Scope::enter();
         fs::create_dir_all(self.meta())?;
         // The ids from memory (card 187): the whole-tree list below walks and brings them in line;
         // nothing else needs a walk per request.
@@ -3427,6 +3434,8 @@ impl Store {
             };
             return Err(e.into());
         }
+        // Card 277: the restore record owns the placeholder now (finish_restore_copy).
+        self.claim_handed(&target);
         let id = format!("bin-{}", random_hex(6));
         self.save_transfer(
             &id,
@@ -3459,6 +3468,9 @@ impl Store {
         let r = self.begin_transfer(copy, path, target, Some(ino), qs(q, "who").unwrap_or(""));
         if r.is_err() {
             let _ = fs::remove_file(self.full(target));
+        } else {
+            // The transfer's record owns the placeholder now (it finishes or undoes it).
+            self.claim_handed(target);
         }
         r
     }

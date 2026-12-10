@@ -661,6 +661,8 @@ impl Store {
 
     /// One finishing step of a Move/Copy (under the store lock), recorded before it is done.
     pub(crate) fn transfer_step(&self, id: &str) -> io::Result<Step> {
+        // Card 277: a name this step claims is recorded in the job ("claimed") by its end.
+        let _claims = super::claims::Scope::enter();
         use std::os::unix::fs::MetadataExt;
         let mut rec = self.load_transfers().remove(id).ok_or_else(|| io::Error::other("no such transfer"))?;
         let (copy, src, stage) = (s(&rec, "kind") == "copy", self.full(s(&rec, "src")), self.full(s(&rec, "stage")));

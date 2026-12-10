@@ -38,6 +38,8 @@ impl Store {
     /// One chunk of a move job (under the store lock). Returns where the next step starts (less
     /// than the chunk's end when it waits for a transfer place), or None (tests: stopped dead).
     pub(super) fn move_chunk(&self, id: &str, rec: &mut Value, ids: &[String], next: usize) -> io::Result<Option<usize>> {
+        // Card 277: the names this step claims are filled or handed on by its end.
+        let _claims = super::claims::Scope::enter();
         let who = s(rec, "who").to_string();
         let moves = rec["moves"].as_object().cloned().unwrap_or_default();
         let mut failed = rec["failed"].as_object().cloned().unwrap_or_default();
