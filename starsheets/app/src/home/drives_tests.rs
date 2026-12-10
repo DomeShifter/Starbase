@@ -75,7 +75,7 @@ fn kittest_card303_viewer_sees_new_greyed_with_its_reason() {
     let t = house::targets(&h.ctx);
     assert!(t.get("drive:menu:new:reason").is_some(), "the reason shows under the greyed New");
     let new = h.query_by_label("New").expect("New is drawn, never hidden");
-    assert!(new.is_disabled(), "a Viewer's New is greyed");
+    assert!(new.accesskit_node().is_disabled(), "a Viewer's New is greyed");
     assert!(h.query_by_label(DRIVE_VIEW_ONLY).is_some(), "reason words: {DRIVE_VIEW_ONLY}");
 }
 
