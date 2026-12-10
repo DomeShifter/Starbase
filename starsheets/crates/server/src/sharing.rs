@@ -322,16 +322,46 @@ fn ids_within(store: &Store, root: &str) -> (std::collections::HashSet<String>, 
 /// keep access through the drive) and any link (signed-in or public). `(loses, kept)`:
 /// `loses` rows are `{person, name, path, folder}` or `{link: "signed-in"|"public", path, folder}`;
 /// `kept` the names of members who had it shared and keep access.
-pub fn move_preview(store: &Store, roots: &[String], members: &[String]) -> (Vec<Value>, Vec<String>) {
+///
+/// Also (S6 review) the people who see a moved item only through a share of a folder ABOVE it
+/// (that share stays, but the item leaves the folder): rows carry `via: <that folder>`; and
+/// `leaving[root]`, the members of the drive a root comes out of (drive to drive): rows carry
+/// `drive: true`. Their `path` is the moved item itself.
+pub fn move_preview(store: &Store, roots: &[String], members: &[String], leaving: &HashMap<String, Vec<String>>) -> (Vec<Value>, Vec<String>) {
     let all = load(store);
     let names: HashMap<String, String> = auth::users(store).into_iter().map(|u| (u.username, u.name)).collect();
     let name_of = |u: &str| names.get(u).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| u.to_string());
     let (mut loses, mut kept) = (Vec::new(), Vec::new());
     let links = crate::publiclink::file_ids_with_link(store, roots);
     let mut seen = std::collections::HashSet::new();
+    let (index, findex) = (store.index(), store.folder_index());
+    let folder_id: HashMap<&str, &str> = findex.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
     for root in roots {
+        let root_folder = folder_id.contains_key(root.as_str());
+        let mut through = std::collections::HashSet::new();
+        // Members of the drive it comes out of (not the mover, not the target's members).
+        for u in leaving.get(root).into_iter().flatten().filter(|u| !members.contains(u)) {
+            if through.insert(u.clone()) {
+                loses.push(json!({ "person": u, "name": name_of(u), "path": root, "folder": root_folder, "drive": true }));
+            }
+        }
+        // Shares of the folders above it, nearest first.
+        let mut up = root.as_str();
+        while let Some((parent, _)) = up.rsplit_once('/') {
+            up = parent;
+            let Some(id) = folder_id.get(parent) else { continue };
+            let share = all.get("folders").and_then(|g| g.get(*id)).map(parse).unwrap_or_default();
+            let owner = owner_of(store, parent);
+            for (u, _) in share.people.iter().filter(|(u, _)| *u != owner && !members.contains(u)) {
+                if through.insert(u.clone()) {
+                    loses.push(json!({ "person": u, "name": name_of(u), "path": root, "folder": root_folder, "via": parent }));
+                }
+            }
+            if share.link != Role::None && through.insert(String::new()) {
+                loses.push(json!({ "link": "signed-in", "path": root, "folder": root_folder, "via": parent }));
+            }
+        }
         let (files, folders) = ids_within(store, root);
-        let (index, findex) = (store.index(), store.folder_index());
         for (group, ids, paths, folder) in [("files", &files, &index, false), ("folders", &folders, &findex, true)] {
             for id in ids {
                 let Some(path) = paths.get(id) else { continue };
