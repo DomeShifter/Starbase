@@ -165,9 +165,9 @@ def main():
         c.close()
         # Mixed selection (a drive file plus a My files file): refused with the message, nothing moves (server)
         c, p = open_as(s, "ada", "adapassword", page)
-        sr = (state(p).get("search_rect") or home(p).get("search") or None)
-        if check(bool(sr) and len(sr) == 4, "mixed: the search box is on screen", sr):
-            p.mouse.click(sr[0] + sr[2] / 2, sr[1] + sr[3] / 2); p.keyboard.type("te"); time.sleep(1.5)
+        sr = wait(lambda: targets(p).get("drive:search"), 20)
+        if check(bool(sr), "mixed: the search box is on screen", sr):
+            click(p, "drive:search"); p.keyboard.type("te"); time.sleep(1.5)
             p.keyboard.press("Control+a"); time.sleep(0.8)
             before = (where(indrive2), where(shared))
             if click(p, "drive:head:sel:move") or click(p, "bar:sel:move"):
