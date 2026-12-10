@@ -218,7 +218,7 @@ const IPTC_EXT: &str = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
 /// its own. Garbage: (None, None).
 pub fn xmp_people(text: &str) -> (Option<Vec<String>>, Option<i32>) {
     let (mut names, mut rating, mut any) = (Vec::<String>::new(), None, false);
-    let mut add = |s: &str, names: &mut Vec<String>| {
+    let add = |s: &str, names: &mut Vec<String>| {
         let s: String = s.trim().chars().take(MAX_NAME_CHARS).collect();
         if !s.is_empty() && names.len() < MAX_NAMES && !names.contains(&s) {
             names.push(s);
