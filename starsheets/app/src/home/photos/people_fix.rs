@@ -227,8 +227,13 @@ impl PhotoMode {
     /// The Undo bar after a fix: Undo gives every face back to the person.
     pub(super) fn fix_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((text, undo, until)) = self.alb.ppl.fix.note.clone() else { return };
-        let mut msg =
-            Some(starbase_design::ui::Message { text, action: undo.as_ref().map(|_| "Undo".to_string()), owner: "photos-people-fix".into(), until });
+        let mut msg = Some(starbase_design::ui::Message {
+            second: None,
+            text,
+            action: undo.as_ref().map(|_| "Undo".to_string()),
+            owner: "photos-people-fix".into(),
+            until,
+        });
         let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked
