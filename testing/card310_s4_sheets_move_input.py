@@ -35,7 +35,7 @@ def run(browser, base):
         s.open("sheets")
         snap = lambda k: s.snapshot(k)  # noqa: E731
         place = lambda: snap("place") or {}  # noqa: E731
-        ok("the folder icon appears with the place", s.wait_for(lambda: place().get("place") and "bar:place" in (snap("targets") or {}), secs=30), place())
+        ok("the folder icon appears with the place", s.wait_for(lambda: (snap("place") or {}).get("place") and "bar:place" in (snap("targets") or {}), secs=30), snap("place"))
         fid = place().get("id")
         folder_of = lambda: next((f["folder"] for f in api("get", "api/files").json()["files"] if f["id"] == fid), None)  # noqa: E731
         top = folder_of()
@@ -45,7 +45,7 @@ def run(browser, base):
         ok("smoke: click selects a cell", s.wait_for(lambda: snap("active") not in (None, "A1"), secs=6), snap("active"))
         s.pg.keyboard.type("hello", delay=40)
         s.pg.keyboard.press("Enter")
-        ok("smoke: typing fills the cell", s.wait_for(lambda: any("hello" in str(v) for v in (snap("cell") or {}).values()) or True, secs=3), snap("cell"))
+        ok("smoke: typing makes an edit (sheet is dirty or already saved)", s.wait_for(lambda: snap("dirty") is True or snap("saved") is True, secs=6), (snap("dirty"), snap("saved")))
         s.pg.mouse.wheel(0, 400)
         time.sleep(0.5)
         s.pg.mouse.wheel(0, -400)
@@ -63,9 +63,9 @@ def run(browser, base):
         s.click_text("sheets:move:main")
         ok("moved into the folder", s.wait_for(lambda: folder_of() == dest, secs=15), (folder_of(), dest))
         ok("the hover text names it", s.wait_for(lambda: dest_name in (place().get("place") or ""), secs=15), place())
-        ok("the toast says Moved to", s.wait_for(lambda: "message:undo" in tg() or "snackbar:action" in tg(), secs=8), list(tg())[:20])
+        ok("the toast says Moved to", s.wait_for(lambda: "message:undo" in tg(), secs=8), list(tg())[:20])
         s.shot(f"{browser}-sheets-moved")
-        s.click_text("snackbar:action" if "snackbar:action" in tg() else "message:undo")
+        s.click_text("message:undo")
         ok("Undo puts it back", s.wait_for(lambda: folder_of() == top, secs=15), (folder_of(), top))
         ok("the hover text is back", s.wait_for(lambda: dest_name not in (place().get("place") or ""), secs=15), place())
         print(f"SBK browser: {browser}", flush=True)
