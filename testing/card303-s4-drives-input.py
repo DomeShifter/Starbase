@@ -126,9 +126,9 @@ def main():
             check(home(p).get("bin_confirm") == "all", "manager: Empty bin asks first in the drive's Bin", home(p).get("bin_confirm"))
             # The dialog is modal, so the side menu can't be clicked: leave the page the way the browser's own Back does.
             p.go_back(); time.sleep(1.5)
-            if home(p).get("bin_confirm") is not None:
-                print("INFO Back did not leave the Bin; closing the dialog with Cancel", flush=True); click(p, "bin_purge:cancel")
-            check(home(p).get("bin_confirm") is None, "stale Empty-bin dialog is gone after leaving / cancelling in the drive's Bin", home(p).get("bin_confirm"))
+            check("bin_purge:ok" not in targets(p), "stale Empty-bin dialog is not drawn once the drive's Bin is left", sorted(k for k in targets(p) if k.startswith("bin_purge")))
+            click(p, "drive:tree:row:bin"); time.sleep(1.5)
+            check(home(p).get("bin_confirm") is None and "bin_purge:ok" not in targets(p), "stale Empty-bin dialog is closed on My bin (never asks to empty the drive's bin)", home(p).get("bin_confirm"))
             r = own.request.get(s.base + f"/api/bin?drive={did}")
             check(r.status == 200 and "old.txt" in r.text(), "stale dialog never emptied the drive's bin (old.txt still there)", r.text()[:120])
         N = s.unique("c303-new")
