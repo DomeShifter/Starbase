@@ -158,3 +158,18 @@ async fn preview_refuses_without_leaking_names() {
     // The honest case still works for the owner of the file.
     assert_eq!(preview(&app, &ip, &ann, &id, &["ann/Mine.csv"]).await.status, 200);
 }
+
+// Card 303 S6 round 3: what a member's file listing and search really say about a drive file, so
+// the app tests are seeded with the real reply.
+#[tokio::test]
+async fn capture_search_reply_for_a_drive_file() {
+    let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
+    upload(&app, &ip, &ann, &format!("+{id}"), "team-two.txt").await;
+    upload(&app, &ip, &ann, "ann", "quote-shared.txt").await;
+    let mut all = String::new();
+    for url in ["/api/files?q=te".to_string(), "/api/drives".to_string()] {
+        let r = get(&app, &ip, &url, &ann).await;
+        all.push_str(&format!("\nCAPTURE {url} => {}", r.json));
+    }
+    panic!("{all} DRIVE={id}");
+}
