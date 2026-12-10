@@ -2002,7 +2002,7 @@ mod tests {
         let mut prefs = spaces::prefs_for_display(&f.store, "ann");
         prefs.remove(PATHS);
         spaces::replace_prefs(&f.store, "ann", &prefs).unwrap();
-        add(&f, &f.ann, Kind::PhotosOnly, "ann/B").unwrap();
+        add(f, &f.ann, Kind::PhotosOnly, "ann/B").unwrap();
         let lists = &spaces::prefs_for_display(&f.store, "ann")[PATHS];
         assert!(lists["face_scope"].is_string(), "set-up: a face scope is saved");
         assert_eq!(lists["photos_only"].as_array().map(Vec::len), Some(2), "set-up: two Photos picks");
