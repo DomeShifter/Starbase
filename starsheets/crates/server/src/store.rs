@@ -2853,7 +2853,13 @@ impl Store {
                 // Card 303 S2 (I2): landed, so sharing ends now if it came into a drive (or, on
                 // an Undo, comes back from the move's record).
                 let ended = self.move_landed(&path, &new, q)?;
-                ok(json!({"name": name, "id": fid, "ended": ended}))
+                {
+                    let mut out = json!({"name": name, "id": fid});
+                    if let Some(e) = ended {
+                        out["ended"] = json!(e); // only when a move into a drive ended shares (old answer shape otherwise)
+                    }
+                    ok(out)
+                }
             }
             (["copy"], "POST") => {
                 let parent = parent_of(&path);
@@ -3044,7 +3050,13 @@ impl Store {
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
                 let ended = self.move_landed(&path, &new, q)?;
-                ok(json!({"path": new, "id": fid, "ended": ended}))
+                {
+                    let mut out = json!({"path": new, "id": fid});
+                    if let Some(e) = ended {
+                        out["ended"] = json!(e); // only when a move into a drive ended shares (old answer shape otherwise)
+                    }
+                    ok(out)
+                }
             }
             _ => Err(Bad::new(404, "not found")),
         }
