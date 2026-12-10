@@ -146,8 +146,9 @@ pub(crate) fn today_utc_serial() -> i64 {
     (js_sys::Date::now() / 86_400_000.0).floor() as i64 + 25_569
 }
 
-/// Native has no time zone here: the same as `today_serial` (UTC).
+/// Native has no time zone here: the same as `today_serial` (UTC). Only the browser's Bins call it.
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
 pub(crate) fn today_utc_serial() -> i64 {
     today_serial()
 }
