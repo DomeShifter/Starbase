@@ -160,12 +160,22 @@ pub fn take_requests() -> Vec<Net> {
     with(|s| std::mem::take(&mut s.queue))
 }
 
+/// My username (the owner question calls my own folders "me"). Tests have no account.
+#[cfg(target_arch = "wasm32")]
+fn my_username() -> String {
+    crate::account::me().map(|m| m.username).unwrap_or_default()
+}
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn my_username() -> String {
+    String::new()
+}
+
 #[cfg(any(test, target_arch = "wasm32"))]
 fn open_flow(s: &mut St) {
     let tops: Vec<Top> = s.tops.iter().map(|(id, label)| Top { id: id.clone(), label: label.clone() }).collect();
     let title = s.name.rsplit_once('.').map_or(s.name.as_str(), |(t, _)| t);
     let mut flow = MoveFlow::new(&format!("\u{201c}{title}\u{201d}"), true, PREFIX, tops, &s.folder);
-    flow.person = starbase_design::ui::move_file::person_namer(crate::account::me().map(|m| m.username).unwrap_or_default(), s.names.clone());
+    flow.person = starbase_design::ui::move_file::person_namer(my_username(), s.names.clone());
     flow.owners = s.place.iter().map(|p| p.owner.clone()).filter(|o| !o.is_empty()).collect();
     answer(s, &mut flow);
     s.flow = Some(flow);
