@@ -209,6 +209,8 @@ impl Files {
             l.name = name;
             l.folder = folder;
         }
+        // Card 310: the folder icon follows the open file (and its folder, after any move).
+        crate::placemove::sync(self.link.as_ref().map(|l| (l.id.as_str(), l.name.as_str(), l.folder.as_str())));
         // While the file window is open it takes its keys before the grid sees them.
         if self.browser.open
             && !self.browser.typing()
