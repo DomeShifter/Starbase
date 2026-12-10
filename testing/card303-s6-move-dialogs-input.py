@@ -163,6 +163,20 @@ def main():
             f = wait(lambda: where(indrive) not in (None, "+" + did) and where(indrive), 20)
             check(bool(f) and "/" not in str(f) and not str(f).startswith("+"), "after Move the file is in My files (server)", f)
         c.close()
+        # Mixed selection (a drive file plus a My files file): refused with the message, nothing moves (server)
+        c, p = open_as(s, "ada", "adapassword", page)
+        sr = (state(p).get("search_rect") or home(p).get("search") or None)
+        if check(bool(sr) and len(sr) == 4, "mixed: the search box is on screen", sr):
+            p.mouse.click(sr[0] + sr[2] / 2, sr[1] + sr[3] / 2); p.keyboard.type("te"); time.sleep(1.5)
+            p.keyboard.press("Control+a"); time.sleep(0.8)
+            before = (where(indrive2), where(shared))
+            if click(p, "drive:head:sel:move") or click(p, "bar:sel:move"):
+                time.sleep(1.0)
+                check("separately from your other files" in str(home(p).get("error") or ""), "mixed selection is refused with the message", home(p).get("error"))
+                check((where(indrive2), where(shared)) == before, "mixed refused: nothing moved (server)", (before, where(indrive2), where(shared)))
+            else:
+                check(False, "mixed: the selection bar's Move to... is reachable", sorted(targets(p))[:30])
+        c.close()
     print("SBK result", "FAIL" if FAILS else "PASS", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
 
