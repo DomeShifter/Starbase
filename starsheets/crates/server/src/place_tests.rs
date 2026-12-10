@@ -329,7 +329,7 @@ async fn card318_moving_folder_name_never_reaches_a_share_inside() {
         no_leak(&r, what);
         assert_eq!((r.status, r.json["error"].as_str()), (409, Some(SOMETHING_MOVING)), "card 318 {what}: {}", r.json);
     }
-    for (what, body) in [("batch bin", json!({"op": "bin", "ids": [beach]})), ("batch move", json!({"op": "move", "folder": sub, "ids": [beach]}))] {
+    for (what, body) in [("batch bin", json!({"op": "bin", "ids": [beach]})), ("batch move", json!({"op": "move", "folder": si, "ids": [day]}))] {
         names.push(what);
         let started = post(&app, &ip, "/api/files/batch", &bob, body).await;
         no_leak(&started, what);
@@ -396,7 +396,7 @@ fn card318_every_busy_refusal_goes_through_place() {
     for p in files {
         let rel = p.strip_prefix(&src).unwrap().to_string_lossy().to_string();
         let all = std::fs::read_to_string(&p).unwrap();
-        let code = all.split("\n#[cfg(test)]\nmod ").next().unwrap_or("");
+        let code = all.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or("");
         let lines: Vec<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
         let calls = lines.iter().map(|l| l.matches(".not_busy(").count() + l.matches(".not_busy_into(").count()).sum::<usize>();
         let want = SITES.iter().find(|s| s.0 == rel);
