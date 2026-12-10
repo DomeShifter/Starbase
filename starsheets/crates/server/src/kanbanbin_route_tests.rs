@@ -2,7 +2,7 @@
 //! an old tab's save can't lose it, and the server stamps who binned a card and when.
 
 use super::notes_bin_items_tests::two;
-use super::tests::{post, send};
+use super::tests::{cookie_of, post, send};
 use super::*;
 
 async fn upload(app: &Shared, ip: &str, cookie: &str, name: &str, board: &Value) -> String {
@@ -124,7 +124,16 @@ async fn an_editor_bins_and_restores_a_card_but_only_the_owner_deletes_forever()
     let s = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "view"}})).await;
     assert_eq!(s.status, 200, "{:?}", s.json);
     let (code, _) = op(&app, &ip, &bob, &id, 1, "bin").await;
-    assert!(code == 403 || code == 404, "a viewer can't bin: {code}");
+    assert_eq!(code, 403, "a viewer can't bin");
+    assert_eq!(read(&app, &ip, &ann, &id).await, after);
+
+    // A stranger with no access gets the same 403 as for a missing file, and nothing changes.
+    auth::add(&app.store, "cat", "Cat", "catpassword1").unwrap();
+    let cat = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "cat", "password": "catpassword1"})).await);
+    for what in ["bin", "restore", "forget"] {
+        let (code, why) = op(&app, &ip, &cat, &id, 1, what).await;
+        assert_eq!((code, why["error"].as_str()), (403, Some("You don't have access to that.")), "{what}");
+    }
     assert_eq!(read(&app, &ip, &ann, &id).await, after);
 }
 
