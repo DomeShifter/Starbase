@@ -1010,6 +1010,13 @@ async fn accounts(
             if body.len() > starbase_design::settings::MAX_POST_BYTES {
                 return Some(error(413, "Too many settings in one save."));
             }
+            // The one place that stops a tab left open from saving one person's choices into
+            // another person's account: a save stamped for someone else writes nothing.
+            if let Some(owner) = json.get("for").and_then(Value::as_str)
+                && owner != me.username
+            {
+                return Some(error(409, "signed in as someone else"));
+            }
             let Some(changes) = json.get("changes").cloned() else {
                 return Some(error(400, "Send {\"changes\": {\"name\": {\"v\": value}}}."));
             };
@@ -4074,6 +4081,14 @@ mod tests {
         assert_eq!(get(ann.clone()).await.json["settings"]["compact"]["v"], true, "Bob's save must not reach Ann's settings");
         assert_eq!(get(bob.clone()).await.json["settings"]["compact"]["v"], false);
         assert_eq!(send(&app, &ip, "GET", "/api/info", &bob, &[], vec![]).await.json["settings"]["drive.view"], Value::Null);
+        // A save stamped for someone else (a tab left open across a sign-out) writes nothing.
+        let r = post(&app, &ip, "/api/me/settings", &bob, json!({"for": "ann", "changes": {"compact": {"v": true}}})).await;
+        assert_eq!(r.status, 409, "{:?}", r.json);
+        assert_eq!(r.json["error"], "signed in as someone else");
+        assert_eq!(get(bob.clone()).await.json["settings"]["compact"]["v"], false, "Bob's settings untouched");
+        assert_eq!(post(&app, &ip, "/api/me/settings", &bob, json!({"for": "bob", "changes": {"compact": {"v": true}}})).await.status, 200);
+        assert_eq!(get(bob.clone()).await.json["settings"]["compact"]["v"], true);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &bob, json!({"for": "bob", "changes": {"compact": {"v": false}}})).await.status, 200);
         // Signed out, refused names and values, and too much at once.
         assert_eq!(get(String::new()).await.status / 100, 4, "signed out refused");
         assert_eq!(post(&app, &ip, "/api/me/settings", "", json!({"changes": {"compact": {"v": true}}})).await.status / 100, 4);

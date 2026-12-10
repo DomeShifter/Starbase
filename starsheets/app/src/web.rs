@@ -236,6 +236,8 @@ impl eframe::App for WebShell {
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Settings that follow the account (card 142): send due saves, catch up on focus.
+        starbase_design::settings_sync::tick("", ctx.input(|i| i.focused));
         let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
         for f in dropped {
             let (inbox, drops) = (self.inbox.clone(), self.drops.clone());
