@@ -6,6 +6,8 @@ field of state()). Real server, real browser:
   (b) a second ada context saves another value; on focus the first context catches up
   (c) Sign out through the account menu: the local copy is gone
   (d) the same as (a) in Docs
+  (e) review M1: tab 1 as ada chooses while the server is unreachable, ada signs out and bob signs in (same browser),
+      the server comes back, tab 1 gets focus: bob's settings do NOT hold ada's choice
 Run: SBK_BROWSER=chromium|firefox SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card142-s2-settings-engine-input.py
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, sys, time
@@ -118,5 +120,34 @@ with session(browser=b, verify_theme=False) as s:
     ls = cached(p3) or {}
     check(ls.get("owner") == "ada" and entry(ls.get("known") or {}, "scheme") == val, "docs: the local copy is stamped ada and holds the saved value", ls)
     c3.close()
+    # (e) a tab left open across a sign-out and another person's sign-in
+    J = {"Content-Type": "application/json"}
+    owner = s.owner_ctx()
+    user = "bob" + str(int(time.time()))[-6:]
+    owner.request.post(BASE + "/api/users", data=json.dumps({"username": user, "name": "Bob", "password": "bobpassword1"}), headers=J)
+    c4 = new_ada(s); p4 = c4.new_page(); s.goto("/?test", page=p4)
+    if not check(bool(wait(lambda: eng(p4).get("owner") == "ada", 60)), "tab 1: the engine learns ada", eng(p4)): sys.exit(3)
+    p4.route("**/api/me/settings", lambda r: r.abort())
+    cur = (eng(p4).get("values") or {}).get("compact")
+    r = choose(p4, "compact", not bool(cur))
+    check("ok" in r, "tab 1: ada chooses while the server cannot be reached", r)
+    time.sleep(3)
+    check(eng(p4).get("pending") == ["compact"], "tab 1: the choice stays pending (nothing could be saved)", eng(p4))
+    # tab 2 (same browser, same cookies): ada signs out, bob signs in
+    out = c4.request.post(BASE + "/api/logout", data="{}", headers=J)
+    check(out.ok, "tab 2: ada signs out", out.status)
+    _login(c4, BASE, user, "bobpassword1")
+    who = c4.request.get(BASE + "/api/info").json().get("user", {}).get("username")
+    check(who == user, "tab 2: bob is signed in", who)
+    p4.unroute("**/api/me/settings")
+    for _ in range(4):
+        refocus(p4)
+        time.sleep(3)
+    bob_now = server(c4)
+    snap(s, p4, f"c142s2-{b}-other-person")
+    check(c4.request.get(BASE + "/api/me/settings").ok, "bob's settings can be read")
+    check("compact" not in bob_now, "bob's settings do NOT contain ada's choice", bob_now)
+    check(not (cached(p4) and cached(p4).get("owner") == "ada" and (cached(p4).get("pending") or {})), "tab 1: nothing stored for ada from the open tab", cached(p4))
+    c4.close()
 print("SUMMARY", "FAIL %d" % len(FAILS), flush=True)
 sys.exit(1 if FAILS else 0)
