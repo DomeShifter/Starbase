@@ -107,6 +107,20 @@ impl Host<'_> {
     }
 }
 
+/// Docs' and Slides' way of drawing it: the toast on the shared message bar, nothing else to
+/// hold (their dialogs keep the keys themselves).
+pub fn ui_with_bar(
+    ctx: &egui::Context,
+    saved: bool,
+    look: &Look,
+    icon: &dyn Fn(&str, Color32) -> Option<egui::Image<'static>>,
+    target: &dyn Fn(&egui::Context, &str, Rect),
+) {
+    let show = |ctx: &egui::Context| Host::bar_show(ctx, look, target);
+    let host = Host { look, icon, target, modal: &|_| {}, say: &Host::bar_say, show: &show };
+    ui(ctx, saved, &host);
+}
+
 /// The message bar owner of the shared toast.
 const OWNER: &str = "place_move";
 

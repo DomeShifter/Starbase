@@ -11,6 +11,7 @@ pub use pm::{click, place};
 use crate::{house, theme};
 
 /// The open file, from files.rs each frame: (id, name, folder), or None when it isn't on the server.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn sync(file: Option<(&str, &str, &str)>) {
     pm::sync("sheets", &my_username(), file);
 }
@@ -20,7 +21,7 @@ pub fn sync(file: Option<(&str, &str, &str)>) {
 fn my_username() -> String {
     crate::account::me().map(|m| m.username).unwrap_or_default()
 }
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 fn my_username() -> String {
     String::new()
 }
