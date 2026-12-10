@@ -142,7 +142,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, ?3, ?4)",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, ?4)",
                     rusqlite::params![ta, tb, why, cut],
                 )
                 .unwrap();
@@ -195,7 +195,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = ("0".repeat(64), thumbs[y].clone());
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 1, 1, 'saved')",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 2, 1, 'saved')",
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
@@ -260,7 +260,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
         let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
         ix.conn()
             .execute(
-                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, 'cropped', 30)",
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, 'cropped', 30)",
                 rusqlite::params![ta, tb],
             )
             .unwrap();
@@ -349,7 +349,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 1, 1, 'smaller', 0)",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, 'smaller', 0)",
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
