@@ -44,7 +44,7 @@ pub fn paint_front(ui: &egui::Ui, painter: &egui::Painter, pic: Rect, files: u64
     painter.rect_filled(at, 11, Color32::from_black_alpha(200));
     painter.galley(at.min + vec2(8.0, 3.0), galley, Color32::WHITE);
     // Named, so a reader (and a test) finds it: "3 identical files".
-    ui.interact(at, ui.id().with(("stack-pill", pic.min.x as i32, pic.min.y as i32)), egui::Sense::hover())
+    ui.interact(at, ui.scope_id().with(("stack-pill", pic.min.x as i32, pic.min.y as i32)), egui::Sense::hover())
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
     Some(at)
 }
