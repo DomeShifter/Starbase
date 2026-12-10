@@ -29,6 +29,12 @@
 //! folders (`.starsheets`, `.bin`) are skipped.
 
 pub mod albums;
+pub mod best_copy;
+#[cfg(test)]
+mod best_copy_tests;
+pub mod copy_marks;
+#[cfg(test)]
+mod copy_marks_tests;
 pub mod crs;
 pub mod decode;
 pub mod describe;
@@ -356,6 +362,8 @@ pub struct Photos {
     looked: Mutex<HashMap<String, Instant>>,
     /// Each person's last "Scan now" (scan_now.rs).
     scan_now: Mutex<HashMap<String, scan_now::Run>>,
+    /// Card 319: failed marks reads per thumb (lookalike::backfill_marks_batch).
+    marks_tries: Mutex<HashMap<String, u32>>,
     /// The last full rescan: (started, seconds it took, files found).
     last_scan: Mutex<Option<(u64, f64, usize)>>,
     /// People: each face's "how sure" value per person (people_page.rs).
@@ -608,6 +616,7 @@ impl Photos {
             dirty: Mutex::default(),
             looked: Mutex::default(),
             scan_now: Mutex::default(),
+            marks_tries: Mutex::default(),
             last_scan: Mutex::new(None),
             sure: Mutex::default(),
             scanning: AtomicBool::new(false),
