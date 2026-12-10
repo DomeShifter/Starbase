@@ -464,10 +464,10 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         if reason != "moment" {
             continue;
         }
-        if let (Some(ua), Some(ub)) = (unit_of(ta), unit_of(tb)) {
-            if ua != ub {
-                moment_links.insert((ua.min(ub), ua.max(ub)));
-            }
+        if let (Some(ua), Some(ub)) = (unit_of(ta), unit_of(tb))
+            && ua != ub
+        {
+            moment_links.insert((ua.min(ub), ua.max(ub)));
         }
     }
     for (ta, tb, reason, crop, same) in pairs {
