@@ -114,6 +114,7 @@ impl Store {
         rec["chunk"] = json!(true);
         self.save_batch(id, rec)?;
         let mut moved: Vec<(String, String)> = Vec::new();
+        let mut landed: Vec<(String, String, String)> = Vec::new();
         for (fid, from, to) in planned {
             let src = self.full(&from);
             match with_sidecar(&src, &sidecar_of(&src), &self.full(&to), false) {
@@ -122,6 +123,7 @@ impl Store {
                     results.insert(fid.clone(), result(&fid, &from, &to));
                     // Photos follows under the store lock, as a single Move (card 275).
                     crate::photos::file_moved(self, &from, &to);
+                    landed.push((fid.clone(), from, to.clone()));
                     moved.push((fid, to));
                 }
                 Err(b) => {
@@ -135,6 +137,17 @@ impl Store {
         }
         if !moved.is_empty() {
             self.save_index(&index)?;
+        }
+        // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
+        // it), once the ids are saved there; what ended goes in the item's undo record.
+        for (fid, from, to) in landed {
+            let q: HashMap<String, String> =
+                moves[fid.as_str()]["ended"].as_str().map(|e| ("ended".to_string(), e.to_string())).into_iter().collect();
+            let ended = self.move_landed(&from, &to, &q)?;
+            if let (Some(e), Some(r)) = (ended, results.get_mut(&fid)) {
+                r["ended"] = json!(e);
+                r["undo"]["ended"] = json!(e);
+            }
         }
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);

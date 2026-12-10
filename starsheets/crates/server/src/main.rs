@@ -1659,12 +1659,9 @@ async fn gate(
                         Ok(f) if store::space_of(&f) != store::space_of(&path) && role < Role::Owner => {
                             Some("Only its owner can move it into someone else's folder.")
                         }
-                        // Card 303 S2: shared drive rules; a move in ends the file's shares (I2).
-                        Ok(f) => match a.drive_move(&path, &f) {
-                            Some(why) => Some(why),
-                            None if unseen => None,
-                            None => sharing::end_shares_for_drive(store, &path, &f).err().map(|_| "Its sharing could not be ended; try again."),
-                        },
+                        // Card 303 S2: shared drive rules (the refusal only). Shares end when the
+                        // move lands, in the store (sharing::after_move_landed, I2).
+                        Ok(f) => a.drive_move(&path, &f),
                     };
                     if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));
@@ -1738,11 +1735,11 @@ async fn gate(
                         need(a.folder_role(&target), Role::Edit)?;
                         // Into someone else's folder: it becomes theirs, so only its owner may.
                         need(role, if store::space_of(&target) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
-                        // Card 303 S2: shared drive rules, then a move in ends its shares (I2).
+                        // Card 303 S2: shared drive rules (the refusal only). Shares end when the
+                        // move lands, under the store lock (sharing::after_move_landed, I2).
                         if let Some(why) = a.drive_move(&path, &target) {
                             return Err(error(403, why));
                         }
-                        sharing::end_shares_for_drive(store, &path, &target).map_err(|_| error(500, "server error"))?;
                     }
                     // Activity: anyone who can see the file may read what happened to it.
                     (["activity"], "GET") => {
@@ -1877,11 +1874,11 @@ async fn gate(
                         let to = path_q(&q, "to")?;
                         need(a.folder_role(&to), Role::Edit)?;
                         need(a.folder_role(&path), if store::space_of(&to) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
-                        // Card 303 S2: shared drive rules, then a move in ends its shares (I2).
+                        // Card 303 S2: shared drive rules (the refusal only). Shares end when the
+                        // move lands, under the store lock (sharing::after_move_landed, I2).
                         if let Some(why) = a.drive_move(&path, &to) {
                             return Err(error(403, why));
                         }
-                        sharing::end_shares_for_drive(store, &path, &to).map_err(|_| error(500, "server error"))?;
                     }
                     (["copy"], "POST") => {
                         need(a.folder_role(&path), Role::View)?;

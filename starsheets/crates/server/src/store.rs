@@ -1609,6 +1609,16 @@ impl Store {
         self.load_index().get(id).cloned()
     }
 
+    /// Card 303 S2 (I2, M1): a move has landed at `to` (ids already there). Sharing ends if it
+    /// came into a drive, kept in the move's record (returned as `ended`); ?ended=<id> (an
+    /// Undo) puts that record's shares and links back once it is home again.
+    pub(crate) fn move_landed(&self, from: &str, to: &str, q: &HashMap<String, String>) -> io::Result<Option<String>> {
+        if let Some(rec) = qs(q, "ended") {
+            crate::sharing::restore_ended(self, rec, to)?;
+        }
+        crate::sharing::after_move_landed(self, from, to)
+    }
+
     fn save_index(&self, index: &Index) -> io::Result<()> {
         let path = self.index_path();
         self.save_json(&path, &json!(index))?;
@@ -2803,10 +2813,14 @@ impl Store {
                     return self.job_on_claim(false, &path, &join(&folder, &name), q);
                 }
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
-                index.insert(fid.to_string(), join(&folder, &name));
+                let new = join(&folder, &name);
+                index.insert(fid.to_string(), new.clone());
                 self.save_index(index)?;
-                crate::photos::file_moved(self, &path, &join(&folder, &name));
-                ok(json!({"name": name, "id": fid}))
+                crate::photos::file_moved(self, &path, &new);
+                // Card 303 S2 (I2): landed, so sharing ends now if it came into a drive (or, on
+                // an Undo, comes back from the move's record).
+                let ended = self.move_landed(&path, &new, q)?;
+                ok(json!({"name": name, "id": fid, "ended": ended}))
             }
             (["copy"], "POST") => {
                 let parent = parent_of(&path);
@@ -2993,7 +3007,8 @@ impl Store {
                 }
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
-                ok(json!({"path": new, "id": fid}))
+                let ended = self.move_landed(&path, &new, q)?;
+                ok(json!({"path": new, "id": fid, "ended": ended}))
             }
             _ => Err(Bad::new(404, "not found")),
         }

@@ -268,3 +268,91 @@ async fn place_names_the_drive() {
         assert!(!r.json.to_string().contains("'s files"));
     }
 }
+
+/// M1 set-up: Plan.csv in ann's files, shared with dan, with a public link; a drive folder
+/// +<id>/Plans that the Manager bins, so a move into it fails (need_folder 404).
+async fn shared_plan_and_binned_target(app: &Shared, ip: &str, ann: &str, id: &str) -> (String, String) {
+    let fid = upload(app, ip, ann, "ann", "Plan.csv").await;
+    let g = post(app, ip, &format!("/api/files/{fid}/sharing"), ann, json!({"people": {"dan": "edit"}, "public": {"on": true}})).await;
+    assert_eq!(g.status, 200, "share: {}", g.json);
+    let token = g.json["public"]["token"].as_str().unwrap().to_string();
+    assert_eq!(send(app, ip, "POST", &format!("/api/folders?path=%2B{id}&name=Plans"), ann, &[], vec![]).await.status / 100, 2, "make Plans");
+    let b = send(app, ip, "DELETE", &format!("/api/folders?path=%2B{id}%2FPlans"), ann, &[], vec![]).await;
+    assert_eq!(b.status / 100, 2, "bin Plans: {}", b.json);
+    (fid, token)
+}
+
+async fn still_shared(app: &Shared, ip: &str, dan: &str, fid: &str, token: &str, what: &str) {
+    assert_eq!(get(app, ip, &format!("/api/files/{fid}"), dan).await.status, 200, "{what}: dan lost his share");
+    assert_eq!(send(app, ip, "GET", &format!("/api/public/{token}"), "", &[], vec![]).await.status, 200, "{what}: the public link is gone");
+}
+
+// M1: a move into a drive that FAILS (its folder was binned: 404) ends nothing.
+#[tokio::test]
+async fn a_failed_move_in_keeps_shares_and_links() {
+    let (app, ip, _boss, ann, _bob, _cy, dan, id) = team().await;
+    let (fid, token) = shared_plan_and_binned_target(&app, &ip, &ann, &id).await;
+    let m = mv(&app, &ip, &ann, &fid, &format!("+{id}/Plans")).await;
+    assert_eq!(m.status, 404, "the move into a binned folder fails: {}", m.json);
+    assert_eq!(path(&app, &fid), "ann/Plan.csv");
+    still_shared(&app, &ip, &dan, &fid, &token, "after a failed move-in").await;
+}
+
+// M1: the same for a batch item that fails when the job runs.
+#[tokio::test]
+async fn a_failed_batch_move_in_keeps_shares_and_links() {
+    let (app, ip, _boss, ann, _bob, _cy, dan, id) = team().await;
+    let (fid, token) = shared_plan_and_binned_target(&app, &ip, &ann, &id).await;
+    let started = post(&app, &ip, "/api/files/batch", &ann, json!({"op": "move", "items": [{"id": fid, "folder": format!("+{id}/Plans")}]})).await;
+    let job = started.json["job"].as_str().unwrap_or_else(|| panic!("a job: {}", started.json)).to_string();
+    let mut status = Value::Null;
+    for _ in 0..300 {
+        status = get(&app, &ip, &format!("/api/files/batch/{job}"), &ann).await.json;
+        if status["state"] != json!("running") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(status["failed"].as_object().is_some_and(|f| f.contains_key(&fid)), "the item failed: {status}");
+    assert_eq!(path(&app, &fid), "ann/Plan.csv");
+    still_shared(&app, &ip, &dan, &fid, &token, "after a failed batch move-in").await;
+}
+
+// M1: Undo of a move-in (the move back with the move's own `ended` record) brings the share
+// and the SAME link token back.
+#[tokio::test]
+async fn undo_of_a_move_in_restores_shares_and_links() {
+    let (app, ip, _boss, ann, _bob, _cy, dan, id) = team().await;
+    let fid = upload(&app, &ip, &ann, "ann", "Plan.csv").await;
+    let g = post(&app, &ip, &format!("/api/files/{fid}/sharing"), &ann, json!({"people": {"dan": "edit"}, "public": {"on": true}})).await;
+    let token = g.json["public"]["token"].as_str().unwrap().to_string();
+    let m = mv(&app, &ip, &ann, &fid, &format!("+{id}")).await;
+    assert_eq!(m.status, 200, "in: {}", m.json);
+    let ended = m.json["ended"].as_str().unwrap_or_else(|| panic!("the move's record: {}", m.json)).to_string();
+    assert_ne!(get(&app, &ip, &format!("/api/files/{fid}"), &dan).await.status, 200, "ended at move-in");
+    let uri = format!("/api/files/{fid}/move?folder=ann&from={}&as=Plan.csv&ended={ended}", enc(&format!("+{id}/Plan.csv")));
+    let back = send(&app, &ip, "POST", &uri, &ann, &[], vec![]).await;
+    assert_eq!(back.status, 200, "undo: {}", back.json);
+    assert_eq!(path(&app, &fid), "ann/Plan.csv");
+    still_shared(&app, &ip, &dan, &fid, &token, "after Undo").await;
+    // The record is used up: a second move-out with it brings nothing back.
+    assert!(!std::fs::read_to_string(app.store.meta().join("drive_ended.json")).unwrap_or_default().contains(&ended), "record kept");
+}
+
+/// M1 allow-list: every place a move LANDS (ids follow it) must call the one after-landing step,
+/// found mechanically, so a new move path that skips it fails here. And the gate never ends
+/// sharing (it runs before the move, outside its lock).
+#[test]
+fn every_move_path_calls_after_move_landed() {
+    let sources = [
+        ("store.rs", include_str!("store.rs")),
+        ("store/batch_move.rs", include_str!("store/batch_move.rs")),
+        ("store/transfer.rs", include_str!("store/transfer.rs")),
+    ];
+    let landed =
+        sources.iter().map(|(_, s)| s.matches("self.move_landed(").count() + s.matches("sharing::after_move_landed(").count()).sum::<usize>();
+    // store.rs file move + folder move, batch_move.rs, transfer.rs; (move_landed itself calls it once).
+    assert_eq!(landed, 5, "a move path was added or lost its after-landing step");
+    let main = include_str!("main.rs");
+    assert!(!main.contains("forget_within(") && !main.contains("after_move_landed("), "the gate ends sharing again");
+}

@@ -69,6 +69,30 @@ pub fn dates(store: &Store) -> std::collections::HashMap<String, (Option<f64>, S
         .collect()
 }
 
+/// Card 303 S2: every public link to a file under `root`, as stored ({token: settings}), kept
+/// in a move's record before [`forget_within`] removes them.
+pub fn within(store: &Store, root: &str) -> Map<String, Value> {
+    let ids: std::collections::HashSet<String> =
+        store.index().iter().filter(|(_, p)| crate::mounts::within(p, root)).map(|(id, _)| id.clone()).collect();
+    load(store).into_iter().filter(|(_, v)| v["file"].as_str().is_some_and(|f| ids.contains(f))).collect()
+}
+
+/// Card 303 S2: Undo of a move into a drive puts its links back under their own tokens (an old
+/// address works again). A token taken since, or a file that already has a link, is skipped.
+pub fn put_back(store: &Store, links: &Map<String, Value>) -> std::io::Result<()> {
+    let mut all = load(store);
+    let mut changed = false;
+    for (token, v) in links {
+        let file = v["file"].as_str();
+        if all.contains_key(token) || all.values().any(|o| o["file"].as_str() == file) {
+            continue;
+        }
+        all.insert(token.clone(), v.clone());
+        changed = true;
+    }
+    if changed { store.save_json(&path(store), &Value::Object(all)) } else { Ok(()) }
+}
+
 /// Removes every public link to a file under `root` (card 246: a linked folder taken from its
 /// owner). Removed, not just paused: a folder linked at the same place later must never be
 /// opened through an old address.
