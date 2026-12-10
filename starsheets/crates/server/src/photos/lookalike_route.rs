@@ -41,8 +41,12 @@ pub type Confirmed = (String, String, String, i64, bool);
 
 /// Confirmed pairs.
 pub fn confirmed(ix: &Index) -> rusqlite::Result<Vec<Confirmed>> {
-    let mut s = ix.conn().prepare("SELECT a, b, COALESCE(reason, ''), COALESCE(crop_pct, 0), tier FROM lookalike_pair WHERE verdict = ?1")?;
-    s.query_map([SAME], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? == TIER_IDENTICAL)))?.collect()
+    // Only pairs judged at the current check version (card 320 review 2): an older verdict waits.
+    let mut s = ix.conn().prepare(&format!(
+        "SELECT a, b, COALESCE(reason, ''), COALESCE(crop_pct, 0), tier FROM lookalike_pair WHERE {}",
+        lookalike::final_sql(SAME)
+    ))?;
+    s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get::<_, i64>(4)? == TIER_IDENTICAL)))?.collect()
 }
 
 fn root(up: &mut [usize], mut i: usize) -> usize {
@@ -244,6 +248,7 @@ pub fn label(reason: &str, crop_pct: i64) -> String {
     match reason {
         "smaller" => "Smaller copy".into(),
         "saved" => "Saved again".into(),
+        "moment" => MOMENT.into(),
         "colours" => "Colours changed".into(),
         "turned" => "Turned sideways".into(),
         "cropped" => format!("Cropped (about {crop_pct}% cut)"),
@@ -252,6 +257,13 @@ pub fn label(reason: &str, crop_pct: i64) -> String {
         _ => "Same picture".into(),
     }
 }
+
+/// A separate photo taken a moment after the other (card 320): its label and the group's kind.
+pub const MOMENT: &str = "Taken a moment apart";
+/// Why such a photo is never ticked for the Bin (James, 10 Dec).
+pub const MOMENT_STAYS: &str = "Left: a separate photo, taken a moment apart";
+/// Keep's moment check could not run (DB error, no photo service): nothing is binned.
+pub const CHECK_FAILED: &str = "Couldn't check these photos just now; nothing was binned.";
 
 /// True for reasons that mean someone changed the picture (the group is "Edited or cropped").
 pub fn edited(reason: &str) -> bool {
@@ -326,8 +338,10 @@ fn checked(ix: &Index) -> rusqlite::Result<Checked> {
         .prepare("SELECT thumb FROM lookalike_hash WHERE version = ?1")?
         .query_map([lookalike::HASH_VERSION], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
-    let waiting =
-        c.prepare("SELECT a, b FROM lookalike_pair WHERE verdict = 0")?.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_, _>>()?;
+    let waiting = c
+        .prepare(&format!("SELECT a, b FROM lookalike_pair WHERE {}", lookalike::not_final_sql()))?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     Ok((hashed, waiting))
 }
 
@@ -451,6 +465,19 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let r = tid.get(t).map(|&i| root(&mut up, i));
         by_thumb.get(t).copied().or_else(|| r.and_then(|r| set_lead.get(&r)).map(|l| l.0))
     };
+    // Moment links come from the RAW pairs, never from `why` (which keeps one reason per edge,
+    // so a later "saved" pair could hide a moment pair: data review card 320 round 1).
+    let mut moment_links: HashSet<(usize, usize)> = HashSet::new();
+    for (ta, tb, reason, _, _) in &pairs {
+        if reason != "moment" {
+            continue;
+        }
+        if let (Some(ua), Some(ub)) = (unit_of(ta), unit_of(tb))
+            && ua != ub
+        {
+            moment_links.insert((ua.min(ub), ua.max(ub)));
+        }
+    }
     for (ta, tb, reason, crop, same) in pairs {
         if same {
             continue;
@@ -491,6 +518,11 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let mut free = 0u64;
         let mut bin_n = 0usize;
         let mut kind_edited = false;
+        let inside: HashSet<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
+        // A picture with a "moment" link to another in this group is a separate photo: never
+        // ticked, never in bin_n or free (card 320). The one place that decides it.
+        let moment = |u: usize| moment_links.iter().any(|&(a, b)| (a == u || b == u) && inside.contains(&a) && inside.contains(&b));
+        let (mut copies_n, mut moments_n) = (0usize, 0usize);
         let mut pics = Vec::new();
         for &u in std::iter::once(&best).chain(members) {
             let r = &units[u].rows[0];
@@ -501,7 +533,14 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             let can_bin = bin.contains(&id) && theirs.is_none();
             let (reason, crop) = if u == best { (String::new(), 0) } else { reason_of(u, best) };
             kind_edited |= edited(&reason);
-            let wn = if u == best {
+            let is_moment = moment(u);
+            if u != best {
+                if is_moment { moments_n += 1 } else { copies_n += 1 }
+            }
+            let wn = if is_moment {
+                // Also on the best copy: "Make best copy" on another must not tick it (lookalikes.rs make_best).
+                Some(MOMENT_STAYS.to_string())
+            } else if u == best {
                 None
             } else {
                 why_not(
@@ -552,7 +591,6 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         }
         // "Not duplicates" marks the group's own links (every pair of a group of 3000 identical
         // copies would be millions).
-        let inside: HashSet<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
         let mut own: Vec<(usize, usize)> = links.iter().filter(|(a, b)| inside.contains(a) && inside.contains(b)).copied().collect();
         own.sort_unstable();
         own.dedup();
@@ -567,7 +605,8 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let key = units[best].rows[0].hash.as_deref().map(tag).unwrap_or("").to_string();
         json!({
             "key": key,
-            "kind": if kind_edited { "Edited or cropped copies" } else { "Smaller copies" },
+            "kind": if moments_n > 0 && copies_n == 0 { MOMENT } else if kind_edited { "Edited or cropped copies" } else { "Smaller copies" },
+            "moments": moments_n,
             "free": free, "bin_n": bin_n, "photos": pics, "pairs": pairs,
         })
     };
