@@ -19,6 +19,7 @@ struct T {
     taken: Vec<String>,
     view_only: Option<&'static str>,
     new_tab: bool,
+    place: &'static str,
     events: Vec<NewEvent>,
     name_id: Option<egui::Id>,
     change_id: Option<egui::Id>,
@@ -51,7 +52,7 @@ fn templates(kind: NewKind) -> Vec<Choice> {
 
 fn frame(ctx: &egui::Context, t: &mut T) {
     let view = NewView {
-        place_words: "My files › Home projects",
+        place_words: t.place,
         place_name: "Home projects",
         taken: &t.taken,
         view_only: t.view_only,
@@ -88,6 +89,7 @@ fn harness(kind: NewKind, look: &'static Look, size: egui::Vec2) -> Harness<'sta
         taken: Vec::new(),
         view_only: None,
         new_tab: false,
+        place: "My files › Home projects",
         events: Vec::new(),
         name_id: None,
         change_id: None,
@@ -408,7 +410,7 @@ fn change_opens_save_in_picker_and_esc_closes_only_the_picker() {
         h.run_steps(2);
         assert!(h.state().s.picker.is_none(), "picker closed");
         assert_eq!(h.state().cancels(), 0, "the popup stays");
-        h.get_by_label("New board");
+        h.get_by_label("New Kanban board");
         assert_eq!(h.ctx.memory(|m| m.focused()), h.state().change_id, "focus back on Change…");
         // Save here moves the popup's place.
         h.get_by_label("Change…").click();
@@ -492,4 +494,73 @@ fn token_stays_for_a_plain_retry_and_changes_with_the_ask() {
     assert_ne!(t[3], t[4], "template changed");
     assert!(t.iter().all(|x| x.len() <= 64 && x.starts_with("0123456789abcdef")));
     assert_eq!(t.iter().collect::<std::collections::HashSet<_>>().len(), 4, "{t:?}");
+}
+
+// Card 293 S7, finding 2: the Kanban popup is titled "New Kanban board".
+#[test]
+fn kanban_popup_is_titled_new_kanban_board() {
+    for look in LOOKS {
+        let h = wide(NewKind::Board, look);
+        h.get_by_label("New Kanban board");
+        assert!(h.query_by_label("New board").is_none());
+    }
+}
+
+// Finding 3: "Save in" shows the folder path; a narrow window shortens the middle, never the last folder.
+#[test]
+fn save_in_shows_the_path_and_shortens_it_in_a_narrow_window() {
+    let h = wide(NewKind::Board, &Look::LIGHT);
+    h.get_by_label("My files › Home projects");
+    let long = "My files › Work › Clients › 2026 › Garden jobs";
+    let w = |t: &str| t.chars().count() as f32 * 7.0;
+    assert_eq!(fit_place(long, 400.0, &w), long, "fits: unchanged");
+    assert_eq!(fit_place(long, 250.0, &w), "My files › … › Garden jobs");
+    assert_eq!(fit_place(long, 100.0, &w), "… › Garden jobs");
+    assert_eq!(fit_place("My files", 10.0, &w), "My files", "a lone place is left to the label");
+    let mut h = harness(NewKind::Board, &Look::LIGHT, vec2(400.0, 700.0));
+    h.state_mut().place = "My files › Work › Clients › 2026 › A very long folder name for gardens";
+    h.run_steps(3);
+    let r = h.state().target("new:place");
+    let full = h.state().target("new:change");
+    assert!(r.right() <= full.left(), "the path stays left of Change…: {r:?} {full:?}");
+}
+
+// Finding 4: template descriptions are whole or wrap to two lines; never clipped by the card.
+#[test]
+fn template_descriptions_are_not_clipped_at_1280_960_and_640() {
+    for (w, whole) in [(1280.0, false), (960.0, false), (640.0, true)] {
+        for look in LOOKS {
+            let h = harness(NewKind::Document, look, vec2(w, 800.0));
+            let mut seen = 0;
+            for t in starbase_templates::of(starbase_templates::Kind::Document) {
+                let card = h.state().target(&format!("new:card:{}", t.name));
+                let mut found = false;
+                for c in &h.output().shapes {
+                    check_blurb(&c.shape, t.blurb, card, whole, &mut found);
+                }
+                assert!(found, "{} blurb drawn at {w}", t.name);
+                seen += 1;
+            }
+            assert_eq!(seen, 3);
+        }
+    }
+}
+
+fn check_blurb(s: &egui::Shape, blurb: &str, card: egui::Rect, whole: bool, found: &mut bool) {
+    match s {
+        egui::Shape::Text(t) if t.galley.job.text == blurb => {
+            *found = true;
+            let rows = &t.galley.rows;
+            assert!(rows.len() <= 2, "{blurb:?} wraps to at most two lines, got {}", rows.len());
+            let shown: String = rows.iter().flat_map(|r| r.glyphs.iter().map(|g| g.chr)).collect();
+            let cut = shown.contains('\u{2026}');
+            if whole || rows.len() < 2 {
+                assert!(!cut, "{blurb:?} shown in full: {shown:?}");
+            }
+            let bottom = t.pos.y + t.galley.rect.max.y;
+            assert!(bottom <= card.bottom() - 2.0, "{blurb:?} inside its card: {bottom} vs {}", card.bottom());
+        }
+        egui::Shape::Vec(v) => v.iter().for_each(|s| check_blurb(s, blurb, card, whole, found)),
+        _ => {}
+    }
 }

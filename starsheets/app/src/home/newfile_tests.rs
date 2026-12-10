@@ -363,7 +363,7 @@ fn s6_board_pill_opens_the_popup_and_create_makes_one_board() {
     settle(&mut h);
     assert_eq!(popup_kind(&h), Some(NewKind::Board));
     assert_eq!(h.state().new_popup.as_ref().map(|p| p.state.folder.clone()), Some(String::new()), "My files");
-    h.get_by_label("New board");
+    h.get_by_label("New Kanban board");
     assert!(h.query_by_label("Start from").is_none() && h.query_by_label("Number cards").is_none(), "no templates for boards (Q3+Q6)");
     h.get_by_label("Create").click();
     settle(&mut h);
