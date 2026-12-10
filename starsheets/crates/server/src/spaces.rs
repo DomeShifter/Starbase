@@ -742,7 +742,8 @@ mod tests {
         // Built from pieces so this test's own text doesn't match.
         let path_fn = ["prefs", "_path("].concat();
         let old_save = ["save", "_prefs"].concat();
-        let people = ["join(\"", "people\")"].concat();
+        // The settings file's own name (avatars and word lists sit beside it in `people/`).
+        let people = ["{username}", ".json\"))"].concat();
         let mut found = Vec::new();
         for f in &files {
             let text = fs::read_to_string(f).unwrap();
