@@ -1,0 +1,121 @@
+//! Card 148 step 2g: the pure decisions behind the Kanban Bin (which copy goes where, what a card
+//! from before ids may do, the plain-words line, days left). No browser code, so the tests run in
+//! the normal native checks (card 165); `kanban.rs` calls these.
+
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
+use super::kanban_model::{Board, Card};
+
+/// Review L4 (2f): the words shown when "Delete forever" can't be sent for a card from before ids.
+pub(super) const LEGACY_FORGET: &str = "This card was made before cards had their own id, so it can't be deleted forever by hand. It is still in the Bin and goes by itself after 30 days.";
+
+/// Puts a card in the board's Bin (from: its column, or "archive"). The server stamps its own
+/// time and the caller when the board is saved.
+pub(super) fn to_bin(board: &mut Board, mut card: Card, from: &str) {
+    card.binned = None;
+    card.deleted_by = None;
+    card.deleted_by_id = None;
+    card.from = Some(from.to_string());
+    board.bin.push(card);
+}
+
+/// Archive's Delete: the card goes to the Bin (30 days), never away for good.
+pub(super) fn archive_delete(board: &mut Board, index: usize) {
+    if index < board.archive.len() {
+        let card = board.archive.remove(index);
+        to_bin(board, card, "archive");
+    }
+}
+
+/// A card from before cards had ids can't be named to the server, so it is never sent for
+/// "Delete forever": it stays in the Bin and the reason is shown.
+pub(super) fn forget_blocked(card: &Card) -> bool {
+    card.uid == 0
+}
+
+/// Takes a card out of the Bin and puts it back where it came from: its column (by name), the
+/// archive, or the first column when that column is gone.
+pub(super) fn restore_from_bin(board: &mut Board, index: usize) {
+    if index >= board.bin.len() {
+        return;
+    }
+    let mut card = board.bin.remove(index);
+    let from = card.from.take().unwrap_or_default();
+    card.binned = None;
+    card.deleted_by = None;
+    card.deleted_by_id = None;
+    if from == "archive" {
+        board.archive.push(card);
+    } else if let Some(column) = board.columns.iter_mut().find(|c| c.name == from) {
+        column.cards.push(card);
+    } else if let Some(first) = board.columns.first_mut() {
+        first.cards.push(card);
+    } else {
+        board.archive.push(card);
+    }
+}
+
+/// Days a Bin card has left of its 30 (a card binned in this tab and not yet stamped: 30).
+pub(super) fn bin_days_left(card: &Card, today: i64) -> i64 {
+    let Some(b) = card.binned.as_deref().filter(|b| b.len() >= 10) else { return 30 };
+    let n = |r: std::ops::Range<usize>| b.get(r).and_then(|t| t.parse::<i64>().ok());
+    let (Some(y), Some(m), Some(d)) = (n(0..4), n(5..7), n(8..10)) else { return 30 };
+    (30 - (today - starbase_design::days::day(y, m, d))).clamp(0, 30)
+}
+
+/// The plain-words line under a Bin card: who deleted it and the days left.
+pub(super) fn bin_info(card: &Card, days: i64) -> String {
+    let left = if days == 1 { "1 day left".to_string() } else { format!("{days} days left") };
+    let by = card.deleted_by.as_deref().map(|w| format!("Deleted by {w} \u{b7} ")).unwrap_or_default();
+    format!("{by}{left}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(uid: u64, title: &str) -> Card {
+        Card { uid, title: title.into(), ..Card::default() }
+    }
+
+    /// Done when: Archive's "Delete" puts the card in the Bin (from "archive"), not away for good.
+    #[test]
+    fn archive_delete_sends_the_card_to_the_bin() {
+        let mut board = Board::default();
+        board.archive.push(card(7, "Old idea"));
+        archive_delete(&mut board, 0);
+        assert!(board.archive.is_empty());
+        assert_eq!(board.bin.iter().map(|c| (c.title.as_str(), c.from.as_deref())).collect::<Vec<_>>(), [("Old idea", Some("archive"))]);
+    }
+
+    /// Done when (review L4): Delete forever on a card from before ids is never sent; it has a
+    /// plain-words reason.
+    #[test]
+    fn a_card_without_an_id_is_never_sent_for_delete_forever() {
+        assert!(forget_blocked(&card(0, "Legacy")));
+        assert!(!forget_blocked(&card(5, "Normal")));
+        assert!(LEGACY_FORGET.contains("30 days"));
+    }
+
+    /// A card whose column is gone comes back in the first column; one from the archive goes back
+    /// there; an unstamped card shows 30 days.
+    #[test]
+    fn restore_falls_back_to_the_first_column() {
+        let mut board = Board::default();
+        to_bin(&mut board, card(1, "a"), "Gone column");
+        to_bin(&mut board, card(2, "b"), "archive");
+        assert_eq!(bin_days_left(&board.bin[0], 1000), 30);
+        restore_from_bin(&mut board, 1);
+        restore_from_bin(&mut board, 0);
+        assert_eq!(board.columns[0].cards[0].title, "a");
+        assert_eq!(board.archive[0].title, "b");
+        assert!(board.bin.is_empty());
+    }
+
+    #[test]
+    fn the_info_line_says_who_and_how_many_days() {
+        let c = Card { deleted_by: Some("ben".into()), ..card(3, "x") };
+        assert_eq!(bin_info(&c, 12), "Deleted by ben \u{b7} 12 days left");
+        assert_eq!(bin_info(&card(4, "y"), 1), "1 day left");
+    }
+}

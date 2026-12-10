@@ -698,7 +698,7 @@ impl Kanban {
             "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
             "numbering": self.board.as_ref().map(|b| b.numbering), "columnEdit": self.column.is_some(), "archiveOpen": self.archive_open,
             "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.forget_from_bin.is_some(), "binOpen": self.bin_open, "binNote": self.bin_note,
-            "bin": self.board.as_ref().map(|b| b.bin.iter().map(|c| serde_json::json!({"title": c.title, "uid": c.uid, "days": bin_days_left(c, crate::datepicker::today_serial()), "by": c.deleted_by})).collect::<Vec<_>>()), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
+            "bin": self.board.as_ref().map(|b| b.bin.iter().map(|c| serde_json::json!({"title": c.title, "uid": c.uid, "days": super::kanban_bin::bin_days_left(c, crate::datepicker::today_serial()), "by": c.deleted_by})).collect::<Vec<_>>()), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
     }
 
@@ -1273,7 +1273,7 @@ impl Kanban {
             let card = board.columns[*from].cards.remove(*i);
             if delete {
                 let column = board.columns[*from].name.clone();
-                to_bin(board, card, &column);
+                super::kanban_bin::to_bin(board, card, &column);
             } else {
                 board.archive.push(card);
             }
@@ -1419,8 +1419,7 @@ impl Kanban {
         }
         // Card 148 step 2g: Archive's Delete sends the card to the Bin (30 days), never for good.
         if let Some(index) = binned {
-            let card = board.archive.remove(index);
-            to_bin(board, card, "archive");
+            super::kanban_bin::archive_delete(board, index);
             self.dirty = true;
         }
     }
@@ -1465,17 +1464,15 @@ impl Kanban {
                             restore = Some(index);
                         }
                     }
-                    let days = bin_days_left(card, today);
+                    let days = super::kanban_bin::bin_days_left(card, today);
                     let colour = if days < 3 { house::ERROR } else { theme::text_dim() };
-                    let left = if days == 1 { "1 day left".to_string() } else { format!("{days} days left") };
-                    let by = card.deleted_by.as_deref().map(|w| format!("Deleted by {w} \u{b7} ")).unwrap_or_default();
-                    let info = ui.add(egui::Label::new(egui::RichText::new(format!("{by}{left}")).size(house::NOTE).color(colour)).selectable(false));
+                    let info = ui.add(egui::Label::new(egui::RichText::new(super::kanban_bin::bin_info(card, days)).size(house::NOTE).color(colour)).selectable(false));
                     house::target(ui.ctx(), &format!("kanban:bin-days:{index}"), info.rect);
                 });
             }
         });
         if let Some(index) = restore {
-            restore_from_bin(board, index);
+            super::kanban_bin::restore_from_bin(board, index);
             self.bin_note = None;
             self.dirty = true;
         }
@@ -1496,8 +1493,8 @@ impl Kanban {
         match house::confirm(ctx, "kanban_forget", "Delete this card forever?", "It can't be restored after this.", "Delete forever") {
             blocks::Confirm::Yes => {
                 self.forget_from_bin = None;
-                if card.uid == 0 {
-                    self.bin_note = Some(LEGACY_FORGET.into());
+                if super::kanban_bin::forget_blocked(&card) {
+                    self.bin_note = Some(super::kanban_bin::LEGACY_FORGET.into());
                     return;
                 }
                 let mut url = format!("api/files/{}/kanban/{}/forget", enc(&self.id), card.uid);
@@ -1769,49 +1766,6 @@ impl Home {
 }
 
 /// For the test hook: the chips a card face shows (label colour, due words and tone, checklist).
-/// Review L4 (2f): the words shown when "Delete forever" can't be sent for a card from before ids.
-const LEGACY_FORGET: &str = "This card was made before cards had their own id, so it can't be deleted forever by hand. It is still in the Bin and goes by itself after 30 days.";
-
-/// Card 148 step 2g: puts a card in the board's Bin (from: its column, or "archive"). The server
-/// stamps its own time and the caller when the board is saved.
-fn to_bin(board: &mut Board, mut card: Card, from: &str) {
-    card.binned = None;
-    card.deleted_by = None;
-    card.deleted_by_id = None;
-    card.from = Some(from.to_string());
-    board.bin.push(card);
-}
-
-/// Card 148 step 2g: takes a card out of the Bin and puts it back where it came from: its column
-/// (by name), the archive, or the first column when that column is gone.
-fn restore_from_bin(board: &mut Board, index: usize) {
-    if index >= board.bin.len() {
-        return;
-    }
-    let mut card = board.bin.remove(index);
-    let from = card.from.take().unwrap_or_default();
-    card.binned = None;
-    card.deleted_by = None;
-    card.deleted_by_id = None;
-    if from == "archive" {
-        board.archive.push(card);
-    } else if let Some(column) = board.columns.iter_mut().find(|c| c.name == from) {
-        column.cards.push(card);
-    } else if let Some(first) = board.columns.first_mut() {
-        first.cards.push(card);
-    } else {
-        board.archive.push(card);
-    }
-}
-
-/// Days a Bin card has left of its 30 (a card binned in this tab and not yet stamped: 30).
-fn bin_days_left(card: &Card, today: i64) -> i64 {
-    let Some(b) = card.binned.as_deref().filter(|b| b.len() >= 10) else { return 30 };
-    let n = |r: std::ops::Range<usize>| b.get(r).and_then(|t| t.parse::<i64>().ok());
-    let (Some(y), Some(m), Some(d)) = (n(0..4), n(5..7), n(8..10)) else { return 30 };
-    (30 - (today - starbase_design::days::day(y, m, d))).clamp(0, 30)
-}
-
 fn card_chips(card: &Card, today: i64) -> serde_json::Value {
     let label = card.label.trim();
     let due = starbase_design::days::due(&card.due, today);
@@ -2082,22 +2036,6 @@ mod bin_tests {
         std::cell::RefCell::new(k)
     }
 
-    /// Done when: Archive's "Delete" puts the card in the Bin (from "archive"), not away for good.
-    #[test]
-    fn archive_delete_sends_the_card_to_the_bin() {
-        let mut board = Board::default();
-        board.archive.push(card(7, "Old idea"));
-        let k = kanban(board);
-        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| k.borrow_mut().archive_ui(ui));
-        h.run();
-        h.get_by_label("Delete").click();
-        h.run();
-        let k = k.borrow();
-        let b = k.board.as_ref().unwrap();
-        assert!(b.archive.is_empty());
-        assert_eq!(b.bin.iter().map(|c| (c.title.as_str(), c.from.as_deref())).collect::<Vec<_>>(), [("Old idea", Some("archive"))]);
-        assert!(k.dirty, "saved by the normal autosave");
-    }
 
     /// Done when: the Bin shows each card with who deleted it and its days left; Restore puts it
     /// back in the column it came from.
@@ -2129,42 +2067,5 @@ mod bin_tests {
         );
     }
 
-    /// Done when (review L4): Delete forever on a card from before ids is never sent and never
-    /// read as "deleted for good": it stays in the Bin and the reason is shown in plain words.
-    #[test]
-    fn forget_on_a_card_without_an_id_keeps_it_and_says_why() {
-        let mut board = Board::default();
-        board.bin.push(Card { from: Some("To do".into()), ..card(0, "Legacy") });
-        let k = kanban(board);
-        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui(|ui| {
-            k.borrow_mut().bin_ui(ui);
-            k.borrow_mut().confirm_forget(ui.ctx());
-        });
-        h.run();
-        h.get_by_label("Delete forever").click();
-        h.run();
-        assert!(k.borrow().forget_from_bin.is_some(), "asks first");
-        h.get_all_by_label("Delete forever").last().unwrap().click();
-        h.run();
-        h.run();
-        let k = k.borrow();
-        assert_eq!(k.board.as_ref().unwrap().bin.len(), 1, "still in the Bin");
-        assert_eq!(k.bin_note.as_deref(), Some(LEGACY_FORGET));
-        assert!(!k.pending, "nothing was sent");
-    }
 
-    /// A card whose column is gone comes back in the first column; one from the archive goes back
-    /// there; an unstamped card shows 30 days.
-    #[test]
-    fn restore_falls_back_to_the_first_column() {
-        let mut board = Board::default();
-        to_bin(&mut board, card(1, "a"), "Gone column");
-        to_bin(&mut board, card(2, "b"), "archive");
-        assert_eq!(bin_days_left(&board.bin[0], 1000), 30);
-        restore_from_bin(&mut board, 1);
-        restore_from_bin(&mut board, 0);
-        assert_eq!(board.columns[0].cards[0].title, "a");
-        assert_eq!(board.archive[0].title, "b");
-        assert!(board.bin.is_empty());
-    }
 }
