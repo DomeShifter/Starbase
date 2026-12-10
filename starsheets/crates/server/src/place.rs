@@ -38,11 +38,7 @@ pub fn moving_text(viewer: Option<&Access>, src: &str) -> String {
         Some(a) if a.folder_listed(src) => store::base_of(&a.shown_folder(src)),
         _ => String::new(),
     };
-    if name.is_empty() {
-        SOMETHING_MOVING.to_string()
-    } else {
-        format!("\u{201c}{name}\u{201d} is being moved. Try again when it has finished.")
-    }
+    if name.is_empty() { SOMETHING_MOVING.to_string() } else { format!("\u{201c}{name}\u{201d} is being moved. Try again when it has finished.") }
 }
 
 /// The store's 409 for `path` (inside, around or the target of) the moving `src`: safe words.
@@ -75,7 +71,6 @@ pub(crate) fn worded_for_starter(store: &Store, who: &str, b: store::Bad) -> Str
     let a = if !store.spaces || who.is_empty() { Access::new(store, false, None) } else { store.bin_access(who) };
     worded_for(&a, b).msg
 }
-
 
 /// One crumb: its words, and the folder it opens (None: a view, not a folder).
 fn crumb(label: &str, folder: Option<&str>) -> Value {
