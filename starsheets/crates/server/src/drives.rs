@@ -281,7 +281,7 @@ fn move_preview(store: &Store, me: &str, id: &str, q: &HashMap<String, String>, 
     let mut roots = Vec::new();
     let raws: Vec<&str> = q.get("from").map(String::as_str).unwrap_or("").split('\n').filter(|s| !s.is_empty()).collect();
     if raws.is_empty() {
-        return error(400, "Say what is being moved.");
+        return error(400, "Say which items to move.");
     }
     // The preview walks the index once per item under the store lock: a bounded list (S6 review).
     if raws.len() > MAX_PREVIEW_PATHS {
