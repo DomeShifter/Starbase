@@ -11,8 +11,8 @@
 //!   is not what the server sends (or a cache from another account) is thrown away, never guessed
 //!   at. Signing out forgets the copy ([`forget`]).
 
-use crate::settings::{check, tidy, Entry};
-use serde_json::{json, Map, Value};
+use crate::settings::{Entry, check, tidy};
+use serde_json::{Map, Value, json};
 
 /// Where the copy lives in the browser.
 pub const CACHE_KEY: &str = "starbase.settings";
@@ -207,7 +207,7 @@ pub fn tick(base: &str, focused: bool) {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{Local, CACHE_KEY};
+    use super::{CACHE_KEY, Local};
     use serde_json::Value;
     use std::cell::{Cell, RefCell};
     use wasm_bindgen::JsCast;
