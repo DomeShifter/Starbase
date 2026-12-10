@@ -29,6 +29,65 @@ pub(in crate::home) struct LPic {
     pub folder: String,
     pub w: u64,
     pub h: u64,
+    /// Card 319: what the server decided for this version (ticked, best) and its own words.
+    pub server_ticked: bool,
+    pub server_best: bool,
+    /// `version.bucket` (keep | bin | stay), `version.why.key` and `version.stay` as sent.
+    pub bucket: String,
+    pub why: String,
+    pub stay: Option<String>,
+    /// Every file of this version the server counted (`version.files_total`) and the first 200.
+    pub files_total: u64,
+    pub files: Vec<LFile>,
+}
+
+/// One file of a version (`version.files[]`): the stacks and the where-list read these (2b).
+#[derive(Clone, Debug, Default)]
+pub(in crate::home) struct LFile {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub size: u64,
+    pub bucket: String,
+}
+
+/// Card 319: the server's own tally for a group, `None` from a server that does not send it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::home) struct Counts {
+    pub versions: u64,
+    pub files: u64,
+    pub keep: u64,
+    pub bin: u64,
+    pub stay: u64,
+    pub folders: u64,
+    /// `lost_counts`, the biggest first (same count: by key).
+    pub lost: Vec<(String, u64)>,
+    /// `kind_id`: moment | edited | copies.
+    pub kind: String,
+}
+
+/// The losing side's reason words (design v2 B5), one phrase per server key.
+pub(in crate::home) fn lost_words(key: &str) -> &'static str {
+    match key {
+        "lost.not_yours" => "Not yours",
+        "lost.smaller_picture" => "Smaller picture",
+        "lost.lower_quality" => "Lower-quality save",
+        "lost.not_camera_original" => "Not the camera original",
+        "lost.no_people_tags" => "No people tags",
+        "lost.no_place" => "No place",
+        "lost.no_camera_notes" => "No camera notes",
+        "lost.unsorted_folder" => "In an unsorted folder",
+        "lost.smaller_file" => "Smaller file",
+        "lost.newer_file" => "Newer file",
+        "lost.no_difference" => "No difference",
+        "close_call" => "Close call",
+        _ => "Other reason",
+    }
+}
+
+/// "1 file" / "5 files".
+pub(in crate::home) fn files_word(n: u64) -> String {
+    format!("{} {}", starbase_design::ui::thousands(n), if n == 1 { "file" } else { "files" })
 }
 
 #[derive(Clone, Debug, Default)]
@@ -43,9 +102,41 @@ pub(in crate::home) struct LGroup {
     pub preview_for: String,
     /// The person's own choices in Compare details: field -> the copy whose value goes in.
     pub choose: std::collections::BTreeMap<String, String>,
+    /// Card 319: the server's tally and the stamp Keep must send back (`lookalike: {key, stamp}`).
+    pub counts: Option<Counts>,
+    pub stamp: String,
 }
 
 impl LGroup {
+    /// Nothing changed since the server's answer: its own tally still holds.
+    pub fn as_sent(&self) -> bool {
+        self.pics.iter().all(|p| p.ticked == p.server_ticked && p.best == p.server_best)
+    }
+    /// Keep + Bin + Stay (files): the server's numbers while nothing changed; after a tick or
+    /// "Make this the best copy" the same buckets worked out here. `None` without server counts.
+    pub fn tally(&self) -> Option<(u64, u64, u64)> {
+        let c = self.counts.as_ref()?;
+        if self.as_sent() {
+            return Some((c.keep, c.bin, c.stay));
+        }
+        let bin = self.bin_ids().len() as u64;
+        let stay: u64 = self
+            .pics
+            .iter()
+            .filter(|p| !p.best)
+            .map(|p| {
+                if p.ticked && p.can_bin {
+                    // A ticked version's files I may not bin stay (theirs or shared).
+                    p.files_total.saturating_sub(1 + p.copies.len() as u64)
+                } else if p.stay.is_some() || !p.can_bin {
+                    p.files_total
+                } else {
+                    0
+                }
+            })
+            .sum();
+        Some((c.files.saturating_sub(bin + stay), bin, stay))
+    }
     /// An Exact copies group in the same shape: the first copy is kept, every other copy I may
     /// bin is ticked (card 288: both tabs use the Keep details screens in keepui.rs).
     pub fn from_exact(g: &super::dups::Group) -> LGroup {
@@ -79,7 +170,16 @@ impl LGroup {
     pub fn keep_body(&self, etag: &str) -> Option<Json> {
         let keep = self.best_id()?;
         let bins = self.bin_ids();
+        // Card 319: a look-alike Keep always carries the page's stamp, so the server bins only what
+        // this page showed (else 409, nothing binned); never a look-alike Keep without one.
+        let look = self.kind != "exact";
+        if look && self.stamp.is_empty() {
+            return None;
+        }
         let mut body = (!bins.is_empty()).then(|| kd::keep_body(&keep, &bins, etag, &self.choose))?;
+        if look {
+            body["lookalike"] = serde_json::json!({"key": self.key, "stamp": self.stamp});
+        }
         // Ticked by the person although the server left it (e.g. taken a moment apart, card 320):
         // the server bins such a picture only when it is named here.
         let chosen: Vec<String> = self
@@ -165,6 +265,8 @@ fn parse(g: &Json) -> LGroup {
         preview: None,
         preview_for: String::new(),
         choose: Default::default(),
+        counts: parse_counts(g),
+        stamp: g["stamp"].as_str().unwrap_or("").into(),
         pics: pics
             .into_iter()
             .zip(raw)
@@ -180,9 +282,47 @@ fn parse(g: &Json) -> LGroup {
                 folder: j["where"].as_str().unwrap_or("").into(),
                 w: j["pixels"][0].as_u64().unwrap_or(0),
                 h: j["pixels"][1].as_u64().unwrap_or(0),
+                server_ticked: j["ticked"].as_bool().unwrap_or(false),
+                server_best: j["best"].as_bool().unwrap_or(false),
+                bucket: j["version"]["bucket"].as_str().unwrap_or("").into(),
+                why: j["version"]["why"]["key"].as_str().unwrap_or("").into(),
+                stay: j["version"]["stay"].as_str().map(str::to_string),
+                files_total: j["version"]["files_total"].as_u64().unwrap_or(1),
+                files: j["version"]["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| LFile {
+                        id: f["id"].as_str().unwrap_or("").into(),
+                        name: f["name"].as_str().unwrap_or("").into(),
+                        folder: f["folder"].as_str().unwrap_or("").into(),
+                        size: f["size"].as_u64().unwrap_or(0),
+                        bucket: f["bucket"].as_str().unwrap_or("").into(),
+                    })
+                    .collect(),
             })
             .collect(),
     }
+}
+
+/// The group's tally, only when the server sent all of it and it adds up (else `None`: the
+/// header then shows no tally rather than a guess).
+fn parse_counts(g: &Json) -> Option<Counts> {
+    let n = |k: &str| g[k].as_u64();
+    let mut lost: Vec<(String, u64)> =
+        g["lost_counts"].as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).filter(|(_, v)| *v > 0).collect();
+    lost.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let c = Counts {
+        versions: n("versions_n")?,
+        files: n("files_n")?,
+        keep: n("keep_n")?,
+        bin: n("bin_n")?,
+        stay: n("stay_n")?,
+        folders: n("folders_n").unwrap_or(0),
+        lost,
+        kind: g["kind_id"].as_str().unwrap_or("").into(),
+    };
+    (c.keep + c.bin + c.stay == c.files).then_some(c)
 }
 
 impl Looks {
@@ -259,7 +399,8 @@ impl Looks {
     #[cfg(target_arch = "wasm32")]
     pub fn test_state(&self) -> Json {
         let g = |g: &LGroup| {
-            json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(),
+            json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(), "stamp": g.stamp,
+                "tally": g.tally(), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
                     "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
