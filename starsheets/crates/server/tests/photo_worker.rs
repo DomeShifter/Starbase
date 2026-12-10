@@ -18,7 +18,11 @@ fn run_with(input: &[u8], args: &[&str]) -> (serde_json::Value, Vec<u8>, std::pr
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(input).unwrap();
+    // The worker may exit before it has read all of its input (a refused picture): a broken pipe is fine,
+    // the output and exit status below judge the result. Any other write error still fails the test.
+    if let Err(e) = child.stdin.take().unwrap().write_all(input) {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
     let out = child.wait_with_output().unwrap();
     let nl = out.stdout.iter().position(|&b| b == b'\n').unwrap_or(out.stdout.len());
     (serde_json::from_slice(&out.stdout[..nl]).unwrap_or(serde_json::Value::Null), out.stdout.get(nl + 1..).unwrap_or_default().to_vec(), out.status)
