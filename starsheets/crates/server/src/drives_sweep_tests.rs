@@ -136,6 +136,8 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
             assert_eq!((a.status, ta), (b.status, tb), "{who}: body {uri} {body} answers unlike a made-up id");
         }
     }
+    // Review 6: none of those calls recorded anything about the drive file (Keep all, Not duplicates).
+    assert_eq!(crate::photos::dups_keep::records_naming(&app.store, &fid), 0, "a non-member's body call recorded the drive file");
     let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
     let still = get(&app, &ip, &format!("/api/files/{fid}"), &ann).await;
     assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
@@ -314,7 +316,7 @@ fn every_body_id_read_is_counted() {
 }
 
 /// Photos routes that take file ids in a JSON body (review 5), each as (uri, body).
-const BODY_ROUTES: [(&str, &str); 9] = [
+const BODY_ROUTES: [(&str, &str); 11] = [
     ("/api/photos/duplicates/keep", r#"{"keep": "ID", "others": []}"#),
     ("/api/photos/duplicates/keep", r#"{"keep": "0000aaaa", "others": ["ID"]}"#),
     ("/api/photos/duplicates/undo", r#"{"keep": "ID", "others": []}"#),
@@ -324,6 +326,8 @@ const BODY_ROUTES: [(&str, &str); 9] = [
     ("/api/photos/duplicates/keepmany", r#"{"groups": [{"keep": "0000aaaa", "others": ["ID"]}]}"#),
     ("/api/photos/duplicates/undomany", r#"{"groups": [{"keep": "ID", "etag": "", "binned": []}]}"#),
     ("/api/photos/duplicates/keepall", r#"{"key": "k1", "ids": ["ID", "0000aaaa"]}"#),
+    ("/api/photos/duplicates/unkeepall", r#"{"key": "k1", "ids": ["ID", "0000aaaa"]}"#),
+    ("/api/photos/lookalikes/dismiss", r#"{"pairs": [["ID", "0000aaaa"]]}"#),
 ];
 
 async fn job_end(app: &Shared, ip: &str, cookie: &str, started: &Got) -> String {
