@@ -514,7 +514,7 @@ impl Home {
 
     /// A file card's second line: the date line (when shown), a search snippet, or the owner's name; empty when none applies.
     pub(super) fn card_sub_text(&self, f: &FileRow) -> String {
-        if let Some(line) = self.in_folder_line(f) {
+        if let Some(line) = self.drive_row_line(f).or_else(|| self.in_folder_line(f)) {
             return line;
         }
         match (&self.view, f.opened) {
@@ -1009,8 +1009,12 @@ impl Home {
             })
             .collect();
         for ListRow { item, name, icon, owner, modified, size, starred } in rows {
+            let drive_line = match &item {
+                Item::File(id) => self.file(id).and_then(|f| self.drive_row_line(f)),
+                Item::Folder(_) => None,
+            };
             let snippet = match &item {
-                Item::File(id) => self.found_snippet(id).map(str::to_string).or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
+                Item::File(id) => drive_line.clone().or_else(|| self.found_snippet(id).map(str::to_string)).or_else(|| self.file(id).and_then(|f| self.in_folder_line(f))),
                 Item::Folder(_) => None,
             };
             let (r, resp) = item_slot(ui, vec2(w, ROW), &item);
@@ -1053,7 +1057,14 @@ impl Home {
                     p.text(egui::pos2(end + 8.0 + star_room, r.center().y), Align2::LEFT_CENTER, text, FontId::proportional(12.0), house::BLUE);
                 } else if let Some(s) = snippet {
                     // A match inside the file: the words around it, dim, after the name.
-                    let x = end + if starred { 30.0 } else { 14.0 };
+                    let mut x = end + if starred { 30.0 } else { 14.0 };
+                    if drive_line.is_some()
+                        && let Some(img) = crate::icons::icon("folder_shared")
+                    {
+                        // The drive icon before "in <drive>" (card 303 7b).
+                        img.paint_at(ui, Rect::from_center_size(egui::pos2(x + 7.0, r.center().y), vec2(14.0, 14.0)));
+                        x += 20.0;
+                    }
                     let left = r.left() + room + 44.0 - x;
                     if left > 40.0 {
                         let g = one_line(&p, s, 12.0, dim, left);

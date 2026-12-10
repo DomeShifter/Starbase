@@ -410,3 +410,30 @@ fn kittest_card303_added_notice_is_a_toast_with_open_and_dismiss() {
     assert!(starbase_design::ui::message_bar::current(&ctx).is_none(), "told once");
     assert!(drives::parse_notice(&real(r#"{"drives":[],"notices":[]}"#)).is_none());
 }
+
+// ---- Card 303 slice 7b: the grey "in <drive>" line on Search, Recent and Starred rows ----
+
+#[test]
+fn kittest_card303_search_recent_starred_rows_say_in_the_drive() {
+    let drive_file = || FileRow { id: "cc0105d6670a73db".into(), ..Default::default() };
+    let mut b = searched(true);
+    let (own, drv) = (b.file("6f5e355e8ed3c6ff").cloned().unwrap(), b.file("cc0105d6670a73db").cloned().unwrap());
+    assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in Team"), "search: the drive file names its drive");
+    assert_eq!(b.drive_row_line(&own), None, "search: my own file has no drive line");
+    assert_eq!(b.card_sub_text(&drv), "in Team", "the card shows the same line");
+    // Recent and Starred, no search text.
+    b.search.clear();
+    for v in [View::Recent, View::Starred] {
+        b.view = Some(v);
+        assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in Team"));
+        assert_eq!(b.drive_row_line(&own), None);
+    }
+    // Inside the drive's own page the folder is already named: no line.
+    b.view = Some(View::Drive("d3608b3f".into(), "+d3608b3f".into()));
+    assert_eq!(b.drive_row_line(&drv), None, "no line on the drive's own page");
+    // The drive list not loaded: a generic name, never the raw id.
+    let mut b = searched(false);
+    assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in a shared drive"));
+    b.search.clear();
+    assert!(b.drive_row_line(&drive_file()).is_none(), "My files view: nothing");
+}
