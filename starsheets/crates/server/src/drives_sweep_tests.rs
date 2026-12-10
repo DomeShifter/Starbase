@@ -466,7 +466,7 @@ async fn ids_from_bodies_and_formulas_answer_as_made_up_ids() {
     let fake = made_up(&fid);
     let users = auth::users(&app.store);
     let user = |n: &str| users.iter().find(|u| u.username == n).cloned().unwrap();
-    for (who, cookie, name) in [("bob", bob.as_str(), "bob"), ("the server owner", boss.as_str(), "boss")] {
+    for (who, cookie, name) in [("the server owner", boss.as_str(), "boss"), ("bob", bob.as_str(), "bob")] {
         // H1: each one's own sheet allowing the drive file as an import source.
         let up = send(&app, &ip, "POST", &format!("/api/files?name={name}dest.csv&as_is=1"), cookie, &[], b"1\n".to_vec()).await;
         assert_eq!(up.status, 201, "{who} uploads: {}", up.json);
