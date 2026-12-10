@@ -95,7 +95,7 @@ def run(browser, base):
         ok("New folder is listed", s.wait_for(lambda: "New folder" in (mv().get("folders") or []), secs=10), mv())
         s.shot(f"{browser}-move-newfolder")
         s.click_text("drive:move:main")
-        newf = lambda: next((f["path"] for f in api("get", "api/files").json()["folders"] if f["path"] == f"{root}/New folder"), None)  # noqa: E731
+        newf = lambda: next(((f["path"] if isinstance(f, dict) else f) for f in api("get", "api/files").json()["folders"] if (f["path"] if isinstance(f, dict) else f) == f"{root}/New folder"), None)  # noqa: E731
         ok("the folder exists in the folder shown", newf() is not None)
         ok("Move here moved the file into the new folder", s.wait_for(lambda: FILE in in_folder(f"{root}/New folder"), secs=15), in_folder(f"{root}/New folder"))
 
