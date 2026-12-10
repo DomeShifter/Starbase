@@ -141,7 +141,9 @@ struct St {
     flow: Option<MoveFlow>,
     /// A click is waiting for the folder list.
     opening: bool,
-    rows: Result<Vec<MoveFolder>, String>,
+    rows: Vec<MoveFolder>,
+    /// Why the last folder list failed ("Couldn't load folders" in the dialog).
+    list_err: Option<String>,
     tops: Vec<(String, String)>,
     /// The server has accounts (sign-in on): only then is "Change who owns it?" asked.
     accounts: bool,
@@ -160,7 +162,7 @@ struct St {
 }
 
 thread_local! {
-    static ST: RefCell<St> = RefCell::new(St { rows: Ok(Vec::new()), ..St::default() });
+    static ST: RefCell<St> = RefCell::new(St { ..St::default() });
 }
 
 fn with<R>(f: impl FnOnce(&mut St) -> R) -> R {
@@ -168,7 +170,7 @@ fn with<R>(f: impl FnOnce(&mut St) -> R) -> R {
 }
 
 fn fresh(prefix: &str, me: &str) -> St {
-    St { prefix: prefix.to_string(), me: me.to_string(), rows: Ok(Vec::new()), ..St::default() }
+    St { prefix: prefix.to_string(), me: me.to_string(), ..St::default() }
 }
 
 /// Forgets everything (tests).
@@ -273,9 +275,9 @@ fn open_flow(s: &mut St) {
 
 fn answer(s: &St, flow: &mut MoveFlow) {
     let here = s.folder.clone();
-    match &s.rows {
-        Ok(rows) => flow.answer(Ok(rows), |_| true, |full| full == here),
-        Err(e) => flow.answer(Err(e), |_| true, |full| full == here),
+    match &s.list_err {
+        None => flow.answer(Ok(&s.rows), |_| true, |full| full == here),
+        Some(e) => flow.answer(Err(e), |_| true, |full| full == here),
     }
 }
 
@@ -307,7 +309,8 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
                 Ok(v) => {
                     let (rows, tops) = move_source(&v);
                     s.accounts = v.get("space").is_some();
-                    s.rows = Ok(rows);
+                    s.rows = rows;
+                    s.list_err = None;
                     s.tops = tops;
                     // A move that came back without the new name: the listing says it.
                     if let Some(n) = s.naming.take() {
@@ -323,7 +326,7 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
                     }
                 }
                 Err(e) => {
-                    s.rows = Err(e);
+                    s.list_err = Some(e);
                     if let Some(n) = s.naming.take() {
                         s.say = Some(format!("Moved to {}", n.label));
                     }
