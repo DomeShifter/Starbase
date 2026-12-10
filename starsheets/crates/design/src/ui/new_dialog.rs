@@ -427,7 +427,8 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         // Title, with room for ✕ at the right (drawn last so Tab reaches it last).
         ui.horizontal(|ui| {
             ui.set_min_height(32.0);
-            ui.label(RichText::new(state.kind.title()).size(text::TITLE).color(look.text));
+            let t = ui.label(RichText::new(state.kind.title()).size(text::TITLE).color(look.text));
+            out.targets.push((format!("new:title:{}", state.kind.title()), t.rect));
             close_rect = Rect::from_min_size(egui::pos2(top.x + inner_w - 32.0, top.y), vec2(32.0, 32.0));
         });
         ui.add_space(space::M);
@@ -484,6 +485,7 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
                         });
                         let l = ui.add(egui::Label::new(RichText::new(&words).size(text::BODY).color(look.text)).truncate());
                         out.targets.push(("new:place".into(), l.rect));
+                        out.targets.push((format!("new:place-text:{words}"), l.rect));
                     });
                 });
             });
