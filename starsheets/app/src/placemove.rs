@@ -278,8 +278,9 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
         let undo = with(|s| s.undo.is_some()).then_some("Undo").filter(|_| text.starts_with("Moved to"));
         crate::house::snackbar(ctx, &text, undo);
     }
-    let clicked = crate::house::show_snackbar(ctx);
+    // Read what is showing BEFORE drawing: a click on the action takes the message down.
     let showing = starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    let clicked = crate::house::show_snackbar(ctx);
     with(|s| {
         // Undo is used once, and only while our own "Moved to …" shows (another message's action
         // on the shared bar never undoes a move).
