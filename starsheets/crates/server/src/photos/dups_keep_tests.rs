@@ -769,20 +769,24 @@ async fn lookalike_keep_leaves_rated_copies() {
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
     indexed(&app, &files.each_ref().map(|f| f.0)).await;
     // Card 319 round 2: Keep bins only a copy with a direct, final, current-version "saved" pair
-    // to the kept one, so seed A-C as one (B has none: it stays for its rating first).
+    // to the kept one, so seed A-C as one.
     let svc = service(&app.store).unwrap();
     let rows = svc.rows("ann", true);
     let thumb = |p: &str| rows.iter().find(|r| r.path == p).and_then(|r| r.thumb_key()).map(str::to_string).unwrap_or_else(|| panic!("{p} not read"));
-    let (ta, tc) = (thumb("ann/A/g.jpg"), thumb("ann/C/g.jpg"));
-    let (ta, tc) = if ta <= tc { (ta, tc) } else { (tc, ta) };
-    svc.with_db(|ix| {
-        ix.conn()
-            .execute(
-                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, ?3, 1, 'saved', 0)",
-                rusqlite::params![ta, tc, super::lookalike::CHECK_VERSION],
-            )
-            .unwrap();
-    });
+    // Card 319 2b-a2: B is paired too, so the page lists it in A's group and Keep (with the page's
+    // stamp) gets to judge it; its rating alone keeps it.
+    for o in ["ann/C/g.jpg", "ann/B/g.jpg"] {
+        let (ta, tc) = (thumb("ann/A/g.jpg"), thumb(o));
+        let (ta, tc) = if ta <= tc { (ta, tc) } else { (tc, ta) };
+        svc.with_db(|ix| {
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, ?3, 1, 'saved', 0)",
+                    rusqlite::params![ta, tc, super::lookalike::CHECK_VERSION],
+                )
+                .unwrap();
+        });
+    }
     // Card 319 2b-a2: Keep sends the page's stamp, as the app does.
     let st = super::lookalike_route_tests::stamp_for(&app, "ann", &ids["ann/A/g.jpg"]).await;
     let body = json!({"keep": ids["ann/A/g.jpg"], "others": [ids["ann/B/g.jpg"], ids["ann/C/g.jpg"]], "lookalike": st}).to_string();

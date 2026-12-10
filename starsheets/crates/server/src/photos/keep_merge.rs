@@ -564,6 +564,8 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         if let (Ok((reply, _)), false) = (&mut d, pre.is_empty()) {
             let mut all = pre;
             all.extend(reply["skipped"].as_array().cloned().unwrap_or_default());
+            // The toast says every copy that stayed, the stamp's ones included.
+            reply["left_say"] = json!(super::dups_keep::left_say(&all));
             reply["skipped"] = json!(all);
         }
         d
