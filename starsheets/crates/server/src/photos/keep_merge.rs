@@ -721,27 +721,65 @@ pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
 /// Card 320 (James, 10 Dec): a separate photo "Taken a moment apart" from another picture of
 /// this Keep is never binned as a copy unless the person ticked it themselves (listed in
 /// `chosen`). The server decides from its own pairs; a failed check keeps the picture.
-fn moments_stay(
-    a: &App,
-    keep_path: &str,
-    v: &Value,
-    others: &mut Vec<Dup>,
-    ids: &mut Vec<String>,
-    paths: &mut Vec<String>,
-    skipped: &mut Vec<Value>,
-) {
+/// The moment guard's answer, or "keep them all" when it couldn't be asked (no photo service,
+/// DB error): never bins on a missing check (card 320 review, LOW 2).
+pub(super) fn fail_closed(r: Option<rusqlite::Result<Vec<bool>>>, n: usize) -> Vec<bool> {
+    match r {
+        Some(Ok(v)) if v.len() == n => v,
+        _ => vec![true; n],
+    }
+}
+
+/// For each path to bin: true when it has a moment pair with a picture that stays (one with a
+/// path outside `paths`), repeated until stable, since a kept moment picture keeps its partners.
+fn moment_kept(ix: &super::index::Index, paths: &[String]) -> rusqlite::Result<Vec<bool>> {
+    use rusqlite::{OptionalExtension, params};
+    let c = ix.conn();
+    let mut thumb_of = c.prepare_cached("SELECT thumb FROM photos WHERE path = ?1")?;
+    let mut partners = c.prepare_cached(
+        "SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM lookalike_pair WHERE verdict = ?2 AND reason = 'moment' AND (a = ?1 OR b = ?1)",
+    )?;
+    let mut paths_of = c.prepare_cached("SELECT path FROM photos WHERE thumb = ?1")?;
+    let mut stays = vec![false; paths.len()];
+    let mut links: Vec<Vec<String>> = Vec::with_capacity(paths.len());
+    for (i, p) in paths.iter().enumerate() {
+        let t: Option<String> = thumb_of.query_row(params![p], |r| r.get(0)).optional()?.flatten();
+        let mut l = Vec::new();
+        if let Some(t) = t {
+            for o in partners.query_map(params![t, super::lookalike::SAME], |r| r.get::<_, String>(0))? {
+                let o = o?;
+                for q in paths_of.query_map(params![o], |r| r.get::<_, String>(0))? {
+                    l.push(q?);
+                }
+            }
+        }
+        stays[i] = l.iter().any(|q| !paths.contains(q));
+        links.push(l);
+    }
+    loop {
+        let kept: HashSet<&str> = paths.iter().zip(&stays).filter(|(_, s)| **s).map(|(p, _)| p.as_str()).collect();
+        let mut changed = false;
+        for i in 0..paths.len() {
+            if !stays[i] && links[i].iter().any(|q| kept.contains(q.as_str())) {
+                stays[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(stays);
+        }
+    }
+}
+
+fn moments_stay(a: &App, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>, paths: &mut Vec<String>, skipped: &mut Vec<Value>) {
     if ids.is_empty() {
         return;
     }
     let chosen: HashSet<&str> = v["chosen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-    let stays: Vec<bool> = match service(&a.store) {
-        Some(svc) => svc.with_db(|ix| {
-            let thumb = |p: &str| ix.get(p).ok().flatten().and_then(|r| r.thumb);
-            let all: Vec<String> = std::iter::once(keep_path).chain(paths.iter().map(String::as_str)).filter_map(thumb).collect();
-            paths.iter().map(|p| thumb(p).is_some_and(|t| super::lookalike::moment_with(ix, &t, &all).unwrap_or(true))).collect()
-        }),
-        None => vec![false; ids.len()],
-    };
+    // A picture with a moment pair to ANY picture that is not binned by this request (the kept
+    // one, or anything else that stays) stays too. Pairs come from the DB, never the request;
+    // a failed lookup or no photo service keeps the picture (fails closed, card 320 review).
+    let stays = fail_closed(service(&a.store).map(|svc| svc.with_db(|ix| moment_kept(ix, paths))), ids.len());
     let mut i = 0;
     let mut k = 0;
     while i < ids.len() {
@@ -797,7 +835,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         ids.push(id.to_string());
         paths.push(o.path.clone());
     }
-    moments_stay(a, &l.path, v, &mut others, &mut ids, &mut paths, &mut skipped);
+    moments_stay(a, v, &mut others, &mut ids, &mut paths, &mut skipped);
     let left = super::dups_keep::left_say(&skipped);
     if ids.is_empty() && !skipped.is_empty() {
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));

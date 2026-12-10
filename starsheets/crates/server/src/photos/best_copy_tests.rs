@@ -13,13 +13,14 @@ fn v(key: &str) -> Version {
         pixels: (6000, 4000),
         scan: Some(format!("scan-{key}")),
         quality: Fact::Rec(95),
-        original: Fact::Rec(Original { yes: true, why: None, software: None }),
+        original: Fact::Rec(Original { yes: true, why: Vec::new(), software: None }),
         people: Fact::None,
         place: Fact::None,
         notes: Fact::Rec(true),
         folder: FolderKind::Sorted,
         folders: 1,
         size: 5_000 * KB,
+        edit: false,
         oldest_s: 1_600_000_000,
     }
 }
@@ -34,7 +35,7 @@ fn people(names: &[&str]) -> Fact<People> {
 }
 
 fn lightroom() -> Fact<Original> {
-    Fact::Rec(Original { yes: false, why: Some("software"), software: Some("Adobe Lightroom".into()) })
+    Fact::Rec(Original { yes: false, why: vec!["software"], software: Some("Adobe Lightroom".into()) })
 }
 
 fn decided(r: &Ranking, i: usize) -> Option<Check> {
@@ -144,9 +145,22 @@ fn an_edit_with_two_more_quality_points_ranks_first() {
     // puts the edit in Stay, "Your edit, kept").
     let (mut a, mut b) = (v("a/IMG_1.jpg"), v("a/IMG_1-edited.jpg"));
     (a.quality, b.quality) = (Fact::Rec(91), Fact::Rec(93));
-    b.original = Fact::Rec(Original { yes: false, why: Some("edited_name"), software: None });
+    b.original = Fact::Rec(Original { yes: false, why: vec!["edited_name", "no_notes"], software: None });
+    b.edit = is_edit(&b.key, None);
     let r = rank(&[a, b], None);
-    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Quality)));
+    assert_eq!(r.best, 1);
+    // Card 319 review: the camera original is not a plain loser; rank marks the edit pair (Q1).
+    assert_eq!(r.per[0].lost, None, "pair 34: the original must not be a plain loser");
+    assert_eq!(r.per[0].edit_pair, Some(EditPair { mine_is_edit: false, check: Some(Check::Quality) }));
+    assert_eq!(r.per[1].edit_pair, None);
+    assert_eq!(cell(&r, 1, Check::Original).value["why"], serde_json::json!(["edited_name", "no_notes"]));
+}
+
+#[test]
+fn an_editor_tag_makes_an_edit_and_no_versions_rank_to_nothing() {
+    assert!(is_edit("a/IMG_1.jpg", Some("Adobe Lightroom")) && !is_edit("a/IMG_1.jpg", None));
+    let r = rank(&[], None);
+    assert!(r.order.is_empty() && r.per.is_empty());
 }
 
 #[test]

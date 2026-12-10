@@ -457,6 +457,19 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let r = tid.get(t).map(|&i| root(&mut up, i));
         by_thumb.get(t).copied().or_else(|| r.and_then(|r| set_lead.get(&r)).map(|l| l.0))
     };
+    // Moment links come from the RAW pairs, never from `why` (which keeps one reason per edge,
+    // so a later "saved" pair could hide a moment pair: data review card 320 round 1).
+    let mut moment_links: HashSet<(usize, usize)> = HashSet::new();
+    for (ta, tb, reason, _, _) in &pairs {
+        if reason != "moment" {
+            continue;
+        }
+        if let (Some(ua), Some(ub)) = (unit_of(ta), unit_of(tb))
+            && ua != ub
+        {
+            moment_links.insert((ua.min(ub), ua.max(ub)));
+        }
+    }
     for (ta, tb, reason, crop, same) in pairs {
         if same {
             continue;
@@ -500,9 +513,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let inside: HashSet<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
         // A picture with a "moment" link to another in this group is a separate photo: never
         // ticked, never in bin_n or free (card 320). The one place that decides it.
-        let moment = |u: usize| {
-            why.iter().any(|(&(a, b), (r, _))| r == "moment" && a != b && (a == u || b == u) && inside.contains(&a) && inside.contains(&b))
-        };
+        let moment = |u: usize| moment_links.iter().any(|&(a, b)| (a == u || b == u) && inside.contains(&a) && inside.contains(&b));
         let (mut copies_n, mut moments_n) = (0usize, 0usize);
         let mut pics = Vec::new();
         for &u in std::iter::once(&best).chain(members) {

@@ -17,12 +17,19 @@ pub enum Fact<T> {
 }
 
 /// Check 4: a camera original (no editor software, camera notes kept, date not changed, not an
-/// `-edited` name, not in an export folder); `why` = the first reason it is not.
+/// `-edited` name, not in an export folder); `why` = every reason it is not, in check order
+/// (empty when it is one), so "no_notes" never hides "edited_name".
 #[derive(Clone, Debug, PartialEq)]
 pub struct Original {
     pub yes: bool,
-    pub why: Option<&'static str>,
+    pub why: Vec<&'static str>,
     pub software: Option<String>,
+}
+
+/// An edit (owner, Q1 "edit vs camera original: keep both"): a `-edited`/`_edited` name or a
+/// picture editor in the file's software tag.
+pub fn is_edit(path: &str, software: Option<&str>) -> bool {
+    super::copy_marks::edited_name(path) || software.is_some_and(super::copy_marks::editor_software)
 }
 
 /// Check 5: people named in the file's XMP (and its own rating, shown only).
@@ -90,6 +97,8 @@ pub struct Version {
     pub folder: FolderKind,
     pub folders: usize,
     pub size: u64,
+    /// [`is_edit`]: an edit and a non-edit of one picture are both kept (step 1b).
+    pub edit: bool,
     /// The oldest file time of its files (seconds).
     pub oldest_s: i64,
 }
@@ -246,8 +255,18 @@ pub struct Lost {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct EditPair {
+    pub mine_is_edit: bool,
+    pub check: Option<Check>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Verdict {
+    /// None for an edit pair: it is never a plain loser (see `edit_pair`).
     pub lost: Option<Lost>,
+    /// One of it and the best copy is an edit and the other is not (`Version::edit`): the owner
+    /// keeps both (Q1). Holds what the ranking would have said (`mine_is_edit`, deciding check).
+    pub edit_pair: Option<EditPair>,
     /// It beats the best copy pairwise (checks in a circle): it stays (owner, Q2).
     pub close_call: Option<Check>,
     pub branch: Branch,
@@ -325,6 +344,9 @@ fn unread(c: Check, v: &Version) -> bool {
 /// Ranks a group's versions (spec §1 `rank`). `centre` = the group's given best copy.
 pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
     let n = vs.len();
+    if n == 0 {
+        return Ranking { best: 0, order: Vec::new(), per: Vec::new(), won: Vec::new(), only: Vec::new(), reading: false };
+    }
     let mut by_key: Vec<usize> = (0..n).collect();
     by_key.sort_by(|&x, &y| vs[x].key.cmp(&vs[y].key).then(x.cmp(&y)));
     let beats = |i: usize, j: usize| compare(&vs[i], &vs[j]).winner == Win::A;
@@ -351,6 +373,8 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
             Win::B => (None, p.check),
             _ => (Some(Lost { check: p.check, mine: Value::Null, best: Value::Null }), None),
         };
+        let edit_pair = (i != best && v.edit != vs[best].edit).then(|| EditPair { mine_is_edit: v.edit, check: p.check });
+        let lost = if edit_pair.is_some() { None } else { lost };
         let list: &[Check] = if p.branch == Branch::Same { &SAME } else { &RESAVE };
         let cells: Vec<Cell> = ALL
             .iter()
@@ -378,7 +402,7 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
             Some(c) => Lost { check: Some(c), mine: value(c, v, &vs[best]).0, best: value(c, &vs[best], &vs[best]).0 },
             None => l,
         });
-        per.push(Verdict { lost, close_call, branch: p.branch, cells });
+        per.push(Verdict { lost, edit_pair, close_call, branch: p.branch, cells });
     }
     // Order: best, then the closest losers (latest deciding check; ties and close calls first).
     let closeness = |i: usize| match (&per[i].lost, per[i].close_call) {

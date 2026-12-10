@@ -160,15 +160,72 @@ fn backfill_queue_lists_stale_pair_pictures_once() {
     ix.conn().execute("INSERT INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, NULL, 'abc')", [t(0)]).unwrap();
     let mut q = marks_stale(&ix, 10).unwrap();
     q.sort();
-    assert_eq!(q, vec![(t(0), "f/0.jpg".into(), Some("abc".into())), (t(1), "f/1.jpg".into(), None)], "picture 2 is in no pair");
+    assert_eq!(q, vec![(t(0), "f/0.jpg".into(), true), (t(1), "f/1.jpg".into(), false)], "picture 2 is in no pair");
     let m = Marks { scan: Some("abc".into()), quality: Some(91), people: Some(vec!["Ada".into()]), ..Marks::default() };
-    marks_save(&ix, &t(0), &m, false).unwrap();
-    marks_save(&ix, &t(1), &Marks::default(), true).unwrap();
+    marks_save(&ix, &t(0), &m, false, false).unwrap();
+    marks_save(&ix, &t(1), &Marks::default(), true, true).unwrap();
     assert!(marks_stale(&ix, 10).unwrap().is_empty());
     let (q0, p0, v0): (Option<i64>, Option<String>, i64) = ix
         .conn()
         .query_row("SELECT quality, people, marks_version FROM lookalike_shot WHERE thumb = ?1", [t(0)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
         .unwrap();
     assert_eq!((q0, p0.as_deref(), v0), (Some(91), Some(r#"["Ada"]"#), super::copy_marks::MARKS_VERSION));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Card 319 review (HIGH): a failed read during the back-fill writes nothing (card 320's
+/// sub-seconds and scan stay, people stay unread) and is retried, at most `MARKS_TRIES` times;
+/// a good read then fills only the marks. Orphan pairs never stall the queue.
+#[test]
+fn backfill_read_error_leaves_the_row_and_retries() {
+    use super::lookalike::{MARKS_TRIES, SAME, backfill_marks_batch, decide, marks_stale};
+    use std::sync::Mutex;
+    let dir = std::env::temp_dir().join(format!("copymarks-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
+    let t = |n: u32| format!("{n:064x}");
+    for n in 0..2 {
+        super::lookalike_tests::add_photo(&ix, n as usize, &t(n));
+    }
+    ix.conn().execute("INSERT INTO lookalike_pair(a, b, turn, tier) VALUES(?1, ?2, 0, 1)", [t(0), t(1)]).unwrap();
+    decide(&ix, &t(0), &t(1), SAME, "moment", 0, 0.9).unwrap();
+    // 40 confirmed pairs whose thumbs no picture uses any more.
+    for n in 100..140 {
+        ix.conn()
+            .execute("INSERT INTO lookalike_pair(a, b, turn, tier, verdict) VALUES(?1, ?2, 0, 1, ?3)", rusqlite::params![t(n), t(n + 100), SAME])
+            .unwrap();
+    }
+    assert_eq!(marks_stale(&ix, 2).unwrap().len(), 2, "orphan pairs stall the back-fill");
+    // Card 320 read picture 0: sub-seconds kept (the burst's "moment" fact).
+    ix.conn().execute("INSERT INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, '120', 'abc')", [t(0)]).unwrap();
+    let row = |ix: &super::index::Index, n: u32| -> Option<(Option<String>, Option<String>, Option<String>, Option<i64>)> {
+        ix.conn()
+            .query_row("SELECT subsec, scan, people, marks_version FROM lookalike_shot WHERE thumb = ?1", [t(n)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .ok()
+    };
+    let db = Mutex::new(ix);
+    let tries = Mutex::new(std::collections::HashMap::new());
+    let blip = |_: &str, _: bool| -> std::io::Result<Vec<u8>> { Err(std::io::Error::other("NAS blip")) };
+    let never = || false;
+    for _ in 0..MARKS_TRIES {
+        assert_eq!(backfill_marks_batch(&db, &tries, 32, &never, &blip), 2);
+        let ix = db.lock().unwrap();
+        assert_eq!(row(&ix, 0), Some((Some("120".into()), Some("abc".into()), None, None)), "a failed read changed the row");
+        assert_eq!(row(&ix, 1), None, "a failed read wrote a row");
+    }
+    assert_eq!(backfill_marks_batch(&db, &tries, 32, &never, &blip), 0, "a bad file is tried at most MARKS_TRIES times");
+    // Retried later (next start): a good read fills the marks, never the sub-seconds or scan.
+    tries.lock().unwrap().clear();
+    assert_eq!(backfill_marks_batch(&db, &tries, 32, &|| true, &blip), 0, "the batch stops on shutdown");
+    let good = |_: &str, _: bool| -> std::io::Result<Vec<u8>> { Ok(b"not a picture".to_vec()) };
+    assert_eq!(backfill_marks_batch(&db, &tries, 32, &never, &good), 2);
+    let ix = db.lock().unwrap();
+    let v = Some(super::copy_marks::MARKS_VERSION);
+    assert_eq!(row(&ix, 0), Some((Some("120".into()), Some("abc".into()), None, v)));
+    assert_eq!(row(&ix, 1), Some((None, None, None, v)));
+    assert!(marks_stale(&ix, 10).unwrap().is_empty());
+    drop(ix);
     let _ = std::fs::remove_dir_all(&dir);
 }
