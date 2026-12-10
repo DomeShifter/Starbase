@@ -51,10 +51,11 @@ def new_ctx(s, user, pw, local=None):
 
 def refocus(p):
     p.evaluate("""() => { window.dispatchEvent(new Event('blur')); document.dispatchEvent(new Event('visibilitychange'));
+        window.__sbf = document.activeElement; if (window.__sbf && window.__sbf.blur) window.__sbf.blur();
         const c = document.querySelector('canvas'); if (c) c.blur(); }""")
     time.sleep(1.5)
     p.evaluate("""() => { window.dispatchEvent(new Event('focus'));
-        const c = document.querySelector('canvas'); if (c) c.focus(); }""")
+        const c = window.__sbf || document.querySelector('canvas'); if (c && c.focus) c.focus(); }""")
     p.bring_to_front()
 
 b = os.environ.get("SBK_BROWSER") or "chromium"
