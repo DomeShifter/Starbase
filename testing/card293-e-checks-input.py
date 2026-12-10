@@ -6,7 +6,7 @@
    the editor shows its "Made ... Open" bar and Open works.
 3. Old ?new=1 links redirect to Drive's New popup.
 Prints PASS/FAIL per check; exit 1 on any FAIL (a product finding); a target the script cannot find exits 3 (INVALID)."""
-import json, sys, time
+import json, os, sys, time
 from starbase_browser import session
 
 FAILS = []
@@ -180,6 +180,8 @@ def drive_checks(s, br):
 
 def editor_checks(s, br):
     for kind, (hook, path) in HOOKS.items():
+        if os.environ.get("SBK_KINDS") and kind not in os.environ["SBK_KINDS"].split(","):
+            continue
         p = s.page
         made = s.ctx.request.post(s.base + f"/api/new?kind={kind}&name={s.unique('Eed' + kind)}&folder=&token=e-{kind}-{br}-{int(time.time())}")
         if not made.ok:
@@ -189,7 +191,7 @@ def editor_checks(s, br):
             lab = f"{br} editor {kind} {'blocked-tab' if blocked else 'new-tab'}"
             s.goto(f"{path}?file={fid}&test"); time.sleep(3)
             if blocked:
-                p.evaluate("window.open = () => null")
+                p.evaluate("window.__origOpen = window.open; window.open = () => null")
             before = set(targets(p))
             if not click_t(p, "menu:File") and not click_t(p, "File"):
                 invalid(f"{lab}: no File menu")
@@ -236,14 +238,23 @@ def editor_checks(s, br):
                     check(False, f"{lab}: the Made/Open bar shows (targets {sorted(set(tg) - set(t))[:20]})")
                     continue
                 # a real click on the bar's action must open the file (a fresh click is allowed to open a tab)
-                p.evaluate("delete window.open")
+                p.evaluate("window.__calls = []; const o = window.__origOpen; window.open = function (...a) { window.__calls.push(a.join('|')); return o.apply(window, a); }")
                 act = [k for k in bar if k == "message-bar:action"] or [k for k in bar if "action" in k.lower()] or bar
-                pages = len(s.ctx.pages)
+                for x in list(s.ctx.pages):
+                    if x != p:
+                        x.close()
+                print("DEBUG bar", {k: tg[k] for k in bar}, "click", act[0], flush=True)
                 p.mouse.click(*tg[act[0]])
-                grew = wait(lambda: len(s.ctx.pages) == pages + 1, 15)
-                check(bool(grew), f"{lab}: the bar's Open link opens the file in a tab")
-                if grew:
-                    s.ctx.pages[-1].close()
+                grew = wait(lambda: any("file=" in loc(x) and fid not in loc(x) for x in s.ctx.pages if x != p), 15)
+                time.sleep(1)
+                urls = [loc(x) for x in s.ctx.pages if x != p]
+                print("DEBUG window.open calls:", p.evaluate("window.__calls"), "tabs after click:", [u.split("/", 3)[-1][:40] for u in urls], flush=True)
+                check(bool(grew), f"{lab}: the bar's Open link opens the new file in a tab")
+                stray = [u for u in urls if "file=" not in u]
+                check(not stray, f"{lab}: Open leaves no stray blank tab ({[u.split('/', 3)[-1][:30] for u in stray]})")
+                for x in list(s.ctx.pages):
+                    if x != p:
+                        x.close()
 
 
 def redirects(s, br):
@@ -253,15 +264,54 @@ def redirects(s, br):
         ok = wait(lambda: p.evaluate("location.search").find(f"new={kind}") >= 0 and p.evaluate("location.pathname") != path or (p.evaluate("location.pathname") == "/" and f"new={kind}" in p.evaluate("location.search")), 150)
         time.sleep(3)
         here = p.evaluate("location.pathname + location.search")
-        shown = bool(wait(lambda: "new:create" in targets(p), 30))
+        # The redirect drops &test, so the hook is absent: reload the landing address with &test (as Create does) and read the popup.
+        final = p.evaluate("location.href")
+        if "test" not in p.evaluate("location.search"):
+            p.goto(final + ("&" if "?" in final else "?") + "test", wait_until="commit")
+            time.sleep(3)
+        shown = bool(wait(lambda: "new:create" in targets(p), 60))
         check(bool(ok) and shown, f"{br} ?new=1 on {path} lands on Drive's popup ({here}, popup={shown})")
         s.shot(f"e3-{br}-redirect-{kind}")
+
+
+def mock_shots(s, br):
+    """Mockup gate: the live popup at 1280 / 960 / 640 for the mockup's three views (Drive Kanban, Drive Docs, Docs File > New)."""
+    p = s.page
+    made = s.ctx.request.post(s.base + f"/api/new?kind=doc&name={s.unique('Emock')}&folder=&token=mock-{br}-{int(time.time())}")
+    if not made.ok:
+        invalid(f"seed mock doc: {made.status}")
+    fid = made.json().get("id") or ""
+    for w in (1280, 960, 640):
+        p.set_viewport_size({"width": w, "height": 800})
+        for kind in ("board", "doc"):
+            p.goto(s.base + f"/?new={kind}&test", wait_until="commit")
+            time.sleep(3)
+            ok = bool(wait(lambda: "new:create" in targets(p), 60))
+            box = {k: v for k, v in targets(p).items() if k.startswith("new:")} if ok else {}
+            print("MOCK", br, w, "drive", kind, "popup", ok, json.dumps(box), flush=True)
+            check(ok, f"{br} mock {w} Drive {kind} popup shows")
+            s.shot(f"m-{br}-{w}-drive-{kind}")
+        s.goto(f"/docs/?file={fid}&test"); time.sleep(3)
+        if click_t(p, "menu:File") or click_t(p, "File"):
+            time.sleep(1)
+            now = targets(p)
+            cand = [k for k in now if "new" in k.lower() and "templ" not in k.lower() and not k.startswith("new:")]
+            if cand:
+                p.mouse.click(*now[sorted(cand, key=len)[0]]); time.sleep(2)
+        ok = "new:create" in targets(p)
+        print("MOCK", br, w, "docs-editor popup", ok, json.dumps({k: v for k, v in targets(p).items() if k.startswith("new:")}), flush=True)
+        check(ok, f"{br} mock {w} Docs File > New popup shows")
+        s.shot(f"m-{br}-{w}-docs-editor")
+    p.set_viewport_size({"width": 1280, "height": 800})
 
 
 with session() as s:
     br = s.browser.browser_type.name
     print("SBK browser:", br, flush=True)
-    drive_checks(s, br)
+    if not os.environ.get("SBK_KINDS"):
+        drive_checks(s, br)
     editor_checks(s, br)
-    redirects(s, br)
+    if not os.environ.get("SBK_KINDS"):
+        redirects(s, br)
+    mock_shots(s, br)
 sys.exit(1 if FAILS else 0)
