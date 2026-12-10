@@ -17,6 +17,7 @@ use starbase_design::ui::move_file::{MoveEvent, MoveFlow, MoveFolder};
 use crate::{house, theme};
 
 /// Prefix of the Move dialog's click targets: `sheets:move:main`, `…:row:<name>`, …
+#[cfg(any(test, target_arch = "wasm32"))]
 const PREFIX: &str = "sheets:move";
 
 /// Where the file is, as the server words it to this person.
@@ -134,6 +135,7 @@ pub fn take_requests() -> Vec<Net> {
     with(|s| std::mem::take(&mut s.queue))
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 fn open_flow(s: &mut St) {
     let tops: Vec<Top> = s.tops.iter().map(|(id, label)| Top { id: id.clone(), label: label.clone() }).collect();
     let title = s.name.rsplit_once('.').map_or(s.name.as_str(), |(t, _)| t);
@@ -143,12 +145,14 @@ fn open_flow(s: &mut St) {
     s.flow = Some(flow);
 }
 
+#[cfg(any(test, target_arch = "wasm32"))]
 fn answer(s: &St, flow: &mut MoveFlow) {
     let here = s.folder.clone();
     flow.answer(Ok(&s.rows), |_| true, |full| full == here);
 }
 
 /// Takes a reply (the web app's, or a test's).
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn apply(ctx: &egui::Context, r: Reply) {
     with(|s| match r {
         Reply::Place(Ok(p)) => {

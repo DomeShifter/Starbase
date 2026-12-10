@@ -446,6 +446,7 @@ fn in_extra(path: &str) -> bool {
 
 /// Card 310 slice 4: the Move picker's folder rows and top places from a `GET api/files` reply,
 /// for an editor, which has no Drive screen to ask (same rules as Drive's `move_places`).
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) fn move_source(v: &Json) -> (Vec<starbase_design::ui::move_file::MoveFolder>, Vec<(String, String)>) {
     let (_, folders) = parse_rows(v);
     let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
