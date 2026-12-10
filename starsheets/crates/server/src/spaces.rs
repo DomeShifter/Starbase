@@ -290,17 +290,22 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
     }
     // Only "missing" means empty. Any other read error (a network share blip, EIO) stops here,
     // before `change` runs, so the change is never applied to an empty map and saved over the
-    // stars and colours (card 142 slice 0 review, blocker 1).
-    let read = || match fs::read(&path) {
-        Ok(b) => Ok(b),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e),
-    };
+    // stars and colours (card 142 slice 0 review, blocker 1). The map `change` edits comes from
+    // the SAME read that is checked below (review round 3: a separate later read that came back
+    // short was turned into an empty map by the store and saved over everything). It goes
+    // through the store, so its generation, journal replay and `.tmp` recovery all still apply.
+    let load = || store.try_load_json_with_bytes(&path);
+    let exists = || fs::symlink_metadata(&path).is_ok();
+    // An existing file read as 0 bytes: a save never leaves it so, so the READ went wrong.
+    let empty_read = |bytes: &[u8]| bytes.is_empty() && exists();
     let damaged = |bytes: &[u8]| !bytes.is_empty() && !matches!(serde_json::from_slice::<Value>(bytes), Ok(Value::Object(_)));
-    let mut bytes = read()?;
-    if damaged(&bytes) {
-        // A short read with no error (a share hiccup) looks damaged too: read once more first.
-        bytes = read()?;
+    let (mut p, mut bytes) = load()?;
+    if empty_read(&bytes) || damaged(&bytes) {
+        // A short or empty read with no error (a share hiccup) looks damaged too: read once more.
+        (p, bytes) = load()?;
+    }
+    if empty_read(&bytes) {
+        return Err(io::Error::other(format!("Couldn't read {username}'s settings just now; nothing changed. Try again.")));
     }
     if damaged(&bytes) {
         // Damaged (by hand or a disk fault; a save never leaves it so): kept aside, never lost.
@@ -314,8 +319,9 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
         }
         eprintln!("{} is damaged: kept as {} and started again.", path.display(), bad.display());
         fs::rename(&path, &bad)?;
+        // The store reads a damaged file with nothing beside it as empty: start from that.
+        p = Map::new();
     }
-    let mut p = store.try_load_json(&path)?;
     let before = p.clone();
     let out = change(&mut p)?;
     if p != before {
@@ -793,6 +799,39 @@ mod tests {
         fs::remove_dir(&path).unwrap();
         fs::rename(&aside, &path).unwrap();
         assert_eq!(starred(&s, &ann), vec!["f:a".to_string()]);
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
+    /// Review round 3 blocker: a read that comes back short or empty WITHOUT an error (a share
+    /// hiccup) during a star or a folder colour change. Before, the check looked at one read and
+    /// the change edited the map of another, which the store turned into an empty map and saved
+    /// over every star and colour.
+    #[test]
+    fn a_short_or_empty_read_during_a_star_or_colour_change_never_loses_them() {
+        let s = store();
+        let ann = person("ann");
+        set_star(&s, &ann, "f:a", true).unwrap();
+        set_colour(&s, &ann, "d1", "#00ff00").unwrap();
+        let path = prefs_path(&s, "ann");
+        let was = fs::read(&path).unwrap();
+        // Empty twice: nothing is changed, an error comes back, no .bad copy is made.
+        crate::store::short_reads(&path, 2, 0);
+        assert!(set_star(&s, &ann, "f:b", true).is_err(), "an empty read of an existing file is an error");
+        assert_eq!(fs::read(&path).unwrap(), was, "the file is untouched after empty reads (star)");
+        crate::store::short_reads(&path, 2, 0);
+        assert!(set_colour(&s, &ann, "d2", "#ff0000").is_err(), "an empty read during a colour change is an error");
+        assert_eq!(fs::read(&path).unwrap(), was, "the file is untouched after empty reads (colour)");
+        // Short (cut off) once: the re-read is whole, the change lands on the real map.
+        crate::store::short_reads(&path, 1, was.len() / 2);
+        set_star(&s, &ann, "f:b", true).unwrap();
+        crate::store::short_reads(&path, 1, 0);
+        set_colour(&s, &ann, "d2", "#ff0000").unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(after["starred"], json!(["f:b", "f:a"]), "the stars survive a short read");
+        assert_eq!(after["colours"], json!({"d1": "#00FF00", "d2": "#FF0000"}), "the colours survive a short read");
+        let bads =
+            fs::read_dir(path.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("ann.json.bad")).count();
+        assert_eq!(bads, 0, "a read hiccup is never taken for damage");
         let _ = fs::remove_dir_all(&s.root);
     }
 

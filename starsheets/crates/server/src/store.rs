@@ -871,10 +871,37 @@ pub(crate) fn stop_failing_reads() {
     FAIL_READ.with(|f| f.borrow_mut().take());
 }
 
-/// `fs::read`, with the test hook above.
+#[cfg(test)]
+thread_local! {
+    /// Tests: the next `n` reads of this file "work" but return only its first `keep` bytes.
+    static SHORT_READ: std::cell::RefCell<Option<(PathBuf, usize, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Tests: on this thread, the next `n` reads of `path` return no error but only its first `keep`
+/// bytes (0 = an empty read), as a share that hiccups mid-read does.
+#[cfg(test)]
+pub(crate) fn short_reads(path: &Path, n: usize, keep: usize) {
+    SHORT_READ.with(|f| *f.borrow_mut() = Some((path.to_path_buf(), n, keep)));
+}
+
+/// `fs::read`, with the test hooks above.
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(test)]
     {
+        let short = SHORT_READ.with(|f| {
+            let mut f = f.borrow_mut();
+            let Some((at, n, keep)) = f.as_mut() else { return None };
+            if at != path || *n == 0 {
+                return None;
+            }
+            *n -= 1;
+            Some(*keep)
+        });
+        if let Some(keep) = short {
+            let mut b = fs::read(path)?;
+            b.truncate(keep);
+            return Ok(b);
+        }
         let fail = FAIL_READ.with(|f| {
             let mut f = f.borrow_mut();
             let Some((at, ok, sticky)) = f.as_mut() else { return false };
@@ -1285,11 +1312,18 @@ impl Store {
     /// file refused as damaged with journals beside it is an error, never an empty map, so the
     /// caller writes nothing over it (card 142 slice 0 review).
     pub(crate) fn try_load_json(&self, path: &Path) -> io::Result<Map<String, Value>> {
+        self.try_load_json_with_bytes(path).map(|(map, _)| map)
+    }
+
+    /// [`Self::try_load_json`] plus the exact bytes the map was read from (the file, or the `.tmp`
+    /// it was recovered from), so a caller can check the very read it edits: a separate read
+    /// could differ (card 142 slice 0 review round 3).
+    pub(crate) fn try_load_json_with_bytes(&self, path: &Path) -> io::Result<(Map<String, Value>, Vec<u8>)> {
         let loaded = self.load_full(path);
         if loaded.refused {
             return Err(io::Error::other(format!("{} could not be read; not writing over it", path.display())));
         }
-        Ok(loaded.map)
+        Ok((loaded.map, loaded.bytes))
     }
 
     /// Reads a map file and replays the journal lines added since it was last written whole
