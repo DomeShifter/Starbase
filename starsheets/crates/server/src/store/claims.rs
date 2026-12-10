@@ -29,7 +29,7 @@ thread_local! {
 /// Test only: the stores whose next claim "stops the server" right after making its
 /// placeholder (by root: a request may run on another thread than the test).
 #[cfg(test)]
-static STOP_AFTER_CLAIM: std::sync::LazyLock<Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+static STOP_AFTER_CLAIM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
 
 #[cfg(test)]
 pub(crate) fn stop_after_next_claim(store: &Store) {
