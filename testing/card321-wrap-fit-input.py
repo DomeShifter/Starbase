@@ -32,8 +32,8 @@ def run(browser):
         p.goto(s.base + "/?file=" + r.json()["id"] + "&test", wait_until="commit")
         p.wait_for_function("window.starsheets", timeout=180_000)
         p.mouse.click(400, 330)  # real click in the grid
-        p.keyboard.press("Control+Home")
-        p.keyboard.type(TEXT, delay=40)  # real typing
+        p.keyboard.press("Control+Home"); p.wait_for_timeout(800)
+        p.keyboard.type(TEXT, delay=90)  # real typing
         p.keyboard.press("Enter")
         p.keyboard.press("ArrowUp")
         p.wait_for_timeout(500)
