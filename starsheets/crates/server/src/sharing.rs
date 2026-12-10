@@ -644,6 +644,20 @@ impl Access {
         self.private_roots.iter().chain(&self.view_roots).filter(|r| crate::mounts::within(path, r)).max_by_key(|r| r.len()).cloned()
     }
 
+    /// Card 303 (review 7, H1): THE way to turn a file id that came from a request (path, query,
+    /// JSON body, formula text, album items, zip lists, import sources) into its path. `None` for
+    /// an id that names no file AND for a file in a shared drive `user` is not in (the server
+    /// owner included), so the two read alike everywhere. Raw `Store::path_of` is only for ids
+    /// the server itself holds (store internals, workers, a live room already joined); the test
+    /// `drives_sweep_tests::raw_path_of_only_where_allowed` lists those places.
+    pub fn path_for(store: &Store, auth: bool, user: Option<&User>, id: &str) -> Option<String> {
+        let path = store.path_of(id).ok().flatten()?;
+        if auth && in_a_drive(store, &path) && !Access::cached(store, true, user, false).file_paths.contains_key(id) {
+            return None;
+        }
+        Some(path)
+    }
+
     /// What I may do with a file.
     pub fn file_role(&self, file: &str) -> Role {
         if self.hidden.contains(file) {

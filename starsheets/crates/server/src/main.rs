@@ -2350,10 +2350,11 @@ async fn backup_schedule(app: Shared) {
 /// its type) to the end of file ID, through its live room. Needs edit rights on ID.
 async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &HashMap<String, String>, body: Bytes) -> Response<Body> {
     let (app2, f2, me2) = (app.clone(), file.clone(), me.clone());
-    let (role, path) =
-        blocking(app, move |a| (sharing::file_role(&a.store, a.auth, me2.as_ref(), &f2), a.store.path_of(&f2).ok().flatten().unwrap_or_default()))
-            .await
-            .unwrap_or_default();
+    let (role, path) = blocking(app, move |a| {
+        (sharing::file_role(&a.store, a.auth, me2.as_ref(), &f2), sharing::Access::path_for(&a.store, a.auth, me2.as_ref(), &f2).unwrap_or_default())
+    })
+    .await
+    .unwrap_or_default();
     // A .csv (or other one-sheet type) can't hold another tab.
     if !matches!(path.rsplit_once('.').map(|(_, e)| e.to_lowercase()).as_deref(), Some("xlsx" | "xlsm" | "ods")) && role > sharing::Role::None {
         return error(400, "That file can only hold one sheet (it's a .csv or similar). Pick an .xlsx spreadsheet, or copy to a new spreadsheet.");
@@ -2393,7 +2394,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         if sharing::file_role(&app.store, app.auth, me.as_ref(), &f2) < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
         }
-        let path = app.store.path_of(&f2).ok().flatten().ok_or_else(|| error(404, "no such file"))?;
+        let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &f2).ok_or_else(|| error(404, "no such file"))?;
         let full = app.store.full(&path);
         let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
         let media = photos::media_of(&path);
@@ -2490,7 +2491,7 @@ async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) 
         if sharing::file_role(&app.store, app.auth, me.as_ref(), &file) < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
         }
-        let path = app.store.path_of(&file).ok().flatten().ok_or_else(|| error(404, "no such file"))?;
+        let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &file).ok_or_else(|| error(404, "no such file"))?;
         if !photos::media_of(&path).is_some_and(|(_, thumbs)| thumbs) {
             return Err(error(404, "no picture for this kind of file"));
         }
@@ -2524,7 +2525,7 @@ async fn put_thumb(app: &Shared, me: Option<auth::User>, file: String, q: &HashM
     let dark = q.get("dark").is_some_and(|v| v == "1");
     let r = blocking(app, move |a| {
         let role = sharing::file_role(&a.store, a.auth, me.as_ref(), &file);
-        let path = a.store.path_of(&file).ok().flatten();
+        let path = sharing::Access::path_for(&a.store, a.auth, me.as_ref(), &file);
         match path {
             None if role == sharing::Role::None => Err(Bad::new(403, "You don't have access to that.")),
             None => Err(Bad::new(404, "no such file")),
@@ -3288,7 +3289,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     {
         let id = p[1].clone();
         blocking(&app, move |a| {
-            if a.store.path_of(&id).ok().flatten().is_some_and(|path| store::is_doc(&path)) {
+            if sharing::Access::path_for(&a.store, a.auth, Some(&u), &id).is_some_and(|path| store::is_doc(&path)) {
                 let _ = spaces::note_opened(&a.store, &u, &id);
             }
         })

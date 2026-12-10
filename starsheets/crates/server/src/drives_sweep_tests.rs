@@ -414,3 +414,103 @@ async fn every_id_route_answers_for_a_drive_file_as_for_a_made_up_id() {
     let still = get(&app, &ip, &format!("/api/files/{fid}"), &ann).await;
     assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
 }
+
+/// Review 7 (root cause): `Store::path_of` turns ANY id into a path, drive files one is not in
+/// included, so an id that came from a request must go through `sharing::Access::path_for`. Every
+/// raw `.path_of(` outside the test modules is counted per file; the only ones left hold ids the
+/// server itself has: imports.rs `workbook` (after `fetch` judged the id), live.rs (the room's
+/// own file, joined through `seen_id` and its role check), preview.rs `is_other` (the router's
+/// own `p[1]`, already judged by `hide_unseen_ids`), publiclink.rs (the id saved in the link,
+/// and a drive file never gets one) and sharing.rs (the resolver itself).
+#[test]
+fn raw_path_of_only_where_allowed() {
+    fn walk(dir: &std::path::Path, top: &std::path::Path, out: &mut Vec<(String, usize)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).expect("src").flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if path.is_dir() {
+                walk(&path, top, out);
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            let end = text
+                .match_indices("\n#[cfg(test)]\nmod ")
+                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .map_or(text.len(), |(i, _)| i);
+            let n = text[..end].matches(".path_of(").count();
+            if n > 0 {
+                out.push((path.strip_prefix(top).unwrap().to_string_lossy().replace('\\', "/"), n));
+            }
+        }
+    }
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    walk(&top, &top, &mut found);
+    found.sort();
+    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 8), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
+        .iter()
+        .map(|(f, n)| (f.to_string(), *n))
+        .collect();
+    assert_eq!(found, allowed, "a raw store.path_of call was added or removed: use Access::path_for for ids from a request");
+}
+
+/// Review 7: ids that come in a body or in formula text (imports `source`, a live IMPORTRANGE),
+/// album items and zip folder guesses answer for a drive file one is not in as for a made-up id.
+#[tokio::test]
+async fn ids_from_bodies_and_formulas_answer_as_made_up_ids() {
+    let (app, ip, boss, bob, id, fid) = seeded().await;
+    let fake = made_up(&fid);
+    let users = auth::users(&app.store);
+    let user = |n: &str| users.iter().find(|u| u.username == n).cloned().unwrap();
+    for (who, cookie, name) in [("bob", bob.as_str(), "bob"), ("the server owner", boss.as_str(), "boss")] {
+        // H1: each one's own sheet allowing the drive file as an import source.
+        let up = send(&app, &ip, "POST", &format!("/api/files?name={name}dest.csv&as_is=1"), cookie, &[], b"1\n".to_vec()).await;
+        assert_eq!(up.status, 201, "{who} uploads: {}", up.json);
+        let dest = up.json["id"].as_str().unwrap().to_string();
+        let allow = |src: String| post(&app, &ip, &format!("/api/files/{dest}/imports"), cookie, json!({"source": src}));
+        let (a, b) = (allow(fid.clone()).await, allow(fake.clone()).await);
+        assert!(!leaks(&a, &id), "{who} sees the drive at imports source");
+        let (ta, tb) = (String::from_utf8_lossy(&a.bytes).replace(&fid, "ID"), String::from_utf8_lossy(&b.bytes).replace(&fake, "ID"));
+        assert_eq!((a.status, ta), (b.status, tb), "{who}: imports source answers unlike a made-up id");
+        // H1: a live IMPORTRANGE of the drive id (an allow saved before this fix, as for a made-up id).
+        for src in [&fid, &fake] {
+            crate::imports::set_allowed(&app.imports, &app.store, &dest, src, name).unwrap();
+        }
+        let live = |src: &str| crate::imports::fetch_allowed(&app, &dest, src, "A1:B2").map_err(|e| e.name().to_string()).map(|j| j.to_string());
+        let (la, lb) = (live(&fid), live(&fake));
+        assert!(!format!("{la:?}").contains(SECRET), "{who}: IMPORTRANGE carries the drive file's cells");
+        assert_eq!(la, lb, "{who}: a live IMPORTRANGE of a drive file answers unlike a made-up id");
+        let u = user(name);
+        let direct = |src: &str| crate::imports::fetch(&app, &dest, Some(&u), src, "A1:B2").map_err(|e| e.name().to_string()).map(|j| j.to_string());
+        assert_eq!(direct(&fid), direct(&fake), "{who}: IMPORTRANGE fetch answers unlike a made-up id");
+        // Low: a zip of the drive's folder as a guess.
+        let fake_drive = made_up(&id);
+        let zip = |d: &str| post(&app, &ip, "/api/zip", cookie, json!({"folders": [format!("+{d}")]}));
+        let (za, zb) = (zip(&id).await, zip(&fake_drive).await);
+        assert_eq!((za.status, &za.bytes), (zb.status, &zb.bytes), "{who}: zip folder guess answers unlike a missing drive");
+    }
+    // M1: a drive picture never goes into an album, not even its own member's.
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    let up = send(&app, &ip, "POST", &format!("/api/files?name={SECRET}.jpg&as_is=1&folder=%2B{id}"), &ann, &[], b"\xff\xd8\xff\xd9".to_vec()).await;
+    assert_eq!(up.status, 201, "ann uploads a picture into her drive: {}", up.json);
+    let pic = up.json["id"].as_str().unwrap().to_string();
+    let made = post(&app, &ip, "/api/photos/albums", &ann, json!({"name": "Mine", "files": [pic]})).await;
+    assert_eq!(made.json["count"], json!(0), "a drive picture made it into a new album: {}", made.json);
+    let al = made.json["id"].as_str().unwrap_or_default().to_string();
+    let add = post(&app, &ip, &format!("/api/photos/albums/{al}/add"), &ann, json!({"files": [pic]})).await;
+    assert!(!String::from_utf8_lossy(&add.bytes).contains(&pic), "a drive picture was added to a personal album: {}", add.json);
+    let shared = post(&app, &ip, &format!("/api/photos/albums/ann/{al}/add"), &ann, json!({"files": [pic]})).await;
+    assert!(!String::from_utf8_lossy(&shared.bytes).contains(&pic), "a drive picture was added to a shared album: {}", shared.json);
+    let mut all = crate::photos::albums::load_for(&app, "ann");
+    assert!(all.iter().all(|a| !a.to_string().contains(&pic)), "an album holds the drive picture");
+    // An album row saved before (as an old server could) shows only to the drive's members.
+    all[0]["files"] = json!([pic]);
+    all[0]["members"] = json!([["bob", "viewer"]]);
+    assert!(crate::photos::albums::save_for(&app, "ann", all).is_ok());
+    let seen = get(&app, &ip, &format!("/api/photos/albums/ann/{al}"), &bob).await;
+    assert!(!leaks(&seen, &id) && !String::from_utf8_lossy(&seen.bytes).contains(&pic), "bob sees the drive picture in an album: {}", seen.json);
+}
