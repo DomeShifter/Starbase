@@ -544,6 +544,9 @@ static PENDING: std::sync::Mutex<std::collections::BTreeMap<PathBuf, (usize, std
 
 mod batch;
 mod binroles;
+pub(crate) mod claims;
+#[cfg(test)]
+mod claims_tests;
 pub(crate) mod identity;
 #[cfg(test)]
 mod identity_tests;
@@ -2429,9 +2432,28 @@ impl Store {
         None
     }
 
-    /// Reserves a free file name in `folder` (stem.ext, stem (2).ext, …) by creating it exclusively.
+    /// Card 277 root rule: only a placeholder that a later step REPLACES with a new inode (a
+    /// rename or link over it) may be journaled, because a restart's sweep removes a journaled
+    /// placeholder that is still empty and untouched. A placeholder that itself becomes the
+    /// person's file (written into in place) must never be journaled: an entry that outlived
+    /// the request would delete their genuinely empty file. So there are two doors:
+    /// [`Self::claim_name`] / [`Self::claim_folder`] (final, never journaled) and
+    /// [`Self::reserve_name`] / [`Self::reserve_exact`] (to be replaced, journaled).
+    ///
+    /// Reserves a free file name in `folder` (stem.ext, stem (2).ext, …) by creating it
+    /// exclusively; the empty file made IS the result (a caller writes into it in place).
+    /// Never journaled. For a placeholder a rename replaces, use [`Self::reserve_name`].
     pub fn claim_name(&self, folder: &str, stem: &str, ext: &str, own: Option<&str>) -> R<String> {
-        use std::os::unix::fs::OpenOptionsExt;
+        self.free_file_name(folder, stem, ext, own, false)
+    }
+
+    /// Like [`Self::claim_name`], for a placeholder a later rename or link REPLACES (a new
+    /// inode): journaled, so a stop before the real file lands leaves no empty file.
+    pub fn reserve_name(&self, folder: &str, stem: &str, ext: &str, own: Option<&str>) -> R<String> {
+        self.free_file_name(folder, stem, ext, own, true)
+    }
+
+    fn free_file_name(&self, folder: &str, stem: &str, ext: &str, own: Option<&str>, replaced: bool) -> R<String> {
         for n in 1..10000 {
             let name = numbered(stem, n, ext);
             if own == Some(join(folder, &name).as_str()) {
@@ -2442,8 +2464,8 @@ impl Store {
             if fs::symlink_metadata(sidecar_of(&self.full(folder).join(&name))).is_ok() {
                 continue;
             }
-            match fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(self.full(folder).join(&name)) {
-                Ok(_) => return Ok(name),
+            match self.make_empty_file(&join(folder, &name), replaced) {
+                Ok(()) => return Ok(name),
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(e.into()),
             }
@@ -2451,7 +2473,15 @@ impl Store {
         Err(Bad::new(409, "no free name"))
     }
 
-    /// Creates a free folder name in `parent` ("Name", "Name (2)", …).
+    /// Creates the empty file at `relpath` (create-new); journaled only when `replaced`.
+    fn make_empty_file(&self, relpath: &str, replaced: bool) -> io::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let make = |f: &Path| fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(f).map(drop);
+        if replaced { self.claim_journaled(relpath, make) } else { make(&self.full(relpath)) }
+    }
+
+    /// Creates a free folder name in `parent` ("Name", "Name (2)", …). The folder made IS the
+    /// person's new folder (nothing replaces it), so it is never journaled (card 277 M1).
     fn claim_folder(&self, parent: &str, name: Option<&str>) -> R<String> {
         let name = if name.unwrap_or("").is_empty() { "New folder".to_string() } else { clean_name(name) };
         if self.spaces && join(parent, &name) == crate::mounts::account_mount_dir(parent) && !parent.contains('/') {
@@ -2476,14 +2506,14 @@ impl Store {
     }
 
     /// Exactly stem.ext in `folder` (reserved by creating it), or 409 when that name is taken.
-    fn claim_exact(&self, folder: &str, stem: &str, ext: &str, own: Option<&str>) -> R<String> {
-        use std::os::unix::fs::OpenOptionsExt;
+    /// For a placeholder a later rename REPLACES: journaled (see [`Self::claim_name`]).
+    fn reserve_exact(&self, folder: &str, stem: &str, ext: &str, own: Option<&str>) -> R<String> {
         let name = numbered(stem, 1, ext);
         if own == Some(join(folder, &name).as_str()) {
             return Ok(name);
         }
-        match fs::OpenOptions::new().write(true).create_new(true).mode(0o664).open(self.full(folder).join(&name)) {
-            Ok(_) => Ok(name),
+        match self.make_empty_file(&join(folder, &name), true) {
+            Ok(()) => Ok(name),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(taken(&name)),
             Err(e) => Err(e.into()),
         }
@@ -2506,6 +2536,9 @@ impl Store {
 
     /// Answers one /api/ request (after the login check). `p` = path parts after "api".
     pub fn route(&self, method: &str, p: &[String], q: &HashMap<String, String>, if_match: Option<&str>, body: &[u8]) -> R<Reply> {
+        // Card 277: the name placeholders this request makes are filled (or handed to a job) by
+        // the time it ends; their journal entries go then.
+        let _claims = claims::Scope::enter();
         fs::create_dir_all(self.meta())?;
         // The ids from memory (card 187): the whole-tree list below walks and brings them in line;
         // nothing else needs a walk per request.
@@ -2652,7 +2685,7 @@ impl Store {
             // gets .xlsx, as before.
             let cleaned = clean_name(qs(q, "name"));
             let (stem, ext) = if qs(q, "as_is") == Some("1") { split_existing(&cleaned) } else { split_name(&cleaned) };
-            let name = self.claim_name(&folder, &stem, &ext, None)?;
+            let name = self.reserve_name(&folder, &stem, &ext, None)?;
             let path = join(&folder, &name);
             self.write_file(&self.full(&path), body)?;
             let fid = random_hex(8);
@@ -2764,9 +2797,9 @@ impl Store {
                 let folder = parent_of(&path);
                 let (stem, ext) = renamed(&base_of(&path), &clean_name(qs(q, "name")));
                 let name = if qs(q, "exact") == Some("1") {
-                    self.claim_exact(&folder, &stem, &ext, Some(&path))?
+                    self.reserve_exact(&folder, &stem, &ext, Some(&path))?
                 } else {
-                    self.claim_name(&folder, &stem, &ext, Some(&path))?
+                    self.reserve_name(&folder, &stem, &ext, Some(&path))?
                 };
                 let new = join(&folder, &name);
                 if new != path {
@@ -2791,11 +2824,11 @@ impl Store {
                     // can't turn report.xlsx into report.html.
                     Some(want) => {
                         let (stem, ext) = renamed(&base_of(&path), &clean_name(Some(want)));
-                        self.claim_exact(&folder, &stem, &ext, None)?
+                        self.reserve_exact(&folder, &stem, &ext, None)?
                     }
                     None => {
                         let (stem, ext) = split_existing(&base_of(&path));
-                        self.claim_name(&folder, &stem, &ext, None)?
+                        self.reserve_name(&folder, &stem, &ext, None)?
                     }
                 };
                 if crosses(&fpath, &self.full(&folder)) {
@@ -2817,6 +2850,9 @@ impl Store {
                     stem = format!("Copy of {stem}");
                 }
                 self.not_busy_into(&folder)?;
+                // Card 277: final, not journaled: a same-disk copy writes into this very file
+                // (fs::copy keeps its inode), so it IS the copy, even an empty one. A transfer
+                // job (below) hands it to its own record.
                 let name = self.claim_name(&folder, &stem, &ext, None)?;
                 if crosses(&fpath, &self.full(&folder)) || fs::metadata(&fpath)?.len() > BIG_FILE {
                     return self.job_on_claim(true, &path, &join(&folder, &name), q);
@@ -3338,7 +3374,7 @@ impl Store {
             if exact { self.exact_folder_name(&folder, &base_of(&original))? } else { self.free_folder_name(&folder, &base_of(&original))? }
         } else {
             let (stem, ext) = split_existing(&base_of(&original));
-            if exact { self.claim_exact(&folder, &stem, &ext, None)? } else { self.claim_name(&folder, &stem, &ext, None)? }
+            if exact { self.reserve_exact(&folder, &stem, &ext, None)? } else { self.reserve_name(&folder, &stem, &ext, None)? }
         };
         Ok(Back::To(join(&folder, &free)))
     }
@@ -3407,7 +3443,7 @@ impl Store {
         } else {
             // claim_* reserves the name with an empty file; the copy replaces exactly that file.
             let (stem, ext) = split_existing(&base_of(original));
-            let claimed = if exact { self.claim_exact(folder, &stem, &ext, None)? } else { self.claim_name(folder, &stem, &ext, None)? };
+            let claimed = if exact { self.reserve_exact(folder, &stem, &ext, None)? } else { self.reserve_name(folder, &stem, &ext, None)? };
             let t = join(folder, &claimed);
             let ino = fs::symlink_metadata(self.full(&t))?.ino();
             (t, Some(ino))
@@ -3427,6 +3463,8 @@ impl Store {
             };
             return Err(e.into());
         }
+        // Card 277: the restore record owns the placeholder now (finish_restore_copy).
+        self.claim_handed(&target);
         let id = format!("bin-{}", random_hex(6));
         self.save_transfer(
             &id,
@@ -3459,6 +3497,9 @@ impl Store {
         let r = self.begin_transfer(copy, path, target, Some(ino), qs(q, "who").unwrap_or(""));
         if r.is_err() {
             let _ = fs::remove_file(self.full(target));
+        } else {
+            // The transfer's record owns the placeholder now (it finishes or undoes it).
+            self.claim_handed(target);
         }
         r
     }
@@ -3485,7 +3526,7 @@ impl Store {
                 join(&job.folder, &self.free_folder_name(&job.folder, &format!("{base} (restored)")).map_err(no_name)?)
             } else {
                 let (stem, ext) = split_existing(&base);
-                join(&job.folder, &self.claim_name(&job.folder, &format!("{stem} (restored)"), &ext, None).map_err(no_name)?)
+                join(&job.folder, &self.reserve_name(&job.folder, &format!("{stem} (restored)"), &ext, None).map_err(no_name)?)
             }
         };
         let dst = self.full(&target);
