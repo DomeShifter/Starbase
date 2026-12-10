@@ -417,18 +417,17 @@ fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others(
     assert!(h.query_by_label_contains("0 other").is_none(), "never '0 other members'");
 }
 
-/// Cut + "Paste into folder" into a drive folder: the drive warning (who gains and loses access)
-/// is asked, not the personal owner question; nothing moves until the server answers.
+/// Cut + "Paste into folder" into a drive folder: nothing moves at once. Since card 303 step 6
+/// the drive's own question (who gains and who loses access, from the server's move-preview)
+/// replaces the personal "Change who owns it?" one: the drive owns what is in it either way.
 #[test]
 fn kittest_card303_paste_into_a_drive_folder_asks_the_drive_question() {
-    // Card 303 S6 (D8): into a drive the question is who gains and loses access, not the personal
-    // "whose folder is this" one (the server's move-preview answers it).
     let mut home = with_drives();
     home.files.push(FileRow { id: "m1".into(), name: "mine.txt".into(), folder: "me".into(), owner: "me".into(), ..Default::default() });
     let ctx = egui::Context::default();
     home.set_clipboard(vec![Item::File("m1".into())], true);
     home.paste_into(&ctx, "+tp01/Budgets".into());
-    assert!(home.pending_move.is_none(), "no owner question for a drive");
-    assert!(home.drive_move.is_some(), "the drive warning waits for the server");
+    assert!(home.pending_move.is_none(), "the personal owner question is not asked for a drive");
+    assert!(home.drive_move.is_some(), "the drive move waits for the server's answers");
     assert!(home.clipboard.is_none(), "a cut clipboard is spent");
 }
