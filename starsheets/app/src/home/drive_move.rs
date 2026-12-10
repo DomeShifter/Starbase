@@ -40,7 +40,7 @@ pub(super) fn build_ask(what: &str, many: bool, drive_name: &str, members: &[(St
     for s in shares {
         for p in s["people"].as_array().into_iter().flatten() {
             let (u, role) = (p["username"].as_str().unwrap_or(""), p["role"].as_str().unwrap_or(""));
-            if role == "owner" || u.is_empty() {
+            if starbase_design::Role::or_viewer(Some(role)).is_owner() || u.is_empty() {
                 continue;
             }
             let name = p["name"].as_str().filter(|n| !n.is_empty()).unwrap_or(u).to_string();
