@@ -534,6 +534,87 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(k.status, 200, "{}", k.json);
 }
 
+/// Data review card 320 round 2: a pair judged "saved" under an OLDER check version (the card's
+/// own bug, before the deploy) is not final: never ticked, counted as waiting, and Keep refuses to
+/// bin it. After it is re-judged at the current version as a moment it is still never ticked.
+/// Seeded as an AI-tier pair with AI tags off, so the background checker never re-judges it here.
+#[tokio::test]
+async fn stale_version_pair_is_not_final() {
+    let root = tmp("lookalikes-moment-stale");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    for (p, b) in [("ann/Burst/a.jpg", jpeg(&halves(40, 30))), ("ann/Burst/b.jpg", jpeg(&halves(80, 60))), ("ann/Burst/c.jpg", jpeg(&halves(60, 40)))]
+    {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        let _ = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
+        let rows = service(&app.store).unwrap().rows("ann/Burst", true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == 3 {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    let set = |pairs: &[(&str, &str, i64, i64, &str)]| {
+        svc.with_db(|ix| {
+            for (x, y, tier, version, why) in pairs {
+                let (ta, tb) = (thumbs[*x].clone(), thumbs[*y].clone());
+                let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+                ix.conn()
+                    .execute(
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, ?3, ?4, 1, ?5, 0)",
+                        rusqlite::params![ta, tb, tier, version, why],
+                    )
+                    .unwrap();
+            }
+        })
+    };
+    let ai = super::lookalike::TIER_AI;
+    // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at version 1
+    // (before the deploy): read as final, a would be ticked "Saved again".
+    set(&[("b.jpg", "c.jpg", 3, 2, "saved"), ("a.jpg", "b.jpg", ai, 1, "saved")]);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    let ph = groups[0]["photos"].as_array().unwrap();
+    let a_ticked = ph.iter().any(|p| p["name"] == "a.jpg" && p["ticked"] == true);
+    assert!(!a_ticked, "a stale-version pair is never ticked: {}", g.json);
+    assert_eq!(g.json["checking"]["waiting"], 1, "a stale-version pair counts as waiting: {}", g.json);
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let id = |n: &str| ids[&format!("ann/Burst/{n}")].clone();
+    // Keep b, bin a: a's only pair is not final yet and b stays, so a stays.
+    let body = serde_json::json!({"keep": id("b.jpg"), "others": [id("a.jpg")]}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(k.status, 409, "Keep refuses to bin a picture whose pair is not re-judged yet: {}", k.json);
+    assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
+    // Re-judged at the current version as a moment: still never ticked.
+    set(&[("a.jpg", "b.jpg", ai, 2, "moment")]);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    let ph = groups[0]["photos"].as_array().unwrap();
+    let a = ph.iter().find(|p| p["name"] == "a.jpg").cloned().unwrap_or_else(|| panic!("a missing: {}", g.json));
+    assert_eq!(a["ticked"], false, "re-judged as a moment, still never ticked: {}", g.json);
+    assert_eq!(g.json["checking"]["waiting"], 0, "{}", g.json);
+}
+
 /// Card 320 review LOW 2: the moment guard fails closed: no photo service or a DB error keeps
 /// every picture.
 #[test]
