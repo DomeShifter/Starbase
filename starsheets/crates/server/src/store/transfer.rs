@@ -607,7 +607,7 @@ impl Store {
                 || inside(target, path)
                 || inside(path, claimed);
             if hit {
-                return Err(Bad::new(409, format!("{} is being moved. Try again when it has finished.", quoted(&base_of(src)))));
+                return Err(crate::place::busy(src));
             }
         }
         Ok(())
@@ -617,10 +617,14 @@ impl Store {
         for r in self.open_transfers() {
             let src = s(&r, "src");
             if s(&r, "kind") == "move" && inside(folder, src) {
-                return Err(Bad::new(409, format!("{} is being moved. Try again when it has finished.", quoted(&base_of(src)))));
+                return Err(crate::place::busy(src));
             }
         }
         Ok(())
+    }
+    /// Card 303 S3: an open transfer (move or copy) comes from or goes into `space`.
+    pub(crate) fn transfers_touch(&self, space: &str) -> bool {
+        self.open_transfers().any(|r| [s(&r, "src"), s(&r, "target")].iter().any(|p| space_of(p) == space))
     }
     /// Card 177 B2: every big move running now, as (what is moving, the folder it is going to).
     /// Drive lists carry these (main.rs `moving`), so the item shows greyed with "Moving to ...".
@@ -633,7 +637,7 @@ impl Store {
     pub fn moving_to(&self, path: &str) -> Option<String> {
         self.moves_running().into_iter().find(|(src, _)| inside(path, src)).map(|(_, to)| to)
     }
-    /// For main.rs (sharing changes): the reason `path` is busy, if it is.
+    /// The reason `path` is busy, if it is: the safe wording (no name, card 318).
     pub fn being_moved(&self, path: &str) -> Option<String> {
         self.not_busy(path).err().map(|b| b.msg)
     }
@@ -742,6 +746,10 @@ impl Store {
                     if rec["dir"].as_bool() != Some(true) {
                         crate::photos::file_moved(self, &old, &target);
                     }
+                    // Card 303 S2 (I2, M1): landed, so sharing ends now if it crossed into or out
+                    // of a drive (a cancelled or failed transfer never gets here and keeps it).
+                    // Idempotent on a redo after a crash.
+                    crate::sharing::after_move_landed(self, &old, &target)?;
                     crash_at(4)?;
                     let aside = self.full(s(&rec, "aside"));
                     let side = sidecar_of(&src);

@@ -59,6 +59,54 @@ fn leaks(g: &Got, id: &str) -> bool {
 #[tokio::test]
 async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
     let (app, ip, boss, bob, id, fid) = seeded().await;
+    sweep(&app, &ip, &boss, &bob, &id, &fid).await;
+}
+
+/// Card 303 S2: the file starts in ann's own files, shared with bob by name (or by a public
+/// link), and is then moved into her drive: afterwards the sweep finds nothing, as for a file
+/// made in the drive. Returns the public link's token too.
+async fn seeded_then_moved_in(link: bool) -> (Shared, String, String, String, String, String, String) {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    let up =
+        send(&app, &ip, "POST", &format!("/api/files?name={SECRET}.csv&as_is=1&folder=ann"), &ann, &[], format!("{SECRET},1\n").into_bytes()).await;
+    assert_eq!(up.status, 201, "upload: {}", up.json);
+    let fid = up.json["id"].as_str().unwrap().to_string();
+    let body = if link { json!({"public": {"on": true}}) } else { json!({"people": {"bob": "edit"}, "link": "view"}) };
+    let sh = post(&app, &ip, &format!("/api/files/{fid}/sharing"), &ann, body).await;
+    assert_eq!(sh.status, 200, "share: {}", sh.json);
+    let token = sh.json["public"]["token"].as_str().unwrap_or_default().to_string();
+    if link {
+        assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{token}"), "", &[], vec![]).await.status, 200, "link works before");
+    } else {
+        assert_eq!(get(&app, &ip, &format!("/api/files/{fid}"), &bob).await.status, 200, "bob reads it before");
+    }
+    let r = post(&app, &ip, "/api/drives", &ann, json!({"name": format!("{SECRET} drive")})).await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    let m = send(&app, &ip, "POST", &format!("/api/files/{fid}/move?folder=%2B{id}"), &ann, &[], vec![]).await;
+    assert_eq!(m.status, 200, "move in: {}", m.json);
+    (app, ip, boss, bob, id, fid, token)
+}
+
+#[tokio::test]
+async fn share_then_move_in_leaves_no_byte_for_the_old_sharee() {
+    let (app, ip, boss, bob, id, fid, _) = seeded_then_moved_in(false).await;
+    sweep(&app, &ip, &boss, &bob, &id, &fid).await;
+}
+
+#[tokio::test]
+async fn link_then_move_in_leaves_no_byte_and_the_link_is_gone() {
+    let (app, ip, boss, bob, id, fid, token) = seeded_then_moved_in(true).await;
+    let r = send(&app, &ip, "GET", &format!("/api/public/{token}"), "", &[], vec![]).await;
+    assert_ne!(r.status, 200, "the old public link still opens");
+    assert!(!leaks(&r, &id), "the old link page names the drive");
+    sweep(&app, &ip, &boss, &bob, &id, &fid).await;
+}
+
+/// The sweep itself: every route, for bob, the server owner and a signed-out caller.
+async fn sweep(app: &Shared, ip: &str, boss: &str, bob: &str, id: &str, fid: &str) {
+    let (app, ip, boss, bob, id, fid) = (app.clone(), ip.to_string(), boss.to_string(), bob.to_string(), id.to_string(), fid.to_string());
     let lists = [
         "/api/files".to_string(),
         format!("/api/files?folder=%2B{id}"),
@@ -70,6 +118,11 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
         "/api/folders/live".into(),
         "/api/bin".into(),
         format!("/api/bin?space=%2B{id}"),
+        // Card 303 S3: the drive Bin by `drive=` too, and its confirm summary.
+        format!("/api/bin?drive={id}"),
+        format!("/api/bin?drive={id}&shared=1"),
+        format!("/api/bin/summary?drive={id}"),
+        format!("/api/bin/summary?space=%2B{id}"),
         "/api/bin/summary".into(),
         "/api/drives".into(),
         "/api/usage".into(),

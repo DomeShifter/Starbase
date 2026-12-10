@@ -181,11 +181,11 @@ async fn a_move_above_a_share_is_never_named_to_the_share() {
     let file = post(&app, &ip, &format!("/api/files/{beach}/sharing"), &bob, json!({"people": {"eve": "view"}})).await;
     assert_eq!(file.status, 409, "{}", file.json);
     no_leak(&file, "bob's refused file share");
-    assert_eq!(file.json["error"], json!(crate::place::MOVING), "L2: the file sharing 409 for bob");
+    assert_eq!(file.json["error"], json!(crate::place::SOMETHING_MOVING), "L2: the file sharing 409 for bob");
     let folder = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&stand_in)), &bob, json!({"people": {"eve": "view"}})).await;
     assert_eq!(folder.status, 409, "{}", folder.json);
     no_leak(&folder, "bob's refused folder share");
-    assert_eq!(folder.json["error"], json!(crate::place::MOVING), "L2: the folder sharing 409 for bob");
+    assert_eq!(folder.json["error"], json!(crate::place::SOMETHING_MOVING), "L2: the folder sharing 409 for bob");
 
     // Ann's own space: the store's words, naming her own folder.
     let own = post(&app, &ip, &format!("/api/files/{beach}/sharing"), &ann, json!({"people": {"eve": "view"}})).await;
@@ -272,4 +272,150 @@ async fn the_owner_inside_a_share_sees_shared_with_me() {
     assert_eq!(labels(&r), ["Shared with me", "Holiday 2026"]);
     assert_eq!(r.json["crumbs"][0]["folder"], json!(null), "{}", r.json);
     assert_eq!(r.json["can_move"], json!(false), "{}", r.json);
+}
+
+/// Card 318: every "being moved" refusal the sweep below makes bob hit, by name. The guard test
+/// (`card318_every_busy_refusal_goes_through_place`) ties each store call site to these.
+const CARD318_ROWS: [&str; 14] = [
+    "save file",
+    "rename file",
+    "delete file",
+    "move file out",
+    "copy file in",
+    "new file",
+    "new folder",
+    "rename folder",
+    "delete folder",
+    "upload start",
+    "file sharing",
+    "folder sharing",
+    "batch bin",
+    "batch move",
+];
+
+/// Card 318 sweep: while ann's `Private` moves, bob (who has only `Holiday 2026` inside it) tries
+/// every change; no answer, header or job status may carry `Private`, and each refusal says
+/// exactly the safe sentence. Ann (who owns `Private`) still reads today's named words.
+#[tokio::test]
+async fn card318_moving_folder_name_never_reaches_a_share_inside() {
+    use crate::place::SOMETHING_MOVING;
+    use crate::store::job_test::{move_as_job, pause_next, resume_job, wait_job, wait_job_copying};
+    let World { app, ip, ann, bob, beach, day, .. } = world().await;
+    let list = send(&app, &ip, "GET", "/api/files", &bob, &[], vec![]).await;
+    let si = list.json["shared"]["folders"][0].as_str().unwrap_or_else(|| panic!("{}", list.json)).to_string();
+    let sub = format!("{si}/Day1");
+    pause_next(&app.store);
+    let job = move_as_job(&app.store, "folders/move?path=ann/Private&to=ann/Work");
+    wait_job_copying(&app.store, &job);
+    crate::listcache::changed();
+
+    let rows: Vec<(&str, &str, String, Vec<u8>)> = vec![
+        ("save file", "PUT", format!("/api/files/{beach}"), b"x,y\n".to_vec()),
+        ("rename file", "POST", format!("/api/files/{beach}/rename?name=X.csv"), vec![]),
+        ("delete file", "DELETE", format!("/api/files/{beach}"), vec![]),
+        ("move file out", "POST", format!("/api/files/{day}/move?folder={}", enc(&si)), vec![]),
+        ("copy file in", "POST", format!("/api/files/{beach}/copy?folder={}", enc(&sub)), vec![]),
+        ("new file", "POST", format!("/api/files?name=N.csv&as_is=1&folder={}", enc(&si)), b"a\n".to_vec()),
+        ("new folder", "POST", format!("/api/folders?path={}&name=Sub", enc(&si)), vec![]),
+        ("rename folder", "POST", format!("/api/folders/rename?path={}&name=D2", enc(&sub)), vec![]),
+        ("delete folder", "DELETE", format!("/api/folders?path={}", enc(&sub)), vec![]),
+        ("upload start", "POST", format!("/api/files/uploads?folder={}&name=u.bin&size=4&key=k", enc(&si)), vec![]),
+        ("file sharing", "POST", format!("/api/files/{beach}/sharing"), br#"{"people":{"eve":"view"}}"#.to_vec()),
+        ("folder sharing", "POST", format!("/api/folders/sharing?path={}", enc(&si)), br#"{"people":{"eve":"view"}}"#.to_vec()),
+    ];
+    let mut names: Vec<&str> = rows.iter().map(|r| r.0).collect();
+    for (what, m, uri, body) in &rows {
+        let r = send(&app, &ip, m, uri, &bob, &[], body.clone()).await;
+        no_leak(&r, what);
+        assert_eq!((r.status, r.json["error"].as_str()), (409, Some(SOMETHING_MOVING)), "card 318 {what}: {}", r.json);
+    }
+    for (what, body) in [
+        ("batch bin", json!({"op": "bin", "ids": [beach]})),
+        ("batch move", json!({"op": "move", "folder": "ann/Private/Holiday 2026", "ids": [day]})),
+    ] {
+        names.push(what);
+        let started = post(&app, &ip, "/api/files/batch", &bob, body).await;
+        no_leak(&started, what);
+        assert_eq!(started.status, 202, "{what}: {}", started.json);
+        let id = started.json["job"].as_str().unwrap().to_string();
+        let mut status = serde_json::Value::Null;
+        for _ in 0..300 {
+            let g = send(&app, &ip, "GET", &format!("/api/files/batch/{id}"), &bob, &[], vec![]).await;
+            no_leak(&g, what);
+            status = g.json.clone();
+            if status["state"] != json!("running") {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert!(status.to_string().contains(SOMETHING_MOVING), "card 318 {what}: the failed text {status}");
+        // The job record on disk never holds the hidden name either.
+        let rec = std::fs::read_to_string(app.store.meta().join("batches.json")).unwrap_or_default();
+        let rec: serde_json::Value = serde_json::from_str(&rec).unwrap_or_default();
+        let failed = rec[id.as_str()]["failed"].to_string();
+        assert!(failed.contains(SOMETHING_MOVING), "card 318 {what}: stored failed text {failed} (record {})", rec[id.as_str()]);
+        assert!(!failed.contains("Private"), "card 318 {what}: the stored job record names Private: {failed}");
+    }
+    assert_eq!(names, CARD318_ROWS, "every row in CARD318_ROWS is run");
+
+    // The owner (who sees Private) keeps today's words.
+    let own = send(&app, &ip, "POST", &format!("/api/files/{beach}/rename?name=X.csv"), &ann, &[], vec![]).await;
+    assert_eq!(own.status, 409, "{}", own.json);
+    assert_eq!(own.json["error"], json!("\u{201c}Private\u{201d} is being moved. Try again when it has finished."), "card 318: the owner's words");
+    resume_job(&job);
+    wait_job(&app.store, &job);
+}
+
+/// Card 318 guard, enumerated from the source: every store call that can refuse with "being
+/// moved" is listed here with the sweep rows that hit it, so a new one fails this test until it
+/// has a row; and no code but place.rs words the sentence or fills `Bad::moving`. Honest limit: a
+/// hand-made text in other words is not caught by a grep; the store's default (no viewer = the
+/// safe sentence, `place::busy`) is the real stop, this is the tripwire.
+#[test]
+fn card318_every_busy_refusal_goes_through_place() {
+    const SITES: [(&str, usize, &[&str]); 7] = [
+        ("store.rs", 7, &["save file", "rename file", "delete file", "copy file in", "new file", "new folder", "rename folder", "delete folder"]),
+        ("store/uploads.rs", 2, &["upload start"]),
+        ("store/batch.rs", 1, &["batch bin"]),
+        ("store/batch_move.rs", 2, &["batch move"]),
+        ("store/transfer.rs", 2, &["move file out"]),
+        ("main.rs", 2, &["file sharing", "folder sharing"]),
+        ("place.rs", 0, &[]),
+    ];
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    let mut dirs = vec![src.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") && !p.to_string_lossy().ends_with("_tests.rs") {
+                files.push(p);
+            }
+        }
+    }
+    let mut seen = 0;
+    for p in files {
+        let rel = p.strip_prefix(&src).unwrap().to_string_lossy().to_string();
+        let all = std::fs::read_to_string(&p).unwrap();
+        let code = all.split("\n#[cfg(test)]\nmod tests {").next().unwrap_or("");
+        let lines: Vec<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).collect();
+        let calls = lines.iter().map(|l| l.matches(".not_busy(").count() + l.matches(".not_busy_into(").count()).sum::<usize>();
+        let want = SITES.iter().find(|s| s.0 == rel);
+        assert_eq!(calls, want.map_or(0, |s| s.1), "card 318: {rel} has {calls} busy checks; give each new one a sweep row and list it in SITES");
+        if let Some((_, _, rows)) = want {
+            seen += 1;
+            for r in *rows {
+                assert!(CARD318_ROWS.contains(r), "{rel}: no sweep row {r}");
+            }
+        }
+        if rel != "place.rs" {
+            for l in &lines {
+                assert!(!(l.contains('"') && l.contains("is being moved")), "card 318: {rel} words a busy text itself: {l}");
+                assert!(!l.contains("moving: Some("), "card 318: {rel} fills Bad::moving itself: {l}");
+            }
+        }
+    }
+    assert_eq!(seen, SITES.len(), "every SITES file exists");
 }

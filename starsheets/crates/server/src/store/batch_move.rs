@@ -106,7 +106,8 @@ impl Store {
                 }
                 Ok(Some(_)) => {}
                 Err(b) => {
-                    failed.insert(fid.clone(), json!(b.msg));
+                    // Card 318: worded for the starter now; a hidden name is never stored.
+                    failed.insert(fid.clone(), json!(crate::place::worded_for_starter(self, &who, b)));
                 }
             }
         }
@@ -116,6 +117,7 @@ impl Store {
         rec["chunk"] = json!(true);
         self.save_batch(id, rec)?;
         let mut moved: Vec<(String, String)> = Vec::new();
+        let mut landed: Vec<(String, String)> = Vec::new();
         for (fid, from, to) in planned {
             let src = self.full(&from);
             match with_sidecar(&src, &sidecar_of(&src), &self.full(&to), false) {
@@ -124,6 +126,7 @@ impl Store {
                     results.insert(fid.clone(), result(&fid, &from, &to));
                     // Photos follows under the store lock, as a single Move (card 275).
                     crate::photos::file_moved(self, &from, &to);
+                    landed.push((from, to.clone()));
                     moved.push((fid, to));
                 }
                 Err(b) => {
@@ -137,6 +140,11 @@ impl Store {
         }
         if !moved.is_empty() {
             self.save_index(&index)?;
+        }
+        // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
+        // it), once the ids are saved there.
+        for (from, to) in landed {
+            crate::sharing::after_move_landed(self, &from, &to)?;
         }
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);

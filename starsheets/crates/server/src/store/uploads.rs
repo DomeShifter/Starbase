@@ -342,6 +342,11 @@ impl Store {
         Ok(())
     }
 
+    /// Card 303 S3: an unfinished upload goes into `space` (a shared drive being left or deleted).
+    pub(crate) fn uploads_into(&self, space: &str) -> bool {
+        self.all_uploads().iter().any(|(u, _)| space_of(&u.folder) == space)
+    }
+
     /// Bytes held by unfinished uploads into `space` (all of them with spaces off).
     pub fn open_upload_bytes(&self, space: &str) -> u64 {
         self.all_uploads()

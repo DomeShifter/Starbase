@@ -70,11 +70,14 @@ pub fn is_editable(name: &str) -> bool {
 pub struct Bad {
     pub code: u16,
     pub msg: String,
+    /// Card 318: set only by a "being moved" refusal: the real path of what is moving. `msg` is
+    /// then the safe wording (no name); `place::worded_for` names it for someone who may see it.
+    pub moving: Option<String>,
 }
 
 impl Bad {
     pub fn new(code: u16, msg: impl Into<String>) -> Self {
-        Bad { code, msg: msg.into() }
+        Bad { code, msg: msg.into(), moving: None }
     }
 }
 
@@ -1005,7 +1008,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Flushes a folder's entries (a rename) to disk. Best effort: some network shares refuse to
 /// flush a folder; that is logged once and the write goes on.
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     event("sync dir");
     if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all())
@@ -2922,9 +2925,12 @@ impl Store {
                     return self.job_on_claim(false, &path, &join(&folder, &name), q);
                 }
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
-                index.insert(fid.to_string(), join(&folder, &name));
+                let new = join(&folder, &name);
+                index.insert(fid.to_string(), new.clone());
                 self.save_index(index)?;
-                crate::photos::file_moved(self, &path, &join(&folder, &name));
+                crate::photos::file_moved(self, &path, &new);
+                // Card 303 S2 (I2): landed, so sharing ends now if it crossed into or out of a drive.
+                crate::sharing::after_move_landed(self, &path, &new)?;
                 ok(json!({"name": name, "id": fid}))
             }
             (["copy"], "POST") => {
@@ -3115,6 +3121,7 @@ impl Store {
                 }
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
+                crate::sharing::after_move_landed(self, &path, &new)?;
                 ok(json!({"path": new, "id": fid}))
             }
             _ => Err(Bad::new(404, "not found")),
@@ -3233,8 +3240,7 @@ impl Store {
         // the space does anything; someone else (a co-editor who deleted there) only sees and
         // puts back their own deletes, while they still have Edit (store/binroles.rs).
         let who = qs(q, "who").unwrap_or("");
-        let foreign = self.spaces && !who.is_empty() && space != who;
-        let access = foreign.then(|| self.bin_access(who));
+        let binroles::BinWho { foreign, access, may_forget, drive } = self.bin_who(&space, who)?;
         let mut bins = self.load_json(&self.bin_index_path());
         let now_s = now() as i64;
         let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
@@ -3260,7 +3266,13 @@ impl Store {
                 binroles::Mine::No => Err(Bad::new(404, "That isn't in the Bin any more.")),
             }
         };
-        let owner_only = || Bad::new(403, "Only its owner can delete things there for good.");
+        let owner_only = || {
+            if drive {
+                Bad::new(403, "Only a Manager can delete things in this drive's Bin for good.")
+            } else {
+                Bad::new(403, "Only its owner can delete things there for good.")
+            }
+        };
         match (sub.as_slice(), method) {
             ([], "GET") => {
                 let rows = self.bin_rows(&space, who, q, &bins, &where_, access.as_ref());
@@ -3303,7 +3315,7 @@ impl Store {
                 if !matches!(op, "restore" | "forget") {
                     return Err(Bad::new(400, "op must be restore or forget"));
                 }
-                if op == "forget" && foreign {
+                if op == "forget" && !may_forget {
                     return Err(owner_only());
                 }
                 let mut results = Vec::new();
@@ -3344,7 +3356,7 @@ impl Store {
                 ok(json!({ "results": results }))
             }
             ([], "DELETE") => {
-                if foreign {
+                if !may_forget {
                     return Err(owner_only());
                 }
                 let names: Vec<String> = match qs(q, "name") {
