@@ -571,10 +571,14 @@ impl Home {
             .iter()
             .filter(|t| self.folder(t).is_some_and(|f| may_edit(&f.role)))
             .map(|t| (t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
-        let everyone =
-            self.folders.iter().filter(|f| {
-                self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty() && super::drives::drive_id_of(&f.path).is_none()
-            });
+        let everyone = self.folders.iter().filter(|f| {
+            self.accounts
+                && self.admin
+                && !f.path.contains('/')
+                && f.path != self.space
+                && !f.path.is_empty()
+                && super::drives::drive_id_of(&f.path).is_none()
+        });
         places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
     }
 
