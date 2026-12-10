@@ -75,7 +75,7 @@ impl Scheme {
 
 /// The browser key; the old Dark switch's key is read once to carry its choice over.
 pub const KEY: &str = "starbase.scheme";
-const OLD_DARK_KEY: &str = "starbase_drive_dark";
+pub const OLD_DARK_KEY: &str = "starbase_drive_dark";
 
 /// The choice from the two stored words (the new one wins, else the old Dark switch, else Match system).
 pub fn from_stored(new: Option<&str>, old_dark: Option<&str>) -> Scheme {

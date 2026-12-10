@@ -1826,27 +1826,62 @@ pub fn chip(look: &Look, label: &str, on: bool) -> egui::Button<'static> {
 /// A question that is NOT destructive enough for red ("Discard changes?"): title, one line, then
 /// `keep` (secondary) and the blue `action` button. Same answers and rects as [`confirm_dialog_at`].
 pub fn question_dialog(ctx: &egui::Context, look: &Look, id: &str, title: &str, line: &str, keep: &str, action: &str) -> (Confirm, Vec<egui::Rect>) {
+    let (picked, rects, closed) = question_dialog_parts(ctx, look, id, title, line, keep, action, 312.0, |_| {});
+    let answer = match picked {
+        Some(1) => Confirm::Yes,
+        Some(_) => Confirm::Cancel,
+        None if closed => Confirm::Cancel,
+        None => Confirm::Open,
+    };
+    (answer, rects)
+}
+
+/// A [`question_dialog`] with `extra` drawn under the line (a small table, a note), that must be
+/// answered with one of its two buttons: Escape or a click outside answers nothing. Returns the
+/// clicked button (0 = `keep`, 1 = the blue `action`) and both buttons' places (card 142 slice 4).
+#[allow(clippy::too_many_arguments)]
+pub fn question_dialog_with(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    line: &str,
+    keep: &str,
+    action: &str,
+    extra: impl FnOnce(&mut Ui),
+) -> (Option<usize>, Vec<egui::Rect>) {
+    let (picked, rects, _) = question_dialog_parts(ctx, look, id, title, line, keep, action, 420.0, extra);
+    (picked, rects)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn question_dialog_parts(
+    ctx: &egui::Context,
+    look: &Look,
+    id: &str,
+    title: &str,
+    line: &str,
+    keep: &str,
+    action: &str,
+    width: f32,
+    extra: impl FnOnce(&mut Ui),
+) -> (Option<usize>, Vec<egui::Rect>, bool) {
     let frame = Frame::new()
         .fill(look.dialog)
         .inner_margin(Margin::same(space::XL as i8))
         .corner_radius(CornerRadius::same(DIALOG_RADIUS))
         .shadow(egui::epaint::Shadow { offset: [0, 4], blur: 24, spread: 0, color: Color32::from_black_alpha(60) });
     let shown = egui::Modal::new(egui::Id::unique(("starbase_question", id))).frame(frame).show(ctx, |ui| {
-        ui.set_width(312.0);
+        ui.set_width(width);
         ui.label(RichText::new(title).size(text::TITLE).color(look.text));
         ui.add_space(space::M);
         ui.label(RichText::new(line).size(text::BODY).color(look.dim));
+        extra(ui);
         dialog_footer(ui, look, &[keep, action], true)
     });
     let rects = shown.inner.iter().map(|r| r.rect).collect();
-    let answer = if shown.inner.get(1).is_some_and(Response::clicked) {
-        Confirm::Yes
-    } else if shown.inner.first().is_some_and(Response::clicked) || shown.should_close() {
-        Confirm::Cancel
-    } else {
-        Confirm::Open
-    };
-    (answer, rects)
+    let picked = shown.inner.iter().position(Response::clicked);
+    (picked, rects, shown.should_close())
 }
 
 /// What the user did with a [`confirm_dialog`].
