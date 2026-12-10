@@ -133,12 +133,13 @@ async fn preview_refuses_without_leaking_names() {
     assert_eq!(post(&app, &ip, &format!("/api/files/{secret}/sharing"), &bob, json!({"people": {"dan": "edit"}})).await.status, 200);
     let mine = upload(&app, &ip, &ann, "ann", "Mine.csv").await;
     assert_eq!(post(&app, &ip, &format!("/api/files/{mine}/sharing"), &ann, json!({"people": {"dan": "edit"}})).await.status, 200);
+    let nobody = String::new();
     let cases: Vec<(&str, &String, &str)> = vec![
         ("a non-member", &dan, "ann/Mine.csv"),
         ("a Viewer of the drive", &cy, "cy/Anything.csv"),
         ("ann asking about bob's file", &ann, "bob/Secret-plan.csv"),
         ("the server owner asking about bob's file", &boss, "bob/Secret-plan.csv"),
-        ("signed out", &String::new(), "ann/Mine.csv"),
+        ("signed out", &nobody, "ann/Mine.csv"),
     ];
     for (who, c, from) in cases {
         let r = preview(&app, &ip, c, &id, &[from]).await;
