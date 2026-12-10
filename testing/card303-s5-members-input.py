@@ -174,23 +174,25 @@ def main():
         check(not any(PIC in json.dumps(x) for x in allp), "a drive picture is NOT in All photos (server list)", len(allp))
         drv = api("get", f"/api/photos?folder={quote('+' + id1)}&sub=1").json().get("photos") or []
         check(any(PIC in json.dumps(x) for x in drv), "the drive's own folder does list the picture", len(drv))
-        # 7. Side-menu count after a move, no reload
+        # 7. Side-menu count after a move into a drive, no reload (Cut, then Paste into a folder of the drive).
+        # Drives are not in the Move to... picker, so the move is Cut + "Paste into folder".
         run(p, "home:photos", on=False); time.sleep(1.5)
+        DEST = s.unique("c303dest")
+        r = api("post", f"/api/folders?path={quote('+' + id1)}&name={quote(DEST)}")
+        check(r.status in (200, 201), "seed: a folder in the drive to paste into", r.status)
         click(p, "My files"); expand(p); wait(lambda: drives(p).get("drives"))
+        def right(name):
+            it = wait(lambda: targets(p).get(f"item:{name}"))
+            if not it: return False
+            p.mouse.move(it[0], it[1]); p.mouse.click(it[0], it[1], button="right"); time.sleep(1.0); return True
         before = (tree(p).get("counts") or {}).get(f"d:+{id1}")
         print("count before", before, tree(p).get("counts"), flush=True)
-        it = wait(lambda: targets(p).get(f"item:{MV}"))
-        if check(bool(it), "my own file is listed in My files", sorted(k for k in targets(p) if k.startswith("item:"))[:6]):
-            p.mouse.move(it[0], it[1]); p.mouse.click(it[0], it[1], button="right"); time.sleep(1.0)
-            if click(p, "Move to…"):
-                time.sleep(1.5)
-                print("picker targets", sorted(k for k in targets(p) if k.startswith("drive:move")), flush=True)
-                snap(s, p, f"c303m-{b}-move-picker")
-                if "drive:move:browse:Shared drives" in targets(p): click(p, "drive:move:browse:Shared drives")
-                if click(p, f"drive:move:browse:{D1}") and click(p, "drive:move:use"):
-                    now = wait(lambda: (lambda n: n if n is not None and before is not None and n == before + 1 else None)((tree(p).get("counts") or {}).get(f"d:+{id1}")), 20)
-                    check(now is not None, "side-menu count of the drive went up by one after the move, no reload", ((tree(p).get("counts") or {}).get(f"d:+{id1}"), before))
-                    snap(s, p, f"c303m-{b}-count-after-move")
+        if check(right(MV), "my own file is listed in My files", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and click(p, "Cut"):
+            open_drive(p, id1)
+            if check(right(DEST), "the drive's folder is listed", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and click(p, "Paste into folder"):
+                now = wait(lambda: (lambda n: n if n is not None and before is not None and n == before + 1 else None)((tree(p).get("counts") or {}).get(f"d:+{id1}")), 25)
+                check(now is not None, "side-menu count of the drive went up by one after the move, no reload", ((tree(p).get("counts") or {}).get(f"d:+{id1}"), before))
+                snap(s, p, f"c303m-{b}-count-after-move")
         c.close()
     print("SBK result", "FAIL" if FAILS else "PASS", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
