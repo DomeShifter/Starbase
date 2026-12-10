@@ -593,6 +593,7 @@ impl Home {
                 (None, true, Step::Delete) => {
                     format!("{name} is empty. Deleting it removes it for its {} too. This can't be undone here.", members_words(others + 1))
                 }
+                (None, true, _) if others == 0 => format!("{name} is empty, so leaving deletes it. This can't be undone here."),
                 (None, true, _) => format!(
                     "{name} is empty, so leaving deletes it, and {} lose it too. This can't be undone here.",
                     if others == 1 { "the 1 other member".to_string() } else { format!("the {others} other members") }

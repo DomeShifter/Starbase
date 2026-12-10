@@ -863,6 +863,12 @@ impl Home {
             parts.push(match &row {
                 _ if base == root => "My files".to_string(),
                 Some((id, name)) if *id == base => name.clone(),
+                // A shared drive's top: its name, never the "+id" the server knows it by.
+                _ if super::drives::drive_id_of(&base).is_some_and(|id| base == format!("+{id}")) => self
+                    .drives
+                    .as_ref()
+                    .and_then(|v| v.iter().find(|d| format!("+{}", d.id) == base))
+                    .map_or_else(|| name_of(&base).to_string(), |d| d.name.clone()),
                 _ => name_of(&base).to_string(),
             });
             paths.push(base.clone());
@@ -917,7 +923,8 @@ impl Home {
         use starbase_design::ui::{HeadIcons, HeadItem, SectionHead};
         let icon = crate::icons::icon;
         let mut left = Vec::new();
-        if let Some(a) = access {
+        // A shared drive is shared through its members, not from Photos.
+        if let Some(a) = access.filter(|_| !current.starts_with('+')) {
             left.push(HeadItem::Share { access: a.chip_word(), access_icon: icon(a.icon()), can: why.is_none() });
         }
         // All photos is a view, not a folder: no switch (mockup frame 15).
