@@ -81,6 +81,7 @@ mod notes;
 mod panels;
 mod pasteprompt;
 mod pivotpanel;
+mod placemove;
 mod prefetch;
 #[cfg(target_arch = "wasm32")]
 mod prefs;
