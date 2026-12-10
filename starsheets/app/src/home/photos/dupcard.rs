@@ -85,11 +85,7 @@ fn versions_chip(c: &super::lookalikes::Counts) -> String {
 /// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before. `bn`
 /// is what Keep sends (`bin_ids`), and the header's Bin count is the same number.
 fn keep_label(g: &LGroup, bn: usize) -> String {
-    if g.counts.is_some() {
-        format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64))
-    } else {
-        format!("Keep best, bin {bn}")
-    }
+    if g.counts.is_some() { format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)) } else { format!("Keep best, bin {bn}") }
 }
 
 /// Card 319 header rows under the title: "Keep 1 file + Bin 5 files = 6 files" (and "Goes to the
