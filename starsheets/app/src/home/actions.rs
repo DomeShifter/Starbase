@@ -403,7 +403,7 @@ impl Home {
             self.error = self.move_out_reason(&items).map(str::to_string);
             return;
         }
-        if cut && self.accounts && drive_id_of(&folder).is_none() {
+        if cut && self.accounts && super::drives::drive_id_of(&folder).is_none() {
             let to_owner = self.owner_of(&folder);
             let owner_of = |i: &Item| match i {
                 Item::File(id) => self.file(id).map(|f| f.owner.clone()).unwrap_or_default(),

@@ -82,7 +82,7 @@ pub(super) fn build_ask(what: &str, many: bool, drive_name: &str, members: &[(St
 
 impl Home {
     /// The drive (and my role in it) that holds `item`, if any.
-    fn item_drive(&self, item: &Item) -> Option<&drives::DriveInfo> {
+    pub(super) fn item_drive(&self, item: &Item) -> Option<&drives::DriveInfo> {
         self.item_path(item).and_then(|p| drive_id_of(&p).and_then(|id| self.drive_info(id)))
     }
 
