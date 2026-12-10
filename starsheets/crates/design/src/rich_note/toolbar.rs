@@ -122,7 +122,7 @@ pub fn rich_note_toolbar(ui: &mut Ui, salt: &str, look: &Look, icons: &ToolbarIc
         let button = &button;
         items.push(ToolbarItem { name: btn.name, draw: Box::new(move |ui, place| button(ui, place, btn)) });
     }
-    let out = overflow_toolbar(ui, look, salt, 0.0, icons.more.clone(), &mut items);
+    let out = overflow_toolbar(ui, look, salt, 0.0, &mut items);
     drop(items);
     let mut t = targets.into_inner();
     if let Some(r) = out.more {
