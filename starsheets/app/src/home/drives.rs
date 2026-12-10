@@ -366,8 +366,6 @@ pub(super) struct DriveMembers {
     detail: Option<Json>,
     users: Option<Json>,
     dialog: Option<ShareDialog>,
-    /// An Editor or a Viewer reads the list, a Manager changes it.
-    read_only: bool,
 }
 
 /// A Leave or Delete question. `confirm` = the server said "this deletes the empty drive".
@@ -426,7 +424,7 @@ impl Home {
             s.owner = Some(String::new());
             s
         });
-        self.drive_members = Some(DriveMembers { id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog, read_only });
+        self.drive_members = Some(DriveMembers { id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog });
         let id = d.id.clone();
         self.get_drive(ctx, format!("api/drives/{}", enc(&d.id)), move |v| Reply::DriveDetail(id, v));
         self.get_drive(ctx, "api/users".into(), Reply::DriveUsers);
@@ -671,6 +669,7 @@ impl DriveMembers {
 }
 
 impl DriveAsk {
+    #[cfg(test)]
     pub(super) fn is_waiting(&self) -> bool {
         self.waiting
     }
