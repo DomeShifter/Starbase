@@ -435,7 +435,11 @@ mod tests {
                 })
             })
         })
-        .unwrap_or_else(|| panic!("no target {name}"))
+        .unwrap_or_else(|| CTX.with(|c| {
+            let ctx = c.take().unwrap();
+            let all = house::targets(&ctx);
+            panic!("no target {name}; drawn: {:?}", all.as_object().map(|m| m.keys().cloned().collect::<Vec<_>>()))
+        }))
     }
 
     fn open_with_file(h: &mut Harness<'_, ()>) {
