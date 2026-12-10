@@ -318,9 +318,10 @@ fn open_members(role: &str) -> egui_kittest::Harness<'static, Home> {
 #[test]
 fn kittest_card303_a_manager_sees_the_member_list_with_roles() {
     let h = open_members("owner");
-    assert!(h.query_by_label_contains("Team plans").is_some(), "window named after the drive");
-    assert!(h.query_by_label_contains("Ann Price").is_some() && h.query_by_label_contains("Bob Turner").is_some(), "members listed");
-    assert!(h.query_by_label_contains("Manager").is_some() && h.query_by_label_contains("Editor").is_some(), "roles in words");
+    let any = |t: &str| h.query_all_by_label_contains(t).next().is_some();
+    assert!(any("Team plans"), "window named after the drive");
+    assert!(any("Ann Price") && any("Bob Turner"), "members listed");
+    assert!(any("Manager") && any("Editor"), "roles in words");
 }
 
 #[test]
@@ -373,7 +374,7 @@ fn kittest_card303_drives_table_has_a_last_changed_column() {
     let mut home = with_drives();
     home.drives.as_mut().unwrap()[0].changed = 1_700_000_000;
     let h = main_page(home, View::Drives);
-    assert!(h.query_by_label(super::drives::LAST_CHANGED).is_some(), "the column heading");
+    assert!(crate::house::target_rect(&h.ctx, &format!("drive:drives:col:{}", super::drives::LAST_CHANGED)).is_some(), "the column heading");
 }
 
 #[test]
