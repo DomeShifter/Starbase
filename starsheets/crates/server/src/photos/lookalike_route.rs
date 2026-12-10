@@ -296,7 +296,7 @@ async fn mark(app: &Shared, me: Option<auth::User>, body: &[u8], on: bool) -> Re
     if app.auth && me.is_none() {
         return error(401, "sign in first");
     }
-    let who = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+    let who = me.map(|u| u.username).unwrap_or_default();
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let pairs: Vec<(String, String)> = v["pairs"]
         .as_array()
@@ -309,16 +309,7 @@ async fn mark(app: &Shared, me: Option<auth::User>, body: &[u8], on: bool) -> Re
         return error(400, "no pairs");
     }
     let a = app.clone();
-    let done = off(move || {
-        // Review 6: a pair is recorded only when I may see both pictures (a drive file I'm not in
-        // is dropped like a made-up id).
-        let flat: Vec<String> = pairs.iter().flat_map(|(x, y)| [x.clone(), y.clone()]).collect();
-        let seen: HashSet<String> = crate::sharing::seen_ids(&a.store, a.auth, me.as_ref(), &flat).into_iter().collect();
-        let pairs: Vec<(String, String)> = pairs.into_iter().filter(|(x, y)| seen.contains(x) && seen.contains(y)).collect();
-        service(&a.store).map(|svc| svc.with_db(|ix| dismiss(ix, &who, &pairs, on)))
-    })
-    .await
-    .flatten();
+    let done = off(move || service(&a.store).map(|svc| svc.with_db(|ix| dismiss(ix, &who, &pairs, on)))).await.flatten();
     match done {
         Some(Ok(n)) => send_json(&json!({ "changed": n }), 200),
         Some(Err(_)) => error(500, "server error"),

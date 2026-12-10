@@ -180,15 +180,9 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
             if on && ids.len() < 2 {
                 return error(400, "Say which copies.");
             }
+            let who = me.map(|u| u.username).unwrap_or_default();
             let a = app.clone();
-            let keep = move || {
-                // Review 6: only copies I may see are recorded (a drive file I'm not in is dropped
-                // like a made-up id: no record naming it, the same count).
-                let ids = crate::sharing::seen_ids(&a.store, a.auth, me.as_ref(), &ids);
-                let who = me.map(|u| u.username).unwrap_or_default();
-                service(&a.store).map(|svc| svc.with_db(|ix| keep_all(ix, &who, &key, &ids, on)))
-            };
-            match super::routes::off(keep).await.flatten() {
+            match super::routes::off(move || service(&a.store).map(|svc| svc.with_db(|ix| keep_all(ix, &who, &key, &ids, on)))).await.flatten() {
                 Some(Ok(n)) => send_json(&json!({ "changed": n }), 200),
                 Some(Err(rusqlite::Error::InvalidParameterName(m))) if m == TOO_MANY => error(409, TOO_MANY),
                 Some(Err(_)) => error(500, "server error"),
@@ -481,13 +475,4 @@ fn many(a: &App, me: Option<&auth::User>, groups: &[Value], undo: bool) -> (Valu
         }
     }
     (json!({"done": done, "refused": refused}), saved)
-}
-
-/// Rows in the Keep all / Not duplicates store that name file `id` (any person): the sweep checks
-/// a non-member's calls left none about a drive file.
-#[cfg(test)]
-pub(crate) fn records_naming(store: &crate::store::Store, id: &str) -> i64 {
-    service(store).map_or(0, |svc| {
-        svc.with_db(|ix| ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed WHERE a = ?1 OR b = ?1", [id], |r| r.get(0)).unwrap_or(-1))
-    })
 }

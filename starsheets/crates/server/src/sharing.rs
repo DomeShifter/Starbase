@@ -1040,15 +1040,6 @@ pub fn unseen_drive_file(store: &Store, user: Option<&User>, file: &str) -> bool
     store.index().get(file).is_some_and(|p| in_a_drive(store, p)) && !Access::cached(store, true, user, false).file_paths.contains_key(file)
 }
 
-/// Card 303 review 6: the ids from a request body that `user` may see (an indexed file with at
-/// least View), in order. A record keyed by file id (Keep all, Not duplicates) is written only
-/// for these, so a drive file `user` is not in is dropped exactly like a made-up id: nothing about
-/// it is recorded and the count is the same.
-pub fn seen_ids(store: &Store, auth: bool, user: Option<&User>, ids: &[String]) -> Vec<String> {
-    let acc = Access::cached(store, auth, user, true);
-    ids.iter().filter(|id| acc.file_paths.contains_key(id.as_str()) && acc.file_role(id) >= Role::View).cloned().collect()
-}
-
 /// Whether any path segment after the first or any query value (comma lists too) is the id of a
 /// file in a shared drive: only then does [`hide_unseen_ids`] need a view (review 5: the router
 /// entry reads the index snapshot alone for every other request, no store lock, no blocking hop).
