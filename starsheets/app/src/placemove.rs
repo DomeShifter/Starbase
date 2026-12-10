@@ -366,7 +366,8 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
-    use std::cell::{Cell, RefCell as Cell2};
+    use std::cell::Cell;
+    use std::cell::Cell as Cell2;
 
     fn info(text: &str, can_move: bool) -> PlaceInfo {
         PlaceInfo { crumbs: text.split(" \u{203a} ").map(|c| (c.to_string(), None)).collect(), text: text.into(), can_move, owner: "ada".into() }
