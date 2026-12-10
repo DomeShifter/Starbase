@@ -6,6 +6,8 @@ Painted state is read from the app's test state (settings.settings_ask), never f
   (b) "Keep the ones here": the server then holds this computer's scheme
   (c) a fresh person, "Use my account's": this computer's scheme becomes the account's, the server is unchanged
   (d) the account is empty: nothing is asked and the server receives this computer's scheme
+  (e) after one person's account choice is written here (follow account), a second person with an empty account
+      signs in on the same browser: not asked, and their account stays empty of a scheme (review r1 M1)
 Run: SBK_BROWSER=chromium|firefox SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card142-s4-ask-input.py
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, sys, time
@@ -39,6 +41,7 @@ def server(ctx):
     return (r.json().get("settings") or {}) if r.ok else {}
 def sscheme(ctx): return ((server(ctx).get("scheme")) or {}).get("v")
 def local(p): return p.evaluate("localStorage.getItem('starbase.scheme')")
+def local_from(p): return p.evaluate("localStorage.getItem('starbase.scheme.from')")
 def snap(s, p, name):
     f = os.path.join(s.shots, f"{name}.png"); p.screenshot(path=f); print("shot", f, flush=True)
 
@@ -103,6 +106,19 @@ with session(browser=b, verify_theme=False) as s:
     pD.reload(); wait(lambda: eng(pD).get("owner") == u2, 60); time.sleep(3)
     check(ask(pD).get("asking") == [] and local(pD) == "light", "(c) after a reload: not asked again, still light", [ask(pD), local(pD)])
     snap(s, pD, f"c142s4-{b}-after-use-account")
+    # ---- (e) same browser as (d): u1's account (dark since (b)) is followed here, then a second person
+    # with an empty account signs in on this browser
+    pA.reload(); wait(lambda: eng(pA).get("owner") == u1, 60)
+    check(wait(lambda: local(pA) == "dark" and local_from(pA) == u1, 30) is True, "(e) setup: u1's account scheme followed here and marked as u1's", [local(pA), local_from(pA)])
+    u3 = person(s, "e")
+    if not check(u3 is not None, "setup: a second person for (e)"): sys.exit(3)
+    _login(cA, s.base, u3, "bobpassword1")
+    pA.reload()
+    check(wait(lambda: eng(pA).get("owner") == u3, 60) is True, "(e) setup: the engine knows the second person", eng(pA))
+    check(wait(lambda: ask(pA).get("settled") == u3, 30) is True and ask(pA).get("asking") == [], "(e) second person: settled, not asked", ask(pA))
+    time.sleep(3)
+    check(sscheme(cA) is None, "(e) second person's account stays empty of a scheme", server(cA))
+    snap(s, pA, f"c142s4-{b}-second-person")
     for c in (cA, cB, cC, cD): c.close()
 print("SUMMARY", "FAIL %d" % len(FAILS), flush=True)
 sys.exit(1 if FAILS else 0)
