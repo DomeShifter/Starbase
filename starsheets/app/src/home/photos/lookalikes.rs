@@ -639,6 +639,7 @@ impl PhotoMode {
     fn looks_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((pairs, until)) = self.dups.look.undo.clone() else { return };
         let mut msg = Some(starbase_design::ui::Message {
+            second: None,
             text: "Marked as not duplicates".into(),
             action: Some("Undo".into()),
             owner: "photos-looks".into(),

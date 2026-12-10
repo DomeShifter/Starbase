@@ -302,6 +302,11 @@ async fn the_server_owner_is_told_when_a_drive_falls_to_them() {
     // bob was only added to Kept (slice 7 notice); he is not told about a drive falling to the owner.
     let bobs = get(&app, &ip, "/api/drives", &bob).await;
     assert!(bobs.json["notices"].as_array().unwrap().iter().all(|n| n["kind"] == "added" && n["drive"] == other.as_str()), "{}", bobs.json);
-    assert_eq!(send(&app, &ip, "DELETE", "/api/drives/notices", &boss, &[], vec![]).await.status, 200);
-    assert!(get(&app, &ip, "/api/drives", &boss).await.json["notices"].as_array().unwrap().is_empty(), "cleared");
+    // The Open/Dismiss buttons clear only the "added" notice they showed: the owner's "this drive is
+    // yours now" note (no kind, not shown by the app yet) is never cleared by them.
+    let body = serde_json::to_vec(&json!({"drive": id})).unwrap();
+    assert_eq!(send(&app, &ip, "DELETE", "/api/drives/notices", &boss, &[], body).await.status, 200);
+    let still = get(&app, &ip, "/api/drives", &boss).await;
+    assert_eq!(still.json["notices"].as_array().map(Vec::len), Some(1), "an unshown kind is never cleared: {}", still.json);
+    assert_eq!(send(&app, &ip, "DELETE", "/api/drives/notices", &boss, &[], vec![]).await.status, 400, "no id, nothing cleared");
 }

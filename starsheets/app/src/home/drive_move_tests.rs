@@ -108,8 +108,27 @@ fn kittest_card303_unreadable_sharing_drops_the_move() {
     b.send_to(&ctx, vec![Item::File("f1".into())], "+tp01".into(), true);
     let seq = b.drive_move.as_ref().unwrap().seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
-    b.drive_move_answer(seq, Err(()));
+    b.drive_move_answer(seq, Err(None));
     assert!(b.drive_move.is_none() && b.error.is_some(), "fail closed: nothing moves");
+}
+
+// 7a review: the server's own words for a refusal it means (400 over 500 items, 409 busy), word for
+// word as drives.rs sends them; any other failure keeps "Try again".
+#[test]
+fn kittest_card303_preview_refusal_shows_the_servers_words() {
+    for (status, said, want) in [
+        (400, "Too many items to check at once. Move fewer at a time.", "Too many items to check at once. Move fewer at a time."),
+        (409, "Couldn't check who has access right now. Try again.", "Couldn't check who has access right now. Try again."),
+        (500, "boom", "Couldn't check who has access, so nothing was moved. Try again."),
+    ] {
+        let mut b = home();
+        b.send_to(&egui::Context::default(), vec![Item::File("f1".into())], "+tp01".into(), true);
+        let seq = b.drive_move.as_ref().unwrap().seq;
+        b.drive_move_answer(seq, Ok((None, drive_detail())));
+        b.drive_move_answer(seq, super::drive_move::server_answer(Err((status, said.to_string()))).map(|v| (Some(0), v)));
+        assert!(b.drive_move.is_none(), "{status}: nothing moves");
+        assert_eq!(b.error.as_deref(), Some(want), "{status}");
+    }
 }
 
 #[test]
@@ -161,7 +180,7 @@ fn kittest_card303_folder_move_in_waits_while_the_preview_is_unread_and_drops_wh
     let seq = b.drive_move.as_ref().unwrap().seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     assert!(b.drive_move_ask().is_none(), "no question, so no Move button, until the preview is read");
-    b.drive_move_answer(seq, Err(()));
+    b.drive_move_answer(seq, Err(None));
     assert!(b.drive_move.is_none() && b.error.as_deref().is_some_and(|e| e.contains("nothing was moved")), "fail closed: nothing moves");
     assert_eq!(b.undo.waiting.len(), 0);
 }
@@ -189,7 +208,7 @@ fn kittest_card303_undo_of_a_move_out_asks_before_going_back_in_and_does_nothing
     let seq = b.drive_move.as_ref().expect("Undo waits for the warning").seq;
     assert!(b.undo.undoing.is_none(), "nothing undone before the answer");
     b.drive_move_answer(seq, Ok((None, drive_detail())));
-    b.drive_move_answer(seq, Err(()));
+    b.drive_move_answer(seq, Err(None));
     assert!(b.drive_move.is_none() && b.undo.undoing.is_none(), "unreadable: Undo did nothing");
     assert!(b.error.as_deref().is_some_and(|e| e.contains("Undo did nothing")), "and says why");
 }
@@ -371,4 +390,89 @@ fn kittest_card303_move_to_for_an_unknown_drive_says_a_shared_drive_never_the_ra
     let one = vec![Item::File("cc0105d6670a73db".into())];
     b.open_move_to(&ctx, &one[0].clone(), one, true);
     assert!(b.move_to.as_ref().unwrap().flow.now_in.contains("Team"), "Now in: {}", b.move_to.as_ref().unwrap().flow.now_in);
+}
+
+// S7b: the "added you" notice, a copy of the server's real `api/drives` reply (drives_recent_tests.rs
+// an_added_member_is_told_and_the_notice_goes_with_them), shows once as a two-button toast.
+#[test]
+fn kittest_card303_added_notice_is_a_toast_with_open_and_dismiss() {
+    let reply = r#"{"drives":[{"id":"d3608b3f","members":3,"name":"Family","role":"viewer"}],"notices":[{"kind":"added","drive":"d3608b3f","name":"Family","by":"ann","at":1765400000000}]}"#;
+    let mut b = home();
+    let ctx = egui::Context::default();
+    b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
+    let m = starbase_design::ui::message_bar::current(&ctx).expect("a toast");
+    assert!(m.text.ends_with("added you to the shared drive Family"), "{}", m.text);
+    assert_eq!((m.action.as_deref(), m.second.as_deref()), (Some("Open"), Some("Dismiss")));
+    assert_eq!(b.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d3608b3f"));
+    // A later drives reload (any change reloads it) doesn't say it again this visit.
+    starbase_design::ui::message_bar::clear(&ctx, drives::NOTICE_OWNER);
+    b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
+    assert!(starbase_design::ui::message_bar::current(&ctx).is_none(), "told once");
+    assert!(drives::parse_notices(&real(r#"{"drives":[],"notices":[]}"#)).is_empty());
+}
+
+// S7b review: several notices are shown one after another; Open and Dismiss close only the one
+// shown, and a kind the app does not show yet is never queued (so never cleared).
+#[test]
+fn kittest_card303_notices_show_one_after_another_and_dismiss_clears_only_the_shown_one() {
+    let reply = r#"{"drives":[],"notices":[{"kind":"added","drive":"d1","name":"Family","by":"ann","at":1},{"kind":"added","drive":"d2","name":"Work","by":"ann","at":2},{"drive":"d3","name":"Mine now","at":3}]}"#;
+    let list = drives::parse_notices(&real(reply));
+    assert_eq!(list.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["d1", "d2"], "the kind-less notice is never taken");
+    let mut b = home();
+    let ctx = egui::Context::default();
+    b.drive_notice_arrived(&ctx, list);
+    let text = |ctx: &egui::Context| starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    assert!(text(&ctx).unwrap().ends_with("Family"));
+    assert_eq!(b.drive_notice_queue.len(), 1, "Work waits");
+    b.drive_notice_closed(&ctx, false);
+    assert!(text(&ctx).unwrap().ends_with("Work"), "Dismiss shows the next one");
+    assert_eq!(b.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d2"));
+    b.drive_notice_closed(&ctx, false);
+    assert!(b.drive_notice.is_none() && b.drive_notice_queue.is_empty());
+}
+
+// ---- Card 303 slice 7b: the grey "in <drive>" line on Search, Recent and Starred rows ----
+
+#[test]
+fn kittest_card303_search_recent_starred_rows_say_in_the_drive() {
+    let drive_file = || FileRow { id: "cc0105d6670a73db".into(), ..Default::default() };
+    let mut b = searched(true);
+    let (own, drv) = (b.file("6f5e355e8ed3c6ff").cloned().unwrap(), b.file("cc0105d6670a73db").cloned().unwrap());
+    assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in Team"), "search: the drive file names its drive");
+    assert_eq!(b.drive_row_line(&own), None, "search: my own file has no drive line");
+    assert_eq!(b.card_sub_text(&drv), "in Team", "the card shows the same line");
+    // Recent and Starred, no search text.
+    b.search.clear();
+    for v in [View::Recent, View::Starred] {
+        b.view = Some(v);
+        assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in Team"));
+        assert_eq!(b.drive_row_line(&own), None);
+    }
+    // Inside the drive's own page the folder is already named: no line.
+    b.view = Some(View::Drive("d3608b3f".into(), "+d3608b3f".into()));
+    assert_eq!(b.drive_row_line(&drv), None, "no line on the drive's own page");
+    // The drive list not loaded: a generic name, never the raw id.
+    let mut b = searched(false);
+    assert_eq!(b.drive_row_line(&drv).as_deref(), Some("in a shared drive"));
+    b.search.clear();
+    assert!(b.drive_row_line(&drive_file()).is_none(), "My files view: nothing");
+}
+
+// S7b: a drive file's menu in Search/Recent/Starred has "Show in <drive>" (and no Share); it opens the folder.
+#[test]
+fn kittest_card303_drive_file_menu_has_show_in_the_drive() {
+    let menu = |b: Home, id: &str| {
+        let item = Item::File(id.into());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 700.0)).build_ui_state(move |ui, h: &mut Home| h.item_menu(ui, &item), b);
+        h.run_steps(3);
+        (h.query_by_label_contains("Show in Team").is_some(), h.query_by_label("Share…").is_some())
+    };
+    assert_eq!(menu(searched(true), "cc0105d6670a73db"), (true, false), "drive file: Show in Team, no Share");
+    assert_eq!(menu(searched(true), "6f5e355e8ed3c6ff"), (false, true), "own file: Share, no Show in");
+    let mut b = searched(true);
+    assert_eq!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())), Some(("d3608b3f".to_string(), "+d3608b3f".to_string())));
+    b.search.clear();
+    assert_eq!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())), None, "not in a listing");
+    b.view = Some(View::Starred);
+    assert!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())).is_some());
 }

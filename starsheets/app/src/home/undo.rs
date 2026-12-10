@@ -437,6 +437,7 @@ impl Home {
         let Some(note) = &self.undo.note else { return };
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {
+            second: None,
             text: note.text.clone(),
             action: can_undo.then(|| "Undo".to_string()),
             owner: "drive".into(),
