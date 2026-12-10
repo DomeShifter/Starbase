@@ -34,12 +34,12 @@ Self-test (from anywhere):  starbase_ui.py --selftest [--testn 406]   (needs `TE
 """
 import base64, hashlib, hmac, json, os, shlex, socket, struct, subprocess, sys, threading, time, urllib.parse
 
-HOST = "root@192.168.178.12"; CT = 105
+HOST = os.environ.get("SBK_HOST", ""); CT = 105
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOOKS = ("starsheets", "stardocs", "starslides")
 APP_URL = {"drive": "/?test", "sheets": "/?new=1&test", "docs": "/docs/?new=1&test", "slides": "/slides/?new=1&test"}
 USERS = {"ada": "adapassword", "bob": "bobspassword"}
-PROD_BASE = "http://192.168.178.100:3006"
+PROD_BASE = os.environ.get("SBK_PROD_BASE", "")
 PROD_USER = [None]  # first user name a test signs in as, under STARBASE_PROD
 
 
@@ -136,9 +136,9 @@ class Session:
         # Sessions cannot be nested (Playwright sync API allows one at a time): open them one after another.
         if Session._open: raise RuntimeError("a Session is already open: Sessions cannot be nested, open them one after another (close the first, or use two `with` blocks in sequence)")
         if os.environ.get("STARBASE_PROD"):  # starbase-prod-check.py: run any test against production (2026-11-29)
-            base = PROD_BASE
+            base = PROD_BASE or sys.exit("SBK_PROD_BASE is not set")
         elif base is None:
-            base = f"http://192.168.178.105:{3100 + int(testn)}" if testn else "http://192.168.178.105:3099"
+            base = os.environ.get("SBK_BASE") or sys.exit("SBK_BASE is not set: run through starbase-browser-kit")
         u = urllib.parse.urlparse(base)
         self.base = f"http://localhost:{forward((u.hostname, u.port or 80))}"
         self.br, self.phone, self.outdir = browser, phone, outdir
