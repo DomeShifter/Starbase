@@ -931,7 +931,9 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     auth::add(&s, "un", "Ann", "annpassword").unwrap();
     let pic = jpeg(&halves(80, 60));
-    for (p, b) in [("un/Ls/a.jpg", jpeg(&halves(80, 60))), ("un/Ls/b.jpg", jpeg(&halves(60, 40))), ("un/Ex/a.jpg", pic.clone()), ("un/Ex2/a.jpg", pic)] {
+    for (p, b) in
+        [("un/Ls/a.jpg", jpeg(&halves(70, 50))), ("un/Ls/b.jpg", jpeg(&halves(60, 40))), ("un/Ex/a.jpg", pic.clone()), ("un/Ex2/a.jpg", pic)]
+    {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
@@ -969,7 +971,8 @@ async fn an_unstamped_keep_bins_nothing_unless_exact() {
     let t = Instant::now();
     let (ex, ex2) = loop {
         let v = get(&app, "/api/photos/duplicates", Some("un"), &[]).await.json;
-        let all: Vec<serde_json::Value> = v["groups"].as_array().into_iter().flatten().flat_map(|g| g["photos"].as_array().cloned().unwrap_or_default()).collect();
+        let all: Vec<serde_json::Value> =
+            v["groups"].as_array().into_iter().flatten().flat_map(|g| g["photos"].as_array().cloned().unwrap_or_default()).collect();
         let at = |f: &str| all.iter().find(|p| p["where"] == f).map(|p| p["id"].clone());
         if let (Some(x), Some(y)) = (at("un/Ex"), at("un/Ex2")) {
             break (x, y);
