@@ -521,14 +521,46 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let Some(keep) = v["keep"].as_str().map(str::to_string) else { return error(400, "Say which copy to keep.") };
     let what = what.to_string();
-    let done = blocking(app, move |a| match what.as_str() {
-        "undo" => undo_now(a, me.as_ref(), &keep, &v),
-        "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
-        // An Exact group gets the server's byte proof whether or not the client says `exact` (L1).
-        _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
-            super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v)
+    let done = blocking(app, move |a| {
+        let mut v = v;
+        let mut pre = Vec::new();
+        // Card 319 S1b: a Look-alikes Keep that names its group's stamp keeps exactly what the
+        // page said, or nothing if the group changed since (`lookalike_keep::verify_keep`).
+        if !matches!(what.as_str(), "undo" | "preview") {
+            let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+            let svc = service(&a.store);
+            let now = |p: &str| -> Option<(u64, i64)> {
+                let q = "SELECT size, mtime_ns FROM photos WHERE path = ?1";
+                svc.as_ref()?.with_db(|ix| ix.conn().query_row(q, [p], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))).ok())
+            };
+            match super::lookalike_keep::verify_keep(&user, &v, &now) {
+                None => {}
+                Some(Err(r)) => return Err(r),
+                Some(Ok((ok, skipped))) => {
+                    if ok.is_empty() && !skipped.is_empty() {
+                        let left = super::dups_keep::left_say(&skipped);
+                        return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
+                    }
+                    v["others"] = json!(ok);
+                    pre = skipped;
+                }
+            }
         }
-        _ => keep_now(a, me.as_ref(), &keep, &v),
+        let mut d = match what.as_str() {
+            "undo" => undo_now(a, me.as_ref(), &keep, &v),
+            "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
+            // An Exact group gets the server's byte proof whether or not the client says `exact` (L1).
+            _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
+                super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v)
+            }
+            _ => keep_now(a, me.as_ref(), &keep, &v),
+        };
+        if let (Ok((reply, _)), false) = (&mut d, pre.is_empty()) {
+            let mut all = pre;
+            all.extend(reply["skipped"].as_array().cloned().unwrap_or_default());
+            reply["skipped"] = json!(all);
+        }
+        d
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));

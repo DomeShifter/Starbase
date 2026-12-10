@@ -851,7 +851,13 @@ pub fn backfill_marks_batch(
             break;
         }
         tried += 1;
-        let saved = match read(path, !has_row) {
+        // A header read that hit the cap before the picture data is read again whole (the EXIF
+        // or XMP may come later: HEIC, PNG, a big XMP), never stored as "not recorded".
+        let got = match read(path, !has_row) {
+            Ok(buf) if *has_row && buf.len() as u64 >= super::copy_marks::HEADER_CAP && !super::copy_marks::header_complete(&buf) => read(path, true),
+            r => r,
+        };
+        let saved = match got {
             Ok(buf) if !buf.is_empty() => {
                 let m = super::copy_marks::copy_marks(&buf);
                 let edited = super::copy_marks::edited_name(path);

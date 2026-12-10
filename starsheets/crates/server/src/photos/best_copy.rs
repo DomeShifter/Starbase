@@ -3,7 +3,7 @@
 //! saved again) make "better than" non-transitive, so nothing here ever sorts with
 //! [`compare`]; [`rank`] only sorts by keys and integers.
 // Card 319 S1 step 4 wires the route to this; until then only tests use parts of it.
-#![cfg_attr(not(test), allow(dead_code))]
+
 
 use serde_json::{Value, json};
 use std::cmp::Ordering;
@@ -443,4 +443,211 @@ pub fn reason_line(r: &Ranking) -> String {
         (_, Some(_)) => "Close call: kept the first one found".into(),
         _ => "No real difference: kept the first one found".into(),
     }
+}
+
+/// One `lookalike_shot` row's marks as stored (card 319 S1b). `version` None: not read yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShotMarks {
+    pub scan: Option<String>,
+    pub quality: Option<u8>,
+    pub software: Option<String>,
+    pub notes: Option<bool>,
+    pub date_changed: Option<bool>,
+    pub people: Option<Vec<String>>,
+    pub rating: Option<i32>,
+    pub edited_name: bool,
+    pub version: Option<i64>,
+}
+
+/// Every stored row's marks by thumbnail key (one query, inside the route's `with_db`).
+pub fn load_marks(ix: &super::index::Index) -> rusqlite::Result<std::collections::HashMap<String, ShotMarks>> {
+    let mut s = ix.conn().prepare(
+        "SELECT thumb, scan, quality, software, notes, date_changed, people, rating, edited_name, marks_version FROM lookalike_shot",
+    )?;
+    let rows = s.query_map([], |r| {
+        let people: Option<String> = r.get(6)?;
+        Ok((
+            r.get::<_, String>(0)?,
+            ShotMarks {
+                scan: r.get(1)?,
+                quality: r.get::<_, Option<i64>>(2)?.map(|q| q.clamp(0, 100) as u8),
+                software: r.get(3)?,
+                notes: r.get(4)?,
+                date_changed: r.get(5)?,
+                people: people.and_then(|p| serde_json::from_str(&p).ok()),
+                rating: r.get(7)?,
+                edited_name: r.get::<_, Option<bool>>(8)?.unwrap_or(false),
+                version: r.get(9)?,
+            },
+        ))
+    })?;
+    rows.collect()
+}
+
+/// True when the stored marks count as not read: no row, never read, or read by an older
+/// version from a capped header of a big file that found no EXIF or no XMP (the 1 MB cap could
+/// have cut them off: it is read again whole, card 319 S1b).
+pub fn marks_unread(m: Option<&ShotMarks>, size: u64) -> bool {
+    match m.and_then(|m| m.version.map(|v| (m, v))) {
+        None => true,
+        Some((m, v)) => {
+            v < super::copy_marks::MARKS_VERSION && size > super::copy_marks::HEADER_CAP && (m.notes.is_none() || m.people.is_none())
+        }
+    }
+}
+
+/// Camera original (spec §3): yes only if no editor software, camera notes kept, the date not
+/// changed, no -edited name and not in an export folder; the first failing reason is recorded.
+/// No EXIF at all and nothing else failing: not recorded.
+pub fn original_of(m: &ShotMarks, export: bool) -> Fact<Original> {
+    let mut why = Vec::new();
+    if m.software.as_deref().is_some_and(super::copy_marks::editor_software) {
+        why.push("software");
+    }
+    if m.notes == Some(false) {
+        why.push("no_notes");
+    }
+    if m.date_changed == Some(true) {
+        why.push("date_changed");
+    }
+    if m.edited_name {
+        why.push("edited_name");
+    }
+    if export {
+        why.push("export_folder");
+    }
+    if why.is_empty() && m.notes.is_none() {
+        return Fact::None;
+    }
+    Fact::Rec(Original { yes: why.is_empty(), why, software: m.software.clone() })
+}
+
+/// One distinct picture's files as the route sees them: (path, size, mtime_ns).
+pub struct VersionIn<'a> {
+    pub files: Vec<(&'a str, u64, i64)>,
+    pub mine: bool,
+    pub owner: Option<String>,
+    pub pixels: (u32, u32),
+    pub place: Option<(f64, f64)>,
+}
+
+/// Builds a [`Version`] from its files (the first stands for it) and its stored marks.
+pub fn version_of(i: &VersionIn, marks: Option<&ShotMarks>) -> Version {
+    let (key, size) = i.files.first().map(|f| (f.0.to_string(), f.1)).unwrap_or_default();
+    let unread = marks_unread(marks, size);
+    let folder = i.files.iter().map(|f| folder_kind(f.0)).max().unwrap_or(FolderKind::Sorted);
+    let export = folder_kind(&key) == FolderKind::Export;
+    let folders: std::collections::HashSet<&str> = i.files.iter().map(|f| f.0.rsplit_once('/').map_or("", |p| p.0)).collect();
+    let m = marks.cloned().unwrap_or_default();
+    Version {
+        key: key.clone(),
+        mine: i.mine,
+        owner: i.owner.clone(),
+        pixels: i.pixels,
+        scan: if unread { None } else { m.scan.clone() },
+        quality: if unread { Fact::Unread } else { m.quality.map_or(Fact::None, Fact::Rec) },
+        original: if unread { Fact::Unread } else { original_of(&m, export) },
+        people: if unread {
+            Fact::Unread
+        } else {
+            m.people.clone().map_or(Fact::None, |names| Fact::Rec(People { names, rating: m.rating }))
+        },
+        place: i.place.map_or(Fact::None, Fact::Rec),
+        notes: if unread { Fact::Unread } else { m.notes.map_or(Fact::None, Fact::Rec) },
+        folder,
+        folders: folders.len(),
+        size,
+        edit: is_edit(&key, if unread { None } else { m.software.as_deref() }),
+        oldest_s: i.files.iter().map(|f| f.2.div_euclid(1_000_000_000)).min().unwrap_or(0),
+    }
+}
+
+/// A version's place in the group (spec §2 buckets) and, when it stays, the key why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bucket {
+    Keep,
+    Bin,
+    Stay,
+}
+
+impl Bucket {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Bin => "bin",
+            Self::Stay => "stay",
+        }
+    }
+}
+
+/// What the route knows about one version besides its rank: a Stay key from today's guards
+/// (`starred`, `album`, `rated`, `edited`, `theirs`, `shared`, `unchecked`) and the moment link.
+#[derive(Clone, Debug, Default)]
+pub struct Guard {
+    pub stay: Option<&'static str>,
+    pub moment: bool,
+}
+
+/// THE one place that decides each version's bucket (spec §4, owner answers 10 Dec): the best
+/// copy and moment photos are kept (never ticked); an edit against the camera original stays
+/// ("Your edit, kept", Q1); a close call stays (Q2); a guarded or still-reading version stays;
+/// only a plain loser is ticked for the Bin.
+pub fn decide(r: &Ranking, vs: &[Version], g: &[Guard]) -> Vec<(Bucket, Option<&'static str>)> {
+    let reading = |v: &Version| ALL.iter().any(|&c| unread(c, v));
+    (0..vs.len())
+        .map(|i| {
+            let p = &r.per[i];
+            let gi = g.get(i).cloned().unwrap_or_default();
+            if i == r.best {
+                (Bucket::Keep, None)
+            } else if gi.moment {
+                (Bucket::Keep, Some("moment_default"))
+            } else if let Some(s) = gi.stay {
+                (Bucket::Stay, Some(s))
+            } else if p.edit_pair.is_some() {
+                (Bucket::Stay, Some("edit"))
+            } else if p.close_call.is_some() {
+                (Bucket::Stay, Some("close_call"))
+            } else if reading(&vs[i]) || reading(&vs[r.best]) || p.lost.is_none() {
+                (Bucket::Stay, Some("reading"))
+            } else {
+                (Bucket::Bin, None)
+            }
+        })
+        .collect()
+}
+
+/// The why key of a version (spec §2 `why`), said from its side.
+pub fn why_key(r: &Ranking, i: usize, moment: bool) -> &'static str {
+    let p = &r.per[i];
+    if i == r.best {
+        if r.won.is_empty() && r.per.len() > 1 { "kept.no_difference" } else { "kept" }
+    } else if moment {
+        "moment"
+    } else if p.edit_pair.is_some() {
+        "edit"
+    } else if p.close_call.is_some() {
+        "close_call"
+    } else {
+        match &p.lost {
+            Some(Lost { check: Some(c), .. }) => c.lost_key(),
+            _ => "lost.no_difference",
+        }
+    }
+}
+
+/// The cells as JSON (spec §2 `cells`).
+pub fn cells_json(cells: &[Cell]) -> Value {
+    Value::Array(cells.iter().map(|c| json!({"check": c.check.id(), "value": c.value, "recorded": c.recorded, "outcome": c.outcome})).collect())
+}
+
+/// The rule order for the app's "How the best copy is picked" panel.
+pub fn rule_json() -> Value {
+    json!({"same": SAME.iter().map(|c| c.id()).collect::<Vec<_>>(), "resave": RESAVE.iter().map(|c| c.id()).collect::<Vec<_>>()})
+}
+
+/// `ids` (indexes into `vs`) best first by [`rank`] (never a sort with a comparator).
+pub fn ranked(vs: &[Version], ids: &[usize]) -> Vec<usize> {
+    let sub: Vec<Version> = ids.iter().map(|&i| vs[i].clone()).collect();
+    rank(&sub, None).order.iter().map(|&k| ids[k]).collect()
 }

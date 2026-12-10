@@ -63,6 +63,7 @@ pub mod lookalike;
 pub mod lookalike_ai;
 #[cfg(test)]
 mod lookalike_ai_tests;
+pub mod lookalike_keep;
 pub mod lookalike_route;
 #[cfg(test)]
 mod lookalike_tests;

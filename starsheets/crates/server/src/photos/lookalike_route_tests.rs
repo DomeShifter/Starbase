@@ -2,12 +2,30 @@
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
 use super::http::{get, send};
-use super::lookalike_route::{Rank, best_reason, better, dismissed, edited, label, stars, stars_with_sets, why_not};
+use super::best_copy::{Fact, FolderKind, Version};
+use super::lookalike_route::{dismissed, edited, label, stars, stars_with_sets, why_not};
 use super::*;
 use crate::{Shared, auth};
 
-fn rank(pixels: u64) -> Rank {
-    Rank { pixels, ..Rank::default() }
+/// A version that differs only in pixels (keys in input order, so ties go to the first).
+fn rank(pixels: u64) -> Version {
+    Version {
+        key: format!("{pixels:06}"),
+        mine: true,
+        owner: None,
+        pixels: (pixels as u32, 1),
+        scan: None,
+        quality: Fact::None,
+        original: Fact::None,
+        people: Fact::None,
+        place: Fact::None,
+        notes: Fact::None,
+        folder: FolderKind::Sorted,
+        folders: 1,
+        size: 1000,
+        edit: false,
+        oldest_s: 0,
+    }
 }
 
 #[test]
@@ -27,7 +45,7 @@ fn groups_are_stars_not_chains() {
 #[test]
 fn identical_copies_are_one_group_best_on_top() {
     // 50 identical copies, linked only through their representative (0); copy 37 is the best.
-    let r: Vec<Rank> = (0..50).map(|i| rank(if i == 37 { 500 } else { 100 + i })).collect();
+    let r: Vec<Version> = (0..50).map(|i| rank(if i == 37 { 500 } else { 100 + i })).collect();
     let same: Vec<(usize, usize)> = (1..50).map(|i| (0, i)).collect();
     let g = stars_with_sets(&r, &[], &same);
     assert_eq!(g.len(), 1);
@@ -43,32 +61,6 @@ fn identical_copies_are_one_group_best_on_top() {
     let r = [rank(40), rank(100), rank(40)];
     assert_eq!(stars_with_sets(&r, &[(0, 1), (1, 2)], &[]), vec![(1, vec![0, 2])]);
     assert!(stars_with_sets(&r, &[], &[]).is_empty());
-}
-
-#[test]
-fn best_copy_rule() {
-    let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01 10:00:00".into()), ..Rank::default() };
-    let bare = Rank { pixels: 100, size: 9_000_000, ..Rank::default() };
-    assert_eq!(better(&cam, &bare), std::cmp::Ordering::Greater, "camera details beat a bigger file");
-    assert_eq!(better(&rank(200), &cam), std::cmp::Ordering::Greater, "pixels first");
-    let older = Rank { taken: Some("2020-01-01".into()), ..cam.clone() };
-    assert_eq!(better(&older, &cam), std::cmp::Ordering::Greater, "oldest taken date");
-}
-
-#[test]
-fn best_copy_says_why() {
-    // Card 204: the best copy's line says why it won, never "Best copy" again under the badge.
-    let place = Rank { pixels: 200, place: true, ..Rank::default() };
-    assert_eq!(best_reason(&place, &[&rank(100)]), "Biggest · has place");
-    let both = Rank { taken: Some("2024-01-01".into()), ..place.clone() };
-    assert_eq!(best_reason(&both, &[&rank(100), &rank(50)]), "Biggest · has place and date");
-    let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01".into()), ..Rank::default() };
-    assert_eq!(best_reason(&cam, &[&rank(100)]), "Has camera details");
-    let at = Rank { pixels: 100, place: true, ..Rank::default() };
-    assert_eq!(best_reason(&at, &[&rank(100)]), "Has place");
-    assert_eq!(best_reason(&Rank { pixels: 100, size: 9, ..Rank::default() }, &[&rank(100)]), "Biggest file");
-    assert_eq!(best_reason(&rank(100), &[&rank(100)]), "Same as the others");
-    assert_eq!(best_reason(&rank(100), &[]), "Only copy");
 }
 
 #[test]
