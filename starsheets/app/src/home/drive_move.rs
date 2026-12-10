@@ -334,7 +334,7 @@ impl Home {
     pub(super) fn drive_move_state(&self) -> Json {
         serde_json::json!({
             "waiting": self.drive_move.is_some(),
-            "asked": self.drive_move_ask().map(|a| serde_json::json!({ "title": a.title, "loses": a.loses.map(|l| l.0), "gains": a.gains.0 })),
+            "asked": self.drive_move_ask().map(|a| serde_json::json!({ "title": a.title, "loses": a.loses.as_ref().map(|l| l.0.clone()), "loses_line": a.loses.map(|l| l.1), "gains": a.gains.0 })),
         })
     }
 }
