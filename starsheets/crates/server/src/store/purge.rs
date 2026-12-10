@@ -166,6 +166,13 @@ impl Store {
                 return run;
             }
         }
+        // Card 303 S3: deleted shared drives, past the same clock guard. Their Bin records first
+        // (a delete a crash cut short), then the tombstones over 30 days old by their own date.
+        {
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            crate::drives::finish_deletes(self);
+        }
+        run.failed.extend(crate::drives::purge_deleted(self, now_s));
         let too_old = now_s - BIN_DAYS * 86400;
         for space in self.purge_spaces() {
             let mut skip: BTreeSet<String> = BTreeSet::new();
