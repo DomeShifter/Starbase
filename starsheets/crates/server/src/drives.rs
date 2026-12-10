@@ -329,6 +329,55 @@ fn move_preview(store: &Store, me: &str, id: &str, q: &HashMap<String, String>, 
     send_json(&json!({ "loses": loses, "count": loses.len(), "kept": kept }), 200)
 }
 
+/// `GET api/drives/<id>/activity[?before=<n>]` (card 303 slice 7b-B): the drive's Activity for
+/// every member, Viewers too; anyone else (a removed member, the server owner who isn't one, an
+/// unknown drive) gets the drive's one "not available" answer. I see only what happened from my
+/// own `since` on (re-added = history restarts), newest first, [`crate::drive_activity::PAGE`] at a time.
+/// A name is the account's display name only for someone who is a member now and whose account
+/// already existed at that line; anyone else stays their username.
+fn activity(store: &Store, me: &str, id: &str, q: &HashMap<String, String>, retired: &HashMap<String, i64>) -> Response<Body> {
+    let owner = crate::sharing::server_owner(store);
+    let Some(rec) = load(store, id) else { return not_available() };
+    let list = members(&rec, retired, &owner);
+    let Some(my_since) = list.iter().find(|(u, _, _)| u == me).map(|(_, _, s)| *s) else { return not_available() };
+    let before = match q.get("before").map(|b| b.parse::<u64>()) {
+        None => None,
+        Some(Ok(n)) => Some(n),
+        Some(Err(_)) => return error(400, "That isn't a place in the Activity."),
+    };
+    // Display names: members only, and only for an account made before the line (a reused
+    // username never lends the new person's name to the old one's lines).
+    let accounts: HashMap<String, (String, Option<i64>)> = auth::load(store)
+        .iter()
+        .filter_map(|u| {
+            let name = u.get("username")?.as_str()?;
+            let shown = u.get("name").and_then(Value::as_str).unwrap_or(name);
+            Some((name.to_string(), (shown.to_string(), u.get("created").and_then(Value::as_i64).map(|s| s * 1000))))
+        })
+        .collect();
+    let name_of = |u: &str, at: i64| -> Option<String> {
+        if !list.iter().any(|(m, _, _)| m == u) {
+            return None;
+        }
+        let (shown, made) = accounts.get(u)?;
+        (made.is_some_and(|m| m <= at) && retired.get(u).is_none_or(|r| *r < at)).then(|| shown.clone())
+    };
+    let (lines, more) = crate::drive_activity::page(store, id, my_since, before, now_ms());
+    let out: Vec<Value> = lines
+        .into_iter()
+        .map(|mut l| {
+            let at = l["at"].as_i64().unwrap_or(0);
+            for (field, shown) in [("by", "name"), ("who", "who_name")] {
+                if let Some(u) = l[field].as_str().map(str::to_string) {
+                    l[shown] = json!(name_of(&u, at).unwrap_or(u));
+                }
+            }
+            l
+        })
+        .collect();
+    send_json(&json!({ "activity": out, "more": more }), 200)
+}
+
 /// `api/drives…` for a signed-in person `me`. Runs under the store lock (`blocking`).
 pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], q: &HashMap<String, String>, body: &[u8]) -> Response<Body> {
     if !store.spaces || me.is_empty() {
@@ -353,6 +402,7 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], q: &HashMap<
                 None => not_available(),
             }
         }
+        ("GET", 3) if p[2] == "activity" => activity(store, me, &p[1], q, &retired),
         ("GET", 3) if p[2] == "move-preview" => move_preview(store, me, &p[1], q, &retired),
         ("PUT", 3) if p[2] == "members" => set_members(store, me, &p[1], &b, &retired),
         ("POST", 3) if p[2] == "leave" => leave(store, me, &p[1], &b, &retired),

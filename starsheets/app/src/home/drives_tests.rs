@@ -431,3 +431,112 @@ fn kittest_card303_paste_into_a_drive_folder_asks_the_drive_question() {
     assert!(home.drive_move.is_some(), "the drive move waits for the server's answers");
     assert!(home.clipboard.is_none(), "a cut clipboard is spent");
 }
+
+// ---- Card 303 slice 7b-B part B2: a drive's Activity window ----
+
+/// A real `GET api/drives/<id>/activity` answer (field names as the server sends them), newest first.
+fn activity_json(now_ms: i64) -> serde_json::Value {
+    serde_json::json!({"activity": [
+        {"n": 3, "at": now_ms - 120_000, "kind": "moved_in", "by": "ada", "name": "Ada Lovell", "item": "Budget"},
+        {"n": 2, "at": now_ms - 3_600_000, "kind": "added", "by": "ada", "name": "Ada Lovell", "who": "bob", "who_name": "Bob Turner", "role": "viewer"},
+        {"n": 1, "at": now_ms - 7_200_000, "kind": "created", "by": "ada", "name": "Ada Lovell"},
+        {"n": 0, "at": now_ms - 7_300_000, "kind": "edited", "by": "ada", "name": "Ada Lovell"}
+    ], "more": true})
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64
+}
+
+/// Bob (a Viewer of Family) with the Activity window open on Family, before any answer.
+fn bob_activity() -> Home {
+    let mut h = Home { accounts: true, space: "bob".into(), ..Default::default() };
+    h.folders.push(FolderRow { path: "+fa01".into(), role: "view".into(), ..Default::default() });
+    h.drives = Some(vec![drive("fa01", "Family", "view", 3)]);
+    h.drive_activity = Some(super::drives::DriveActivity { id: "fa01".into(), name: "Family".into(), ..Default::default() });
+    h
+}
+
+fn activity_window(home: Home) -> egui_kittest::Harness<'static, Home> {
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(vec2(1280.0, 800.0))
+        .build_ui_state(|ui, h: &mut Home| h.drive_activity_ui_for_test(ui.ctx()), home);
+    h.run_steps(4);
+    h
+}
+
+fn rows(h: &egui_kittest::Harness<'_, Home>) -> Vec<String> {
+    serde_json::from_value(h.state().drives_state()["activity"]["rows"].clone()).unwrap_or_default()
+}
+
+#[test]
+fn kittest_card303_activity_is_in_the_drive_menu_for_every_role() {
+    for id in ["al02", "ks03", "tp01"] {
+        let mut h = main_page(with_drives(), View::Drive(id.into(), format!("+{id}")));
+        h.get_by_label("More").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Activity").is_some(), "{id}: Activity in the More menu");
+        h.get_by_label("Activity").click();
+        h.run_steps(3);
+        let st = h.state().drives_state();
+        assert_eq!(st["activity"]["id"], id, "{id}: Activity opened on this drive");
+        assert_eq!(st["activity"]["waiting"], true, "{id}: the first page is asked for");
+    }
+}
+
+#[test]
+fn kittest_card303_a_viewer_reads_the_drive_activity_in_plain_words() {
+    let mut h = activity_window(bob_activity());
+    assert!(h.query_by_label("Activity in Family").is_some(), "window named after the drive");
+    h.state_mut().take_drive_activity("fa01", false, 200, &activity_json(now_ms()));
+    h.run_steps(3);
+    let r = rows(&h);
+    assert_eq!(
+        r,
+        ["Ada Lovell moved Budget into Family · 2 min ago", "Ada Lovell added you to Family · 1 h ago", "Ada Lovell created Family · 2 h ago"],
+        "newest first, me as 'you', an unknown kind left out"
+    );
+    let t = house::targets(&h.ctx);
+    assert!(t.get("drive:activity:row:2").is_some() && t.get("drive:activity:row:3").is_none(), "three rows drawn");
+    assert!(h.query_by_label("Show older").is_some(), "older lines wait behind Show older");
+}
+
+#[test]
+fn kittest_card303_activity_older_page_adds_below_and_ends_show_older() {
+    let mut home = bob_activity();
+    let now = now_ms();
+    home.take_drive_activity("fa01", false, 200, &activity_json(now));
+    let older = serde_json::json!({"activity": [
+        {"n": 0, "at": now - 90_000_000, "kind": "renamed", "by": "bob", "name": "Bob Turner", "item": "Plans", "item2": "Trips"}
+    ], "more": false});
+    home.take_drive_activity("fa01", true, 200, &older);
+    let h = activity_window(home);
+    assert_eq!(rows(&h).last().map(String::as_str), Some("You renamed Plans to Trips · yesterday"));
+    assert_eq!(rows(&h).len(), 4);
+    assert!(h.query_by_label("Show older").is_none(), "no more to show");
+}
+
+#[test]
+fn kittest_card303_activity_empty_and_not_available() {
+    let mut home = bob_activity();
+    home.take_drive_activity("fa01", false, 200, &serde_json::json!({"activity": [], "more": false}));
+    let h = activity_window(home);
+    assert!(h.query_by_label(super::drives::ACTIVITY_EMPTY).is_some(), "empty words");
+
+    let mut home = bob_activity();
+    home.take_drive_activity("fa01", false, 404, &serde_json::json!({"error": "That shared drive isn't available."}));
+    let h = activity_window(home);
+    assert!(h.query_by_label(super::drives::ACTIVITY_GONE).is_some(), "404 words");
+    assert!(rows(&h).is_empty() && h.state().drives_state()["activity"]["gone"] == true);
+}
+
+#[test]
+fn kittest_card303_activity_failed_answer_keeps_rows() {
+    let mut home = bob_activity();
+    home.take_drive_activity("fa01", false, 200, &activity_json(now_ms()));
+    home.take_drive_activity("fa01", true, 500, &serde_json::json!({"error": "Something went wrong."}));
+    home.take_drive_activity("zz99", false, 404, &serde_json::json!({}));
+    let h = activity_window(home);
+    assert_eq!(rows(&h).len(), 3, "a failed or other drive's answer changes nothing");
+    assert_eq!(h.state().drives_state()["activity"]["gone"], false);
+}

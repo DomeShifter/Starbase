@@ -361,6 +361,11 @@ impl Home {
                 house::target(ui.ctx(), "drive:bar:more", more.rect);
                 egui::Popup::menu(&more).show(|ui| {
                     house::menu(ui, 260.0);
+                    // Card 303 7b-B: every member, Viewers too, reads the drive's Activity.
+                    if house::menu_row(ui, Some("history"), "Activity", "", true) {
+                        self.open_drive_activity(ui.ctx(), &d);
+                        ui.close();
+                    }
                     if house::menu_row(ui, Some("group"), "Members", "", true) {
                         self.open_drive_members(ui.ctx(), &d);
                         ui.close();
@@ -409,7 +414,151 @@ impl Home {
             // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
             "ask": self.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
             "members_open": self.drive_members.as_ref().map(|m| m.id.clone()),
+            // The Activity window: its drive, rows as shown, whether older lines wait, and the 404 page.
+            "activity": self.drive_activity.as_ref().map(|a| serde_json::json!({
+                "id": a.id, "loaded": a.loaded, "gone": a.gone, "more": a.more, "waiting": a.waiting, "error": a.error,
+                "rows": a.lines.iter().filter_map(|e| super::activity::drive_row(e, &self.space, &a.name)).collect::<Vec<_>>(),
+            })),
         })
+    }
+}
+
+/// A drive's Activity window (card 303 slice 7b-B): the lines read so far, newest first.
+#[derive(Default)]
+pub(super) struct DriveActivity {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) lines: Vec<Json>,
+    /// The server has older lines (`before=<n>` of the last one).
+    pub(super) more: bool,
+    pub(super) loaded: bool,
+    pub(super) waiting: bool,
+    /// 404: not a member (any more), or the drive is gone.
+    pub(super) gone: bool,
+    pub(super) error: Option<String>,
+}
+
+/// The Activity window's words.
+pub(super) const ACTIVITY_EMPTY: &str = "Nothing has happened in this drive since you joined.";
+pub(super) const ACTIVITY_GONE: &str = "This drive is no longer available to you.";
+
+impl Home {
+    pub(super) fn open_drive_activity(&mut self, ctx: &egui::Context, d: &DriveInfo) {
+        self.drive_activity = Some(DriveActivity { id: d.id.clone(), name: d.name.clone(), ..Default::default() });
+        self.load_drive_activity(ctx, None);
+    }
+
+    /// Asks for a page: the newest, or the one before line `before`.
+    fn load_drive_activity(&mut self, ctx: &egui::Context, before: Option<u64>) {
+        let Some(a) = self.drive_activity.as_mut() else { return };
+        a.waiting = true;
+        let id = a.id.clone();
+        let url = format!("api/drives/{}/activity{}", enc(&id), before.map(|n| format!("?before={n}")).unwrap_or_default());
+        let (inbox, c2) = (self.inbox.clone(), ctx.clone());
+        self.store.call_if(
+            ctx,
+            Method::Get,
+            &url,
+            None,
+            None,
+            Box::new(move |answer| {
+                let (s, v) = match answer {
+                    Ok((s, b)) => (s, serde_json::from_slice(&b).unwrap_or_default()),
+                    Err(e) => (0, serde_json::json!({ "error": e })),
+                };
+                inbox.borrow_mut().push(Reply::DriveActivity(id, before.is_some(), s, v));
+                c2.request_repaint();
+            }),
+        );
+    }
+
+    /// A page of Activity. Only a 200 with a list changes the rows; 404 shows the not-available
+    /// words; anything else keeps what is shown and says why.
+    pub(super) fn take_drive_activity(&mut self, id: &str, older: bool, status: u16, v: &Json) {
+        let Some(a) = self.drive_activity.as_mut().filter(|a| a.id == id) else { return };
+        a.waiting = false;
+        match (status, v["activity"].as_array()) {
+            (404, _) => {
+                a.gone = true;
+                a.lines.clear();
+                a.more = false;
+            }
+            (200, Some(list)) => {
+                if !older {
+                    a.lines.clear();
+                }
+                a.lines.extend(list.iter().cloned());
+                a.more = v["more"].as_bool() == Some(true);
+                a.loaded = true;
+                a.error = None;
+            }
+            _ => a.error = Some(crate::home::photos::said(v, status)),
+        }
+    }
+
+    pub(super) fn drive_activity_ui(&mut self, ctx: &egui::Context) {
+        let Some(a) = self.drive_activity.as_ref() else { return };
+        let (mut close, mut older) = (false, None);
+        let title = format!("Activity in {}", a.name);
+        house::dialog(ctx, "drive_activity", 560.0, &title, None, |ui| {
+            if a.gone {
+                let r = ui.label(RichText::new(ACTIVITY_GONE).size(house::BODY).color(theme::text()));
+                house::target(ui.ctx(), "drive:activity:gone", r.rect);
+            } else if !a.loaded && a.error.is_none() {
+                starbase_design::ui::loading_line(ui, crate::theme::look());
+            } else if a.loaded && a.lines.is_empty() {
+                let r = ui.label(RichText::new(ACTIVITY_EMPTY).size(house::BODY).color(theme::text_dim()));
+                house::target(ui.ctx(), "drive:activity:empty", r.rect);
+            }
+            if let Some(e) = &a.error {
+                house::note(ui, e);
+            }
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                let bold = starbase_design::header::bold(ui.ctx(), house::BODY);
+                let rows = a.lines.iter().filter_map(|e| Some((e, super::activity::drive_parts(e, &self.space, &a.name)?)));
+                for (i, (e, parts)) in rows.enumerate() {
+                    let row = ui.horizontal(|ui| {
+                        let by = e["by"].as_str().unwrap_or("");
+                        let shown = parts.first().map_or("", |p| p.0.as_str());
+                        starbase_design::account::avatar(
+                            ui,
+                            shown,
+                            &starbase_design::people::css(starbase_design::people::person_colour(by)),
+                            None,
+                            32.0,
+                        );
+                        let mut job = egui::text::LayoutJob::default();
+                        for (w, strong) in &parts {
+                            let font = if *strong { bold.clone() } else { egui::FontId::proportional(house::BODY) };
+                            job.append(w, 0.0, egui::text::TextFormat::simple(font, theme::text()));
+                        }
+                        job.wrap.max_width = ui.available_width() - 110.0;
+                        ui.label(job);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(super::activity::drive_time(e)).size(house::NOTE).color(theme::text_dim()));
+                        });
+                    });
+                    house::target(ui.ctx(), &format!("drive:activity:row:{i}"), row.response.rect);
+                    ui.separator();
+                }
+                if a.more {
+                    let r = ui.add_enabled(!a.waiting, house::secondary("Show older"));
+                    house::target(ui.ctx(), "drive:activity:older", r.rect);
+                    if r.clicked() {
+                        older = a.lines.last().and_then(|l| l["n"].as_u64());
+                    }
+                }
+            });
+            ui.add_space(house::M);
+            if house::actions(ui, &["Close"]) == Some(0) {
+                close = true;
+            }
+        });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.drive_activity = None;
+        } else if older.is_some() {
+            self.load_drive_activity(ctx, older);
+        }
     }
 }
 
@@ -762,6 +911,9 @@ impl DriveAsk {
 impl Home {
     pub(super) fn drive_members_ui_for_test(&mut self, ctx: &egui::Context) {
         self.drive_members_ui(ctx);
+    }
+    pub(super) fn drive_activity_ui_for_test(&mut self, ctx: &egui::Context) {
+        self.drive_activity_ui(ctx);
     }
     pub(super) fn drive_ask_ui_for_test(&mut self, ctx: &egui::Context) {
         self.drive_ask_ui(ctx);
