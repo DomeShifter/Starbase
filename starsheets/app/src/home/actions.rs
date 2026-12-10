@@ -486,22 +486,16 @@ impl Home {
         }
     }
 
-    /// Opens the shared folder picker (card #71) for Move to… (`cut`) or Copy to…, looking at
-    /// the folder `item` is in now.
+    /// Opens the shared Move to… flow (card #71, design `ui::move_file` since card 310) for Move
+    /// to… (`cut`) or Copy to…, looking at the folder `item` is in now.
     pub(super) fn open_move_to(&mut self, ctx: &egui::Context, item: &Item, items: Vec<Item>, cut: bool) {
-        use crate::folderpick::{FolderPick, Place};
+        use crate::folderpick::Place;
+        use starbase_design::ui::move_file::MoveFlow;
         let here = match item {
             Item::File(id) => self.file(id).map(|f| f.folder.clone()).unwrap_or_default(),
             Item::Folder(p) => parent_of(p).to_string(),
         };
         let places: Vec<Place> = self.move_places().into_iter().map(|(id, label)| Place { id, label }).collect();
-        // Start in the place holding `here` (the longest one it is under), at `here` inside it.
-        let (place, at) = places
-            .iter()
-            .filter(|p| p.id.is_empty() || under(&here, &p.id))
-            .max_by_key(|p| p.id.len())
-            .map(|p| (p.id.clone(), here.strip_prefix(&p.id).unwrap_or("").trim_start_matches('/').to_string()))
-            .unwrap_or_default();
         let label = if items.len() == 1 {
             match &items[0] {
                 Item::Folder(f) => format!("\u{201c}{}\u{201d}", name_of(f)),
@@ -510,16 +504,11 @@ impl Home {
         } else {
             format!("{} items", items.len())
         };
-        let (title, verb, prefix) =
-            if cut { (format!("Move {label}"), "Move to", "drive:move") } else { (format!("Copy {label}"), "Copy to", "drive:copy") };
-        let mut pick = FolderPick::new(&title, verb, prefix, places, &place, &at);
-        let current = here.clone();
-        let now_in = pick.crumbs().join(" \u{203a} ");
-        let mut mv = MoveTo { items, cut, pick: FolderPick::new("", "", "", Vec::new(), "", ""), now_in, current, search: String::new() };
-        let ask = pick.browse();
-        self.answer_move_browse(&mut pick, &mv, ask);
-        mv.pick = pick;
-        self.move_to = Some(mv);
+        let prefix = if cut { "drive:move" } else { "drive:copy" };
+        let mut flow = MoveFlow::new(&label, cut, prefix, places, &here);
+        flow.moving = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
+        self.answer_move_browse(&mut flow, &items);
+        self.move_to = Some(MoveTo { items, flow });
         ctx.request_repaint();
     }
 
@@ -555,41 +544,47 @@ impl Home {
         }
     }
 
-    /// Answers the picker's "what's inside" from the folders Drive already has loaded.
-    fn answer_move_browse(&self, pick: &mut crate::folderpick::FolderPick, mv: &MoveTo, ask: crate::folderpick::Ask) {
-        let crate::folderpick::Ask::Browse { place, at } = ask else { return };
-        let full = join_path(&place, &at);
-        let moving: Vec<&str> = mv.items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.as_str()) } else { None }).collect();
-        let (folders, mut here) = move_folders(&self.folders, &full, &moving, mv.cut, |p| self.drive_path(p));
-        // Moving into the folder the items are in now does nothing: Move here is off there.
-        // Their parent is read from Drive's list now, not from when the picker opened.
-        if mv.cut && here.is_none() && !mv.items.is_empty() && mv.items.iter().all(|i| self.parent_now(i).as_deref() == Some(full.as_str())) {
-            here = Some("Already in this folder".into());
-        }
-        pick.set_folders(&place, &at, folders);
-        pick.block_here(&place, &at, here);
+    /// Drive's loaded folders as the shared flow's rows.
+    fn move_rows(&self) -> Vec<starbase_design::ui::move_file::MoveFolder> {
+        move_rows(&self.folders)
     }
 
-    /// The open Move to… / Copy to… picker.
+    /// Answers the flow's "what's inside" from the folders Drive already has loaded.
+    pub(super) fn answer_move_browse(&self, flow: &mut starbase_design::ui::move_file::MoveFlow, items: &[Item]) {
+        let rows = self.move_rows();
+        // Moving into the folder the items are in now does nothing: Move here is off there.
+        // Their parent is read from Drive's list now, not from when the picker opened.
+        let already = |full: &str| !items.is_empty() && items.iter().all(|i| self.parent_now(i).as_deref() == Some(full));
+        flow.answer(Ok(&rows), |p| self.drive_path(p), already);
+    }
+
+    /// The open Move to… / Copy to… flow.
     pub(super) fn move_to_ui(&mut self, ctx: &egui::Context) {
-        use crate::folderpick::{Ask, FolderPick};
+        use starbase_design::ui::move_file::MoveEvent;
         let Some(mut mv) = self.move_to.take() else { return };
-        let mut pick = std::mem::replace(&mut mv.pick, FolderPick::new("", "", "", Vec::new(), "", ""));
-        let now_in = std::mem::take(&mut mv.now_in);
-        let current = mv.current.clone();
-        let mut search = std::mem::take(&mut mv.search);
-        let asked = pick.show_move(ctx, &now_in, &current, &mut search, false);
-        (mv.now_in, mv.search) = (now_in, search);
+        crate::input::note_modal(ctx);
+        let (asked, targets) = mv.flow.ui(ctx, theme::look(), true, &|n, c| crate::icons::icon_in(n, c));
+        for (n, r) in targets {
+            house::target(ctx, &n, r);
+        }
         match asked {
-            Some(ask @ Ask::Browse { .. }) => {
-                self.answer_move_browse(&mut pick, &mv, ask);
+            Some(MoveEvent::Browse) => {
+                self.answer_move_browse(&mut mv.flow, &mv.items);
                 ctx.request_repaint();
             }
-            Some(Ask::Cancel) => return,
-            Some(Ask::Use { place, at }) => return self.send_to(ctx, mv.items, join_path(&place, &at), mv.cut),
+            Some(MoveEvent::Cancel) => return,
+            // "+ New folder": make it inside the folder shown; the reply picks it in the list.
+            Some(MoveEvent::NewFolder { parent }) => {
+                let url = format!("api/folders?path={}&name=New%20folder", enc(&parent));
+                call(&self.store, &self.inbox, ctx, Method::Post, url, None, |b| {
+                    let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                    Reply::MoveNewFolder(v["path"].as_str().unwrap_or("").to_string())
+                });
+            }
+            // Drive's own owner check (send_to) asks "Change who owns it?": paste and drag use it too.
+            Some(MoveEvent::Use { to, .. }) => return self.send_to(ctx, mv.items, to, mv.flow.cut),
             None => {}
         }
-        mv.pick = pick;
         self.move_to = Some(mv);
     }
 
@@ -806,18 +801,14 @@ impl Home {
         let pm = self.pending_move.as_ref()?;
         let who = self.person(&pm.owner);
         let what = if pm.items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&pm.items[0])) } else { format!("{} items", pm.items.len()) };
-        Some(if who == "me" {
-            format!("Move {what} into your own folder? You'll own it, and the people it was shared with through its old folder lose access.")
-        } else {
-            format!("Move {what} into {who}'s folder? {who} will own it and decide who else can open it.")
-        })
+        Some(starbase_design::ui::move_file::owner_question(&what, &who))
     }
 
     pub(super) fn pending_move_ui(&mut self, ctx: &egui::Context) {
         let Some(text) = self.move_ask_text() else { return };
         let mut close = false;
         let mut choice = None;
-        house::dialog(ctx, "home_move_ask", 420.0, "Change who owns it?", Some(&mut close), |ui| {
+        house::dialog(ctx, "home_move_ask", 420.0, starbase_design::ui::move_file::OWNER_TITLE, Some(&mut close), |ui| {
             house::text(ui, &text);
             choice = house::actions_in(ui, &["Cancel", "Move"], ACCENT);
         });
@@ -831,18 +822,20 @@ impl Home {
     }
 }
 
-/// "a" + "b/c" → "a/b/c" (either may be empty).
-fn join_path(place: &str, at: &str) -> String {
-    match (place.is_empty(), at.is_empty()) {
-        (true, _) => at.to_string(),
-        (_, true) => place.to_string(),
-        _ => format!("{place}/{at}"),
-    }
+// Drive's move_folders tests still read it from here.
+#[cfg(test)]
+use starbase_design::ui::move_file::join_path;
+
+/// Drive's folder rows as the shared Move to… flow's rows.
+fn move_rows(folders: &[FolderRow]) -> Vec<starbase_design::ui::move_file::MoveFolder> {
+    folders
+        .iter()
+        .map(|f| starbase_design::ui::move_file::MoveFolder { path: f.path.clone(), owner: f.owner.clone(), role: f.role.clone(), shared: f.shared })
+        .collect()
 }
 
-/// The folders inside `full` for the Move to… / Copy to… picker, and why `full` itself can't be
-/// used (if it can't). A folder you can only view, or one being moved/copied (or inside it), is
-/// greyed out with the reason; you can still go inside it.
+/// The folders inside `full` for the Move to… / Copy to… picker and the New popup (shared
+/// `move_file::move_folders`), and why `full` itself can't be used (if it can't).
 fn move_folders(
     folders: &[FolderRow],
     full: &str,
@@ -850,29 +843,7 @@ fn move_folders(
     cut: bool,
     shown: impl Fn(&str) -> bool,
 ) -> (Vec<crate::folderpick::Folder>, Option<String>) {
-    let why = |path: &str| {
-        let role = folders.iter().find(|f| f.path == path).map_or("owner", |f| f.role.as_str());
-        if !may_edit(role) {
-            Some("You can only view this folder".to_string())
-        } else if moving.iter().any(|m| under(path, m)) {
-            Some(format!("You can't {} a folder into itself", if cut { "move" } else { "copy" }))
-        } else {
-            None
-        }
-    };
-    let mut kids: Vec<crate::folderpick::Folder> = folders
-        .iter()
-        .filter(|f| !full.is_empty() || !f.path.is_empty())
-        .filter(|f| f.path != full && parent_of(&f.path) == full && shown(&f.path))
-        .map(|f| crate::folderpick::Folder {
-            name: name_of(&f.path).to_string(),
-            note: if f.shared { "shared".into() } else { String::new() },
-            inside: folders.iter().any(|g| parent_of(&g.path) == f.path && g.path != f.path),
-            blocked: why(&f.path),
-        })
-        .collect();
-    kids.sort_by_key(|f| f.name.to_lowercase());
-    (kids, why(full))
+    starbase_design::ui::move_file::move_folders(&move_rows(folders), full, moving, cut, shown)
 }
 
 /// Asks again for a file's version list (after a restore or a new version), or with `before`

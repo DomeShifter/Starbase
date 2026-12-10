@@ -195,6 +195,8 @@ enum Reply {
     /// A picture pasted into the Photos folder shown: list it again.
     PhotosPasted,
     NewFolder(String),
+    /// A folder made from the Move to… window's "+ New folder" (its path).
+    MoveNewFolder(String),
     /// `api/new` answered (card 293): the new file's (id, name), or the words for the popup.
     /// The answer to `api/new`, with the token of the ask it answers (a late answer to a popup that
     /// was cancelled, or to an older ask, is ignored).
@@ -229,18 +231,11 @@ enum Thumb {
     None,
 }
 
-/// The Move to… / Copy to… picker (card #71): what's being moved or copied, and the picker.
+/// The Move to… / Copy to… picker (card #71): what's being moved or copied, and the shared
+/// Move to… flow (design `ui::move_file`, card 310), which the editors' folder icon uses too.
 struct MoveTo {
     items: Vec<Item>,
-    /// Move (true) or copy (false).
-    cut: bool,
-    pick: crate::folderpick::FolderPick,
-    /// "My Drive \u{203a} Budgets": where the items are now.
-    now_in: String,
-    /// The folder they are in now (its full path).
-    current: String,
-    /// The picker's search box.
-    search: String,
+    flow: starbase_design::ui::move_file::MoveFlow,
 }
 
 /// A move that hands things to someone else, waiting for "Move" in the question.
@@ -1001,6 +996,11 @@ impl Home {
         let ids: HashSet<&String> = self.files.iter().map(|f| &f.id).collect();
         let docs: HashSet<&String> = self.files.iter().filter(|f| crate::store::is_doc(&f.name)).map(|f| &f.id).collect();
         self.thumbs.retain(|k, (_, t)| ids.contains(k) && !(docs.contains(k) && matches!(t, Thumb::None)));
+        // An open Move to… window shows the new list (a folder just made shows up and is picked).
+        if let Some(mut mv) = self.move_to.take() {
+            self.answer_move_browse(&mut mv.flow, &mv.items);
+            self.move_to = Some(mv);
+        }
     }
 
     fn person(&self, username: &str) -> String {
@@ -1968,6 +1968,15 @@ impl Home {
                     }
                 }
                 Reply::Made(token, made) => self.new_made(ctx, &token, made),
+                Reply::MoveNewFolder(path) => {
+                    self.refresh(ctx);
+                    if !path.is_empty() {
+                        self.undo.made(path.clone());
+                        if let Some(mv) = self.move_to.as_mut() {
+                            mv.flow.select_when_listed(path);
+                        }
+                    }
+                }
                 Reply::NewFolder(path) => {
                     self.refresh(ctx);
                     self.undo.made(path.clone());
