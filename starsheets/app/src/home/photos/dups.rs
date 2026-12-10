@@ -673,9 +673,10 @@ pub(super) mod tests {
             {"id": "p0", "name": "a.jpg", "size": 10, "where": "A", "can_bin": true, "best": true},
             {"id": "p1", "name": "b.jpg", "size": 10, "where": "B", "can_bin": true, "ticked": true}
         ]);
-        p.dups
-            .look
-            .take(ALL, &serde_json::json!({"enabled": true, "offset": 0, "total": 1, "groups": [{"key": "k", "kind": "x", "stamp": "s1", "photos": photos}]}));
+        p.dups.look.take(
+            ALL,
+            &serde_json::json!({"enabled": true, "offset": 0, "total": 1, "groups": [{"key": "k", "kind": "x", "stamp": "s1", "photos": photos}]}),
+        );
         let g = &mut Rc::make_mut(&mut p.dups.look.groups)[0];
         g.preview_for = g.keep_body("").unwrap().to_string();
         g.preview = Some(super::super::keepdetails::Preview::parse(&preview_json()));
