@@ -96,7 +96,7 @@ impl Home {
             }
             #[cfg(target_arch = "wasm32")]
             if house::menu_row(ui, Some("starkanban"), "New Kanban board", "", true) {
-                self.new_kanban(&folder);
+                self.open_new(ui.ctx(), NewKind::Board, &folder);
             }
         });
         self.new_open = open.is_some();

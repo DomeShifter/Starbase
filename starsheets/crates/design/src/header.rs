@@ -15,7 +15,7 @@
 //!   leaves. The "Search menus" box opens the app's Alt+/ command search.
 //!
 //! Test-hook names: `bar:logo`, `header:name`, `bar:save` (= `bar:history`, the chip),
-//! `bar:retry`, `menu:<title>`, `menu:More`, `bar:search`, `bar:comments`, `bar:share`,
+//! `bar:place` (the folder icon, when `Bar.place` is set), `bar:retry`, `menu:<title>`, `menu:More`, `bar:search`, `bar:comments`, `bar:share`,
 //! `bar:account`, `header:left`, `header:right`.
 
 use egui::{Align, Color32, FontId, Layout, Pos2, Rect, RichText, Sense, Stroke, Ui, UiBuilder, vec2};
@@ -60,6 +60,21 @@ pub struct Bar<'a> {
     pub app: &'static str,
     /// Who is signed in; `None` hides the account button (desktop files, signed out).
     pub me: Option<crate::account::Me<'a>>,
+    /// `Some`: the folder icon between the name and the save chip (card 310); `None`: nothing is
+    /// drawn (Notes, desktop files, a file whose place is not known yet).
+    pub place: Option<Place<'a>>,
+}
+
+/// Where the open file lives (the reply of `GET api/files/<id>/place`): the folder icon's hover
+/// text and what a click should offer.
+pub struct Place<'a> {
+    /// The crumbs from the top, each a label (and the folder it opens in Drive, `None` for a
+    /// heading such as "Shared with me").
+    pub crumbs: &'a [(String, Option<String>)],
+    /// The crumbs joined with " › " (what the hover shows).
+    pub text: &'a str,
+    /// False for a viewer: the app offers "Show in Drive" instead of Move.
+    pub can_move: bool,
 }
 
 /// The Share button's state.
@@ -92,6 +107,8 @@ pub struct Out {
     pub history: bool,
     pub retry: bool,
     pub share: bool,
+    /// The folder icon was clicked.
+    pub place: bool,
     /// The greyed Share's note is showing (hover, or a recent click or tap).
     pub share_note: bool,
     pub comments: bool,
@@ -166,7 +183,8 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
     let since = saved_for(ui, bar.save.kind);
     let (icon, words) = chip_words(bar.save, since);
     let chip_w = chip_width(ui, &words, bar.save.kind == SaveKind::Problem);
-    out.name_room = (width - chip_w - 8.0).max(headerfit::NAME_MIN.min(width));
+    let place_w = if bar.place.is_some() { PLACE_GAP + PLACE_BOX } else { 0.0 };
+    out.name_room = (width - chip_w - 8.0 - place_w).max(headerfit::NAME_MIN.min(width));
     let line1 = Rect::from_min_size(left.min, vec2(width, LINE));
     ui.scope_builder(UiBuilder::new().max_rect(line1).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -177,6 +195,9 @@ pub fn two_line(ui: &mut Ui, look: &Look, bar: &Bar, titles: &[&str], draw: &mut
         out.at("header:name", name.response.rect);
         let text = ui.ctx().data_mut(|d| d.get_temp::<Rect>(egui::Id::unique(NAME_TEXT_KEY)));
         out.at("header:name_text", text.unwrap_or(Rect::NOTHING));
+        if let Some(place) = &bar.place {
+            place_button(ui, look, place, &mut out);
+        }
         ui.add_space(8.0);
         save_chip(ui, look, bar, icon, &words, &mut out);
     });
@@ -249,7 +270,8 @@ pub fn reference(w: f32, root: Rect, share: Option<Share>, me: bool, before: Opt
                 place(ui, |ui| {
                     let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
                     let me = me.then(|| crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() });
-                    let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me };
+                    let bar =
+                        Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: true, app: "sheets", me, place: None };
                     two_line(ui, &Look::LIGHT, &bar, &titles, &mut |ui, part| match part {
                         Part::Name(room) => {
                             name_box(ui, "x", &mut None, room, true, Color32::BLACK);
@@ -423,6 +445,37 @@ fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
 fn chip_width(ui: &Ui, words: &str, retry: bool) -> f32 {
     let base = 10.0 + 16.0 + 6.0 + text_width(ui, words, 13.0) + 12.0;
     if retry { base + 8.0 + text_width(ui, "Retry", 13.0) + 16.0 } else { base }
+}
+
+/// The folder button's box (a round 28 px button) and the space before it.
+pub const PLACE_BOX: f32 = 28.0;
+pub const PLACE_GAP: f32 = 4.0;
+
+/// The folder icon beside the name (card 310): hover shows where the file is ("My files › Work ›
+/// 2026"), a click sets `out.place` (the app then opens its Move dialog, or "Show in Drive" for a
+/// viewer). Test-hook name `bar:place`.
+pub fn place_button(ui: &mut Ui, look: &Look, place: &Place, out: &mut Out) {
+    ui.add_space(PLACE_GAP);
+    let (rect, _) = ui.allocate_exact_size(vec2(PLACE_BOX, PLACE_BOX), Sense::hover());
+    let r = ui.interact(rect, ui.scope_id().with("header_place"), Sense::click());
+    let said = format!("Where this file is: {}", place.text);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
+    if r.hovered() {
+        ui.painter().circle_filled(rect.center(), PLACE_BOX / 2.0, look.hover);
+    }
+    folder(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), look.dim);
+    let r = r.on_hover_text(place.text);
+    if r.clicked() {
+        out.place = true;
+    }
+    out.at("bar:place", rect);
+}
+
+/// A folder outline (the mockup's shape: a tab on the left, a body below).
+pub fn folder(p: &egui::Painter, r: Rect, c: Color32) {
+    let at = |x: f32, y: f32| Pos2::new(r.min.x + r.width() * x / 24.0, r.min.y + r.height() * y / 24.0);
+    let pts = vec![at(3.0, 5.5), at(9.1, 5.5), at(11.1, 7.7), at(21.0, 7.7), at(21.0, 19.5), at(3.0, 19.5)];
+    p.add(egui::Shape::closed_line(pts, Stroke::new(1.8, c)));
 }
 
 /// The save chip: soft rounded background at rest, underline + darker on hover; a click opens
@@ -859,7 +912,17 @@ pub fn probe_share(share: Option<Share>) -> ShareProbe {
         let mut f = ctx.run_ui(input, |ui| {
             egui::Panel::top("probe").exact_size(HEIGHT).show(ui, |ui| {
                 let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
-                let bar = Bar { save: &info, dark: false, page: Color32::WHITE, comments: None, share, search: false, app: "sheets", me: None };
+                let bar = Bar {
+                    save: &info,
+                    dark: false,
+                    page: Color32::WHITE,
+                    comments: None,
+                    share,
+                    search: false,
+                    app: "sheets",
+                    me: None,
+                    place: None,
+                };
                 got = two_line(ui, &Look::LIGHT, &bar, &["File"], &mut |ui, part| match part {
                     Part::Menu(_) => Some(ui.label("File")),
                     _ => None,
@@ -917,28 +980,57 @@ mod tests {
     }
 
     fn run_app_in(ctx: &egui::Context, w: f32, share: Option<Share>, app: &'static str, dark: bool, events: Vec<egui::Event>) -> Out {
-        run_with_part(ctx, w, share, app, dark, events, app == "slides")
+        run_full(ctx, w, share, app, dark, events, None, 150, app == "slides").0
     }
 
-    /// [`run_app_in`], with or without a Slideshow button as the app's [`Part::BeforeShare`].
-    fn run_with_part(
+    /// Every piece of text painted in a frame, found in its shapes.
+    fn texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(s: &egui::epaint::Shape, into: &mut Vec<String>) {
+            match s {
+                egui::epaint::Shape::Text(t) => into.push(t.galley.text().to_string()),
+                egui::epaint::Shape::Vec(v) => v.iter().for_each(|s| walk(s, into)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+        out
+    }
+
+    /// The header with an optional folder icon, a name of `name_len` letters, and with or without a
+    /// Slideshow button as the app's [`Part::BeforeShare`]; also returns the text painted in the
+    /// frame (tooltips included).
+    #[allow(clippy::too_many_arguments)]
+    fn run_full(
         ctx: &egui::Context,
         w: f32,
         share: Option<Share>,
         app: &'static str,
         dark: bool,
         events: Vec<egui::Event>,
+        place: Option<&Place>,
+        name_len: usize,
         slideshow: bool,
-    ) -> Out {
+    ) -> (Out, Vec<String>) {
         let mut got = Out::default();
         let titles = ["File", "Edit", "View", "Insert", "Format", "Data", "Tools", "Help"];
-        let name = "A".repeat(150);
+        let name = "A".repeat(name_len);
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w, 800.0))), events, ..Default::default() };
         let mut frame = ctx.run_ui(input, |ui| {
             egui::Panel::top("h").exact_size(HEIGHT).show(ui, |ui| {
                 let info = SaveInfo { kind: SaveKind::Saved, ..Default::default() };
                 let me = crate::account::Me { name: "Ada", username: "ada", colour: "#3366cc", ..Default::default() };
-                let bar = Bar { save: &info, dark, page: Color32::WHITE, comments: Some(false), share, search: true, app, me: Some(me) };
+                let bar = Bar {
+                    save: &info,
+                    dark,
+                    page: Color32::WHITE,
+                    comments: Some(false),
+                    share,
+                    search: true,
+                    app,
+                    me: Some(me),
+                    place: place.map(|p| Place { crumbs: p.crumbs, text: p.text, can_move: p.can_move }),
+                };
                 let look = if dark { Look::DARK } else { Look::LIGHT };
                 got = two_line(ui, &look, &bar, &titles, &mut |ui, part| match part {
                     Part::Name(room) => {
@@ -959,7 +1051,7 @@ mod tests {
             });
         });
         frame.textures_delta.clear();
-        got
+        (got, texts(&frame.shapes))
     }
 
     /// Card 129: Slideshow (Slides' own part) sits just left of Share, as tall as Share, with
@@ -1119,7 +1211,7 @@ mod tests {
                 let base = run_app(w, share, "sheets", dark);
                 // Slides adds its own Slideshow button left of Share (card 129): it is compared
                 // with the same shared header carrying that button; every other piece must match.
-                let with_part = run_with_part(&egui::Context::default(), w, share, "sheets", dark, Vec::new(), true);
+                let with_part = run_full(&egui::Context::default(), w, share, "sheets", dark, Vec::new(), None, 150, true).0;
                 for app in ["docs", "slides"] {
                     let other = run_app(w, share, app, dark);
                     let base = if app == "slides" { &with_part } else { &base };
@@ -1226,5 +1318,99 @@ mod tests {
         let t = reference(1280.0, Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)), None, false, None);
         let get = |n: &str| t.iter().find(|x| x.0 == n).map(|x| x.1).expect(n);
         assert!((get("header:name_text").min.x - get("header:name").min.x).abs() < 0.5);
+    }
+
+    fn garden() -> (Vec<(String, Option<String>)>, &'static str) {
+        let crumbs = vec![
+            ("My files".to_string(), Some(String::new())),
+            ("Work".to_string(), Some("Work".into())),
+            ("2026".to_string(), Some("Work/2026".into())),
+        ];
+        (crumbs, "My files \u{203a} Work \u{203a} 2026")
+    }
+
+    /// Card 310 slice 2 (a): the folder icon sits between the name and the save chip.
+    #[test]
+    fn folder_icon_sits_between_the_name_and_the_chip() {
+        let (crumbs, text) = garden();
+        let place = Place { crumbs: &crumbs, text, can_move: true };
+        for w in [1280.0, 960.0, 640.0] {
+            let (out, _) = run_full(&egui::Context::default(), w, None, "sheets", false, Vec::new(), Some(&place), 16, false);
+            let (name, icon, chip) = (rect(&out, "header:name"), rect(&out, "bar:place"), rect(&out, "bar:save"));
+            assert!(name.max.x <= icon.min.x + 0.5 && icon.max.x <= chip.min.x + 0.5, "{w}: {name:?} {icon:?} {chip:?}");
+            assert!((icon.center().y - chip.center().y).abs() < 1.0, "{w}: same line as the chip");
+        }
+    }
+
+    /// (b): a 150-letter name still leaves the icon, chip and Share on screen.
+    #[test]
+    fn a_long_name_still_leaves_the_icon_chip_and_share() {
+        let (crumbs, text) = garden();
+        let place = Place { crumbs: &crumbs, text, can_move: true };
+        for w in [1280.0, 960.0, 640.0] {
+            let share = Some(Share { enabled: true, shared_with: None });
+            let (out, _) = run_full(&egui::Context::default(), w, share, "sheets", false, Vec::new(), Some(&place), 150, false);
+            let right = rect(&out, "header:right");
+            for name in ["bar:place", "bar:save", "bar:share"] {
+                let r = rect(&out, name);
+                assert!(r.min.x >= 0.0 && r.max.x <= w + 0.5, "{w}: {name} {r:?}");
+            }
+            for name in ["header:name", "bar:place", "bar:save"] {
+                assert!(rect(&out, name).max.x <= right.min.x - out.gap + 0.5, "{w}: {name} runs into Share");
+            }
+        }
+    }
+
+    /// Cards 129 + 310: Slideshow and the folder icon show together, left of Share, without overlap.
+    #[test]
+    fn slideshow_and_the_folder_icon_show_together() {
+        let (crumbs, text) = garden();
+        let place = Place { crumbs: &crumbs, text, can_move: true };
+        for app_w in [1280.0, 960.0] {
+            let share = Some(Share { enabled: true, shared_with: None });
+            let (out, _) = run_full(&egui::Context::default(), app_w, share, "slides", false, Vec::new(), Some(&place), 16, true);
+            let (icon, chip, before, sh) =
+                (rect(&out, "bar:place"), rect(&out, "bar:save"), rect(&out, "header:before_share"), rect(&out, "bar:share"));
+            assert!(before.width() > 10.0 && icon.width() > 5.0, "{app_w}: both drawn {before:?} {icon:?}");
+            assert!(icon.max.x <= chip.min.x + 0.5, "{app_w}: icon left of the chip");
+            assert!(
+                chip.max.x <= before.min.x + 0.5 && before.max.x <= sh.min.x + 0.5,
+                "{app_w}: chip, Slideshow, Share in order: {chip:?} {before:?} {sh:?}"
+            );
+        }
+    }
+
+    /// (c): hovering the icon shows the place, and a click is reported.
+    #[test]
+    fn hovering_the_icon_shows_the_place_and_a_click_is_reported() {
+        let (crumbs, text) = garden();
+        let place = Place { crumbs: &crumbs, text, can_move: true };
+        let ctx = egui::Context::default();
+        ctx.global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+        let first = run_full(&ctx, 1280.0, None, "sheets", false, Vec::new(), Some(&place), 16, false).0;
+        assert!(texts_of(&ctx, &place, vec![]).iter().all(|t| t != text), "no tip before the pointer arrives");
+        let at = rect(&first, "bar:place").center();
+        run_full(&ctx, 1280.0, None, "sheets", false, vec![egui::Event::PointerMoved(at)], Some(&place), 16, false);
+        let (_, shown) = run_full(&ctx, 1280.0, None, "sheets", false, Vec::new(), Some(&place), 16, false);
+        assert!(shown.iter().any(|t| t == "My files \u{203a} Work \u{203a} 2026"), "hover text missing: {shown:?}");
+        let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        run_full(&ctx, 1280.0, None, "sheets", false, vec![button(true)], Some(&place), 16, false);
+        let (click, _) = run_full(&ctx, 1280.0, None, "sheets", false, vec![button(false)], Some(&place), 16, false);
+        assert!(click.place, "a click on the folder icon is reported");
+    }
+
+    fn texts_of(ctx: &egui::Context, place: &Place, events: Vec<egui::Event>) -> Vec<String> {
+        run_full(ctx, 1280.0, None, "sheets", false, events, Some(place), 16, false).1
+    }
+
+    /// (d): no place, nothing drawn, and the name keeps its old room.
+    #[test]
+    fn no_place_draws_nothing() {
+        let (crumbs, text) = garden();
+        let place = Place { crumbs: &crumbs, text, can_move: true };
+        let none = run_full(&egui::Context::default(), 1280.0, None, "sheets", false, Vec::new(), None, 150, false).0;
+        assert!(none.targets.iter().all(|t| t.0 != "bar:place"));
+        let with = run_full(&egui::Context::default(), 1280.0, None, "sheets", false, Vec::new(), Some(&place), 150, false).0;
+        assert!(none.name_room - with.name_room >= PLACE_BOX + PLACE_GAP - 0.5, "the icon takes its room from the name only");
     }
 }

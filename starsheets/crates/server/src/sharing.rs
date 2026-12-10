@@ -602,6 +602,15 @@ impl Access {
         crate::mounts::private_path(path) && self.private_roots.iter().any(|root| crate::mounts::within(path, root))
     }
 
+    /// Card 310: the server folder given to me (either role) that holds `path`, the deepest one
+    /// (None: `path` is not in one).
+    pub fn given_root(&self, path: &str) -> Option<String> {
+        if !crate::mounts::private_path(path) {
+            return None;
+        }
+        self.private_roots.iter().chain(&self.view_roots).filter(|r| crate::mounts::within(path, r)).max_by_key(|r| r.len()).cloned()
+    }
+
     /// What I may do with a file.
     pub fn file_role(&self, file: &str) -> Role {
         if self.hidden.contains(file) {

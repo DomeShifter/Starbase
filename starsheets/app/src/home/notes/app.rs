@@ -153,8 +153,7 @@ impl Notes {
                     let Some(row) = self.shelf.row(&id).cloned() else { continue };
                     self.pending_open = Some(row);
                 }
-                Todo::Create(name) => {
-                    let request = new_id();
+                Todo::Create(name, request) => {
                     self.call(ctx, "create", Method::Post, "api/notes".into(), Some(serde_json::json!({ "name": name, "request": request })));
                 }
                 Todo::Rename(id, name) => {
@@ -190,26 +189,6 @@ impl Notes {
             let value = serde_json::from_slice(&bytes).map_err(|_| "Could not read the saved notebook version.")?;
             Ok(Response::Saved(Self::get_string(&value, "etag")?))
         });
-    }
-
-    fn naming_ui(&mut self, ctx: &egui::Context) {
-        let Some(name) = &mut self.naming else { return };
-        let ready = !self.pending && !self.dirty && !name.trim().is_empty();
-        let (mut close, mut create) = (false, false);
-        house::dialog(ctx, "notes_new", 380.0, "New notebook", Some(&mut close), |ui| {
-            house::label(ui, "Name", "");
-            let field = ui.add(house::field(name, house::BODY).hint_text("Shopping").desired_width(f32::INFINITY));
-            house::target(ui.ctx(), "notes:notebook-name", field.rect);
-            house::gap(ui);
-            let button = ui.add_enabled(ready, house::primary("Create"));
-            house::target(ui.ctx(), "notes:create", button.rect);
-            create = button.clicked() || (ready && field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-        });
-        if create && let Some(name) = self.naming.take() {
-            self.todo.push(Todo::Create(name.trim().to_string()));
-        } else if close || starbase_design::typing::escape_pressed(ctx) {
-            self.naming = None;
-        }
     }
 
     /// Returns where to go once the user leaves this notebook (after its last save).
@@ -278,7 +257,7 @@ impl Notes {
             });
         self.edit_ui(&ctx);
         self.labels_ui(&ctx);
-        self.naming_ui(&ctx);
+        self.new_book_ui(&ctx);
 
         if let Some(destination) = self.hold_leave(&mut exit) {
             return Some(destination);
@@ -340,7 +319,7 @@ impl Notes {
             "id": self.id, "name": self.name, "version": self.version, "open": self.book.is_some(), "finding": self.finding,
             "writable": self.can_edit(), "dirty": self.dirty, "pending": self.pending, "error": self.error, "typed_lost": self.typed_lost,
             "itemOps": self.ops.iter().map(|o| format!("{}:{}", o.what, o.note)).collect::<Vec<_>>(), "opHeld": self.op_held,
-            "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.naming.is_some(),
+            "noteDialog": self.editor.as_ref().map(|e| e.id.clone()), "newNotebookDialog": self.new_book.is_some(),
             "draftOpen": self.draft_open, "draftList": self.draft_list,
             "draftFocus": self.draft_focused,
             "draftChars": self.draft_title.chars().count() + self.draft_text.chars().count(),
