@@ -326,12 +326,16 @@ fn kittest_card303_search_results_a_drive_file_is_never_shared_one_by_one() {
         let drive_file = Item::File("cc0105d6670a73db".into());
         assert!(!b.may_share_item(&drive_file), "no Share for the drive file (loaded: {loaded})");
         assert!(b.may_share_item(&Item::File("6f5e355e8ed3c6ff".into())), "own file keeps Share");
-        // The drive file first, or second: either way the bar's Share is off.
+        // The drive file first, or second: either way the bar has no Share.
         for order in [both(), both().into_iter().rev().collect()] {
             b.selected = order;
-            let share = b.sel_rules().into_iter().find(|(a, _, _)| matches!(a, items::SelAct::Share)).expect("Share rule");
-            assert!(!share.1, "Share is off with a drive file ticked (loaded: {loaded})");
+            assert!(
+                !b.sel_rules().iter().any(|(a, _, _)| matches!(a, items::SelAct::Share)),
+                "no Share button with a drive file ticked (loaded: {loaded})"
+            );
         }
+        b.selected = vec![Item::File("6f5e355e8ed3c6ff".into())];
+        assert!(b.sel_rules().iter().any(|(a, on, _)| matches!(a, items::SelAct::Share) && *on), "own file alone keeps Share (loaded: {loaded})");
     }
 }
 
