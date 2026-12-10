@@ -227,6 +227,22 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
     // shared same-card rule and the same content): anything else keeps the stored copy.
     let mut changed = false;
     let sent_board = Value::Object(std::mem::take(&mut sent));
+    // Review M1 (2g): a save that would hold two live cards with one id is refused (409: the tab
+    // fetches the newer board, merges and tries again), since a later merge would overwrite one of
+    // them. A board already stored that way is not made worse, so it can still be saved.
+    let ids = |b: &Value| {
+        let mut n: HashMap<u64, usize> = HashMap::new();
+        for (c, _) in on_board(b) {
+            if uid(c) != 0 {
+                *n.entry(uid(c)).or_default() += 1;
+            }
+        }
+        n
+    };
+    let had_ids = ids(&old);
+    if ids(&sent_board).iter().any(|(u, n)| *n > 1 && *n > had_ids.get(u).copied().unwrap_or(1)) {
+        return Err((409, "That board changed since. Reload the board and try again."));
+    }
     let live = Cards::of(on_board(&sent_board));
     let was = Cards::of(on_board(&old));
     let Value::Object(board) = sent_board else { unreachable!() };
@@ -234,6 +250,8 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
     let mut bin: Vec<Value> = Vec::new();
     let mut stored = Cards::default();
     let mut added = 0usize;
+    // Ids this save put in the Bin itself (its copy is the newest; M6 adds no second one).
+    let mut sent_binned: Vec<u64> = Vec::new();
     for card in &disk {
         stored.add(card, String::new());
         if live.find(card, true).is_none() {
@@ -245,7 +263,12 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
         // Review L1: a card deleted for good (by its owner or after 30 days) can't be put back in
         // the Bin by a tab that still shows it there.
         // Review M1 (2f): a card that is live on the stored board was never deleted for good.
-        if stored.find(&card, false).is_some() || (was.find(&card, false).is_none() && is_gone(&gone, &card)) {
+        // Review Medium (2f re-review): when the card is live on the stored board, the Bin copy must
+        // be the SAME card (id and content);
+        // an edited live card binned next to an old Bin copy of it (the N1 state) keeps its edit.
+        // A Bin copy changed by a tab (no live card with that id) still can't rewrite the entry.
+        let live_before = was.find(&card, false).is_some();
+        if stored.find(&card, true).is_some() || (!live_before && (stored.find(&card, false).is_some() || is_gone(&gone, &card))) {
             continue;
         }
         let from = was.find(&card, false).cloned();
@@ -263,9 +286,39 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
                 None => obj.remove(k),
             };
         }
+        if uid(&card) != 0 {
+            sent_binned.push(uid(&card));
+        }
         stored.add(&card, String::new());
         bin.push(card);
         added += 1;
+    }
+    // Review M6: a card the stored board holds that this save leaves out (not on the board, not
+    // sent in the Bin) goes to the Bin with the server's time and the caller; a save never deletes
+    // a card for good. A card from before ids still on the board under its number (an edit) stays.
+    let live_numbers: Vec<u64> = on_board(&Value::Object(sent.clone())).into_iter().filter_map(|(c, _)| number(c)).collect();
+    for (card, place) in on_board(&old) {
+        let legacy_edit = uid(card) == 0 && number(card).is_some_and(|n| live_numbers.contains(&n));
+        let sent_it = uid(card) != 0 && sent_binned.contains(&uid(card));
+        if !is_card(card) || live.find(card, false).is_some() || legacy_edit || sent_it || stored.find(card, true).is_some() {
+            continue;
+        }
+        let mut card = card.clone();
+        card["binned"] = json!(now);
+        card["deleted_by"] = json!(who);
+        card["deleted_by_id"] = json!(who_id);
+        card["from"] = json!(place);
+        stored.add(&card, String::new());
+        bin.push(card);
+        added += 1;
+    }
+    // Review round 3 (2g): every Bin row without a valid server time (made by a client, from
+    // before stamps, or edited by hand) is stamped now, in this same write, so after any saved
+    // write no stored Bin row is unstamped and no tab has to read the board back to learn it.
+    for card in &mut bin {
+        if card.get("binned").and_then(Value::as_str).and_then(crate::notes::stamp_secs).is_none() {
+            card["binned"] = json!(now);
+        }
     }
     // Review N3: only cards this save adds count against the cap, so a stored Bin already at or
     // over it never blocks a save that adds nothing.
@@ -316,6 +369,29 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
 }
 
 /// Every card on a board (columns, then archive), to change in place.
+/// Review round 3 (2g): what a board save answers about the stored Bin, so the tab takes the
+/// server's stamps from the save itself (no read back): each row's id, time and who, plus number
+/// and title for rows from before ids, and the ids deleted for good.
+pub fn stamps(stored: &[u8]) -> Value {
+    let board: Value = serde_json::from_slice(stored).unwrap_or(Value::Null);
+    let bin: Vec<Value> = board
+        .get("bin")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|c| is_card(c))
+        .map(|c| {
+            let mut s = json!({"uid": uid(c), "binned": c["binned"], "deleted_by": c["deleted_by"]});
+            if uid(c) == 0 {
+                s["number"] = c["number"].clone();
+                s["title"] = c["title"].clone();
+            }
+            s
+        })
+        .collect();
+    json!({"bin": bin, "gone": gone_list(&board)})
+}
+
 fn cards_mut(board: &mut Value) -> Vec<&mut Value> {
     let mut out: Vec<&mut Value> = Vec::new();
     let Some(o) = board.as_object_mut() else { return out };
@@ -355,7 +431,21 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, w
         return Err((503, "The board couldn't be read, so nothing was changed. Try again."));
     };
     let gone = gone_list(&Value::Object(board.clone()));
-    let in_bin = board.get("bin").and_then(Value::as_array).and_then(|b| b.iter().position(|c| id != 0 && uid(c) == id && is_card(c)));
+    // Review Medium (2f re-review): two Bin copies can share an id (an old copy and a later edit);
+    // the `binned` time the client names picks which one, else the first.
+    let in_bin = board.get("bin").and_then(Value::as_array).and_then(|b| {
+        let hit = |c: &Value| id != 0 && uid(c) == id && is_card(c);
+        // Review M2 (2g): Delete forever never falls back to another copy than the one named.
+        // Review M2b (2g): restore and forget without a binned time pick nothing (409 below);
+        // a copy is never picked by its place in the list.
+        match seen {
+            Some(s) => {
+                b.iter().position(|c| hit(c) && c["binned"].as_str() == Some(s)).or_else(|| (what == "bin").then(|| b.iter().position(hit)).flatten())
+            }
+            None if what == "bin" => b.iter().position(hit),
+            None => None,
+        }
+    });
     let mut v = Value::Object(std::mem::take(&mut board));
     let on = id != 0 && cards_mut(&mut v).iter().any(|c| uid(c) == id);
     let Value::Object(b) = v else { unreachable!() };
@@ -411,6 +501,10 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, w
             card
         }
         "restore" | "forget" => {
+            let named_other = board.get("bin").and_then(Value::as_array).is_some_and(|b| b.iter().any(|c| id != 0 && uid(c) == id && is_card(c)));
+            if in_bin.is_none() && named_other {
+                return Err((409, "That card was deleted again since. Nothing has been changed."));
+            }
             let Some(i) = in_bin else { return Err(why_not(on)) };
             if what == "restore" && seen.is_some_and(|s| board["bin"][i]["binned"].as_str() != Some(s)) {
                 return Err((409, "That card was deleted again since. Nothing has been changed."));
@@ -618,6 +712,21 @@ mod tests {
     }
 
     /// A save that changes nothing about the Bin is stored exactly as sent.
+    /// Review round 3 (2g), sequence (b): a Bin row stored without a valid time (from before
+    /// stamps, or edited by hand) is stamped by the first save, in the same write, and the save
+    /// answer carries the stamps (no read back).
+    #[test]
+    fn every_save_stamps_every_unstamped_bin_row() {
+        let old = json!({"columns": [{"name": "A", "cards": [c(1, "a")]}], "bin": [c(0, "legacy"), with(c(3, "typo"), json!({"binned": "yesterday"})), with(c(4, "ok"), json!({"binned": "2026-12-01T00:00:00Z"}))]});
+        let new = json!({"columns": [{"name": "A", "cards": [c(1, "a edited")]}]});
+        let got = keep(old, new);
+        let times: Vec<&str> = got["bin"].as_array().unwrap().iter().map(|c| c["binned"].as_str().unwrap_or("")).collect();
+        assert_eq!(times, [NOW, NOW, "2026-12-01T00:00:00Z"], "no stored Bin row is unstamped after a save");
+        let answer = stamps(&serde_json::to_vec(&got).unwrap());
+        assert_eq!(answer["bin"][0]["binned"], json!(NOW));
+        assert_eq!(answer["bin"][0]["title"], json!("legacy"));
+    }
+
     #[test]
     fn a_save_with_no_bin_change_is_stored_as_sent() {
         let old = json!({"columns": [], "bin": [gone()]});
@@ -758,13 +867,13 @@ mod tests {
     fn restore_puts_it_first_when_its_column_is_gone_and_never_makes_two_cards_with_one_id() {
         let binned = with(c(2, "b"), json!({"number": 2, "binned": NOW, "deleted_by": "ann", "from": "Gone"}));
         let board = json!({"columns": [{"name": "First", "limit": null, "cards": []}], "last_number": 2, "bin": [binned.clone()]});
-        let (out, card) = item_op(&serde_json::to_vec(&board).unwrap(), "restore", 2, None, NOW, "ann", "u1").unwrap();
+        let (out, card) = item_op(&serde_json::to_vec(&board).unwrap(), "restore", 2, Some(NOW), NOW, "ann", "u1").unwrap();
         let got: Value = serde_json::from_slice(&out.unwrap()).unwrap();
         assert_eq!(got["columns"][0]["cards"], json!([card]));
         assert_eq!(card["title"], "b");
         assert!(card.get("binned").is_none() && got.get("bin").is_none());
         let twin = json!({"columns": [{"name": "First", "limit": null, "cards": [with(c(2, "b edited"), json!({"number": 2}))]}], "last_number": 2, "bin": [binned]});
-        let (out, card) = item_op(&serde_json::to_vec(&twin).unwrap(), "restore", 2, None, NOW, "ann", "u1").unwrap();
+        let (out, card) = item_op(&serde_json::to_vec(&twin).unwrap(), "restore", 2, Some(NOW), NOW, "ann", "u1").unwrap();
         let got: Value = serde_json::from_slice(&out.unwrap()).unwrap();
         let live = got["columns"][0]["cards"].as_array().unwrap();
         assert_eq!(live.len(), 2);
@@ -779,12 +888,68 @@ mod tests {
         let old_copy = with(c(5, "e"), json!({"number": 5, "binned": NOW, "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}));
         let live = with(c(5, "e edited"), json!({"number": 5}));
         let board = json!({"columns": [{"name": "A", "limit": null, "cards": [live.clone()]}], "last_number": 5, "bin": [old_copy]});
-        let (out, _) = item_op(&serde_json::to_vec(&board).unwrap(), "forget", 5, None, NOW, "ann", "u1").unwrap();
+        let (out, _) = item_op(&serde_json::to_vec(&board).unwrap(), "forget", 5, Some(NOW), NOW, "ann", "u1").unwrap();
         let stored: Value = serde_json::from_slice(&out.unwrap()).unwrap();
         let save = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "last_number": 5, "bin": [live]});
         let got = keep(stored, save);
         let titles: Vec<&str> = got["bin"].as_array().into_iter().flatten().filter_map(|c| c["title"].as_str()).collect();
         assert_eq!(titles, ["e edited"], "the live card deleted after the forget is in the Bin: {got}");
+    }
+
+    /// Review M6 (2g): a save that leaves a card out (not on the board, not in the sent Bin) puts it
+    /// in the Bin with the server's time, the caller and its column; never deletes it for good.
+    #[test]
+    fn a_save_that_leaves_a_card_out_puts_it_in_the_bin() {
+        let old = json!({"columns": [{"name": "A", "limit": null, "cards": [c(1, "keep"), c(2, "left out")]}], "archive": [c(3, "old")]});
+        let save = json!({"columns": [{"name": "A", "limit": null, "cards": [c(1, "keep")]}]});
+        let got = keep(old, save);
+        let bin: Vec<(&str, &str, &str, &str)> = got["bin"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                (
+                    c["title"].as_str().unwrap_or(""),
+                    c["from"].as_str().unwrap_or(""),
+                    c["binned"].as_str().unwrap_or(""),
+                    c["deleted_by"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
+        assert_eq!(bin, [("left out", "A", NOW, "ben"), ("old", "archive", NOW, "ben")], "left out = in the Bin, never gone: {got}");
+    }
+
+    /// Review M6 (2g): a card from before ids edited in place (same number, new text) is not binned.
+    #[test]
+    fn an_edited_card_from_before_ids_is_not_binned() {
+        let card = |t: &str| json!({"title": t, "description": "", "label": "", "due": "", "checklist": [], "number": 4});
+        let got = keep(
+            json!({"columns": [{"name": "A", "limit": null, "cards": [card("a")]}]}),
+            json!({"columns": [{"name": "A", "limit": null, "cards": [card("a edited")]}]}),
+        );
+        assert!(got.get("bin").is_none_or(|b| b.as_array().is_some_and(Vec::is_empty)), "{got}");
+    }
+
+    /// Review Medium (2f re-review): in the N1 state (live card 5 plus an old Bin copy of 5), a tab
+    /// that edits card 5 and deletes it sends its newest text in the Bin: that edit is kept.
+    #[test]
+    fn binning_the_edited_live_card_in_the_n1_state_keeps_the_edit() {
+        let old_copy = with(c(5, "e"), json!({"number": 5, "binned": NOW, "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}));
+        let stored = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(5, "e v2"), json!({"number": 5}))]}], "last_number": 5, "bin": [old_copy.clone()]});
+        let save = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "last_number": 5, "bin": [old_copy, with(c(5, "e v3"), json!({"number": 5}))]});
+        let got = keep(stored, save);
+        let titles: Vec<&str> = got["bin"].as_array().into_iter().flatten().filter_map(|c| c["title"].as_str()).collect();
+        assert_eq!(titles, ["e", "e v3"], "the edit is kept, once: {got}");
+    }
+
+    /// Review Medium: with two Bin copies of card 5, the `binned` time the client names picks one.
+    #[test]
+    fn a_restore_picks_the_bin_copy_by_its_binned_time() {
+        let a = with(c(5, "e"), json!({"binned": "2026-01-01T00:00:00Z", "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}));
+        let b = with(c(5, "e v3"), json!({"binned": NOW, "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}));
+        let board = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "bin": [a, b]});
+        let (_, card) = item_op(&serde_json::to_vec(&board).unwrap(), "restore", 5, Some(NOW), NOW, "ann", "u1").unwrap();
+        assert_eq!(card["title"], "e v3");
     }
 
     /// Review L1 (2f): a `gone` list sent by a tab is ignored; with none stored the field goes, and
@@ -810,5 +975,30 @@ mod tests {
         let new = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": u64::MAX})), with(c(2, "b"), json!({"number": 1}))]}], "numbering": true, "last_number": u64::MAX});
         let got = keep(max, new);
         assert_eq!(got["columns"][0]["cards"][1]["number"].as_u64(), Some(u64::MAX));
+    }
+
+    /// Review M1 (2g): a save that holds two live cards with one id is refused with a 409 (the tab
+    /// merges and retries); a board already stored that way can still be saved.
+    #[test]
+    fn a_save_with_two_live_cards_sharing_an_id_is_refused() {
+        let stored = json!({"columns": [{"name": "A", "limit": null, "cards": [c(5, "e v2")]}]});
+        let save = json!({"columns": [{"name": "A", "limit": null, "cards": [c(5, "e v2"), c(5, "e")]}]});
+        assert_eq!(
+            run(&stored, &save).map(|_| ()),
+            Err((409, "That board changed since. Reload the board and try again.")),
+            "two live cards with id 5"
+        );
+        let twice = json!({"columns": [{"name": "A", "limit": null, "cards": [c(5, "a"), c(5, "b")]}]});
+        assert!(run(&twice, &twice).is_ok(), "a board stored with the twins is not made worse");
+    }
+
+    /// Review M2 (2g): Delete forever with a binned time that matches no Bin copy answers 409 and
+    /// deletes nothing (never the first copy instead).
+    #[test]
+    fn forget_with_a_stale_binned_time_deletes_nothing() {
+        let t2 = with(c(5, "e v3"), json!({"binned": NOW, "deleted_by": "ben", "deleted_by_id": "u2", "from": "A"}));
+        let board = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "bin": [t2]});
+        let got = item_op(&serde_json::to_vec(&board).unwrap(), "forget", 5, Some("2026-01-01T00:00:00Z"), NOW, "ann", "u1");
+        assert_eq!(got.map(|_| ()), Err((409, "That card was deleted again since. Nothing has been changed.")), "stale forget must delete nothing");
     }
 }
