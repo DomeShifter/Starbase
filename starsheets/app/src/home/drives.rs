@@ -307,6 +307,7 @@ impl Home {
             "drives": self.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })).collect::<Vec<_>>()),
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
+            "move_in": self.drive_move_state(),
         })
     }
 }

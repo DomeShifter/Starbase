@@ -180,6 +180,14 @@ impl Home {
             self.open_move_to(ui.ctx(), item, targets.clone(), true);
             ui.close();
         }
+        // An Editor or Viewer of a drive can't move things out of it (D8): greyed, with the reason.
+        if let Some(why) = self.move_out_reason(&targets) {
+            row(ui, "drive_file_move", "Move out of the drive", "", false);
+            ui.horizontal(|ui| {
+                ui.add_space(17.0);
+                house::note(ui, why);
+            });
+        }
         if row(ui, "content_copy", "Copy to…", "", !is_space) {
             self.open_move_to(ui.ctx(), item, targets.clone(), false);
             ui.close();
@@ -390,7 +398,12 @@ impl Home {
         if items.is_empty() {
             return;
         }
-        if cut && self.accounts {
+        if cut && self.leaves_drive_unallowed(&items, &folder) {
+            // Only a Manager moves things out of a drive (D8); the server refuses too.
+            self.error = self.move_out_reason(&items).map(str::to_string);
+            return;
+        }
+        if cut && self.accounts && drive_id_of(&folder).is_none() {
             let to_owner = self.owner_of(&folder);
             let owner_of = |i: &Item| match i {
                 Item::File(id) => self.file(id).map(|f| f.owner.clone()).unwrap_or_default(),
@@ -405,6 +418,15 @@ impl Home {
     }
 
     pub(super) fn really_send(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str, cut: bool) {
+        // Into a drive: the question about who gains and who loses access comes first (D8).
+        if cut && self.start_drive_move(ctx, &items, folder) {
+            return;
+        }
+        self.send_unchecked(ctx, items, folder, cut);
+    }
+
+    /// The move or copy itself, after every question has been answered.
+    pub(super) fn send_unchecked(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str, cut: bool) {
         if cut {
             return self.move_items(ctx, items, folder);
         }
@@ -496,7 +518,7 @@ impl Home {
             Item::File(id) => self.file(id).map(|f| f.folder.clone()).unwrap_or_default(),
             Item::Folder(p) => parent_of(p).to_string(),
         };
-        let places: Vec<Place> = self.move_places().into_iter().map(|(id, label)| Place { id, label }).collect();
+        let places: Vec<Place> = self.move_places_for(&items).into_iter().map(|(id, label)| Place { id, label }).collect();
         let label = if items.len() == 1 {
             match &items[0] {
                 Item::Folder(f) => format!("\u{201c}{}\u{201d}", name_of(f)),
@@ -538,6 +560,18 @@ impl Home {
         let everyone =
             self.folders.iter().filter(|f| self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty());
         places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
+    }
+
+    /// The places Move to… offers for these items: the drives I can add to as well, but for
+    /// things in a drive I am not a Manager of, only that drive (no way out, D8).
+    pub(super) fn move_places_for(&self, items: &[Item]) -> Vec<(String, String)> {
+        let drives = || self.drives.iter().flatten().filter(|d| d.editor_or_more());
+        if let Some(d) = items.iter().find_map(|i| self.item_drive(i)).filter(|d| !d.manager()) {
+            return vec![(format!("+{}", d.id), d.name.clone())];
+        }
+        let mut v = self.move_places();
+        v.extend(drives().map(|d| (format!("+{}", d.id), d.name.clone())));
+        v
     }
 
     /// The folders inside `full` for the New popup's Save in picker (card 293), and why `full`
