@@ -46,7 +46,7 @@ impl Home {
             ui.horizontal(|ui| {
                 house::note(ui, drives::DRIVE_BIN_LINE);
                 if !may_purge {
-                    let r = ui.label(RichText::new(drives::DRIVE_BIN_MANAGER_ONLY).color(theme::text_dim()).size(12.0));
+                    let r = ui.label(RichText::new(drives::DRIVE_BIN_MANAGER_ONLY).color(theme::text_dim()).size(house::NOTE));
                     house::target(ui.ctx(), "bin:manager-only", r.rect);
                 }
             });

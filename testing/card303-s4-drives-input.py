@@ -92,6 +92,11 @@ def main():
         # Viewer: New and Bin greyed with reasons, never hidden
         u, pw = users["bobk"]; c, p = open_as(s, u, pw, False); side(p, "viewer", "Viewer")
         open_drive(p)
+        hd = (home(p).get("tree") or {}).get("head") or {}
+        tg0 = targets(p)
+        check("drive:share" not in tg0 and "drive:head:chip" not in tg0 and "drive:head:note" not in tg0 and hd.get("share") is None
+              and "owner" not in str(hd.get("count")) and hd.get("note") is None, "viewer: drive page has no Share and no owner line", hd)
+        check("drive:bar:members-button" in tg0 and "drive:bar:role" in tg0, "viewer: Members button and the role bar are there", None)
         sh = drives(p).get("shown") or {}
         check(sh.get("name") == D and sh.get("role") == "Viewer", "viewer: clicking the drive opens it, role Viewer", sh)
         tg = targets(p)
@@ -105,6 +110,9 @@ def main():
             time.sleep(1.5); tg = targets(p)
             check("bin:restore:old.txt" in tg and "bin:purge:old.txt" in tg, "editor: Restore and greyed Delete forever drawn", sorted(k for k in tg if k.startswith("bin:"))[:8])
             check(drives(p).get("bin_purge") is False, "editor: may not delete for good", drives(p))
+            hd = (home(p).get("tree") or {}).get("head") or {}
+            check(hd.get("action_reason") == "Only a Manager can delete forever", "editor: Empty bin greyed with its reason", hd.get("action_reason"))
+            check(bool(targets(p).get("drive:head:action")), "editor: Empty bin button drawn (greyed), not hidden", None)
             snap(s, p, f"c303-{b}-editor-bin", "dark")
         c.close()
         # Manager: all three; then New shared drive from the Shared drives page
@@ -113,8 +121,20 @@ def main():
         if click(p, "drive:bar:bin"):
             time.sleep(1.5); check(drives(p).get("bin_purge") is True, "manager: may delete for good", drives(p))
             snap(s, p, f"c303-{b}-manager-bin", "light")
+        # Stale Empty-bin dialog: open it in the drive's Bin, leave for My bin; it must be gone and the drive's bin untouched.
+        if click(p, "bin:empty"):
+            check(home(p).get("bin_confirm") == "all", "manager: Empty bin asks first in the drive's Bin", home(p).get("bin_confirm"))
+            click(p, "drive:tree:row:bin"); time.sleep(1.5)
+            check(home(p).get("bin_confirm") is None, "stale Empty-bin dialog is closed after leaving the drive's Bin", home(p).get("bin_confirm"))
+            r = own.request.get(s.base + f"/api/bin?drive={did}")
+            check(r.status == 200 and "old.txt" in r.text(), "stale dialog never emptied the drive's bin (old.txt still there)", r.text()[:120])
         N = s.unique("c303-new")
-        if click(p, "drive:tree:row:h:drives") and click(p, "drive:drives:new"):
+        if click(p, "drive:tree:row:h:drives"):
+            if click(p, "drive:menu:new"):
+                check("New shared drive" in targets(p), "manager: New menu has New shared drive", None)
+                p.keyboard.press("Escape"); time.sleep(0.5)
+        if click(p, "drive:drives:new"):
+            check(all(f"drive:drives:col:{c}" in targets(p) for c in ("Name", "Your role", "Members")), "drives table has the columns Name, Your role, Members", None)
             p.keyboard.type(N); time.sleep(0.5); snap(s, p, f"c303-{b}-create", "light")
             click(p, "Create")
             sh = wait(lambda: (lambda x: x if x.get("name") == N else None)(drives(p).get("shown") or {}), 30) or {}

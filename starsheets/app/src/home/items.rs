@@ -550,15 +550,17 @@ impl Home {
         let mut left = Vec::new();
         let mut snap = serde_json::json!({});
         let (mut note, mut reason, mut share_top) = (None, None, None);
+        // A shared drive is not a personal folder: no owner line and no Share (card 303).
+        let in_drive = matches!(self.view, Some(View::Drive(..)));
         if let Some(top) = top.as_ref() {
             let (access, load) = self.shown_state();
             if load != Load::Failed {
                 let (here, all) = self.scope_counts(top);
                 let why = crate::foldertree::share_blocked(access, load);
-                let owner = (access == Access::CanView).then(|| self.folder_owner(top));
+                let owner = (access == Access::CanView && !in_drive).then(|| self.folder_owner(top));
                 let subfolders = self.has_subfolders(top);
                 let on = subfolders && self.scope() == crate::foldertree::Scope::WithSubfolders;
-                if self.accounts {
+                if self.accounts && !in_drive {
                     left.push(HeadItem::Share { access: access.chip_word(), access_icon: icon(access.icon()), can: why.is_none() });
                     share_top = Some(top.clone());
                 }
@@ -584,7 +586,7 @@ impl Home {
                     "chip": access.chip_word(),
                     "count": full,
                     "switch": {"on": on, "enabled": subfolders, "subfolders": subfolders},
-                    "share": self.accounts.then_some(why.is_none()),
+                    "share": (self.accounts && !in_drive).then_some(why.is_none()),
                 });
                 left.push(HeadItem::Count { full, short, longest });
                 note = owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref()));
@@ -607,7 +609,10 @@ impl Home {
             let meta = house::bin_meta(self.bin.len());
             snap = serde_json::json!({ "count": meta });
             left.push(HeadItem::Count { full: meta.clone(), short: meta.clone(), longest: meta });
-            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && self.bin_purge_allowed() });
+            let may = self.bin_purge_allowed();
+            let tip = (!may).then(|| drives::DRIVE_BIN_MANAGER_ONLY.to_string());
+            snap["action_reason"] = serde_json::json!(tip);
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && may, tip });
         } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::DriveBin(_) | View::Drives | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
             let (fo, fi) = self.contents();

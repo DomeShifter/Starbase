@@ -204,3 +204,38 @@ fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
     assert_eq!(names, ["Team plans"], "the drives section has its drive");
     assert_eq!(d.home().drives.as_ref().unwrap()[0].role, "owner", "the server's `manager` is read as the app's owner");
 }
+
+fn main_page(mut home: Home, view: View) -> egui_kittest::Harness<'static, Home> {
+    home.view = Some(view);
+    home.bin = vec![BinRow { name: "trip.pdf".into(), original: "+ks03/Trips/trip.pdf".into(), deleted: 0, folder: false }];
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.main_ui(ui), home);
+    h.run_steps(4);
+    h
+}
+
+/// A drive's page is not a personal folder: no owner line, no Share, a Members button, and the
+/// role bar says what I am. (A Viewer's folder used to read "owner (removed account)" + Share.)
+#[test]
+fn kittest_card303_drive_page_has_members_not_share_or_owner() {
+    for (id, role_line) in [("al02", "You're a Viewer"), ("ks03", "You're an Editor"), ("tp01", "You're a Manager")] {
+        let h = main_page(with_drives(), View::Drive(id.into(), format!("+{id}")));
+        assert!(h.query_by_label("Share").is_none(), "{id}: a drive page has no Share");
+        assert!(house::targets(&h.ctx).get("drive:share").is_none(), "{id}: no Share pill drawn");
+        assert!(h.query_by_label_contains("owner").is_none(), "{id}: no owner line");
+        assert!(h.query_by_label("Members").is_some(), "{id}: Members button");
+        assert!(h.query_by_label(role_line).is_some(), "{id}: role bar says {role_line}");
+    }
+}
+
+/// An Editor's Empty bin (top of the page) is drawn greyed with its reason; a Manager's is live.
+#[test]
+fn kittest_card303_editor_empty_bin_is_disabled_with_its_reason() {
+    let h = main_page(with_drives(), View::DriveBin("ks03".into()));
+    let empty = h.get_by_label("Empty bin");
+    assert!(empty.accesskit_node().is_disabled(), "an Editor's Empty bin is greyed");
+    assert_eq!(h.state().head_shown["action_reason"], DRIVE_BIN_MANAGER_ONLY, "its reason is on the button");
+    assert_eq!(DRIVE_BIN_MANAGER_ONLY, "Only a Manager can delete forever");
+    assert!(h.query_by_label(DRIVE_BIN_MANAGER_ONLY).is_some(), "the reason shows on the page");
+    let m = main_page(with_drives(), View::DriveBin("tp01".into()));
+    assert!(!m.get_by_label("Empty bin").accesskit_node().is_disabled(), "a Manager's Empty bin is live");
+}

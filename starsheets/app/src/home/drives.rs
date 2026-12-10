@@ -35,7 +35,7 @@ pub(super) const DRIVE_VIEWER_NOTE: &str = "You can open and download files here
 /// Why a Viewer's Bin button is greyed (critic Minor: greyed with a reason, never hidden).
 pub(super) const DRIVE_BIN_VIEWER: &str = "Only Managers and Editors can open this drive's bin";
 /// Why an Editor's Delete forever and Empty bin are greyed.
-pub(super) const DRIVE_BIN_MANAGER_ONLY: &str = "Only a Manager can delete for good";
+pub(super) const DRIVE_BIN_MANAGER_ONLY: &str = "Only a Manager can delete forever";
 /// The top line of a drive's Bin page.
 pub(super) const DRIVE_BIN_LINE: &str = "Things in this drive's bin are deleted for good after 30 days. Managers and Editors can restore them.";
 
@@ -183,11 +183,16 @@ impl Home {
         let (c2, c3) = (w * 0.55, w * 0.78);
         let head = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::hover()).0;
         for (x, t) in [(0.0, "Name"), (c2, "Your role"), (c3, "Members")] {
+            house::target(
+                ui.ctx(),
+                &format!("drive:drives:col:{t}"),
+                egui::Rect::from_min_size(head.left_top() + egui::vec2(x, 0.0), egui::vec2(80.0, 24.0)),
+            );
             ui.painter().text(
                 head.left_center() + egui::vec2(x + 8.0, 0.0),
                 egui::Align2::LEFT_CENTER,
                 t,
-                egui::FontId::proportional(12.0),
+                egui::FontId::proportional(house::NOTE),
                 theme::text_dim(),
             );
         }
@@ -198,7 +203,7 @@ impl Home {
                     ui.painter().rect_filled(rect, 6, theme::hover());
                 }
                 let mid = rect.left_center();
-                let font = egui::FontId::proportional(14.0);
+                let font = egui::FontId::proportional(house::BODY);
                 ui.painter().text(mid + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &d.name, font.clone(), theme::text());
                 ui.painter().text(mid + egui::vec2(c2 + 8.0, 0.0), egui::Align2::LEFT_CENTER, role_label(&d.role), font.clone(), theme::text_dim());
                 ui.painter().text(mid + egui::vec2(c3 + 8.0, 0.0), egui::Align2::LEFT_CENTER, members_words(d.members), font, theme::text_dim());
@@ -221,7 +226,7 @@ impl Home {
             ui.add_space(house::S);
             house::note(ui, "You'll be its Manager. You can add people next.");
             if let Some(e) = &self.new_drive_err {
-                ui.label(RichText::new(e).color(house::ERROR).size(12.0));
+                ui.label(RichText::new(e).color(house::ERROR).size(house::NOTE));
             }
             ui.add_space(house::M);
             match house::actions_gated(ui, &["Cancel", "Create"], !name.trim().is_empty()) {
@@ -288,7 +293,7 @@ impl Home {
             });
         });
         if !d.editor_or_more() {
-            let r = ui.label(RichText::new(DRIVE_VIEWER_NOTE).color(theme::text_dim()).size(12.0));
+            let r = ui.label(RichText::new(DRIVE_VIEWER_NOTE).color(theme::text_dim()).size(house::NOTE));
             house::target(ui.ctx(), "drive:bar:viewer-note", r.rect);
         }
         ui.add_space(house::S);
