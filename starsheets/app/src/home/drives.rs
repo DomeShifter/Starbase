@@ -480,7 +480,7 @@ impl Home {
         }
     }
 
-    fn drive_members_ui(&mut self, ctx: &egui::Context) {
+    pub(super) fn drive_members_ui(&mut self, ctx: &egui::Context) {
         let Some(m) = self.drive_members.as_mut() else { return };
         let mut save = None;
         let mut close = false;
@@ -554,7 +554,7 @@ impl Home {
     }
 
     /// The Leave / Delete windows. Enter never confirms: only a click on the button does.
-    fn drive_ask_ui(&mut self, ctx: &egui::Context) {
+    pub(super) fn drive_ask_ui(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.drive_ask.as_ref() else { return };
         if ask.waiting {
             return;
@@ -667,5 +667,21 @@ impl DriveMembers {
         let list: Vec<Json> =
             names.iter().filter(|u| d.ticked(u)).filter_map(|u| d.shown_role(u).map(|r| serde_json::json!([u, Kind::Drive.word(Some(r))]))).collect();
         serde_json::json!({ "members": list, "version": detail["version"] })
+    }
+}
+
+impl DriveAsk {
+    pub(super) fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+}
+
+#[cfg(test)]
+impl Home {
+    pub(super) fn drive_members_ui_for_test(&mut self, ctx: &egui::Context) {
+        self.drive_members_ui(ctx);
+    }
+    pub(super) fn drive_ask_ui_for_test(&mut self, ctx: &egui::Context) {
+        self.drive_ask_ui(ctx);
     }
 }
