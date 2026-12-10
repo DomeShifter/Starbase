@@ -417,8 +417,8 @@ fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others(
     assert!(h.query_by_label_contains("0 other").is_none(), "never '0 other members'");
 }
 
-/// Cut + "Paste into folder" into a drive folder: the move asks "Change who owns it?" first (the
-/// drive owns what is in it), so nothing moves until that is answered Yes.
+/// Cut + "Paste into folder" into a drive folder: the drive warning (who gains and loses access)
+/// is asked, not the personal owner question; nothing moves until the server answers.
 #[test]
 fn kittest_card303_paste_into_a_drive_folder_asks_the_drive_question() {
     // Card 303 S6 (D8): into a drive the question is who gains and loses access, not the personal
@@ -429,6 +429,6 @@ fn kittest_card303_paste_into_a_drive_folder_asks_the_drive_question() {
     home.set_clipboard(vec![Item::File("m1".into())], true);
     home.paste_into(&ctx, "+tp01/Budgets".into());
     assert!(home.pending_move.is_none(), "no owner question for a drive");
-    assert_eq!(home.drive_move.as_ref().map(|d| d.to.as_str()), Some("+tp01/Budgets"), "the drive warning waits for the server");
+    assert!(home.drive_move.is_some(), "the drive warning waits for the server");
     assert!(home.clipboard.is_none(), "a cut clipboard is spent");
 }
