@@ -213,6 +213,8 @@ pub fn unlock(store: &Store, token: &str, password: &str) -> Reply {
     let Some(_) = store.path_of(id).ok().flatten().filter(|rel| {
         (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
             && !crate::photos::locked::is_locked(store, id)
+            // Card 303 1b: no link opens anything inside a shared drive (an old one included).
+            && !crate::sharing::in_a_drive(store, rel)
     }) else {
         return page(404, "File not found", "<p>That file is gone.</p>");
     };
@@ -267,6 +269,8 @@ pub fn serve(store: &Store, token: &str, what: &str, grant: &str) -> Reply {
     let Some(rel) = store.path_of(id).ok().flatten().filter(|rel| {
         (!crate::mounts::private_path(rel) || (store.spaces && crate::mounts::live_for_owner(store, rel)))
             && !crate::photos::locked::is_locked(store, id)
+            // Card 303 1b: no link opens anything inside a shared drive (an old one included).
+            && !crate::sharing::in_a_drive(store, rel)
     }) else {
         return page(404, "File not found", "<p>That file is gone.</p>");
     };

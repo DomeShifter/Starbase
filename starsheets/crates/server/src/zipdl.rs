@@ -74,6 +74,8 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
     };
     for id in ids {
         let role = acc.file_role(id);
+        // Card 303 sweep: a drive file one is not in is left out of `acc` (see `Access::build`), so
+        // it is answered exactly as a made-up id (review 7: no raw `path_of` of a request id here).
         if role < sharing::Role::View {
             return Err(error(403, "You don't have access to that."));
         }
@@ -91,7 +93,12 @@ fn plan(app: &crate::App, me: Option<&auth::User>, ids: &[String], folders: &[St
             return Err(error(404, "no such folder"));
         }
         if acc.folder_role(&f) < sharing::Role::View {
-            return Err(error(403, "You don't have access to that."));
+            // Review 7 (Low): a drive one is not in answers as one that does not exist.
+            return Err(if sharing::in_a_drive(&app.store, &f) {
+                error(404, "no such folder")
+            } else {
+                error(403, "You don't have access to that.")
+            });
         }
         let top = unique(&mut taken, &store::base_of(&f));
         let prefix = format!("{f}/");
