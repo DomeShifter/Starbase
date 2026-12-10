@@ -37,6 +37,7 @@ pub enum Net {
     #[cfg(any(test, target_arch = "wasm32"))]
     Place(String),
     List,
+    /// `from`: the file's own path (folder/name), which the server checks it is still at.
     Move {
         id: String,
         to: String,
@@ -196,7 +197,7 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
                 .find(|(id, _)| *id == folder)
                 .map(|(_, l)| l.clone())
                 .unwrap_or_else(|| folder.rsplit('/').next().unwrap_or("").to_string());
-            s.undo = Some(Undo { id: s.id.clone(), now: folder.clone(), was, name: old_name });
+            s.undo = Some(Undo { id: s.id.clone(), now: path_of(&folder, &name), was, name: old_name });
             s.say = Some(format!("Moved to {label}"));
             s.name = name;
             s.folder = folder;
@@ -247,7 +248,9 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
                 Some(MoveEvent::NewFolder { parent }) => s.queue.push(Net::NewFolder(parent)),
                 Some(MoveEvent::Use { to, .. }) => {
                     s.sent = Some((s.name.clone(), s.folder.clone()));
-                    s.queue.push(Net::Move { id: s.id.clone(), to, from: s.folder.clone() });
+                    // The server's `from` check wants the file's path, not its folder: a folder
+                    // there made every move fail with 409 (found by the browser run).
+                    s.queue.push(Net::Move { id: s.id.clone(), to, from: path_of(&s.folder, &s.name) });
                     return;
                 }
                 Some(MoveEvent::Cancel) => return,
@@ -255,6 +258,11 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
             }
             s.flow = Some(flow);
         });
+    }
+    // A request queued by this frame's click is sent by the next frame: ask for it, or the web
+    // app sits idle until the mouse moves again.
+    if with(|s| !s.queue.is_empty()) {
+        ctx.request_repaint();
     }
     if let Some(text) = with(|s| s.say.take()) {
         let undo = with(|s| s.undo.is_some()).then_some("Undo").filter(|_| text.starts_with("Moved to"));
@@ -267,6 +275,11 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
             }
         });
     }
+}
+
+/// A file's path from its folder and name, as the server's `?from=` check reads it.
+fn path_of(folder: &str, name: &str) -> String {
+    if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") }
 }
 
 /// For the test hook: what the icon and the dialog show now.
@@ -490,7 +503,7 @@ mod tests {
         press(&mut h, target(&t, "sheets:move:row:Home").center());
         h.run();
         press(&mut h, target(&t, "sheets:move:main").center());
-        assert_eq!(take_requests(), vec![Net::Move { id: "f1".into(), to: "ada/Home".into(), from: "ada/Work/2026".into() }]);
+        assert_eq!(take_requests(), vec![Net::Move { id: "f1".into(), to: "ada/Home".into(), from: "ada/Work/2026/Budget.xlsx".into() }]);
         apply(&h.ctx, Reply::Moved(Ok(("Budget.xlsx".into(), "ada/Home".into()))));
         h.run();
         assert!(h.query_by_label("Moved to Home").is_some(), "the toast says where");
@@ -498,8 +511,31 @@ mod tests {
         press(&mut h, target(&t, "snackbar:action").center());
         assert_eq!(
             take_requests(),
-            vec![Net::Undo { id: "f1".into(), to: "ada/Work/2026".into(), from: "ada/Home".into(), name: "Budget.xlsx".into() }]
+            vec![Net::Undo { id: "f1".into(), to: "ada/Work/2026".into(), from: "ada/Home/Budget.xlsx".into(), name: "Budget.xlsx".into() }]
         );
+    }
+
+    /// The browser run's order: pick a row, the folder list answers again (a refresh), then Move
+    /// here. The pick survives, the move is asked for at once (a repaint, so the web app sends it
+    /// without another mouse move), and `from` is the file's own path, which the server's
+    /// still-there check compares with (a folder there made the real move fail with 409).
+    #[test]
+    fn move_after_a_refresh_sends_the_files_own_path() {
+        let (mut h, t, _) = app(true);
+        open_with_file(&mut h);
+        press(&mut h, target(&t, "bar:place").center());
+        take_requests();
+        apply(&h.ctx, Reply::List(files()));
+        h.run();
+        press(&mut h, target(&t, "sheets:move:back").center());
+        h.run();
+        press(&mut h, target(&t, "sheets:move:row:Home").center());
+        h.run();
+        apply(&h.ctx, Reply::List(files()));
+        h.run();
+        press(&mut h, target(&t, "sheets:move:main").center());
+        let sent = take_requests();
+        assert_eq!(sent, vec![Net::Move { id: "f1".into(), to: "ada/Home".into(), from: "ada/Work/2026/Budget.xlsx".into() }]);
     }
 
     /// Done when 3: after a `Moved{folder}` (another tab, or ours) the hover shows the new place.

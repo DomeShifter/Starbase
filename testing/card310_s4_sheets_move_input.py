@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Last updated: 2026-12-10T05:00:00Z
+# Last updated: 2026-12-10T05:06:22Z
 """Card 310 slice 4: Sheets' folder icon (bar:place) opens the shared Move flow. Real input, Chromium and Firefox:
 make a folder C310S4 <browser> <time> (API, as ada); open a new blank sheet (api/new, as every other script does);
 smoke: click into the grid (A1 is not the active cell any more), type "hello" + Enter (cell holds it), wheel-scroll;
@@ -28,6 +28,7 @@ def run(browser, base):
         print(("PASS " if cond else "FAIL ") + f"{tag} {name} {'' if cond else detail}", flush=True)
 
     with Session(browser, base=base, outdir=os.environ.get("SBK_SHOTS", "shots"), theme="dark") as s:
+        s.pg.set_viewport_size({"width": 1280, "height": 800})  # side-by-sides with ~/.cache/mockups/310 at 1280
         api = lambda m, p, data=None: getattr(s.pg.request, m)(f"{s.base}/{p}", **({"data": data} if data is not None else {}))  # noqa: E731
         s.sign_in("ada")
         dest_name = f"C310S4 {browser} {int(time.time())}"
@@ -39,6 +40,7 @@ def run(browser, base):
         fid = place().get("id")
         folder_of = lambda: next((f["folder"] for f in api("get", "api/files").json()["files"] if f["id"] == fid), None)  # noqa: E731
         top = folder_of()
+        s.shot(f"{browser}-sbs-1280-rest")
 
         # Smoke: click into the grid, type, wheel.
         s.click_xy(300, 300)
@@ -56,16 +58,16 @@ def run(browser, base):
         s.click_text("bar:place")
         ok("the picker opens", s.wait_for(lambda: place().get("open"), secs=15), place())
         ok("Move here turns on once saved", s.wait_for(lambda: place().get("saving") is False, secs=15), place())
-        s.shot(f"{browser}-sheets-move-open")
+        s.shot(f"{browser}-sbs-1280-move")
         tg = lambda: snap("targets") or {}  # noqa: E731
         ok("the new folder is listed", s.wait_for(lambda: f"sheets:move:row:{dest_name}" in tg(), secs=10), [k for k in tg() if "move" in k][:12])
         s.click_text(f"sheets:move:row:{dest_name}")
         s.click_text("sheets:move:main")
         ok("moved into the folder", s.wait_for(lambda: folder_of() == dest, secs=15), (folder_of(), dest))
         ok("the hover text names it", s.wait_for(lambda: dest_name in (place().get("place") or ""), secs=15), place())
-        ok("the toast says Moved to", s.wait_for(lambda: "message:undo" in tg(), secs=8), list(tg())[:20])
-        s.shot(f"{browser}-sheets-moved")
-        s.click_text("message:undo")
+        ok("the toast says Moved to", s.wait_for(lambda: "snackbar:action" in tg(), secs=8), list(tg())[:20])
+        s.shot(f"{browser}-sbs-1280-toast")
+        s.click_text("snackbar:action")
         ok("Undo puts it back", s.wait_for(lambda: folder_of() == top, secs=15), (folder_of(), top))
         ok("the hover text is back", s.wait_for(lambda: dest_name not in (place().get("place") or ""), secs=15), place())
         print(f"SBK browser: {browser}", flush=True)
@@ -73,8 +75,9 @@ def run(browser, base):
 
 
 if __name__ == "__main__":
-    pos = [x for x in sys.argv[1:] if not x.startswith("--")]
-    wrong = run(pos[0] if pos else os.environ.get("SBK_BROWSER", "chromium"), os.environ.get("SBK_BASE"))
+    pos = [x for x in sys.argv[1:] if x and not x.startswith("--")]
+    # The kit may pass an empty browser argument: fall back, so names never read "C310S4  <time>".
+    wrong = run(pos[0] if pos else (os.environ.get("SBK_BROWSER") or "chromium"), os.environ.get("SBK_BASE"))
     if wrong:
         sys.exit("FAIL:\n" + "\n".join(wrong))
     print("PASS", flush=True)
