@@ -1,0 +1,1 @@
+- Testing only: the Photos preview timing script no longer polls the page while loading; it reads marks the page itself took and prints the median and 90th percentile over several runs (card 312).
