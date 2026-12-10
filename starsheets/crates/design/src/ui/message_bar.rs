@@ -327,6 +327,12 @@ pub fn show(ctx: &egui::Context, look: &Look) -> MessageBarOut {
     show_in(ctx, look, None)
 }
 
+/// [`show`] for the editors (Docs, Slides): the house bar colours of Sheets and Drive whatever the
+/// editor's own colour scheme is, so every app's "Made … Open" / "Undo" bar looks the same (card 293 S7).
+pub fn show_editor(ctx: &egui::Context) -> MessageBarOut {
+    show(ctx, &Look::LIGHT)
+}
+
 /// Like [`show`], anchored to `inside` (see [`message_bar_at`]).
 pub fn show_in(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBarOut {
     let pass = ctx.cumulative_pass_nr();
@@ -427,6 +433,48 @@ mod tests {
                 assert!((mid - width / 2.0).abs() < 1.0, "bottom-centre (E13): {width}");
             }
         }
+    }
+
+    /// Card 293 S7: the editors' bar ("Made … Open") has the house bar colours of Sheets and Drive,
+    /// never the light one the dark palette would give.
+    #[test]
+    fn editor_bar_always_has_the_house_bar_fill() {
+        let want = colours(&Look::LIGHT).0;
+        assert_ne!(want, colours(&Look::DARK).0, "the two palettes differ, so this test can tell");
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut Option<Rect>| {
+                let ctx = ui.ctx().clone();
+                if current(&ctx).is_none() {
+                    say(&ctx, "t", "Made \u{201c}Deck\u{201d}.", Some("Open"));
+                }
+                if let Some(b) = show_editor(&ctx).bar {
+                    *st = Some(b);
+                }
+            },
+            None,
+        );
+        // The area fades in, and the message times out and is said again, so look at every frame for
+        // the one that shows the finished bar.
+        fn rects(s: &egui::Shape, out: &mut Vec<(Color32, f32)>) {
+            match s {
+                egui::Shape::Rect(r) => out.push((r.fill, r.rect.width())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| rects(s, out)),
+                _ => {}
+            }
+        }
+        let mut seen = Vec::new();
+        let mut filled = false;
+        for _ in 0..40 {
+            h.step();
+            let Some(bar) = *h.state() else { continue };
+            let mut now = Vec::new();
+            for cs in &h.output().shapes {
+                rects(&cs.shape, &mut now);
+            }
+            filled |= now.iter().any(|(f, w)| *f == want && *w >= bar.width() - 2.0);
+            seen = now;
+        }
+        assert!(filled, "a rect the bar's width with fill {want:?}; rects seen in the last bar frame: {seen:?}");
     }
 
     #[test]
