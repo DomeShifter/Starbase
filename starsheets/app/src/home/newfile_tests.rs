@@ -319,11 +319,11 @@ fn s7_a_late_answer_for_another_ask_is_ignored() {
     h.get_by_label("Cancel").click();
     settle(&mut h);
     assert!(h.state().new_popup.is_none());
-    h.state_mut().new_made(&old, Ok(("late".into(), "x.docx".into())));
+    h.state_mut().new_made(&egui::Context::default(), &old, Ok(("late".into(), "x.docx".into())));
     assert!(fake.opened.borrow().is_empty(), "nothing opens for a cancelled popup");
     // A second popup is not closed by the first one's answer.
     pick_new_row(&mut h, "New spreadsheet");
-    h.state_mut().new_made(&old, Ok(("late".into(), "x.docx".into())));
+    h.state_mut().new_made(&egui::Context::default(), &old, Ok(("late".into(), "x.docx".into())));
     assert!(h.state().new_popup.is_some() && fake.opened.borrow().is_empty());
 }
 
@@ -348,4 +348,46 @@ fn s7_changed_name_after_a_lost_reply_uses_a_fresh_token() {
     assert_eq!(tok.len(), 3, "{tok:?}");
     assert_eq!(tok[0], tok[1], "plain retry");
     assert_ne!(tok[1], tok[2], "a changed name is a new ask");
+}
+
+/// Card 293 S6, tests 15/16 for boards (fail-first: on main the Kanban pill opened the old
+/// full-page create screen and natively did nothing): the pill opens the board popup in My files
+/// with no "Start from" row; Create sends one `api/new` with kind=board and opens what it made.
+#[test]
+fn s6_board_pill_opens_the_popup_and_create_makes_one_board() {
+    let fake = Rc::new(Fake::default());
+    fake.answers.borrow_mut().push_back(Ok((201, br#"{"id":"b1","name":"Untitled board.kanban"}"#.to_vec())));
+    let mut h = drive(&fake);
+    let ctx = h.ctx.clone();
+    h.state_mut().kind_new(&ctx, "board");
+    settle(&mut h);
+    assert_eq!(popup_kind(&h), Some(NewKind::Board));
+    assert_eq!(h.state().new_popup.as_ref().map(|p| p.state.folder.clone()), Some(String::new()), "My files");
+    h.get_by_label("New board");
+    assert!(h.query_by_label("Start from").is_none() && h.query_by_label("Number cards").is_none(), "no templates for boards (Q3+Q6)");
+    h.get_by_label("Create").click();
+    settle(&mut h);
+    // A second press (double click) must not make a second board; the popup may already be gone.
+    if let Some(b) = h.query_by_label("Create") {
+        b.click();
+    }
+    settle(&mut h);
+    let sent = posts(&fake);
+    assert_eq!(sent.len(), 1, "one request: {sent:?}");
+    assert!(sent[0].contains("kind=board") && sent[0].contains("name=Untitled%20board"), "{}", sent[0]);
+    assert_eq!(*fake.opened.borrow(), ["b1"], "the made board opens");
+    assert!(h.state().new_popup.is_none());
+}
+
+/// Card 293 S6, test 17 for boards: Cancel makes nothing, and `?new=board` opens the board popup.
+#[test]
+fn s6_board_cancel_makes_nothing_and_the_address_opens_it() {
+    let fake = Rc::new(Fake { search: "?test&new=board&dir=Docs", ..Default::default() });
+    let mut h = drive(&fake);
+    assert_eq!(popup_kind(&h), Some(NewKind::Board));
+    assert_eq!(h.state().new_popup.as_ref().map(|p| p.state.folder.clone()), Some("Docs".to_string()));
+    h.get_by_label("Cancel").click();
+    settle(&mut h);
+    assert!(h.state().new_popup.is_none(), "closed");
+    assert!(posts(&fake).is_empty() && fake.opened.borrow().is_empty(), "nothing made or opened");
 }

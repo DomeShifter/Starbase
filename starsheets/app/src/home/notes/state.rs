@@ -130,7 +130,8 @@ pub(super) enum Todo {
     List,
     BinList,
     Open(String),
-    Create(String),
+    /// (name, request: the popup's token).
+    Create(String, String),
     Rename(String, String),
     Delete(String),
     Restore(String),
@@ -270,8 +271,10 @@ pub(in crate::home) struct Notes {
     pub(super) undo_said: Option<String>,
     /// A delete-forever waiting for the confirm dialog's answer.
     pub(super) confirm: Option<Sure>,
-    /// The "New notebook" dialog's name field, and the folder it was asked for in (else My files).
-    pub(super) naming: Option<String>,
+    /// The shared New popup for a notebook (card 293 step 6; was the app's own naming dialog).
+    /// Notebooks live in `api/notes`, not in folders (card 311), so it has no "Save in". Its
+    /// token is the create's `request`, so a second press or a retry makes no second notebook.
+    pub(super) new_book: Option<starbase_design::ui::new_dialog::NewState>,
     /// Which part of the notebook is shown, the search and the label / colour filters over it, and
     /// whether the wall is one list.
     pub(super) view: View,
@@ -455,13 +458,20 @@ impl Notes {
             "bin" => self.shelf.take_bin(status, v),
             "create" | "restore" => match (status, v["id"].as_str()) {
                 (200 | 201, Some(id)) => {
+                    if what == "create" {
+                        self.new_book = None;
+                    }
                     self.error = None;
                     // The new row is not in the list yet: ask for the list, which then opens this one.
                     self.want = Some(id.to_string());
                     self.finding = true;
                     self.todo.push(Todo::List);
                 }
-                _ => self.error = Some(said(v, status)),
+                _ => match self.new_book.as_mut().filter(|_| what == "create") {
+                    // The popup stays open with the reason; Create again sends the same request.
+                    Some(p) => p.failed(&said(v, status)),
+                    None => self.error = Some(said(v, status)),
+                },
             },
             "rename" => match status {
                 200 => {

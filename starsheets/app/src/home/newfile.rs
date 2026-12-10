@@ -1,5 +1,5 @@
 //! Card 293 step 5: Drive's side of the shared New popup (`starbase_design::ui::new_dialog`) for
-//! documents, spreadsheets and presentations, from Drive's New menu, the folder's right-click
+//! documents, spreadsheets, presentations and Kanban boards, from Drive's New menu, the folder's right-click
 //! menu, the app home pills and `?new=<kind>&dir=<folder>`.
 //!
 //! The file is made when Create is pressed (`POST api/new` with the popup's token, so a second
@@ -18,12 +18,14 @@ pub(super) struct NewPopup {
     fell_back_from: Option<String>,
 }
 
-/// The kind `?new=` / an app home names ("doc", "sheet", "slides"); others are not made here yet.
+/// The kind `?new=` / an app home names ("doc", "sheet", "slides", "board"). Notebooks are not
+/// Drive files since card 311: the Notes app makes them (`notes/app.rs`).
 pub(super) fn kind_of(api: &str) -> Option<NewKind> {
     match api {
         "doc" => Some(NewKind::Document),
         "sheet" => Some(NewKind::Spreadsheet),
         "slides" => Some(NewKind::Presentation),
+        "board" => Some(NewKind::Board),
         _ => None,
     }
 }
@@ -178,7 +180,7 @@ impl Home {
     }
 
     /// `api/new` answered: open the new file in this tab, or show why not in the popup.
-    pub(super) fn new_made(&mut self, token: &str, made: Result<(String, String), String>) {
+    pub(super) fn new_made(&mut self, ctx: &egui::Context, token: &str, made: Result<(String, String), String>) {
         // Cancelled after a failure: a late answer opens nothing (the file stays, card 293 Q2). An
         // answer for another ask (a popup cancelled and opened again, or an older try) is not this
         // popup's: it is ignored too.
@@ -188,7 +190,16 @@ impl Home {
         }
         match made {
             Ok((id, name)) => {
+                let board = p.state.kind == NewKind::Board;
                 self.new_popup = None;
+                // A board opens in this view (card 293 Q5), with a history entry (Kanban is
+                // web-only: elsewhere it opens like any other file).
+                #[cfg(target_arch = "wasm32")]
+                if board {
+                    self.open_made_board(ctx, &id, &name);
+                    return;
+                }
+                let _ = (board, ctx);
                 if let Err(e) = self.store.open_here(&id, &name) {
                     self.error = Some(e);
                 }

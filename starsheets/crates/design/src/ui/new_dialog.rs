@@ -123,7 +123,7 @@ impl Choice {
 
 /// What the host knows about the place and the choices (redrawn every frame).
 pub struct NewView<'a> {
-    /// "My files › Home projects".
+    /// "My files › Home projects"; empty = no "Save in" row (notebooks have no folder).
     pub place_words: &'a str,
     /// "Home projects" (for the notes).
     pub place_name: &'a str,
@@ -434,39 +434,42 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
             let words = format!("“{}” is already in {}. Create makes a second one called “{second}”.", state.name.trim(), view.place_name);
             note_line(ui, icon, "warning", warning_colour(dark), &words);
         }
-        ui.add_space(space::L);
-        ui.label(RichText::new("Save in").size(text::LABEL).color(look.text));
-        ui.add_space(space::XS);
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let c = ui.add_enabled(!creating, secondary_button(look, "Change…"));
-                out.change_id = Some(c.id);
-                out.targets.push(("new:change".into(), c.rect));
-                if state.focus_change {
-                    state.focus_change = false;
-                    c.request_focus();
-                }
-                if c.clicked() {
-                    out.events.push(NewEvent::Change);
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = space::S;
-                    if let Some(img) = icon("folder", look.dim) {
-                        ui.add(img.fit_to_exact_size(vec2(18.0, 18.0)));
+        // No place words = the file has no folder (a notebook, card 311): no "Save in" row.
+        if !view.place_words.is_empty() {
+            ui.add_space(space::L);
+            ui.label(RichText::new("Save in").size(text::LABEL).color(look.text));
+            ui.add_space(space::XS);
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let c = ui.add_enabled(!creating, secondary_button(look, "Change…"));
+                    out.change_id = Some(c.id);
+                    out.targets.push(("new:change".into(), c.rect));
+                    if state.focus_change {
+                        state.focus_change = false;
+                        c.request_focus();
                     }
-                    ui.add(egui::Label::new(RichText::new(view.place_words).size(text::BODY).color(look.text)).truncate());
+                    if c.clicked() {
+                        out.events.push(NewEvent::Change);
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = space::S;
+                        if let Some(img) = icon("folder", look.dim) {
+                            ui.add(img.fit_to_exact_size(vec2(18.0, 18.0)));
+                        }
+                        ui.add(egui::Label::new(RichText::new(view.place_words).size(text::BODY).color(look.text)).truncate());
+                    });
                 });
             });
-        });
-        if let Some(from) = view.fell_back_from {
-            ui.add_space(space::XS);
-            note_line(ui, icon, "info", look.dim, &format!("You can only view “{from}”, so this goes in My files."));
-        }
-        if let Some(owner) = view.view_only {
-            let owner = if owner.is_empty() { "the owner" } else { owner };
-            ui.add_space(space::XS);
-            let words = format!("You can only view “{}”. Ask {owner} for edit access, or choose another place with Change…", view.place_name);
-            note_line(ui, icon, "error", look.danger, &words);
+            if let Some(from) = view.fell_back_from {
+                ui.add_space(space::XS);
+                note_line(ui, icon, "info", look.dim, &format!("You can only view “{from}”, so this goes in My files."));
+            }
+            if let Some(owner) = view.view_only {
+                let owner = if owner.is_empty() { "the owner" } else { owner };
+                ui.add_space(space::XS);
+                let words = format!("You can only view “{}”. Ask {owner} for edit access, or choose another place with Change…", view.place_name);
+                note_line(ui, icon, "error", look.danger, &words);
+            }
         }
         if !view.choices.is_empty() {
             ui.add_space(space::L);
