@@ -198,7 +198,8 @@ fn backfill_read_error_leaves_the_row_and_retries() {
     assert_eq!(marks_stale(&ix, 2).unwrap().len(), 2, "orphan pairs stall the back-fill");
     // Card 320 read picture 0: sub-seconds kept (the burst's "moment" fact).
     ix.conn().execute("INSERT INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, '120', 'abc')", [t(0)]).unwrap();
-    let row = |ix: &super::index::Index, n: u32| -> Option<(Option<String>, Option<String>, Option<String>, Option<i64>)> {
+    type Row = (Option<String>, Option<String>, Option<String>, Option<i64>);
+    let row = |ix: &super::index::Index, n: u32| -> Option<Row> {
         ix.conn()
             .query_row("SELECT subsec, scan, people, marks_version FROM lookalike_shot WHERE thumb = ?1", [t(n)], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
