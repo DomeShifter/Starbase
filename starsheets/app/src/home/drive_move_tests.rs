@@ -278,3 +278,93 @@ fn kittest_card303_move_to_my_files_from_a_drive_asks_the_drive_warning_not_the_
     let _ = h.get_by_label_contains("Drive members lose access; it becomes yours");
     assert!(h.state().drive_move.is_some() && h.state().undo.waiting.is_empty(), "the warning waits, nothing moved");
 }
+
+// ---- Round 3: search results, and a drive list that is not loaded (or not up to date) ----
+
+/// A REAL reply of `GET api/files?q=te` for a member of the drive "Team" (captured from the server's
+/// route test `a_search_lists_a_drive_file_with_the_drive_path_as_its_folder`; the drive file's
+/// folder is the drive path "+d3608b3f", and the server's own admin also sees that folder row).
+const SEARCH_REPLY: &str = r#"{"admin":false,"extra_folders":[],"files":[{"changed_by":"ann","folder":"+d3608b3f","id":"cc0105d6670a73db","modified":1796921719,"name":"team-two.txt","owner":"+d3608b3f","role":"owner","shared":false,"size":4,"starred":false,"version":"18eff2c8a4eef00b-4"},{"changed_by":"ann","folder":"ann","id":"6f5e355e8ed3c6ff","modified":1796921719,"name":"quote-shared.txt","owner":"ann","role":"owner","shared":false,"size":4,"starred":false,"version":"18eff2c8a69a2fe3-4"}],"folder_info":{"+d3608b3f":{"colour":"","id":"fa9d82bf56a6716b","owner":"+d3608b3f","role":"owner","shared":false,"sharing":null,"starred":false},"ann":{"colour":"","id":"62d0cbcfad5e9b4f","owner":"ann","role":"owner","shared":false,"sharing":null,"starred":false}},"folders":["+d3608b3f","ann"],"moving":{},"people":[{"colour":"#C2185B","name":"Boss","username":"boss"},{"colour":"#188038","name":"ann","username":"ann"}],"shared":{"files":[],"folders":[],"roles":{}},"space":"ann"}"#;
+const DRIVES_REPLY: &str = r#"{"drives":[{"id":"d3608b3f","members":3,"name":"Team","role":"manager"}],"notices":[]}"#;
+
+/// The page after that search, read the way the app reads a listing. `loaded`: the drive list too.
+fn searched(loaded: bool) -> Home {
+    let mut h = Home { accounts: true, space: "ann".into(), ..Default::default() };
+    let (files, folders) = parse_rows(&real(SEARCH_REPLY));
+    h.files = files;
+    h.folders = folders;
+    h.search = "te".into();
+    if loaded {
+        h.drives = Some(drives::parse_drives(&real(DRIVES_REPLY)));
+    }
+    h
+}
+
+fn both() -> Vec<Item> {
+    vec![Item::File("cc0105d6670a73db".into()), Item::File("6f5e355e8ed3c6ff".into())]
+}
+
+#[test]
+fn kittest_card303_search_results_a_mixed_selection_is_refused_with_or_without_the_drive_list() {
+    for loaded in [true, false] {
+        let mut b = searched(loaded);
+        let ctx = egui::Context::default();
+        assert!(b.mixed_drive_selection(&both()), "mixed (drive list loaded: {loaded})");
+        b.send_to(&ctx, both(), "ann".into(), true);
+        assert_eq!(b.error.as_deref(), Some(super::drive_move::MIXED_DRIVE_MOVE), "send_to refuses (loaded: {loaded})");
+        b.error = None;
+        b.open_move_to(&ctx, &both()[0].clone(), both(), true);
+        assert_eq!(b.error.as_deref(), Some(super::drive_move::MIXED_DRIVE_MOVE), "Move to... refuses (loaded: {loaded})");
+        assert!(b.move_to.is_none() && b.drive_move.is_none(), "nothing opened or sent");
+    }
+}
+
+#[test]
+fn kittest_card303_search_results_a_drive_file_is_never_shared_one_by_one() {
+    for loaded in [true, false] {
+        let mut b = searched(loaded);
+        let drive_file = Item::File("cc0105d6670a73db".into());
+        assert!(!b.may_share_item(&drive_file), "no Share for the drive file (loaded: {loaded})");
+        assert!(b.may_share_item(&Item::File("6f5e355e8ed3c6ff".into())), "own file keeps Share");
+        // The drive file first, or second: either way the bar's Share is off.
+        for order in [both(), both().into_iter().rev().collect()] {
+            b.selected = order;
+            let share = b.sel_rules().into_iter().find(|(a, _, _)| matches!(a, items::SelAct::Share)).expect("Share rule");
+            assert!(!share.1, "Share is off with a drive file ticked (loaded: {loaded})");
+        }
+    }
+}
+
+#[test]
+fn kittest_card303_a_drive_the_list_does_not_know_is_a_drive_with_no_known_manager() {
+    let b = searched(false);
+    let drive_file = vec![Item::File("cc0105d6670a73db".into())];
+    assert_eq!(b.move_out_reason(&drive_file), Some(starbase_design::ui::drive_move::MOVE_OUT_MANAGER_ONLY), "move out greyed");
+    assert!(b.leaves_drive_unallowed(&drive_file, "ann"), "a move out is not allowed");
+    assert!(!b.leaves_drive_unallowed(&drive_file, "+d3608b3f"), "inside the same drive is fine");
+    // Known drive, Manager: allowed.
+    let b = searched(true);
+    assert_eq!(b.move_out_reason(&drive_file), None);
+    assert!(!b.leaves_drive_unallowed(&drive_file, "ann"));
+}
+
+#[test]
+fn kittest_card303_move_to_for_an_unknown_drive_says_a_shared_drive_never_the_raw_id() {
+    // The server's admin sees the drive's top folder in the listing too: it is no person's "files".
+    let mut b = searched(false);
+    b.admin = true;
+    let ctx = egui::Context::default();
+    let one = vec![Item::File("cc0105d6670a73db".into())];
+    b.open_move_to(&ctx, &one[0].clone(), one, true);
+    let flow = &b.move_to.as_ref().expect("the picker opens").flow;
+    assert!(flow.now_in.contains("a shared drive"), "Now in: {}", flow.now_in);
+    assert!(!flow.now_in.contains("d3608b3f"), "never the raw id: {}", flow.now_in);
+    let places = b.move_places();
+    assert!(places.iter().all(|(_, label)| !label.contains("d3608b3f")), "no \"+id's files\" place: {places:?}");
+    // Known: the drive's own name.
+    let mut b = searched(true);
+    b.admin = true;
+    let one = vec![Item::File("cc0105d6670a73db".into())];
+    b.open_move_to(&ctx, &one[0].clone(), one, true);
+    assert!(b.move_to.as_ref().unwrap().flow.now_in.contains("Team"), "Now in: {}", b.move_to.as_ref().unwrap().flow.now_in);
+}

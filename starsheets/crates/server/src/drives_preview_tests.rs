@@ -159,17 +159,17 @@ async fn preview_refuses_without_leaking_names() {
     assert_eq!(preview(&app, &ip, &ann, &id, &["ann/Mine.csv"]).await.status, 200);
 }
 
-// Card 303 S6 round 3: what a member's file listing and search really say about a drive file, so
-// the app tests are seeded with the real reply.
+// Card 303 S6 round 3: a member's search lists a drive file with the drive path ("+<id>") as its
+// folder, so the app can tell a drive item from its path alone. The app's kittests (SEARCH_REPLY in
+// app/src/home/drive_move_tests.rs) are seeded with a copy of this reply.
 #[tokio::test]
-async fn capture_search_reply_for_a_drive_file() {
+async fn a_search_lists_a_drive_file_with_the_drive_path_as_its_folder() {
     let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
     upload(&app, &ip, &ann, &format!("+{id}"), "team-two.txt").await;
     upload(&app, &ip, &ann, "ann", "quote-shared.txt").await;
-    let mut all = String::new();
-    for url in ["/api/files?q=te".to_string(), "/api/drives".to_string()] {
-        let r = get(&app, &ip, &url, &ann).await;
-        all.push_str(&format!(" CAPTURE {url} => {}", r.json));
-    }
-    assert_eq!(all.len(), 0, "{all} DRIVE={id}");
+    let r = get(&app, &ip, "/api/files?q=te", &ann).await;
+    let rows = r.json["files"].as_array().unwrap();
+    let folder_of = |name: &str| rows.iter().find(|f| f["name"] == name).map(|f| f["folder"].as_str().unwrap().to_string());
+    assert_eq!(folder_of("team-two.txt"), Some(format!("+{id}")), "{}", r.json);
+    assert_eq!(folder_of("quote-shared.txt"), Some("ann".to_string()), "{}", r.json);
 }
