@@ -220,3 +220,101 @@ async fn a_non_drive_file_in_odd_states_is_left_as_before() {
         }
     }
 }
+
+/// Review 4: the routes that take a file id, found MECHANICALLY in the router's source, so a new
+/// one fails this test until it is listed below (and so checked). Path ids: the gate arms of
+/// `/api/files/<id>/..` (main.rs) and every photos route that hands `p[2]` on (photos/routes.rs).
+/// Body ids: every `json["ids"]` read in main.rs (the batch job; a move's `items` go the same way).
+fn enumerated() -> (usize, usize, usize) {
+    let main = include_str!("main.rs");
+    let start = main.find("([\"files\", id, sub @ ..], _) => {").expect("files gate");
+    let end = start + main[start..].find("([\"folders\", sub @ ..], _) => {").expect("folders gate");
+    let files = main[start..end].lines().skip(1).filter(|l| l.trim_start().starts_with("([") && l.contains("=>")).count();
+    let photos = include_str!("photos/routes.rs").matches("p[2].clone()").count();
+    let body = main.matches("json[\"ids\"]").count();
+    (files, photos, body)
+}
+
+async fn job_end(app: &Shared, ip: &str, cookie: &str, started: &Got) -> String {
+    let Some(job) = started.json["job"].as_str() else { return format!("{} {}", started.status, String::from_utf8_lossy(&started.bytes)) };
+    let mut status = serde_json::Value::Null;
+    for _ in 0..300 {
+        status = get(app, ip, &format!("/api/files/batch/{job}"), cookie).await.json;
+        if status["state"] != json!("running") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // Times differ run to run: only what the bar shows.
+    let keep = ["state", "failed", "results", "ok", "total", "failed_n", "op"].map(|k| (k, status[k].clone()));
+    format!("{} {}", started.status, serde_json::Value::from_iter(keep.into_iter().map(|(k, v)| (k.to_string(), v))))
+}
+
+#[tokio::test]
+async fn every_id_route_answers_for_a_drive_file_as_for_a_made_up_id() {
+    let (app, ip, boss, bob, id, fid) = seeded().await;
+    // One entry per gate arm of /api/files/<id> (same order as main.rs).
+    let files_arms: [&[(&str, &str)]; 15] = [
+        &[("GET", "")],
+        &[("GET", "/versions"), ("GET", "/history")],
+        &[("POST", "/versions/v1/name"), ("POST", "/versions/v1/restore")],
+        &[("PUT", ""), ("POST", "/rename?name=x.csv"), ("DELETE", "")],
+        &[("POST", "/copy")],
+        &[("POST", "/move?folder=bob")],
+        &[("GET", "/activity")],
+        &[("GET", "/sharing")],
+        &[("POST", "/mentions")],
+        &[("POST", "/sharing")],
+        &[("GET", "/external")],
+        &[("POST", "/external")],
+        &[("GET", "/imports")],
+        &[("POST", "/imports")],
+        &[("POST", "/star")],
+    ];
+    // One entry per photos route that takes the id as p[2] (same order as photos/routes.rs).
+    let photo_routes: [&[(&str, &str)]; 6] = [
+        &[("GET", "/api/photos/info/{}?album=ann/x"), ("GET", "/api/photos/faces/{}?album=ann/x")],
+        &[("GET", "/api/photos/edits/{}"), ("PUT", "/api/photos/edits/{}")],
+        &[("GET", "/api/photos/info/{}"), ("PUT", "/api/photos/info/{}")],
+        &[("POST", "/api/photos/rotate/{}")],
+        &[("POST", "/api/photos/export/{}")],
+        &[("GET", "/api/photos/thumb/{}/256")],
+    ];
+    let bodies: [fn(&str) -> serde_json::Value; 1] = [|i| json!({"op": "bin", "ids": [i]})];
+    assert_eq!(enumerated(), (files_arms.len(), photo_routes.len(), bodies.len()), "a file-id route was added or removed: list it here");
+    let mut routes: Vec<(String, String)> =
+        files_arms.iter().flat_map(|a| a.iter()).map(|(m, t)| (m.to_string(), format!("/api/files/{{}}{t}"))).collect();
+    routes.extend(photo_routes.iter().flat_map(|a| a.iter()).map(|(m, u)| (m.to_string(), u.to_string())));
+    routes.push(("GET".into(), "/api/photos/faces/{}".into()));
+    let mut batch: Vec<fn(&str) -> serde_json::Value> = bodies.to_vec();
+    batch.push(|i| json!({"op": "move", "ids": [i], "folder": "bob"}));
+    batch.push(|i| json!({"op": "move", "items": [{"id": i, "folder": "bob"}]}));
+    batch.push(|i| json!({"op": "copy", "ids": [i]}));
+    batch.push(|i| json!({"op": "rename", "ids": [i], "name": "x.csv"}));
+    for (who, cookie) in [("bob", bob.as_str()), ("the server owner", boss.as_str()), ("signed out", "")] {
+        for (m, uri) in &routes {
+            let fake = made_up(&fid);
+            let a = send(&app, &ip, m, &uri.replace("{}", &fid), cookie, &[], b"{}".to_vec()).await;
+            let b = send(&app, &ip, m, &uri.replace("{}", &fake), cookie, &[], b"{}".to_vec()).await;
+            assert!(!leaks(&a, &id), "{who} sees the drive at {m} {uri}");
+            let (ta, tb) = (String::from_utf8_lossy(&a.bytes).replace(&fid, "ID"), String::from_utf8_lossy(&b.bytes).replace(&fake, "ID"));
+            assert_eq!((a.status, ta), (b.status, tb), "{who}: {m} {uri} answers unlike a made-up id");
+        }
+        for body in &batch {
+            let fake = made_up(&fid);
+            let a = post(&app, &ip, "/api/files/batch", cookie, body(&fid)).await;
+            let b = post(&app, &ip, "/api/files/batch", cookie, body(&fake)).await;
+            let (ea, eb) = (job_end(&app, &ip, cookie, &a).await, job_end(&app, &ip, cookie, &b).await);
+            assert!(!ea.contains(SECRET), "{who} sees the drive in batch {}", body("ID"));
+            assert_eq!(
+                (a.status, ea.replace(&fid, "ID")),
+                (b.status, eb.replace(&fake, "ID")),
+                "{who}: batch {} answers unlike a made-up id",
+                body("ID")
+            );
+        }
+    }
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    let still = get(&app, &ip, &format!("/api/files/{fid}"), &ann).await;
+    assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
+}

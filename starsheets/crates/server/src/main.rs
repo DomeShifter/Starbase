@@ -1616,15 +1616,26 @@ async fn gate(
                     json["ids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
                 };
                 for id in ids {
-                    let role = a.file_role(id);
+                    // Card 303 review 4: a drive file one is not in is judged as a made-up id
+                    // (the same rule as sharing::hide_unseen_ids for path and query ids), and if
+                    // that passes it fails as a made-up id does in the job, under the asked id.
+                    let unseen = sharing::unseen_drive_file(store, Some(&me), id);
+                    let fake = if unseen { sharing::no_file_id(store, id) } else { id.to_string() };
+                    let role = a.file_role(&fake);
                     if role < Role::Edit {
                         let why =
                             if role == Role::None { "There is no such file, or you don't have access to it." } else { "You can only view that." };
                         refused.insert(id.to_string(), json!(why));
                         continue;
                     }
-                    let Some(folder) = moves.get(id).and_then(|m| m["folder"].as_str()) else { continue };
-                    let path = a.file_paths.get(id).cloned().unwrap_or_default();
+                    let gone = || json!("It is no longer there.");
+                    let Some(folder) = moves.get(id).and_then(|m| m["folder"].as_str()) else {
+                        if unseen {
+                            refused.insert(id.to_string(), gone());
+                        }
+                        continue;
+                    };
+                    let path = a.file_paths.get(&fake).cloned().unwrap_or_default();
                     let why = match store::rel(Some(folder)) {
                         Err(_) => Some("There is no such folder."),
                         Ok(f) if a.folder_role(&f) < Role::Edit => Some("You can't add files to that folder."),
@@ -1636,6 +1647,8 @@ async fn gate(
                     };
                     if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));
+                    } else if unseen {
+                        refused.insert(id.to_string(), gone());
                     }
                 }
                 q.insert("refused".into(), Value::Object(refused).to_string());
@@ -3092,12 +3105,19 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let me = current_user(&app, &headers);
     // Card 303 sweep, in one place: reading a file in a shared drive one is not in (the server
     // owner too) answers exactly as an id with no file does: status, body and headers, every route.
-    let mut p = p;
-    // Every method (review M1): a write to such a file answers as a write to a made-up id too.
-    if app.auth && p.len() >= 2 && p[0] == "files" {
-        let (id, me2) = (p[1].clone(), me.clone());
-        if let Some(seen) = blocking(&app, move |a| sharing::seen_id(&a.store, true, me2.as_ref(), &id)).await {
-            p[1] = seen;
+    // Every method (review M1) and every route (review 4: photos info/edits/rotate/export missed
+    // it): each id in the path or query is judged here, once, by sharing::hide_unseen_ids. Ids in
+    // a JSON body (the batch job) are judged in its gate below with the same rule.
+    let (mut p, mut q) = (p, q);
+    if app.auth {
+        let (mut p2, mut q2, me2) = (p.clone(), q.clone(), me.clone());
+        if let Some((p2, q2)) = blocking(&app, move |a| {
+            sharing::hide_unseen_ids(&a.store, me2.as_ref(), &mut p2, &mut q2);
+            (p2, q2)
+        })
+        .await
+        {
+            (p, q) = (p2, q2);
         }
     }
     // Notes' own store (card 311): never through Drive's routes.

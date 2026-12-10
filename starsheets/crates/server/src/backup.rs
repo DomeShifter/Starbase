@@ -493,7 +493,14 @@ fn run_reserved(base: &Path, root: &Path, why: &str) -> Result<String, String> {
         s.remove("started");
         let mut last =
             json!({ "when": finished.to_string(), "ok": r.is_ok(), "message": r.as_ref().map_or_else(|e| e.clone(), Clone::clone), "why": why });
-        last["folders"] = json!(folders.iter().map(|f| json!({ "account": f.account, "name": f.name, "included": f.included })).collect::<Vec<_>>());
+        // Card 303 review 4 (L5): a drive's `+<id>` is for its members only, never in "last".
+        last["folders"] = json!(
+            folders
+                .iter()
+                .filter(|f| !crate::sharing::drive_top(&f.path))
+                .map(|f| json!({ "account": f.account, "name": f.name, "included": f.included }))
+                .collect::<Vec<_>>()
+        );
         if r.is_ok() {
             s.insert("last_ok".into(), json!(finished.to_string()));
         } else {

@@ -1014,7 +1014,28 @@ pub fn unseen_drive_file(store: &Store, user: Option<&User>, file: &str) -> bool
     // Relay 2: the stored index only, never `path_of`: that re-syncs the index when the file is
     // odd (gone, a folder in its place) and so changed what later routes answer for files that
     // are in no drive at all (404 became 403). A drive file always has its id in the index.
-    store.load_index().get(file).is_some_and(|p| in_a_drive(store, p)) && Access::cached(store, true, user, false).file_role(file) == Role::None
+    // Review 4 (L3): the shared snapshot, never a clone of the whole index per id.
+    store.index().get(file).is_some_and(|p| in_a_drive(store, p)) && Access::cached(store, true, user, false).file_role(file) == Role::None
+}
+
+/// Card 303, the ONE place every id from a request is judged (review 4: route-by-route patching
+/// missed /api/photos/<x>/<id> and the batch body). Every URL path segment after the first and
+/// every query value (comma lists too) that names a drive file `user` is not in becomes
+/// [`no_file_id`] before any route reads it, so every route, today's and new ones, answers as
+/// for a made-up id. Ids are random hex, so a word or name never matches. Only with accounts.
+pub fn hide_unseen_ids(store: &Store, user: Option<&User>, p: &mut [String], q: &mut HashMap<String, String>) {
+    let index = store.index();
+    let unseen = |s: &str| index.contains_key(s) && unseen_drive_file(store, user, s);
+    for seg in p.iter_mut().skip(1) {
+        if unseen(seg) {
+            *seg = no_file_id(store, seg);
+        }
+    }
+    for v in q.values_mut() {
+        if v.split(',').any(|x| unseen(x)) {
+            *v = v.split(',').map(|x| if unseen(x) { no_file_id(store, x) } else { x.to_string() }).collect::<Vec<_>>().join(",");
+        }
+    }
 }
 
 /// The id every route should act on: `file` itself, or (with accounts, for a drive file `user` is
@@ -1033,7 +1054,9 @@ pub fn drive_top(rel: &str) -> bool {
 /// every route reads it as it reads a made-up id), longer if that ever names one.
 pub fn no_file_id(store: &Store, file: &str) -> String {
     let mut fake: String = file.chars().rev().collect();
-    while store.path_of(&fake).ok().flatten().is_some() || fake == file {
+    // Review 4 (L3): the stored index only; `path_of` walked the disk for every such request.
+    let index = store.index();
+    while index.contains_key(&fake) || fake == file {
         fake.push('0');
     }
     fake
