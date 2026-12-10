@@ -135,9 +135,16 @@ impl Home {
             self.filter_chips(ui);
         }
         ui.add_space(house::M);
-        if self.view == Some(View::Bin) && self.search.trim().is_empty() {
+        if self.bin_view() && self.search.trim().is_empty() {
             self.bin_ui(ui);
             return;
+        }
+        if self.view == Some(View::Drives) && self.search.trim().is_empty() {
+            self.drives_page_ui(ui);
+            return;
+        }
+        if matches!(self.view, Some(View::Drive(..))) && self.search.trim().is_empty() {
+            self.drive_bar_ui(ui);
         }
         if self.view == Some(View::Sharing) && self.search.trim().is_empty() {
             self.sharing_ui(ui);
@@ -155,7 +162,7 @@ impl Home {
         // wider cards are taller, which brought the bar back, so the cards jumped every frame.
         let fit = self.fit_grid(house::grid_width(ui));
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_))));
+            let a_folder = matches!(self.view, Some(View::Mine(_) | View::Everyone(_) | View::Shared(Some(_)) | View::Drive(..)));
             if (folders.is_empty() && files.is_empty()) || (a_folder && self.unreachable_shown().is_some()) {
                 self.empty_page(ui, a_folder);
             } else {
@@ -537,21 +544,23 @@ impl Home {
         use starbase_design::ui::{HeadIcons, HeadItem, HeadSelection, RowAction, SectionHead};
         let icon = crate::icons::icon;
         let top = match self.view.as_ref() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if !searching => Some(p.clone()),
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) if !searching => Some(p.clone()),
             _ => None,
         };
         let mut left = Vec::new();
         let mut snap = serde_json::json!({});
         let (mut note, mut reason, mut share_top) = (None, None, None);
+        // A shared drive is not a personal folder: no owner line and no Share (card 303).
+        let in_drive = matches!(self.view, Some(View::Drive(..)));
         if let Some(top) = top.as_ref() {
             let (access, load) = self.shown_state();
             if load != Load::Failed {
                 let (here, all) = self.scope_counts(top);
                 let why = crate::foldertree::share_blocked(access, load);
-                let owner = (access == Access::CanView).then(|| self.folder_owner(top));
+                let owner = (access == Access::CanView && !in_drive).then(|| self.folder_owner(top));
                 let subfolders = self.has_subfolders(top);
                 let on = subfolders && self.scope() == crate::foldertree::Scope::WithSubfolders;
-                if self.accounts {
+                if self.accounts && !in_drive {
                     left.push(HeadItem::Share { access: access.chip_word(), access_icon: icon(access.icon()), can: why.is_none() });
                     share_top = Some(top.clone());
                 }
@@ -577,11 +586,12 @@ impl Home {
                     "chip": access.chip_word(),
                     "count": full,
                     "switch": {"on": on, "enabled": subfolders, "subfolders": subfolders},
-                    "share": self.accounts.then_some(why.is_none()),
+                    "share": (self.accounts && !in_drive).then_some(why.is_none()),
                 });
                 left.push(HeadItem::Count { full, short, longest });
                 note = owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref()));
-                reason = why;
+                // No Share on a drive page, so no "why Share is off" line either.
+                reason = if in_drive { None } else { why };
             }
         } else if let Some(View::Kind(kind)) = self.view
             && !searching
@@ -595,13 +605,16 @@ impl Home {
             let (full, short) = starbase_design::ui::section_head::count_words((fo.len() + fi.len()) as u64, None, kind_noun(kind));
             snap = serde_json::json!({ "count": full, "new": label });
             left.push(HeadItem::Count { longest: full.clone(), full, short });
-        } else if self.view == Some(View::Bin) && !searching {
+        } else if self.bin_view() && !searching {
             // Bin's own page items (card 250): its count line and Empty bin.
             let meta = house::bin_meta(self.bin.len());
             snap = serde_json::json!({ "count": meta });
             left.push(HeadItem::Count { full: meta.clone(), short: meta.clone(), longest: meta });
-            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() });
-        } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::Sharing | View::Storage)) {
+            let may = self.bin_purge_allowed();
+            let tip = (!may).then(|| drives::DRIVE_BIN_MANAGER_ONLY.to_string());
+            snap["action_reason"] = serde_json::json!(tip);
+            left.push(HeadItem::Action { label: "Empty bin".into(), enabled: !self.bin.is_empty() && may, tip });
+        } else if !matches!(self.view, Some(View::Kind(_) | View::Bin | View::DriveBin(_) | View::Drives | View::Sharing | View::Storage)) {
             // Starred, Recent, Shared with me, search results: the count of what the page lists.
             let (fo, fi) = self.contents();
             let n = (fo.len() + fi.len()) as u64;
@@ -680,8 +693,8 @@ impl Home {
         for (name, r) in &out.targets {
             house::target(&ctx, &format!("drive:head:{name}"), *r);
             let old = match name.as_str() {
-                "action" if self.view == Some(View::Bin) => "bin:empty".to_string(),
-                "count" if self.view == Some(View::Bin) => "bin:meta".to_string(),
+                "action" if self.bin_view() => "bin:empty".to_string(),
+                "count" if self.bin_view() => "bin:meta".to_string(),
                 "back" => "drive:nav:arrow_back".to_string(),
                 "forward" => "drive:nav:arrow_forward".to_string(),
                 "up" => "drive:nav:arrow_upward".to_string(),
@@ -747,8 +760,8 @@ impl Home {
         if let Some(v) = out.crumb.and_then(|i| crumbs.get(i)).and_then(|c| c.1.clone()) {
             self.navigate(v);
         }
-        if out.action && self.view == Some(View::Bin) {
-            self.confirm_purge = Some(None);
+        if out.action && self.bin_view() && self.bin_purge_allowed() {
+            self.open_purge(None);
         }
         if out.switch {
             self.scope_all = !self.scope_all;
@@ -818,7 +831,7 @@ impl Home {
             return None;
         }
         let top = match self.view.as_ref()? {
-            View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) => p,
+            View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p) => p,
             _ => return None,
         };
         sub_folder_line(top, &f.folder)
@@ -1162,6 +1175,14 @@ impl Home {
             Item::Folder(f) => self.folder(f).map_or("owner", |f| f.role.as_str()),
             Item::File(id) => self.file(id).map_or("owner", |f| f.role.as_str()),
         }
+    }
+
+    /// The one place that decides "may this item be shared one by one": the Share rule for the
+    /// role, and never for anything in a shared drive (James: drive files are shared through the
+    /// drive's members; the server refuses too).
+    pub(super) fn may_share_item(&self, item: &Item) -> bool {
+        let in_drive = self.item_path(item).is_some_and(|p| super::drives::drive_id_of(&p).is_some());
+        !in_drive && actions::drive_share_allowed(self.role_of(item))
     }
 
     /// Where an item is: a folder's path, or a file's folder/name.
@@ -1509,7 +1530,7 @@ pub(in crate::home) fn loading_page(ui: &mut Ui, what: &str) {
 
 pub(super) fn folder_missing(view: &Option<View>, known: impl Fn(&str) -> bool) -> bool {
     match view {
-        Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p.contains('/') && !known(p),
+        Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) | Some(View::Drive(_, p)) => p.contains('/') && !known(p),
         _ => false,
     }
 }
@@ -1756,7 +1777,7 @@ impl Home {
         let t = &self.selected;
         let any_space = t.iter().any(|i| matches!(i, Item::Folder(f) if !f.contains('/') && self.accounts));
         let can_edit = actions::all_editable(t.iter().map(|i| self.role_of(i)));
-        let may_share = t.first().is_some_and(|i| actions::drive_share_allowed(self.role_of(i)));
+        let may_share = t.first().is_some_and(|i| self.may_share_item(i));
         sel_rules_for(t.len(), self.accounts, any_space, can_edit, may_share)
     }
 
