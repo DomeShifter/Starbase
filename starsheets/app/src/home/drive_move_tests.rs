@@ -437,3 +437,22 @@ fn kittest_card303_search_recent_starred_rows_say_in_the_drive() {
     b.search.clear();
     assert!(b.drive_row_line(&drive_file()).is_none(), "My files view: nothing");
 }
+
+// S7b: a drive file's menu in Search/Recent/Starred has "Show in <drive>" (and no Share); it opens the folder.
+#[test]
+fn kittest_card303_drive_file_menu_has_show_in_the_drive() {
+    let menu = |b: Home, id: &str| {
+        let item = Item::File(id.into());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 700.0)).build_ui_state(move |ui, h: &mut Home| h.item_menu(ui, &item), b);
+        h.run_steps(3);
+        (h.query_by_label_contains("Show in Team").is_some(), h.query_by_label("Share…").is_some())
+    };
+    assert_eq!(menu(searched(true), "cc0105d6670a73db"), (true, false), "drive file: Show in Team, no Share");
+    assert_eq!(menu(searched(true), "6f5e355e8ed3c6ff"), (false, true), "own file: Share, no Show in");
+    let mut b = searched(true);
+    assert_eq!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())), Some(("d3608b3f".to_string(), "+d3608b3f".to_string())));
+    b.search.clear();
+    assert_eq!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())), None, "not in a listing");
+    b.view = Some(View::Starred);
+    assert!(b.show_in_drive_target(&Item::File("cc0105d6670a73db".into())).is_some());
+}

@@ -159,6 +159,15 @@ impl Home {
         Some(format!("in {}", self.drive_name_or_generic(id)))
     }
 
+    /// "Show in <drive>" on a drive file's menu in Search, Recent and Starred: (drive id, the
+    /// folder holding the file). Same listing rule as `drive_row_line`.
+    pub(super) fn show_in_drive_target(&self, item: &Item) -> Option<(String, String)> {
+        let Item::File(id) = item else { return None };
+        let f = self.file(id)?;
+        self.drive_row_line(f)?;
+        Some((drive_id_of(&f.folder)?.to_string(), f.folder.clone()))
+    }
+
     /// Why moving these items out of their drive is greyed (None: allowed or not in a drive).
     pub(super) fn move_out_reason(&self, items: &[Item]) -> Option<&'static str> {
         items.iter().any(|i| self.item_in_drive_without_manager(i)).then_some(MOVE_OUT_MANAGER_ONLY)
