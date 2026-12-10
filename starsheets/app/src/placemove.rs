@@ -426,7 +426,10 @@ mod tests {
         own.or_else(|| {
             CTX.with(|c| {
                 c.take().and_then(|ctx| {
-                    let r = house::target_rect(&ctx, name);
+                    // What the browser script reads: the controls drawn in the latest passes.
+                    let r = house::targets(&ctx).get(name).and_then(|v| {
+                        Some(egui::Rect::from_center_size(egui::pos2(v[0].as_f64()? as f32, v[1].as_f64()? as f32), egui::vec2(2.0, 2.0)))
+                    });
                     c.set(Some(ctx));
                     r
                 })
