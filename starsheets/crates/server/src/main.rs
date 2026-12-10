@@ -3641,6 +3641,11 @@ async fn serve() {
             Ok(n) => println!("Folded {n} journal(s) into their files."),
             Err(e) => eprintln!("Could not fold the journals: {e}"),
         }
+        // Card 277: empty name placeholders a stop left (journaled, still untouched) go first.
+        match store.sweep_claims() {
+            0 => {}
+            n => println!("Removed {n} empty placeholder(s) a stop left behind."),
+        }
         store.recover_transfers();
         // Many-file jobs (card 189) carry on from the chunk a restart cut off.
         store.recover_batches();

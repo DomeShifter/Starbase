@@ -661,6 +661,8 @@ impl Store {
 
     /// One finishing step of a Move/Copy (under the store lock), recorded before it is done.
     pub(crate) fn transfer_step(&self, id: &str) -> io::Result<Step> {
+        // Card 277: a name this step claims is recorded in the job ("claimed") by its end.
+        let _claims = super::claims::Scope::enter();
         use std::os::unix::fs::MetadataExt;
         let mut rec = self.load_transfers().remove(id).ok_or_else(|| io::Error::other("no such transfer"))?;
         let (copy, src, stage) = (s(&rec, "kind") == "copy", self.full(s(&rec, "src")), self.full(s(&rec, "stage")));
@@ -681,7 +683,7 @@ impl Store {
                         self.free_folder_name(&folder, &base_of(&target)).map_err(no_name)?
                     } else {
                         let (stem, ext) = split_existing(&base_of(&target));
-                        let n = self.claim_name(&folder, &stem, &ext, None).map_err(no_name)?;
+                        let n = self.reserve_name(&folder, &stem, &ext, None).map_err(no_name)?;
                         rec["claim"] = json!(fs::symlink_metadata(self.full(&join(&folder, &n)))?.ino());
                         rec["claimed"] = json!(join(&folder, &n));
                         n

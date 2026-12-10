@@ -691,7 +691,7 @@ impl Store {
         let name = match linked {
             Some(name) => name,
             None => {
-                let name = self.claim_name(&u.folder, &stem, &ext, None)?;
+                let name = self.reserve_name(&u.folder, &stem, &ext, None)?;
                 u.placed = Some(join(&u.folder, &name));
                 u.how = "rename".to_string();
                 self.save_upload(&u)?;

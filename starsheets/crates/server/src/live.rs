@@ -1486,6 +1486,9 @@ impl Room {
 
     /// Saves the room's workbook as a new file next to this one; returns its name.
     fn keep_copy(&self, wb: &Workbook) -> Result<String, String> {
+        // Card 277 L3: the reserved name's journal entry goes when this ends (write_file renames
+        // the copy over it, a new inode), not at the next start.
+        let _claims = crate::store::claims::Scope::enter();
         let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
         crate::listcache::changed();
         let store = &self.app.store;
@@ -1495,7 +1498,7 @@ impl Room {
         // A long name is cut before the suffix, so the copy's name always fits on the disk.
         let suffix = format!(" (Starbase Sheets copy {})", crate::store::readable_stamp());
         let wanted = crate::store::name_with_suffix(&stem, &suffix, ".xlsx");
-        let name = store.claim_name(&folder, &wanted, ".xlsx", None).map_err(|e| e.msg)?;
+        let name = store.reserve_name(&folder, &wanted, ".xlsx", None).map_err(|e| e.msg)?;
         let target = store.full(&crate::store::join(&folder, &name));
         // The file we just created: only it, and only while still empty, may be removed again.
         let claimed_ino = {
