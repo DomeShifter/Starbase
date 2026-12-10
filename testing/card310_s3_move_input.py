@@ -69,7 +69,7 @@ def run(browser, base):
         mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
         # Opens one level above Src (the mockup): Src is the greyed "Current location" row, Dest is beside it.
         ok("opens above the file's folder", s.wait_for(lambda: (mv().get("crumbs") or [""])[-1].startswith("C310") and "Dest" in (mv().get("folders") or []) and not mv().get("loading"), secs=8), mv())
-        ok("Current location row", s.wait_text("Current location", secs=5))
+        ok("Current location row", s.wait_for(lambda: "Src" in (mv().get("current_rows") or []), secs=5), mv().get("current_rows"))  # painted text is not in the accessibility tree: read the picker's own rows
         ok("Move here on (the folder above is a fine place)", bool(mv().get("main_on")), mv())
         s.shot(f"{browser}-move-open")
         print("targets", [k for k in tg() if "move" in k], flush=True)
