@@ -87,6 +87,9 @@ impl Home {
             if house::menu_row(ui, Some("create_new_folder"), "New folder", "", true) {
                 self.new_folder_in(ui.ctx(), &folder, here.is_none());
             }
+            if self.drives.is_some() && house::menu_row(ui, Some("folder_shared"), super::drives::NEW_DRIVE, "", true) {
+                self.new_drive = Some(String::new());
+            }
             house::menu_sep(ui);
             // Card 293: each opens the shared New popup, saving in the folder shown.
             if house::menu_row(ui, Some("starsheets"), "New spreadsheet", "", true) {

@@ -4,6 +4,7 @@
 //! The server routes are `api/drives` (slices 1-3) and `api/bin?drive=<id>`.
 
 use super::*;
+use crate::foldertree;
 
 /// One drive I'm in, as `GET api/drives` lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -23,6 +24,9 @@ impl DriveInfo {
         self.role == "owner" || self.role == "edit"
     }
 }
+
+/// The label of the create button, menu row and dialog.
+pub(super) const NEW_DRIVE: &str = "New shared drive";
 
 /// Under the greyed New of a Viewer (design v2 Minor 3).
 pub(super) const DRIVE_VIEW_ONLY: &str = "You can only view this drive";
@@ -144,25 +148,100 @@ impl Home {
         Some(out)
     }
 
-    /// The Shared drives page: every drive I'm in, by name, with my role and its members.
+    /// The Shared drives page: a table of every drive I'm in (name, my role, members), with
+    /// "New shared drive" at the top right. With none, the empty state offers the same button.
     pub(super) fn drives_page_ui(&mut self, ui: &mut Ui) {
-        house::note(ui, "Files in a shared drive belong to the drive, not to one person. They stay when someone leaves.");
-        ui.add_space(house::M);
         let drives = self.drives.clone().unwrap_or_default();
         if drives.is_empty() {
-            house::empty_state(ui, Some("folder_shared"), "No shared drives yet", "Shared drives you're a member of show here.", None);
+            let hint = "A shared drive holds files that belong to a group, not to one person. Everyone you add can see them, and the files stay when someone leaves.";
+            if house::empty_state(ui, Some("folder_shared"), "No shared drives yet", hint, Some(NEW_DRIVE)) {
+                self.new_drive = Some(String::new());
+            }
             return;
+        }
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_max_width((ui.available_width() - 220.0).max(200.0));
+                house::note(ui, "Files in a shared drive belong to the drive, not to one person. They stay when someone leaves.");
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = ui.add(house::secondary(NEW_DRIVE));
+                house::target(ui.ctx(), "drive:drives:new", b.rect);
+                if b.clicked() {
+                    self.new_drive = Some(String::new());
+                }
+            });
+        });
+        ui.add_space(house::M);
+        let w = ui.available_width();
+        let (c2, c3) = (w * 0.55, w * 0.78);
+        let head = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::hover()).0;
+        for (x, t) in [(0.0, "Name"), (c2, "Your role"), (c3, "Members")] {
+            ui.painter().text(
+                head.left_center() + egui::vec2(x + 8.0, 0.0),
+                egui::Align2::LEFT_CENTER,
+                t,
+                egui::FontId::proportional(12.0),
+                theme::text_dim(),
+            );
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             for d in drives {
-                let detail = format!("{} · {}", role_label(&d.role), members_words(d.members));
-                let row = starbase_design::ui::list_row(ui, &house::house_look(), &d.name, Some(&detail), false);
-                house::target(ui.ctx(), &format!("drive:drives:row:{}", d.name), row.rect);
-                if row.clicked() {
+                let (rect, r) = ui.allocate_exact_size(egui::vec2(w, 44.0), Sense::click());
+                if r.hovered() {
+                    ui.painter().rect_filled(rect, 6, theme::hover());
+                }
+                let mid = rect.left_center();
+                let font = egui::FontId::proportional(14.0);
+                ui.painter().text(mid + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &d.name, font.clone(), theme::text());
+                ui.painter().text(mid + egui::vec2(c2 + 8.0, 0.0), egui::Align2::LEFT_CENTER, role_label(&d.role), font.clone(), theme::text_dim());
+                ui.painter().text(mid + egui::vec2(c3 + 8.0, 0.0), egui::Align2::LEFT_CENTER, members_words(d.members), font, theme::text_dim());
+                house::target(ui.ctx(), &format!("drive:drives:row:{}", d.name), rect);
+                if r.clicked() {
                     self.navigate(View::Drive(d.id.clone(), format!("+{}", d.id)));
                 }
             }
         });
+    }
+
+    /// "New shared drive" dialog: a name, then Create (POST api/drives). The person is the Manager.
+    pub(super) fn new_drive_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut name) = self.new_drive.take() else { return };
+        let (mut close, mut create) = (false, false);
+        house::dialog(ctx, "new_shared_drive", 420.0, NEW_DRIVE, Some(&mut close), |ui| {
+            let f = ui.add(house::field(&mut name, 15.0).hint_text("Name").desired_width(f32::INFINITY));
+            f.request_focus();
+            house::target(ui.ctx(), "drive:new:name", f.rect);
+            ui.add_space(house::S);
+            house::note(ui, "You'll be its Manager. You can add people next.");
+            if let Some(e) = &self.new_drive_err {
+                ui.label(RichText::new(e).color(house::ERROR).size(12.0));
+            }
+            ui.add_space(house::M);
+            match house::actions_gated(ui, &["Cancel", "Create"], !name.trim().is_empty()) {
+                Some(0) => close = true,
+                Some(1) => create = true,
+                _ => {}
+            }
+        });
+        let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty();
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.new_drive_err = None;
+            return;
+        }
+        if create || enter {
+            let body = serde_json::json!({ "name": name.trim(), "request_id": format!("{:x}", ctx.input(|i| i.time.to_bits())) });
+            call_any(&self.store, &self.inbox, ctx, Method::Post, "api/drives".into(), Some(body.to_string().into_bytes()), |r| match r {
+                Ok(b) => Reply::DriveMade(Ok(serde_json::from_slice::<Json>(&b)
+                    .ok()
+                    .and_then(|v| v["id"].as_str().map(str::to_string))
+                    .unwrap_or_default())),
+                Err((_, e)) => Reply::DriveMade(Err(e)),
+            });
+            self.new_drive_err = None;
+            return;
+        }
+        self.new_drive = Some(name);
     }
 
     /// The bar under a drive folder's title: "4 members", "You're a Manager", then Bin and
@@ -205,6 +284,7 @@ impl Home {
     }
 
     /// What the test hook says about shared drives.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub(super) fn drives_state(&self) -> Json {
         let shown = self.shown_drive();
         serde_json::json!({

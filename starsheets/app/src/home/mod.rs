@@ -193,6 +193,8 @@ enum Reply {
     Listed(Json),
     /// `api/drives` (card 303); None = no shared drives on this server.
     Drives(Option<Vec<drives::DriveInfo>>),
+    /// A new shared drive was made (its id) or refused (why).
+    DriveMade(Result<String, String>),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
@@ -305,6 +307,9 @@ pub struct Home {
     shared_roles: HashMap<String, String>,
     /// Shared drives I'm in (card 303); None until `api/drives` answers, or none on this server.
     drives: Option<Vec<drives::DriveInfo>>,
+    /// The "New shared drive" dialog's name while it is open.
+    new_drive: Option<String>,
+    new_drive_err: Option<String>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -1982,6 +1987,16 @@ impl Home {
                     self.notes_listed(ctx);
                 }
                 Reply::Drives(d) => self.drives = d,
+                Reply::DriveMade(Ok(id)) => {
+                    self.load_drives(ctx);
+                    if !id.is_empty() {
+                        self.navigate(View::Drive(id.clone(), format!("+{id}")));
+                    }
+                }
+                Reply::DriveMade(Err(e)) => {
+                    self.new_drive = Some(String::new());
+                    self.new_drive_err = Some(e);
+                }
                 Reply::Bin(b) => {
                     self.bin = b;
                     self.loading = false;
@@ -2306,6 +2321,7 @@ impl Home {
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.commands_ui(&ctx);
         self.new_popup_ui(&ctx);
+        self.new_drive_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
         egui::Panel::top("home_top")

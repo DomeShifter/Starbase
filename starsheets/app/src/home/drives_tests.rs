@@ -50,7 +50,8 @@ fn kittest_card303_drives_section_sits_below_shared_with_me() {
     let drives = t.iter().position(|n| n == "Shared drives").expect("Shared drives heading");
     assert_eq!(drives, shared + 1, "Shared drives comes right below Shared with me: {t:?}");
     let nodes = h.state().tree_nodes();
-    let names: Vec<&str> = nodes.iter().filter(|n| n.parent.as_deref() == Some(foldertree::sources::HEAD_DRIVES)).map(|n| n.name.as_str()).collect();
+    let names: Vec<&str> =
+        nodes.iter().filter(|n| n.parent.as_deref() == Some(crate::foldertree::sources::HEAD_DRIVES)).map(|n| n.name.as_str()).collect();
     assert_eq!(names, ["Allotment society", "Kids' school", "Team plans"], "drives listed by name");
     let team = nodes.iter().find(|n| n.id == "d:+tp01").expect("Team plans row");
     assert_eq!(h.state().ftree.note(team).as_deref(), Some("Manager"), "the role shows on the row");
@@ -132,4 +133,34 @@ fn kittest_card303_crumbs_show_the_drive_name() {
     home.view = Some(View::DriveBin("tp01".into()));
     let words: Vec<String> = home.title().into_iter().map(|p| p.0).collect();
     assert_eq!(words, ["Shared drives", "Team plans", "Bin"]);
+}
+
+fn page(home: Home) -> egui_kittest::Harness<'static, Home> {
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drives_page_ui(ui), home);
+    h.run_steps(3);
+    h
+}
+
+#[test]
+fn kittest_card303_drives_page_is_a_table_with_a_new_button() {
+    let h = page(with_drives());
+    for col in ["Name", "Your role", "Members"] {
+        assert!(h.query_by_label(col).is_some(), "column {col}");
+    }
+    let t = house::targets(&h.ctx);
+    assert!(t.get("drive:drives:row:Team plans").is_some() && t.get("drive:drives:new").is_some());
+    assert!(h.query_by_label("Manager").is_some() && h.query_by_label("4 members").is_some());
+}
+
+#[test]
+fn kittest_card303_new_shared_drive_opens_a_named_dialog() {
+    let mut home = with_drives();
+    home.new_drive = Some("Allotment committee".into());
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.new_drive_ui(ui.ctx()), home);
+    h.run_steps(3);
+    assert!(h.query_by_label("Create").is_some() && h.query_by_label("Cancel").is_some());
+    assert!(h.query_by_label("You'll be its Manager. You can add people next.").is_some());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(h.state().new_drive.is_none(), "Cancel closes the dialog");
 }
