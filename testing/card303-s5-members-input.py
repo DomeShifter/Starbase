@@ -189,20 +189,24 @@ def main():
             it = wait(lambda: targets(p).get(f"item:{name}"))
             if not it: return False
             p.mouse.move(it[0], it[1]); p.mouse.click(it[0], it[1], button="right"); time.sleep(1.0); return True
+        def menu_click(p, label):
+            m = next((m["rect"] for m in (home(p).get("menu") or []) if m["label"] == label), None)
+            if not check(m is not None, f"right-click menu row {label}", [x.get("label") for x in home(p).get("menu") or []]): return False
+            p.mouse.click((m[0] + m[2]) / 2, (m[1] + m[3]) / 2); time.sleep(1.2); return True
         def diag_paste(p):
             st = home(p)
             print("DIAG before paste: clipboard", st.get("clipboard"), "| selected", st.get("selected"), "| menu", [m.get("label") for m in st.get("menu", [])], flush=True)
             return True
         # CONTROL: the same Cut + "Paste into folder" into an ordinary My files folder (Archive).
-        if right(MV2) and click(p, "Cut") and right("Archive") and diag_paste(p) and click(p, "Paste into folder"):
+        if right(MV2) and menu_click(p, "Cut") and right("Archive") and diag_paste(p) and menu_click(p, "Paste into folder"):
             time.sleep(4)
             _g = api("get", "/api/files").json()
             print("CONTROL ordinary-folder paste: file is now in", [x.get("folder") for x in _g.get("files", []) if x.get("name") == MV2], flush=True)
         before = (tree(p).get("counts") or {}).get(f"d:+{id1}")
         print("count before", before, tree(p).get("counts"), flush=True)
-        if check(right(MV), "my own file is listed in My files", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and click(p, "Cut"):
+        if check(right(MV), "my own file is listed in My files", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and menu_click(p, "Cut"):
             open_drive(p, id1)
-            if check(right(DEST), "the drive's folder is listed", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and click(p, "Paste into folder"):
+            if check(right(DEST), "the drive's folder is listed", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and menu_click(p, "Paste into folder"):
                 # A move into a drive asks "Change who owns it?" first (the drive owns what is in it): answer Move.
                 asked = wait(lambda: targets(p).get("drive:move:owner:move"), 8)
                 print("INFO owner question shown after Paste into a drive folder:", bool(asked), flush=True)
