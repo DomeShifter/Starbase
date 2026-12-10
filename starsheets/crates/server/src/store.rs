@@ -2758,8 +2758,14 @@ impl Store {
                 } else {
                     None
                 };
-                self.write_file(&fpath, kept.as_deref().unwrap_or(body))?;
-                ok(json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)}))
+                let written = kept.as_deref().unwrap_or(body);
+                self.write_file(&fpath, written)?;
+                let mut answer = json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)});
+                // Review round 3 (2g): the stored Bin's stamps come back with the save (no read back).
+                if is_board(&path) {
+                    answer["stamps"] = crate::kanbanbin::stamps(written);
+                }
+                ok(answer)
             }
             // Card 148 step 2f: one Kanban card's Bin op (bin / restore / delete forever), by its id.
             // Server time and caller; one write. Delete forever: only the board's owner (13g: the

@@ -86,7 +86,19 @@ fn card(uid: u64, title: &str) -> Value {
 }
 
 async fn op(app: &Shared, ip: &str, cookie: &str, id: &str, uid: u64, what: &str) -> (u16, Value) {
-    let r = post(app, ip, &format!("/api/files/{id}/kanban/{uid}/{what}"), cookie, json!({})).await;
+    // Review M2b (2g): Restore and Delete forever name the Bin copy by its binned time, as the
+    // client does; the time is read from the board like the client's Bin view (none when the card
+    // isn't in the Bin).
+    let mut q = String::new();
+    if what != "bin" {
+        let got = send(app, ip, "GET", &format!("/api/files/{id}"), cookie, &[], vec![]).await;
+        let board: Value = serde_json::from_slice(&got.bytes).unwrap_or(Value::Null);
+        let at = board["bin"].as_array().into_iter().flatten().find(|c| c["uid"].as_u64() == Some(uid)).and_then(|c| c["binned"].as_str());
+        if let Some(at) = at {
+            q = format!("?binned={}", at.replace(':', "%3A"));
+        }
+    }
+    let r = post(app, ip, &format!("/api/files/{id}/kanban/{uid}/{what}{q}"), cookie, json!({})).await;
     (r.status, r.json)
 }
 
@@ -189,4 +201,85 @@ async fn the_hourly_pass_deletes_after_30_days_and_pauses_on_a_clock_jump() {
     assert!(got.get("bin").is_none(), "{got}");
     assert_eq!(got["gone"], json!(["u2"]));
     assert_eq!(got["columns"][0]["cards"], json!([card(1, "a")]));
+}
+
+/// Review M6 (2g), through the real route: an editor's save that leaves a card out puts it in the
+/// Bin (bob, server time), never deletes it; the owner can still restore it by its id.
+#[tokio::test]
+async fn a_save_that_leaves_a_card_out_bins_it_through_the_route() {
+    let (app, ip, ann, bob) = two().await;
+    let card = |u: u64, t: &str| json!({"uid": u, "title": t, "description": "", "label": "", "due": "", "checklist": []});
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "Keep"), card(2, "Left out")]}]});
+    let id = upload(&app, &ip, &ann, "Omit-plan.kanban", &board).await;
+    let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let omit = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "Keep")]}]});
+    assert!(save(&app, &ip, &bob, &id, &omit).await < 300);
+    let got = read(&app, &ip, &ann, &id).await;
+    assert_eq!(
+        (got["bin"][0]["title"].as_str(), got["bin"][0]["deleted_by"].as_str(), got["bin"][0]["from"].as_str()),
+        (Some("Left out"), Some("bob"), Some("To do")),
+        "{got}"
+    );
+    // Review M2b (2g): a restore names the copy by its binned time.
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/2/restore"), &ann, json!({})).await;
+    assert_eq!(r.status, 409, "no binned time = no copy picked: {:?}", r.json);
+    let at = got["bin"][0]["binned"].as_str().unwrap().replace(':', "%3A");
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/2/restore?binned={at}"), &ann, json!({})).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let got = read(&app, &ip, &ann, &id).await;
+    assert_eq!(got["columns"][0]["cards"].as_array().map(Vec::len), Some(2), "{got}");
+}
+
+/// Review M1 + M2 (2g) through HTTP: a save holding two live cards with one id gets a 409 and
+/// changes nothing; Delete forever naming a binned time no Bin copy has gets a 409 and deletes
+/// nothing.
+#[tokio::test]
+async fn twin_ids_and_a_stale_forget_are_refused_through_the_route() {
+    let (app, ip, ann, _bob) = two().await;
+    let board = json!({"columns": [{"name": "A", "limit": null, "cards": [card(5, "e v2")]}], "bin": [{"uid": 6, "title": "x", "number": 6, "description": "", "label": "", "due": "", "checklist": [], "binned": "2026-12-09T12:00:00Z", "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}]});
+    let id = upload(&app, &ip, &ann, "Twins.kanban", &board).await;
+    let before = read(&app, &ip, &ann, &id).await;
+    let twins = json!({"columns": [{"name": "A", "limit": null, "cards": [card(5, "e v2"), card(5, "e")]}], "bin": before["bin"].clone()});
+    assert_eq!(save(&app, &ip, &ann, &id, &twins).await, 409);
+    assert_eq!(read(&app, &ip, &ann, &id).await, before);
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/6/forget?binned=2026-01-01T00%3A00%3A00Z"), &ann, json!({})).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some("That card was deleted again since. Nothing has been changed.")));
+    assert_eq!(read(&app, &ip, &ann, &id).await, before, "the stale forget deleted nothing");
+}
+
+/// Review M2b (2g), the reviewer's sequence through HTTP: tab B deletes X (its Bin row has no
+/// server time); tab C restores X, edits it and deletes it again; tab B's Delete forever with no
+/// binned time gets a 409 and C's edit stays in the Bin.
+#[tokio::test]
+async fn a_forget_without_a_binned_time_deletes_nothing_through_the_route() {
+    let (app, ip, ann, _bob) = two().await;
+    let col = |cards: Vec<Value>| json!({"columns": [{"name": "A", "limit": null, "cards": cards}]});
+    let id = upload(&app, &ip, &ann, "Forget-stamp.kanban", &col(vec![card(5, "e v2")])).await;
+    assert!(save(&app, &ip, &ann, &id, &col(vec![])).await < 300, "tab B deletes X");
+    assert!(save(&app, &ip, &ann, &id, &col(vec![card(5, "e v3")])).await < 300, "tab C restores and edits X");
+    assert!(save(&app, &ip, &ann, &id, &col(vec![])).await < 300, "tab C deletes X again");
+    let before = read(&app, &ip, &ann, &id).await;
+    assert!(before["bin"].as_array().into_iter().flatten().any(|c| c["title"] == "e v3"), "{before}");
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/5/forget"), &ann, json!({})).await;
+    assert_eq!(r.status, 409, "a forget with no binned time must delete nothing: {:?}", r.json);
+    assert_eq!(read(&app, &ip, &ann, &id).await, before, "C's edit is still in the Bin");
+}
+
+/// Review round 3 (2g), sequence (b) through the route: a legacy Bin row with no time (hand-edited
+/// or from before stamps) is stamped by the first save, and the save's answer carries the stamps,
+/// so the tab never reads the board back.
+#[tokio::test]
+async fn the_first_save_stamps_a_legacy_bin_row_and_answers_with_the_stamps() {
+    let (app, ip, ann, _bob) = two().await;
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep", "description": "", "label": "", "due": "", "checklist": []}]}],
+        "bin": [{"uid": 7, "title": "Legacy", "description": "", "label": "", "due": "", "checklist": []}]});
+    let id = upload(&app, &ip, &ann, "Stamp-plan.kanban", &board).await;
+    let edit = json!({"columns": [{"name": "To do", "limit": null, "cards": [{"uid": 1, "title": "Keep 2", "description": "", "label": "", "due": "", "checklist": []}]}]});
+    let r = send(&app, &ip, "PUT", &format!("/api/files/{id}"), &ann, &[("if-match", "*")], serde_json::to_vec(&edit).unwrap()).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let stored = read(&app, &ip, &ann, &id).await;
+    let stamp = stored["bin"][0]["binned"].as_str().unwrap_or("");
+    assert!(crate::notes::stamp_secs(stamp).is_some(), "the first save stamps the legacy Bin row: {stamp:?}");
+    assert_eq!(r.json["stamps"]["bin"][0], json!({"uid": 7, "binned": stamp, "deleted_by": null}), "the save answer carries the stored stamp");
 }
