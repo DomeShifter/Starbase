@@ -1839,11 +1839,7 @@ impl Shell {
                             }
                         })
                         .collect();
-                    let out = ui
-                        .add_enabled_ui(editable, |ui| {
-                            starbase_design::ui::overflow_toolbar(ui, look, salt, reserve, icons::icon("more_vert"), &mut items)
-                        })
-                        .inner;
+                    let out = ui.add_enabled_ui(editable, |ui| starbase_design::ui::overflow_toolbar(ui, look, salt, reserve, &mut items)).inner;
                     *in_more = out.hidden;
                     if let Some(r) = out.more {
                         target(ui.ctx(), "toolbar:more", r);
@@ -2334,6 +2330,7 @@ impl Shell {
                     menu_items(app, ui, &mut self.flags, MENUS[i].1, link);
                     None
                 }
+                starbase_design::header::Part::BeforeShare => None,
                 starbase_design::header::Part::Extras => None,
             })
         });
@@ -2968,76 +2965,17 @@ fn drop_menu(ui: &mut Ui, text: &str, width: f32, add: impl FnOnce(&mut Ui)) -> 
     resp
 }
 
-/// Docs' font size box: type a size (1 to 400) and press Enter, or pick one from the list that
-/// opens under it. Shows the selection's size; blank when it mixes sizes. Escape leaves it as
-/// it was. After Enter the keyboard goes back to the page.
+/// The shared font size box (design crate), applied through Docs' own command.
 fn size_box(app: &mut WordApp, ui: &mut Ui, size: f64) {
-    let id = ui.scope_id().with("stardocs_size_box");
-    let list = id.with("list");
-    let shown = if size > 0.0 { format!("{size}") } else { String::new() };
-    let focused = ui.memory(|m| m.has_focus(id));
-    let mut text = if focused { ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| shown.clone()) } else { shown.clone() };
-    let edit = egui::TextEdit::singleline(&mut text)
-        .id(id)
-        .desired_width(30.0)
-        .char_limit(5)
-        .align(egui::Align2::CENTER_CENTER)
-        .font(egui::FontId::proportional(14.0))
-        .text_color(chrome_palette().text_dim)
-        .margin(vec2(4.0, 5.0))
-        .background_color(Color32::TRANSPARENT);
-    let r = ui
-        .scope(|ui| {
-            let w = &mut ui.visuals_mut().widgets;
-            for s in [&mut w.inactive, &mut w.hovered] {
-                s.bg_stroke = Stroke::new(1.0, chrome_palette().text_dim);
-            }
-            ui.add(edit)
-        })
-        .inner;
-    let enabled = ui.is_enabled();
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, enabled, "Font size"));
-    if r.gained_focus() {
-        // A click selects the number, so typing replaces it, and opens the list.
-        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), id) {
-            st.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&text)));
-            st.store(ui.ctx(), id);
-        }
-        egui::Popup::open_id(ui.ctx(), list);
+    let look = starbase_design::ui::Look::pick(crate::theme::is_dark());
+    let shown = if size > 0.0 { starbase_design::ui::SizeShown::Size(size) } else { starbase_design::ui::SizeShown::Mixed };
+    let out = starbase_design::ui::size_box(ui, look, shown, SIZES);
+    if let Some(v) = out.chosen {
+        run(app, "format.size", json!({ "size": v }));
     }
-    if r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(id, text.clone()));
+    if out.done {
+        app.canvas.want_focus = true;
     }
-    if r.lost_focus() {
-        ui.data_mut(|d| d.remove::<String>(id));
-        let (enter, escape) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        if enter || escape {
-            egui::Popup::close_id(ui.ctx(), list);
-        }
-        let typed = text.trim().parse::<f64>().ok().filter(|v| (1.0..=400.0).contains(v));
-        match typed {
-            Some(v) if !escape && v != size => run(app, "format.size", json!({ "size": v })),
-            _ if enter || escape => app.canvas.want_focus = true,
-            _ => {}
-        }
-    }
-    egui::Popup::from_response(&r)
-        .id(list)
-        .open_memory(None)
-        .style(docs_menu_style())
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            menu_look(ui);
-            ui.set_min_width(60.0);
-            ui.with_layout(Layout::top_down_justified(Align::LEFT), |ui| {
-                for s in SIZES {
-                    if ui.button(format!("{s}")).clicked() {
-                        run(app, "format.size", json!({ "size": s }));
-                        ui.close();
-                    }
-                }
-            });
-        });
 }
 
 fn palette<'a>(ui: &mut Ui, colours: impl Iterator<Item = (&'a str, &'a str)>, mut pick: impl FnMut(&str)) {
