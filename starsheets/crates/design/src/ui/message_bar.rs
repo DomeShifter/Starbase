@@ -453,11 +453,8 @@ mod tests {
             },
             None,
         );
-        // Let the area's fade-in finish: while it fades the fill is see-through, so it never equals `want`.
-        for _ in 0..30 {
-            h.step();
-        }
-        let bar = h.state().expect("bar drawn");
+        // The area fades in, and the message times out and is said again, so look at every frame for
+        // the one that shows the finished bar.
         fn rects(s: &egui::Shape, out: &mut Vec<(Color32, f32)>) {
             match s {
                 egui::Shape::Rect(r) => out.push((r.fill, r.rect.width())),
@@ -466,11 +463,18 @@ mod tests {
             }
         }
         let mut seen = Vec::new();
-        for cs in &h.output().shapes {
-            rects(&cs.shape, &mut seen);
+        let mut filled = false;
+        for _ in 0..40 {
+            h.step();
+            let Some(bar) = *h.state() else { continue };
+            let mut now = Vec::new();
+            for cs in &h.output().shapes {
+                rects(&cs.shape, &mut now);
+            }
+            filled |= now.iter().any(|(f, w)| *f == want && *w >= bar.width() - 2.0);
+            seen = now;
         }
-        let filled = seen.iter().any(|(f, w)| *f == want && *w >= bar.width() - 2.0);
-        assert!(filled, "a rect the bar's width ({}) with fill {want:?}; rects seen: {seen:?}", bar.width());
+        assert!(filled, "a rect the bar's width with fill {want:?}; rects seen in the last bar frame: {seen:?}");
     }
 
     #[test]
