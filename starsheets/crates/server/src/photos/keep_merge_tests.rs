@@ -226,7 +226,10 @@ async fn keep_and_undo_through_the_route() {
             .replace(r#"xmp:Rating="4""#, r#"xmp:Rating="0""#)
             .as_bytes(),
     );
-    put("ann/Phone/a.jpg", &pic);
+    // Card 319 2b-a2: Phone's bytes differ from Trip's (a later EXIF date), so it is a look-alike
+    // version of its own: a byte-identical copy folds behind one version, and Keep (with the page's
+    // stamp) keeps a version the page listed.
+    put("ann/Phone/a.jpg", &with_exif(&pic, &exif_block(1, "2021:03:02 09:00:00", None)));
     put("bob/Mine/a.jpg", &pic);
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let app: Shared = Arc::new(crate::App {
