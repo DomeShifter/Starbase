@@ -622,6 +622,10 @@ impl Store {
         }
         Ok(())
     }
+    /// Card 303 S3: an open transfer (move or copy) comes from or goes into `space`.
+    pub(crate) fn transfers_touch(&self, space: &str) -> bool {
+        self.open_transfers().any(|r| [s(&r, "src"), s(&r, "target")].iter().any(|p| space_of(p) == space))
+    }
     /// Card 177 B2: every big move running now, as (what is moving, the folder it is going to).
     /// Drive lists carry these (main.rs `moving`), so the item shows greyed with "Moving to ...".
     pub fn moves_running(&self) -> Vec<(String, String)> {

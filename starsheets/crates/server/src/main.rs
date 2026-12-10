@@ -30,6 +30,8 @@ mod devices;
 mod docx_comments;
 mod drives;
 #[cfg(test)]
+mod drives_bin_tests;
+#[cfg(test)]
 mod drives_moves_tests;
 #[cfg(test)]
 mod drives_sweep_tests;
@@ -1947,7 +1949,17 @@ async fn gate(
             // decides what they may do there (store/binroles.rs); the one rule that needs no look at
             // the Bin is here: only the owner of a space deletes in its Bin for good.
             (["bin", ..], _) => {
+                // Card 303 S3: `drive=<id>` names a shared drive's Bin (the same as `space=+<id>`);
+                // the drive role is checked in the store (Store::bin_who), under the lock.
+                let drive = q.get("drive").filter(|d| !d.is_empty()).map(|d| format!("+{d}"));
                 let space = match q.get("space").map(String::as_str) {
+                    _ if drive.is_some() => {
+                        let s = drive.clone().unwrap_or_default();
+                        if s.contains('/') {
+                            return Err(error(400, "which bin?"));
+                        }
+                        s
+                    }
                     Some(s) if !s.is_empty() => {
                         let s = path_q(&q, "space")?;
                         if s.is_empty() || s.contains('/') {
@@ -1958,7 +1970,7 @@ async fn gate(
                     _ => home.clone(),
                 };
                 let forever = m == "DELETE" || (p.get(1).map(String::as_str) == Some("batch") && json["op"] == "forget");
-                if space != home && forever {
+                if space != home && forever && !drives::is_drive_space(&space) {
                     return Err(error(403, "Only its owner can delete things there for good."));
                 }
                 q.insert("space".into(), space);
@@ -3647,6 +3659,8 @@ async fn serve() {
             n => println!("Removed {n} empty placeholder(s) a stop left behind."),
         }
         store.recover_transfers();
+        // Card 303 S3: a shared drive delete a stop cut short is finished.
+        drives::finish_deletes(&store);
         // Many-file jobs (card 189) carry on from the chunk a restart cut off.
         store.recover_batches();
         // Uploads in pieces nobody carried on for a day (card 193).
