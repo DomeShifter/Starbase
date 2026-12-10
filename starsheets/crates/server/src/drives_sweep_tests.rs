@@ -348,6 +348,9 @@ fn every_body_id_read_is_counted() {
         ("photos/keep_merge.rs", 4),
         ("photos/library.rs", 2),
         ("photos/locked.rs", 1),
+        // 2: card 319 S1b verify_keep reads keep/others only to match them against the caller's own
+        // snapshot (per user); an id not in it is refused (409), nothing is written there.
+        ("photos/lookalike_keep.rs", 2),
         ("photos/lookalike_route.rs", 1),
         ("photos/people.rs", 3),
         ("photos/people_merge.rs", 3),
