@@ -313,7 +313,7 @@ async fn a_failed_batch_move_in_keeps_shares_and_links() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert!(status["failed"].as_object().is_some_and(|f| f.contains_key(&fid)), "the item failed: {status}");
+    assert!(status["failed"].as_array().is_some_and(|f| f.iter().any(|x| x["id"] == json!(fid))), "the item failed: {status}");
     assert_eq!(path(&app, &fid), "ann/Plan.csv");
     still_shared(&app, &ip, &dan, &fid, &token, "after a failed batch move-in").await;
 }
