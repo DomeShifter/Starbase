@@ -505,7 +505,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, 0)",
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 3, 2, 1, ?3, 0)",
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -513,7 +513,8 @@ async fn moment_hidden_behind_saved_pair_stays() {
         })
     };
     // a = M (lead), b = A, c = K.
-    set(&[("b.jpg", "c.jpg", "saved"), ("a.jpg", "b.jpg", "moment")]);
+    // Identical tier (one set, lead = a), moment row first so the saved row is read after it.
+    set(&[("a.jpg", "b.jpg", "moment"), ("b.jpg", "c.jpg", "saved")]);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);

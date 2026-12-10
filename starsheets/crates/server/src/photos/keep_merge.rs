@@ -757,7 +757,7 @@ fn moment_kept(ix: &super::index::Index, paths: &[String]) -> rusqlite::Result<V
         links.push(l);
     }
     loop {
-        let kept: HashSet<&str> = paths.iter().zip(&stays).filter(|(_, &s)| s).map(|(p, _)| p.as_str()).collect();
+        let kept: HashSet<&str> = paths.iter().zip(&stays).filter(|(_, s)| **s).map(|(p, _)| p.as_str()).collect();
         let mut changed = false;
         for i in 0..paths.len() {
             if !stays[i] && links[i].iter().any(|q| kept.contains(q.as_str())) {
