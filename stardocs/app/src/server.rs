@@ -570,6 +570,29 @@ impl Link {
         self.state.borrow().id.clone()
     }
 
+    /// Card 310: the folder icon follows the open file (the shared driver sends its own calls on
+    /// the web); a move the server made comes back here, so the next save is a PUT to the same id
+    /// with the new version, never a copy.
+    pub fn place_sync(&self, _ctx: &egui::Context, app: &str) {
+        use starbase_design::ui::place_move as pm;
+        let (file, me) = {
+            let s = self.state.borrow();
+            let me = s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+            (s.id.clone().map(|id| (id, s.name.clone(), s.folder.clone())), me)
+        };
+        pm::sync(app, &me, file.as_ref().map(|(i, n, f)| (i.as_str(), n.as_str(), f.as_str())));
+        if let Some(m) = pm::take_moved() {
+            let mut s = self.state.borrow_mut();
+            s.folder = m.folder;
+            if !m.name.is_empty() {
+                s.name = m.name;
+            }
+            if let Some(v) = m.version.filter(|v| !v.is_empty()) {
+                s.version = v;
+            }
+        }
+    }
+
     /// Saves now, without waiting for the quiet moment (Share on a document not saved yet).
     pub fn save_now(&self, app: &mut WordApp) {
         let busy = {

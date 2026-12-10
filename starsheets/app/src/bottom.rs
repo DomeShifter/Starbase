@@ -587,18 +587,69 @@ impl Bottom {
         // A text-only selection shows Count, as Sheets does.
         let shown = if st.numeric == 0 { QuickSum::Count } else { self.quick };
         let label = RichText::new(format!("{}: {}  ▾", shown.label(), value(shown))).size(13.0).color(theme::text());
-        ui.menu_button(label, |ui| {
-            ui.set_min_width(200.0);
-            for q in QuickSum::ALL {
-                if ui.add(Button::new(format!("{}: {}", q.label(), value(q))).selected(q == shown)).clicked() {
-                    self.quick = q;
-                    ui.close();
-                }
-            }
-        })
-        .response
-        .rect
-        .width()
+        let mut picked = None;
+        let out = ui.menu_button(label, |ui| {
+            let labels: Vec<String> = QuickSum::ALL.iter().map(|q| format!("{}: {}", q.label(), value(*q))).collect();
+            picked = sum_menu(ui, &labels, shown);
+        });
+        if let Some(q) = picked {
+            self.quick = q;
+        }
+        out.response.rect.width()
+    }
+}
+
+/// The Sum / Average / … list: the shared drop-down rows (house style: rounded panel, 32 px rows,
+/// a tick by the chosen one), the same as the font-size list.
+fn sum_menu(ui: &mut Ui, labels: &[String], shown: QuickSum) -> Option<QuickSum> {
+    let now = QuickSum::ALL.iter().position(|q| *q == shown);
+    crate::shell::pick_rows(ui, 220.0, labels, now).map(|i| QuickSum::ALL[i])
+}
+
+#[cfg(test)]
+mod sum_menu_tests {
+    use super::*;
+    use egui_kittest::kittest::Queryable;
+
+    fn open(dark: bool) -> (Vec<egui::Color32>, usize, egui::Color32, egui::Color32) {
+        let labels: Vec<String> = ["Sum: 500", "Average: 100", "Min: 1", "Max: 200", "Count: 5", "Count numbers: 5"].map(String::from).to_vec();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).allow_missing_glyphs().with_accessibility_check(false).build_ui(
+            move |ui| {
+                ui.menu_button("Sum: 500  ▾", |ui| {
+                    sum_menu(ui, &labels, QuickSum::Sum);
+                });
+            },
+        );
+        crate::theme::sync_dark(&h.ctx, dark);
+        h.run_steps(4);
+        h.get_by_label_contains("Sum: 500  ▾").click();
+        h.run_steps(6);
+        let mut fills = Vec::new();
+        let mut ticks = 0;
+        for c in &h.output().shapes {
+            walk(&c.shape, &mut fills, &mut ticks);
+        }
+        let v = h.ctx.global_style().visuals.clone();
+        (fills, ticks, v.window_fill, v.selection.bg_fill)
+    }
+
+    fn walk(s: &egui::Shape, fills: &mut Vec<egui::Color32>, ticks: &mut usize) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|x| walk(x, fills, ticks)),
+            egui::Shape::Rect(r) => fills.push(r.fill),
+            egui::Shape::Text(t) if t.galley.text() == "✓" => *ticks += 1,
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn the_sum_menu_uses_the_shared_menu_look_in_light_and_dark() {
+        for dark in [false, true] {
+            let (fills, ticks, panel, green) = open(dark);
+            assert!(fills.contains(&panel), "dark={dark}: the menu panel is the shared menu fill");
+            assert!(!fills.contains(&green), "dark={dark}: no selection-coloured bar on the chosen row");
+            assert_eq!(ticks, 1, "dark={dark}: the chosen row has one tick");
+        }
     }
 }
 

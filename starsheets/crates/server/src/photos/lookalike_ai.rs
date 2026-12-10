@@ -410,12 +410,18 @@ fn search_once(wa: &RgbImage, wb: &RgbImage, flat: bool, (detail, b_min): (f32, 
 /// [`CROP_LABEL_MIN`] percent ("cropped bw" when one side is also black and white, `bw`, and
 /// "cropped colours" when its colours changed otherwise), else as for a same-frame copy
 /// ("colours", "turned", ...).
-pub fn crop_reason(turn: Turn, colours: bool, bw: bool, crop_pct: u32, pixels: (u64, u64)) -> &'static str {
+/// "saved" only with evidence of the same framing ([`super::lookalike::same_framing`]); a small
+/// cut, zoom or change of shape is "cropped" (card 319 review round 2).
+pub fn crop_reason(turn: Turn, colours: bool, bw: bool, crop_pct: u32, dims: (super::lookalike::Dims, super::lookalike::Dims)) -> &'static str {
+    let (a, b) = dims;
     match (crop_pct >= CROP_LABEL_MIN, colours, bw) {
         (true, _, true) => "cropped bw",
         (true, true, false) => "cropped colours",
         (true, false, false) => "cropped",
-        _ => super::lookalike::reason(turn, colours, pixels),
+        _ => match super::lookalike::reason(turn, colours, (a.0 * a.1, b.0 * b.1)) {
+            "saved" if !super::lookalike::same_framing(a, b, crop_pct) => "cropped",
+            r => r,
+        },
     }
 }
 

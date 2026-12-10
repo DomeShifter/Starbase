@@ -24,6 +24,11 @@ impl Home {
     /// and calls as Drive's folder menu; Rename edits the name in the row itself.
     pub(super) fn photo_tree_menu(&mut self, ui: &mut Ui, id: &str) {
         let root = self.photos.ftree.node(id).is_none_or(|n| n.parent.is_none() && n.kind == crate::foldertree::Kind::MyFiles);
+        // A shared drive's rows have no menu here (browsing only, card 303).
+        if id.starts_with("d:") {
+            ui.close();
+            return;
+        }
         let path = id.strip_prefix("e:").or_else(|| id.strip_prefix("s:")).unwrap_or(id).to_string();
         // The headings are not folders: no menu (card 316).
         if root || path.is_empty() || crate::foldertree::sources::is_heading(id) {
@@ -579,7 +584,11 @@ impl Home {
                 && !f.path.is_empty()
                 && super::drives::drive_id_of(&f.path).is_none()
         });
-        places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
+        starbase_design::ui::move_file::places_from(
+            self.mine_root(),
+            shared,
+            everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))),
+        )
     }
 
     /// The places Move to… offers for these items: the drives I can add to as well, but for
@@ -1156,14 +1165,4 @@ mod photo_paste_tests {
         starbase_clipboard::close_prompt();
         assert!(!starbase_clipboard::prompt_shown());
     }
-}
-
-/// The top places of Move to…: your files, then folders shared with you that you can change, then
-/// (for the server's owner) everyone's. One list for Drive and for the editors' folder icon.
-pub(super) fn places_from(
-    mine: Option<&str>,
-    shared: impl Iterator<Item = (String, String)>,
-    everyone: impl Iterator<Item = (String, String)>,
-) -> Vec<(String, String)> {
-    mine.map(|root| (root.to_string(), "My files".to_string())).into_iter().chain(shared).chain(everyone).collect()
 }

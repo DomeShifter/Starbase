@@ -521,14 +521,46 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let Some(keep) = v["keep"].as_str().map(str::to_string) else { return error(400, "Say which copy to keep.") };
     let what = what.to_string();
-    let done = blocking(app, move |a| match what.as_str() {
-        "undo" => undo_now(a, me.as_ref(), &keep, &v),
-        "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
-        // An Exact group gets the server's byte proof whether or not the client says `exact` (L1).
-        _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
-            super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v)
+    let done = blocking(app, move |a| {
+        let mut v = v;
+        let mut pre = Vec::new();
+        // Card 319 S1b: a Look-alikes Keep that names its group's stamp keeps exactly what the
+        // page said, or nothing if the group changed since (`lookalike_keep::verify_keep`).
+        if !matches!(what.as_str(), "undo" | "preview") {
+            let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
+            let svc = service(&a.store);
+            let now = |p: &str| -> Option<(u64, i64)> {
+                let q = "SELECT size, mtime_ns FROM photos WHERE path = ?1";
+                svc.as_ref()?.with_db(|ix| ix.conn().query_row(q, [p], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))).ok())
+            };
+            match super::lookalike_keep::verify_keep(&user, &v, &now) {
+                None => {}
+                Some(Err(r)) => return Err(r),
+                Some(Ok((ok, skipped))) => {
+                    if ok.is_empty() && !skipped.is_empty() {
+                        let left = super::dups_keep::left_say(&skipped);
+                        return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
+                    }
+                    v["others"] = json!(ok);
+                    pre = skipped;
+                }
+            }
         }
-        _ => keep_now(a, me.as_ref(), &keep, &v),
+        let mut d = match what.as_str() {
+            "undo" => undo_now(a, me.as_ref(), &keep, &v),
+            "preview" => preview_now(a, me.as_ref(), &keep, &v).map(|r| (r, None)),
+            // An Exact group gets the server's byte proof whether or not the client says `exact` (L1).
+            _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
+                super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v)
+            }
+            _ => keep_now(a, me.as_ref(), &keep, &v),
+        };
+        if let (Ok((reply, _)), false) = (&mut d, pre.is_empty()) {
+            let mut all = pre;
+            all.extend(reply["skipped"].as_array().cloned().unwrap_or_default());
+            reply["skipped"] = json!(all);
+        }
+        d
     })
     .await
     .unwrap_or_else(|| Err(error(500, "server error")));
@@ -804,6 +836,80 @@ fn moments_stay(a: &App, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>
     }
 }
 
+/// For each path to bin: true (it stays) unless a FINAL pair at the current check version,
+/// labelled "saved" again (`best_copy::tickable`), joins it DIRECTLY to the kept picture (James,
+/// 10 Dec: only true re-saves may be binned). Fails closed: no pair, a pair still waiting or
+/// judged under an older version, a missing thumbnail, any other label, or a link only through a
+/// third copy all keep the copy (card 319 review round 2). The same content (same thumbnail key)
+/// as the kept picture is an exact copy and may go. A direct, final, current-version "moment"
+/// pair may go ONLY when the person chose that picture (`chosen[i]`, James's approved "Bin this
+/// photo (N files)" in moment-apart groups); without it the moment copy stays. Pairs come from
+/// the DB, never the request.
+fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String], chosen: &[bool]) -> rusqlite::Result<Vec<Option<&'static str>>> {
+    use super::lookalike::{CHECK_VERSION, SAME};
+    use rusqlite::{OptionalExtension, params};
+    let c = ix.conn();
+    let mut thumb_of = c.prepare_cached("SELECT thumb FROM photos WHERE path = ?1")?;
+    let mut thumb = |p: &str| -> rusqlite::Result<Option<String>> { Ok(thumb_of.query_row(params![p], |r| r.get(0)).optional()?.flatten()) };
+    let mut pair = c.prepare_cached(
+        "SELECT COALESCE(reason, ''), COALESCE(crop_pct, 0), COALESCE(verdict, 0), COALESCE(version, 0) FROM lookalike_pair
+         WHERE (a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)",
+    )?;
+    let kept_t = thumb(kept)?;
+    let mut out = Vec::with_capacity(paths.len());
+    for (i, p) in paths.iter().enumerate() {
+        let picked = chosen.get(i).copied().unwrap_or(false);
+        let why = match (kept_t.as_deref(), thumb(p)?) {
+            (Some(k), Some(t)) if k == t => None,
+            (Some(k), Some(t)) => {
+                let r: Option<(String, i64, i64, i64)> =
+                    pair.query_row(params![t, k], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+                match r {
+                    None => Some(NOT_COMPARED),
+                    Some((_, _, verdict, version)) if verdict != SAME || version < CHECK_VERSION => Some(STILL_COMPARING),
+                    Some((reason, crop, ..)) if super::best_copy::tickable(&reason, crop) => None,
+                    Some((reason, ..)) if picked && reason == "moment" => None,
+                    Some(_) => Some(super::lookalike_route::CHANGED_STAYS),
+                }
+            }
+            _ => Some(NOT_READ),
+        };
+        out.push(why);
+    }
+    Ok(out)
+}
+
+/// Why a copy Keep would bin stays instead (James 10 Dec: only a proven re-save goes).
+pub const NOT_COMPARED: &str = "Left: not compared directly with the copy you keep";
+pub const STILL_COMPARING: &str = "Left: still being compared with the copy you keep";
+pub const NOT_READ: &str = "Left: not read yet, so it can't be compared";
+
+/// Keep's own re-check of James's 10 Dec answer, so a page drawn before it (or one that sends
+/// such a file anyway) can't bin a changed copy. A failed check keeps every picture.
+fn changed_stay(a: &App, kept: &str, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>, paths: &mut Vec<String>, skipped: &mut Vec<Value>) {
+    if ids.is_empty() {
+        return;
+    }
+    let picked: HashSet<&str> = v["chosen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let chosen: Vec<bool> = ids.iter().map(|id| picked.contains(id.as_str())).collect();
+    let r = service(&a.store).map(|svc| svc.with_db(|ix| changed_kept(ix, kept, paths, &chosen)));
+    let stays: Vec<Option<&str>> = match r {
+        Some(Ok(v)) if v.len() == ids.len() => v,
+        _ => vec![Some(super::lookalike_route::CHECK_FAILED); ids.len()],
+    };
+    let mut i = 0;
+    for s in stays {
+        if let Some(why) = s {
+            skipped.push(json!({"id": ids[i], "why": why}));
+            others.remove(i);
+            ids.remove(i);
+            paths.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
@@ -845,6 +951,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         paths.push(o.path.clone());
     }
     moments_stay(a, v, &mut others, &mut ids, &mut paths, &mut skipped);
+    changed_stay(a, &l.path, v, &mut others, &mut ids, &mut paths, &mut skipped);
     let left = super::dups_keep::left_say(&skipped);
     if ids.is_empty() && !skipped.is_empty() {
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));

@@ -38,7 +38,9 @@ use super::index::Index;
 /// The sketch hash's version: a higher one hashes every picture again.
 pub const HASH_VERSION: i64 = 1;
 /// The close check's version: a higher one checks every pair again.
-pub const CHECK_VERSION: i64 = 2;
+/// 3 (card 319 review round 2): "saved" now needs the same framing (no zoom, the same shape),
+/// so every older "saved" label waits for a new check and its copy is kept meanwhile.
+pub const CHECK_VERSION: i64 = 3;
 
 /// SQL condition (card 320 data review 2): the pair's verdict is FINAL, judged `verdict` at the
 /// current [`CHECK_VERSION`]. A pair judged under an older version is NOT final: it counts as
@@ -418,6 +420,35 @@ pub(super) fn overlap(a: &Work, b: &Work, dx: i32, dy: i32) -> (usize, usize, us
     (x0, y0, x1.max(x0), y1.max(y0))
 }
 
+/// How much one picture is zoomed against the other, as a percentage cut (about twice the zoom):
+/// the left and right halves (and the top and bottom ones) each find their own best shift near
+/// the whole picture's; a zoom moves them apart. A half with no detail stays at `at` (no zoom).
+pub(super) fn zoom_pct(a: &Work, b: &Work, at: (i32, i32)) -> u32 {
+    let half = |xr: (usize, usize), yr: (usize, usize)| -> (i32, i32) {
+        let score = |sx: i32, sy: i32| -> Option<f32> {
+            let (x0, y0, x1, y1) = overlap(a, b, sx, sy);
+            let r = (x0.max(xr.0), y0.max(yr.0), x1.min(xr.1), y1.min(yr.1));
+            (r.2 > r.0 + 8 && r.3 > r.1 + 8).then(|| ncc(a, b, sx, sy, r).0)
+        };
+        let mut best = (at.0, at.1, score(at.0, at.1).unwrap_or(f32::MIN));
+        for sy in at.1 - 3..=at.1 + 3 {
+            for sx in at.0 - 3..=at.0 + 3 {
+                if let Some(c) = score(sx, sy).filter(|c| *c > best.2) {
+                    best = (sx, sy, c);
+                }
+            }
+        }
+        (best.0, best.1)
+    };
+    let (w, h) = (a.w, a.h);
+    let (l, r) = (half((0, w / 2), (0, h)), half((w / 2, w), (0, h)));
+    let (t, d) = (half((0, w), (0, h / 2)), half((0, w), (h / 2, h)));
+    // One pixel apart is resampling noise, not a zoom.
+    let zx = (r.0 - l.0).unsigned_abs().saturating_sub(1) as f32 / (w.max(2) as f32 / 2.0);
+    let zy = (d.1 - t.1).unsigned_abs().saturating_sub(1) as f32 / (h.max(2) as f32 / 2.0);
+    (zx.max(zy) * 200.0).round() as u32
+}
+
 fn best_shift(a: &Work, b: &Work, around: (i32, i32), r: i32) -> (i32, i32, f32) {
     let mut best = (around.0, around.1, f32::MIN);
     for dy in around.1 - r..=around.1 + r {
@@ -487,7 +518,10 @@ pub fn same_frame(a: &RgbImage, b: &RgbImage, t: Turn, flat: bool) -> Verdict {
     let (sa, sb) = (colour_stats(&ca), colour_stats(&cb));
     let colours = (0..3).any(|i| (sa[i] - sb[i]).abs() > COLOUR_DIFF) || (sa[3] - sb[3]).abs() > SAT_DIFF;
     let kept = ((x1 - x0) * (y1 - y0)) as f32 / (w * h) as f32;
-    Verdict::Same { colours, corr, shift_pct: ((1.0 - kept) * 100.0).round().max(0.0) as u32 }
+    // A cut on all sides, scaled back up, barely shifts the picture: its halves move apart instead
+    // (card 319 review round 2), so the larger of the two is the cut.
+    let cut = (((1.0 - kept) * 100.0).round().max(0.0) as u32).max(zoom_pct(&fa, &fb, (dx, dy)));
+    Verdict::Same { colours, corr, shift_pct: cut }
 }
 
 /// G3: two camera shots taken at different times are different shots (a burst), never copies.
@@ -763,17 +797,17 @@ pub fn decide(ix: &Index, a: &str, b: &str, verdict: i64, reason: &str, crop_pct
 
 /// For G3 and the labels: the EXIF time of a thumbnail's picture when it has camera details,
 /// and its pixel count.
-pub fn facts(ix: &Index, thumb: &str) -> rusqlite::Result<(Option<String>, u64)> {
+pub fn facts(ix: &Index, thumb: &str) -> rusqlite::Result<(Option<String>, Dims)> {
     Ok(ix
         .conn()
         .query_row(
-            "SELECT CASE WHEN make IS NOT NULL OR model IS NOT NULL THEN taken END, COALESCE(width, 0) * COALESCE(height, 0)
+            "SELECT CASE WHEN make IS NOT NULL OR model IS NOT NULL THEN taken END, COALESCE(width, 0), COALESCE(height, 0)
              FROM photos WHERE thumb = ?1 LIMIT 1",
             [thumb],
-            |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)),
+            |r| Ok((r.get(0)?, (r.get::<_, i64>(1)?.max(0) as u64, r.get::<_, i64>(2)?.max(0) as u64))),
         )
         .optional()?
-        .unwrap_or((None, 0)))
+        .unwrap_or((None, (0, 0))))
 }
 
 /// G3's facts for a thumbnail's picture: its path (None: no picture uses it) and what the
@@ -851,7 +885,13 @@ pub fn backfill_marks_batch(
             break;
         }
         tried += 1;
-        let saved = match read(path, !has_row) {
+        // A header read that hit the cap before the picture data is read again whole (the EXIF
+        // or XMP may come later: HEIC, PNG, a big XMP), never stored as "not recorded".
+        let got = match read(path, !has_row) {
+            Ok(buf) if *has_row && buf.len() as u64 >= super::copy_marks::HEADER_CAP && !super::copy_marks::header_complete(&buf) => read(path, true),
+            r => r,
+        };
+        let saved = match got {
             Ok(buf) if !buf.is_empty() => {
                 let m = super::copy_marks::copy_marks(&buf);
                 let edited = super::copy_marks::edited_name(path);
@@ -870,6 +910,26 @@ pub fn backfill_marks_batch(
 
 /// The label of a confirmed pair: "turned", "colours", "smaller" (one has under 80% of the
 /// other's pixels) or "saved" (saved again).
+/// A picture's width and height in pixels (0 when unknown).
+pub type Dims = (u64, u64);
+
+/// Two shapes further apart than this are not the same framing (0.5%).
+pub const FRAMING_TOL: f64 = 0.005;
+/// The most a "saved" pair may be cut or zoomed (percent, after rounding): resampling noise only.
+pub const SAVED_CUT_MAX: u32 = 1;
+
+/// Evidence two pictures have the same framing, needed before a pair is called "saved" again
+/// (card 319 review round 2, James 10 Dec: erring towards "cropped" keeps the copy): both sizes
+/// known, the same shape within [`FRAMING_TOL`], each side scaled by the same factor (the same
+/// size, or a uniform resize) and no cut or zoom beyond [`SAVED_CUT_MAX`].
+pub fn same_framing(a: Dims, b: Dims, cut_pct: u32) -> bool {
+    if a.0 == 0 || a.1 == 0 || b.0 == 0 || b.1 == 0 || cut_pct > SAVED_CUT_MAX {
+        return false;
+    }
+    let (sx, sy) = (b.0 as f64 / a.0 as f64, b.1 as f64 / a.1 as f64);
+    (sx / sy - 1.0).abs() <= FRAMING_TOL
+}
+
 pub fn reason(turn: Turn, colours: bool, pixels: (u64, u64)) -> &'static str {
     let (lo, hi) = (pixels.0.min(pixels.1), pixels.0.max(pixels.1));
     if turn != 0 {
@@ -988,7 +1048,11 @@ impl Photos {
         } else {
             let (Some(a), Some(b)) = (load_rgb(&fa), load_rgb(&fb)) else { return false };
             match same_frame(&a, &b, p.turn, p.flat) {
-                Verdict::Same { colours, shift_pct, corr } => (SAME, reason(p.turn, colours, (pa, pb)), shift_pct, corr),
+                Verdict::Same { colours, shift_pct, corr } => {
+                    // A cut of 5% or more is a crop, not a re-save (card 319, James 10 Dec).
+                    let bw = colours && super::lookalike_ai::mono(&a) != super::lookalike_ai::mono(&b);
+                    (SAME, super::lookalike_ai::crop_reason(p.turn, colours, bw, shift_pct, (pa, pb)), shift_pct, corr)
+                }
                 Verdict::Different(why, score) => (DIFFERENT, why, 0, score),
             }
         };
