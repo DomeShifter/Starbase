@@ -185,6 +185,14 @@ impl Home {
             self.open_move_to(ui.ctx(), item, targets.clone(), true);
             ui.close();
         }
+        // An Editor or Viewer of a drive can't move things out of it (D8): greyed, with the reason.
+        if let Some(why) = self.move_out_reason(&targets) {
+            row(ui, "drive_file_move", "Move out of the drive", "", false);
+            ui.horizontal(|ui| {
+                ui.add_space(17.0);
+                house::note(ui, why);
+            });
+        }
         if row(ui, "content_copy", "Copy to…", "", !is_space) {
             self.open_move_to(ui.ctx(), item, targets.clone(), false);
             ui.close();
@@ -395,7 +403,19 @@ impl Home {
         if items.is_empty() {
             return;
         }
-        if cut && self.accounts {
+        // Drive items and other files never move together (card 303 D8): the drive's warning and
+        // the personal owner question (card 310) are different questions.
+        if cut && self.mixed_drive_selection(&items) {
+            self.error = Some(super::drive_move::MIXED_DRIVE_MOVE.into());
+            return;
+        }
+        if cut && self.leaves_drive_unallowed(&items, &folder) {
+            // Only a Manager moves things out of a drive (D8); the server refuses too.
+            self.error = self.move_out_reason(&items).map(str::to_string);
+            return;
+        }
+        let from_drive = items.iter().any(|i| self.item_in_drive(i));
+        if cut && self.accounts && !from_drive && super::drives::drive_id_of(&folder).is_none() {
             let to_owner = self.owner_of(&folder);
             let owner_of = |i: &Item| match i {
                 Item::File(id) => self.file(id).map(|f| f.owner.clone()).unwrap_or_default(),
@@ -410,6 +430,15 @@ impl Home {
     }
 
     pub(super) fn really_send(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str, cut: bool) {
+        // Into a drive: the question about who gains and who loses access comes first (D8).
+        if cut && self.start_drive_move(ctx, &items, folder) {
+            return;
+        }
+        self.send_unchecked(ctx, items, folder, cut);
+    }
+
+    /// The move or copy itself, after every question has been answered.
+    pub(super) fn send_unchecked(&mut self, ctx: &egui::Context, items: Vec<Item>, folder: &str, cut: bool) {
         if cut {
             return self.move_items(ctx, items, folder);
         }
@@ -487,7 +516,7 @@ impl Home {
                 if v["moving"] == true {
                     return Reply::Moving(start, v);
                 }
-                Reply::Did(group, r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
+                Reply::DidMove(group, name.clone(), r.map(|b| then(&serde_json::from_slice(&b).unwrap_or_default())).map_err(|e| e.1))
             });
         }
     }
@@ -501,7 +530,7 @@ impl Home {
             Item::File(id) => self.file(id).map(|f| f.folder.clone()).unwrap_or_default(),
             Item::Folder(p) => parent_of(p).to_string(),
         };
-        let places: Vec<Place> = self.move_places().into_iter().map(|(id, label)| Place { id, label }).collect();
+        let places: Vec<Place> = self.move_places_for(&items).into_iter().map(|(id, label)| Place { id, label }).collect();
         let label = if items.len() == 1 {
             match &items[0] {
                 Item::Folder(f) => format!("\u{201c}{}\u{201d}", name_of(f)),
@@ -514,7 +543,14 @@ impl Home {
         let mut flow = MoveFlow::new(&label, cut, prefix, places, &here);
         flow.moving = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
         // The shared flow asks "Change who owns it?" itself (card 310), naming people as Drive does.
-        if cut && self.accounts {
+        // Never for things in a drive: moving out of a drive goes through the drive move-out
+        // warning (card 303 D8), and a drive item has no personal owner to change.
+        let in_drive = items.iter().any(|i| self.item_in_drive(i));
+        if cut && self.mixed_drive_selection(&items) {
+            self.error = Some(super::drive_move::MIXED_DRIVE_MOVE.into());
+            return;
+        }
+        if cut && self.accounts && !in_drive {
             flow.owners = items
                 .iter()
                 .map(|i| match i {
@@ -540,13 +576,31 @@ impl Home {
             .iter()
             .filter(|t| self.folder(t).is_some_and(|f| may_edit(&f.role)))
             .map(|t| (t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
-        let everyone =
-            self.folders.iter().filter(|f| self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty());
+        let everyone = self.folders.iter().filter(|f| {
+            self.accounts
+                && self.admin
+                && !f.path.contains('/')
+                && f.path != self.space
+                && !f.path.is_empty()
+                && super::drives::drive_id_of(&f.path).is_none()
+        });
         starbase_design::ui::move_file::places_from(
             self.mine_root(),
             shared,
             everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))),
         )
+    }
+
+    /// The places Move to… offers for these items: the drives I can add to as well, but for
+    /// things in a drive I am not a Manager of, only that drive (no way out, D8).
+    pub(super) fn move_places_for(&self, items: &[Item]) -> Vec<(String, String)> {
+        let drives = || self.drives.iter().flatten().filter(|d| d.editor_or_more());
+        if let Some(id) = items.iter().find(|i| self.item_in_drive_without_manager(i)).and_then(|i| self.item_drive_id(i)) {
+            return vec![(format!("+{id}"), self.drive_name_or_generic(&id))];
+        }
+        let mut v = self.move_places();
+        v.extend(drives().map(|d| (format!("+{}", d.id), d.name.clone())));
+        v
     }
 
     /// The folders inside `full` for the New popup's Save in picker (card 293), and why `full`

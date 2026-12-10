@@ -29,6 +29,9 @@ mod audioface;
 mod batch;
 mod bigmove;
 mod bin;
+mod drive_move;
+#[cfg(test)]
+mod drive_move_tests;
 mod drives;
 #[cfg(test)]
 mod drives_tests;
@@ -193,6 +196,10 @@ enum Reply {
     Listed(Json),
     /// `api/drives` (card 303); None = no shared drives on this server.
     Drives(Option<Vec<drives::DriveInfo>>),
+    /// A move into a drive: the drive's members (`GET api/drives/<id>`) or one item's sharing
+    /// (index), or None when the server could not say.
+    DriveMoveMembers(u64, Option<Json>),
+    DriveMoveShare(u64, usize, Option<Json>),
     /// A new shared drive was made (its id) or refused (why).
     DriveMade(Result<String, String>),
     /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
@@ -230,6 +237,8 @@ enum Reply {
     Versions(String, Json),
     /// One request of an undoable action answered: what it did (None: nothing), or why not.
     Did(u64, Result<Option<undo::Step>, String>),
+    /// One item of a move answered: (group, its name, result); a refusal is kept to say which stayed.
+    DidMove(u64, String, Result<Option<undo::Step>, String>),
     /// A many-file job answer (batch.rs).
     Batch(batch::BatchAsk, Result<Json, String>),
     /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
@@ -415,6 +424,9 @@ pub struct Home {
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
     confirm_stop: Option<Item>,
     pending_move: Option<PendingMove>,
+    /// A move into a shared drive waiting for the warning to be answered (card 303 slice 6).
+    drive_move: Option<drive_move::DriveMove>,
+    drive_move_seq: u64,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -2002,6 +2014,8 @@ impl Home {
                     self.notes_listed(ctx);
                 }
                 Reply::Drives(d) => self.drives = d,
+                Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v)).ok_or(())),
+                Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v)).ok_or(())),
                 Reply::DriveMade(Ok(id)) => {
                     self.load_drives(ctx);
                     if !id.is_empty() {
@@ -2102,22 +2116,13 @@ impl Home {
                         *a = Some(v);
                     }
                 }
-                Reply::Did(group, r) => {
-                    let now = ctx.input(|i| i.time);
-                    let step = match r {
-                        Ok(step) => step,
-                        Err(e) => {
-                            if !e.is_empty() {
-                                self.error = Some(e);
-                            }
-                            None
-                        }
-                    };
-                    self.undo.answered(group, step, now);
-                    if !self.undo.waiting.contains_key(&group) {
-                        self.refresh(ctx);
-                        self.reload_access(ctx);
+                Reply::Did(group, r) => self.did(ctx, group, r, false),
+                Reply::DidMove(group, name, r) => {
+                    if let Err(e) = &r {
+                        self.undo.stayed(group, &name, e);
                     }
+                    let many = self.undo.is_many(group);
+                    self.did(ctx, group, r, many);
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
@@ -2385,6 +2390,7 @@ impl Home {
         self.move_to_ui(&ctx);
         self.panel_ui(&ctx, panel_area, sheet);
         self.pending_move_ui(&ctx);
+        self.drive_move_ui(&ctx);
         self.note_ui(&ctx);
         // Card 271: an Undo asked while the last change was still out runs now it's done.
         if self.undo.due() {

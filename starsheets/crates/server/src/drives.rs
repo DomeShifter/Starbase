@@ -260,8 +260,44 @@ fn detail(store: &Store, id: &str, rec: &Value, role: Role, retired: &HashMap<St
     json!({ "id": id, "name": rec["name"], "role": role.name(), "members": list, "version": rec["version"] })
 }
 
+/// `GET api/drives/<id>/move-preview?from=<path>[%0A<path>…]` (card 303 S6): who would lose
+/// access if these items moved into the drive. Read-only; the lead's rule is that the words
+/// come from the one place that ends the shares, so this reads the very lists
+/// `sharing::after_move_landed` clears (`sharing::move_preview`). Only a member who may write
+/// in the drive and may move each item in (`Access::drive_move`, the same gate the move has):
+/// a non-member gets the drive's one "not available" answer, anyone else a 403, and no name
+/// or path is ever in a refusal. `{loses: [{person, name, path, folder} | {link, path, folder}],
+/// count, kept: [name]}`.
+fn move_preview(store: &Store, me: &str, id: &str, q: &HashMap<String, String>, retired: &HashMap<String, i64>) -> Response<Body> {
+    let owner = crate::sharing::server_owner(store);
+    let Some((role, rec)) = load(store, id).and_then(|rec| Some((role_in(&rec, retired, &owner, me)?, rec))) else { return not_available() };
+    let Some(user) = auth::users(store).into_iter().find(|u| u.username == me) else { return not_available() };
+    let access = crate::sharing::Access::cached(store, true, Some(&user), false);
+    let to = format!("+{id}");
+    let mut roots = Vec::new();
+    let raws: Vec<&str> = q.get("from").map(String::as_str).unwrap_or("").split('\n').filter(|s| !s.is_empty()).collect();
+    if raws.is_empty() {
+        return error(400, "Say which items to move.");
+    }
+    for raw in raws {
+        let Ok(from) = crate::store::rel(Some(raw)) else { return error(403, "You can't move that into this drive.") };
+        // `drive_move` is the move's own gate: only my own item (my files, a server folder given
+        // to me, a drive I manage) may go into a drive, never anyone else's.
+        if role < Role::Editor || from.is_empty() || access.drive_move(&from, &to).is_some() {
+            return error(403, "You can't move that into this drive.");
+        }
+        // Already in this drive: the move ends nothing.
+        if crate::store::space_of(&from) != to {
+            roots.push(from);
+        }
+    }
+    let members: Vec<String> = members(&rec, retired, &owner).into_iter().map(|(u, _, _)| u).collect();
+    let (loses, kept) = crate::sharing::move_preview(store, &roots, &members);
+    send_json(&json!({ "loses": loses, "count": loses.len(), "kept": kept }), 200)
+}
+
 /// `api/drives…` for a signed-in person `me`. Runs under the store lock (`blocking`).
-pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], body: &[u8]) -> Response<Body> {
+pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], q: &HashMap<String, String>, body: &[u8]) -> Response<Body> {
     if !store.spaces || me.is_empty() {
         return not_available();
     }
@@ -284,6 +320,7 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], body: &[u8])
                 None => not_available(),
             }
         }
+        ("GET", 3) if p[2] == "move-preview" => move_preview(store, me, &p[1], q, &retired),
         ("PUT", 3) if p[2] == "members" => set_members(store, me, &p[1], &b, &retired),
         ("POST", 3) if p[2] == "leave" => leave(store, me, &p[1], &b, &retired),
         ("DELETE", 2) if p[1] == "notices" => match clear_notices(store, me) {
