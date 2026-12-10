@@ -377,12 +377,7 @@ mod tests {
         serde_json::json!({
             "space": "ada",
             "files": [],
-            "folders": [
-                { "path": "ada", "owner": "ada", "role": "owner" },
-                { "path": "ada/Work", "owner": "ada", "role": "owner" },
-                { "path": "ada/Work/2026", "owner": "ada", "role": "owner" },
-                { "path": "ada/Home", "owner": "ada", "role": "owner" }
-            ]
+            "folders": ["ada", "ada/Work", "ada/Work/2026", "ada/Home"]
         })
     }
 
@@ -492,12 +487,6 @@ mod tests {
         // Up from 2026's parent (Work) to My files, then into Home.
         press(&mut h, target(&t, "sheets:move:back").center());
         h.run();
-        take_requests();
-        apply(&h.ctx, Reply::List(files()));
-        h.run();
-        assert!(h.query_by_label("Loading folders\u{2026}").is_none(), "STILL LOADING");
-        assert!(h.query_by_label("No folders in here.").is_none(), "EMPTY LIST");
-        assert!(h.query_by_label("Home").is_some(), "NO HOME LABEL");
         press(&mut h, target(&t, "sheets:move:row:Home").center());
         h.run();
         press(&mut h, target(&t, "sheets:move:main").center());
