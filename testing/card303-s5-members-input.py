@@ -194,6 +194,8 @@ def main():
                 now = wait(lambda: (lambda n: n if n is not None and before is not None and n == before + 1 else None)((tree(p).get("counts") or {}).get(f"d:+{id1}")), 25)
                 check(now is not None, "side-menu count of the drive went up by one after the move, no reload", ((tree(p).get("counts") or {}).get(f"d:+{id1}"), before))
                 snap(s, p, f"c303m-{b}-count-after-move")
+                _f = api("get", "/api/files").json()
+                print("DIAG where is my file now:", [(x.get("folder"), x.get("name")) for x in _f.get("files", []) if x.get("name") == MV], "| moving", json.dumps(_f.get("moving"))[:200], "| counts", {k: v for k, v in (tree(p).get("counts") or {}).items() if k in (f"d:+{id1}", "m:ada")}, flush=True)
         c.close()
     print("SBK result", "FAIL" if FAILS else "PASS", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
