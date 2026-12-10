@@ -383,7 +383,8 @@ pub(super) fn page_of(q: &HashMap<String, String>) -> usize {
 /// folder only reachable through a link is never in it. Each folder is checked once, not once per
 /// picture, so a library of ~18,000 pictures costs one pass.
 #[derive(Default)]
-pub(super) struct Library {
+// pub(crate) for card 303 S2's drives_moves_tests (drive pictures never join it).
+pub(crate) struct Library {
     /// Path -> file id, for every picture I may see.
     pub ids: HashMap<String, String>,
     /// Ids I may bin (Edit in their folder); the same ones may show their place (GPS).
@@ -394,10 +395,14 @@ pub(super) struct Library {
     pub has_root: bool,
 }
 
-pub(super) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
+pub(crate) fn library(a: &crate::App, acc: &sharing::Access) -> Library {
     let mut lib = Library::default();
     let mut seen: HashMap<String, Option<bool>> = HashMap::new();
     for (id, p) in &acc.file_paths {
+        // Card 303 S2 (I10, Q3): drive pictures are in no one's library (duplicates included).
+        if acc.in_drive(p) {
+            continue;
+        }
         let parent = store::parent_of(p);
         let ok = *seen.entry(parent.clone()).or_insert_with(|| {
             let role = acc.folder_role(&parent);

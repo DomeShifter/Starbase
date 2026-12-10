@@ -742,6 +742,10 @@ impl Store {
                     if rec["dir"].as_bool() != Some(true) {
                         crate::photos::file_moved(self, &old, &target);
                     }
+                    // Card 303 S2 (I2, M1): landed, so sharing ends now if it crossed into or out
+                    // of a drive (a cancelled or failed transfer never gets here and keeps it).
+                    // Idempotent on a redo after a crash.
+                    crate::sharing::after_move_landed(self, &old, &target)?;
                     crash_at(4)?;
                     let aside = self.full(s(&rec, "aside"));
                     let side = sidecar_of(&src);
