@@ -6,6 +6,7 @@ use super::http::{get, send};
 use super::lookalike_route::{dismissed, edited, label, stars, stars_with_sets, why_not};
 use super::*;
 use crate::{Shared, auth};
+use serde_json::json;
 
 /// A version that differs only in pixels (keys in input order, so ties go to the first).
 fn rank(pixels: u64) -> Version {
@@ -25,6 +26,18 @@ fn rank(pixels: u64) -> Version {
         size: 1000,
         edit: false,
         oldest_s: 0,
+    }
+}
+
+/// Card 319 S1b: reads every grouped picture's marks now (the worker does it in the background;
+/// a picture whose marks are not read yet is never ticked).
+fn read_marks(app: &Shared) {
+    if let Some(svc) = service(&app.store) {
+        for _ in 0..20 {
+            if svc.backfill_marks(1000) == 0 {
+                break;
+            }
+        }
     }
 }
 
@@ -116,6 +129,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     // (the close check itself is tested in lookalike_tests.rs).
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
         let svc = service(&app.store).unwrap();
         let rows = svc.rows("ann/Trip", true);
@@ -140,6 +154,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
                 .unwrap();
         }
     });
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let groups = g.json["groups"].as_array().unwrap();
@@ -158,12 +173,29 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let best_why = why("a.jpg");
     assert!(best_why.as_str().is_some_and(|w| !w.is_empty() && w != "Best copy"), "the best copy says why: {}", g.json);
     assert_eq!(groups[0]["bin_n"], 2);
+    // Card 319 S1b: every file in exactly one bucket; reasons from the one ranking.
+    let g0 = &groups[0];
+    let n = |k: &str| g0[k].as_u64().unwrap_or(99);
+    assert_eq!((n("keep_n"), n("bin_n"), n("stay_n"), n("files_n"), n("versions_n")), (1, 2, 0, 3, 3), "{g0}");
+    assert_eq!(g0["kind_id"], "edited", "{g0}");
+    assert_eq!(g0["lost_counts"]["lost.smaller_picture"], 2, "{g0}");
+    assert_eq!(ph[0]["version"]["bucket"], "keep", "{g0}");
+    assert_eq!(ph[1]["version"]["decided_by"]["check"], 2, "lost on Smaller picture: {g0}");
+    assert_eq!(ph[1]["version"]["cells"].as_array().map(Vec::len), Some(10), "{g0}");
+    assert_eq!(g.json["rule"]["same"], json!([1, 2, 5, 6, 7, 8, 10]), "{}", g.json);
+    // A stale stamp bins nothing (409, reload).
+    let body = json!({"keep": ph[0]["id"], "others": [ph[1]["id"]], "lookalike": {"key": g0["key"], "stamp": "0000000000000000"}}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!((k.status, k.json["reload"].clone()), (409, json!(true)), "{}", k.json);
+    assert!(app.store.full("ann/Trip/b.jpg").exists() && app.store.full("ann/Trip/c.jpg").exists(), "a stale stamp binned something");
     // Card 302: "free" is the total over EVERY group, also on a page past them (the page line uses it).
     assert_eq!(g.json["free"], groups[0]["free"], "{}", g.json);
+    read_marks(&app);
     let past = get(&app, "/api/photos/lookalikes?folder=ann/Trip&offset=1", Some("ann"), &[]).await;
     assert!(past.json["groups"].as_array().unwrap().is_empty(), "{}", past.json);
     assert_eq!(past.json["free"], groups[0]["free"], "total free covers groups beyond this page: {}", past.json);
     // Someone with no access gets only their own library (card 218): nothing of Ann's, no counts.
+    read_marks(&app);
     let b = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await;
     assert_eq!(b.status, 200, "{}", b.json);
     assert!(!b.json.to_string().contains("ann/") && b.json["checking"]["total"].as_u64().unwrap_or(0) == 0, "{}", b.json);
@@ -171,12 +203,14 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let pairs = groups[0]["pairs"].to_string();
     let body = format!("{{\"pairs\":{pairs}}}");
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], &body).await.status, 200);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
     assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
     assert!(svc.with_db(|ix| dismissed(ix, "bob").unwrap()).is_empty());
     // Undo / Show again.
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/undismiss", Some("ann"), &[], &body).await.status, 200);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert_eq!(g.json["groups"].as_array().unwrap().len(), 1, "{}", g.json);
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], "{}").await.status, 400);
@@ -193,6 +227,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
                 .unwrap();
         }
     });
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -201,6 +236,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let body = format!("{{\"pairs\":{}}}", groups[0]["pairs"]);
     assert!(!body.contains(&"0".repeat(64)), "never a picture I cannot see: {body}");
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], &body).await.status, 200);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
     assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
@@ -237,6 +273,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
     }
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
         let svc = service(&app.store).unwrap();
         let m: HashMap<String, String> = svc.rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
@@ -257,6 +294,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
             )
             .unwrap();
     });
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let groups = g.json["groups"].as_array().unwrap();
@@ -325,6 +363,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
     }
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
         let svc = service(&app.store).unwrap();
         let m: HashMap<String, String> = svc.rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
@@ -357,6 +396,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             .unwrap_or_else(|| panic!("no group with {id}: {v}"))
     };
     for (who, own, other) in [("boss", "boss/Mine/a.jpg", "ann/Trip/a.jpg"), ("bob", "bob/Pics/c.jpg", "ann/Trip/c.jpg")] {
+        read_marks(&app);
         let g = get(&app, "/api/photos/lookalikes", Some(who), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);
         let grp = group_with(&g.json, &ids[own]);
@@ -365,6 +405,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
         let theirs = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids[other])).unwrap().clone();
         assert_eq!(theirs["ticked"], false, "{grp}");
     }
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes", Some("ann"), &[]).await;
     let grp = group_with(&g.json, &ids["ann/Trip/r.jpg"]);
     let r = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids["ann/Trip/r.jpg"])).unwrap().clone();
@@ -399,6 +440,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
         let rows = service(&app.store).unwrap().rows("ann/Burst", true);
         let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
@@ -425,6 +467,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
     };
     // Both kinds in one group: b saved again (ticked), c taken a moment apart (left).
     set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "moment")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -445,6 +488,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
     assert!(app.store.full("ann/Burst/c.jpg").exists(), "never binned");
     // Only moments: the group's own kind, nothing ticked, bin_n 0.
     set(&[("a.jpg", "b.jpg", "moment")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -452,6 +496,24 @@ async fn moment_apart_is_never_ticked_or_binned() {
     assert_eq!(groups[0]["bin_n"], 0, "{}", g.json);
     assert_eq!(groups[0]["free"], 0, "{}", g.json);
     assert!(groups[0]["photos"].as_array().unwrap().iter().all(|p| p["ticked"] == false), "{}", g.json);
+    assert_eq!((groups[0]["keep_n"].clone(), groups[0]["stay_n"].clone()), (json!(2), json!(0)), "moments are kept: {}", g.json);
+    // Card 319 S1b: Keep with the page's stamp bins exactly the bin bucket; the moment photo sent
+    // along is skipped (not in `chosen`).
+    set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "moment")]);
+    read_marks(&app);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
+    let g0 = g.json["groups"][0].clone();
+    let ph = g0["photos"].as_array().unwrap().clone();
+    let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
+    assert_eq!(pic("c.jpg")["version"]["kind"], "moment", "{g0}");
+    let body = serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]],
+        "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}})
+    .to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(&pic("c.jpg")["id"].as_str().unwrap().to_string()), "{}", k.json);
+    assert!(!app.store.full("ann/Burst/b.jpg").exists(), "the bin bucket is binned");
+    assert!(app.store.full("ann/Burst/c.jpg").exists(), "a moment photo is never binned");
 }
 
 /// Data review card 320 round 1: A-K "saved" and A-M "moment" with M the set's lead. The saved
@@ -480,6 +542,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
         let rows = service(&app.store).unwrap().rows("ann/Burst", true);
         let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
@@ -507,6 +570,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
     // a = M (lead), b = A, c = K.
     // Identical tier (one set, lead = a), moment row first so the saved row is read after it.
     set(&[("a.jpg", "b.jpg", "moment"), ("b.jpg", "c.jpg", "saved")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -554,6 +618,7 @@ async fn stale_version_pair_is_not_final() {
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
         let rows = service(&app.store).unwrap().rows("ann/Burst", true);
         let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
@@ -582,6 +647,7 @@ async fn stale_version_pair_is_not_final() {
     // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at version 1
     // (before the deploy): read as final, a would be ticked "Saved again".
     set(&[("b.jpg", "c.jpg", 3, 2, "saved"), ("a.jpg", "b.jpg", ai, 1, "saved")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -598,6 +664,7 @@ async fn stale_version_pair_is_not_final() {
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
     // Re-judged at the current version as a moment: still never ticked.
     set(&[("a.jpg", "b.jpg", ai, 2, "moment")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
