@@ -7,11 +7,13 @@ Real server, real clicks on house::target names only. Run: SBK_BROWSER=chromium|
   (b) Reset in context 1 (no confirm): the server holds dated empty values for what was set, the switch is off here, the
       message offers Undo
   (c) Undo (within 8 s) puts the account's values and this computer's switch and Light back
+  (d) review r1 M1: a DOUBLE-click on Reset, then Undo: the server has the original Dark and compact back, and the
+      switch and Light come back here (the second click must not replace the first reset's Undo)
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, sys, time
 sys.path.insert(0, os.path.expanduser("~/.claude/tools"))
 sys.path.insert(0, os.path.expanduser("~/.claude/tools/lib"))
-from starbase_ui import Session, state, click_target, wait_target
+from starbase_ui import Session, state, click_target, wait_target, targets
 
 FAILS = []
 def check(ok, what, d=""):
@@ -103,6 +105,20 @@ with Session(b, base=os.environ.get("SBK_BASE"), outdir=os.environ.get("SBK_SHOT
     sc = scheme(p1)
     check(sc.get("only_here") is True and sc.get("choice") == "light", "(c) Undo: the switch and this computer's Light are back", sc)
     s.shot(f"c142s3b-{b}-undone")
+    # (d) double-click Reset, then Undo (review r1 M1)
+    wait(lambda: (state(p1).get("snackbar") or {}).get("action") is None, 10)
+    wait_target(p1, "appearance:reset")
+    x, y = targets(p1)["appearance:reset"][:2]
+    t1 = int(time.time() * 1000)
+    p1.mouse.move(x, y); time.sleep(0.3); p1.mouse.dblclick(x, y)
+    check(bool(wait(lambda: (state(p1).get("snackbar") or {}).get("action") == "Undo", 8)), "(d) after a double-click a message offers Undo", state(p1).get("snackbar"))
+    check(bool(wait(lambda: val(server(c1, base), "scheme") is None and (server(c1, base).get("scheme") or {}).get("t", 0) >= t1, 20)), "(d) the double-click reset reached the server", server(c1, base).get("scheme"))
+    time.sleep(1.5)
+    click_target(p1, "snackbar:action")
+    check(bool(wait(lambda: val(server(c1, base), "scheme") == "dark" and val(server(c1, base), "compact") is True, 20)), "(d) Undo after a double-click: the original Dark and compact are back on the server", {n: server(c1, base).get(n) for n in ("scheme", "compact")})
+    sc = scheme(p1)
+    check(sc.get("only_here") is True and sc.get("choice") == "light", "(d) Undo after a double-click: the switch and this computer's Light are back", sc)
+    s.shot(f"c142s3b-{b}-double-undone")
     c2.close()
 print("SUMMARY", "FAIL %d" % len(FAILS), flush=True)
 sys.exit(1 if FAILS else 0)
