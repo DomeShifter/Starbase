@@ -341,9 +341,12 @@ impl Home {
     pub(super) fn drives_state(&self) -> Json {
         let shown = self.shown_drive();
         serde_json::json!({
-            "drives": self.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })).collect::<Vec<_>>()),
+            "drives": self.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role), "changed": if d.changed > 0 { ago(d.changed) } else { "-".to_string() } })).collect::<Vec<_>>()),
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
+            // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
+            "ask": self.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
+            "members_open": self.drive_members.as_ref().map(|m| m.id.clone()),
         })
     }
 }
@@ -486,6 +489,23 @@ impl Home {
             let out = d.show(ctx, &house::house_look(), "drive_members");
             if let Some(r) = out.dialog {
                 house::target(ctx, "drive:members:dialog", r);
+            }
+            for (name, rect) in [
+                ("share: search", out.search),
+                ("share: cancel", out.buttons.first().copied().filter(|_| out.buttons.len() == 2)),
+                ("share: close", out.buttons.first().copied().filter(|_| !d.loaded)),
+                ("share: done", out.buttons.get(1).copied().filter(|_| d.loaded)),
+            ] {
+                if let Some(r) = rect {
+                    house::target(ctx, name, r);
+                }
+            }
+            for (u, tick, menu) in &out.rows {
+                house::target(ctx, &format!("share: tick {u}"), *tick);
+                house::target(ctx, &format!("share: role {u}"), *menu);
+            }
+            for (u, w, r) in &out.options {
+                house::target(ctx, &format!("share: option {u} {w}"), *r);
             }
             starbase_design::typing::consume_escape(ctx);
             match out.event {
