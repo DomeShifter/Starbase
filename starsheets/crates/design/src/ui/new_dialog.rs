@@ -31,8 +31,10 @@ pub const NEW_TAB: &str = "Opens in a new tab";
 /// The popup's width on a wide window; below [`BIG_DIALOG_NARROW`] it fills the window.
 pub const NEW_DIALOG_WIDTH: f32 = 540.0;
 const GUTTER: f32 = 16.0;
-const CARD_H: f32 = 140.0;
+const CARD_H: f32 = 148.0;
 const PREVIEW_H: f32 = 64.0;
+/// Template descriptions show this many lines (then an ellipsis).
+const BLURB_ROWS: usize = 2;
 
 /// What is being made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +51,7 @@ impl NewKind {
 
     pub fn title(self) -> &'static str {
         match self {
-            NewKind::Board => "New board",
+            NewKind::Board => "New Kanban board",
             NewKind::Notebook => "New notebook",
             NewKind::Document => "New document",
             NewKind::Spreadsheet => "New spreadsheet",
@@ -363,6 +365,26 @@ pub fn clash_name(kind: NewKind, name: &str, taken: &[String]) -> Option<String>
 
 type Icon<'i> = &'i dyn Fn(&str, Color32) -> Option<egui::Image<'static>>;
 
+/// "My files › Work › 2026 › Plans" shortened to fit `room` px: the middle folders go first
+/// ("My files › … › Plans"), then the start ("… › Plans"); the last folder always stays.
+pub fn fit_place(words: &str, room: f32, width: &dyn Fn(&str) -> f32) -> String {
+    const SEP: &str = " \u{203a} ";
+    if width(words) <= room {
+        return words.to_string();
+    }
+    let parts: Vec<&str> = words.split(SEP).collect();
+    if parts.len() > 2 {
+        let mid = format!("{}{SEP}\u{2026}{SEP}{}", parts[0], parts[parts.len() - 1]);
+        if width(&mid) <= room {
+            return mid;
+        }
+    }
+    match parts.last() {
+        Some(last) if parts.len() > 1 => format!("\u{2026}{SEP}{last}"),
+        _ => words.to_string(),
+    }
+}
+
 fn note_line(ui: &mut Ui, icon: Icon<'_>, name: &str, colour: Color32, words: &str) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = space::XS;
@@ -405,7 +427,8 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
         // Title, with room for ✕ at the right (drawn last so Tab reaches it last).
         ui.horizontal(|ui| {
             ui.set_min_height(32.0);
-            ui.label(RichText::new(state.kind.title()).size(text::TITLE).color(look.text));
+            let t = ui.label(RichText::new(state.kind.title()).size(text::TITLE).color(look.text));
+            out.targets.push((format!("new:title:{}", state.kind.title()), t.rect));
             close_rect = Rect::from_min_size(egui::pos2(top.x + inner_w - 32.0, top.y), vec2(32.0, 32.0));
         });
         ui.add_space(space::M);
@@ -456,7 +479,13 @@ pub fn new_dialog(ctx: &egui::Context, look: &Look, state: &mut NewState, view: 
                         if let Some(img) = icon("folder", look.dim) {
                             ui.add(img.fit_to_exact_size(vec2(18.0, 18.0)));
                         }
-                        ui.add(egui::Label::new(RichText::new(view.place_words).size(text::BODY).color(look.text)).truncate());
+                        let room = (ui.available_width() - 18.0 - space::S).max(0.0);
+                        let words = fit_place(view.place_words, room, &|t: &str| {
+                            ui.fonts_mut(|f| f.layout_no_wrap(t.to_string(), FontId::proportional(text::BODY), look.text).size().x)
+                        });
+                        let l = ui.add(egui::Label::new(RichText::new(&words).size(text::BODY).color(look.text)).truncate());
+                        out.targets.push(("new:place".into(), l.rect));
+                        out.targets.push((format!("new:place-text:{words}"), l.rect));
                     });
                 });
             });
@@ -648,7 +677,12 @@ fn paint_card(ui: &Ui, look: &Look, icon: Icon<'_>, rect: Rect, c: &Choice, i: u
     let name = p.layout(c.name.clone(), FontId::proportional(text::BODY), look.text, wrap);
     let name_h = name.size().y;
     p.galley(egui::pos2(x, name_y), name, look.text);
-    let blurb = p.layout(c.blurb.clone(), FontId::proportional(text::NOTE), look.dim, wrap);
+    // The description wraps to two lines and only then ends in an ellipsis (card 293 S7).
+    let mut job = egui::text::LayoutJob::simple(c.blurb.clone(), FontId::proportional(text::NOTE), look.dim, wrap);
+    job.wrap.max_rows = BLURB_ROWS;
+    job.wrap.break_anywhere = false;
+    job.wrap.overflow_character = Some('\u{2026}');
+    let blurb = p.layout_job(job);
     p.with_clip_rect(rect.shrink(1.0)).galley(egui::pos2(x, name_y + name_h + 2.0), blurb, look.dim);
 }
 
