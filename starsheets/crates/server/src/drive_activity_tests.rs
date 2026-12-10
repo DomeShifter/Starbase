@@ -233,3 +233,71 @@ fn the_feed_keeps_500_lines_and_a_year_and_cuts_names_on_a_character() {
     assert_eq!(drive_activity::clean_item(&format!("\u{200B}{long}")).chars().count(), 120);
     assert_eq!(drive_activity::clean_item("a\u{202E}b\u{2066}c"), "abc");
 }
+
+#[test]
+fn a_wrong_clock_never_empties_the_feed_and_a_stray_tmp_goes() {
+    let root = std::env::temp_dir().join(format!("drive-activity-{}", store::random_hex(6)));
+    std::fs::create_dir_all(&root).unwrap();
+    let store = Store { root, keep: 3, spaces: true };
+    let id = "abc124";
+    let now = drives::now_ms();
+    for _ in 0..3 {
+        drive_activity::note_at(&store, id, now, json!({"by": "ann", "kind": "left"}));
+    }
+    // One write while the clock is two years ahead: the real lines stay.
+    drive_activity::note_at(&store, id, now + 2 * drive_activity::MAX_AGE_MS, json!({"by": "future", "kind": "left"}));
+    assert_eq!(drive_activity::read(&store, id).len(), 4, "a wrong-forward clock removed lines");
+    // The next write with the right clock keeps them too (age is measured from the older of the two).
+    drive_activity::note_at(&store, id, now, json!({"by": "ann", "kind": "left"}));
+    assert_eq!(drive_activity::read(&store, id).len(), 5);
+    // A stray tmp from a crash goes with the feed, and an orphan tmp goes in the purge.
+    let dir = store.meta().join("drive-activity");
+    std::fs::write(dir.join(format!("{id}.jsonl.tmp")), "{}\n").unwrap();
+    std::fs::write(dir.join("abc125.jsonl.tmp"), "{}\n").unwrap();
+    assert_eq!(drive_activity::purge_orphans(&store, &|_| false), 2, "the orphan feed and its tmp");
+    drive_activity::note_at(&store, "abc126", now, json!({"by": "ann", "kind": "left"}));
+    std::fs::write(dir.join("abc126.jsonl.tmp"), "{}\n").unwrap();
+    drive_activity::remove(&store, "abc126");
+    assert!(!dir.join("abc126.jsonl").exists() && !dir.join("abc126.jsonl.tmp").exists());
+}
+
+#[tokio::test]
+async fn folder_moves_folder_bin_failed_moves_and_concurrent_members() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    let cy = account(&app, &ip, &boss, "cy").await;
+    let id = create(&app, &ip, &ann, "Team").await;
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "editor"], ["cy", "editor"]])).await, 200);
+    let base = feed(&app, &id).len();
+    // A single folder moved in, then out.
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=ann&name=Box", &ann, &[], vec![]).await.status / 100, 2);
+    let m = send(&app, &ip, "POST", &format!("/api/folders/move?path=ann%2FBox&to=%2B{id}"), &ann, &[], vec![]).await;
+    assert_eq!(m.status, 200, "{}", m.json);
+    // A move that fails after the permission check (into itself) records nothing.
+    let n = feed(&app, &id).len();
+    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=%2B{id}%2FBox&name=Sub".replace("{id}", &id).as_str(), &ann, &[], vec![]).await.status / 100, 2);
+    let n = n.max(feed(&app, &id).len());
+    let bad = send(&app, &ip, "POST", &format!("/api/folders/move?path=%2B{id}%2FBox&to=%2B{id}%2FBox%2FSub"), &ann, &[], vec![]).await;
+    assert_ne!(bad.status, 200, "a folder can't go into itself");
+    assert_eq!(feed(&app, &id).len(), n, "a move that failed after its permission check wrote a line");
+    let out = send(&app, &ip, "POST", &format!("/api/folders/move?path=%2B{id}%2FBox&to=ann"), &ann, &[], vec![]).await;
+    assert_eq!(out.status, 200, "{}", out.json);
+    // A folder binned inside the drive.
+    assert_eq!(send(&app, &ip, "POST", &format!("/api/folders?path=%2B{id}&name=Old"), &ann, &[], vec![]).await.status / 100, 2);
+    assert_eq!(send(&app, &ip, "DELETE", &format!("/api/folders?path=%2B{id}%2FOld"), &ann, &[], vec![]).await.status, 200);
+    assert_eq!(feed(&app, &id)[base..].to_vec(), vec!["moved_in|ann|||Box", "moved_out|ann|||Box", "binned|ann|||Old"]);
+    // Two members leaving at the same moment: both lines stay, with different counters.
+    let (a, b) = tokio::join!(
+        post(&app, &ip, &format!("/api/drives/{id}/leave"), &bob, json!({})),
+        post(&app, &ip, &format!("/api/drives/{id}/leave"), &cy, json!({}))
+    );
+    assert_eq!((a.status, b.status), (200, 200));
+    let lines = drive_activity::read(&app.store, &id);
+    let left: Vec<&str> = lines.iter().filter(|l| l["kind"] == "left").filter_map(|l| l["by"].as_str()).collect();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.contains(&"bob") && left.contains(&"cy"));
+    let mut ns: Vec<u64> = lines.iter().map(|l| l["n"].as_u64().unwrap()).collect();
+    ns.dedup();
+    assert_eq!(ns.len(), lines.len(), "a counter per line");
+}
