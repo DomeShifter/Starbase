@@ -110,9 +110,10 @@ impl Home {
         house::menu_sep(ui);
         // One Share rule (starbase_design::share_rule, James 2026-11-30): editors and owners
         // share; viewers and commenters see it greyed, with the note on hover and on click/tap.
-        let may_share = drive_share_allowed(self.role_of(item));
-        let share_row = self.accounts && row(ui, "person_add", "Share…", "", single && !is_space && may_share);
-        if self.accounts && single && !is_space && !may_share {
+        let may_share = self.may_share_item(item);
+        let in_drive = self.item_path(item).is_some_and(|p| super::drives::drive_id_of(&p).is_some());
+        let share_row = self.accounts && !in_drive && row(ui, "person_add", "Share…", "", single && !is_space && may_share);
+        if self.accounts && single && !is_space && !may_share && !in_drive {
             let r = rects.borrow().last().map(|(_, r)| *r);
             if let Some(r) = r
                 && starbase_design::share_rule::note(ui, r, ui.scope_id().with("drive_share_note"))

@@ -1082,7 +1082,7 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
 /// The reply to a sharing save: the fresh settings ([`describe`]) plus `skipped`, the deleted
 /// accounts left out, and a `note` about them for the message bar.
 /// Card 303 1b: why a share or link inside a shared drive is refused.
-pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared by adding people to the drive.";
+pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared through the drive's members";
 
 /// Whether `relpath` is inside a shared drive (`+<id>` at the top of a spaces server).
 /// Card 303 sweep: `file` is inside a shared drive that `user` is not in, so every item route must

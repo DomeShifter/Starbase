@@ -1177,6 +1177,14 @@ impl Home {
         }
     }
 
+    /// The one place that decides "may this item be shared one by one": the Share rule for the
+    /// role, and never for anything in a shared drive (James: drive files are shared through the
+    /// drive's members; the server refuses too).
+    pub(super) fn may_share_item(&self, item: &Item) -> bool {
+        let in_drive = self.item_path(item).is_some_and(|p| super::drives::drive_id_of(&p).is_some());
+        !in_drive && actions::drive_share_allowed(self.role_of(item))
+    }
+
     /// Where an item is: a folder's path, or a file's folder/name.
     pub(super) fn item_path(&self, item: &Item) -> Option<String> {
         match item {
@@ -1769,7 +1777,7 @@ impl Home {
         let t = &self.selected;
         let any_space = t.iter().any(|i| matches!(i, Item::Folder(f) if !f.contains('/') && self.accounts));
         let can_edit = actions::all_editable(t.iter().map(|i| self.role_of(i)));
-        let may_share = t.first().is_some_and(|i| actions::drive_share_allowed(self.role_of(i)));
+        let may_share = t.first().is_some_and(|i| self.may_share_item(i));
         sel_rules_for(t.len(), self.accounts, any_space, can_edit, may_share)
     }
 

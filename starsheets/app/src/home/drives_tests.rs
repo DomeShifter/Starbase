@@ -240,3 +240,40 @@ fn kittest_card303_editor_empty_bin_is_disabled_with_its_reason() {
     let m = main_page(with_drives(), View::DriveBin("tp01".into()));
     assert!(!m.get_by_label("Empty bin").accesskit_node().is_disabled(), "a Manager's Empty bin is live");
 }
+
+/// Card 303 data review round 3: a file inside a drive is never shared one by one, by any route
+/// (right-click, details panel, selection bar), even for a Manager. A file in my own space still is.
+#[test]
+fn kittest_card303_no_share_route_offers_share_for_a_drive_file() {
+    let mk = || {
+        let mut home = with_drives();
+        home.files.push(FileRow {
+            id: "fdrive".into(),
+            name: "plan.csv".into(),
+            folder: "+tp01/Budgets".into(),
+            role: "owner".into(),
+            ..Default::default()
+        });
+        home.files.push(FileRow { id: "fmine".into(), name: "mine.csv".into(), folder: "me".into(), role: "owner".into(), ..Default::default() });
+        home
+    };
+    let mut home = mk();
+    let drive_file = Item::File("fdrive".into());
+    let mine = Item::File("fmine".into());
+    // The one rule (the details panel reads it).
+    assert!(!home.may_share_item(&drive_file), "details panel: no Share for a drive file");
+    assert!(home.may_share_item(&mine), "own file keeps Share");
+    // Selection bar.
+    let share_on = |h: &Home| h.sel_rules().into_iter().find(|(a, _, _)| matches!(a, items::SelAct::Share)).is_some_and(|(_, on, _)| on);
+    home.selected = vec![drive_file.clone()];
+    assert!(!share_on(&home), "selection bar: Share off for a drive file");
+    home.selected = vec![mine.clone()];
+    assert!(share_on(&home), "selection bar: Share on for own file");
+    // Right-click menu.
+    for (item, expect) in [(drive_file, false), (mine, true)] {
+        let mut h =
+            egui_kittest::Harness::builder().with_size(vec2(400.0, 600.0)).build_ui_state(move |ui, h: &mut Home| h.item_menu(ui, &item), mk());
+        h.run_steps(3);
+        assert_eq!(h.query_by_label("Share…").is_some(), expect, "right-click Share present = {expect}");
+    }
+}

@@ -224,6 +224,11 @@ async fn nothing_inside_a_drive_can_be_shared_or_linked() {
     for body in [json!({"people": {"bob": "view"}}), json!({"link": "view"}), json!({"public": {"on": true}})] {
         let r = post(&app, &ip, &format!("/api/files/{fid}/sharing"), &ann, body.clone()).await;
         assert_eq!(r.status, 403, "the Manager shares {body}: {}", r.json);
+        assert_eq!(r.json["error"].as_str(), Some(sharing::DRIVE_NO_SHARES), "message: {}", r.json);
+        assert_eq!(sharing::DRIVE_NO_SHARES, "Files in a shared drive are shared through the drive's members");
+        // Nothing was written: no share, no link, no public token.
+        assert!(!sharing::get(&app.store, sharing::Item::File(&fid)).is_shared(), "a share was written for {body}");
+        assert!(crate::publiclink::describe(&app.store, &fid)["token"].as_str().is_none(), "a link was written for {body}");
     }
     // A folder inside the drive goes through the same rule.
     let folder = sharing::update(&app.store, sharing::Item::Folder("x"), &format!("+{id}/Plans"), &json!({"link": "view"}), sharing::Role::Owner);
