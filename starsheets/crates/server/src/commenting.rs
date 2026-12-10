@@ -120,7 +120,7 @@ pub(crate) async fn put(
         if role != Role::Comment {
             return First::NotMine;
         }
-        let Some(path) = a.store.path_of(&file2).ok().flatten() else { return First::Answer(error(404, "no such file")) };
+        let Some(path) = sharing::Access::path_for(&a.store, a.auth, Some(&me2), &file2) else { return First::Answer(error(404, "no such file")) };
         if !path.to_lowercase().ends_with(".docx") {
             return First::Answer(error(403, "You can only view that."));
         }
