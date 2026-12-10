@@ -74,11 +74,11 @@ impl Store {
                 let name = match item["as"].as_str() {
                     Some(want) => {
                         let (stem, ext) = renamed(&base_of(&path), &clean_name(Some(want)));
-                        self.claim_exact(&folder, &stem, &ext, None)?
+                        self.reserve_exact(&folder, &stem, &ext, None)?
                     }
                     None => {
                         let (stem, ext) = split_existing(&base_of(&path));
-                        self.claim_name(&folder, &stem, &ext, None)?
+                        self.reserve_name(&folder, &stem, &ext, None)?
                     }
                 };
                 let target = join(&folder, &name);

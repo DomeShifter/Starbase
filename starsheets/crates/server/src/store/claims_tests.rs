@@ -15,7 +15,7 @@ fn store() -> Store {
 fn stopped_claim(s: &Store, stem: &str, ext: &str) -> String {
     let _scope = claims::Scope::enter();
     claims::stop_after_next_claim(s);
-    assert!(s.claim_name("f", stem, ext, None).is_err(), "the simulated stop ends the claim");
+    assert!(s.reserve_name("f", stem, ext, None).is_err(), "the simulated stop ends the claim");
     let p = s.full(&join("f", &format!("{stem}{ext}")));
     assert!(p.is_file() && fs::metadata(&p).unwrap().len() == 0, "the empty placeholder is there before the restart");
     join("f", &format!("{stem}{ext}"))
@@ -64,7 +64,7 @@ fn card277_a_finished_claim_leaves_no_journal_entry_and_this_runs_entries_are_ne
     let s = store();
     {
         let _scope = claims::Scope::enter();
-        let name = s.claim_name("f", "Done", ".txt", None).unwrap();
+        let name = s.reserve_name("f", "Done", ".txt", None).unwrap();
         assert_eq!(s.claims_waiting(), 1, "journaled while the request runs");
         // This run's own entry is in use: a sweep now leaves it and its placeholder alone.
         assert_eq!(s.sweep_claims(), 0);
@@ -95,9 +95,9 @@ fn card277_an_entry_without_proof_or_with_an_odd_path_removes_nothing() {
     assert_eq!(s.claims_waiting(), 0);
 }
 
-/// Through the HTTP routes: a new folder and a move, each stopped right after its claim.
+/// Through the HTTP routes: a move stopped right after its claim leaves nothing after a restart.
 #[tokio::test]
-async fn card277_through_the_routes_a_stopped_new_folder_and_move_leave_nothing_after_a_restart() {
+async fn card277_through_the_routes_a_stopped_move_leaves_nothing_after_a_restart() {
     use crate::tests::{owned, send};
     let (app, ip, boss) = owned().await;
     let plan = send(&app, &ip, "POST", "/api/files?name=Plan.txt&as_is=1&folder=boss", &boss, &[], b"plan".to_vec()).await;
@@ -113,21 +113,40 @@ async fn card277_through_the_routes_a_stopped_new_folder_and_move_leave_nothing_
     assert!(st.full("boss/Plan.txt").is_file() && st.full("boss/Empty.txt").is_file() && st.full("boss/Dest copy").is_dir());
 
     claims::stop_after_next_claim(st);
-    let g = send(&app, &ip, "POST", "/api/folders?path=boss&name=Dest", &boss, &[], vec![]).await;
-    assert!(g.status >= 300, "the stop came before the answer");
-    claims::stop_after_next_claim(st);
     let g = send(&app, &ip, "POST", &format!("/api/files/{plan}/move?folder=boss%2FInto"), &boss, &[], vec![]).await;
     assert!(g.status >= 300, "the stop came before the move");
-    assert!(st.full("boss/Dest").is_dir(), "the empty folder placeholder is there");
     assert_eq!(fs::metadata(st.full("boss/Into/Plan.txt")).unwrap().len(), 0, "the empty file placeholder is there");
     assert_eq!(fs::read(st.full("boss/Plan.txt")).unwrap(), b"plan", "the original is kept");
 
     st.claims_as_if_restarted();
-    assert_eq!(st.sweep_claims(), 2);
-    assert!(!st.full("boss/Dest").exists() && !st.full("boss/Into/Plan.txt").exists(), "no leftovers");
+    assert_eq!(st.sweep_claims(), 1);
+    assert!(!st.full("boss/Into/Plan.txt").exists(), "no leftovers");
     assert!(st.full("boss/Into").is_dir() && st.full("boss/Dest copy").is_dir(), "a person's own empty folders stay");
     assert_eq!(fs::read(st.full("boss/Empty.txt")).unwrap(), b"", "a person's own empty file stays");
     assert_eq!(fs::read(st.full("boss/Plan.txt")).unwrap(), b"plan");
     let g = send(&app, &ip, "POST", &format!("/api/files/{plan}/move?folder=boss%2FInto"), &boss, &[], vec![]).await;
     assert_eq!((g.status, g.json["name"].as_str()), (200, Some("Plan.txt")), "the move works again, under its own name: {}", g.json);
+}
+
+/// Review M1: a route whose placeholder IS the final object (a new folder, a same-disk copy of
+/// an empty file) must leave no journal entry. Even when every entry removal fails (or is lost
+/// in a power cut), a restart's sweep keeps the person's new empty folder and empty copy.
+#[tokio::test]
+async fn card277_final_objects_survive_a_lost_entry_removal_and_a_restart() {
+    use crate::tests::{owned, send};
+    let (app, ip, boss) = owned().await;
+    let st = &app.store;
+    let empty = send(&app, &ip, "POST", "/api/files?name=Empty.txt&as_is=1&folder=boss", &boss, &[], vec![]).await;
+    assert!(empty.status < 300, "{}", empty.json);
+    let empty = empty.json["id"].as_str().unwrap().to_string();
+    claims::lose_entry_removals(st);
+    let g = send(&app, &ip, "POST", "/api/folders?path=boss&name=Brand%20new", &boss, &[], vec![]).await;
+    assert_eq!(g.status, 201, "{}", g.json);
+    let c = send(&app, &ip, "POST", &format!("/api/files/{empty}/copy"), &boss, &[], vec![]).await;
+    assert!(c.status < 300, "{}", c.json);
+    assert!(st.full("boss/Copy of Empty.txt").is_file());
+    st.claims_as_if_restarted();
+    st.sweep_claims();
+    assert!(st.full("boss/Brand new").is_dir(), "the person's new empty folder survives a restart");
+    assert!(st.full("boss/Copy of Empty.txt").is_file(), "the person's empty copy survives a restart");
 }

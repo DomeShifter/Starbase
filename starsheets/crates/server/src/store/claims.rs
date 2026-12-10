@@ -1,8 +1,10 @@
 //! Card 277: name reservations a stop cut off.
 //!
 //! To stop two moves, copies or uploads taking the same name, [`Store::claim_name`],
-//! [`Store::claim_exact`] and [`Store::claim_folder`] first make an empty file (or folder) under
-//! the name; the real file then replaces it. A server stop between the two steps used to leave
+//! [`Store::reserve_name`] and [`Store::reserve_exact`] first make an empty file under the name;
+//! the real file then replaces it (a rename or link: a new inode). Only those are journaled: a
+//! placeholder that itself becomes the person's file ([`Store::claim_name`], [`Store::claim_folder`])
+//! never is, so no sweep can ever remove it. A server stop between the two steps used to leave
 //! that empty file behind. Now each placeholder is written to a journal (`.meta/claims/`) BEFORE it
 //! is made, with what proves it is still the same untouched placeholder (device, inode, change
 //! times) right after. The entry goes again when the request (or job step) that made it ends.
@@ -30,6 +32,16 @@ thread_local! {
 /// placeholder (by root: a request may run on another thread than the test).
 #[cfg(test)]
 static STOP_AFTER_CLAIM: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+/// Test only: stores (by root) whose journal entries are never removed when their request ends,
+/// as if that unlink failed or was lost in a power cut before it reached the disk.
+#[cfg(test)]
+static LOSE_SETTLES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn lose_entry_removals(store: &Store) {
+    LOSE_SETTLES.lock().unwrap_or_else(|e| e.into_inner()).insert(store.root.clone());
+}
 
 #[cfg(test)]
 pub(crate) fn stop_after_next_claim(store: &Store) {
@@ -73,6 +85,10 @@ impl Drop for Scope {
 fn settle_all() {
     MINE.with(|m| {
         for (entry, _) in m.borrow_mut().drain(..) {
+            #[cfg(test)]
+            if LOSE_SETTLES.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|r| entry.starts_with(r)) {
+                continue;
+            }
             let _ = fs::remove_file(entry);
         }
     });

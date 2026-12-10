@@ -683,7 +683,7 @@ impl Store {
                         self.free_folder_name(&folder, &base_of(&target)).map_err(no_name)?
                     } else {
                         let (stem, ext) = split_existing(&base_of(&target));
-                        let n = self.claim_name(&folder, &stem, &ext, None).map_err(no_name)?;
+                        let n = self.reserve_name(&folder, &stem, &ext, None).map_err(no_name)?;
                         rec["claim"] = json!(fs::symlink_metadata(self.full(&join(&folder, &n)))?.ino());
                         rec["claimed"] = json!(join(&folder, &n));
                         n
