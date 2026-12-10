@@ -140,11 +140,6 @@ impl Home {
         self.item_drive_id(item).is_some()
     }
 
-    /// The drive (and my role in it) that holds `item`, when the drive list knows it.
-    pub(super) fn item_drive(&self, item: &Item) -> Option<&drives::DriveInfo> {
-        self.item_drive_id(item).and_then(|id| self.drive_info(&id))
-    }
-
     /// Whether `item` is in a drive where I am NOT known to be a Manager: an unknown drive (list
     /// not loaded, or not up to date) counts as no Manager, so nothing leaves it (fail closed).
     pub(super) fn item_in_drive_without_manager(&self, item: &Item) -> bool {
