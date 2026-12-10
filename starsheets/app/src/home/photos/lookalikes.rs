@@ -33,11 +33,14 @@ pub(in crate::home) struct LPic {
     pub server_ticked: bool,
     pub server_best: bool,
     /// `version.bucket` (keep | bin | stay), `version.why.key` and `version.stay` as sent.
+    #[allow(dead_code)] // read by the tiles and stacks (slice 2b)
     pub bucket: String,
+    #[allow(dead_code)] // slice 2b
     pub why: String,
     pub stay: Option<String>,
     /// Every file of this version the server counted (`version.files_total`) and the first 200.
     pub files_total: u64,
+    #[allow(dead_code)] // slice 2b
     pub files: Vec<LFile>,
 }
 
