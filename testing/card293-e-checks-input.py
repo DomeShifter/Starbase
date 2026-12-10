@@ -158,8 +158,21 @@ def drive_checks(s, br):
         check(bool(opened_fn(name, pages)), f"{br} {tag}: the new item opens ({[loc(q)[-50:] for q in s.ctx.pages]})")
         s.shot(f"e1-{br}-{tag}-created")
         # smoke: click into the page, type nothing destructive, wheel-scroll; the page must still answer
-        p.mouse.click(640, 400); p.mouse.wheel(0, 400); time.sleep(0.5)
-        check(bool(targets(p)), f"{br} {tag}: smoke click + wheel-scroll, page still answers")
+        # 10 Dec: Create opens the new file WITHOUT the test hook (?test), so reload that page with it, then smoke there.
+        sp = next((q for q in reversed(s.ctx.pages) if "file=" in loc(q) or "board=" in loc(q)), p)
+        if sp is not p or "file=" in loc(p) or "board=" in loc(p):
+            u = loc(sp)
+            if "test" not in u.split("?", 1)[-1].replace("&", " ").split():
+                sp.goto(u + ("&" if "?" in u else "?") + "test"); time.sleep(3)
+        try:
+            sp.wait_for_function("() => !!(window.starsheets||window.stardocs||window.starslides)", timeout=40000)
+            hooked = True
+        except Exception:
+            hooked = False
+        check(hooked, f"{br} {tag}: the opened page has the test hook ({loc(sp)[-40:]})")
+        if hooked:
+            sp.mouse.click(640, 400); sp.mouse.wheel(0, 400); time.sleep(0.5)
+            check(bool(targets(sp)), f"{br} {tag}: smoke click + wheel-scroll, page still answers")
         for q in list(s.ctx.pages):
             if q is not p:
                 q.close()
