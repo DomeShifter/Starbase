@@ -83,6 +83,11 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
 
 /// The drive's record when the drive is available: a plain folder (no link) holding a plain,
 /// well-formed `.drive.json` for this id.
+/// The drive's own name (card 303 S2, the place route), None for a drive that isn't there.
+pub(crate) fn name_of(store: &Store, id: &str) -> Option<String> {
+    load(store, id)?["name"].as_str().map(str::to_string)
+}
+
 fn load(store: &Store, id: &str) -> Option<Value> {
     if !id_ok(id) || !store.plain_space(&format!("+{id}")) {
         return None;

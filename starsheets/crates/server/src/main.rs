@@ -30,6 +30,8 @@ mod devices;
 mod docx_comments;
 mod drives;
 #[cfg(test)]
+mod drives_moves_tests;
+#[cfg(test)]
 mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
@@ -1657,7 +1659,12 @@ async fn gate(
                         Ok(f) if store::space_of(&f) != store::space_of(&path) && role < Role::Owner => {
                             Some("Only its owner can move it into someone else's folder.")
                         }
-                        Ok(_) => None,
+                        // Card 303 S2: shared drive rules; a move in ends the file's shares (I2).
+                        Ok(f) => match a.drive_move(&path, &f) {
+                            Some(why) => Some(why),
+                            None if unseen => None,
+                            None => sharing::end_shares_for_drive(store, &path, &f).err().map(|_| "Its sharing could not be ended; try again."),
+                        },
                     };
                     if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));
@@ -1683,8 +1690,21 @@ async fn gate(
                 }
             }
             (["files", id, sub @ ..], _) => {
-                let role = a.file_role(id);
-                let path = a.file_paths.get(*id).cloned().unwrap_or_default();
+                let mut role = a.file_role(id);
+                let mut path = a.file_paths.get(*id).cloned().unwrap_or_default();
+                // Card 303 S2 (I9, index lag): a file moved by hand on the NAS still has its old
+                // stored path; it is judged where `path_of` finds it now. In a drive I'm not in:
+                // no such file (the server owner too); in one I'm in: my member role there.
+                if !path.is_empty() && store.safe_file(&path).is_none() {
+                    match store.path_of(id).ok().flatten() {
+                        Some(now) if a.in_drive(&now) && a.folder_role(&now) == Role::None => return Err(error(404, "no such file")),
+                        Some(now) if a.in_drive(&now) => {
+                            role = a.folder_role(&now);
+                            path = now;
+                        }
+                        _ => {}
+                    }
+                }
                 match (sub, m.as_str()) {
                     ([], "GET") => {
                         need(role, Role::View)?;
@@ -1718,6 +1738,11 @@ async fn gate(
                         need(a.folder_role(&target), Role::Edit)?;
                         // Into someone else's folder: it becomes theirs, so only its owner may.
                         need(role, if store::space_of(&target) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
+                        // Card 303 S2: shared drive rules, then a move in ends its shares (I2).
+                        if let Some(why) = a.drive_move(&path, &target) {
+                            return Err(error(403, why));
+                        }
+                        sharing::end_shares_for_drive(store, &path, &target).map_err(|_| error(500, "server error"))?;
                     }
                     // Activity: anyone who can see the file may read what happened to it.
                     (["activity"], "GET") => {
@@ -1841,11 +1866,22 @@ async fn gate(
                         }
                         need(a.folder_role(&path), Role::Edit)?;
                     }
-                    (["rename"], "POST") | ([], "DELETE") => need(a.folder_role(&path), Role::Edit)?,
+                    (["rename"], "POST") | ([], "DELETE") => {
+                        need(a.folder_role(&path), Role::Edit)?;
+                        // Card 303 S2 (I8): only the drive routes act on a drive's own folder.
+                        if a.drive_fixed(&path) {
+                            return Err(error(403, sharing::DRIVE_FIXED));
+                        }
+                    }
                     (["move"], "POST") => {
                         let to = path_q(&q, "to")?;
                         need(a.folder_role(&to), Role::Edit)?;
                         need(a.folder_role(&path), if store::space_of(&to) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
+                        // Card 303 S2: shared drive rules, then a move in ends its shares (I2).
+                        if let Some(why) = a.drive_move(&path, &to) {
+                            return Err(error(403, why));
+                        }
+                        sharing::end_shares_for_drive(store, &path, &to).map_err(|_| error(500, "server error"))?;
                     }
                     (["copy"], "POST") => {
                         need(a.folder_role(&path), Role::View)?;
