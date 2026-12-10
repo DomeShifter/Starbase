@@ -398,6 +398,12 @@ impl Home {
         if items.is_empty() {
             return;
         }
+        // Drive items and other files never move together (card 303 D8): the drive's warning and
+        // the personal owner question (card 310) are different questions.
+        if cut && self.mixed_drive_selection(&items) {
+            self.error = Some(super::drive_move::MIXED_DRIVE_MOVE.into());
+            return;
+        }
         if cut && self.leaves_drive_unallowed(&items, &folder) {
             // Only a Manager moves things out of a drive (D8); the server refuses too.
             self.error = self.move_out_reason(&items).map(str::to_string);
@@ -535,6 +541,10 @@ impl Home {
         // Never for things in a drive: moving out of a drive goes through the drive move-out
         // warning (card 303 D8), and a drive item has no personal owner to change.
         let in_drive = items.iter().any(|i| self.item_drive(i).is_some());
+        if cut && self.mixed_drive_selection(&items) {
+            self.error = Some(super::drive_move::MIXED_DRIVE_MOVE.into());
+            return;
+        }
         if cut && self.accounts && !in_drive {
             flow.owners = items
                 .iter()

@@ -313,6 +313,44 @@ impl Home {
     pub(super) fn undo(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let Ask::Take(action) = self.undo.ask(now) else { return };
+        // Undo of a move OUT of a drive moves it back IN: the same warning and the server's own
+        // list of who loses access come first (card 303 D8); unreadable = Undo does nothing.
+        if let Some((drive, froms)) = self.undo_into_drive(&action) {
+            let to = format!("+{drive}");
+            return self.ask_drive(ctx, vec![Item::Folder(froms[0].clone())], Vec::new(), &to, drive, froms, Some(action));
+        }
+        self.run_undo(ctx, action)
+    }
+
+    /// The drive an Undo puts things back into, and where they are now (None: not a move back in).
+    fn undo_into_drive(&self, action: &Action) -> Option<(String, Vec<String>)> {
+        let mut drive: Option<String> = None;
+        let mut froms = Vec::new();
+        for step in &action.steps {
+            let (now, was) = match step {
+                Step::File { now, was, .. } | Step::Folder { now, was, .. } => (now.clone(), was.clone()),
+                Step::BatchMove { items } => {
+                    for it in items {
+                        let (f, from) = (it["folder"].as_str().unwrap_or(""), it["from"].as_str().unwrap_or(""));
+                        if let Some(d) = super::drives::drive_id_of(f).filter(|d| super::drives::drive_id_of(from) != Some(*d)) {
+                            drive = Some(d.to_string());
+                            froms.push(from.to_string());
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(d) = super::drives::drive_id_of(&was).filter(|d| super::drives::drive_id_of(&now) != Some(*d)) {
+                drive = Some(d.to_string());
+                froms.push(now);
+            }
+        }
+        drive.map(|d| (d, froms))
+    }
+
+    /// The undo itself, after any question has been answered.
+    pub(super) fn run_undo(&mut self, ctx: &egui::Context, action: Action) {
         // A big Bin (card 189): one restore job, followed on the job bar.
         if let [Step::Batch { items }] = action.steps.as_slice() {
             return self.restore_as_job(ctx, items.clone());

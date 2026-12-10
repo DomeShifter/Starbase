@@ -34,6 +34,8 @@ mod drives_bin_tests;
 #[cfg(test)]
 mod drives_moves_tests;
 #[cfg(test)]
+mod drives_preview_tests;
+#[cfg(test)]
 mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
@@ -3217,8 +3219,8 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             (Some(u), true) => u.username.clone(),
             _ => String::new(),
         };
-        let (m, p, body) = (m.clone(), p.clone(), body.clone());
-        return blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &body))
+        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
+        return blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &q, &body))
             .await
             .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
     }

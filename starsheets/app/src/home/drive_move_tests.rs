@@ -38,11 +38,17 @@ fn drive_detail() -> Json {
         {"username": "cy", "name": "Cy", "role": "editor"}]})
 }
 
+/// The server's `GET api/drives/<id>/move-preview` answer for f1 ("me/Hall hire quote.xlsx"): the
+/// same field names and rows (`{person, name, path, folder}` / `{link, path, folder}`, `kept`, `count`).
 fn sharing(people: &[(&str, &str)], public: bool) -> Json {
-    let mut v = vec![json!({"username": "me", "name": "James", "colour": "#5F6368", "role": "owner"})];
-    v.extend(people.iter().map(|(u, n)| json!({"username": u, "name": n, "colour": "#5F6368", "role": "edit", "since": 1})));
-    json!({"people": v, "link": "none", "link_since": null, "keep_location": false, "you": "owner", "folder": false,
-           "public": if public { json!({"on": true, "token": "tok", "expires": "", "since": 1, "no_download": false, "has_password": false}) } else { json!({"on": false}) }})
+    let path = "me/Hall hire quote.xlsx";
+    let mut loses: Vec<Json> =
+        people.iter().filter(|(u, _)| *u != "ann").map(|(u, n)| json!({"person": u, "name": n, "path": path, "folder": false})).collect();
+    if public {
+        loses.push(json!({"link": "public", "path": path, "folder": false}));
+    }
+    let kept: Vec<&str> = people.iter().filter(|(u, _)| *u == "ann").map(|_| "Ann").collect();
+    json!({"loses": loses, "count": loses.len(), "kept": kept})
 }
 
 /// Starts the move of f1 into Team plans and feeds the answers in the order the server sends them
@@ -126,50 +132,78 @@ fn kittest_card303_editor_move_out_is_greyed_with_its_reason() {
     assert_eq!(b.move_places_for(&[Item::File("k1".into())]), vec![("+ks03".to_string(), "Kids' school".to_string())]);
 }
 
-/// The server's `api/files` answer for a folder "Events" holding shared files, in the real shape:
-/// `sharing` = {people: [{username, role}], link, public}, `people` = [{username, name}].
-fn listing_with_inner() -> Json {
-    let shared = |id: &str, who: &[&str], public: bool| {
-        let people: Vec<Json> = who.iter().map(|u| json!({"username": u, "role": "view"})).collect();
-        json!({"id": id, "name": format!("{id}.pdf"), "folder": "me/Events", "owner": "me", "role": "owner", "shared": true,
-               "sharing": {"people": people, "link": "none", "public": public}})
-    };
-    json!({"space": "me", "files": [
-        shared("e1", &["bob"], false), shared("e2", &["bob", "cat"], false), shared("e3", &["ann"], false),
-        {"id": "e4", "name": "plain.pdf", "folder": "me/Events", "owner": "me", "role": "owner"}],
-        "folders": ["me", "me/Events"], "folder_info": {"me/Events": {"id": "d1", "owner": "me", "role": "owner"}},
-        "people": [{"username": "bob", "name": "Bob"}, {"username": "cat", "name": "Cat"}, {"username": "ann", "name": "Ann"}]})
-}
-
 fn folder_home() -> Home {
     let mut b = home();
-    b.take_list(listing_with_inner());
-    b.drives = Some(vec![DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 4 }]);
+    b.folders.push(FolderRow { path: "me/Events".into(), role: "owner".into(), ..Default::default() });
     b
 }
 
+/// The server's preview for the folder "me/Events": two files inside shared with Bob (and Cat), a
+/// subfolder the app never opened shared with Dan. Ann is a member, so she is `kept`.
+fn events_preview() -> Json {
+    let row = |u: &str, n: &str, p: &str, folder: bool| json!({"person": u, "name": n, "path": p, "folder": folder});
+    let loses = vec![
+        row("bob", "Bob", "me/Events/e1.pdf", false),
+        row("bob", "Bob", "me/Events/e2.pdf", false),
+        row("cat", "Cat", "me/Events/e2.pdf", false),
+        row("dan", "Dan", "me/Events/Never opened", true),
+    ];
+    json!({"loses": loses, "count": 4, "kept": ["Ann"]})
+}
+
 #[test]
-fn kittest_card303_folder_move_in_counts_shares_inside_it() {
+fn kittest_card303_folder_move_in_shows_the_servers_list_including_a_never_opened_subfolder() {
     let mut b = folder_home();
     let ctx = egui::Context::default();
     b.send_to(&ctx, vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
     let seq = b.drive_move.as_ref().expect("the move waits for the warning").seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
-    b.drive_move_answer(seq, Ok((Some(0), sharing(&[], false))));
+    b.drive_move_answer(seq, Ok((Some(0), events_preview())));
     let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.drive_move_ui(ui.ctx()), b);
     h.run_steps(3);
-    // Ann is a member of Team plans, so only Bob and Cat lose access; e3 (Ann only) is not counted.
-    assert!(h.query_by_label_contains("2 files inside are shared with 2 people").is_some(), "the files inside are counted");
-    assert!(h.query_by_label_contains("Bob and Cat will lose access").is_some(), "only non-members lose access");
+    let _ = h.get_by_label_contains("3 items inside are shared with 3 people");
+    let _ = h.get_by_label_contains("Bob and 2 others will lose access");
 }
 
 #[test]
-fn kittest_card303_folder_move_in_drops_when_the_list_cannot_be_read() {
+fn kittest_card303_folder_move_in_waits_while_the_preview_is_unread_and_drops_when_it_fails() {
     let mut b = folder_home();
-    b.load_failed = Some("down".into());
-    b.send_to(&egui::Context::default(), vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
-    assert!(b.drive_move.is_none() && b.error.is_some(), "fail closed: nothing moves");
+    let ctx = egui::Context::default();
+    b.send_to(&ctx, vec![Item::Folder("me/Events".into())], "+tp01".into(), true);
+    let seq = b.drive_move.as_ref().unwrap().seq;
+    b.drive_move_answer(seq, Ok((None, drive_detail())));
+    assert!(b.drive_move_ask().is_none(), "no question, so no Move button, until the preview is read");
+    b.drive_move_answer(seq, Err(()));
+    assert!(b.drive_move.is_none() && b.error.as_deref().is_some_and(|e| e.contains("nothing was moved")), "fail closed: nothing moves");
     assert_eq!(b.undo.waiting.len(), 0);
+}
+
+#[test]
+fn kittest_card303_a_mixed_selection_is_refused_before_anything_is_sent() {
+    let mut b = manager_home();
+    let ctx = egui::Context::default();
+    let both = vec![Item::File("t1".into()), Item::File("f1".into())];
+    b.send_to(&ctx, both.clone(), "me".into(), true);
+    assert_eq!(b.error.as_deref(), Some("Move items from a shared drive separately from your other files"));
+    assert!(b.drive_move.is_none() && b.pending_move.is_none() && b.undo.waiting.is_empty(), "nothing asked, nothing sent");
+    b.error = None;
+    b.open_move_to(&ctx, &Item::File("t1".into()), both, true);
+    assert!(b.move_to.is_none() && b.error.is_some(), "Move to… refuses too");
+}
+
+#[test]
+fn kittest_card303_undo_of_a_move_out_asks_before_going_back_in_and_does_nothing_if_unreadable() {
+    let mut b = manager_home();
+    let ctx = egui::Context::default();
+    // The move out of Team plans that is being undone: now in me, was in +tp01.
+    b.undo.record("Moved to My files".into(), vec![undo::Step::File { id: "t1".into(), was: "+tp01/Rota.xlsx".into(), now: "me/Rota.xlsx".into() }]);
+    b.undo(&ctx);
+    let seq = b.drive_move.as_ref().expect("Undo waits for the warning").seq;
+    assert!(b.undo.undoing.is_none(), "nothing undone before the answer");
+    b.drive_move_answer(seq, Ok((None, drive_detail())));
+    b.drive_move_answer(seq, Err(()));
+    assert!(b.drive_move.is_none() && b.undo.undoing.is_none(), "unreadable: Undo did nothing");
+    assert!(b.error.as_deref().is_some_and(|e| e.contains("Undo did nothing")), "and says why");
 }
 
 fn manager_home() -> Home {
