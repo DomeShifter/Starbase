@@ -1,13 +1,44 @@
 //! Look-alikes (card #199 PR-b): the star rule, the best copy, ticks, and the route through
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
+use super::best_copy::{Fact, FolderKind, Version};
 use super::http::{get, send};
-use super::lookalike_route::{Rank, best_reason, better, dismissed, edited, label, stars, stars_with_sets, why_not};
+use super::lookalike_route::{dismissed, edited, label, stars, stars_with_sets, why_not};
 use super::*;
 use crate::{Shared, auth};
+use serde_json::json;
 
-fn rank(pixels: u64) -> Rank {
-    Rank { pixels, ..Rank::default() }
+/// A version that differs only in pixels (keys in input order, so ties go to the first).
+fn rank(pixels: u64) -> Version {
+    Version {
+        key: format!("{pixels:06}"),
+        mine: true,
+        owner: None,
+        pixels: (pixels as u32, 1),
+        scan: None,
+        quality: Fact::None,
+        original: Fact::None,
+        people: Fact::None,
+        place: Fact::None,
+        notes: Fact::None,
+        folder: FolderKind::Sorted,
+        folders: 1,
+        size: 1000,
+        edit: false,
+        oldest_s: 0,
+    }
+}
+
+/// Card 319 S1b: reads every grouped picture's marks now (the worker does it in the background;
+/// a picture whose marks are not read yet is never ticked).
+fn read_marks(app: &Shared) {
+    if let Some(svc) = service(&app.store) {
+        for _ in 0..20 {
+            if svc.backfill_marks(1000) == 0 {
+                break;
+            }
+        }
+    }
 }
 
 #[test]
@@ -27,7 +58,7 @@ fn groups_are_stars_not_chains() {
 #[test]
 fn identical_copies_are_one_group_best_on_top() {
     // 50 identical copies, linked only through their representative (0); copy 37 is the best.
-    let r: Vec<Rank> = (0..50).map(|i| rank(if i == 37 { 500 } else { 100 + i })).collect();
+    let r: Vec<Version> = (0..50).map(|i| rank(if i == 37 { 500 } else { 100 + i })).collect();
     let same: Vec<(usize, usize)> = (1..50).map(|i| (0, i)).collect();
     let g = stars_with_sets(&r, &[], &same);
     assert_eq!(g.len(), 1);
@@ -43,32 +74,6 @@ fn identical_copies_are_one_group_best_on_top() {
     let r = [rank(40), rank(100), rank(40)];
     assert_eq!(stars_with_sets(&r, &[(0, 1), (1, 2)], &[]), vec![(1, vec![0, 2])]);
     assert!(stars_with_sets(&r, &[], &[]).is_empty());
-}
-
-#[test]
-fn best_copy_rule() {
-    let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01 10:00:00".into()), ..Rank::default() };
-    let bare = Rank { pixels: 100, size: 9_000_000, ..Rank::default() };
-    assert_eq!(better(&cam, &bare), std::cmp::Ordering::Greater, "camera details beat a bigger file");
-    assert_eq!(better(&rank(200), &cam), std::cmp::Ordering::Greater, "pixels first");
-    let older = Rank { taken: Some("2020-01-01".into()), ..cam.clone() };
-    assert_eq!(better(&older, &cam), std::cmp::Ordering::Greater, "oldest taken date");
-}
-
-#[test]
-fn best_copy_says_why() {
-    // Card 204: the best copy's line says why it won, never "Best copy" again under the badge.
-    let place = Rank { pixels: 200, place: true, ..Rank::default() };
-    assert_eq!(best_reason(&place, &[&rank(100)]), "Biggest · has place");
-    let both = Rank { taken: Some("2024-01-01".into()), ..place.clone() };
-    assert_eq!(best_reason(&both, &[&rank(100), &rank(50)]), "Biggest · has place and date");
-    let cam = Rank { pixels: 100, camera: true, taken: Some("2024-01-01".into()), ..Rank::default() };
-    assert_eq!(best_reason(&cam, &[&rank(100)]), "Has camera details");
-    let at = Rank { pixels: 100, place: true, ..Rank::default() };
-    assert_eq!(best_reason(&at, &[&rank(100)]), "Has place");
-    assert_eq!(best_reason(&Rank { pixels: 100, size: 9, ..Rank::default() }, &[&rank(100)]), "Biggest file");
-    assert_eq!(best_reason(&rank(100), &[&rank(100)]), "Same as the others");
-    assert_eq!(best_reason(&rank(100), &[]), "Only copy");
 }
 
 #[test]
@@ -124,6 +129,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     // (the close check itself is tested in lookalike_tests.rs).
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
         let svc = service(&app.store).unwrap();
         let rows = svc.rows("ann/Trip", true);
@@ -142,12 +148,13 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, ?4)",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, ?4)",
                     rusqlite::params![ta, tb, why, cut],
                 )
                 .unwrap();
         }
     });
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let groups = g.json["groups"].as_array().unwrap();
@@ -157,21 +164,40 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     assert_eq!(ph[0]["name"], "a.jpg");
     assert_eq!(ph[0]["best"], true);
     assert_eq!(ph[0]["ticked"], false);
-    assert!(ph[1..].iter().all(|p| p["ticked"] == true && p["can_bin"] == true), "{}", g.json);
+    // James, 10 Dec: a cropped or recoloured copy always stays unticked (only "saved" is ticked).
+    assert!(ph[1..].iter().all(|p| p["ticked"] == false && p["can_bin"] == true), "{}", g.json);
+    assert!(ph[1..].iter().all(|p| p["why_not"] == super::lookalike_route::CHANGED_STAYS), "{}", g.json);
     assert_eq!(groups[0]["kind"], "Edited or cropped copies");
-    // The labels of the crop search reach the API (ticked for the Bin, D1).
+    // The labels of the crop search reach the API (D1).
     let why = |n: &str| ph.iter().find(|p| p["name"] == n).map(|p| p["reason"].clone()).unwrap_or_else(|| panic!("{n} missing: {}", g.json));
     assert_eq!(why("b.jpg"), "Cropped (about 30% cut)", "{}", g.json);
     assert_eq!(why("c.jpg"), "Colours changed", "{}", g.json);
     let best_why = why("a.jpg");
     assert!(best_why.as_str().is_some_and(|w| !w.is_empty() && w != "Best copy"), "the best copy says why: {}", g.json);
-    assert_eq!(groups[0]["bin_n"], 2);
+    assert_eq!(groups[0]["bin_n"], 0);
+    // Card 319 S1b: every file in exactly one bucket; reasons from the one ranking.
+    let g0 = &groups[0];
+    let n = |k: &str| g0[k].as_u64().unwrap_or(99);
+    assert_eq!((n("keep_n"), n("bin_n"), n("stay_n"), n("files_n"), n("versions_n")), (1, 0, 2, 3, 3), "{g0}");
+    assert_eq!(g0["kind_id"], "edited", "{g0}");
+    assert_eq!(g0["lost_counts"]["lost.smaller_picture"], 2, "{g0}");
+    assert_eq!(ph[0]["version"]["bucket"], "keep", "{g0}");
+    assert_eq!(ph[1]["version"]["decided_by"]["check"], 2, "lost on Smaller picture: {g0}");
+    assert_eq!(ph[1]["version"]["cells"].as_array().map(Vec::len), Some(10), "{g0}");
+    assert_eq!(g.json["rule"]["same"], json!([1, 2, 5, 6, 7, 8, 10]), "{}", g.json);
+    // A stale stamp bins nothing (409, reload).
+    let body = json!({"keep": ph[0]["id"], "others": [ph[1]["id"]], "lookalike": {"key": g0["key"], "stamp": "0000000000000000"}}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!((k.status, k.json["reload"].clone()), (409, json!(true)), "{}", k.json);
+    assert!(app.store.full("ann/Trip/b.jpg").exists() && app.store.full("ann/Trip/c.jpg").exists(), "a stale stamp binned something");
     // Card 302: "free" is the total over EVERY group, also on a page past them (the page line uses it).
     assert_eq!(g.json["free"], groups[0]["free"], "{}", g.json);
+    read_marks(&app);
     let past = get(&app, "/api/photos/lookalikes?folder=ann/Trip&offset=1", Some("ann"), &[]).await;
     assert!(past.json["groups"].as_array().unwrap().is_empty(), "{}", past.json);
     assert_eq!(past.json["free"], groups[0]["free"], "total free covers groups beyond this page: {}", past.json);
     // Someone with no access gets only their own library (card 218): nothing of Ann's, no counts.
+    read_marks(&app);
     let b = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("bob"), &[]).await;
     assert_eq!(b.status, 200, "{}", b.json);
     assert!(!b.json.to_string().contains("ann/") && b.json["checking"]["total"].as_u64().unwrap_or(0) == 0, "{}", b.json);
@@ -179,12 +205,14 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let pairs = groups[0]["pairs"].to_string();
     let body = format!("{{\"pairs\":{pairs}}}");
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], &body).await.status, 200);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
     assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
     assert!(svc.with_db(|ix| dismissed(ix, "bob").unwrap()).is_empty());
     // Undo / Show again.
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/undismiss", Some("ann"), &[], &body).await.status, 200);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert_eq!(g.json["groups"].as_array().unwrap().len(), 1, "{}", g.json);
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], "{}").await.status, 400);
@@ -195,12 +223,13 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = ("0".repeat(64), thumbs[y].clone());
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 2, 1, 'saved')",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 3, 1, 'saved')",
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
         }
     });
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -209,6 +238,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     let body = format!("{{\"pairs\":{}}}", groups[0]["pairs"]);
     assert!(!body.contains(&"0".repeat(64)), "never a picture I cannot see: {body}");
     assert_eq!(send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ann"), &[], &body).await.status, 200);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Trip", Some("ann"), &[]).await;
     assert!(g.json["groups"].as_array().unwrap().is_empty(), "{}", g.json);
     assert_eq!(g.json["hidden"].as_array().unwrap().len(), 1, "{}", g.json);
@@ -245,6 +275,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
     }
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
         let svc = service(&app.store).unwrap();
         let m: HashMap<String, String> = svc.rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
@@ -260,11 +291,12 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
         let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
         ix.conn()
             .execute(
-                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, 'cropped', 30)",
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'cropped', 30)",
                 rusqlite::params![ta, tb],
             )
             .unwrap();
     });
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let groups = g.json["groups"].as_array().unwrap();
@@ -333,6 +365,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
     }
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes", Some("boss"), &[]).await;
         let svc = service(&app.store).unwrap();
         let m: HashMap<String, String> = svc.rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
@@ -349,7 +382,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, 'smaller', 0)",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'smaller', 0)",
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
@@ -365,6 +398,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             .unwrap_or_else(|| panic!("no group with {id}: {v}"))
     };
     for (who, own, other) in [("boss", "boss/Mine/a.jpg", "ann/Trip/a.jpg"), ("bob", "bob/Pics/c.jpg", "ann/Trip/c.jpg")] {
+        read_marks(&app);
         let g = get(&app, "/api/photos/lookalikes", Some(who), &[]).await;
         assert_eq!(g.status, 200, "{}", g.json);
         let grp = group_with(&g.json, &ids[own]);
@@ -373,6 +407,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
         let theirs = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids[other])).unwrap().clone();
         assert_eq!(theirs["ticked"], false, "{grp}");
     }
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes", Some("ann"), &[]).await;
     let grp = group_with(&g.json, &ids["ann/Trip/r.jpg"]);
     let r = grp["photos"].as_array().unwrap().iter().find(|p| p["id"] == json!(ids["ann/Trip/r.jpg"])).unwrap().clone();
@@ -387,9 +422,8 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
 async fn moment_apart_is_never_ticked_or_binned() {
     let root = tmp("lookalikes-moment");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
-    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
-    for (p, b) in [("ann/Burst/a.jpg", jpeg(&halves(80, 60))), ("ann/Burst/b.jpg", jpeg(&halves(60, 40))), ("ann/Burst/c.jpg", jpeg(&halves(40, 60)))]
-    {
+    auth::add(&s, "mo", "Ann", "annpassword").unwrap();
+    for (p, b) in [("mo/Burst/a.jpg", jpeg(&halves(80, 60))), ("mo/Burst/b.jpg", jpeg(&halves(60, 40))), ("mo/Burst/c.jpg", jpeg(&halves(40, 60)))] {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
@@ -404,11 +438,12 @@ async fn moment_apart_is_never_ticked_or_binned() {
         imports: Default::default(),
         oidc: None,
     });
-    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=mo/Burst", Some("mo"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
-        let _ = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
-        let rows = service(&app.store).unwrap().rows("ann/Burst", true);
+        read_marks(&app);
+        let _ = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
+        let rows = service(&app.store).unwrap().rows("mo/Burst", true);
         let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
         if m.len() == 3 {
             break m;
@@ -424,7 +459,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, 0)",
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, 0)",
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -433,7 +468,8 @@ async fn moment_apart_is_never_ticked_or_binned() {
     };
     // Both kinds in one group: b saved again (ticked), c taken a moment apart (left).
     set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "moment")]);
-    let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
+    read_marks(&app);
+    let g = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
     let ph = groups[0]["photos"].as_array().unwrap();
@@ -447,19 +483,38 @@ async fn moment_apart_is_never_ticked_or_binned() {
     assert_eq!(groups[0]["free"], pic("b.jpg")["size"], "{}", g.json);
     // Keep best with c sent along: the server leaves c (nothing else to bin: refused, c kept).
     let body = serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("c.jpg")["id"]]}).to_string();
-    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
     assert_eq!(k.status, 409, "{}", k.json);
     assert!(k.json.to_string().contains(super::lookalike_route::MOMENT_STAYS), "{}", k.json);
-    assert!(app.store.full("ann/Burst/c.jpg").exists(), "never binned");
+    assert!(app.store.full("mo/Burst/c.jpg").exists(), "never binned");
     // Only moments: the group's own kind, nothing ticked, bin_n 0.
     set(&[("a.jpg", "b.jpg", "moment")]);
-    let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
+    read_marks(&app);
+    let g = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
     assert_eq!(groups[0]["kind"], "Taken a moment apart", "{}", g.json);
     assert_eq!(groups[0]["bin_n"], 0, "{}", g.json);
     assert_eq!(groups[0]["free"], 0, "{}", g.json);
     assert!(groups[0]["photos"].as_array().unwrap().iter().all(|p| p["ticked"] == false), "{}", g.json);
+    assert_eq!((groups[0]["keep_n"].clone(), groups[0]["stay_n"].clone()), (groups[0]["files_n"].clone(), json!(0)), "moments are kept: {}", g.json);
+    // Card 319 S1b: Keep with the page's stamp bins exactly the bin bucket; the moment photo sent
+    // along is skipped (not in `chosen`).
+    set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "moment")]);
+    read_marks(&app);
+    let g = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
+    let g0 = g.json["groups"][0].clone();
+    let ph = g0["photos"].as_array().unwrap().clone();
+    let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
+    assert_eq!(pic("c.jpg")["version"]["kind"], "moment", "{g0}");
+    let body = serde_json::json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]],
+        "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}})
+    .to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(&pic("c.jpg")["id"].as_str().unwrap().to_string()), "{}", k.json);
+    assert!(!app.store.full("mo/Burst/b.jpg").exists(), "the bin bucket is binned");
+    assert!(app.store.full("mo/Burst/c.jpg").exists(), "a moment photo is never binned");
 }
 
 /// Data review card 320 round 1: A-K "saved" and A-M "moment" with M the set's lead. The saved
@@ -488,6 +543,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
         let rows = service(&app.store).unwrap().rows("ann/Burst", true);
         let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
@@ -505,7 +561,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 3, 2, 1, ?3, 0)",
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 3, 3, 1, ?3, 0)",
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -515,6 +571,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
     // a = M (lead), b = A, c = K.
     // Identical tier (one set, lead = a), moment row first so the saved row is read after it.
     set(&[("a.jpg", "b.jpg", "moment"), ("b.jpg", "c.jpg", "saved")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -528,10 +585,23 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(k.status, 409, "M with a moment partner that stays is never binned: {}", k.json);
     assert!(k.json.to_string().contains(super::lookalike_route::MOMENT_STAYS), "{}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
-    // Ticked by the person (chosen): binned as asked.
+    // Chosen by the person, but M has no DIRECT pair with K (only through A): still refused
+    // (card 319 round 2: Keep never bins through a third copy).
     let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]]}).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
-    assert_eq!(k.status, 200, "{}", k.json);
+    assert_eq!(k.status, 409, "no direct pair with the kept picture: {}", k.json);
+    assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned through a third copy");
+    // A direct, final, current-version moment pair M-K: without `chosen` M still stays ...
+    set(&[("a.jpg", "c.jpg", "moment")]);
+    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]]}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(k.status, 409, "a moment copy not chosen stays: {}", k.json);
+    assert!(app.store.full("ann/Burst/a.jpg").exists(), "a moment copy not chosen is never binned");
+    // ... and chosen ("Bin this photo", James 10 Dec) it is binned as asked.
+    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]]}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(k.status, 200, "a chosen moment copy with a direct pair is binned: {}", k.json);
+    assert!(!app.store.full("ann/Burst/a.jpg").exists(), "the chosen moment copy is binned");
 }
 
 /// Data review card 320 round 2: a pair judged "saved" under an OLDER check version (the card's
@@ -562,6 +632,7 @@ async fn stale_version_pair_is_not_final() {
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Burst", Some("ann"), &[], "").await.status, 200);
     let t = Instant::now();
     let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
         let _ = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
         let rows = service(&app.store).unwrap().rows("ann/Burst", true);
         let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
@@ -587,9 +658,10 @@ async fn stale_version_pair_is_not_final() {
         })
     };
     let ai = super::lookalike::TIER_AI;
-    // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at version 1
+    // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at an older version
     // (before the deploy): read as final, a would be ticked "Saved again".
-    set(&[("b.jpg", "c.jpg", 3, 2, "saved"), ("a.jpg", "b.jpg", ai, 1, "saved")]);
+    set(&[("b.jpg", "c.jpg", 3, 3, "saved"), ("a.jpg", "b.jpg", ai, 2, "saved")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -605,7 +677,8 @@ async fn stale_version_pair_is_not_final() {
     assert_eq!(k.status, 409, "Keep refuses to bin a picture whose pair is not re-judged yet: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
     // Re-judged at the current version as a moment: still never ticked.
-    set(&[("a.jpg", "b.jpg", ai, 2, "moment")]);
+    set(&[("a.jpg", "b.jpg", ai, 3, "moment")]);
+    read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
@@ -622,4 +695,183 @@ fn moment_guard_fails_closed() {
     assert_eq!(super::keep_merge::fail_closed(None, 2), vec![true, true], "no photo service keeps them all");
     assert_eq!(super::keep_merge::fail_closed(Some(Err(rusqlite::Error::InvalidQuery)), 1), vec![true]);
     assert_eq!(super::keep_merge::fail_closed(Some(Ok(vec![false, true])), 2), vec![false, true]);
+}
+
+/// James, 10 Dec (binding): cropped, recoloured, turned and much smaller copies always stay
+/// unticked; only a pair "saved" again is ticked. Keep refuses or keeps them too, with the
+/// page's stamp and without one (a page drawn before this rule).
+#[tokio::test]
+async fn changed_copies_are_never_ticked_or_binned() {
+    let root = tmp("lookalikes-changed");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "cy", "Ann", "annpassword").unwrap();
+    let files = [("a.jpg", (80, 60)), ("b.jpg", (60, 40)), ("c.jpg", (40, 60)), ("d.jpg", (50, 40)), ("e.jpg", (40, 50)), ("f.jpg", (60, 30))];
+    for (n, (w, h)) in files {
+        let p = format!("cy/Ch/{n}");
+        std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(&p), jpeg(&halves(w, h))).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=cy/Ch", Some("cy"), &[], "").await.status, 200);
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
+        let _ = get(&app, "/api/photos/lookalikes?folder=cy/Ch", Some("cy"), &[]).await;
+        let rows = service(&app.store).unwrap().rows("cy/Ch", true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == files.len() {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        for (y, why, cut) in
+            [("b.jpg", "cropped", 30), ("c.jpg", "colours", 0), ("d.jpg", "turned", 0), ("e.jpg", "smaller", 0), ("f.jpg", "saved", 0)]
+        {
+            let (ta, tb) = (thumbs["a.jpg"].clone(), thumbs[y].clone());
+            let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, ?4)",
+                    rusqlite::params![ta, tb, why, cut],
+                )
+                .unwrap();
+        }
+    });
+    read_marks(&app);
+    let g = get(&app, "/api/photos/lookalikes?folder=cy/Ch", Some("cy"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    let g0 = groups[0].clone();
+    let ph = g0["photos"].as_array().unwrap().clone();
+    let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
+    assert_eq!(pic("a.jpg")["best"], true, "{g0}");
+    for n in ["b.jpg", "c.jpg", "d.jpg", "e.jpg"] {
+        assert_eq!(pic(n)["ticked"], false, "{n}: a changed copy is never ticked: {g0}");
+        assert_eq!(pic(n)["why_not"], super::lookalike_route::CHANGED_STAYS, "{n}: {g0}");
+    }
+    assert_eq!(pic("f.jpg")["ticked"], true, "a copy saved again is still ticked: {g0}");
+    assert_eq!(g0["bin_n"], 1, "{g0}");
+    // With the page's stamp: a changed copy sent along is refused, nothing binned.
+    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("c.jpg")["id"]], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("cy"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 409, "{}", k.json);
+    assert!(app.store.full("cy/Ch/c.jpg").exists(), "a colours copy is never binned");
+    // Without a stamp (an old page): the server keeps the cropped copy and bins only the re-save.
+    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("f.jpg")["id"]]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("cy"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::lookalike_route::CHANGED_STAYS), "{}", k.json);
+    assert!(app.store.full("cy/Ch/b.jpg").exists(), "a cropped copy is never binned");
+    assert!(!app.store.full("cy/Ch/f.jpg").exists(), "the copy saved again is binned");
+}
+
+/// Card 319 review round 2 (blocker): Keep bins a copy ONLY with a final, current-version pair
+/// "saved" again DIRECTLY with the kept picture. A is best, B saved again from A, C recoloured
+/// from B (no A-C pair), B starred: "Keep A, bin C" never bins C, stamped or not. A pair still
+/// waiting (D) keeps its copy too; B itself (saved from A) may go.
+#[tokio::test]
+async fn only_a_direct_saved_pair_lets_keep_bin() {
+    let root = tmp("lookalikes-chain");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "di", "Ann", "annpassword").unwrap();
+    let files = [("a.jpg", (80, 60)), ("b.jpg", (64, 48)), ("c.jpg", (72, 54)), ("d.jpg", (60, 45))];
+    for (n, (w, h)) in files {
+        let p = format!("di/Abc/{n}");
+        std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(&p), jpeg(&halves(w, h))).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=di/Abc", Some("di"), &[], "").await.status, 200);
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
+        let _ = get(&app, "/api/photos/lookalikes?folder=di/Abc", Some("di"), &[]).await;
+        let rows = service(&app.store).unwrap().rows("di/Abc", true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == files.len() {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        // (x, y, tier, verdict, reason): D's pair with A still waits for the close check, seeded
+        // at the AI tier (AI tags off here) so the background checker never judges it mid-test.
+        let ai = super::lookalike::TIER_AI;
+        for (x, y, tier, verdict, why) in
+            [("a.jpg", "b.jpg", 1, 1, "saved"), ("b.jpg", "c.jpg", 1, 1, "colours"), ("a.jpg", "d.jpg", ai, 0, "saved")]
+        {
+            let (ta, tb) = (thumbs[x].clone(), thumbs[y].clone());
+            let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, ?3, 3, ?4, ?5, 0)",
+                    rusqlite::params![ta, tb, tier, verdict, why],
+                )
+                .unwrap();
+        }
+    });
+    read_marks(&app);
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let id = |n: &str| ids[&format!("di/Abc/{n}")].clone();
+    let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("di"), &[], r#"{"on":true}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let g = get(&app, "/api/photos/lookalikes?folder=di/Abc", Some("di"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    // The background checker may group D with another copy meanwhile: take A's group.
+    let has_a = |g: &&serde_json::Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == "a.jpg");
+    let g0 = groups.iter().find(has_a).cloned().unwrap_or_else(|| panic!("no group with A: {}", g.json));
+    let ph = g0["photos"].as_array().unwrap().clone();
+    let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
+    assert_eq!(pic("a.jpg")["best"], true, "{g0}");
+    let c_ticked = ph.iter().any(|p| p["name"] == "c.jpg" && p["ticked"] == true);
+    assert!(!c_ticked, "C has no direct pair with A: absent or never ticked: {g0}");
+    // Unstamped (an old page): nothing proves C a re-save of A, so it stays.
+    let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
+    assert!(app.store.full("di/Abc/c.jpg").exists(), "unstamped Keep binned C through B: {}", k.json);
+    assert_eq!(k.status, 409, "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::keep_merge::NOT_COMPARED), "{}", k.json);
+    // Stamped: refused too.
+    let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
+    assert!(app.store.full("di/Abc/c.jpg").exists(), "stamped Keep binned C: {}", k.json);
+    assert_eq!(k.status, 409, "{}", k.json);
+    // A pair still waiting keeps its copy.
+    let body = json!({"keep": id("a.jpg"), "others": [id("d.jpg")]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
+    assert!(app.store.full("di/Abc/d.jpg").exists(), "a waiting pair's copy was binned: {}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::keep_merge::STILL_COMPARING), "{}", k.json);
+    // B (starred, so unstar first) is saved again from A: it may go, and C still stays.
+    let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("di"), &[], r#"{"on":false}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let body = json!({"keep": id("a.jpg"), "others": [id("b.jpg"), id("c.jpg")]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(!app.store.full("di/Abc/b.jpg").exists(), "the copy saved again from A is binned: {}", k.json);
+    assert!(app.store.full("di/Abc/c.jpg").exists(), "C (linked only through B) stays: {}", k.json);
 }

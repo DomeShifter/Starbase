@@ -230,3 +230,40 @@ fn backfill_read_error_leaves_the_row_and_retries() {
     drop(ix);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn capped_header_without_picture_data_is_read_whole() {
+    use super::copy_marks::{HEADER_CAP, header_complete};
+    use super::lookalike::{SAME, backfill_marks_batch, decide};
+    use std::sync::Mutex;
+    assert!(header_complete(&[0xFF, 0xD8, 0xFF, 0xE1, 0, 4, 1, 2, 0xFF, 0xDA, 0, 2]));
+    assert!(!header_complete(&[0xFF, 0xD8, 0xFF, 0xE1, 0x40, 0, 1, 2]), "cut inside the EXIF");
+    assert!(!header_complete(b"\x89PNG...."), "not a JPEG");
+    let dir = std::env::temp_dir().join(format!("copymarks-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
+    let t = |n: u32| format!("{n:064x}");
+    for n in 0..2 {
+        super::lookalike_tests::add_photo(&ix, n as usize, &t(n));
+    }
+    ix.conn().execute("INSERT INTO lookalike_pair(a, b, turn, tier) VALUES(?1, ?2, 0, 1)", [t(0), t(1)]).unwrap();
+    decide(&ix, &t(0), &t(1), SAME, "saved", 0, 0.9).unwrap();
+    for n in 0..2 {
+        ix.conn().execute("INSERT INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, NULL, 'abc')", [t(n)]).unwrap();
+    }
+    let db = Mutex::new(ix);
+    let tries = Mutex::new(std::collections::HashMap::new());
+    let wholes = Mutex::new(0);
+    // A header read fills the cap with no SOS (a late EXIF): the whole file is read.
+    let read = |_: &str, whole: bool| -> std::io::Result<Vec<u8>> {
+        if whole {
+            *wholes.lock().unwrap() += 1;
+            Ok(b"the whole file".to_vec())
+        } else {
+            Ok(vec![0u8; HEADER_CAP as usize])
+        }
+    };
+    assert_eq!(backfill_marks_batch(&db, &tries, 32, &|| false, &read), 2);
+    assert_eq!(*wholes.lock().unwrap(), 2, "a capped header with no picture data must be read whole");
+    let _ = std::fs::remove_dir_all(&dir);
+}
