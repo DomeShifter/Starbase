@@ -26,7 +26,7 @@ pub(super) struct DriveMove {
 }
 
 impl DriveMove {
-    fn ready(&self) -> bool {
+    pub(super) fn ready(&self) -> bool {
         self.members.is_some() && self.shares.iter().all(Option::is_some)
     }
 }
