@@ -245,12 +245,18 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
                     answer(s, &mut flow);
                     ctx.request_repaint();
                 }
-                Some(MoveEvent::NewFolder { parent }) => s.queue.push(Net::NewFolder(parent)),
+                Some(MoveEvent::NewFolder { parent }) => {
+                    s.queue.push(Net::NewFolder(parent));
+                    ctx.request_repaint();
+                }
                 Some(MoveEvent::Use { to, .. }) => {
                     s.sent = Some((s.name.clone(), s.folder.clone()));
                     // The server's `from` check wants the file's path, not its folder: a folder
                     // there made every move fail with 409 (found by the browser run).
                     s.queue.push(Net::Move { id: s.id.clone(), to, from: path_of(&s.folder, &s.name) });
+                    // Sent by the next frame's pump: ask for that frame, or the web app sits
+                    // idle until the mouse moves again.
+                    ctx.request_repaint();
                     return;
                 }
                 Some(MoveEvent::Cancel) => return,
@@ -258,11 +264,6 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
             }
             s.flow = Some(flow);
         });
-    }
-    // A request queued by this frame's click is sent by the next frame: ask for it, or the web
-    // app sits idle until the mouse moves again.
-    if with(|s| !s.queue.is_empty()) {
-        ctx.request_repaint();
     }
     if let Some(text) = with(|s| s.say.take()) {
         let undo = with(|s| s.undo.is_some()).then_some("Undo").filter(|_| text.starts_with("Moved to"));
@@ -272,6 +273,7 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
         with(|s| {
             if let Some(u) = s.undo.as_ref() {
                 s.queue.push(Net::Undo { id: u.id.clone(), to: u.was.clone(), from: u.now.clone(), name: u.name.clone() });
+                ctx.request_repaint();
             }
         });
     }
