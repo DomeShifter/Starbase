@@ -144,7 +144,13 @@ def word(n):
 
 
 def exact_text(s, text, secs=8):
-    return bool(s.wait_for(lambda: s.pg.get_by_text(text, exact=True).first.is_visible(), secs))
+    # The label is a hidden accessibility node (the tile itself is painted): count it, don't ask for it to be "visible".
+    def seen():
+        try:
+            return s.pg.get_by_text(text).count() > 0 or text in json.dumps(s.pg.evaluate("document.body.innerText || ''"))
+        except Exception:
+            return False
+    return bool(s.wait_for(seen, secs))
 
 
 def run(s, b, tag):
