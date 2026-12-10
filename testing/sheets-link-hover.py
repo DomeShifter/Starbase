@@ -67,7 +67,7 @@ def run(br, testn, out, results):
 
 
 SAFE = ["http://192.168.1.1/", "http://127.0.0.1:3100/", "http://[::1]/", "http://169.254.169.254/", "http://localhost/",
-        "http://192-168-178-100.nip.io/", "http://127.0.0.1.nip.io/", "https://httpbin.org/redirect-to?url=http://192.168.178.100:3006/"]
+        "http://192-168-1-100.nip.io/", "http://127.0.0.1.nip.io/", "https://httpbin.org/redirect-to?url=http://192.168.1.100:3006/"]
 
 
 def safety(br, testn, out, results):
