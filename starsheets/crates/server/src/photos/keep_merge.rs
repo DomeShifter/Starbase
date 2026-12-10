@@ -841,8 +841,11 @@ fn moments_stay(a: &App, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>
 /// 10 Dec: only true re-saves may be binned). Fails closed: no pair, a pair still waiting or
 /// judged under an older version, a missing thumbnail, any other label, or a link only through a
 /// third copy all keep the copy (card 319 review round 2). The same content (same thumbnail key)
-/// as the kept picture is an exact copy and may go. Pairs come from the DB, never the request.
-fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String]) -> rusqlite::Result<Vec<Option<&'static str>>> {
+/// as the kept picture is an exact copy and may go. A direct, final, current-version "moment"
+/// pair may go ONLY when the person chose that picture (`chosen[i]`, James's approved "Bin this
+/// photo (N files)" in moment-apart groups); without it the moment copy stays. Pairs come from
+/// the DB, never the request.
+fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String], chosen: &[bool]) -> rusqlite::Result<Vec<Option<&'static str>>> {
     use super::lookalike::{CHECK_VERSION, SAME};
     use rusqlite::{OptionalExtension, params};
     let c = ix.conn();
@@ -854,7 +857,8 @@ fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String]) -> rusql
     )?;
     let kept_t = thumb(kept)?;
     let mut out = Vec::with_capacity(paths.len());
-    for p in paths {
+    for (i, p) in paths.iter().enumerate() {
+        let picked = chosen.get(i).copied().unwrap_or(false);
         let why = match (kept_t.as_deref(), thumb(p)?) {
             (Some(k), Some(t)) if k == t => None,
             (Some(k), Some(t)) => {
@@ -864,6 +868,7 @@ fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String]) -> rusql
                     None => Some(NOT_COMPARED),
                     Some((_, _, verdict, version)) if verdict != SAME || version < CHECK_VERSION => Some(STILL_COMPARING),
                     Some((reason, crop, ..)) if super::best_copy::tickable(&reason, crop) => None,
+                    Some((reason, ..)) if picked && reason == "moment" => None,
                     Some(_) => Some(super::lookalike_route::CHANGED_STAYS),
                 }
             }
@@ -881,11 +886,13 @@ pub const NOT_READ: &str = "Left: not read yet, so it can't be compared";
 
 /// Keep's own re-check of James's 10 Dec answer, so a page drawn before it (or one that sends
 /// such a file anyway) can't bin a changed copy. A failed check keeps every picture.
-fn changed_stay(a: &App, kept: &str, others: &mut Vec<Dup>, ids: &mut Vec<String>, paths: &mut Vec<String>, skipped: &mut Vec<Value>) {
+fn changed_stay(a: &App, kept: &str, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>, paths: &mut Vec<String>, skipped: &mut Vec<Value>) {
     if ids.is_empty() {
         return;
     }
-    let r = service(&a.store).map(|svc| svc.with_db(|ix| changed_kept(ix, kept, paths)));
+    let picked: HashSet<&str> = v["chosen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let chosen: Vec<bool> = ids.iter().map(|id| picked.contains(id.as_str())).collect();
+    let r = service(&a.store).map(|svc| svc.with_db(|ix| changed_kept(ix, kept, paths, &chosen)));
     let stays: Vec<Option<&str>> = match r {
         Some(Ok(v)) if v.len() == ids.len() => v,
         _ => vec![Some(super::lookalike_route::CHECK_FAILED); ids.len()],
@@ -944,7 +951,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         paths.push(o.path.clone());
     }
     moments_stay(a, v, &mut others, &mut ids, &mut paths, &mut skipped);
-    changed_stay(a, &l.path, &mut others, &mut ids, &mut paths, &mut skipped);
+    changed_stay(a, &l.path, v, &mut others, &mut ids, &mut paths, &mut skipped);
     let left = super::dups_keep::left_say(&skipped);
     if ids.is_empty() && !skipped.is_empty() {
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));

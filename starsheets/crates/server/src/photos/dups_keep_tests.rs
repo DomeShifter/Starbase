@@ -728,6 +728,21 @@ async fn lookalike_keep_leaves_rated_copies() {
     let app = app_of(root.clone(), s);
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
     indexed(&app, &files.each_ref().map(|f| f.0)).await;
+    // Card 319 round 2: Keep bins only a copy with a direct, final, current-version "saved" pair
+    // to the kept one, so seed A-C as one (B has none: it stays for its rating first).
+    let svc = service(&app.store).unwrap();
+    let rows = svc.rows("ann", true);
+    let thumb = |p: &str| rows.iter().find(|r| r.path == p).and_then(|r| r.thumb_key()).map(str::to_string).unwrap_or_else(|| panic!("{p} not read"));
+    let (ta, tc) = (thumb("ann/A/g.jpg"), thumb("ann/C/g.jpg"));
+    let (ta, tc) = if ta <= tc { (ta, tc) } else { (tc, ta) };
+    svc.with_db(|ix| {
+        ix.conn()
+            .execute(
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, ?3, 1, 'saved', 0)",
+                rusqlite::params![ta, tc, super::lookalike::CHECK_VERSION],
+            )
+            .unwrap();
+    });
     let body = json!({"keep": ids["ann/A/g.jpg"], "others": [ids["ann/B/g.jpg"], ids["ann/C/g.jpg"]]}).to_string();
     let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(r.status, 200, "{}", r.json);

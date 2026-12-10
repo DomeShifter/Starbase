@@ -586,10 +586,23 @@ async fn moment_hidden_behind_saved_pair_stays() {
     assert_eq!(k.status, 409, "M with a moment partner that stays is never binned: {}", k.json);
     assert!(k.json.to_string().contains(super::lookalike_route::MOMENT_STAYS), "{}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
-    // Ticked by the person (chosen): binned as asked.
+    // Chosen by the person, but M has no DIRECT pair with K (only through A): still refused
+    // (card 319 round 2: Keep never bins through a third copy).
     let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]]}).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
-    assert_eq!(k.status, 200, "{}", k.json);
+    assert_eq!(k.status, 409, "no direct pair with the kept picture: {}", k.json);
+    assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned through a third copy");
+    // A direct, final, current-version moment pair M-K: without `chosen` M still stays ...
+    set(&[("a.jpg", "c.jpg", "moment")]);
+    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]]}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(k.status, 409, "a moment copy not chosen stays: {}", k.json);
+    assert!(app.store.full("ann/Burst/a.jpg").exists(), "a moment copy not chosen is never binned");
+    // ... and chosen ("Bin this photo", James 10 Dec) it is binned as asked.
+    let body = serde_json::json!({"keep": pic("c.jpg")["id"], "others": [pic("a.jpg")["id"]], "chosen": [pic("a.jpg")["id"]]}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
+    assert_eq!(k.status, 200, "a chosen moment copy with a direct pair is binned: {}", k.json);
+    assert!(!app.store.full("ann/Burst/a.jpg").exists(), "the chosen moment copy is binned");
 }
 
 /// Data review card 320 round 2: a pair judged "saved" under an OLDER check version (the card's
@@ -665,7 +678,7 @@ async fn stale_version_pair_is_not_final() {
     assert_eq!(k.status, 409, "Keep refuses to bin a picture whose pair is not re-judged yet: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
     // Re-judged at the current version as a moment: still never ticked.
-    set(&[("a.jpg", "b.jpg", ai, 2, "moment")]);
+    set(&[("a.jpg", "b.jpg", ai, 3, "moment")]);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
@@ -833,7 +846,8 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     let ph = g0["photos"].as_array().unwrap().clone();
     let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
     assert_eq!(pic("a.jpg")["best"], true, "{g0}");
-    assert_eq!(pic("c.jpg")["ticked"], false, "C has no direct pair with A: never ticked: {g0}");
+    let c_ticked = ph.iter().any(|p| p["name"] == "c.jpg" && p["ticked"] == true);
+    assert!(!c_ticked, "C has no direct pair with A: absent or never ticked: {g0}");
     // Unstamped (an old page): nothing proves C a re-save of A, so it stays.
     let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")]});
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
