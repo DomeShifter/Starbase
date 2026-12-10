@@ -569,7 +569,7 @@ impl Home {
             (None, false, _) => format!("Leave {name}?"),
         };
         let (mut close, mut go) = (false, false);
-        house::dialog(ctx, "drive_ask", 460.0, &title, Some(&mut close), |ui| {
+        house::dialog(ctx, "drive_ask", 460.0, &title, None, |ui| {
             let line = match (&refused, confirm, step) {
                 (Some(w), _, _) => w.clone(),
                 (None, true, Step::Delete) => {
