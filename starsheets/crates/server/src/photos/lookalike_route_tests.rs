@@ -587,30 +587,31 @@ async fn stale_version_pair_is_not_final() {
         })
     };
     let ai = super::lookalike::TIER_AI;
-    // a-c judged now (a real copy group); a-b judged "saved" at version 1 (before the deploy).
-    set(&[("a.jpg", "c.jpg", 3, 2, "saved"), ("a.jpg", "b.jpg", ai, 1, "saved")]);
+    // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at version 1
+    // (before the deploy): read as final, a would be ticked "Saved again".
+    set(&[("b.jpg", "c.jpg", 3, 2, "saved"), ("a.jpg", "b.jpg", ai, 1, "saved")]);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
     let ph = groups[0]["photos"].as_array().unwrap();
-    let b_ticked = ph.iter().any(|p| p["name"] == "b.jpg" && p["ticked"] == true);
-    assert!(!b_ticked, "a stale-version pair is never ticked: {}", g.json);
+    let a_ticked = ph.iter().any(|p| p["name"] == "a.jpg" && p["ticked"] == true);
+    assert!(!a_ticked, "a stale-version pair is never ticked: {}", g.json);
     assert_eq!(g.json["checking"]["waiting"], 1, "a stale-version pair counts as waiting: {}", g.json);
     let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let id = |n: &str| ids[&format!("ann/Burst/{n}")].clone();
-    // Keep a, bin b: b's only pair is not final yet and a stays, so b stays.
-    let body = serde_json::json!({"keep": id("a.jpg"), "others": [id("b.jpg")]}).to_string();
+    // Keep b, bin a: a's only pair is not final yet and b stays, so a stays.
+    let body = serde_json::json!({"keep": id("b.jpg"), "others": [id("a.jpg")]}).to_string();
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body).await;
     assert_eq!(k.status, 409, "Keep refuses to bin a picture whose pair is not re-judged yet: {}", k.json);
-    assert!(app.store.full("ann/Burst/b.jpg").exists(), "never binned");
+    assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
     // Re-judged at the current version as a moment: still never ticked.
     set(&[("a.jpg", "b.jpg", ai, 2, "moment")]);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 1, "{}", g.json);
     let ph = groups[0]["photos"].as_array().unwrap();
-    let b = ph.iter().find(|p| p["name"] == "b.jpg").cloned().unwrap_or_else(|| panic!("b missing: {}", g.json));
-    assert_eq!(b["ticked"], false, "re-judged as a moment, still never ticked: {}", g.json);
+    let a = ph.iter().find(|p| p["name"] == "a.jpg").cloned().unwrap_or_else(|| panic!("a missing: {}", g.json));
+    assert_eq!(a["ticked"], false, "re-judged as a moment, still never ticked: {}", g.json);
     assert_eq!(g.json["checking"]["waiting"], 0, "{}", g.json);
 }
 
