@@ -103,12 +103,13 @@ pub(super) struct Kanban {
     archive_open: bool,
     /// Card 148 step 2g: the board's Bin is shown instead of the board.
     bin_open: bool,
-    /// The Bin row whose "Delete forever" is waiting for the "can't be undone" answer.
-    forget_from_bin: Option<usize>,
-    /// Card 148 step 2h: "Empty bin" is waiting for the "can't be undone" answer.
-    empty_ask: bool,
-    /// Card 148 step 2h: Empty bin's cards still to send, one at a time (id, server time shown).
-    empty_queue: Vec<(u64, String)>,
+    /// "Delete forever" waiting for the "can't be undone" answer. Review H1 (2h): holds the card's
+    /// id and server time from the CLICK, never a row position a poll can move.
+    forget_from_bin: Option<super::kanban_bin::EmptyPlan>,
+    /// Card 148 step 2h: "Empty bin" waiting for its answer, with the cards fixed when it opened.
+    empty_ask: Option<super::kanban_bin::EmptyPlan>,
+    /// Card 148 step 2h: the confirmed Delete forever / Empty bin, sent one card at a time.
+    bin_run: super::kanban_bin::BinRun,
     /// Review M2 (2g): a Bin op (restore / delete forever) is out, so its 409 shows the plain words.
     bin_op: bool,
     /// Review low (2g): not the board's owner, so "Delete forever" (owner only) is not shown.
@@ -505,9 +506,10 @@ impl Kanban {
                     }
                 }
                 Response::Conflict => {
-                    self.empty_queue.clear();
+                    // Review M1 (2h): says how many were really deleted before the Bin changed.
+                    let stopped = self.bin_run.stop(super::kanban_bin::BinStop::Changed);
                     if bin_op {
-                        self.bin_note = Some(super::kanban_bin::BIN_CHANGED.into());
+                        self.bin_note = Some(stopped.unwrap_or_else(|| super::kanban_bin::BIN_CHANGED.into()));
                     }
                     self.fetch_theirs(ctx);
                 }
@@ -517,10 +519,18 @@ impl Kanban {
                 }
                 Response::Theirs(board, version) => self.merge_in(board, version),
                 Response::Failed(error) => {
-                    self.empty_queue.clear();
+                    if let Some(note) = self.bin_run.stop(super::kanban_bin::BinStop::Failed) {
+                        self.bin_note = Some(note);
+                    }
                     self.error = Some(error);
                 }
-                Response::TimedOut => self.timed_out(ctx),
+                Response::TimedOut => {
+                    // Review M2 (2h): a stopped run sends nothing more, now or later.
+                    if let Some(note) = self.bin_run.stop(super::kanban_bin::BinStop::NoAnswer) {
+                        self.bin_note = Some(note);
+                    }
+                    self.timed_out(ctx);
+                }
                 Response::Forgot(uid, binned) => {
                     // Only a 200 removes it here; then the newer board is fetched and merged.
                     let gone = |c: &Card| c.uid == uid && (binned.is_none() || c.binned == binned);
@@ -529,24 +539,22 @@ impl Kanban {
                             b.bin.remove(i);
                         }
                     }
-                    self.bin_note = None;
-                    // Empty bin: the next card goes out only after this one was deleted (one answer slot).
-                    if self.empty_queue.is_empty() {
-                        self.fetch_theirs(ctx);
-                    } else {
-                        self.send_next_forget(ctx);
+                    // Review low (2h): the note about cards from before ids stays until the Bin is left.
+                    if self.bin_note.as_deref() != Some(super::kanban_bin::LEGACY_FORGET) {
+                        self.bin_note = None;
+                    }
+                    // The next card goes out only after this one was deleted (one answer slot).
+                    match self.bin_run.deleted() {
+                        Some(next) => self.send_forget(ctx, next),
+                        None => self.fetch_theirs(ctx),
                     }
                 }
             }
         }
     }
 
-    /// Card 148 step 2h: sends Empty bin's next Delete forever, named by the time the tab showed.
-    fn send_next_forget(&mut self, ctx: &egui::Context) {
-        if self.empty_queue.is_empty() {
-            return;
-        }
-        let (uid, b) = self.empty_queue.remove(0);
+    /// Card 148 step 2h: sends one Delete forever, named by the time the tab showed.
+    fn send_forget(&mut self, ctx: &egui::Context, (uid, b): (u64, String)) {
         let url = format!("api/files/{}/kanban/{uid}/forget?binned={}", enc(&self.id), enc(&b));
         let binned = Some(b);
         self.request(ctx, Method::Post, url, Some(b"{}".to_vec()), None, move |_, _| Ok(Response::Forgot(uid, binned)));
@@ -556,26 +564,44 @@ impl Kanban {
     /// "Empty bin" asks first, then deletes every card the Bin shows, one by one, each with the
     /// server time it was shown with (a card binned since is untouched; a 409 stops the rest).
     fn confirm_empty(&mut self, ctx: &egui::Context) {
-        if !self.empty_ask {
+        if self.empty_ask.is_none() {
             return;
         }
         let line = "Every card in the bin is deleted forever. This can't be undone.";
         match house::confirm(ctx, "kanban_empty_bin", "Empty the bin?", line, "Empty bin") {
             blocks::Confirm::Yes => {
-                self.empty_ask = false;
-                let Some(board) = &self.board else { return };
-                let plan = super::kanban_bin::empty_plan(board);
-                if plan.needs_read {
-                    self.bin_note = Some(super::kanban_bin::BIN_READING.into());
-                    self.fetch_theirs(ctx);
-                    return;
-                }
-                self.bin_note = (plan.legacy > 0).then(|| super::kanban_bin::LEGACY_FORGET.to_string());
-                self.empty_queue = plan.send;
-                self.send_next_forget(ctx);
+                let Some(plan) = self.empty_ask.take() else { return };
+                self.run_plan(ctx, &plan);
             }
-            blocks::Confirm::Cancel => self.empty_ask = false,
+            blocks::Confirm::Cancel => self.empty_ask = None,
             blocks::Confirm::Open => {}
+        }
+    }
+
+    /// Review H1 (2h): sends exactly the cards a confirm was opened for (cards gone from the Bin
+    /// since are skipped), one at a time.
+    fn run_plan(&mut self, ctx: &egui::Context, plan: &super::kanban_bin::EmptyPlan) {
+        if plan.needs_read {
+            self.bin_note = Some(super::kanban_bin::BIN_READING.into());
+            self.fetch_theirs(ctx);
+            return;
+        }
+        if plan.legacy > 0 {
+            self.bin_note = Some(super::kanban_bin::LEGACY_FORGET.into());
+        }
+        let Some(board) = &self.board else { return };
+        let (mut run, first) = super::kanban_bin::BinRun::start(board, plan);
+        match first {
+            Some(first) => {
+                self.bin_run = run;
+                self.send_forget(ctx, first);
+            }
+            None => {
+                if let Some(note) = run.stop(super::kanban_bin::BinStop::Changed) {
+                    self.bin_note = Some(note);
+                }
+                self.bin_run = super::kanban_bin::BinRun::default();
+            }
         }
     }
 
@@ -626,9 +652,6 @@ impl Kanban {
                 self.gone = placed.gone;
             }
             self.editor = placed.editor;
-        }
-        if self.forget_from_bin.is_some_and(|i| i >= board.bin.len()) {
-            self.forget_from_bin = None;
         }
         self.base = Some(board.clone());
         self.board = Some(board);
@@ -765,8 +788,8 @@ impl Kanban {
             })),
             "changedElsewhere": self.remote.is_some(), "merges": self.merges, "notice": self.notice, "polls": self.polls, "reloads": self.reloads,
             "numbering": self.board.as_ref().map(|b| b.numbering), "columnEdit": self.column.is_some(), "archiveOpen": self.archive_open,
-            "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.forget_from_bin.is_some(), "confirmEmpty": self.empty_ask, "emptyQueue": self.empty_queue.len(), "binOpen": self.bin_open, "binNote": self.bin_note,
-            "bin": self.board.as_ref().map(|b| b.bin.iter().map(|c| serde_json::json!({"title": c.title, "uid": c.uid, "days": super::kanban_bin::bin_days_left(c, crate::datepicker::today_serial()), "by": c.deleted_by})).collect::<Vec<_>>()), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
+            "archived": self.board.as_ref().map(|b| b.archive.iter().map(|c| c.title.clone()).collect::<Vec<_>>()), "confirmDelete": self.forget_from_bin.is_some(), "confirmEmpty": self.empty_ask.is_some(), "emptyQueue": self.bin_run.queue.len(), "binOpen": self.bin_open, "binNote": self.bin_note,
+            "bin": self.board.as_ref().map(|b| b.bin.iter().map(|c| serde_json::json!({"title": c.title, "uid": c.uid, "days": super::kanban_bin::bin_days_left(c, crate::datepicker::today_utc_serial()), "by": c.deleted_by})).collect::<Vec<_>>()), "urlBoard": query_board(), "columns": columns, "spell": super::kanban_spell::test_state(),
         })
     }
 
@@ -1503,13 +1526,17 @@ impl Kanban {
         }
         let Some(board) = &mut self.board else { return };
         let look = theme::look();
+        if board.bin.is_empty() && self.bin_note.as_deref() == Some(super::kanban_bin::LEGACY_FORGET) {
+            self.bin_note = None;
+        }
         if board.bin.is_empty() {
             let top = ui.cursor().min;
             house::empty_state(ui, None, "The bin is empty", "Cards you delete wait here for 30 days, then they are deleted for good.", None);
             house::target(ui.ctx(), "kanban:bin-empty", egui::Rect::from_min_max(top, ui.cursor().min.max(top + egui::vec2(1.0, 1.0))));
             return;
         }
-        let today = crate::datepicker::today_serial();
+        // Review low (2h): UTC days, as the server's stamps and its 30-day purge.
+        let today = crate::datepicker::today_utc_serial();
         let (mut restore, mut forget) = (None, None);
         // Card 148 step 2h: the same line and Empty bin button as the Notes Bin.
         ui.horizontal(|ui| {
@@ -1517,7 +1544,7 @@ impl Kanban {
             if can_edit && may_forget {
                 let button = ui.add(house::secondary("Empty bin"));
                 if target(ui, "kanban:empty-bin", button) {
-                    self.empty_ask = true;
+                    self.empty_ask = Some(super::kanban_bin::empty_plan(board));
                 }
             }
         });
@@ -1558,6 +1585,7 @@ impl Kanban {
         });
         // Review M1 (2g): next to a live card with the same id the server restores it (its
         // `restore_card`), so its Bin copy goes too; the board is then read again and merged.
+        let forget_plan = forget.and_then(|i| super::kanban_bin::forget_plan(board, i));
         let mut by_server = None;
         if let Some(index) = restore {
             let twin = board.bin.get(index).filter(|c| c.binned.is_some() && super::kanban_bin::live_twin(board, index));
@@ -1574,8 +1602,8 @@ impl Kanban {
             self.request(&ctx, Method::Post, url, Some(b"{}".to_vec()), None, |_, _| Ok(Response::Restored));
             self.bin_op = true;
         }
-        if forget.is_some() {
-            self.forget_from_bin = forget;
+        if let Some(plan) = forget_plan {
+            self.forget_from_bin = Some(plan);
         }
     }
 
@@ -1583,29 +1611,13 @@ impl Kanban {
     /// before cards had ids can't be named to the server, so it is never sent: it stays in the Bin
     /// and the reason is shown.
     fn confirm_forget(&mut self, ctx: &egui::Context) {
-        let (Some(index), Some(board)) = (self.forget_from_bin, &self.board) else { return };
-        let Some(card) = board.bin.get(index).cloned() else {
-            self.forget_from_bin = None;
+        if self.forget_from_bin.is_none() {
             return;
-        };
+        }
         match house::confirm(ctx, "kanban_forget", "Delete this card forever?", "It can't be restored after this.", "Delete forever") {
             blocks::Confirm::Yes => {
-                self.forget_from_bin = None;
-                if super::kanban_bin::forget_blocked(&card) {
-                    self.bin_note = Some(super::kanban_bin::LEGACY_FORGET.into());
-                    return;
-                }
-                // Review M2b (2g): no server time = binned in this tab and not read back yet. The
-                // server refuses Delete forever without the time, so read the board first.
-                let Some(b) = card.binned.clone() else {
-                    self.bin_note = Some(super::kanban_bin::BIN_READING.into());
-                    self.fetch_theirs(ctx);
-                    return;
-                };
-                let url = format!("api/files/{}/kanban/{}/forget?binned={}", enc(&self.id), card.uid, enc(&b));
-                let (uid, binned) = (card.uid, Some(b));
-                self.request(ctx, Method::Post, url, Some(b"{}".to_vec()), None, move |_, _| Ok(Response::Forgot(uid, binned)));
-                self.bin_op = true;
+                let Some(plan) = self.forget_from_bin.take() else { return };
+                self.run_plan(ctx, &plan);
             }
             blocks::Confirm::Cancel => self.forget_from_bin = None,
             blocks::Confirm::Open => {}

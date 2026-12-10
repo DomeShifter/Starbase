@@ -139,6 +139,19 @@ pub(crate) fn today_serial() -> i64 {
     (ms / 86_400_000.0).floor() as i64 + 25_569
 }
 
+/// Card 148 2h review low: today's date in UTC, the basis of the server's Bin stamps and its
+/// 30-day purge, so a Bin never shows more days than are really kept.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn today_utc_serial() -> i64 {
+    (js_sys::Date::now() / 86_400_000.0).floor() as i64 + 25_569
+}
+
+/// Native has no time zone here: the same as `today_serial` (UTC).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn today_utc_serial() -> i64 {
+    today_serial()
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn today_serial() -> i64 {
     let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());

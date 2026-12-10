@@ -178,7 +178,8 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
             }
             // Card 148 (2h): a binned note says how long it has left, as the Kanban Bin does.
             if note.state == State::Binned {
-                let days = starbase_design::days::bin_days_left(note.extra.get("binned").and_then(|b| b.as_str()), crate::datepicker::today_serial());
+                let days =
+                    starbase_design::days::bin_days_left(note.extra.get("binned").and_then(|b| b.as_str()), crate::datepicker::today_utc_serial());
                 let colour = if days < 3 { house::ERROR } else { theme::text_dim() };
                 let r = ui.add(
                     egui::Label::new(RichText::new(starbase_design::days::days_left_words(days)).size(house::NOTE).color(colour)).selectable(false),

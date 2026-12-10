@@ -68,8 +68,19 @@ pub(super) struct EmptyPlan {
 }
 
 pub(super) fn empty_plan(board: &Board) -> EmptyPlan {
+    plan_of(board.bin.iter())
+}
+
+/// Review H1 (2h): what "Delete forever" on one Bin row sends, worked out when it is CLICKED (the
+/// card's id and the time shown), never by row position at Yes: a poll can reorder the Bin while
+/// the dialog is open.
+pub(super) fn forget_plan(board: &Board, index: usize) -> Option<EmptyPlan> {
+    board.bin.get(index).map(|card| plan_of(std::iter::once(card)))
+}
+
+fn plan_of<'a>(cards: impl Iterator<Item = &'a Card>) -> EmptyPlan {
     let mut plan = EmptyPlan { send: Vec::new(), legacy: 0, needs_read: false };
-    for card in &board.bin {
+    for card in cards {
         match (forget_blocked(card), &card.binned) {
             (true, _) => plan.legacy += 1,
             (false, Some(at)) => plan.send.push((card.uid, at.clone())),
@@ -80,6 +91,80 @@ pub(super) fn empty_plan(board: &Board) -> EmptyPlan {
         plan.send.clear();
     }
     plan
+}
+
+/// Review M1/M2 (2h): why a run of Delete forever stopped before its end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum BinStop {
+    /// The server answered 409: the Bin changed since this tab read it.
+    Changed,
+    /// No answer in time.
+    NoAnswer,
+    /// Any other error.
+    Failed,
+}
+
+/// Review H1/M1/M2 (2h): one confirmed Delete forever or Empty bin, sent one card at a time. Built
+/// from the plan fixed when the dialog OPENED; a new run replaces the old one, so leftovers of a
+/// stopped Empty bin are never sent by a later single Delete forever.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct BinRun {
+    /// Cards still to send: id and the server time shown when the dialog opened.
+    pub queue: Vec<(u64, String)>,
+    /// Cards the server deleted for good (200) in this run.
+    pub done: usize,
+    /// Cards the user confirmed.
+    pub total: usize,
+}
+
+impl BinRun {
+    /// Starts a run at Yes: only the confirmed cards still in the Bin with the same time are
+    /// queued (a card restored or binned again since is skipped). Returns the first to send.
+    pub(super) fn start(board: &Board, plan: &EmptyPlan) -> (Self, Option<(u64, String)>) {
+        let shown = |(uid, at): &&(u64, String)| board.bin.iter().any(|c| c.uid == *uid && c.binned.as_deref() == Some(at.as_str()));
+        let mut run = BinRun { queue: plan.send.iter().filter(shown).cloned().collect(), done: 0, total: plan.send.len() };
+        let first = run.take_next();
+        (run, first)
+    }
+
+    fn take_next(&mut self) -> Option<(u64, String)> {
+        if self.queue.is_empty() { None } else { Some(self.queue.remove(0)) }
+    }
+
+    /// Whether a run is going (something was sent and not every answer is in).
+    pub(super) fn active(&self) -> bool {
+        self.total > 0
+    }
+
+    /// The server deleted one card (200): returns the next to send, or None when the run is over.
+    pub(super) fn deleted(&mut self) -> Option<(u64, String)> {
+        self.done += 1;
+        let next = self.take_next();
+        if next.is_none() {
+            *self = BinRun::default();
+        }
+        next
+    }
+
+    /// The run stopped early: nothing more is sent. Returns the plain words to show (None when no
+    /// run was going).
+    pub(super) fn stop(&mut self, why: BinStop) -> Option<String> {
+        let run = std::mem::take(self);
+        run.active().then(|| stopped_words(run.done, run.total, why))
+    }
+}
+
+/// Review M1/M2 (2h): what a stopped run says. Never "nothing has been changed" once something was
+/// deleted.
+pub(super) fn stopped_words(done: usize, total: usize, why: BinStop) -> String {
+    match why {
+        BinStop::Changed if done == 0 => "The bin changed since it was shown, so nothing was deleted. Check it and try again.".into(),
+        BinStop::Changed => format!("Deleted {done} of {total}. The bin changed, so the rest were left: check them and try again."),
+        BinStop::NoAnswer => {
+            format!("The server stopped answering after {done} of {total} were deleted, so the rest were left: check the bin and try again.")
+        }
+        BinStop::Failed => format!("Something went wrong after {done} of {total} were deleted, so the rest were left: check the bin and try again."),
+    }
 }
 
 /// Review round 3 (2g): ids the server deleted for good (its `gone` list, `u<id>` entries).
@@ -216,6 +301,88 @@ mod tests {
         b.bin.push(card(7, "Binned here, no server time yet"));
         let plan = empty_plan(&b);
         assert!(plan.needs_read && plan.send.is_empty(), "a row with no server time sends nothing at all");
+    }
+
+    fn stamped(uid: u64, title: &str, at: &str) -> Card {
+        Card { binned: Some(at.into()), ..card(uid, title) }
+    }
+
+    /// Review H1 (2h): Bin [A,B,C], Delete forever clicked on B, a poll loads [B,C] (someone restored
+    /// A) before Yes: exactly B is sent, never the card now at B's old row.
+    #[test]
+    fn h1_delete_forever_sends_the_clicked_card_after_a_poll_moves_the_rows() {
+        let (a, b, c) = (stamped(1, "A", "2026-12-01T10:00:00Z"), stamped(2, "B", "2026-12-02T10:00:00Z"), stamped(3, "C", "2026-12-03T10:00:00Z"));
+        let mut board = Board::default();
+        board.bin = vec![a, b.clone(), c.clone()];
+        let plan = forget_plan(&board, 1).expect("row 1 is in the Bin");
+        board.bin = vec![b, c];
+        let (run, first) = BinRun::start(&board, &plan);
+        assert_eq!(first, Some((2, "2026-12-02T10:00:00Z".to_string())), "H1: the card clicked (B) must be the one sent");
+        assert!(run.queue.is_empty());
+    }
+
+    /// Review H1 (2h): a clicked card restored (or binned again) before Yes is skipped, not swapped.
+    #[test]
+    fn delete_forever_of_a_card_gone_from_the_bin_sends_nothing() {
+        let mut board = Board::default();
+        board.bin = vec![stamped(2, "B", "2026-12-02T10:00:00Z")];
+        let plan = forget_plan(&board, 0).unwrap();
+        board.bin = vec![stamped(2, "B", "2026-12-09T10:00:00Z")];
+        let (mut run, first) = BinRun::start(&board, &plan);
+        assert_eq!(first, None);
+        assert_eq!(
+            run.stop(BinStop::Changed).as_deref(),
+            Some("The bin changed since it was shown, so nothing was deleted. Check it and try again.")
+        );
+    }
+
+    /// Review low (2h): Empty bin's list is fixed when the dialog OPENS: a card a poll merged in
+    /// while it was open is never sent.
+    #[test]
+    fn empty_bin_list_is_fixed_when_the_dialog_opens() {
+        let mut board = Board::default();
+        board.bin = vec![stamped(1, "A", "2026-12-01T10:00:00Z"), stamped(2, "B", "2026-12-02T10:00:00Z")];
+        let plan = empty_plan(&board);
+        board.bin.push(stamped(9, "Binned while the dialog was open", "2026-12-09T10:00:00Z"));
+        let (mut run, first) = BinRun::start(&board, &plan);
+        let mut sent = vec![first.unwrap()];
+        while let Some(next) = run.deleted() {
+            sent.push(next);
+        }
+        assert_eq!(sent.iter().map(|s| s.0).collect::<Vec<_>>(), [1, 2], "only the cards shown when Empty bin opened");
+        assert_eq!(run, BinRun::default(), "the run ends after the last card");
+    }
+
+    /// Review M1 (2h): a 409 after some cards were deleted says what really happened.
+    #[test]
+    fn a_409_part_way_through_says_how_many_were_deleted() {
+        let mut board = Board::default();
+        board.bin = (1..=5).map(|i| stamped(i, "x", "2026-12-01T10:00:00Z")).collect();
+        let (mut run, _first) = BinRun::start(&board, &empty_plan(&board));
+        for _ in 0..3 {
+            run.deleted();
+        }
+        let note = run.stop(BinStop::Changed).unwrap();
+        assert_eq!(note, "Deleted 3 of 5. The bin changed, so the rest were left: check them and try again.");
+        assert!(!note.contains("Nothing has been changed"));
+        assert!(run.queue.is_empty());
+    }
+
+    /// Review M2 (2h): a timeout mid-Empty clears the queue and says so; a later single Delete
+    /// forever sends only its own card.
+    #[test]
+    fn a_timeout_mid_empty_clears_the_queue() {
+        let mut board = Board::default();
+        board.bin = (1..=4).map(|i| stamped(i, "x", "2026-12-01T10:00:00Z")).collect();
+        let (mut run, _first) = BinRun::start(&board, &empty_plan(&board));
+        run.deleted();
+        let note = run.stop(BinStop::NoAnswer).expect("a stopped run says what happened");
+        assert!(note.contains("1 of 4"), "{note}");
+        assert!(run.queue.is_empty() && !run.active(), "nothing is left to send");
+        assert_eq!(run.stop(BinStop::NoAnswer), None, "no run, no note");
+        let (mut single, first) = BinRun::start(&board, &forget_plan(&board, 3).unwrap());
+        assert_eq!(first.map(|f| f.0), Some(4));
+        assert_eq!(single.deleted(), None, "a later Delete forever never sends leftovers");
     }
 
     /// Done when (2h): the shared days-left words say the same in every app.
