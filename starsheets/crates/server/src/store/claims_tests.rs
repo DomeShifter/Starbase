@@ -100,11 +100,11 @@ fn card277_an_entry_without_proof_or_with_an_odd_path_removes_nothing() {
 async fn card277_through_the_routes_a_stopped_new_folder_and_move_leave_nothing_after_a_restart() {
     use crate::tests::{owned, send};
     let (app, ip, boss) = owned().await;
-    let up = |name: &str, body: &[u8]| send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1&folder=boss"), &boss, &[], body.to_vec());
-    let plan = up("Plan.txt", b"plan").await;
+    let plan = send(&app, &ip, "POST", "/api/files?name=Plan.txt&as_is=1&folder=boss", &boss, &[], b"plan".to_vec()).await;
     assert_eq!(plan.status, 200, "{}", plan.json);
     let plan = plan.json["id"].as_str().unwrap().to_string();
-    assert_eq!(up("Empty.txt", b"").await.status, 200, "a person's own empty file");
+    let empty = send(&app, &ip, "POST", "/api/files?name=Empty.txt&as_is=1&folder=boss", &boss, &[], vec![]).await;
+    assert_eq!(empty.status, 200, "a person's own empty file: {}", empty.json);
     for name in ["Into", "Dest copy"] {
         let g = send(&app, &ip, "POST", &format!("/api/folders?path=boss&name={}", name.replace(' ', "%20")), &boss, &[], vec![]).await;
         assert_eq!(g.status, 200, "{}", g.json);
