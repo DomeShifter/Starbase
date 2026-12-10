@@ -48,6 +48,7 @@ def main():
         # A: rect click
         if right(names["A"]):
             m = next((m["rect"] for m in menu(p) if m["label"] == "Cut"), None)
+            s.shot("c323-menu-open-" + b, page=p)
             print("INFO viewport", p.viewport_size, "Cut rect", m, "Cut target", targets(p).get("Cut"), "menu labels", [x["label"] for x in menu(p)], "targets with Cut", [k for k in targets(p) if "ut" in k][:5], flush=True)
             if check(m is not None, "A: Cut row in menu state"):
                 p.mouse.click((m[0] + m[2]) / 2, (m[1] + m[3]) / 2); time.sleep(1.5)
