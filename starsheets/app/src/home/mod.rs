@@ -66,13 +66,13 @@ pub(crate) type Drops = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<u8>, u6
 mod animated;
 mod commands;
 #[cfg(test)]
+mod cut_menu_tests;
+#[cfg(test)]
 mod driver;
 #[cfg(test)]
 mod folderwatch_tests;
 #[cfg(test)]
 mod new_folder_tests;
-#[cfg(test)]
-mod cut_menu_tests;
 mod panel;
 #[cfg(test)]
 mod reconnect_tests;
