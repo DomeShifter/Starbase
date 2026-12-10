@@ -536,7 +536,11 @@ impl Home {
             .map(|t| (t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
         let everyone =
             self.folders.iter().filter(|f| self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty());
-        starbase_design::ui::move_file::places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
+        starbase_design::ui::move_file::places_from(
+            self.mine_root(),
+            shared,
+            everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))),
+        )
     }
 
     /// The folders inside `full` for the New popup's Save in picker (card 293), and why `full`
@@ -1102,4 +1106,3 @@ mod photo_paste_tests {
         assert!(!starbase_clipboard::prompt_shown());
     }
 }
-

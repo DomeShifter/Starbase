@@ -47,7 +47,6 @@ fn press(h: &mut Harness<'_, ()>, at: egui::Pos2) {
     }
 }
 
-
 fn target(t: &Cell2<Vec<(String, egui::Rect)>>, name: &str) -> egui::Rect {
     let v = t.take();
     let own = v.iter().find(|(n, _)| n == name).map(|(_, r)| *r);

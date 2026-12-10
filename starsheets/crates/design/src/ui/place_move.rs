@@ -38,8 +38,17 @@ pub enum Net {
     /// The people list and the folder list (two calls).
     List,
     /// `from`: the file's own path (folder/name), which the server checks it is still at.
-    Move { id: String, to: String, from: String },
-    Undo { id: String, to: String, from: String, name: String },
+    Move {
+        id: String,
+        to: String,
+        from: String,
+    },
+    Undo {
+        id: String,
+        to: String,
+        from: String,
+        name: String,
+    },
     NewFolder(String),
 }
 
@@ -214,7 +223,12 @@ pub fn sync_local(path: Option<&std::path::Path>) {
         }
         *s = fresh(&s.prefix, &s.me);
         s.local = true;
-        s.place = Some(PlaceInfo { crumbs: text.split(" \u{203a} ").map(|c| (c.to_string(), None)).collect(), text, can_move: false, owner: String::new() });
+        s.place = Some(PlaceInfo {
+            crumbs: text.split(" \u{203a} ").map(|c| (c.to_string(), None)).collect(),
+            text,
+            can_move: false,
+            owner: String::new(),
+        });
     });
 }
 
@@ -485,7 +499,12 @@ pub fn move_source(v: &Json) -> (Vec<MoveFolder>, Vec<(String, String)>) {
         .filter_map(|f| f.as_str())
         .map(|p| {
             let i = info.get(p).cloned().unwrap_or_default();
-            MoveFolder { path: p.into(), owner: s(&i, "owner"), role: i["role"].as_str().unwrap_or("owner").into(), shared: i["shared"].as_bool().unwrap_or(false) }
+            MoveFolder {
+                path: p.into(),
+                owner: s(&i, "owner"),
+                role: i["role"].as_str().unwrap_or("owner").into(),
+                shared: i["shared"].as_bool().unwrap_or(false),
+            }
         })
         .collect();
     let under = |path: &str, top: &str| path.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
@@ -497,7 +516,14 @@ pub fn move_source(v: &Json) -> (Vec<MoveFolder>, Vec<(String, String)>) {
         None => Some(space.clone()),
     };
     let name_of_user = |u: &str| {
-        v["people"].as_array().into_iter().flatten().find(|p| p["username"].as_str() == Some(u)).and_then(|p| p["name"].as_str()).unwrap_or(u).to_string()
+        v["people"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["username"].as_str() == Some(u))
+            .and_then(|p| p["name"].as_str())
+            .unwrap_or(u)
+            .to_string()
     };
     let owner_of = |path: &str| {
         folders
@@ -543,7 +569,9 @@ pub fn calls(n: &Net) -> Vec<(&'static str, String)> {
         Net::Place(id) => vec![("GET", format!("api/files/{}/place", enc(id)))],
         Net::List => vec![("GET", "api/users".into()), ("GET", "api/files".into())],
         Net::Move { id, to, from } => vec![("POST", format!("api/files/{}/move?folder={}&from={}", enc(id), enc(to), enc(from)))],
-        Net::Undo { id, to, from, name } => vec![("POST", format!("api/files/{}/move?folder={}&from={}&as={}", enc(id), enc(to), enc(from), enc(name)))],
+        Net::Undo { id, to, from, name } => {
+            vec![("POST", format!("api/files/{}/move?folder={}&from={}&as={}", enc(id), enc(to), enc(from), enc(name)))]
+        }
         Net::NewFolder(parent) => vec![("POST", format!("api/folders?path={}&name=New%20folder", enc(parent)))],
     }
 }

@@ -4,9 +4,9 @@
 
 use starbase_design::ui::place_move::{self as pm, Host};
 
-pub use pm::{click, place};
 #[cfg(any(test, target_arch = "wasm32"))]
 pub use pm::test_state;
+pub use pm::{click, place};
 
 use crate::{house, theme};
 
