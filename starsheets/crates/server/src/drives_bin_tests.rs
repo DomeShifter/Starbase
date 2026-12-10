@@ -299,7 +299,9 @@ async fn the_server_owner_is_told_when_a_drive_falls_to_them() {
     let told: Vec<&str> = mine.json["notices"].as_array().unwrap().iter().filter_map(|n| n["drive"].as_str()).collect();
     assert_eq!(told, vec![id.as_str()], "told about Team only (bob took over Kept): {}", mine.json);
     assert_eq!(get(&app, &ip, &format!("/api/drives/{other}"), &bob).await.json["role"], "manager", "the longest-standing member");
-    assert!(get(&app, &ip, "/api/drives", &bob).await.json["notices"].as_array().unwrap().is_empty());
+    // bob was only added to Kept (slice 7 notice); he is not told about a drive falling to the owner.
+    let bobs = get(&app, &ip, "/api/drives", &bob).await;
+    assert!(bobs.json["notices"].as_array().unwrap().iter().all(|n| n["kind"] == "added" && n["drive"] == other.as_str()), "{}", bobs.json);
     assert_eq!(send(&app, &ip, "DELETE", "/api/drives/notices", &boss, &[], vec![]).await.status, 200);
     assert!(get(&app, &ip, "/api/drives", &boss).await.json["notices"].as_array().unwrap().is_empty(), "cleared");
 }
