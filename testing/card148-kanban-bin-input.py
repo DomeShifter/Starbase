@@ -89,6 +89,13 @@ def check(browser, testn):
         assert not board.get("bin") and not board["columns"][0]["cards"], board
         print(f"PASS {browser} forget: gone from the Bin and the server", flush=True)
 
+        # No repeated saves after Delete forever: count PUTs over 10 s.
+        puts = []
+        s.pg.on("request", lambda r: puts.append(r.url) if r.method == "PUT" else None)
+        s.pg.wait_for_timeout(10000)
+        assert len(puts) <= 1, f"board keeps re-saving: {len(puts)} PUTs in 10 s"
+        print(f"PASS {browser} no re-save loop: {len(puts)} PUTs in 10 s after Delete forever", flush=True)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
