@@ -204,10 +204,14 @@ impl Local {
 
     /// The focus catch-up's answer (`GET api/info`): its `settings` are taken only once the reply
     /// says this copy's owner is still the one signed in. Another person drops the copy (nothing
-    /// of theirs is stored under this owner); a reply with nobody in it or no readable settings
-    /// changes nothing (`Err`).
+    /// of theirs is stored under this owner); a reply with nobody in it drops the copy too (signed out
+    /// elsewhere); no readable settings changes nothing (`Err`).
     pub fn caught_up(&mut self, info: &Value) -> Result<(), String> {
-        let who = info["user"]["username"].as_str().filter(|u| !u.is_empty()).ok_or("The answer did not say who is signed in.")?;
+        let Some(who) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else {
+            // Nobody is signed in any more (signed out in another tab): store nothing of this copy.
+            self.drop_all();
+            return Err("Nobody is signed in now.".into());
+        };
         if !self.owned_by(who) {
             return Err("Someone else is signed in now.".into());
         }

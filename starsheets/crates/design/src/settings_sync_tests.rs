@@ -208,8 +208,6 @@ fn the_focus_catch_up_stores_nothing_from_another_person() {
 fn the_focus_catch_up_with_nobody_or_no_settings_changes_nothing() {
     let mut l = Local::new("ann");
     l.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
-    assert!(l.caught_up(&info(None, Value::Null)).is_err());
-    assert!(l.caught_up(&json!({"user": {"username": ""}, "settings": {"scheme": {"v": "dark", "t": 20}}})).is_err());
     assert!(l.caught_up(&info(Some("ann"), Value::Null)).is_err(), "settings missing");
     assert_eq!((l.owner(), l.get("scheme")), ("ann", Some(json!("light"))), "kept as it was");
 }
@@ -262,4 +260,18 @@ fn reset_saves_dated_empty_values_and_undo_puts_back_only_its_own() {
     assert_eq!(l.get("scheme"), Some(json!("dark")));
     assert_eq!(l.get("compact"), Some(json!(true)));
     assert_eq!(l.get("drive.view"), Some(json!("list")), "a newer choice is never overwritten by Undo");
+}
+
+#[test]
+fn the_focus_catch_up_with_nobody_signed_in_drops_the_copy() {
+    // Ann signed out in another tab: her copy must not be written back into the browser.
+    let mut l = Local::new("ann");
+    l.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
+    l.set("compact", json!(true), 1000).unwrap();
+    assert!(l.caught_up(&info(None, Value::Null)).is_err());
+    assert!(l.dropped(), "nothing of Ann's is kept once nobody is signed in");
+    let mut m = Local::new("ann");
+    m.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
+    assert!(m.caught_up(&json!({"user": {"username": ""}, "settings": {}})).is_err());
+    assert!(m.dropped());
 }

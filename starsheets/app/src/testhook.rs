@@ -406,6 +406,9 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
                     "validation": validation,
                     // Sheets draws no "number stored as text" marker or warning button (fork 0109): always 0.
                     "numberTextMarkers": 0,
+                    // Row height and column width in px at 100% zoom (card 321: a row doubled although its text fit).
+                    "rowHeight": sheet.row_height(active.row),
+                    "colWidth": sheet.col_width(active.col),
                     "isText": matches!(sheet.value(active), gridcraft_engine::core::Value::Text(_)),
                 }),
                 json!({
