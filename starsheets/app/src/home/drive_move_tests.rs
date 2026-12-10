@@ -399,16 +399,36 @@ fn kittest_card303_added_notice_is_a_toast_with_open_and_dismiss() {
     let reply = r#"{"drives":[{"id":"d3608b3f","members":3,"name":"Family","role":"viewer"}],"notices":[{"kind":"added","drive":"d3608b3f","name":"Family","by":"ann","at":1765400000000}]}"#;
     let mut b = home();
     let ctx = egui::Context::default();
-    b.drive_notice_arrived(&ctx, drives::parse_notice(&real(reply)));
+    b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
     let m = starbase_design::ui::message_bar::current(&ctx).expect("a toast");
     assert!(m.text.ends_with("added you to the shared drive Family"), "{}", m.text);
     assert_eq!((m.action.as_deref(), m.second.as_deref()), (Some("Open"), Some("Dismiss")));
     assert_eq!(b.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d3608b3f"));
     // A later drives reload (any change reloads it) doesn't say it again this visit.
     starbase_design::ui::message_bar::clear(&ctx, drives::NOTICE_OWNER);
-    b.drive_notice_arrived(&ctx, drives::parse_notice(&real(reply)));
+    b.drive_notice_arrived(&ctx, drives::parse_notices(&real(reply)));
     assert!(starbase_design::ui::message_bar::current(&ctx).is_none(), "told once");
-    assert!(drives::parse_notice(&real(r#"{"drives":[],"notices":[]}"#)).is_none());
+    assert!(drives::parse_notices(&real(r#"{"drives":[],"notices":[]}"#)).is_empty());
+}
+
+// S7b review: several notices are shown one after another; Open and Dismiss close only the one
+// shown, and a kind the app does not show yet is never queued (so never cleared).
+#[test]
+fn kittest_card303_notices_show_one_after_another_and_dismiss_clears_only_the_shown_one() {
+    let reply = r#"{"drives":[],"notices":[{"kind":"added","drive":"d1","name":"Family","by":"ann","at":1},{"kind":"added","drive":"d2","name":"Work","by":"ann","at":2},{"drive":"d3","name":"Mine now","at":3}]}"#;
+    let list = drives::parse_notices(&real(reply));
+    assert_eq!(list.iter().map(|n| n.0.as_str()).collect::<Vec<_>>(), ["d1", "d2"], "the kind-less notice is never taken");
+    let mut b = home();
+    let ctx = egui::Context::default();
+    b.drive_notice_arrived(&ctx, list);
+    let text = |ctx: &egui::Context| starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    assert!(text(&ctx).unwrap().ends_with("Family"));
+    assert_eq!(b.drive_notice_queue.len(), 1, "Work waits");
+    b.drive_notice_closed(&ctx, false);
+    assert!(text(&ctx).unwrap().ends_with("Work"), "Dismiss shows the next one");
+    assert_eq!(b.drive_notice.as_ref().map(|n| n.0.as_str()), Some("d2"));
+    b.drive_notice_closed(&ctx, false);
+    assert!(b.drive_notice.is_none() && b.drive_notice_queue.is_empty());
 }
 
 // ---- Card 303 slice 7b: the grey "in <drive>" line on Search, Recent and Starred rows ----

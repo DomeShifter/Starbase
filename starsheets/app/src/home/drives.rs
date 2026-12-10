@@ -85,11 +85,15 @@ pub(super) fn parse_drives(v: &Json) -> Vec<DriveInfo> {
         .collect()
 }
 
-/// "Ada added you to the shared drive Family" (`api/drives` "notices", card 303 S7b):
-/// (drive id, drive name, who added me).
-pub(super) fn parse_notice(v: &Json) -> Option<(String, String, String)> {
-    let n = v["notices"].as_array()?.iter().find(|n| n["kind"] == "added")?;
-    Some((n["drive"].as_str()?.to_string(), n["name"].as_str()?.to_string(), n["by"].as_str().unwrap_or("").to_string()))
+/// Every "Ada added you to the shared drive Family" notice (`api/drives` "notices", card 303 S7b):
+/// (drive id, drive name, who added me), in the server's order. Other kinds are not shown yet and
+/// are left alone.
+pub(super) fn parse_notices(v: &Json) -> Vec<(String, String, String)> {
+    let Some(list) = v["notices"].as_array() else { return Vec::new() };
+    list.iter()
+        .filter(|n| n["kind"] == "added")
+        .filter_map(|n| Some((n["drive"].as_str()?.to_string(), n["name"].as_str()?.to_string(), n["by"].as_str().unwrap_or("").to_string())))
+        .collect()
 }
 
 /// The owner name of the "added you" toast (house::toast_two).
@@ -108,36 +112,54 @@ impl Home {
         call_any(&self.store, &self.inbox, ctx, Method::Get, "api/drives".into(), None, |r| match r {
             Ok(b) => {
                 let v: Json = serde_json::from_slice(&b).unwrap_or_default();
-                Reply::Drives(Some(parse_drives(&v)), parse_notice(&v))
+                Reply::Drives(Some(parse_drives(&v)), parse_notices(&v))
             }
             // A server without shared drives (or one that can't answer) shows no section.
-            Err(_) => Reply::Drives(None, None),
+            Err(_) => Reply::Drives(None, Vec::new()),
         });
     }
 
-    /// A new "added you" notice: shown once this visit as a toast with Open and Dismiss. The
-    /// notice stays on the server until one of them is clicked.
-    pub(super) fn drive_notice_arrived(&mut self, ctx: &egui::Context, n: Option<(String, String, String)>) {
-        let Some((id, name, by)) = n else { return };
-        if !self.drive_notice_seen.insert(id.clone()) {
+    /// New "added you" notices: each is shown once this visit as a toast with Open and Dismiss,
+    /// one after another (the next appears after Open or Dismiss). A notice stays on the server
+    /// until its own Open or Dismiss is clicked.
+    pub(super) fn drive_notice_arrived(&mut self, ctx: &egui::Context, list: Vec<(String, String, String)>) {
+        for n in list {
+            if self.drive_notice_seen.insert(n.0.clone()) {
+                self.drive_notice_queue.push_back(n);
+            }
+        }
+        self.drive_notice_next(ctx);
+    }
+
+    /// Shows the next waiting notice, when none is on show.
+    fn drive_notice_next(&mut self, ctx: &egui::Context) {
+        if self.drive_notice.is_some() {
             return;
         }
+        let Some((id, name, by)) = self.drive_notice_queue.pop_front() else { return };
         let who = if by.is_empty() { "Someone".to_string() } else { self.person(&by) };
         crate::house::toast_two(ctx, NOTICE_OWNER, &format!("{who} added you to the shared drive {name}"), "Open", "Dismiss");
         self.drive_notice = Some((id, name));
     }
 
-    /// Open goes to the drive; Open and Dismiss both clear the notices on the server.
+    /// Open goes to the drive; Open and Dismiss both clear ONLY the notice that was shown (by its
+    /// drive id), then the next waiting one is shown.
     pub(super) fn drive_notice_ui(&mut self, ctx: &egui::Context) {
         let open = crate::house::toast_first(ctx, NOTICE_OWNER);
         if !open && !crate::house::toast_second(ctx, NOTICE_OWNER) {
             return;
         }
+        self.drive_notice_closed(ctx, open);
+    }
+
+    pub(super) fn drive_notice_closed(&mut self, ctx: &egui::Context, open: bool) {
         let Some((id, _)) = self.drive_notice.take() else { return };
-        call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), None, |_| Reply::DriveMade(Ok(String::new())));
+        let body = serde_json::to_vec(&serde_json::json!({ "drive": id })).ok();
+        call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), body, |_| Reply::DriveMade(Ok(String::new())));
         if open {
             self.navigate(View::Drive(id.clone(), format!("+{id}")));
         }
+        self.drive_notice_next(ctx);
     }
 
     pub(super) fn drive_info(&self, id: &str) -> Option<&DriveInfo> {

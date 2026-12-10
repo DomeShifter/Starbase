@@ -195,7 +195,7 @@ enum View {
 enum Reply {
     Listed(Json),
     /// `api/drives` (card 303); None = no shared drives on this server.
-    Drives(Option<Vec<drives::DriveInfo>>, Option<(String, String, String)>),
+    Drives(Option<Vec<drives::DriveInfo>>, Vec<(String, String, String)>),
     /// A move into a drive: the drive's members (`GET api/drives/<id>`) or one item's sharing
     /// (index), or None when the server could not say.
     DriveMoveMembers(u64, Result<Json, Option<String>>),
@@ -430,6 +430,8 @@ pub struct Home {
     /// The "added you" notice on show (drive id, name), and the drives already told this visit.
     drive_notice: Option<(String, String)>,
     drive_notice_seen: std::collections::HashSet<String>,
+    /// More "added you" notices waiting to be shown, one after another.
+    drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
