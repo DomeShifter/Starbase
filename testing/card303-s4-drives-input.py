@@ -127,7 +127,7 @@ def main():
             # The dialog is modal, so the side menu can't be clicked: leave the page the way the browser's own Back does.
             p.go_back(); time.sleep(1.5)
             check("bin_purge:ok" not in targets(p), "stale Empty-bin dialog is not drawn once the drive's Bin is left", sorted(k for k in targets(p) if k.startswith("bin_purge")))
-            click(p, "drive:tree:row:bin"); time.sleep(1.5)
+            click(p, "drive:bin"); time.sleep(1.5)
             check(home(p).get("bin_confirm") is None and "bin_purge:ok" not in targets(p), "stale Empty-bin dialog is closed on My bin (never asks to empty the drive's bin)", home(p).get("bin_confirm"))
             r = own.request.get(s.base + f"/api/bin?drive={did}")
             check(r.status == 200 and "old.txt" in r.text(), "stale dialog never emptied the drive's bin (old.txt still there)", r.text()[:120])
