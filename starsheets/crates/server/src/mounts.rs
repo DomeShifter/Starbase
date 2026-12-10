@@ -257,6 +257,8 @@ pub fn browse(store: &Store, user: &User, mount: Option<&str>, folder: &str) -> 
     let mut folders: Vec<_> = fs::read_dir(store.full(&path))?
         .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
         .filter(|name| is_relative(name) && allowed(&store::join(&path, name)))
+        // Card 303: a shared drive's `+<id>` is for its members only, never offered here.
+        .filter(|name| !crate::sharing::drive_top(&store::join(&path, name)))
         .collect();
     folders.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
     Ok(folders)

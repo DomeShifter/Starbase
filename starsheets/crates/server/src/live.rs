@@ -341,6 +341,11 @@ async fn connection(
             _ => return,
         }
     };
+    // Card 303: a drive file one is not in (the server owner too) joins as a made-up id would.
+    let file = {
+        let (app, user, asked) = (app.clone(), user.clone(), file.clone());
+        tokio::task::spawn_blocking(move || crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &asked)).await.unwrap_or(file)
+    };
     // Only people the file is shared with get in; viewers can't change it. The role is checked
     // before anything is noted, and the file id (the tab's text) is logged only quoted.
     let role = {

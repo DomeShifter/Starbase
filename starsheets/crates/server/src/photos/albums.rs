@@ -91,7 +91,8 @@ fn who(me: &Option<auth::User>) -> &str {
 }
 
 /// `who`'s albums (their own, with any member lists inside).
-pub(super) fn load_for(a: &App, who: &str) -> Vec<Value> {
+// pub(crate) for drives_sweep_tests (an album row saved before review 7).
+pub(crate) fn load_for(a: &App, who: &str) -> Vec<Value> {
     a.store
         .load_json(&path_for(&a.store, who))
         .remove("albums")
@@ -99,7 +100,7 @@ pub(super) fn load_for(a: &App, who: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-pub(super) fn save_for(a: &App, who: &str, albums: Vec<Value>) -> Result<(), Response<Body>> {
+pub(crate) fn save_for(a: &App, who: &str, albums: Vec<Value>) -> Result<(), Response<Body>> {
     let mut m = Map::new();
     m.insert("albums".into(), Value::Array(albums));
     a.store.save_json(&path_for(&a.store, who), &Value::Object(m)).map_err(|_| error(500, "couldn't save the album"))
@@ -143,6 +144,12 @@ pub(super) fn seen(a: &App, acc: &sharing::Access, id: &str) -> Option<Seen> {
     }
     let gps = acc.file_role(id) >= sharing::Role::Edit && acc.folder_listed(&crate::store::parent_of(path));
     Some((id.to_string(), path.clone(), gps))
+}
+
+/// Whether picture `id` may be put in an album (personal or shared): one I may see, never one in
+/// a shared drive (review 7, M1: drive files are never shared one by one, T5).
+pub(super) fn addable(a: &App, acc: &sharing::Access, id: &str) -> bool {
+    seen(a, acc, id).is_some_and(|s| !acc.in_drive(&s.1))
 }
 
 /// [`seen`] over a whole library: `dirs` keeps each folder's link check, so 19k pictures do not
@@ -288,7 +295,7 @@ async fn create(app: &Shared, me: Option<auth::User>, b: Value) -> Response<Body
         // Optionally with pictures to start with (the ones I may see).
         let mut files: Vec<String> = Vec::new();
         for f in b["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            if files.len() < MAX_FILES && !files.iter().any(|x| x == f) && seen(a, &acc, f).is_some() {
+            if files.len() < MAX_FILES && !files.iter().any(|x| x == f) && addable(a, &acc, f) {
                 files.push(f.to_string());
             }
         }
@@ -360,7 +367,7 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
                 let have: HashSet<String> = files.iter().cloned().collect();
                 for f in ids.iter().filter(|f| !have.contains(*f)) {
                     // Only pictures I may see (no hint about files I may not).
-                    if seen(a, &acc, f).is_some() && files.len() < MAX_FILES && !files[files.len().saturating_sub(added)..].contains(f) {
+                    if addable(a, &acc, f) && files.len() < MAX_FILES && !files[files.len().saturating_sub(added)..].contains(f) {
                         files.push(f.clone());
                         changed.push(f.clone());
                         added += 1;

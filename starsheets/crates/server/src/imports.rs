@@ -356,7 +356,8 @@ pub fn fetch(app: &Shared, dest: &str, user: Option<&User>, source: &str, range:
     if sharing::file_role(&app.store, app.auth, user, &id) < Role::View {
         return Err(Fail::NotFound);
     }
-    let path = app.store.path_of(&id).ok().flatten().ok_or(Fail::NotFound)?.to_ascii_lowercase();
+    // Review 7 (H1): through the resolver, so a drive file `user` is not in reads as missing.
+    let path = sharing::Access::path_for(&app.store, app.auth, user, &id).ok_or(Fail::NotFound)?.to_ascii_lowercase();
     if !TYPES.iter().any(|t| path.ends_with(t)) {
         return Err(Fail::NotFound);
     }
@@ -471,7 +472,7 @@ pub fn may_allow(store: &Store, user: &User, dest: &str, source: &str) -> Option
     if id == dest || sharing::file_role(store, true, Some(user), &id) < Role::View {
         return None;
     }
-    let path = store.path_of(&id).ok().flatten()?.to_ascii_lowercase();
+    let path = sharing::Access::path_for(store, true, Some(user), &id)?.to_ascii_lowercase();
     TYPES.iter().any(|t| path.ends_with(t)).then_some(id)
 }
 
@@ -486,10 +487,15 @@ pub fn fetch_allowed(app: &Shared, dest: &str, source: &str, range: &str) -> Res
     let by = allowed_by(&app.store, dest, &id).ok_or(Fail::NeedsAccess)?;
     // An allowed source that is gone (binned or deleted) answers notFound, not needsAccess.
     // Only after the allow check: a pair nobody allowed can't be used to probe which ids exist.
-    if app.store.path_of(&id).ok().flatten().is_none() {
+    // Review 7 (H1): the source id comes from formula text, so it goes through the resolver with
+    // the allower's view: a drive file they are not in (an allow saved before) reads as gone.
+    let user = if app.auth { crate::auth::users(&app.store).into_iter().find(|u| u.username == by) } else { None };
+    if sharing::Access::path_for(&app.store, app.auth, user.as_ref(), &id).is_none() {
         return Err(Fail::NotFound);
     }
-    let user = if app.auth { Some(crate::auth::users(&app.store).into_iter().find(|u| u.username == by).ok_or(Fail::NeedsAccess)?) } else { None };
+    if app.auth && user.is_none() {
+        return Err(Fail::NeedsAccess);
+    }
     if sharing::file_role(&app.store, app.auth, user.as_ref(), &id) < Role::View {
         return Err(Fail::NeedsAccess);
     }

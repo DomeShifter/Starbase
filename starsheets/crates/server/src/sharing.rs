@@ -358,6 +358,11 @@ pub struct Access {
     /// The other accounts (card 265): inside their spaces, where they shared something with the
     /// server's owner, the owner gets that share's role, so a view-only share stays view-only.
     others: std::collections::HashSet<String>,
+    /// Shared drives I'm a member of (card 303): space `+<id>` → my access there. Inside a drive
+    /// only this counts: no server-owner rights, no shares (D7, D11).
+    drives: HashMap<String, Role>,
+    /// Whether this server has accounts' spaces (only then is a `+` top folder a drive).
+    spaces: bool,
 }
 
 impl Access {
@@ -455,8 +460,20 @@ impl Access {
             store.folder_index().iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
         let mut hidden = crate::photos::locked::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
+        let drives: HashMap<String, Role> = if auth && store.spaces { crate::drives::access_roles(store, me) } else { Default::default() };
+        // Card 303, THE id rule (review 5): a file in a shared drive I'm not in is left out of this
+        // view altogether, not hidden, so `file_role` and every path lookup through `file_paths`
+        // answer for it exactly as for an id with no file (the server owner too: Owner, then "no
+        // such file"). Every route judges ids through an Access, whatever the id came in.
+        let unseen_drive = |p: &str| {
+            auth && store.spaces && {
+                let space = crate::store::space_of(p);
+                crate::drives::is_drive_space(space) && drives.get(space).copied().unwrap_or(Role::None) == Role::None
+            }
+        };
         let file_paths = index
             .iter()
+            .filter(|(_, p)| !unseen_drive(p))
             .map(|(id, p)| (id.clone(), p.clone()))
             .filter(|(id, p)| {
                 if !allowed(p) && !shared_files.contains(id) {
@@ -476,6 +493,8 @@ impl Access {
             private_roots,
             view_roots,
             photo_root: std::sync::OnceLock::new(),
+            drives,
+            spaces: store.spaces,
             others: if auth && store.spaces && user.is_some_and(|u| u.owner) {
                 auth::users(store).into_iter().map(|u| u.username).filter(|u| u.as_str() != me).collect()
             } else {
@@ -500,7 +519,8 @@ impl Access {
     /// 316 decision 4 / card 69 answer 4). Those show only in the shared folder itself, its
     /// side-menu row and Shared with me; [`Access::photo_allowed`] still lets me open them.
     pub fn photo_in_library(&self, store: &Store, path: &str) -> bool {
-        crate::mounts::photo_allows(self.photo_root(store), path) && !self.shared_with_me_by_name(path)
+        // Card 303 1b (James 8 Dec): drive pictures never join anyone's library, the owner's too.
+        !self.in_drive(path) && crate::mounts::photo_allows(self.photo_root(store), path) && !self.shared_with_me_by_name(path)
     }
 
     /// A folder (or file) outside my own space that a share naming me covers.
@@ -525,7 +545,7 @@ impl Access {
     /// that share's role, like anyone (card 265). Unshared places keep full rights, so
     /// "Everyone's files" still opens.
     pub fn admin_at(&self, path: &str) -> bool {
-        if !self.admin() {
+        if !self.admin() || self.in_drive(path) {
             return false;
         }
         !self.others.contains(crate::store::space_of(path)) || self.role_from(self.shares_above(path).cloned(), true) == Role::None
@@ -533,7 +553,7 @@ impl Access {
 
     /// [`Access::admin_at`] for a file: its own share counts as well as its folders'.
     fn admin_at_file(&self, file: &str, path: &str) -> bool {
-        if !self.admin() {
+        if !self.admin() || self.in_drive(path) {
             return false;
         }
         if !self.others.contains(crate::store::space_of(path)) {
@@ -565,8 +585,21 @@ impl Access {
             .unwrap_or(Role::None)
     }
 
+    /// Whether `path` is inside a shared drive (card 303): `+<id>` at the top of a spaces server.
+    pub fn in_drive(&self, path: &str) -> bool {
+        self.spaces && crate::drives::is_drive_space(crate::store::space_of(path))
+    }
+
+    /// My access inside a shared drive: exactly my member role, or nothing (D7, D11).
+    fn drive_role(&self, path: &str) -> Role {
+        self.drives.get(crate::store::space_of(path)).copied().unwrap_or(Role::None)
+    }
+
     /// What I may do with the folder at `relpath` ("" = the top).
     pub fn folder_role(&self, relpath: &str) -> Role {
+        if self.in_drive(relpath) {
+            return self.drive_role(relpath);
+        }
         if crate::mounts::private_path(relpath) {
             return if self.view_only(relpath) {
                 Role::View
@@ -611,10 +644,27 @@ impl Access {
         self.private_roots.iter().chain(&self.view_roots).filter(|r| crate::mounts::within(path, r)).max_by_key(|r| r.len()).cloned()
     }
 
+    /// Card 303 (review 7, H1): THE way to turn a file id that came from a request (path, query,
+    /// JSON body, formula text, album items, zip lists, import sources) into its path. `None` for
+    /// an id that names no file AND for a file in a shared drive `user` is not in (the server
+    /// owner included), so the two read alike everywhere. Raw `Store::path_of` is only for ids
+    /// the server itself holds (store internals, workers, a live room already joined); the test
+    /// `drives_sweep_tests::raw_path_of_only_where_allowed` lists those places.
+    pub fn path_for(store: &Store, auth: bool, user: Option<&User>, id: &str) -> Option<String> {
+        let path = store.path_of(id).ok().flatten()?;
+        if auth && in_a_drive(store, &path) && !Access::cached(store, true, user, false).file_paths.contains_key(id) {
+            return None;
+        }
+        Some(path)
+    }
+
     /// What I may do with a file.
     pub fn file_role(&self, file: &str) -> Role {
         if self.hidden.contains(file) {
             return Role::None;
+        }
+        if let Some(path) = self.file_paths.get(file).filter(|p| self.in_drive(p)) {
+            return self.drive_role(path);
         }
         if let Some(path) = self.file_paths.get(file).filter(|p| crate::mounts::private_path(p) && !self.in_given_folder(p)) {
             // Someone else's linked folder (card 246): only its shares count.
@@ -652,6 +702,10 @@ impl Access {
     /// in). A file opened only through its link isn't listed, as in Drive.
     pub fn file_listed(&self, file: &str) -> bool {
         let Some(path) = self.file_paths.get(file) else { return false };
+        // Card 303 D7: inside a shared drive only its members list anything, the server owner too.
+        if self.in_drive(path) {
+            return self.drive_role(path) > Role::None;
+        }
         let elsewhere = crate::mounts::private_path(path) && !self.in_given_folder(path);
         if !elsewhere && (self.admin() || crate::store::space_of(path) == self.me() || self.in_given_folder(path)) {
             return true;
@@ -661,6 +715,10 @@ impl Access {
     }
 
     pub fn folder_listed(&self, relpath: &str) -> bool {
+        // Card 303 D7: inside a shared drive only its members list anything, the server owner too.
+        if self.in_drive(relpath) {
+            return self.drive_role(relpath) > Role::None;
+        }
         if crate::mounts::private_path(relpath) {
             // The owner and anyone it was given to (Can view too) list its subfolders; anyone
             // else only what is shared with them by name (card 246).
@@ -678,8 +736,14 @@ impl Access {
     /// as it is; a folder shared with me starts at the shared folder's own name, so the path above
     /// it (whose space, which folders) is never shown.
     pub fn shown_folder(&self, relpath: &str) -> String {
+        // Card 303: a drive folder shows as it is to its members; the server owner gets no
+        // "see everything" view of a drive they aren't in (D7).
+        if self.in_drive(relpath) {
+            // Card 303 1b: a drive I'm not in has no name at all for me (not even its `+<id>`).
+            return if self.drive_role(relpath) > Role::None { relpath.to_string() } else { String::new() };
+        }
         let elsewhere = crate::mounts::private_path(relpath) && !self.in_given_folder(relpath);
-        if !elsewhere && (self.admin() || crate::store::space_of(relpath) == self.me()) {
+        if !elsewhere && ((self.admin() && !self.in_drive(relpath)) || crate::store::space_of(relpath) == self.me()) {
             return relpath.to_string();
         }
         let me = self.me();
@@ -905,6 +969,10 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
     if !share_rule::may_share(me) {
         return Err(refuse(share_rule::NOT_YOURS));
     }
+    // Card 303 1b (T5): a drive has named members only, no per-item shares and no links.
+    if in_a_drive(store, relpath) {
+        return Err(refuse(DRIVE_NO_SHARES));
+    }
     let mut share = get(store, item);
     let owner = owner_of(store, relpath);
     let known: std::collections::HashSet<String> = auth::users(store).into_iter().map(|u| u.username).collect();
@@ -970,6 +1038,82 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
 
 /// The reply to a sharing save: the fresh settings ([`describe`]) plus `skipped`, the deleted
 /// accounts left out, and a `note` about them for the message bar.
+/// Card 303 1b: why a share or link inside a shared drive is refused.
+pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared by adding people to the drive.";
+
+/// Whether `relpath` is inside a shared drive (`+<id>` at the top of a spaces server).
+/// Card 303 sweep: `file` is inside a shared drive that `user` is not in, so every item route must
+/// answer as for an id with no file at all (the server owner included: his rights stop at drives).
+pub fn unseen_drive_file(store: &Store, user: Option<&User>, file: &str) -> bool {
+    // Review 3: the cached view (as for a made-up id, no full build per request).
+    // Relay 2: the stored index only, never `path_of`: that re-syncs the index when the file is
+    // odd (gone, a folder in its place) and so changed what later routes answer for files that
+    // are in no drive at all (404 became 403). A drive file always has its id in the index.
+    // Review 4 (L3): the shared snapshot, never a clone of the whole index per id.
+    // Review 5: the view leaves such a file out (see `Access::build`), so not being in it is the test.
+    store.index().get(file).is_some_and(|p| in_a_drive(store, p)) && !Access::cached(store, true, user, false).file_paths.contains_key(file)
+}
+
+/// Whether any path segment after the first or any query value (comma lists too) is the id of a
+/// file in a shared drive: only then does [`hide_unseen_ids`] need a view (review 5: the router
+/// entry reads the index snapshot alone for every other request, no store lock, no blocking hop).
+pub fn names_a_drive_file(store: &Store, p: &[String], q: &HashMap<String, String>) -> bool {
+    if !store.spaces {
+        return false;
+    }
+    let index = store.index();
+    let drive = |s: &str| index.get(s).is_some_and(|path| in_a_drive(store, path));
+    p.iter().skip(1).any(|s| drive(s)) || q.values().any(|v| v.split(',').any(drive))
+}
+
+/// Card 303, the ONE place every id from a request is judged (review 4: route-by-route patching
+/// missed /api/photos/<x>/<id> and the batch body). Every URL path segment after the first and
+/// every query value (comma lists too) that names a drive file `user` is not in becomes
+/// [`no_file_id`] before any route reads it, so every route, today's and new ones, answers as
+/// for a made-up id. Ids are random hex, so a word or name never matches. Only with accounts.
+pub fn hide_unseen_ids(store: &Store, user: Option<&User>, p: &mut [String], q: &mut HashMap<String, String>) {
+    let index = store.index();
+    let unseen = |s: &str| index.contains_key(s) && unseen_drive_file(store, user, s);
+    for seg in p.iter_mut().skip(1) {
+        if unseen(seg) {
+            *seg = no_file_id(store, seg);
+        }
+    }
+    for v in q.values_mut() {
+        if v.split(',').any(&unseen) {
+            *v = v.split(',').map(|x| if unseen(x) { no_file_id(store, x) } else { x.to_string() }).collect::<Vec<_>>().join(",");
+        }
+    }
+}
+
+/// The id every route should act on: `file` itself, or (with accounts, for a drive file `user` is
+/// not in) [`no_file_id`], so reads, writes and live joins answer as for a made-up id.
+pub fn seen_id(store: &Store, auth: bool, user: Option<&User>, file: &str) -> String {
+    if auth && unseen_drive_file(store, user, file) { no_file_id(store, file) } else { file.to_string() }
+}
+
+/// Whether `rel` (a path from the server folder) is in a `+<id>` top folder: a shared drive's
+/// name, which only its members may see (D7). Listings of folders drop these.
+pub fn drive_top(rel: &str) -> bool {
+    rel.trim_start_matches('/').split('/').next().is_some_and(|top| top.starts_with('+'))
+}
+
+/// An id that names no file, for [`unseen_drive_file`]: `file` backwards (same characters, so
+/// every route reads it as it reads a made-up id), longer if that ever names one.
+pub fn no_file_id(store: &Store, file: &str) -> String {
+    let mut fake: String = file.chars().rev().collect();
+    // Review 4 (L3): the stored index only; `path_of` walked the disk for every such request.
+    let index = store.index();
+    while index.contains_key(&fake) || fake == file {
+        fake.push('0');
+    }
+    fake
+}
+
+pub fn in_a_drive(store: &Store, relpath: &str) -> bool {
+    store.spaces && crate::drives::is_drive_space(crate::store::space_of(relpath))
+}
+
 pub fn saved(store: &Store, item: Item, relpath: &str, you: Role, skipped: Vec<String>) -> Value {
     let mut v = describe(store, item, relpath, you);
     if !skipped.is_empty() {
