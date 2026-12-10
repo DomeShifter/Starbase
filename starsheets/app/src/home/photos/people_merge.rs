@@ -674,6 +674,7 @@ impl PhotoMode {
         let Some(note) = self.alb.ppl.merge.note.as_ref() else { return };
         let undo = note.merge;
         let mut msg = Some(starbase_design::ui::Message {
+            second: None,
             text: note.text.clone(),
             action: undo.map(|_| "Undo".to_string()),
             owner: "photos-people".into(),

@@ -121,10 +121,12 @@ async fn preview_covers_a_server_folder_given_to_you() {
 
     let r = preview(&app, &ip, &ann, &id, &[&sub]).await;
     assert_eq!(r.status, 200, "{}", r.json);
-    assert_eq!(loses_names(&r), ["dan".to_string()], "{}", r.json);
+    // ada reaches it only through the server folder given to her (7a review): she is named too.
+    assert_eq!(loses_names(&r), ["ada".to_string(), "dan".to_string()], "{}", r.json);
     let m = send(&app, &ip, "POST", &format!("/api/folders/move?path={}&to=%2B{id}", enc(&sub)), &ann, &[], vec![]).await;
     assert_eq!(m.status, 200, "the real move accepts it: {}", m.json);
     assert_ne!(get(&app, &ip, &format!("/api/files/{fid}"), &dan).await.status, 200, "dan lost it, as the preview said");
+    assert_ne!(get(&app, &ip, &format!("/api/files/{fid}"), &ada).await.status, 200, "ada lost it, as the preview said");
 }
 
 // Who may ask: a non-member of the drive, a Viewer, a member asking about someone else's file,

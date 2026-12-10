@@ -769,6 +769,7 @@ impl PhotoMode {
         let Some(note) = self.pick.note.clone() else { return };
         let action = if note.undo { Some("Undo") } else { note.album.as_ref().map(|_| "Open album") };
         let mut msg = Some(starbase_design::ui::Message {
+            second: None,
             text: note.text.clone(),
             action: action.map(str::to_string),
             owner: "photos".into(),
