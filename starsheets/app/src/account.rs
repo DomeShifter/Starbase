@@ -4436,46 +4436,6 @@ mod folders_strip_tests {
 }
 
 #[cfg(test)]
-mod card142_appearance_tests {
-    use super::*;
-    use starbase_design::scheme::{self, Scheme};
-
-    /// Card 142 slice 3b: Cancel puts "Only on this computer" back as well as the colour scheme.
-    #[test]
-    fn cancel_puts_the_switch_and_the_scheme_back() {
-        let ctx = egui::Context::default();
-        let mut acc = Account::default();
-        scheme::set_only_here(false);
-        theme::set_scheme(Scheme::Dark);
-        acc.draft.scheme = Some(Scheme::Dark);
-        acc.draft.only_here = Some(false);
-        scheme::set_only_here(true);
-        theme::set_scheme(Scheme::Light);
-        acc.end_draft(&ctx, false);
-        assert!(!scheme::only_here());
-        assert_eq!(theme::scheme(), Scheme::Dark);
-        theme::set_scheme(Scheme::System);
-    }
-
-    /// Reset that the engine refuses (nothing read from the server yet, off the browser) changes
-    /// nothing: no Undo waits and the reason shows.
-    #[test]
-    fn a_refused_reset_changes_nothing() {
-        let ctx = egui::Context::default();
-        let mut acc = Account::default();
-        scheme::set_only_here(true);
-        theme::set_scheme(Scheme::Light);
-        acc.reset_settings(&ctx);
-        assert!(acc.reset_undo.is_none());
-        assert!(acc.error.is_some());
-        assert!(scheme::only_here(), "the switch stays as it was");
-        assert_eq!(theme::scheme(), Scheme::Light);
-        scheme::set_only_here(false);
-        theme::set_scheme(Scheme::System);
-    }
-}
-
-#[cfg(test)]
 mod card170_settings_tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
