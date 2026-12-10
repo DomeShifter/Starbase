@@ -38,7 +38,7 @@ use super::index::Index;
 /// The sketch hash's version: a higher one hashes every picture again.
 pub const HASH_VERSION: i64 = 1;
 /// The close check's version: a higher one checks every pair again.
-pub const CHECK_VERSION: i64 = 1;
+pub const CHECK_VERSION: i64 = 2;
 /// Two pHashes at most this many bits apart (on one of the 8 turns) are suspects.
 pub const NEAR_BITS: u32 = 8;
 /// ... and at most this many when either picture is flat (G4).
@@ -109,6 +109,17 @@ pub const SCHEMA_V11: &str = "BEGIN;
     CREATE INDEX IF NOT EXISTS lookalike_pair_b ON lookalike_pair(b);
     CREATE INDEX IF NOT EXISTS lookalike_pair_verdict ON lookalike_pair(verdict);
     PRAGMA user_version = 11;
+    COMMIT;";
+
+/// Card 320: each picture's sub-seconds and picture-data hash (`decode::shot_marks`), read
+/// once from the file when one of its pairs is checked. A row = read (NULLs: none found).
+pub const SCHEMA_V15: &str = "BEGIN;
+    CREATE TABLE IF NOT EXISTS lookalike_shot(
+        thumb TEXT PRIMARY KEY,
+        subsec TEXT,
+        scan TEXT
+    );
+    PRAGMA user_version = 15;
     COMMIT;";
 
 /// A picture's sketch: pHash (signs of the 8 x 8 lowest DCT frequencies of a 32 x 32 grey copy,
@@ -433,18 +444,67 @@ pub fn same_frame(a: &RgbImage, b: &RgbImage, t: Turn, flat: bool) -> Verdict {
 }
 
 /// G3: two camera shots taken at different times are different shots (a burst), never copies.
-/// `taken` is the EXIF time ("2024-07-14T19:05:33[.123]"), only for pictures with camera details.
+/// `taken` is the EXIF time ("2024-07-14T19:05:33[+01:00]"), only for pictures with camera
+/// details. Compared to the second: what follows is the time zone, not sub-seconds (card 320).
 pub fn different_shots(a: Option<&str>, b: Option<&str>) -> bool {
     let (Some(a), Some(b)) = (a, b) else { return false };
-    let (sa, sb) = (a.get(..19).unwrap_or(a), b.get(..19).unwrap_or(b));
-    if sa != sb {
-        return true;
+    a.get(..19).unwrap_or(a) != b.get(..19).unwrap_or(b)
+}
+
+/// Sub-seconds compared as a fraction: "0480" is "048" (an editor that drops a trailing 0 has
+/// not made a different shot).
+pub fn same_fraction(a: &str, b: &str) -> bool {
+    a.trim_end_matches('0') == b.trim_end_matches('0')
+}
+
+/// What G3 knows about one picture (card 320).
+#[derive(Clone, Debug, Default)]
+pub struct Shot {
+    /// The EXIF taken time, with or without camera details.
+    pub taken: Option<String>,
+    /// Make or model is set.
+    pub camera: bool,
+    /// SubSecTimeOriginal (digits).
+    pub subsec: Option<String>,
+    /// Hash of the compressed picture data (JPEG only).
+    pub scan: Option<String>,
+}
+
+/// G3's answer for a pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gate {
+    /// Nothing says they are different shots: the close check decides.
+    Check,
+    /// Camera shots taken in different seconds: different shots, not look-alikes.
+    Burst,
+    /// Different picture data taken a moment apart (other sub-seconds in the same second, or
+    /// another time without camera details): if the close check finds them alike, they are
+    /// "moment" (Taken a moment apart, James 10 Dec), never "saved" and never ticked for the Bin.
+    Moment,
+}
+
+/// G3 (card 320). Identical picture data is always the same picture saved again, whatever its
+/// EXIF says (9 such copies carry rewritten dates).
+pub fn gate(a: &Shot, b: &Shot) -> Gate {
+    if let (Some(x), Some(y)) = (&a.scan, &b.scan)
+        && x == y
+    {
+        return Gate::Check;
     }
-    // Both carry sub-seconds and they differ; an editor that dropped them is not a different shot.
-    match (a.get(19..).filter(|s| !s.is_empty()), b.get(19..).filter(|s| !s.is_empty())) {
-        (Some(x), Some(y)) => x != y,
-        _ => false,
+    let cam = |s: &Shot| s.taken.as_deref().filter(|_| s.camera);
+    if different_shots(cam(a), cam(b)) {
+        return Gate::Burst;
     }
+    let (Some(ta), Some(tb)) = (a.taken.as_deref(), b.taken.as_deref()) else { return Gate::Check };
+    let (sa, sb) = (ta.get(..19).unwrap_or(ta), tb.get(..19).unwrap_or(tb));
+    if sa == sb {
+        return match (&a.subsec, &b.subsec) {
+            (Some(x), Some(y)) if !same_fraction(x, y) => Gate::Moment,
+            _ => Gate::Check,
+        };
+    }
+    // Other times without camera details: only with picture data known to differ.
+    if a.scan.is_some() && b.scan.is_some() { Gate::Moment } else { Gate::Check }
 }
 
 // ---- The index ----
@@ -666,6 +726,40 @@ pub fn facts(ix: &Index, thumb: &str) -> rusqlite::Result<(Option<String>, u64)>
         .unwrap_or((None, 0)))
 }
 
+/// G3's facts for a thumbnail's picture: its path (None: no picture uses it) and what the
+/// index knows, with the sub-seconds and picture hash when `lookalike_shot` has them (`read`).
+pub fn shot(ix: &Index, thumb: &str) -> rusqlite::Result<(Option<String>, Shot, bool)> {
+    let row = ix
+        .conn()
+        .query_row(
+            "SELECT p.path, p.taken, p.make IS NOT NULL OR p.model IS NOT NULL, s.thumb IS NOT NULL, s.subsec, s.scan
+             FROM photos p LEFT JOIN lookalike_shot s ON s.thumb = p.thumb WHERE p.thumb = ?1 LIMIT 1",
+            [thumb],
+            |r| Ok((r.get(0)?, Shot { taken: r.get(1)?, camera: r.get(2)?, subsec: r.get(4)?, scan: r.get(5)? }, r.get(3)?)),
+        )
+        .optional()?;
+    Ok(row.map(|(p, s, read)| (Some(p), s, read)).unwrap_or((None, Shot::default(), false)))
+}
+
+/// Keeps a picture's sub-seconds and picture hash (`decode::shot_marks`).
+pub fn shot_save(ix: &Index, thumb: &str, subsec: Option<&str>, scan: Option<&str>) -> rusqlite::Result<()> {
+    ix.conn().execute("INSERT OR REPLACE INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, ?2, ?3)", params![thumb, subsec, scan])?;
+    Ok(())
+}
+
+/// True when `thumb` is "Taken a moment apart" from any of `others` (confirmed pairs).
+pub fn moment_with(ix: &Index, thumb: &str, others: &[String]) -> rusqlite::Result<bool> {
+    let mut s = ix.conn().prepare_cached(
+        "SELECT 1 FROM lookalike_pair WHERE verdict = ?2 AND reason = 'moment' AND ((a = ?1 AND b = ?3) OR (b = ?1 AND a = ?3)) LIMIT 1",
+    )?;
+    for o in others.iter().filter(|o| o.as_str() != thumb) {
+        if s.exists(params![thumb, SAME, o])? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The label of a confirmed pair: "turned", "colours", "smaller" (one has under 80% of the
 /// other's pixels) or "saved" (saved again).
 pub fn reason(turn: Turn, colours: bool, pixels: (u64, u64)) -> &'static str {
@@ -686,7 +780,8 @@ pub fn reason(turn: Turn, colours: bool, pixels: (u64, u64)) -> &'static str {
 pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
     ix.conn().execute_batch(
         "DELETE FROM lookalike_hash WHERE thumb NOT IN (SELECT thumb FROM photos WHERE thumb IS NOT NULL);
-         DELETE FROM lookalike_pair WHERE a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash);",
+         DELETE FROM lookalike_pair WHERE a NOT IN (SELECT thumb FROM lookalike_hash) OR b NOT IN (SELECT thumb FROM lookalike_hash);
+         DELETE FROM lookalike_shot WHERE thumb NOT IN (SELECT thumb FROM lookalike_hash);",
     )
 }
 
@@ -760,8 +855,10 @@ impl Photos {
     pub(super) fn check_pair(&self, p: &Pending) -> bool {
         let big = super::decode::SIZES[super::decode::SIZES.len() - 1];
         let (Some((fa, _)), Some((fb, _))) = (self.thumb_file(&p.a, big), self.thumb_file(&p.b, big)) else { return false };
-        let ((ta, pa), (tb, pb)) = self.with_db(|ix| (facts(ix, &p.a).unwrap_or_default(), facts(ix, &p.b).unwrap_or_default()));
-        let decided = if different_shots(ta.as_deref(), tb.as_deref()) {
+        let ((_, pa), (_, pb)) = self.with_db(|ix| (facts(ix, &p.a).unwrap_or_default(), facts(ix, &p.b).unwrap_or_default()));
+        let (sa, sb) = (self.shot_of(&p.a), self.shot_of(&p.b));
+        let g = gate(&sa, &sb);
+        let decided = if g == Gate::Burst {
             (DIFFERENT, "burst", 0, 0.0)
         } else if p.tier == TIER_AI {
             let (Some(a), Some(b)) = (load_rgb(&fa), load_rgb(&fb)) else { return false };
@@ -779,7 +876,27 @@ impl Photos {
                 Verdict::Different(why, score) => (DIFFERENT, why, 0, score),
             }
         };
-        let _ = self.with_db(|ix| decide(ix, &p.a, &p.b, decided.0, decided.1, decided.2, decided.3));
+        // Separate photos taken a moment apart stay look-alikes, never "saved again" (card 320).
+        let reason = if g == Gate::Moment && decided.0 == SAME { "moment" } else { decided.1 };
+        let _ = self.with_db(|ix| decide(ix, &p.a, &p.b, decided.0, reason, decided.2, decided.3));
         true
+    }
+
+    /// G3's facts for a thumbnail's picture; its sub-seconds and picture hash are read from the
+    /// file the first time (kept in `lookalike_shot`, the index let go while reading).
+    fn shot_of(&self, thumb: &str) -> Shot {
+        let (path, mut s, read) = self.with_db(|ix| shot(ix, thumb)).unwrap_or((None, Shot::default(), false));
+        if read {
+            return s;
+        }
+        let Some(path) = path else { return s };
+        let Some(f) = self.store.open_safe(&path) else { return s };
+        let mut buf = Vec::new();
+        if std::io::Read::read_to_end(&mut std::io::Read::take(f, super::MAX_FILE), &mut buf).is_err() {
+            return s;
+        }
+        (s.subsec, s.scan) = super::decode::shot_marks(&buf);
+        let _ = self.with_db(|ix| shot_save(ix, thumb, s.subsec.as_deref(), s.scan.as_deref()));
+        s
     }
 }

@@ -244,6 +244,7 @@ pub fn label(reason: &str, crop_pct: i64) -> String {
     match reason {
         "smaller" => "Smaller copy".into(),
         "saved" => "Saved again".into(),
+        "moment" => MOMENT.into(),
         "colours" => "Colours changed".into(),
         "turned" => "Turned sideways".into(),
         "cropped" => format!("Cropped (about {crop_pct}% cut)"),
@@ -252,6 +253,11 @@ pub fn label(reason: &str, crop_pct: i64) -> String {
         _ => "Same picture".into(),
     }
 }
+
+/// A separate photo taken a moment after the other (card 320): its label and the group's kind.
+pub const MOMENT: &str = "Taken a moment apart";
+/// Why such a photo is never ticked for the Bin (James, 10 Dec).
+pub const MOMENT_STAYS: &str = "Left: a separate photo, taken a moment apart";
 
 /// True for reasons that mean someone changed the picture (the group is "Edited or cropped").
 pub fn edited(reason: &str) -> bool {
@@ -491,6 +497,13 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let mut free = 0u64;
         let mut bin_n = 0usize;
         let mut kind_edited = false;
+        let inside: HashSet<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
+        // A picture with a "moment" link to another in this group is a separate photo: never
+        // ticked, never in bin_n or free (card 320). The one place that decides it.
+        let moment = |u: usize| {
+            why.iter().any(|(&(a, b), (r, _))| r == "moment" && a != b && (a == u || b == u) && inside.contains(&a) && inside.contains(&b))
+        };
+        let (mut copies_n, mut moments_n) = (0usize, 0usize);
         let mut pics = Vec::new();
         for &u in std::iter::once(&best).chain(members) {
             let r = &units[u].rows[0];
@@ -501,7 +514,14 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             let can_bin = bin.contains(&id) && theirs.is_none();
             let (reason, crop) = if u == best { (String::new(), 0) } else { reason_of(u, best) };
             kind_edited |= edited(&reason);
-            let wn = if u == best {
+            let is_moment = moment(u);
+            if u != best {
+                if is_moment { moments_n += 1 } else { copies_n += 1 }
+            }
+            let wn = if is_moment {
+                // Also on the best copy: "Make best copy" on another must not tick it (lookalikes.rs make_best).
+                Some(MOMENT_STAYS.to_string())
+            } else if u == best {
                 None
             } else {
                 why_not(
@@ -552,7 +572,6 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         }
         // "Not duplicates" marks the group's own links (every pair of a group of 3000 identical
         // copies would be millions).
-        let inside: HashSet<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
         let mut own: Vec<(usize, usize)> = links.iter().filter(|(a, b)| inside.contains(a) && inside.contains(b)).copied().collect();
         own.sort_unstable();
         own.dedup();
@@ -567,7 +586,8 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let key = units[best].rows[0].hash.as_deref().map(tag).unwrap_or("").to_string();
         json!({
             "key": key,
-            "kind": if kind_edited { "Edited or cropped copies" } else { "Smaller copies" },
+            "kind": if moments_n > 0 && copies_n == 0 { MOMENT } else if kind_edited { "Edited or cropped copies" } else { "Smaller copies" },
+            "moments": moments_n,
             "free": free, "bin_n": bin_n, "photos": pics, "pairs": pairs,
         })
     };

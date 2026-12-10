@@ -247,8 +247,8 @@ fn near_misses_are_rejected() {
     assert!(matches!(check(&a, &b, 0), Verdict::Different(..)), "two skies accepted");
     // G3: camera shots a second apart are a burst; a copy that lost its sub-seconds is not.
     assert!(different_shots(Some("2024-07-14T19:05:33"), Some("2024-07-14T19:05:34")));
-    assert!(different_shots(Some("2024-07-14T19:05:33.10"), Some("2024-07-14T19:05:33.60")));
-    assert!(!different_shots(Some("2024-07-14T19:05:33.10"), Some("2024-07-14T19:05:33")));
+    // What follows second 19 is the time zone, never sub-seconds (card 320).
+    assert!(!different_shots(Some("2024-07-14T19:05:33+01:00"), Some("2024-07-14T19:05:33+02:00")));
     assert!(!different_shots(Some("2024-07-14T19:05:33"), None));
 }
 
@@ -460,4 +460,66 @@ fn search_cost_on_a_bench_like_library() {
         }
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---- Card 320: burst frames are "Taken a moment apart", never "Saved again" ----
+
+fn shot(taken: Option<&str>, camera: bool, subsec: Option<&str>, scan: Option<&str>) -> Shot {
+    Shot { taken: taken.map(str::to_string), camera, subsec: subsec.map(str::to_string), scan: scan.map(str::to_string) }
+}
+
+#[test]
+fn burst_frames_in_one_second_are_a_moment_apart() {
+    let t = Some("2019-12-02T13:06:45");
+    let a = shot(t, true, Some("0480"), Some("aa"));
+    let b = shot(t, true, Some("0920"), Some("bb"));
+    assert_eq!(gate(&a, &b), Gate::Moment, "other sub-seconds, other picture data: a moment apart");
+    // Without the picture hash (not a JPEG) the sub-seconds alone decide.
+    assert_eq!(gate(&shot(t, true, Some("970"), None), &shot(t, true, Some("873"), None)), Gate::Moment);
+    // Different seconds with camera details stay a burst (not look-alikes at all).
+    assert_eq!(gate(&a, &shot(Some("2019-12-02T13:06:46"), true, Some("0480"), Some("cc"))), Gate::Burst);
+}
+
+#[test]
+fn sub_seconds_compare_as_a_fraction() {
+    assert!(same_fraction("0480", "048"));
+    assert!(same_fraction("5", "50"));
+    assert!(!same_fraction("0480", "0920"));
+    let t = Some("2019-12-02T13:06:45");
+    assert_eq!(gate(&shot(t, true, Some("0480"), Some("aa")), &shot(t, true, Some("048"), Some("bb"))), Gate::Check, "an editor's re-save");
+    // One without sub-seconds (an editor dropped them): not a different shot.
+    assert_eq!(gate(&shot(t, true, Some("0480"), Some("aa")), &shot(t, true, None, Some("bb"))), Gate::Check);
+    // Time zones alone never make a burst.
+    assert_eq!(
+        gate(&shot(Some("2019-12-02T13:06:45+01:00"), true, None, None), &shot(Some("2019-12-02T13:06:45+02:00"), true, None, None)),
+        Gate::Check
+    );
+}
+
+#[test]
+fn identical_picture_data_is_always_saved_again() {
+    // Rewritten dates and sub-seconds, no camera details: the same picture data is a re-save.
+    let a = shot(Some("2010-05-01T10:00:00"), false, Some("1"), Some("same"));
+    let b = shot(Some("2015-01-01T09:00:00"), false, Some("2"), Some("same"));
+    assert_eq!(gate(&a, &b), Gate::Check);
+    // ... and with camera details in different seconds too.
+    assert_eq!(gate(&shot(a.taken.as_deref(), true, None, Some("same")), &shot(b.taken.as_deref(), true, None, Some("same"))), Gate::Check);
+    // Other picture data 10 s apart without camera details: a moment apart; unknown data: checked.
+    let c = shot(Some("2010-05-01T10:00:10"), false, None, Some("other"));
+    assert_eq!(gate(&a, &c), Gate::Moment);
+    assert_eq!(gate(&shot(a.taken.as_deref(), false, None, None), &c), Gate::Check);
+    // A real file: the picture hash ignores metadata (an APP segment added), and sees a change.
+    let img = scene(1, 64, 48, 0.0);
+    let mut plain = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut plain, 85).write_image(img.as_raw(), 64, 48, image::ExtendedColorType::Rgb8).unwrap();
+    let mut tagged = plain[..2].to_vec();
+    tagged.extend_from_slice(&[0xFF, 0xE5, 0x00, 0x08, b'n', b'o', b't', b'e', b'x', b'y']);
+    tagged.extend_from_slice(&plain[2..]);
+    let (pa, ta) = (super::decode::shot_marks(&plain), super::decode::shot_marks(&tagged));
+    assert!(pa.1.is_some());
+    assert_eq!(pa.1, ta.1, "metadata does not change the picture hash");
+    let mut other = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut other, 60).write_image(img.as_raw(), 64, 48, image::ExtendedColorType::Rgb8).unwrap();
+    assert_ne!(super::decode::shot_marks(&other).1, pa.1);
+    assert_eq!(super::decode::shot_marks(b"not a jpeg"), (None, None));
 }

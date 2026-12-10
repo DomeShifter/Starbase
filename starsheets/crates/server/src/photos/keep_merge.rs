@@ -17,7 +17,7 @@
 //! per-field choice from the client wins. Privacy: a kept copy without a place in a folder shared
 //! with other people doesn't get one unless the client chose it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 
 use axum::{body::Body, http::Response};
@@ -718,6 +718,45 @@ pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
     keep_with(a, me, keep, v, &super::dups_keep::Protect::load(a, me))
 }
 
+/// Card 320 (James, 10 Dec): a separate photo "Taken a moment apart" from another picture of
+/// this Keep is never binned as a copy unless the person ticked it themselves (listed in
+/// `chosen`). The server decides from its own pairs; a failed check keeps the picture.
+fn moments_stay(
+    a: &App,
+    keep_path: &str,
+    v: &Value,
+    others: &mut Vec<Dup>,
+    ids: &mut Vec<String>,
+    paths: &mut Vec<String>,
+    skipped: &mut Vec<Value>,
+) {
+    if ids.is_empty() {
+        return;
+    }
+    let chosen: HashSet<&str> = v["chosen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let stays: Vec<bool> = match service(&a.store) {
+        Some(svc) => svc.with_db(|ix| {
+            let thumb = |p: &str| ix.get(p).ok().flatten().and_then(|r| r.thumb);
+            let all: Vec<String> = std::iter::once(keep_path).chain(paths.iter().map(String::as_str)).filter_map(thumb).collect();
+            paths.iter().map(|p| thumb(p).is_some_and(|t| super::lookalike::moment_with(ix, &t, &all).unwrap_or(true))).collect()
+        }),
+        None => vec![false; ids.len()],
+    };
+    let mut i = 0;
+    let mut k = 0;
+    while i < ids.len() {
+        if stays[k] && !chosen.contains(ids[i].as_str()) {
+            skipped.push(json!({"id": ids[i], "why": super::lookalike_route::MOMENT_STAYS}));
+            others.remove(i);
+            ids.remove(i);
+            paths.remove(i);
+        } else {
+            i += 1;
+        }
+        k += 1;
+    }
+}
+
 pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
@@ -725,6 +764,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     let mut others = Vec::new();
     let mut ids = Vec::new();
     let mut skipped = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
     for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
         if let Some(why) = protect.why(id) {
             skipped.push(json!({"id": id, "why": why}));
@@ -755,7 +795,9 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         }
         others.push(copy_of(&o, id));
         ids.push(id.to_string());
+        paths.push(o.path.clone());
     }
+    moments_stay(a, &l.path, v, &mut others, &mut ids, &mut paths, &mut skipped);
     let left = super::dups_keep::left_say(&skipped);
     if ids.is_empty() && !skipped.is_empty() {
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
