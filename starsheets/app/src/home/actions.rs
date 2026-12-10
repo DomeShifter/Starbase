@@ -550,7 +550,7 @@ impl Home {
     }
 
     /// Answers the flow's "what's inside" from the folders Drive already has loaded.
-    fn answer_move_browse(&self, flow: &mut starbase_design::ui::move_file::MoveFlow, items: &[Item]) {
+    pub(super) fn answer_move_browse(&self, flow: &mut starbase_design::ui::move_file::MoveFlow, items: &[Item]) {
         let rows = self.move_rows();
         // Moving into the folder the items are in now does nothing: Move here is off there.
         // Their parent is read from Drive's list now, not from when the picker opened.
