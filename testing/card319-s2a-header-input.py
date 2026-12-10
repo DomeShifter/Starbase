@@ -104,7 +104,8 @@ def seed(s, tag):
     while time.time() - t0 < 600:
         st, j = api(s, "GET", "/api/photos/lookalikes?folder=ada")
         for g in j.get("groups") or []:
-            if len([p for p in g["photos"] if p["name"].startswith(f"h{tag}-")]) >= 3:
+            # Two versions (the original; the smaller one with its identical re-save) but three files.
+            if any(p["name"].startswith(f"h{tag}-") for p in g["photos"]) and g.get("files_n", 0) >= 3:
                 return names
         time.sleep(5)
     raise AssertionError(f"no look-alike group of the three files after 600 s; index rows {[(n, r.get('state')) for n, r in rows.items()]}; groups {len(j.get('groups') or [])}")
@@ -112,7 +113,7 @@ def seed(s, tag):
 
 def mine(s, tag):
     for i, g in enumerate(look(s).get("groups") or []):
-        if sum(p["name"].startswith(f"h{tag}-") for p in g["photos"]) >= 3:
+        if any(p["name"].startswith(f"h{tag}-") for p in g["photos"]) and g.get("files_n", 3) >= 3:
             return i, g
     return None, None
 
