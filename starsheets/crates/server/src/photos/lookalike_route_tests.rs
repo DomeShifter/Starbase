@@ -148,7 +148,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, ?4)",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, ?4)",
                     rusqlite::params![ta, tb, why, cut],
                 )
                 .unwrap();
@@ -223,7 +223,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = ("0".repeat(64), thumbs[y].clone());
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 2, 1, 'saved')",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 3, 1, 'saved')",
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
@@ -291,7 +291,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
         let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
         ix.conn()
             .execute(
-                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, 'cropped', 30)",
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'cropped', 30)",
                 rusqlite::params![ta, tb],
             )
             .unwrap();
@@ -382,7 +382,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, 'smaller', 0)",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'smaller', 0)",
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
@@ -460,7 +460,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, 0)",
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, 0)",
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -562,7 +562,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 3, 2, 1, ?3, 0)",
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 3, 3, 1, ?3, 0)",
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -646,9 +646,9 @@ async fn stale_version_pair_is_not_final() {
         })
     };
     let ai = super::lookalike::TIER_AI;
-    // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at version 1
+    // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at an older version
     // (before the deploy): read as final, a would be ticked "Saved again".
-    set(&[("b.jpg", "c.jpg", 3, 2, "saved"), ("a.jpg", "b.jpg", ai, 1, "saved")]);
+    set(&[("b.jpg", "c.jpg", 3, 3, "saved"), ("a.jpg", "b.jpg", ai, 2, "saved")]);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
@@ -732,7 +732,7 @@ async fn changed_copies_are_never_ticked_or_binned() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, ?4)",
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, ?4)",
                     rusqlite::params![ta, tb, why, cut],
                 )
                 .unwrap();

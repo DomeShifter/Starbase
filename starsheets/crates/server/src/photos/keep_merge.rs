@@ -836,53 +836,48 @@ fn moments_stay(a: &App, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>
     }
 }
 
-/// For each path to bin: true when its look-alike pair says it is a changed copy (cropped,
-/// colours, turned, smaller), not one saved again (`best_copy::tickable`, James 10 Dec). The pair
-/// with the kept picture decides; without one, any pair with another file of this Keep that is
-/// not "saved" keeps it. Pairs come from the DB, never the request.
-fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String]) -> rusqlite::Result<Vec<bool>> {
+/// For each path to bin: true (it stays) unless a FINAL pair at the current check version,
+/// labelled "saved" again (`best_copy::tickable`), joins it DIRECTLY to the kept picture (James,
+/// 10 Dec: only true re-saves may be binned). Fails closed: no pair, a pair still waiting or
+/// judged under an older version, a missing thumbnail, any other label, or a link only through a
+/// third copy all keep the copy (card 319 review round 2). The same content (same thumbnail key)
+/// as the kept picture is an exact copy and may go. Pairs come from the DB, never the request.
+fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String]) -> rusqlite::Result<Vec<Option<&'static str>>> {
+    use super::lookalike::{CHECK_VERSION, SAME};
     use rusqlite::{OptionalExtension, params};
     let c = ix.conn();
     let mut thumb_of = c.prepare_cached("SELECT thumb FROM photos WHERE path = ?1")?;
     let mut thumb = |p: &str| -> rusqlite::Result<Option<String>> { Ok(thumb_of.query_row(params![p], |r| r.get(0)).optional()?.flatten()) };
-    let mut pair = c.prepare_cached(&format!(
-        "SELECT COALESCE(reason, ''), COALESCE(crop_pct, 0) FROM lookalike_pair
-         WHERE ((a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)) AND tier != {} AND reason != 'moment' AND {}",
-        super::lookalike::TIER_IDENTICAL,
-        super::lookalike::final_sql(super::lookalike::SAME)
-    ))?;
+    let mut pair = c.prepare_cached(
+        "SELECT COALESCE(reason, ''), COALESCE(crop_pct, 0), COALESCE(verdict, 0), COALESCE(version, 0) FROM lookalike_pair
+         WHERE (a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)",
+    )?;
     let kept_t = thumb(kept)?;
-    let ts: Vec<Option<String>> = paths.iter().map(|p| thumb(p)).collect::<rusqlite::Result<_>>()?;
     let mut out = Vec::with_capacity(paths.len());
-    for (i, t) in ts.iter().enumerate() {
-        let Some(t) = t else {
-            out.push(false);
-            continue;
-        };
-        let mut judge = |o: &str| -> rusqlite::Result<Option<bool>> {
-            let r: Option<(String, i64)> = pair.query_row(params![t, o], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
-            Ok(r.map(|(reason, crop)| !super::best_copy::tickable(&reason, crop)))
-        };
-        let direct = match &kept_t {
-            Some(k) if k != t => judge(k)?,
-            _ => None,
-        };
-        let changed = match direct {
-            Some(c) => c,
-            None => {
-                let mut any = false;
-                for (j, o) in ts.iter().enumerate() {
-                    if let Some(o) = o.as_deref().filter(|o| j != i && *o != t.as_str()) {
-                        any |= judge(o)?.unwrap_or(false);
-                    }
+    for p in paths {
+        let why = match (kept_t.as_deref(), thumb(p)?) {
+            (Some(k), Some(t)) if k == t => None,
+            (Some(k), Some(t)) => {
+                let r: Option<(String, i64, i64, i64)> =
+                    pair.query_row(params![t, k], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).optional()?;
+                match r {
+                    None => Some(NOT_COMPARED),
+                    Some((_, _, verdict, version)) if verdict != SAME || version < CHECK_VERSION => Some(STILL_COMPARING),
+                    Some((reason, crop, ..)) if super::best_copy::tickable(&reason, crop) => None,
+                    Some(_) => Some(super::lookalike_route::CHANGED_STAYS),
                 }
-                any
             }
+            _ => Some(NOT_READ),
         };
-        out.push(changed);
+        out.push(why);
     }
     Ok(out)
 }
+
+/// Why a copy Keep would bin stays instead (James 10 Dec: only a proven re-save goes).
+pub const NOT_COMPARED: &str = "Left: not compared directly with the copy you keep";
+pub const STILL_COMPARING: &str = "Left: still being compared with the copy you keep";
+pub const NOT_READ: &str = "Left: not read yet, so it can't be compared";
 
 /// Keep's own re-check of James's 10 Dec answer, so a page drawn before it (or one that sends
 /// such a file anyway) can't bin a changed copy. A failed check keeps every picture.
@@ -891,12 +886,13 @@ fn changed_stay(a: &App, kept: &str, others: &mut Vec<Dup>, ids: &mut Vec<String
         return;
     }
     let r = service(&a.store).map(|svc| svc.with_db(|ix| changed_kept(ix, kept, paths)));
-    let failed = !matches!(&r, Some(Ok(v)) if v.len() == ids.len());
-    let stays = fail_closed(r, ids.len());
-    let why = if failed { super::lookalike_route::CHECK_FAILED } else { super::lookalike_route::CHANGED_STAYS };
+    let stays: Vec<Option<&str>> = match r {
+        Some(Ok(v)) if v.len() == ids.len() => v,
+        _ => vec![Some(super::lookalike_route::CHECK_FAILED); ids.len()],
+    };
     let mut i = 0;
     for s in stays {
-        if s {
+        if let Some(why) = s {
             skipped.push(json!({"id": ids[i], "why": why}));
             others.remove(i);
             ids.remove(i);

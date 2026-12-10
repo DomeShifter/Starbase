@@ -118,6 +118,13 @@ pub fn dismissed(ix: &Index, user: &str) -> rusqlite::Result<HashSet<(String, St
     s.query_map([user], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
 }
 
+/// True only when a final pair "saved" again joins these two thumbnails directly (or they are the
+/// same picture: the same content and edits). No pair, a missing thumbnail or any other label: false.
+fn saved_direct(direct: &HashMap<(String, String), (String, i64)>, a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    a == b || direct.get(&sorted(a, b)).is_some_and(|(r, c)| bc::tickable(r, *c))
+}
+
 fn sorted(a: &str, b: &str) -> (String, String) {
     if a <= b { (a.to_string(), b.to_string()) } else { (b.to_string(), a.to_string()) }
 }
@@ -363,6 +370,10 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     .await
     .flatten();
     let Some((rows, pairs, gone, (hashed, waiting), ai, marks)) = got else { return error(503, super::NOT_SET_UP) };
+    // Each final pair by its two thumbnails, for the tick: only a pair "saved" again DIRECTLY
+    // with the best copy proves a copy may be ticked, never a link through a third picture
+    // (card 319 review round 2: Keep re-checks the same way, so the page never ticks what Keep refuses).
+    let direct: HashMap<(String, String), (String, i64)> = pairs.iter().map(|(a, b, r, c, _)| (sorted(a, b), (r.clone(), *c))).collect();
     if !lib.has_root && !rows.iter().any(|r| ids.contains_key(&r.path)) {
         return send_json(&json!({ "enabled": false, "groups": [], "hidden": [], "total": 0, "offset": offset }), 200);
     }
@@ -536,7 +547,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 )
             };
             // Only a pair "saved" again may be ticked (James, 10 Dec); the best copy has no pair.
-            let changed = u != best && !bc::tickable(&reason, crop);
+            let changed = u != best && !saved_direct(&direct, units[u].rows[0].thumb_key(), units[best].rows[0].thumb_key());
             guards.push(Guard { stay: key, moment: is_moment, changed });
             facts.push((id, theirs, can_bin, reason, crop, is_moment, wn));
         }

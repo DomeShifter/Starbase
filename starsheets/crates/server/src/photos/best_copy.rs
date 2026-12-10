@@ -589,7 +589,8 @@ pub struct Guard {
 /// whose stored cut is a crop (an older tier-1 "saved" with `crop_pct` at the crop line). Any
 /// other or missing label stays too (fails closed).
 pub fn tickable(reason: &str, crop_pct: i64) -> bool {
-    reason == "saved" && crop_pct < i64::from(super::lookalike_ai::CROP_LABEL_MIN)
+    // A "saved" pair cut or zoomed beyond resampling noise is a crop (card 319 review round 2).
+    reason == "saved" && (0..=i64::from(super::lookalike::SAVED_CUT_MAX)).contains(&crop_pct)
 }
 
 /// THE one place that decides each version's bucket (spec §4, owner answers 10 Dec): the best

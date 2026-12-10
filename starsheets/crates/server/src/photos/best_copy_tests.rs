@@ -335,8 +335,10 @@ fn old_capped_reads_count_as_unread() {
 /// James, 10 Dec: only "saved" (and no crop-sized cut) may be ticked; any other label stays.
 #[test]
 fn only_saved_again_is_tickable() {
-    assert!(tickable("saved", 0) && tickable("saved", 4));
+    assert!(tickable("saved", 0) && tickable("saved", 1));
     for (r, c) in [
+        ("saved", 2),
+        ("saved", 4),
         ("saved", 5),
         ("cropped", 30),
         ("cropped bw", 8),
