@@ -70,14 +70,17 @@ fn assert_bin_agrees(r: &Json, bin: usize) {
 
 #[test]
 fn header_bin_count_is_what_keep_sends_when_the_server_count_is_wrong() {
-    // The server says 1 file to bin, but two versions are ticked (3 files): the header follows
+    // The server says 1 file to bin (keep 5), but two versions are ticked (3 files): the header follows
     // the files Keep sends, never the stale number.
-    let r = reply(|g| g["bin_n"] = 1.into());
+    let r = reply(|g| {
+        g["bin_n"] = 1.into();
+        g["keep_n"] = 5.into();
+    });
     let h = page(&r);
     assert!(h.query_by_label("Keep best, bin 5 files").is_some());
     assert!(h.query_by_label("Bin 5 files").is_some(), "header follows the ticks");
     assert!(h.query_by_label("Bin 1 file").is_none());
-    assert!(h.query_by_label("Keep 1 file").is_some(), "keep = files - bin - stay");
+    assert!(h.query_by_label("Keep 1 file").is_some() && h.query_by_label("Keep 5 files").is_none(), "keep = files - bin - stay");
 }
 
 #[test]
