@@ -373,7 +373,7 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
             Win::B => (None, p.check),
             _ => (Some(Lost { check: p.check, mine: Value::Null, best: Value::Null }), None),
         };
-        let edit_pair = (i != best && v.edit != vs[best].edit).then(|| EditPair { mine_is_edit: v.edit, check: p.check });
+        let edit_pair = (i != best && v.edit != vs[best].edit).then_some(EditPair { mine_is_edit: v.edit, check: p.check });
         let lost = if edit_pair.is_some() { None } else { lost };
         let list: &[Check] = if p.branch == Branch::Same { &SAME } else { &RESAVE };
         let cells: Vec<Cell> = ALL
