@@ -842,8 +842,9 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     assert_eq!(star.status, 200, "{}", star.json);
     let g = get(&app, "/api/photos/lookalikes?folder=di/Abc", Some("di"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
-    assert_eq!(groups.len(), 1, "{}", g.json);
-    let g0 = groups[0].clone();
+    // The background checker may group D with another copy meanwhile: take A's group.
+    let has_a = |g: &&serde_json::Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == "a.jpg");
+    let g0 = groups.iter().find(has_a).cloned().unwrap_or_else(|| panic!("no group with A: {}", g.json));
     let ph = g0["photos"].as_array().unwrap().clone();
     let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
     assert_eq!(pic("a.jpg")["best"], true, "{g0}");
