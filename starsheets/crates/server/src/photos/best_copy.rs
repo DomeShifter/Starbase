@@ -2,6 +2,8 @@
 //! owner-approved order. Pairwise: the thresholds and the per-pair branch (same picture data or
 //! saved again) make "better than" non-transitive, so nothing here ever sorts with
 //! [`compare`]; [`rank`] only sorts by keys and integers.
+// Card 319 S1 step 4 wires the route to this; until then only tests use parts of it.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use serde_json::{Value, json};
 use std::cmp::Ordering;

@@ -2,6 +2,8 @@
 //! (`best_copy.rs`): its save quality, the editing software, whether the camera's own notes
 //! (MakerNote) are still in it, a rewritten date, the people named in its XMP and an XMP
 //! rating. Read once per file and kept in `lookalike_shot` (schema 16). No pixel decoding.
+// Card 319 S1 step 4 wires the route to this; until then only tests use parts of it.
+#![cfg_attr(not(test), allow(dead_code))]
 
 use std::io::Cursor;
 
