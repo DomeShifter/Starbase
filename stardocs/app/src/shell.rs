@@ -2314,6 +2314,7 @@ impl Shell {
                 let (has_password, owner) = starbase_design::account::remembered();
                 starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
             }),
+            place: None,
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let (out, rect) = starbase_design::header::place(ui, |ui| {

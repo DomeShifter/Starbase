@@ -270,6 +270,54 @@ mod bin_model_tests {
         let plain = serde_json::to_value(Board::default()).unwrap();
         assert!(plain.get("bin").is_none());
     }
+
+    /// Card 148 step 2f (review N4): the server's Bin keeps a card only if it has the shared list of
+    /// required fields; the app's `Card` must need exactly those, or a format change would drop
+    /// binned cards (or keep ones the app can't open).
+    #[test]
+    fn the_servers_card_fields_match_the_apps_card() {
+        use starsheets_sync::clash::{KANBAN_CARD_CHECKLIST, KANBAN_CARD_TEXT};
+        let mut minimal = serde_json::Map::new();
+        for k in KANBAN_CARD_TEXT {
+            minimal.insert(k.into(), serde_json::json!(""));
+        }
+        minimal.insert(KANBAN_CARD_CHECKLIST.into(), serde_json::json!([[true, "x"]]));
+        assert!(serde_json::from_value::<Card>(serde_json::Value::Object(minimal.clone())).is_ok(), "the shared fields are enough to open a card");
+        for k in KANBAN_CARD_TEXT.into_iter().chain([KANBAN_CARD_CHECKLIST]) {
+            let mut less = minimal.clone();
+            less.remove(k);
+            assert!(serde_json::from_value::<Card>(serde_json::Value::Object(less)).is_err(), "{k} is required by the app");
+        }
+        // Every field the app writes for a card is either in the shared list or optional.
+        let full = serde_json::to_value(Card {
+            uid: 1,
+            number: Some(1),
+            binned: Some("t".into()),
+            deleted_by: Some("a".into()),
+            deleted_by_id: Some("b".into()),
+            from: Some("c".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        for k in full.as_object().unwrap().keys() {
+            let mut less = full.as_object().unwrap().clone();
+            less.remove(k);
+            let required = KANBAN_CARD_TEXT.contains(&k.as_str()) || k == KANBAN_CARD_CHECKLIST;
+            assert_eq!(serde_json::from_value::<Card>(serde_json::Value::Object(less)).is_err(), required, "{k}");
+        }
+    }
+
+    /// Card 148 step 2f (review L5): an old card (no id) and the same card after a tab gave it an
+    /// id are the same card when number and content match; a different number is another card.
+    #[test]
+    fn the_uid_0_rule_is_the_shared_one() {
+        let a = Card { title: "a".into(), number: Some(3), ..Default::default() };
+        let b = Card { uid: 77, ..a.clone() };
+        let c = Card { number: Some(4), ..b.clone() };
+        let same = |x: &Card, y: &Card| starsheets_sync::clash::same_card(x.uid, y.uid, x.number, y.number, || same_card(x, y));
+        assert!(same(&a, &b));
+        assert!(!same(&a, &c));
+    }
 }
 
 #[cfg(test)]

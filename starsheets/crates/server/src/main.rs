@@ -44,6 +44,7 @@ mod newfile;
 mod notes;
 mod oidc;
 mod photos;
+mod place;
 mod playable;
 mod preview;
 mod publicdeck;
@@ -1542,6 +1543,19 @@ async fn gate(
     body: &[u8],
 ) -> Result<HashMap<String, String>, Response<Body>> {
     if !app.auth {
+        // Card 310: with sign-in off the place route still answers (one space, "My files").
+        if m == "GET" && p.len() == 3 && p[0] == "files" && p[2] == "place" {
+            let id = p[1].clone();
+            let r = blocking(app, move |app| {
+                let a = sharing::Access::new(&app.store, false, None);
+                match a.file_paths.get(&id) {
+                    Some(path) => send_json(&place::describe(&app.store, &a, path, sharing::Role::Owner), 200),
+                    None => error(404, "File not found."),
+                }
+            })
+            .await;
+            return Err(r.unwrap_or_else(|| error(503, "busy")));
+        }
         return Ok(q);
     }
     let Some(me) = me else { return Err(error(401, "please sign in")) };
@@ -1660,6 +1674,10 @@ async fn gate(
                     }
                     (["versions", _, "name" | "restore"], "POST") => need(role, Role::Edit)?,
                     ([], "PUT") | (["rename"], "POST") | ([], "DELETE") => need(role, Role::Edit)?,
+                    // Card 148 step 2f: a Kanban card's Bin ops: editors bin and restore; delete forever
+                    // is the owner's (the store also checks it is the caller's own space).
+                    (["kanban", _, "bin" | "restore"], "POST") => need(role, Role::Edit)?,
+                    (["kanban", _, "forget"], "POST") => need(role, Role::Owner)?,
                     (["copy"], "POST") => {
                         need(role, Role::View)?;
                         let parent = store::parent_of(&path);
@@ -1684,6 +1702,16 @@ async fn gate(
                         let mut all = activity::list(store, id);
                         activity::hide_moves(&mut all, |f| hidepath::shown_folder(store, Some(&me), f));
                         return Err(send_json(&all, 200));
+                    }
+                    // Card 310: where the file is, in this person's own words (place.rs); the
+                    // 252 layer swaps each crumb's `folder` for a stand-in on the way out.
+                    (["place"], "GET") => {
+                        // A file id is never a path: `..`, `.` or a slash is a bad request.
+                        if id.is_empty() || id.contains(['.', '/', '\\']) {
+                            return Err(error(400, "That is not a file id."));
+                        }
+                        need(role, Role::View)?;
+                        return Err(send_json(&place::describe(store, &a, &path, role), 200));
                     }
                     (["sharing"], "GET") => {
                         need(role, Role::View)?;
@@ -1724,7 +1752,7 @@ async fn gate(
                     (["sharing"], "POST") => {
                         need(role, Role::View)?;
                         if let Some(why) = store.being_moved(&path) {
-                            return Err(error(409, &why));
+                            return Err(error(409, &place::busy_text(&a, &path, why)));
                         }
                         return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
@@ -1816,7 +1844,7 @@ async fn gate(
                             (["sharing"], "POST") => {
                                 need(role, Role::View)?;
                                 if let Some(why) = store.being_moved(&path) {
-                                    return Err(error(409, &why));
+                                    return Err(error(409, &place::busy_text(&a, &path, why)));
                                 }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => {
@@ -3645,6 +3673,14 @@ async fn serve() {
                     if n + k > 0 {
                         log::note(&a.store, &format!("notes bin: {n} notebook(s) and {k} note(s) deleted after 30 days"));
                     }
+                    // Card 148 step 2f: Kanban cards in a board's Bin for 30 days go too.
+                    let c = {
+                        let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
+                        kanbanbin::purge_boards(&a.store, store::now() as i64)
+                    };
+                    if c > 0 {
+                        log::note(&a.store, &format!("kanban bin: {c} card(s) deleted after 30 days"));
+                    }
                 })
                 .await;
             }
@@ -3763,7 +3799,8 @@ mod tests {
         assert_eq!(setting_from("STARBASE_AUTH", &both), None);
     }
 
-    fn app(auth: bool) -> Shared {
+    /// pub(crate) for place_tests.rs (card 310: the sign-in-off route).
+    pub(crate) fn app(auth: bool) -> Shared {
         let dir = std::env::temp_dir().join(format!("starsheets-main-{}", store::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         let store = Store { root: dir.clone(), keep: 3, spaces: auth };

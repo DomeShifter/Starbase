@@ -138,6 +138,20 @@ pub fn same_item(a_uid: u64, b_uid: u64, fallback: impl FnOnce() -> bool) -> boo
     if a_uid != 0 && b_uid != 0 { a_uid == b_uid } else { fallback() }
 }
 
+/// Card 148 step 2f (review L5): the ONE "same Kanban card" rule, used by the app's merge and by
+/// the server's Bin. Both ids set: the ids decide. Otherwise (a board from before ids, or a tab that
+/// has just given an old card its id): the same number and the same content (`same_content`).
+pub fn same_card(a_uid: u64, b_uid: u64, a_number: Option<u64>, b_number: Option<u64>, same_content: impl FnOnce() -> bool) -> bool {
+    same_item(a_uid, b_uid, || a_number == b_number && same_content())
+}
+
+/// Card 148 step 2f (review N4): the fields every Kanban card must have, as the app's `Card`
+/// requires them (a card without one can't be opened). The server's Bin check reads this list;
+/// the app has a test that its `Card` needs exactly these, so the two stay in step.
+pub const KANBAN_CARD_TEXT: [&str; 4] = ["title", "description", "label", "due"];
+/// The checklist field (a list of `[done, text]` pairs), also required.
+pub const KANBAN_CARD_CHECKLIST: &str = "checklist";
+
 /// Card numbers: when the merged-in item's number is already used on disk by a different item, it
 /// gets the highest number on disk + 1. `disk` lists (uid, number) of every item on disk. Returns the
 /// new number, or `None` when it can keep its own.
