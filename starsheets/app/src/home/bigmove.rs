@@ -184,7 +184,6 @@ impl Home {
                         second: None,
                         text,
                         action: retry.then(|| "Try again".to_string()),
-                        second: None,
                         owner: "drive".into(),
                         until,
                     },
