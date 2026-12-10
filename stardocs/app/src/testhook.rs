@@ -222,6 +222,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
     json!({
         "shell": shell_state,
         "targets": crate::shell::targets(ctx),
+        // Card 310: the folder icon by the title (place, Move dialog, Undo).
+        "place": starbase_design::ui::place_move::test_state(),
         // Card 216: where the shared top bar drew the logo, search box and account picture.
         "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "pages": pages,

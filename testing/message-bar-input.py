@@ -28,7 +28,7 @@ def seed_server():
     testn = argv[argv.index("--testn") + 1]
     seed = str(Path(__file__).resolve().parent / "seed.py")
     for st in ("dates", "types"):  # dates = pictures for Photos; types = files for Drive
-        r = subprocess.run([os.environ.get("SEED_PY", sys.executable), "-I", seed, "--url", f"http://192.168.178.105:{3100 + int(testn)}",
+        r = subprocess.run([os.environ.get("SEED_PY", sys.executable), "-I", seed, "--url", (os.environ.get("SBK_BASE") or sys.exit("SBK_BASE is not set: run through starbase-browser-kit")),
                             "--user", "ada", "--password", "adapassword", "--set", st, "--folder", f"seed-{st}"],
                            capture_output=True, text=True)
         print(f"seed {st}: rc={r.returncode} {(r.stdout + r.stderr).strip()[-120:]}", flush=True)
