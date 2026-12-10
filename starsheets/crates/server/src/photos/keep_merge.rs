@@ -524,6 +524,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     let done = blocking(app, move |a| {
         let mut v = v;
         let mut pre = Vec::new();
+        let mut unstamped = false;
         // Card 319 S1b: a Look-alikes Keep that names its group's stamp keeps exactly what the
         // page said, or nothing if the group changed since (`lookalike_keep::verify_keep`).
         if !matches!(what.as_str(), "undo" | "preview") {
@@ -536,11 +537,9 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
             match super::lookalike_keep::verify_keep(&user, &v, &now) {
                 // Card 319 2b-a2: a Keep without the page's stamp bins nothing unless the server
                 // proves every copy byte-identical (Exact copies); a page from before the stamp
-                // reloads instead of acting on its old list.
-                None if v["exact"] != true && !super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
-                    return Err(send_json(&json!({"error": super::lookalike_keep::RELOAD, "reload": true}), 409));
-                }
-                None => {}
+                // reloads instead of acting on its old list. Refused in `keep_with`, after the
+                // access and per-copy checks (a view-only copy still gets its 403 first).
+                None => unstamped = true,
                 Some(Err(r)) => return Err(r),
                 Some(Ok((ok, skipped))) => {
                     if ok.is_empty() && !skipped.is_empty() {
@@ -559,7 +558,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
             _ if v["exact"] == true || super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
                 super::dups_keep::keep_exact(a, me.as_ref(), &keep, &v)
             }
-            _ => keep_now(a, me.as_ref(), &keep, &v),
+            _ => keep_now(a, me.as_ref(), &keep, &v, unstamped),
         };
         if let (Ok((reply, _)), false) = (&mut d, pre.is_empty()) {
             let mut all = pre;
@@ -754,8 +753,10 @@ fn unbin_one(a: &App, acc: &sharing::Access, protect: &super::dups_keep::Protect
 /// (etag-checked); then the other copies are binned. A failed write bins nothing.
 /// Starred copies and copies in an album are left (card 302 lead decision, until card 267 moves
 /// stars and albums to the kept copy): the reply lists them in `skipped` and says so in `left_say`.
-pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Done {
-    keep_with(a, me, keep, v, &super::dups_keep::Protect::load(a, me))
+/// `unstamped`: the Keep carried no page stamp and is no Exact-copies group (card 319 2b-a2): it
+/// is refused with a reload after every access and per-copy check, before anything is written.
+pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, unstamped: bool) -> Done {
+    keep_checked(a, me, keep, v, &super::dups_keep::Protect::load(a, me), unstamped)
 }
 
 /// Card 320 (James, 10 Dec): a separate photo "Taken a moment apart" from another picture of
@@ -918,7 +919,12 @@ fn changed_stay(a: &App, kept: &str, v: &Value, others: &mut Vec<Dup>, ids: &mut
     }
 }
 
+/// Keep with the Exact path's byte proof already made (`dups_keep::keep_one`).
 pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
+    keep_checked(a, me, keep, v, protect, false)
+}
+
+fn keep_checked(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect, unstamped: bool) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
     let kept_file = file_id(l.file.as_ref());
@@ -975,6 +981,11 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     if !ids.is_empty() && kept_file.is_none() {
         let error = "The copy to keep couldn't be opened, so nothing was binned.";
         return Err(send_json(&json!({"error": error, "skipped": skipped, "left_say": left}), 409));
+    }
+    // Card 319 2b-a2: no page stamp and no byte proof: after the checks above, before any write.
+    // (With nothing left to bin there is no copy to take details from, so nothing to refuse.)
+    if unstamped && !ids.is_empty() {
+        return Err(send_json(&json!({"error": super::lookalike_keep::RELOAD, "reload": true, "skipped": skipped, "left_say": left}), 409));
     }
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();

@@ -859,17 +859,24 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     assert_eq!(pic("a.jpg")["best"], true, "{g0}");
     let c_ticked = ph.iter().any(|p| p["name"] == "c.jpg" && p["ticked"] == true);
     assert!(!c_ticked, "C has no direct pair with A: absent or never ticked: {g0}");
-    // Unstamped (a page from before the stamp, card 319 2b-a2): refused with a reload.
+    // Unstamped (an old page): nothing proves C a re-save of A, so it stays (that reason comes
+    // before card 319 2b-a2's unstamped refusal).
     let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")]});
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
     assert!(app.store.full("di/Abc/c.jpg").exists(), "unstamped Keep binned C through B: {}", k.json);
-    assert_eq!((k.status, k.json["reload"].clone()), (409, json!(true)), "{}", k.json);
+    assert_eq!(k.status, 409, "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::keep_merge::NOT_COMPARED), "{}", k.json);
     // Stamped: refused too.
     let body = json!({"keep": id("a.jpg"), "others": [id("c.jpg")], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}});
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
     assert!(app.store.full("di/Abc/c.jpg").exists(), "stamped Keep binned C: {}", k.json);
     assert_eq!(k.status, 409, "{}", k.json);
-    // A pair still waiting keeps its copy (refused, or left with its reason).
+    // A pair still waiting keeps its copy, with its reason (before the unstamped refusal) ...
+    let body = json!({"keep": id("a.jpg"), "others": [id("d.jpg")]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
+    assert!(app.store.full("di/Abc/d.jpg").exists(), "a waiting pair's copy was binned: {}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::keep_merge::STILL_COMPARING), "{}", k.json);
+    // ... and with the page's stamp too.
     let body = json!({"keep": id("a.jpg"), "others": [id("d.jpg")], "lookalike": stamp_of(&g0)});
     let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("di"), &[], &body.to_string()).await;
     assert!(app.store.full("di/Abc/d.jpg").exists(), "a waiting pair's copy was binned: {}", k.json);
