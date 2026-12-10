@@ -88,11 +88,7 @@ def main():
         def open_drive(p, did):
             expand(p); wait(lambda: drives(p).get("drives")); return click(p, f"drive:tree:row:d:+{did}")
         def members_dialog(p, who=None):
-            ok = click(p, "drive:bar:members-button")
-            if ok and who:
-                if click(p, "share: search"):
-                    p.keyboard.type(who); time.sleep(0.8)
-            return ok
+            return click(p, "drive:bar:members-button")
 
         c, p = open_as(s, "ada", "adapassword")
         open_drive(p, id1)
@@ -100,7 +96,8 @@ def main():
         if members_dialog(p, cat):
             wait(lambda: targets(p).get(f"share: tick {cat}"))
             snap(s, p, f"c303m-{b}-members-add")
-            if click(p, f"share: tick {cat}") and click(p, "share: done"):
+            # A new person comes ticked as Editor (the shared dialog's default): pick Viewer in her menu.
+            if click(p, f"share: tick {cat}") and click(p, f"share: role {cat}") and click(p, f"share: option {cat} viewer") and click(p, "share: done"):
                 check(wait(lambda: roles().get(cat) == "viewer", 20) is True, "manager: added cat, the server has her as Viewer", roles())
         p.reload(); time.sleep(2); open_drive(p, id1)
         if members_dialog(p, cat):
@@ -178,8 +175,8 @@ def main():
         drv = api("get", f"/api/photos?folder={quote('+' + id1)}&sub=1").json().get("photos") or []
         check(any(PIC in json.dumps(x) for x in drv), "the drive's own folder does list the picture", len(drv))
         # 7. Side-menu count after a move, no reload
-        run(p, "home:drive")
-        p.goto(s.base + "/?test"); state(p); expand(p); wait(lambda: drives(p).get("drives"))
+        run(p, "home:photos", on=False); time.sleep(1.5)
+        click(p, "My files"); expand(p); wait(lambda: drives(p).get("drives"))
         before = (tree(p).get("counts") or {}).get(f"d:+{id1}")
         print("count before", before, tree(p).get("counts"), flush=True)
         it = wait(lambda: targets(p).get(f"item:{MV}"))
@@ -189,6 +186,11 @@ def main():
                 time.sleep(1.5)
                 print("picker targets", sorted(k for k in targets(p) if k.startswith("drive:move")), flush=True)
                 snap(s, p, f"c303m-{b}-move-picker")
+                if "drive:move:browse:Shared drives" in targets(p): click(p, "drive:move:browse:Shared drives")
+                if click(p, f"drive:move:browse:{D1}") and click(p, "drive:move:use"):
+                    now = wait(lambda: (lambda n: n if n is not None and before is not None and n == before + 1 else None)((tree(p).get("counts") or {}).get(f"d:+{id1}")), 20)
+                    check(now is not None, "side-menu count of the drive went up by one after the move, no reload", ((tree(p).get("counts") or {}).get(f"d:+{id1}"), before))
+                    snap(s, p, f"c303m-{b}-count-after-move")
         c.close()
     print("SBK result", "FAIL" if FAILS else "PASS", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
