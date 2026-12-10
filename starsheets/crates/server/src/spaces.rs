@@ -253,6 +253,31 @@ pub(crate) fn try_prefs(store: &Store, username: &str) -> io::Result<Map<String,
     store.try_load_json(&prefs_path(store, username))
 }
 
+/// The person's map for a read whose answer a browser acts on (settings, card 142 slice 1): as
+/// [`try_prefs`], and also an error when the file reads back empty (a save never leaves it so) or
+/// is not a JSON object, after one more try. Never an empty map for a file that has content.
+pub(crate) fn try_prefs_strict(store: &Store, username: &str) -> io::Result<Map<String, Value>> {
+    let read_only = prefs_path(store, username);
+    let (mut p, mut bytes) = store.try_load_json_with_bytes(&read_only)?;
+    if empty_read(&read_only, &bytes) || damaged(&bytes) {
+        (p, bytes) = store.try_load_json_with_bytes(&read_only)?;
+    }
+    if empty_read(&read_only, &bytes) || damaged(&bytes) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "the settings file is empty or damaged"));
+    }
+    Ok(p)
+}
+
+/// An existing file read as 0 bytes: a save never leaves it so, so the READ went wrong.
+fn empty_read(path: &std::path::Path, bytes: &[u8]) -> bool {
+    bytes.is_empty() && fs::symlink_metadata(path).is_ok()
+}
+
+/// Content that is not one JSON object (damaged by hand or a disk fault).
+fn damaged(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && !matches!(serde_json::from_slice::<Value>(bytes), Ok(Value::Object(_)))
+}
+
 /// Person files whose account was removed ([`retire`]): no late save may bring one back.
 static RETIRED: std::sync::Mutex<std::collections::BTreeSet<std::path::PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
 
@@ -295,10 +320,7 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
     // short was turned into an empty map by the store and saved over everything). It goes
     // through the store, so its generation, journal replay and `.tmp` recovery all still apply.
     let load = || store.try_load_json_with_bytes(&path);
-    let exists = || fs::symlink_metadata(&path).is_ok();
-    // An existing file read as 0 bytes: a save never leaves it so, so the READ went wrong.
-    let empty_read = |bytes: &[u8]| bytes.is_empty() && exists();
-    let damaged = |bytes: &[u8]| !bytes.is_empty() && !matches!(serde_json::from_slice::<Value>(bytes), Ok(Value::Object(_)));
+    let empty_read = |bytes: &[u8]| empty_read(&path, bytes);
     let (mut p, mut bytes) = load()?;
     if empty_read(&bytes) || damaged(&bytes) {
         // A short or empty read with no error (a share hiccup) looks damaged too: read once more.
@@ -363,21 +385,103 @@ pub fn set_star(store: &Store, user: &User, item: &str, on: bool) -> io::Result<
     })
 }
 
-/// The colour scheme `user` picked in Settings > Appearance ("system", "light" or "dark"; card 121).
-/// Saved to the account so every browser they sign in to looks the same.
-pub fn appearance(store: &Store, user: &User) -> Option<String> {
-    prefs_for_display(store, &user.username).get("appearance").and_then(Value::as_str).map(str::to_string)
+// ---------------------------------------------------------------- settings that follow you
+
+/// Milliseconds since 1970 on the server's clock: the time a setting is stamped with.
+pub(crate) fn now_millis() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-/// Saves the colour scheme choice. Only the three known words are kept.
+/// Why a settings read or save did not happen, and so which answer the route gives.
+#[derive(Debug, PartialEq)]
+pub enum SettingsError {
+    /// The request was wrong (unknown name, bad value, too large): 400. Nothing saved.
+    Refused(String),
+    /// What is saved could not be read or is damaged: 503. Nothing saved, nothing guessed.
+    Unreadable(String),
+}
+
+impl SettingsError {
+    pub fn message(&self) -> &str {
+        match self {
+            SettingsError::Refused(m) | SettingsError::Unreadable(m) => m,
+        }
+    }
+}
+
+/// The `settings` object inside a person's map. Missing = none chosen yet. Anything that is not
+/// an object (hand-edited, a disk fault) is an error: it is never treated as empty, which would
+/// let a browser think nothing was chosen and fill the account from its own copy.
+fn settings_area(p: &Map<String, Value>) -> Result<Map<String, Value>, SettingsError> {
+    match p.get("settings") {
+        None => Ok(Map::new()),
+        Some(Value::Object(o)) => Ok(o.clone()),
+        Some(_) => Err(SettingsError::Unreadable("Your saved settings are damaged; nothing changed.".into())),
+    }
+}
+
+/// The colour scheme chosen before settings had their own area (card 121's `appearance`) is read
+/// as `scheme` from the start of time (`t` 0), so any later choice wins. It is never written back.
+fn with_legacy(p: &Map<String, Value>, mut shown: Map<String, Value>) -> Map<String, Value> {
+    if !shown.contains_key("scheme")
+        && let Some(word) = p.get("appearance").and_then(Value::as_str)
+        && starbase_design::settings::check("scheme", &json!(word)).is_ok()
+    {
+        shown.insert("scheme".into(), json!({ "v": word, "t": 0 }));
+    }
+    shown
+}
+
+/// The person's settings, `{name: {"v", "t"}}`, read strictly: a read error, an empty or damaged
+/// file, or a damaged entry is an error, never an empty answer (an empty answer means "nothing
+/// chosen", and the browser may act on it).
+pub fn settings(store: &Store, user: &User) -> Result<Map<String, Value>, SettingsError> {
+    let p = try_prefs_strict(store, &user.username)
+        .map_err(|e| SettingsError::Unreadable(format!("Couldn't read your settings just now ({e}). Try again.")))?;
+    let area = settings_area(&p)?;
+    let shown = starbase_design::settings::shown(&area).map_err(SettingsError::Unreadable)?;
+    Ok(with_legacy(&p, shown))
+}
+
+/// Saves `changes` (`{name: {"v": value, "t": millis?}}`) to the person's own settings at server
+/// time `now` and returns them all, merged. All or nothing: one refused change saves none.
+pub fn change_settings(store: &Store, user: &User, changes: &Value, now: u64) -> Result<Map<String, Value>, SettingsError> {
+    let mut why = None;
+    let out = try_update_prefs(store, &user.username, |p| {
+        let fail = |e: SettingsError, why: &mut Option<SettingsError>| {
+            let m = e.message().to_string();
+            *why = Some(e);
+            io::Error::other(m)
+        };
+        let mut area = settings_area(p).map_err(|e| fail(e, &mut why))?;
+        // A damaged entry anywhere stops the save: nothing is written over or beside it.
+        starbase_design::settings::shown(&area).map_err(|e| fail(SettingsError::Unreadable(e), &mut why))?;
+        starbase_design::settings::merge(&mut area, changes, now).map_err(|e| fail(SettingsError::Refused(e), &mut why))?;
+        // An empty area is left out, so a save that changes nothing writes nothing.
+        if !area.is_empty() || p.contains_key("settings") {
+            p.insert("settings".into(), Value::Object(area.clone()));
+        }
+        Ok(with_legacy(p, starbase_design::settings::shown(&area).map_err(|e| fail(SettingsError::Unreadable(e), &mut why))?))
+    });
+    match out {
+        Ok(m) => Ok(m),
+        Err(e) => Err(why.unwrap_or_else(|| SettingsError::Unreadable(format!("Couldn't save your settings just now ({e}). Try again.")))),
+    }
+}
+
+/// The colour scheme `user` picked in Settings > Appearance ("system", "light" or "dark"; card 121):
+/// the account's `scheme` setting (or the older `appearance` choice). `None`: never picked, reset,
+/// or unreadable just now.
+pub fn appearance(store: &Store, user: &User) -> Option<String> {
+    settings(store, user).ok()?.get("scheme")?.get("v")?.as_str().map(str::to_string)
+}
+
+/// Saves the colour scheme choice as the account's `scheme` setting. Only the three known words.
 pub fn set_appearance(store: &Store, user: &User, scheme: &str) -> Result<(), String> {
     if !matches!(scheme, "system" | "light" | "dark") {
         return Err("Pick system, light or dark.".into());
     }
-    update_prefs(store, &user.username, |p| {
-        p.insert("appearance".into(), json!(scheme));
-    })
-    .map_err(|e| e.to_string())
+    change_settings(store, user, &json!({ "scheme": { "v": scheme } }), now_millis()).map(|_| ()).map_err(|e| e.message().to_string())
 }
 
 /// Folder colours `user` picked (folder id → "#RRGGBB"). Personal, as in Drive: they only change
@@ -912,6 +1016,8 @@ mod tests {
             "store.load_json(&prefs_path(store, username))",
             // The strict reader (round 2): a read error is an Err, never an empty map.
             "store.try_load_json(&prefs_path(store, username))",
+            // The strict reader for settings (card 142 slice 1): reads only, through the store.
+            "let read_only = prefs_path(store, username);",
             "let path = prefs_path(store, username);",
             "fs::create_dir_all(store.meta().join(\"people\"))?;",
         ];
@@ -945,6 +1051,163 @@ mod tests {
             let me = person("boss");
             assert_eq!(starred(&app.store, &me).len(), i + 1, "round {i}: a star vanished");
             assert_eq!(colours(&app.store, &me).len(), i + 1, "round {i}: a colour vanished");
+        }
+    }
+
+    // ------------------------------------------------ settings that follow you (card 142 slice 1)
+
+    fn set(s: &Store, who: &User, changes: Value, now: u64) -> Result<Map<String, Value>, SettingsError> {
+        change_settings(s, who, &changes, now)
+    }
+
+    fn v(m: &Map<String, Value>, name: &str) -> Value {
+        m.get(name).map(|e| e["v"].clone()).unwrap_or(Value::Null)
+    }
+
+    #[test]
+    fn settings_merge_per_name_later_wins_and_a_reset_is_kept() {
+        let s = store();
+        let ann = person("ann");
+        // Computer A and computer B change different settings: both survive.
+        set(&s, &ann, json!({"drive.view": {"v": "grid", "t": 100}}), 1000).unwrap();
+        let all = set(&s, &ann, json!({"compact": {"v": true, "t": 110}}), 1000).unwrap();
+        assert_eq!((v(&all, "drive.view"), v(&all, "compact")), (json!("grid"), json!(true)), "{all:?}");
+        // The same setting: the later choice wins, an older one (B offline) loses.
+        set(&s, &ann, json!({"drive.view": {"v": "list", "t": 200}}), 1000).unwrap();
+        let all = set(&s, &ann, json!({"drive.view": {"v": "grid", "t": 150}}), 1000).unwrap();
+        assert_eq!(v(&all, "drive.view"), json!("list"), "an older change must not undo a newer one");
+        // A tie keeps what is stored.
+        let all = set(&s, &ann, json!({"drive.view": {"v": "grid", "t": 200}}), 1000).unwrap();
+        assert_eq!(v(&all, "drive.view"), json!("list"), "a tie keeps the stored value");
+        // A reset is a dated null: an older value from another computer cannot bring it back.
+        set(&s, &ann, json!({"drive.view": {"v": null, "t": 300}}), 1000).unwrap();
+        let all = set(&s, &ann, json!({"drive.view": {"v": "grid", "t": 250}}), 1000).unwrap();
+        assert_eq!(all.get("drive.view"), Some(&json!({"v": null, "t": 300})), "the reset must stay");
+        // A browser clock running fast is believed only up to the server's time.
+        let all = set(&s, &ann, json!({"compact": {"v": false, "t": 9_999_999}}), 1000).unwrap();
+        assert_eq!(all["compact"]["t"], json!(1000), "a future time is clamped to the server's now");
+        assert_eq!(settings(&s, &ann).unwrap(), all, "what is read back is what the save answered");
+    }
+
+    #[test]
+    fn unknown_or_bad_settings_are_refused_whole_and_nothing_is_saved() {
+        let s = store();
+        let ann = person("ann");
+        set(&s, &ann, json!({"scheme": {"v": "dark", "t": 5}}), 1000).unwrap();
+        let before = fs::read(prefs_path(&s, "ann")).unwrap();
+        let bad = [
+            json!({"Scheme": {"v": "dark"}}),
+            json!({"../x": {"v": "dark"}}),
+            json!({"secret": {"v": "x"}}),
+            json!({("a".repeat(60)): {"v": true}}),
+            json!({"scheme": {"v": "purple"}}),
+            json!({"scheme": {"v": 1}}),
+            json!({"scheme": "dark"}),
+            json!({"scheme": {"t": 5}}),
+            json!({"scheme": {"v": "dark", "extra": 1}}),
+            json!({"scheme": {"v": "dark", "t": -1}}),
+            json!({"scheme": {"v": "dark", "t": 1.5}}),
+            json!({"drive.sort": {"v": "12a"}}),
+            json!({"drive.grid": {"v": "113"}}),
+            json!({"drive.hidden_columns": {"v": ["owner", "owner"]}}),
+            json!({"drive.hidden_columns": {"v": ["password"]}}),
+            json!({"spell": {"v": {"on": true, "lang": "fr"}}}),
+            json!({"spell": {"v": {"on": true, "stash": "x"}}}),
+            json!({"author_name": {"v": "x".repeat(101)}}),
+            json!({"author_name": {"v": "a\u{0}b"}}),
+            json!({"sheets.custom_colours": {"v": vec!["#123456"; 33]}}),
+            // One good change with one bad one: the good one is not saved either.
+            json!({"compact": {"v": true}, "nope": {"v": true}}),
+            json!(["scheme"]),
+        ];
+        for b in bad {
+            assert!(matches!(set(&s, &ann, b.clone(), 2000), Err(SettingsError::Refused(_))), "must be refused: {b}");
+            assert_eq!(fs::read(prefs_path(&s, "ann")).unwrap(), before, "a refused save changed the file: {b}");
+        }
+        // The good shapes are taken.
+        let ok = json!({"spell": {"v": {"on": true, "lang": "en-GB", "grammar": false}}, "drive.sort": {"v": "102"},
+            "drive.grid": {"v": "012"}, "drive.hidden_columns": {"v": ["size", "owner"]}, "author_name": {"v": "Ann B"},
+            "sheets.custom_colours": {"v": ["#A1B2C3"]}, "photos.order": {"v": "old"}});
+        assert_eq!(set(&s, &ann, ok, 2000).unwrap().len(), 8);
+    }
+
+    #[test]
+    fn a_settings_area_over_the_limit_is_refused() {
+        let s = store();
+        let ann = person("ann");
+        // Filled past the cap by hand (a name from a later build, kept but never sent).
+        replace_prefs(
+            &s,
+            "ann",
+            &json!({"starred": ["f:1"], "settings": {"later.thing": {"v": "x".repeat(17_000), "t": 1}}}).as_object().unwrap().clone(),
+        )
+        .unwrap();
+        let before = fs::read(prefs_path(&s, "ann")).unwrap();
+        assert!(matches!(set(&s, &ann, json!({"compact": {"v": true}}), 10), Err(SettingsError::Refused(_))));
+        assert_eq!(fs::read(prefs_path(&s, "ann")).unwrap(), before, "nothing saved over the limit");
+        assert!(!settings(&s, &ann).unwrap().contains_key("later.thing"), "unknown names are kept but not sent");
+    }
+
+    #[test]
+    fn damaged_or_unreadable_settings_are_never_read_as_empty_or_written_over() {
+        let s = store();
+        let ann = person("ann");
+        // A damaged entry, and a settings area that is not an object: an error, file untouched.
+        for area in [json!({"scheme": {"v": "dark"}}), json!({"scheme": {"v": "purple", "t": 1}}), json!("junk")] {
+            replace_prefs(&s, "ann", &json!({"starred": ["f:1"], "settings": area}).as_object().unwrap().clone()).unwrap();
+            let before = fs::read(prefs_path(&s, "ann")).unwrap();
+            assert!(matches!(settings(&s, &ann), Err(SettingsError::Unreadable(_))), "damaged must not read as empty: {area}");
+            assert!(matches!(set(&s, &ann, json!({"compact": {"v": true}}), 10), Err(SettingsError::Unreadable(_))), "{area}");
+            assert_eq!(fs::read(prefs_path(&s, "ann")).unwrap(), before, "a damaged area was written over: {area}");
+        }
+        // A whole file that is not JSON: reading is an error (not "nothing chosen").
+        fs::write(prefs_path(&s, "ann"), b"{not json").unwrap();
+        assert!(matches!(settings(&s, &ann), Err(SettingsError::Unreadable(_))), "a damaged file must not read as empty");
+        // A read error while saving: nothing written, stars kept.
+        replace_prefs(&s, "ann", &json!({"starred": ["f:1"]}).as_object().unwrap().clone()).unwrap();
+        crate::store::fail_reads_after(&prefs_path(&s, "ann"), 0);
+        let r = set(&s, &ann, json!({"compact": {"v": true}}), 10);
+        crate::store::stop_failing_reads();
+        assert!(matches!(r, Err(SettingsError::Unreadable(_))), "{r:?}");
+        assert_eq!(strings(&prefs_for_display(&s, "ann"), "starred"), vec!["f:1"]);
+        assert!(prefs_for_display(&s, "ann").get("settings").is_none(), "nothing saved after a read error");
+        // A read error on GET: an error, never an empty answer.
+        crate::store::fail_reads_after(&prefs_path(&s, "ann"), 0);
+        let r = settings(&s, &ann);
+        crate::store::stop_failing_reads();
+        assert!(matches!(r, Err(SettingsError::Unreadable(_))), "{r:?}");
+    }
+
+    #[test]
+    fn the_older_colour_scheme_is_read_as_the_oldest_choice() {
+        let s = store();
+        let ann = person("ann");
+        replace_prefs(&s, "ann", &json!({"appearance": "dark"}).as_object().unwrap().clone()).unwrap();
+        assert_eq!(settings(&s, &ann).unwrap().get("scheme"), Some(&json!({"v": "dark", "t": 0})));
+        assert_eq!(appearance(&s, &ann).as_deref(), Some("dark"));
+        // Any later choice wins over it, a reset too; the old key is never written back.
+        set(&s, &ann, json!({"scheme": {"v": null, "t": 1}}), 10).unwrap();
+        assert_eq!(appearance(&s, &ann), None, "a reset beats the older choice");
+        set_appearance(&s, &ann, "light").unwrap();
+        assert_eq!(appearance(&s, &ann).as_deref(), Some("light"));
+        assert_eq!(prefs_for_display(&s, "ann")["appearance"], json!("dark"), "the old key is left alone");
+    }
+
+    #[test]
+    fn settings_saved_at_once_with_stars_and_colours_all_survive() {
+        let s = store();
+        let ann = person("ann");
+        for i in 0..30u64 {
+            std::thread::scope(|t| {
+                t.spawn(|| set_star(&s, &ann, &format!("f:{i}"), true).unwrap());
+                t.spawn(|| set_colour(&s, &ann, &format!("d{i}"), "#00aa00").unwrap());
+                t.spawn(|| set(&s, &ann, json!({"compact": {"v": i % 2 == 0, "t": i + 1}}), 1000).unwrap());
+                t.spawn(|| set(&s, &ann, json!({"drive.sort": {"v": format!("{:03}", i), "t": i + 1}}), 1000).unwrap());
+            });
+            let all = settings(&s, &ann).unwrap();
+            assert_eq!(v(&all, "drive.sort"), json!(format!("{:03}", i)), "round {i}: a setting was lost");
+            assert_eq!(v(&all, "compact"), json!(i % 2 == 0), "round {i}");
+            assert_eq!(strings(&prefs_for_display(&s, "ann"), "starred").len() as u64, i + 1, "round {i}: a star was lost");
         }
     }
 }
