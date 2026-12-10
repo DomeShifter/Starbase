@@ -159,8 +159,8 @@ fn kittest_card303_folder_move_in_counts_shares_inside_it() {
     let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(|ui, h: &mut Home| h.drive_move_ui(ui.ctx()), b);
     h.run_steps(3);
     // Ann is a member of Team plans, so only Bob and Cat lose access; e3 (Ann only) is not counted.
-    let _ = h.get_by_label_contains("2 files inside are shared with 2 people");
-    let _ = h.get_by_label_contains("Bob and Cat will lose access");
+    assert!(h.query_by_label_contains("2 files inside are shared with 2 people").is_some(), "the files inside are counted");
+    assert!(h.query_by_label_contains("Bob and Cat will lose access").is_some(), "only non-members lose access");
 }
 
 #[test]
