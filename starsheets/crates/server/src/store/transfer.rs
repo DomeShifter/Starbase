@@ -766,7 +766,13 @@ impl Store {
             }
             "aside" => {
                 let aside = s(&rec, "aside").to_string();
+                let moved =
+                    (s(&rec, "kind") == "move").then(|| (s(&rec, "who").to_string(), s(&rec, "src").to_string(), s(&rec, "target").to_string()));
                 self.close(id, rec, "done", "")?;
+                // Card 303 slice 7b-B: a Move across disks is in or out of a drive once it closed.
+                if let Some((who, from, to)) = moved {
+                    crate::drive_activity::note_moves(self, &who, &[(from, to)]);
+                }
                 Ok(Step::Done((!aside.is_empty()).then(|| self.full(&aside))))
             }
             _ => Ok(Step::Done(None)),

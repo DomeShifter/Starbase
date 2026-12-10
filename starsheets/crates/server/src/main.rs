@@ -28,6 +28,9 @@ mod compress;
 mod contentsearch;
 mod devices;
 mod docx_comments;
+mod drive_activity;
+#[cfg(test)]
+mod drive_activity_tests;
 mod drives;
 #[cfg(test)]
 mod drives_bin_tests;
