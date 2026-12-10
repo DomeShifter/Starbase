@@ -291,10 +291,8 @@ async fn folder_moves_folder_bin_failed_moves_and_concurrent_members() {
     assert_eq!(send(&app, &ip, "DELETE", &format!("/api/folders?path=%2B{id}%2FOld"), &ann, &[], vec![]).await.status, 200);
     assert_eq!(feed(&app, &id)[base..].to_vec(), vec!["moved_in|ann|||Box", "moved_out|ann|||Box", "binned|ann|||Old"]);
     // Two members leaving at the same moment: both lines stay, with different counters.
-    let (a, b) = tokio::join!(
-        post(&app, &ip, &format!("/api/drives/{id}/leave"), &bob, json!({})),
-        post(&app, &ip, &format!("/api/drives/{id}/leave"), &cy, json!({}))
-    );
+    let uri = format!("/api/drives/{id}/leave");
+    let (a, b) = tokio::join!(post(&app, &ip, &uri, &bob, json!({})), post(&app, &ip, &uri, &cy, json!({})));
     assert_eq!((a.status, b.status), (200, 200));
     let lines = drive_activity::read(&app.store, &id);
     let left: Vec<&str> = lines.iter().filter(|l| l["kind"] == "left").filter_map(|l| l["by"].as_str()).collect();
