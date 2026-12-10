@@ -1117,12 +1117,7 @@ pub fn actions(ui: &mut Ui, labels: &[&str]) -> Option<usize> {
     footer(ui, labels, &house_look(), true)
 }
 
-/// A dialog's buttons in another accent.
-pub fn actions_in(ui: &mut Ui, labels: &[&str], accent: Color32) -> Option<usize> {
-    footer(ui, labels, &look_in(accent), true)
-}
-
-/// `actions_in` with each button's own enabled state; also returns every button's rect.
+/// `actions` in another accent, with each button's own enabled state; also returns every button's rect.
 pub fn actions_each(ui: &mut Ui, labels: &[&str], accent: Color32, enabled: &[bool]) -> (Option<usize>, Vec<egui::Rect>) {
     let rs = ui::dialog_footer_each(ui, &look_in(accent), labels, enabled);
     let mut hit = None;
@@ -1135,7 +1130,7 @@ pub fn actions_each(ui: &mut Ui, labels: &[&str], accent: Color32, enabled: &[bo
     (hit, rs.iter().map(|r| r.rect).collect())
 }
 
-/// `actions_in` with a light accent: `ink` is the main button's text colour.
+/// `actions` in a light accent: `ink` is the main button's text colour.
 pub fn actions_on(ui: &mut Ui, labels: &[&str], accent: Color32, ink: Color32) -> Option<usize> {
     footer(ui, labels, &ui::Look { accent, on_accent: ink, ..look() }, true)
 }

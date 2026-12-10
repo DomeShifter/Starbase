@@ -76,9 +76,71 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
     let mut all = retired(store).ok_or_else(|| io::Error::other("retired.json can't be read"))?;
     // Never earlier than a time already there (a clock that went back must not shorten it).
     let at = now_ms().max(all.get(username).copied().unwrap_or(0));
+    // Q1: the drives this removal leaves with nobody in them fall to the server owner, who is told.
+    let before = all.clone();
     all.insert(username.to_string(), at);
-    let map: Map<String, Value> = all.into_iter().map(|(k, v)| (k, json!(v))).collect();
-    store.save_json(&retired_path(store), &Value::Object(map))
+    let map: Map<String, Value> = all.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
+    store.save_json(&retired_path(store), &Value::Object(map))?;
+    let owner = crate::sharing::server_owner(store);
+    if owner.is_empty() || owner == username {
+        return Ok(());
+    }
+    let mut told = Vec::new();
+    for (id, rec) in all_records(store) {
+        let was_in = members(&rec, &before, "").iter().any(|(u, _, _)| u == username);
+        if was_in && members(&rec, &all, "").is_empty() {
+            told.push(json!({ "drive": id, "name": rec["name"], "at": at }));
+        }
+    }
+    if !told.is_empty() {
+        // The handover itself needs no write (it is worked out from the record on every read),
+        // so a failed notice never leaves a drive half handed over: it is logged and skipped.
+        let mut prefs = crate::spaces::prefs(store, &owner);
+        let list = prefs.entry(NOTICES).or_insert_with(|| json!([]));
+        if let Some(a) = list.as_array_mut() {
+            a.extend(told);
+        }
+        if let Err(e) = crate::spaces::save_prefs(store, &owner, &prefs) {
+            eprintln!("shared drive: couldn't tell the server owner about drives handed to them: {e}");
+        }
+    }
+    Ok(())
+}
+
+/// The server owner's notes "this drive is yours now" (Q1), in the drives list until cleared.
+const NOTICES: &str = "drive_notices";
+
+fn notices(store: &Store, me: &str) -> Value {
+    // Only drives I'm still in: a drive I've since left or that was deleted is never named.
+    let ids: std::collections::HashSet<String> = mine(store, me).into_iter().map(|(id, _, _)| id).collect();
+    let list: Vec<Value> = crate::spaces::prefs(store, me)
+        .get(NOTICES)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|n| n["drive"].as_str().is_some_and(|i| ids.contains(i)))
+        .cloned()
+        .collect();
+    Value::Array(list)
+}
+
+fn clear_notices(store: &Store, me: &str) -> io::Result<()> {
+    let mut prefs = crate::spaces::prefs(store, me);
+    if prefs.remove(NOTICES).is_some() {
+        crate::spaces::save_prefs(store, me, &prefs)?;
+    }
+    Ok(())
+}
+
+/// Every available drive record (id, record), whoever is in it.
+fn all_records(store: &Store) -> Vec<(String, Value)> {
+    let Ok(dir) = fs::read_dir(&store.root) else { return Vec::new() };
+    dir.flatten()
+        .filter_map(|e| {
+            let id = e.file_name().to_str()?.strip_prefix('+')?.to_string();
+            Some((id.clone(), load(store, &id)?))
+        })
+        .collect()
 }
 
 /// The drive's own name (card 303 S2, the place route), None for a drive that isn't there.
@@ -186,7 +248,7 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], body: &[u8])
             let mut all: Vec<Value> = mine(store, me).iter().map(|(id, rec, r)| summary(id, rec, *r, &retired, &owner)).collect();
             let key = |v: &Value| (v["name"].as_str().unwrap_or("").to_lowercase(), v["id"].as_str().unwrap_or("").to_string());
             all.sort_by_key(key);
-            send_json(&json!({ "drives": all }), 200)
+            send_json(&json!({ "drives": all, "notices": notices(store, me) }), 200)
         }
         ("POST", 1) => create(store, me, &b, &retired),
         ("GET", 2) => {
@@ -198,6 +260,12 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], body: &[u8])
             }
         }
         ("PUT", 3) if p[2] == "members" => set_members(store, me, &p[1], &b, &retired),
+        ("POST", 3) if p[2] == "leave" => leave(store, me, &p[1], &b, &retired),
+        ("DELETE", 2) if p[1] == "notices" => match clear_notices(store, me) {
+            Ok(()) => send_json(&json!({ "ok": true }), 200),
+            Err(e) => error(500, &e.to_string()),
+        },
+        ("DELETE", 2) => delete_drive(store, me, &p[1], &b, &retired),
         _ => not_available(),
     }
 }
@@ -298,4 +366,199 @@ fn set_members(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<S
         // I took myself off: the drive is no longer mine to see.
         None => send_json(&json!({ "ok": true }), 200),
     }
+}
+
+// ------------------------------------------------------------ slice 3: leave, delete, tombstones
+
+/// Prefix of a deleted drive's folder: `.deleted-drive-<id>-<seconds>` (v2), kept 30 days.
+pub(crate) const DELETED_PREFIX: &str = ".deleted-drive-";
+const UNREACHABLE: &str = "That shared drive's folder can't be reached right now, so nothing was changed. Try again later.";
+const BUSY: &str = "Something is being uploaded or moved into this shared drive. Try again when it has finished.";
+
+/// Whether a drive holds anything (D4, T9). The ONE place that decides "empty".
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Emptiness {
+    Empty,
+    /// Any entry besides `.drive.json` and an empty `.bin`, hidden ones included.
+    HasFiles,
+    /// An unfinished upload or an open transfer names the drive.
+    Busy,
+    /// `+<id>` or its `.bin` couldn't be read (or isn't a plain folder): never "empty".
+    Unreachable,
+}
+
+pub(crate) fn emptiness(store: &Store, id: &str) -> Emptiness {
+    let space = format!("+{id}");
+    if !store.plain_space(&space) {
+        return Emptiness::Unreachable;
+    }
+    let dir = store.full(&space);
+    let Ok(rd) = fs::read_dir(&dir) else { return Emptiness::Unreachable };
+    let mut files = false;
+    for e in rd {
+        let Ok(e) = e else { return Emptiness::Unreachable };
+        let name = e.file_name();
+        if name == RECORD {
+            continue;
+        }
+        if name == ".bin" {
+            let bin = dir.join(".bin");
+            if !fs::symlink_metadata(&bin).is_ok_and(|m| m.is_dir()) {
+                return Emptiness::Unreachable;
+            }
+            match fs::read_dir(&bin) {
+                Ok(mut b) => files |= b.next().is_some(),
+                Err(_) => return Emptiness::Unreachable,
+            }
+            continue;
+        }
+        files = true;
+    }
+    if store.uploads_into(&space) || store.transfers_touch(&space) {
+        return Emptiness::Busy;
+    }
+    if files { Emptiness::HasFiles } else { Emptiness::Empty }
+}
+
+fn confirm_delete(msg: &str) -> Response<Body> {
+    send_json(&json!({ "error": msg, "confirm": "delete" }), 409)
+}
+
+/// `POST api/drives/<id>/leave` `{confirm?: "delete"}` (D4). Any member may leave; the last
+/// Manager only once the drive is empty, and then leaving deletes it (after the confirm).
+fn leave(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<String, i64>) -> Response<Body> {
+    let Some(mut rec) = load(store, id) else { return not_available() };
+    let owner = crate::sharing::server_owner(store);
+    let list = members(&rec, retired, &owner);
+    let Some(my_role) = list.iter().find(|(u, _, _)| u == me).map(|(_, r, _)| *r) else { return not_available() };
+    let last_manager = my_role == Role::Manager && !list.iter().any(|(u, r, _)| u != me && *r == Role::Manager);
+    match emptiness(store, id) {
+        Emptiness::Unreachable => return error(503, UNREACHABLE),
+        Emptiness::Busy => return error(409, BUSY),
+        Emptiness::HasFiles if last_manager => {
+            return error(409, "You're the only Manager and the drive still holds files. Make someone else a Manager first.");
+        }
+        Emptiness::Empty if last_manager => {
+            if b["confirm"] != "delete" {
+                return confirm_delete("You're the last Manager. Leaving deletes this empty shared drive.");
+            }
+            return delete_now(store, id);
+        }
+        _ => {}
+    }
+    rec["members"] = list.iter().filter(|(u, _, _)| u != me).map(|(u, r, s)| json!({ "u": u, "role": r.name(), "since": s })).collect();
+    rec["version"] = json!(rec["version"].as_u64().unwrap_or(0) + 1);
+    if let Err(e) = store.save_json(&record_path(store, id), &rec) {
+        eprintln!("shared drive: can't write the record for {id}: {e}");
+        return error(500, "You couldn't be taken out of the drive. Please try again.");
+    }
+    crate::sharing::bump_access_gen(&store.root);
+    send_json(&json!({ "ok": true, "left": true }), 200)
+}
+
+/// `DELETE api/drives/<id>` `{confirm: "delete"}`: Manager only, empty drives only (Q2).
+fn delete_drive(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<String, i64>) -> Response<Body> {
+    let Some(rec) = load(store, id) else { return not_available() };
+    match role_in(&rec, retired, &crate::sharing::server_owner(store), me) {
+        None => return not_available(),
+        Some(Role::Manager) => {}
+        Some(_) => return error(403, "Only a Manager can delete this shared drive."),
+    }
+    match emptiness(store, id) {
+        Emptiness::Unreachable => error(503, UNREACHABLE),
+        Emptiness::Busy => error(409, BUSY),
+        Emptiness::HasFiles => error(409, "Only an empty shared drive can be deleted. Move or bin its files and empty its Bin first."),
+        Emptiness::Empty if b["confirm"] != "delete" => confirm_delete("Delete this empty shared drive? Its members lose it."),
+        Emptiness::Empty => delete_now(store, id),
+    }
+}
+
+/// The delete itself, under the store lock: one rename to a hidden tombstone (kept 30 days, then
+/// purged), then the drive's Bin records are dropped. A crash between is finished by
+/// [`finish_deletes`] on the next start or purge run.
+fn delete_now(store: &Store, id: &str) -> Response<Body> {
+    let secs = crate::store::now() as i64;
+    let from = store.full(&format!("+{id}"));
+    let to = store.root.join(format!("{DELETED_PREFIX}{id}-{secs}"));
+    if let Err(e) = fs::rename(&from, &to) {
+        eprintln!("shared drive: can't set {id} aside: {e}");
+        return error(500, "The shared drive couldn't be deleted. Please try again.");
+    }
+    crate::store::sync_dir(&store.root);
+    crate::sharing::bump_access_gen(&store.root);
+    #[cfg(test)]
+    if CRASH_AFTER_RENAME.lock().unwrap_or_else(|e| e.into_inner()).contains(&store.root) {
+        return error(500, "test crash");
+    }
+    finish_deletes(store);
+    send_json(&json!({ "ok": true, "deleted": true }), 200)
+}
+
+/// Tests: stores whose next delete stops right after its rename, as a crash would.
+#[cfg(test)]
+pub(crate) static CRASH_AFTER_RENAME: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Deleted drives' ids (from their tombstone names) with the time in the name.
+fn tombstones(store: &Store) -> Vec<(String, i64, PathBuf)> {
+    let Ok(dir) = fs::read_dir(&store.root) else { return Vec::new() };
+    dir.flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_string();
+            let (id, secs) = name.strip_prefix(DELETED_PREFIX)?.rsplit_once('-')?;
+            (id_ok(id)).then_some(())?;
+            Some((id.to_string(), secs.parse().ok()?, e.path()))
+        })
+        .collect()
+}
+
+/// Finishes deletes a crash cut short: the Bin records of a deleted drive go. Caller holds the
+/// store lock (startup runs before serving).
+pub(crate) fn finish_deletes(store: &Store) -> usize {
+    let gone: Vec<String> = tombstones(store)
+        .into_iter()
+        .filter(|(id, _, _)| fs::symlink_metadata(store.full(&format!("+{id}"))).is_err())
+        .map(|(id, _, _)| format!("+{id}/"))
+        .collect();
+    if gone.is_empty() {
+        return 0;
+    }
+    let path = store.meta().join("bin.json");
+    let mut bins = store.load_json(&path);
+    let before = bins.len();
+    bins.retain(|k, _| !gone.iter().any(|g| k.starts_with(g.as_str())));
+    let n = before - bins.len();
+    if n > 0
+        && let Err(e) = store.save_json(&path, &Value::Object(bins))
+    {
+        eprintln!("shared drive: can't tidy the Bin records of deleted drives: {e}");
+        return 0;
+    }
+    n
+}
+
+/// The hourly clean-up (after its clock guard passed): tombstones older than 30 days by the time
+/// in their NAME (never mtime) are removed. A name dated before `EARLIEST` (a clock at 1970) is
+/// never removed by this; it is reported instead.
+pub(crate) fn purge_deleted(store: &Store, now_s: i64) -> Vec<(String, String)> {
+    let mut failed = Vec::new();
+    for (id, secs, path) in tombstones(store) {
+        if secs < crate::store::purge::EARLIEST {
+            failed.push((format!("deleted drive {id}"), "dated before the clock could be right; kept".into()));
+            continue;
+        }
+        if secs > now_s - crate::store::BIN_DAYS * 86400 {
+            continue;
+        }
+        // A link in its place is removed as a link, never followed (remove_dir_all doesn't follow links).
+        let r = match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_dir() => fs::remove_dir_all(&path),
+            Ok(_) => fs::remove_file(&path),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = r {
+            failed.push((format!("deleted drive {id}"), e.to_string()));
+        }
+    }
+    failed
 }

@@ -946,7 +946,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Flushes a folder's entries (a rename) to disk. Best effort: some network shares refuse to
 /// flush a folder; that is logged once and the write goes on.
-fn sync_dir(dir: &Path) {
+pub(crate) fn sync_dir(dir: &Path) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     event("sync dir");
     if let Err(e) = fs::File::open(dir).and_then(|d| d.sync_all())
@@ -3160,8 +3160,7 @@ impl Store {
         // the space does anything; someone else (a co-editor who deleted there) only sees and
         // puts back their own deletes, while they still have Edit (store/binroles.rs).
         let who = qs(q, "who").unwrap_or("");
-        let foreign = self.spaces && !who.is_empty() && space != who;
-        let access = foreign.then(|| self.bin_access(who));
+        let binroles::BinWho { foreign, access, may_forget, drive } = self.bin_who(&space, who)?;
         let mut bins = self.load_json(&self.bin_index_path());
         let now_s = now() as i64;
         let listing = listed.unwrap_or_else(|| self.list_space_bins(&space));
@@ -3187,7 +3186,13 @@ impl Store {
                 binroles::Mine::No => Err(Bad::new(404, "That isn't in the Bin any more.")),
             }
         };
-        let owner_only = || Bad::new(403, "Only its owner can delete things there for good.");
+        let owner_only = || {
+            if drive {
+                Bad::new(403, "Only a Manager can delete things in this drive's Bin for good.")
+            } else {
+                Bad::new(403, "Only its owner can delete things there for good.")
+            }
+        };
         match (sub.as_slice(), method) {
             ([], "GET") => {
                 let rows = self.bin_rows(&space, who, q, &bins, &where_, access.as_ref());
@@ -3230,7 +3235,7 @@ impl Store {
                 if !matches!(op, "restore" | "forget") {
                     return Err(Bad::new(400, "op must be restore or forget"));
                 }
-                if op == "forget" && foreign {
+                if op == "forget" && !may_forget {
                     return Err(owner_only());
                 }
                 let mut results = Vec::new();
@@ -3271,7 +3276,7 @@ impl Store {
                 ok(json!({ "results": results }))
             }
             ([], "DELETE") => {
-                if foreign {
+                if !may_forget {
                     return Err(owner_only());
                 }
                 let names: Vec<String> = match qs(q, "name") {
