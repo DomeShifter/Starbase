@@ -495,6 +495,9 @@ mod tests {
         take_requests();
         apply(&h.ctx, Reply::List(files()));
         h.run();
+        assert!(h.query_by_label("Loading folders\u{2026}").is_none(), "STILL LOADING");
+        assert!(h.query_by_label("No folders in here.").is_none(), "EMPTY LIST");
+        assert!(h.query_by_label("Home").is_some(), "NO HOME LABEL");
         press(&mut h, target(&t, "sheets:move:row:Home").center());
         h.run();
         press(&mut h, target(&t, "sheets:move:main").center());
