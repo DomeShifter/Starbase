@@ -71,6 +71,8 @@ mod driver;
 mod folderwatch_tests;
 #[cfg(test)]
 mod new_folder_tests;
+#[cfg(test)]
+mod cut_menu_tests;
 mod panel;
 #[cfg(test)]
 mod reconnect_tests;
