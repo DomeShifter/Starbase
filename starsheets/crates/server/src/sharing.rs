@@ -337,7 +337,8 @@ pub fn move_preview(store: &Store, roots: &[String], members: &[String], leaving
     let (index, findex) = (store.index(), store.folder_index());
     let folder_id: HashMap<&str, &str> = findex.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
     // Server folders and the accounts they are given to (read once; a missing table names nobody extra).
-    let given: HashMap<String, Vec<String>> = crate::mounts::server_folders(store).into_iter().filter(|f| f.given).map(|f| (f.path, f.accounts)).collect();
+    let given: HashMap<String, Vec<String>> =
+        crate::mounts::server_folders(store).into_iter().filter(|f| f.given).map(|f| (f.path, f.accounts)).collect();
     for root in roots {
         let root_folder = folder_id.contains_key(root.as_str());
         let mut through = std::collections::HashSet::new();

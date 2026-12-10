@@ -85,6 +85,16 @@ pub(super) fn parse_drives(v: &Json) -> Vec<DriveInfo> {
         .collect()
 }
 
+/// "Ada added you to the shared drive Family" (`api/drives` "notices", card 303 S7b):
+/// (drive id, drive name, who added me).
+pub(super) fn parse_notice(v: &Json) -> Option<(String, String, String)> {
+    let n = v["notices"].as_array()?.iter().find(|n| n["kind"] == "added")?;
+    Some((n["drive"].as_str()?.to_string(), n["name"].as_str()?.to_string(), n["by"].as_str().unwrap_or("").to_string()))
+}
+
+/// The owner name of the "added you" toast (house::toast_two).
+pub(super) const NOTICE_OWNER: &str = "drive-notice";
+
 /// "1 member" / "4 members".
 pub(super) fn members_words(n: u64) -> String {
     if n == 1 { "1 member".into() } else { format!("{n} members") }
@@ -96,10 +106,38 @@ impl Home {
             return;
         }
         call_any(&self.store, &self.inbox, ctx, Method::Get, "api/drives".into(), None, |r| match r {
-            Ok(b) => Reply::Drives(Some(parse_drives(&serde_json::from_slice(&b).unwrap_or_default()))),
+            Ok(b) => {
+                let v: Json = serde_json::from_slice(&b).unwrap_or_default();
+                Reply::Drives(Some(parse_drives(&v)), parse_notice(&v))
+            }
             // A server without shared drives (or one that can't answer) shows no section.
-            Err(_) => Reply::Drives(None),
+            Err(_) => Reply::Drives(None, None),
         });
+    }
+
+    /// A new "added you" notice: shown once this visit as a toast with Open and Dismiss. The
+    /// notice stays on the server until one of them is clicked.
+    pub(super) fn drive_notice_arrived(&mut self, ctx: &egui::Context, n: Option<(String, String, String)>) {
+        let Some((id, name, by)) = n else { return };
+        if !self.drive_notice_seen.insert(id.clone()) {
+            return;
+        }
+        let who = if by.is_empty() { "Someone".to_string() } else { self.person(&by) };
+        crate::house::toast_two(ctx, NOTICE_OWNER, &format!("{who} added you to the shared drive {name}"), "Open", "Dismiss");
+        self.drive_notice = Some((id, name));
+    }
+
+    /// Open goes to the drive; Open and Dismiss both clear the notices on the server.
+    pub(super) fn drive_notice_ui(&mut self, ctx: &egui::Context) {
+        let open = crate::house::toast_first(ctx, NOTICE_OWNER);
+        if !open && !crate::house::toast_second(ctx, NOTICE_OWNER) {
+            return;
+        }
+        let Some((id, _)) = self.drive_notice.take() else { return };
+        call_any(&self.store, &self.inbox, ctx, Method::Delete, "api/drives/notices".into(), None, |_| Reply::None);
+        if open {
+            self.navigate(View::Drive(id.clone(), format!("+{id}")));
+        }
     }
 
     pub(super) fn drive_info(&self, id: &str) -> Option<&DriveInfo> {
@@ -345,6 +383,7 @@ impl Home {
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
             "move_in": self.drive_move_state(),
+            "notice": self.drive_notice.as_ref().map(|(id, name)| serde_json::json!({ "drive": id, "name": name })),
             // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
             "ask": self.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
             "members_open": self.drive_members.as_ref().map(|m| m.id.clone()),
