@@ -233,3 +233,109 @@ fn the_feed_keeps_500_lines_and_a_year_and_cuts_names_on_a_character() {
     assert_eq!(drive_activity::clean_item(&format!("\u{200B}{long}")).chars().count(), 120);
     assert_eq!(drive_activity::clean_item("a\u{202E}b\u{2066}c"), "abc");
 }
+
+// ---- Part B1b: `GET api/drives/<id>/activity` (members only, from my join on, paged).
+
+async fn named(app: &Shared, ip: &str, boss: &str, user: &str, name: &str) -> String {
+    let made = post(app, ip, "/api/users", boss, json!({"username": user, "name": name, "password": format!("{user}password1")})).await;
+    assert_eq!(made.status, 200, "make {user}: {}", made.json);
+    cookie_of(&post(app, ip, "/api/login", "", json!({"username": user, "password": format!("{user}password1")})).await)
+}
+
+/// A team drive: Ann (Manager) made it, then (a few ms later) added Bob as Viewer and Cy as Editor.
+async fn team() -> (Shared, String, String, String, String, String, String) {
+    let (app, ip, boss) = owned().await;
+    let ann = named(&app, &ip, &boss, "ann", "Ann Smith").await;
+    let bob = named(&app, &ip, &boss, "bob", "Bob Jones").await;
+    let cy = named(&app, &ip, &boss, "cy", "Cy Day").await;
+    let id = create(&app, &ip, &ann, "Team").await;
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"], ["cy", "editor"]])).await, 200);
+    (app, ip, boss, ann, bob, cy, id)
+}
+
+fn kinds(reply: &Value) -> Vec<String> {
+    reply["activity"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| format!("{}|{}|{}", l["kind"].as_str().unwrap(), l["name"].as_str().unwrap(), l["who_name"].as_str().unwrap_or("")))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_viewer_reads_the_activity_newest_first_with_display_names() {
+    let (app, ip, _boss, ann, bob, _cy, id) = team().await;
+    let r = get(&app, &ip, &format!("/api/drives/{id}/activity"), &bob).await;
+    assert_eq!(r.status, 200, "a Viewer reads it: {}", r.json);
+    assert_eq!(kinds(&r.json), vec!["added|Ann Smith|Cy Day", "added|Ann Smith|Bob Jones"]);
+    assert_eq!(r.json["activity"][0]["by"], json!("ann"));
+    assert_eq!(r.json["activity"][0]["role"], json!("editor"));
+    assert_eq!(r.json["more"], json!(false));
+    let mine = get(&app, &ip, &format!("/api/drives/{id}/activity"), &ann).await;
+    assert_eq!(mine.status, 200);
+    assert_eq!(kinds(&mine.json).last().map(String::as_str), Some("created|Ann Smith|"), "the maker sees the drive made");
+}
+
+#[tokio::test]
+async fn non_members_removed_members_and_the_owner_get_the_drive_404() {
+    let (app, ip, boss, ann, _bob, cy, id) = team().await;
+    let dan = named(&app, &ip, &boss, "dan", "Dan").await;
+    let unknown = get(&app, &ip, "/api/drives/abcdef0123/activity", &dan).await;
+    assert_eq!(unknown.status, 404);
+    for (who, what) in [(&dan, "a non-member"), (&boss, "the server owner who isn't a member")] {
+        let r = get(&app, &ip, &format!("/api/drives/{id}/activity"), who).await;
+        assert_eq!((r.status, &r.bytes), (404, &unknown.bytes), "{what} gets the unknown drive's answer");
+    }
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}/activity"), &cy).await.status, 200, "a member reads it");
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"]])).await, 200);
+    let r = get(&app, &ip, &format!("/api/drives/{id}/activity"), &cy).await;
+    assert_eq!((r.status, &r.bytes), (404, &unknown.bytes), "a removed member gets the unknown drive's answer");
+}
+
+#[tokio::test]
+async fn history_starts_at_my_own_join() {
+    let (app, ip, _boss, ann, bob, _cy, id) = team().await;
+    // Before Bob joined: a line he must never see, however it got there.
+    let rec: Value = serde_json::from_slice(&std::fs::read(app.store.full(&format!("+{id}/.drive.json"))).unwrap()).unwrap();
+    let since = rec["members"].as_array().unwrap().iter().find(|m| m["u"] == "bob").unwrap()["since"].as_i64().unwrap();
+    drive_activity::note_at(&app.store, &id, since - 1, json!({"by": "ann", "kind": "renamed", "item": "Old.csv", "item2": "Secret.csv"}));
+    let r = get(&app, &ip, &format!("/api/drives/{id}/activity"), &bob).await;
+    assert_eq!(kinds(&r.json), vec!["added|Ann Smith|Cy Day", "added|Ann Smith|Bob Jones"], "nothing from before Bob joined");
+    assert!(!String::from_utf8_lossy(&r.bytes).contains("Secret"));
+    let all = get(&app, &ip, &format!("/api/drives/{id}/activity"), &ann).await;
+    assert_eq!(all.json["activity"].as_array().unwrap().len(), 4, "Ann joined first and sees all four");
+}
+
+#[tokio::test]
+async fn the_activity_comes_in_pages_of_50_by_line_number() {
+    let (app, ip, _boss, ann, _bob, _cy, id) = team().await;
+    // 60 lines in one millisecond: pages go by `n`, never by time.
+    let now = drives::now_ms();
+    for _ in 0..60 {
+        drive_activity::note_at(&app.store, &id, now, json!({"by": "ann", "kind": "binned", "item": "Plan.csv"}));
+    }
+    let first = get(&app, &ip, &format!("/api/drives/{id}/activity"), &ann).await;
+    let ns = |r: &Got| r.json["activity"].as_array().unwrap().iter().map(|l| l["n"].as_u64().unwrap()).collect::<Vec<u64>>();
+    assert_eq!(ns(&first), (14..=63).rev().collect::<Vec<u64>>(), "the newest 50");
+    assert_eq!(first.json["more"], json!(true));
+    let next = get(&app, &ip, &format!("/api/drives/{id}/activity?before=14"), &ann).await;
+    assert_eq!(ns(&next), (1..=13).rev().collect::<Vec<u64>>(), "the rest, none twice");
+    assert_eq!(next.json["more"], json!(false));
+    assert_eq!(get(&app, &ip, &format!("/api/drives/{id}/activity?before=x"), &ann).await.status, 400, "a bad place is refused");
+}
+
+#[tokio::test]
+async fn no_path_and_no_former_members_display_name() {
+    let (app, ip, _boss, ann, bob, _cy, id) = team().await;
+    // A line holding a path (never written so, but never shown so either) and an unknown kind.
+    drive_activity::note_at(&app.store, &id, drives::now_ms(), json!({"by": "ann", "kind": "binned", "item": "ann/Private/Plan.csv"}));
+    drive_activity::note_at(&app.store, &id, drives::now_ms(), json!({"by": "ann", "kind": "edited", "item": "Plan.csv"}));
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"]])).await, 200);
+    let r = get(&app, &ip, &format!("/api/drives/{id}/activity"), &bob).await;
+    assert_eq!(r.status, 200);
+    let text = String::from_utf8_lossy(&r.bytes).to_string();
+    assert_eq!(kinds(&r.json)[0], "removed|Ann Smith|cy", "a former member stays their username");
+    assert_eq!(r.json["activity"][1]["item"], json!("Plan.csv"), "the name only, never its path");
+    assert!(!text.contains('/') && !text.contains("Cy Day") && !text.contains("edited"), "no path, no former member's name, no unknown kind: {text}");
+}
