@@ -142,8 +142,13 @@ pub(in crate::home) fn merge(base: &Board, mine: &Board, theirs: &Board) -> Merg
     // Card 148 step 2e: merge keeps binned cards. Theirs are already in `out`; mine that they
     // haven't got are added, unless they changed that card meanwhile (it is still on the board,
     // as with a delete). A card back on the board (someone edited it after it was binned) leaves the Bin.
+    // Review round 3 (2g): a Bin row the server deleted for good (its `gone` list), or one base
+    // had and theirs dropped (deleted forever or purged), is never put back.
+    let gone: Vec<u64> = theirs.extra.get("gone").map(crate::home::kanban_bin::gone_ids).unwrap_or_default();
     for card in &mine.bin {
-        if find(&out, card).is_none() && !out.bin.iter().any(|b| same_id(b, card)) {
+        let forgotten = card.uid != 0 && gone.contains(&card.uid);
+        let dropped = base.bin.iter().any(|b| same_id(b, card) && b.binned == card.binned) && !theirs.bin.iter().any(|b| same_id(b, card));
+        if !forgotten && !dropped && find(&out, card).is_none() && !out.bin.iter().any(|b| same_id(b, card)) {
             out.bin.push(card.clone());
         }
     }
@@ -418,5 +423,25 @@ mod tests {
         let m = merge(&base, &mine, &theirs);
         assert_eq!(m.board.columns[0].name, "Renamed");
         assert_eq!(titles(&m.board), [vec!["t"], vec!["n"]]);
+    }
+
+    /// Review round 3 (2g), sequence (a): a stale tab deletes X after the owner deleted X forever
+    /// elsewhere (X in theirs' `gone`); the merge never puts X back in this tab's Bin. A Bin row
+    /// base had and theirs dropped (deleted forever, or purged) stays out too.
+    #[test]
+    fn merge_never_puts_back_a_bin_row_deleted_forever() {
+        let base = board(&[&[card(9, "X"), card(1, "a")]]);
+        let mut mine = board(&[&[card(1, "a")]]);
+        mine.bin.push(card(9, "X"));
+        let mut theirs = board(&[&[card(1, "a")]]);
+        theirs.extra.insert("gone".into(), serde_json::json!(["u9"]));
+        let m = merge(&base, &mine, &theirs);
+        assert!(m.board.bin.iter().all(|c| c.uid != 9), "a card deleted forever elsewhere must not come back into the Bin");
+
+        let mut base = board(&[&[card(1, "a")]]);
+        base.bin.push(Card { binned: Some("2026-11-01T00:00:00Z".into()), ..card(0, "old") });
+        let mine = base.clone();
+        let theirs = board(&[&[card(1, "a")]]);
+        assert!(merge(&base, &mine, &theirs).board.bin.is_empty(), "a Bin row theirs dropped is not put back");
     }
 }
