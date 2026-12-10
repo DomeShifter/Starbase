@@ -383,7 +383,7 @@ pub(super) struct DriveAsk {
 }
 
 impl DriveAsk {
-    fn new(d: &DriveInfo, step: Step) -> Self {
+    pub(super) fn new(d: &DriveInfo, step: Step) -> Self {
         DriveAsk { id: d.id.clone(), name: d.name.clone(), step, members: d.members, confirm: false, refused: None, waiting: step == Step::Delete }
     }
 }
