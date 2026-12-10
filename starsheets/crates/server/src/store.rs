@@ -2845,9 +2845,12 @@ impl Store {
                     return self.job_on_claim(false, &path, &join(&folder, &name), q);
                 }
                 with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&folder).join(&name), false)?;
-                index.insert(fid.to_string(), join(&folder, &name));
+                let new = join(&folder, &name);
+                index.insert(fid.to_string(), new.clone());
                 self.save_index(index)?;
-                crate::photos::file_moved(self, &path, &join(&folder, &name));
+                crate::photos::file_moved(self, &path, &new);
+                // Card 303 S2 (I2): landed, so sharing ends now if it crossed into or out of a drive.
+                crate::sharing::after_move_landed(self, &path, &new)?;
                 ok(json!({"name": name, "id": fid}))
             }
             (["copy"], "POST") => {
@@ -3038,6 +3041,7 @@ impl Store {
                 }
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
+                crate::sharing::after_move_landed(self, &path, &new)?;
                 ok(json!({"path": new, "id": fid}))
             }
             _ => Err(Bad::new(404, "not found")),
