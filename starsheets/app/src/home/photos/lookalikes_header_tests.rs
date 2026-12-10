@@ -9,13 +9,13 @@ use serde_json::Value as Json;
 
 const SCENE_A: &str = include_str!("lookalikes_header_scene_a.json");
 
-fn reply(edit: impl FnOnce(&mut Json)) -> Json {
+pub(super) fn reply(edit: impl FnOnce(&mut Json)) -> Json {
     let mut groups: Json = serde_json::from_str(SCENE_A).unwrap();
     edit(&mut groups[0]);
     serde_json::json!({"enabled": true, "ai_tags": "on", "offset": 0, "total": 1, "free": 4350, "groups": groups})
 }
 
-fn page(r: &Json) -> egui_kittest::Harness<'static, PhotoMode> {
+pub(super) fn page(r: &Json) -> egui_kittest::Harness<'static, PhotoMode> {
     let mut p = base(1);
     p.dups.look.take(ALL, r);
     let mut h = harness(p);
@@ -29,7 +29,7 @@ fn looks(r: &Json) -> super::super::lookalikes::Looks {
     l
 }
 
-fn counts(g: &mut Json, versions: u64, files: u64, keep: u64, bin: u64, lost: Json) {
+pub(super) fn counts(g: &mut Json, versions: u64, files: u64, keep: u64, bin: u64, lost: Json) {
     g["versions_n"] = versions.into();
     g["files_n"] = files.into();
     g["keep_n"] = keep.into();
