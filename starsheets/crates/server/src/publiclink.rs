@@ -69,12 +69,23 @@ pub fn dates(store: &Store) -> std::collections::HashMap<String, (Option<f64>, S
         .collect()
 }
 
+/// The ids of the files at or under any of `roots` (what `forget_within` ends the links of).
+fn file_ids_within(store: &Store, roots: &[String]) -> std::collections::HashSet<String> {
+    store.index().iter().filter(|(_, p)| roots.iter().any(|r| crate::mounts::within(p, r))).map(|(id, _)| id.clone()).collect()
+}
+
+/// The files at or under any of `roots` that have a public link: read-only, for the move
+/// warning (card 303 S6), from the same list `forget_within` ends.
+pub fn file_ids_with_link(store: &Store, roots: &[String]) -> std::collections::HashSet<String> {
+    let ids = file_ids_within(store, roots);
+    load(store).values().filter_map(|v| v["file"].as_str()).filter(|f| ids.contains(*f)).map(str::to_string).collect()
+}
+
 /// Removes every public link to a file under `root` (card 246: a linked folder taken from its
 /// owner). Removed, not just paused: a folder linked at the same place later must never be
 /// opened through an old address.
 pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
-    let ids: std::collections::HashSet<String> =
-        store.index().iter().filter(|(_, p)| crate::mounts::within(p, root)).map(|(id, _)| id.clone()).collect();
+    let ids = file_ids_within(store, std::slice::from_ref(&root.to_string()));
     let mut all = load(store);
     let before = all.len();
     all.retain(|_, v| v["file"].as_str().is_none_or(|f| !ids.contains(f)));

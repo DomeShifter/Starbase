@@ -288,9 +288,7 @@ pub fn hand_over_notebooks(store: &Store, from: &str, to: &str, moved: &HashMap<
 /// Ends every share of a file or folder inside `root` (card 246: a linked folder taken from its
 /// owner), so nothing reaches it through an old share again.
 pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
-    let inside = |p: &String| crate::mounts::within(p, root);
-    let files: std::collections::HashSet<String> = store.index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
-    let folders: std::collections::HashSet<String> = store.folder_index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
+    let (files, folders) = ids_within(store, root);
     let mut all = load(store);
     let mut changed = false;
     for (group, ids) in [("files", &files), ("folders", &folders)] {
@@ -306,6 +304,61 @@ pub fn forget_within(store: &Store, root: &str) -> std::io::Result<()> {
     bump_access_gen(&store.root);
     crate::listcache::changed();
     saved
+}
+
+/// The ids of every file and folder at or under `root`: what `forget_within` clears the sharing
+/// of, and so what `move_preview` reads (card 303 S6: the warning shows what the move ends, from
+/// the same lists).
+fn ids_within(store: &Store, root: &str) -> (std::collections::HashSet<String>, std::collections::HashSet<String>) {
+    let inside = |p: &String| crate::mounts::within(p, root);
+    let files = store.index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
+    let folders = store.folder_index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
+    (files, folders)
+}
+
+/// What a move ending in `after_move_landed` takes away from people outside a drive (card 303
+/// S6): read-only, no change made. For every file or folder at or under any of `roots`: the
+/// people it is named-shared with (not its owner, not `members` of the drive it goes into, who
+/// keep access through the drive) and any link (signed-in or public). `(loses, kept)`:
+/// `loses` rows are `{person, name, path, folder}` or `{link: "signed-in"|"public", path, folder}`;
+/// `kept` the names of members who had it shared and keep access.
+pub fn move_preview(store: &Store, roots: &[String], members: &[String]) -> (Vec<Value>, Vec<String>) {
+    let all = load(store);
+    let names: HashMap<String, String> = auth::users(store).into_iter().map(|u| (u.username, u.name)).collect();
+    let name_of = |u: &str| names.get(u).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| u.to_string());
+    let (mut loses, mut kept) = (Vec::new(), Vec::new());
+    let links = crate::publiclink::file_ids_with_link(store, roots);
+    let mut seen = std::collections::HashSet::new();
+    for root in roots {
+        let (files, folders) = ids_within(store, root);
+        let (index, findex) = (store.index(), store.folder_index());
+        for (group, ids, paths, folder) in [("files", &files, &index, false), ("folders", &folders, &findex, true)] {
+            for id in ids {
+                let Some(path) = paths.get(id) else { continue };
+                if !seen.insert((folder, id.clone())) {
+                    continue;
+                }
+                let share = all.get(group).and_then(|g| g.get(id)).map(parse).unwrap_or_default();
+                let owner = owner_of(store, path);
+                for (u, _) in share.people.iter().filter(|(u, _)| *u != owner) {
+                    if members.contains(u) {
+                        if !kept.contains(&name_of(u)) {
+                            kept.push(name_of(u));
+                        }
+                    } else {
+                        loses.push(json!({ "person": u, "name": name_of(u), "path": path, "folder": folder }));
+                    }
+                }
+                if share.link != Role::None {
+                    loses.push(json!({ "link": "signed-in", "path": path, "folder": folder }));
+                }
+                if !folder && links.contains(id) {
+                    loses.push(json!({ "link": "public", "path": path, "folder": false }));
+                }
+            }
+        }
+    }
+    (loses, kept)
 }
 
 /// The old per-file owner (from before everyone had a folder), for moving files home once.

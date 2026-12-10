@@ -1786,8 +1786,13 @@ impl Home {
         let t = &self.selected;
         let any_space = t.iter().any(|i| matches!(i, Item::Folder(f) if !f.contains('/') && self.accounts));
         let can_edit = actions::all_editable(t.iter().map(|i| self.role_of(i)));
+        // Every ticked item must be shareable: one in a drive (even with the drive list not loaded) turns Share off.
         let may_share = t.first().is_some_and(|i| self.may_share_item(i));
-        sel_rules_for(t.len(), self.accounts, any_space, can_edit, may_share)
+        let mut rules = sel_rules_for(t.len(), self.accounts, any_space, can_edit, may_share);
+        // Drive files are never shared one by one: no Share button at all when one is ticked.
+        let any_in_drive = t.iter().any(|i| self.item_in_drive(i));
+        rules.retain(|(a, _, _)| !(any_in_drive && matches!(a, SelAct::Share)));
+        rules
     }
 
     /// Runs a selection bar action on exactly the ticked items (the paths the menu uses).
