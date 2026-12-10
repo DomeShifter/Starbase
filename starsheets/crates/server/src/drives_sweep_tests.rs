@@ -351,7 +351,7 @@ fn every_body_id_read_is_counted() {
         ("photos/people_merge.rs", 3),
         ("photos/routes.rs", 2),
         ("photos/shared_albums.rs", 7),
-        ("publiclink.rs", 5),
+        ("publiclink.rs", 8), // +3 (303 S2): within/put_back read v["file"] of STORED link settings for the move record and Undo, never a request body
         ("store.rs", 1),
         ("store/batch.rs", 2),
         ("store/batch_move.rs", 3),
