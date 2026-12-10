@@ -7,9 +7,15 @@
 //! signed-in caller, `from` = where the card was on disk (a column name or "archive"); the
 //! browser's clock and names are never believed. A binned card stays exactly as stored; it leaves
 //! the Bin only when the save has the same card (same id and content) back on the board. Deleting for good is not a save (step 2f, owner only).
+//!
+//! Step 2f: one card's Bin ops ([`item_op`]: bin, restore, delete forever), 30 days in the Bin
+//! ([`purge_board`], hourly [`purge_boards`]), a `gone` list of cards deleted for good (a stale tab
+//! can't bin them again) and the number rule (a number once given is never given again).
 
 use serde_json::{Map, Value, json};
-use std::collections::{HashMap, HashSet};
+use sha2::{Digest, Sha256};
+use starsheets_sync::clash::{KANBAN_CARD_CHECKLIST, KANBAN_CARD_TEXT};
+use std::collections::HashMap;
 
 /// The fields of a binned card that only the server writes.
 const BIN_FIELDS: [&str; 4] = ["binned", "deleted_by", "deleted_by_id", "from"];
@@ -22,6 +28,10 @@ pub const MAX_BIN: usize = 5000;
 
 /// Why a board save was refused: the status and a plain reason.
 pub type Refused = (u16, &'static str);
+
+/// Tests: reading these boards fails (review T1), so the route's 503 arm is reached.
+#[cfg(test)]
+pub static FAIL_READ: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
 
 fn uid(card: &Value) -> u64 {
     card.get("uid").and_then(Value::as_u64).unwrap_or(0)
@@ -37,17 +47,14 @@ fn content(card: &Value) -> String {
 /// else can't be opened by the app, so it never goes into a Bin.
 fn is_card(card: &Value) -> bool {
     let Some(o) = card.as_object() else { return false };
-    let text = |k: &str| o.get(k).is_some_and(Value::is_string);
     let item = |i: &Value| i.as_array().is_some_and(|a| a.len() == 2 && a[0].is_boolean() && a[1].is_string());
     let number = o.get("number").is_none_or(|n| n.is_null() || n.is_u64());
     let id = o.get("uid").is_none_or(Value::is_u64);
-    text("title")
-        && text("description")
-        && text("label")
-        && text("due")
+    // Review N4: the required fields come from the list the app's `Card` is tested against.
+    KANBAN_CARD_TEXT.iter().all(|k| o.get(*k).is_some_and(Value::is_string))
         && number
         && id
-        && o.get("checklist").and_then(Value::as_array).is_some_and(|a| a.iter().all(item))
+        && o.get(KANBAN_CARD_CHECKLIST).and_then(Value::as_array).is_some_and(|a| a.iter().all(item))
 }
 
 /// Every card on the board (columns and archive) with where it sits: a column name or "archive".
@@ -65,12 +72,108 @@ fn on_board(board: &Value) -> Vec<(&Value, String)> {
     out
 }
 
-/// The key two boards match a card by: its id, or (boards from before ids) its content.
-fn key(card: &Value) -> (u64, String) {
-    match uid(card) {
-        0 => (0, content(card)),
-        n => (n, String::new()),
+fn number(card: &Value) -> Option<u64> {
+    card.get("number").and_then(Value::as_u64)
+}
+
+/// Cards found by the shared same-card rule (review L5: `starsheets_sync::clash::same_card`, the
+/// rule the app's merge uses): ids decide when both cards have one, otherwise number + content.
+#[derive(Default)]
+struct Cards {
+    by_uid: HashMap<u64, Vec<(String, String)>>,
+    by_nc: HashMap<(Option<u64>, String), String>,
+    zero: HashMap<(Option<u64>, String), String>,
+}
+
+impl Cards {
+    fn of<'a>(cards: impl IntoIterator<Item = (&'a Value, String)>) -> Self {
+        let mut out = Self::default();
+        for (card, place) in cards {
+            out.add(card, place);
+        }
+        out
     }
+
+    fn add(&mut self, card: &Value, place: String) {
+        let (n, c) = (number(card), content(card));
+        match uid(card) {
+            0 => {
+                self.zero.entry((n, c.clone())).or_insert(place.clone());
+            }
+            u => self.by_uid.entry(u).or_default().push((c.clone(), place.clone())),
+        }
+        self.by_nc.entry((n, c)).or_insert(place);
+    }
+
+    /// Where the same card sits; `exact` also needs the same content when the ids decide (review M4).
+    fn find(&self, card: &Value, exact: bool) -> Option<&String> {
+        let (n, c) = (number(card), content(card));
+        match uid(card) {
+            0 => self.by_nc.get(&(n, c)),
+            u => self.by_uid.get(&u).and_then(|v| v.iter().find(|(cc, _)| !exact || *cc == c).map(|(_, p)| p)).or_else(|| self.zero.get(&(n, c))),
+        }
+    }
+}
+
+/// The most entries the `gone` list keeps (the oldest go first).
+const MAX_GONE: usize = 20_000;
+
+/// A card deleted for good, as the `gone` list records it: its id, or (no id) its number + content.
+fn gone_key(card: &Value) -> String {
+    match uid(card) {
+        0 => {
+            let d = Sha256::digest(json!([number(card), content(card)]).to_string().as_bytes());
+            format!("c{}", d.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>())
+        }
+        u => format!("u{u}"),
+    }
+}
+
+/// Review L1: whether this card was deleted for good (same rule as [`Cards::find`]).
+fn is_gone(gone: &[String], card: &Value) -> bool {
+    let by_content = {
+        let mut c = card.clone();
+        if let Some(o) = c.as_object_mut() {
+            o.remove("uid");
+        }
+        gone_key(&c)
+    };
+    // Review L3 (2f): the content key only for cards without an id or with a number, so a new
+    // id-less-number card with the same text as a forgotten one is never taken for it.
+    let keyed = uid(card) == 0 || number(card).is_some();
+    gone.iter().any(|g| (keyed && *g == by_content) || (uid(card) != 0 && *g == gone_key(card)))
+}
+
+fn gone_list(board: &Value) -> Vec<String> {
+    board.get("gone").and_then(Value::as_array).into_iter().flatten().filter_map(|g| g.as_str().map(str::to_string)).collect()
+}
+
+/// Records a card deleted for good and keeps its number counted (review L2).
+fn forget_card(board: &mut Map<String, Value>, card: &Value) {
+    let whole = Value::Object(board.clone());
+    let mut gone = gone_list(&whole);
+    // Review M1 (2f): never record an id as gone while a live card with that id is on the board
+    // (the N1 state: an edited live copy plus an old Bin copy); that live card must still go to
+    // the Bin when it is deleted later.
+    let live = uid(card) != 0 && on_board(&whole).iter().any(|(c, _)| uid(c) == uid(card));
+    if !live {
+        gone.push(gone_key(card));
+    }
+    if gone.len() > MAX_GONE {
+        gone.drain(..gone.len() - MAX_GONE);
+    }
+    board.insert("gone".into(), json!(gone));
+    let last = board.get("last_number").and_then(Value::as_u64).unwrap_or(0);
+    if let Some(n) = number(card).filter(|n| *n > last) {
+        board.insert("last_number".into(), json!(n));
+    }
+}
+
+/// The highest number this board has given: its `last_number` and every card's (board and Bin).
+fn top_number(board: &Value) -> u64 {
+    let last = board.get("last_number").and_then(Value::as_u64).unwrap_or(0);
+    let bin = board.get("bin").and_then(Value::as_array).into_iter().flatten();
+    on_board(board).into_iter().map(|(c, _)| c).chain(bin).filter_map(number).fold(last, u64::max)
 }
 
 /// The bytes to store for a save of a board whose bytes on disk are `old`: `Ok(None)` stores `new`
@@ -80,7 +183,15 @@ fn key(card: &Value) -> (u64, String) {
 /// The stored board's bytes before a save: none when there is no file yet; any other read error
 /// refuses the save (an unreadable board is never taken as one with an empty Bin).
 pub fn read_board(path: &std::path::Path) -> Result<Vec<u8>, Refused> {
-    match std::fs::read(path) {
+    #[cfg(test)]
+    let read = if FAIL_READ.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| p == path) {
+        Err(std::io::Error::other("injected"))
+    } else {
+        std::fs::read(path)
+    };
+    #[cfg(not(test))]
+    let read = std::fs::read(path);
+    match read {
         Ok(b) => Ok(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(e) => {
@@ -111,28 +222,33 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
         return Err((400, "That board's Bin has something that isn't a card, so it wasn't saved."));
     }
     let disk: Vec<&Value> = old.get("bin").and_then(Value::as_array).into_iter().flatten().filter(|c| is_card(c)).collect();
-    // A binned card leaves the Bin only when the save has the SAME card back on the board (same
-    // id and same content): anything else keeps the stored copy, so nothing binned is lost.
+    let gone = gone_list(&old);
+    // A binned card leaves the Bin only when the save has the SAME card back on the board (the
+    // shared same-card rule and the same content): anything else keeps the stored copy.
+    let mut changed = false;
     let sent_board = Value::Object(std::mem::take(&mut sent));
-    let live: HashSet<(u64, String)> = on_board(&sent_board).into_iter().map(|(c, _)| (uid(c), content(c))).collect();
-    let was: HashMap<(u64, String), String> = on_board(&old).into_iter().map(|(c, place)| (key(c), place)).collect();
+    let live = Cards::of(on_board(&sent_board));
+    let was = Cards::of(on_board(&old));
     let Value::Object(board) = sent_board else { unreachable!() };
     sent = board;
     let mut bin: Vec<Value> = Vec::new();
-    let mut stored: HashSet<(u64, String)> = HashSet::new();
+    let mut stored = Cards::default();
     let mut added = 0usize;
     for card in &disk {
-        stored.insert(key(card));
-        if !live.contains(&(uid(card), content(card))) {
+        stored.add(card, String::new());
+        if live.find(card, true).is_none() {
             bin.push((*card).clone());
         }
     }
     // Cards newly binned by this save: the server's time and the caller, never the browser's.
     for mut card in sent_bin.iter().cloned() {
-        if stored.contains(&key(&card)) {
+        // Review L1: a card deleted for good (by its owner or after 30 days) can't be put back in
+        // the Bin by a tab that still shows it there.
+        // Review M1 (2f): a card that is live on the stored board was never deleted for good.
+        if stored.find(&card, false).is_some() || (was.find(&card, false).is_none() && is_gone(&gone, &card)) {
             continue;
         }
-        let from = was.get(&key(&card)).cloned();
+        let from = was.find(&card, false).cloned();
         let Some(obj) = card.as_object_mut() else { continue };
         let mut want: Map<String, Value> = Map::new();
         want.insert("binned".into(), json!(now));
@@ -147,7 +263,7 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
                 None => obj.remove(k),
             };
         }
-        stored.insert(key(&card));
+        stored.add(&card, String::new());
         bin.push(card);
         added += 1;
     }
@@ -156,13 +272,290 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
     if added > 0 && bin.len() > MAX_BIN {
         return Err((413, "That board's Bin is full (5,000 cards), so it wasn't saved."));
     }
-    if bin == sent_bin && (had || bin.is_empty()) {
+    // Review L1: the `gone` list is the server's; a save can't drop, change or plant it (2f: a
+    // sent list is ignored, and the field is removed when the stored list is empty).
+    if gone.is_empty() {
+        changed |= sent.remove("gone").is_some();
+    } else if sent.get("gone") != Some(&json!(gone)) {
+        sent.insert("gone".into(), json!(gone));
+        changed = true;
+    }
+    // Review L2: a number once given (on the board, in the Bin, or deleted for good) is never
+    // given again. A new card (an id the board has never held) carrying an old number gets a new
+    // one; `last_number` never goes down. Cards from before ids keep theirs (they can't be told
+    // apart from an edit).
+    let floor = top_number(&old);
+    let legacy: Vec<u64> = on_board(&old).into_iter().filter(|(c, _)| uid(c) == 0).filter_map(|(c, _)| number(c)).collect();
+    let mut sent_v = Value::Object(std::mem::take(&mut sent));
+    // Review L2 (2f): a sent `last_number` (or card number) counts only up to the stored top plus
+    // one per card the save holds, and every step saturates, so u64::MAX can't overflow.
+    let held = on_board(&sent_v).len() as u64;
+    let mut top = floor.max(top_number(&sent_v).min(floor.saturating_add(held)));
+    for card in cards_mut(&mut sent_v) {
+        let Some(n) = number(card) else { continue };
+        let fresh = uid(card) != 0 && was.find(card, false).is_none() && stored.find(card, false).is_none();
+        if fresh && n <= floor && !legacy.contains(&n) {
+            top = top.saturating_add(1);
+            card["number"] = json!(top);
+            changed = true;
+        }
+    }
+    let Value::Object(board) = sent_v else { unreachable!() };
+    sent = board;
+    if sent.get("last_number").and_then(Value::as_u64).unwrap_or(0) != top {
+        sent.insert("last_number".into(), json!(top));
+        changed = true;
+    }
+    if !changed && bin == sent_bin && (had || bin.is_empty()) {
         return Ok(None);
     }
     if had || !bin.is_empty() {
         sent.insert("bin".into(), Value::Array(bin));
     }
     serde_json::to_vec(&Value::Object(sent)).map(Some).map_err(|_| (500, "That board couldn't be saved. Try again."))
+}
+
+/// Every card on a board (columns, then archive), to change in place.
+fn cards_mut(board: &mut Value) -> Vec<&mut Value> {
+    let mut out: Vec<&mut Value> = Vec::new();
+    let Some(o) = board.as_object_mut() else { return out };
+    let mut columns = None;
+    let mut archive = None;
+    for (k, v) in o.iter_mut() {
+        match k.as_str() {
+            "columns" => columns = Some(v),
+            "archive" => archive = Some(v),
+            _ => {}
+        }
+    }
+    for column in columns.and_then(Value::as_array_mut).into_iter().flatten() {
+        out.extend(column.get_mut("cards").and_then(Value::as_array_mut).into_iter().flatten());
+    }
+    out.extend(archive.and_then(Value::as_array_mut).into_iter().flatten());
+    out
+}
+
+/// A board's Bin list, made when missing.
+fn bin(board: &mut Map<String, Value>) -> &mut Vec<Value> {
+    if !board.get("bin").is_some_and(Value::is_array) {
+        board.insert("bin".into(), json!([]));
+    }
+    board.get_mut("bin").and_then(Value::as_array_mut).expect("just made")
+}
+
+/// Card 148 step 2f: one card's Bin op on the stored board `old`, by the card's id. Returns the
+/// bytes to store (None: nothing changed) and the card as it is now. `seen`: the binned time a
+/// queued restore saw (binned again since = a different delete, refused). Forget (delete for good)
+/// is only for the board's owner: the caller checks that.
+pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, who: &str, who_id: &str) -> Result<(Option<Vec<u8>>, Value), Refused> {
+    const GONE: Refused = (404, "That card was deleted for good.");
+    const MISSING: Refused = (404, "That card isn't on this board.");
+    const NOT_BINNED: Refused = (409, "That isn't in the Bin any more.");
+    let Ok(Value::Object(mut board)) = serde_json::from_slice::<Value>(old) else {
+        return Err((503, "The board couldn't be read, so nothing was changed. Try again."));
+    };
+    let gone = gone_list(&Value::Object(board.clone()));
+    let in_bin = board.get("bin").and_then(Value::as_array).and_then(|b| b.iter().position(|c| id != 0 && uid(c) == id && is_card(c)));
+    let mut v = Value::Object(std::mem::take(&mut board));
+    let on = id != 0 && cards_mut(&mut v).iter().any(|c| uid(c) == id);
+    let Value::Object(b) = v else { unreachable!() };
+    board = b;
+    let why_not = |on: bool| {
+        if on {
+            NOT_BINNED
+        } else if id != 0 && gone.contains(&format!("u{id}")) {
+            GONE
+        } else {
+            MISSING
+        }
+    };
+    let out = match what {
+        "bin" => {
+            if let Some(i) = in_bin {
+                // Already in the Bin (another tab, or a queued delete): nothing to do.
+                return Ok((None, board["bin"][i].clone()));
+            }
+            if !on {
+                return Err(why_not(false));
+            }
+            let mut card = Value::Null;
+            let mut from = String::new();
+            for column in board.get_mut("columns").and_then(Value::as_array_mut).into_iter().flatten() {
+                let name = column.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                if let Some(cards) = column.get_mut("cards").and_then(Value::as_array_mut)
+                    && let Some(i) = cards.iter().position(|c| uid(c) == id)
+                {
+                    card = cards.remove(i);
+                    from = name;
+                    break;
+                }
+            }
+            if card.is_null()
+                && let Some(cards) = board.get_mut("archive").and_then(Value::as_array_mut)
+                && let Some(i) = cards.iter().position(|c| uid(c) == id)
+            {
+                card = cards.remove(i);
+                from = "archive".into();
+            }
+            if !is_card(&card) {
+                return Err((409, "That card can't be put in the Bin as it is. Reload the board and try again."));
+            }
+            if bin(&mut board).len() >= MAX_BIN {
+                return Err((413, "That board's Bin is full (5,000 cards)."));
+            }
+            card["binned"] = json!(now);
+            card["deleted_by"] = json!(who);
+            card["deleted_by_id"] = json!(who_id);
+            card["from"] = json!(from);
+            bin(&mut board).push(card.clone());
+            card
+        }
+        "restore" | "forget" => {
+            let Some(i) = in_bin else { return Err(why_not(on)) };
+            if what == "restore" && seen.is_some_and(|s| board["bin"][i]["binned"].as_str() != Some(s)) {
+                return Err((409, "That card was deleted again since. Nothing has been changed."));
+            }
+            let mut card = bin(&mut board).remove(i);
+            if what == "forget" {
+                forget_card(&mut board, &card);
+                card
+            } else {
+                let from = card.get("from").and_then(Value::as_str).unwrap_or("").to_string();
+                if let Some(o) = card.as_object_mut() {
+                    for k in BIN_FIELDS {
+                        o.remove(k);
+                    }
+                }
+                restore_card(&mut board, card, &from, on)
+            }
+        }
+        _ => return Err((404, "not found")),
+    };
+    if board.get("bin").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        board.remove("bin");
+    }
+    let bytes = serde_json::to_vec(&Value::Object(board)).map_err(|_| (500, "That board couldn't be saved. Try again."))?;
+    if bytes.len() > MAX_BYTES {
+        return Err((413, "That board is too big to save (25 MB at most)."));
+    }
+    Ok((Some(bytes), out))
+}
+
+/// Puts a restored card back where it came from: its column (or the archive); review L3: a column
+/// that is gone means the first column, and a board with no columns gets one, so nothing is lost.
+/// Review N1: when the board already has a live card with this id (an edit a merge kept while the
+/// server kept the binned copy), the same card is just dropped from the Bin; a different one comes
+/// back as its own card with a new id (and a new number), never two live cards with one id.
+fn restore_card(board: &mut Map<String, Value>, mut card: Value, from: &str, live_twin: bool) -> Value {
+    if live_twin {
+        let mut v = Value::Object(std::mem::take(board));
+        let twin = cards_mut(&mut v).into_iter().find(|c| uid(c) == uid(&card)).map(|c| c.clone());
+        let Value::Object(b) = v else { unreachable!() };
+        *board = b;
+        if let Some(t) = twin.filter(|t| content(t) == content(&card)) {
+            return t;
+        }
+        let fresh = u64::from_str_radix(&crate::store::random_hex(7)[..13], 16).unwrap_or(1).max(1);
+        card["uid"] = json!(fresh);
+        if number(&card).is_some() {
+            let top = top_number(&Value::Object(board.clone())).saturating_add(1);
+            card["number"] = json!(top);
+            board.insert("last_number".into(), json!(top));
+        }
+    }
+    if from == "archive" {
+        if !board.get("archive").is_some_and(Value::is_array) {
+            board.insert("archive".into(), json!([]));
+        }
+        board["archive"].as_array_mut().expect("just made").push(card.clone());
+        return card;
+    }
+    if !board.get("columns").and_then(Value::as_array).is_some_and(|c| !c.is_empty()) {
+        board.insert("columns".into(), json!([{"name": "To do", "limit": null, "cards": []}]));
+    }
+    let columns = board["columns"].as_array_mut().expect("just made");
+    let at =
+        columns.iter().position(|c| c.get("name").and_then(Value::as_str) == Some(from) && c.get("cards").is_some_and(Value::is_array)).unwrap_or(0);
+    if !columns[at].get("cards").is_some_and(Value::is_array) {
+        columns[at]["cards"] = json!([]);
+    }
+    columns[at]["cards"].as_array_mut().expect("just made").push(card.clone());
+    card
+}
+
+/// How long the hourly pass waits after a board was written before it touches it.
+const GRACE: i64 = 60;
+/// A clock that moved forward more than this since the last pass deletes nothing that pass.
+const CLOCK_JUMP: i64 = 2 * 86400;
+
+/// Card 148 step 2f: the cards that have been in this board's Bin for BIN_DAYS (by the server's
+/// own `binned` stamp, never the file's date or the browser's) go for good, recorded in `gone`
+/// with their numbers kept counted. A stamp that is missing, unreadable or in the future (a clock
+/// that was wrong) is stamped `now`: a full 30 days, never shorter. None: nothing to change.
+pub fn purge_board(bytes: &[u8], now: i64) -> Option<(Vec<u8>, usize)> {
+    let Ok(Value::Object(mut board)) = serde_json::from_slice::<Value>(bytes) else { return None };
+    let list = board.get("bin").and_then(Value::as_array)?.clone();
+    let too_old = now - crate::store::BIN_DAYS * 86400;
+    let stamp = format!("{}Z", crate::photos::routes::iso(now));
+    let (mut keep, mut dropped, mut changed) = (Vec::new(), Vec::new(), false);
+    for mut card in list {
+        match card.get("binned").and_then(Value::as_str).and_then(crate::notes::stamp_secs) {
+            Some(t) if t <= now + GRACE => {
+                if t >= too_old {
+                    keep.push(card)
+                } else {
+                    dropped.push(card)
+                }
+            }
+            _ => {
+                card["binned"] = json!(stamp);
+                changed = true;
+                keep.push(card);
+            }
+        }
+    }
+    if dropped.is_empty() && !changed {
+        return None;
+    }
+    for card in &dropped {
+        forget_card(&mut board, card);
+    }
+    if keep.is_empty() {
+        board.remove("bin");
+    } else {
+        board.insert("bin".into(), Value::Array(keep));
+    }
+    serde_json::to_vec(&Value::Object(board)).ok().map(|b| (b, dropped.len()))
+}
+
+/// The hourly pass over every board in the Drive (from the file index, never a disk walk). Each
+/// board is checked to be a plain file (no links), boards written in the last minute wait for the
+/// next pass, and a clock that jumped forward pauses the whole pass. One write per board (temp +
+/// rename): a crash leaves the old board whole. Callers hold the store lock. Returns cards deleted.
+pub fn purge_boards(store: &crate::store::Store, now: i64) -> usize {
+    let record = store.meta().join("kanban-bin.json");
+    let last = std::fs::read(&record).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["clock"].as_i64());
+    let _ = std::fs::write(&record, json!({"clock": now}).to_string());
+    if last.is_some_and(|l| now - l > CLOCK_JUMP) {
+        eprintln!("kanban bin: the clock moved forward more than 2 days; nothing deleted this time");
+        return 0;
+    }
+    let mut total = 0;
+    for path in store.index().values().filter(|p| crate::store::is_board(p)) {
+        let Some(full) = store.safe_file(path) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(&full) else { continue };
+        let written = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        if !meta.is_file() || written.is_none_or(|w| w > now - GRACE) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&full) else { continue };
+        let Some((out, n)) = purge_board(&bytes, now) else { continue };
+        match store.write_file(&full, &out) {
+            Ok(()) => total += n,
+            Err(e) => eprintln!("kanban bin: {path}: {e}"),
+        }
+    }
+    total
 }
 
 #[cfg(test)]
@@ -296,7 +689,8 @@ mod tests {
     fn a_stored_bin_over_the_cap_still_lets_a_save_through() {
         let over: Vec<Value> = (1..=MAX_BIN as u64 + 1).map(|n| with(c(n, "x"), json!({"binned": NOW}))).collect();
         let old = json!({"columns": [], "bin": over});
-        assert!(run(&old, &json!({"columns": [{"name": "A", "limit": null, "cards": [c(99999, "live")]}]})).is_ok());
+        let saved = keep(old, json!({"columns": [{"name": "A", "limit": null, "cards": [c(99999, "live")]}]}));
+        assert_eq!(saved["bin"].as_array().map(Vec::len), Some(MAX_BIN + 1), "review T2: the saved Bin still has every card");
     }
 
     /// Review M2: a stored board that can't be read refuses the save; no file yet is no Bin.
@@ -307,5 +701,114 @@ mod tests {
         assert_eq!(read_board(&dir).map_err(|e| e.0), Err(503), "a folder where the board should be");
         assert_eq!(read_board(&dir.join("missing.kanban")), Ok(Vec::new()));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Review L5: the server finds "the same card" exactly as the shared rule the app's merge uses.
+    #[test]
+    fn the_server_matches_cards_by_the_shared_rule() {
+        let n = |uid: u64, num: Option<u64>, t: &str| with(c(uid, t), json!({"number": num}));
+        let cards =
+            [n(0, Some(1), "a"), n(0, Some(2), "a"), n(5, Some(1), "a"), n(5, Some(1), "b"), n(6, Some(1), "a"), n(0, None, "a"), n(7, None, "a")];
+        for a in &cards {
+            let index = Cards::of([(a, "x".to_string())]);
+            for b in &cards {
+                let shared = starsheets_sync::clash::same_card(uid(a), uid(b), number(a), number(b), || content(a) == content(b));
+                assert_eq!(index.find(b, false).is_some(), shared, "{a} vs {b}");
+            }
+        }
+    }
+
+    /// Review L1 + L2: a card deleted for good can't be binned again by a stale tab, and a new card
+    /// carrying an old number gets a new one; last_number never goes down.
+    #[test]
+    fn a_stale_tab_cannot_rebin_a_forgotten_card_or_reuse_its_number() {
+        // Written out as stored after card 2 was binned and then deleted forever by its owner.
+        let stored = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": 1}))]}], "numbering": true, "last_number": 2, "gone": ["u2"]});
+        let stale = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": 1})), with(c(3, "new"), json!({"number": 2}))]}], "numbering": true, "last_number": 1, "bin": [with(c(2, "b"), json!({"number": 2}))]});
+        let got = keep(stored, stale);
+        assert!(got.get("bin").is_none_or(|b| b == &json!([])), "a forgotten card stays gone: {got}");
+        assert_eq!(got["columns"][0]["cards"][1]["number"], 3, "number 2 is never given again");
+        assert_eq!(got["last_number"], 3);
+        assert_eq!(got["gone"], json!(["u2"]));
+    }
+
+    /// 30 days: 31 days old goes (recorded in gone, number still counted), 29 days stays, a stamp in
+    /// the future or missing gets a full 30 days from now.
+    #[test]
+    fn a_card_binned_31_days_ago_goes_and_29_days_stays() {
+        let now = 2_000_000_000i64;
+        let at = |days: i64| json!(format!("{}Z", crate::photos::routes::iso(now - days * 86400)));
+        let board = json!({"columns": [], "last_number": 1, "bin": [
+            with(c(1, "old"), json!({"number": 9, "binned": at(31)})), with(c(2, "young"), json!({"binned": at(29)})),
+            with(c(3, "future"), json!({"binned": at(-5)})), with(c(4, "none"), json!({}))]});
+        let (out, n) = purge_board(&serde_json::to_vec(&board).unwrap(), now).unwrap();
+        let got: Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(n, 1);
+        let titles: Vec<&str> = got["bin"].as_array().unwrap().iter().map(|c| c["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["young", "future", "none"]);
+        assert_eq!((got["gone"].clone(), got["last_number"].clone()), (json!(["u1"]), json!(9)));
+        assert_eq!(got["bin"][1]["binned"], at(0));
+        assert_eq!(got["bin"][2]["binned"], at(0));
+        assert!(purge_board(&out, now).is_none(), "a second pass changes nothing");
+    }
+
+    /// Review L3 + N1: a restored card whose column is gone goes to the first column; a restore
+    /// when the board already has an edited live copy keeps both, with two different ids.
+    #[test]
+    fn restore_puts_it_first_when_its_column_is_gone_and_never_makes_two_cards_with_one_id() {
+        let binned = with(c(2, "b"), json!({"number": 2, "binned": NOW, "deleted_by": "ann", "from": "Gone"}));
+        let board = json!({"columns": [{"name": "First", "limit": null, "cards": []}], "last_number": 2, "bin": [binned.clone()]});
+        let (out, card) = item_op(&serde_json::to_vec(&board).unwrap(), "restore", 2, None, NOW, "ann", "u1").unwrap();
+        let got: Value = serde_json::from_slice(&out.unwrap()).unwrap();
+        assert_eq!(got["columns"][0]["cards"], json!([card]));
+        assert_eq!(card["title"], "b");
+        assert!(card.get("binned").is_none() && got.get("bin").is_none());
+        let twin = json!({"columns": [{"name": "First", "limit": null, "cards": [with(c(2, "b edited"), json!({"number": 2}))]}], "last_number": 2, "bin": [binned]});
+        let (out, card) = item_op(&serde_json::to_vec(&twin).unwrap(), "restore", 2, None, NOW, "ann", "u1").unwrap();
+        let got: Value = serde_json::from_slice(&out.unwrap()).unwrap();
+        let live = got["columns"][0]["cards"].as_array().unwrap();
+        assert_eq!(live.len(), 2);
+        assert_ne!(live[0]["uid"], live[1]["uid"]);
+        assert_eq!((card["title"].as_str(), card["number"].as_u64(), got["last_number"].as_u64()), (Some("b"), Some(3), Some(3)));
+    }
+
+    /// Review M1 (2f): in the N1 state (an edited live card 5 plus an old Bin copy of 5), deleting
+    /// the Bin copy forever must not stop the live card going to the Bin when it is deleted later.
+    #[test]
+    fn forgetting_an_old_bin_copy_never_loses_the_live_card_with_its_id() {
+        let old_copy = with(c(5, "e"), json!({"number": 5, "binned": NOW, "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}));
+        let live = with(c(5, "e edited"), json!({"number": 5}));
+        let board = json!({"columns": [{"name": "A", "limit": null, "cards": [live.clone()]}], "last_number": 5, "bin": [old_copy]});
+        let (out, _) = item_op(&serde_json::to_vec(&board).unwrap(), "forget", 5, None, NOW, "ann", "u1").unwrap();
+        let stored: Value = serde_json::from_slice(&out.unwrap()).unwrap();
+        let save = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "last_number": 5, "bin": [live]});
+        let got = keep(stored, save);
+        let titles: Vec<&str> = got["bin"].as_array().into_iter().flatten().filter_map(|c| c["title"].as_str()).collect();
+        assert_eq!(titles, ["e edited"], "the live card deleted after the forget is in the Bin: {got}");
+    }
+
+    /// Review L1 (2f): a `gone` list sent by a tab is ignored; with none stored the field goes, and
+    /// the card it named still goes to the Bin when deleted.
+    #[test]
+    fn a_tab_cannot_plant_a_gone_list() {
+        let old = json!({"columns": [{"name": "A", "limit": null, "cards": [c(5, "e")]}]});
+        let new = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "gone": ["u5"], "bin": [c(5, "e")]});
+        let got = keep(old, new);
+        assert!(got.get("gone").is_none(), "a sent gone list is not stored: {got}");
+        assert_eq!(got["bin"][0]["title"], "e");
+    }
+
+    /// Review L2 (2f): a huge sent last_number is capped and numbers never overflow.
+    #[test]
+    fn a_huge_last_number_is_capped_and_never_overflows() {
+        let old =
+            json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": 1}))]}], "numbering": true, "last_number": 1});
+        let new = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": 1})), with(c(2, "b"), json!({"number": 2}))]}], "numbering": true, "last_number": u64::MAX});
+        let got = keep(old, new);
+        assert_eq!(got["last_number"], 3, "capped at the stored top plus the cards held");
+        let max = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": u64::MAX}))]}], "numbering": true, "last_number": u64::MAX});
+        let new = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": u64::MAX})), with(c(2, "b"), json!({"number": 1}))]}], "numbering": true, "last_number": u64::MAX});
+        let got = keep(max, new);
+        assert_eq!(got["columns"][0]["cards"][1]["number"].as_u64(), Some(u64::MAX));
     }
 }

@@ -2725,6 +2725,31 @@ impl Store {
                 self.write_file(&fpath, kept.as_deref().unwrap_or(body))?;
                 ok(json!({"version": self.version_of(&fpath)?, "name": base_of(&path), "folder": parent_of(&path)}))
             }
+            // Card 148 step 2f: one Kanban card's Bin op (bin / restore / delete forever), by its id.
+            // Server time and caller; one write. Delete forever: only the board's owner (13g: the
+            // account whose space holds it; a co-editor, or a server folder, is refused).
+            (["kanban", card, what @ ("bin" | "restore" | "forget")], "POST") if is_board(&path) => {
+                let who = qs(q, "who").unwrap_or("");
+                let refused = |(code, msg): crate::kanbanbin::Refused| Ok(Reply::Json(json!({"error": msg}), code));
+                if *what == "forget" && self.spaces && space_of(&path) != who {
+                    return refused((403, "Only the owner of this board can delete a card forever."));
+                }
+                let stored = match crate::kanbanbin::read_board(&fpath) {
+                    Ok(b) => b,
+                    Err(e) => return refused(e),
+                };
+                let now = format!("{}Z", crate::photos::routes::iso(now() as i64));
+                let id = card.parse::<u64>().unwrap_or(0);
+                match crate::kanbanbin::item_op(&stored, what, id, qs(q, "binned"), &now, who, &crate::auth::account_id(self, who)) {
+                    Ok((bytes, card)) => {
+                        if let Some(b) = bytes {
+                            self.write_file(&fpath, &b)?;
+                        }
+                        ok(json!({"ok": true, "card": card, "version": self.version_of(&fpath)?}))
+                    }
+                    Err(e) => refused(e),
+                }
+            }
             ([], "DELETE") => {
                 let who = qs(q, "who").unwrap_or("");
                 let name = self.to_bin_by(&path, index, who)?;
