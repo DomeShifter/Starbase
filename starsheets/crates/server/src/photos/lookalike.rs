@@ -749,19 +749,6 @@ pub fn shot_save(ix: &Index, thumb: &str, subsec: Option<&str>, scan: Option<&st
     Ok(())
 }
 
-/// True when `thumb` is "Taken a moment apart" from any of `others` (confirmed pairs).
-pub fn moment_with(ix: &Index, thumb: &str, others: &[String]) -> rusqlite::Result<bool> {
-    let mut s = ix.conn().prepare_cached(
-        "SELECT 1 FROM lookalike_pair WHERE verdict = ?2 AND reason = 'moment' AND ((a = ?1 AND b = ?3) OR (b = ?1 AND a = ?3)) LIMIT 1",
-    )?;
-    for o in others.iter().filter(|o| o.as_str() != thumb) {
-        if s.exists(params![thumb, SAME, o])? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// The label of a confirmed pair: "turned", "colours", "smaller" (one has under 80% of the
 /// other's pixels) or "saved" (saved again).
 pub fn reason(turn: Turn, colours: bool, pixels: (u64, u64)) -> &'static str {
