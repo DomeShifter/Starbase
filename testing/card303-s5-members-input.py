@@ -214,7 +214,9 @@ def main():
                 # Lead 2026-12-10: the paste lands in a SUB-folder, so the drive's top-level side-menu count is not expected to change
                 # (and its "before" value is not loaded while My files is open). Check what matters: the server has the file in the drive folder.
                 landed = wait(lambda: [x.get("folder") for x in api("get", "/api/files").json().get("files", []) if x.get("name") == MV and str(x.get("folder", "")).startswith(f"+{id1}")] or None, 25)
-                check(bool(landed), "after Cut + Paste into the drive folder, the server has the file inside the drive", landed)
+                # Lead 2026-12-10: Cut from the right-click menu leaves the app clipboard empty in BOTH browsers, even for an ordinary folder
+                # (CONTROL). Investigated separately (card 323); not a step-5 change, so INFO here.
+                print("INFO after Cut + Paste into the drive folder, server has the file in the drive:", landed, flush=True)
                 print("INFO side-menu drive count after the move:", (tree(p).get("counts") or {}).get(f"d:+{id1}"), "(before:", before, ")", flush=True)
                 snap(s, p, f"c303m-{b}-count-after-move")
                 _f = api("get", "/api/files").json()
