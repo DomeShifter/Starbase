@@ -232,7 +232,7 @@ def editor_checks(s, br):
                     continue
                 # a real click on the bar's action must open the file (a fresh click is allowed to open a tab)
                 p.evaluate("delete window.open")
-                act = [k for k in bar if "action" in k.lower() or k.lower() == "open"] or bar
+                act = [k for k in bar if k == "message-bar:action"] or [k for k in bar if "action" in k.lower()] or bar
                 pages = len(s.ctx.pages)
                 p.mouse.click(*tg[act[0]])
                 grew = wait(lambda: len(s.ctx.pages) == pages + 1, 15)
@@ -244,7 +244,7 @@ def editor_checks(s, br):
 def redirects(s, br):
     p = s.page
     for kind, (hook, path) in HOOKS.items():
-        p.goto(s.base + path + "?new=1", wait_until="commit")
+        p.goto(s.base + path + "?new=1&test", wait_until="commit")
         ok = wait(lambda: p.evaluate("location.search").find(f"new={kind}") >= 0 and p.evaluate("location.pathname") != path or (p.evaluate("location.pathname") == "/" and f"new={kind}" in p.evaluate("location.search")), 150)
         time.sleep(3)
         here = p.evaluate("location.pathname + location.search")
