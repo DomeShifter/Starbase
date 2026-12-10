@@ -65,7 +65,7 @@ pub enum HeadItem {
     /// form it can take on this page (its room is reserved).
     Count { full: String, short: String, longest: String },
     /// A plain action button ("Empty bin").
-    Action { label: String, enabled: bool },
+    Action { label: String, enabled: bool, tip: Option<String> },
     /// "▶ Slideshow" (Photos), before the count; the play icon alone from level 4.
     Slideshow { enabled: bool },
     /// An app home's New pill (card 248): the app logo `slug` and `label` ("New document").
@@ -547,8 +547,11 @@ pub fn section_head(ui: &mut Ui, look: &Look, icons: HeadIcons, head: SectionHea
                     targets.push(("count".into(), Rect::from_min_size(at, g.size())));
                     ui.painter().galley(at, g, look.dim);
                 }
-                HeadItem::Action { label, enabled } => {
-                    let r = ui.add_enabled(*enabled, super::secondary_button(look, label));
+                HeadItem::Action { label, enabled, tip } => {
+                    let mut r = ui.add_enabled(*enabled, super::secondary_button(look, label));
+                    if let (false, Some(tip)) = (*enabled, tip) {
+                        r = r.on_disabled_hover_text(tip.as_str());
+                    }
                     targets.push(("action".into(), r.rect));
                     out.action = r.clicked();
                 }

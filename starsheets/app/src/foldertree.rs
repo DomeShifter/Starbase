@@ -304,6 +304,8 @@ impl Tree {
                 _ => o.clone(),
             }),
             (true, Kind::Everyone, _) => Some("All accounts".to_string()),
+            // A shared drive's row (card 303): my role in it ("Manager").
+            (false, Kind::Drives, Some(role)) if n.parent.as_deref() == Some(sources::HEAD_DRIVES) => Some(role.clone()),
             (true, Kind::Shared, Some(o)) => Some(match n.access {
                 Access::CanView => format!("From {o} · Can view"),
                 Access::CanEdit => format!("From {o} · Can edit"),

@@ -283,3 +283,21 @@ async fn the_server_owner_lists_and_finds_nothing_in_a_drive_they_are_not_in() {
     let me = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();
     assert_eq!(crate::hidepath::shown_folder(&app.store, Some(&me), &sub), "", "live rooms show the owner nothing");
 }
+
+/// Card 303 S5: the drives list says when each drive last changed: nothing in it = `null` (shown
+/// as "-"), a file in it = that file's time, and a member change is not a file change.
+#[tokio::test]
+async fn the_drive_summary_says_when_it_last_changed() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    let id = create(&app, &ip, &ann, "Team").await["id"].as_str().unwrap().to_string();
+    let listed = get(&app, &ip, "/api/drives", &ann).await;
+    assert!(listed.json["drives"][0]["changed"].is_null(), "an empty drive has no date: {}", listed.json);
+    assert_eq!(set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"]])).await.status, 200);
+    let listed = get(&app, &ip, "/api/drives", &bob).await;
+    assert!(listed.json["drives"][0]["changed"].is_null(), "adding a member is not a change to the files");
+    std::fs::create_dir_all(app.store.full(&format!("+{id}")).join("Trips")).unwrap();
+    let listed = get(&app, &ip, "/api/drives", &bob).await;
+    assert!(listed.json["drives"][0]["changed"].as_i64().is_some_and(|t| t > 1_000_000_000), "{}", listed.json);
+}

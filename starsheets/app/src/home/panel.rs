@@ -171,7 +171,7 @@ impl Home {
             self.details_tab = TAB_DETAILS;
         }
         let share = self.share_of(&item, access.as_ref());
-        let may = super::actions::drive_share_allowed(self.role_of(&item));
+        let may = self.may_share_item(&item);
         let key = match &item {
             Item::File(k) | Item::Folder(k) => k.clone(),
         };
