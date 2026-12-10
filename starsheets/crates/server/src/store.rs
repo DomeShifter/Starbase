@@ -874,23 +874,25 @@ pub(crate) fn stop_failing_reads() {
 /// `fs::read`, with the test hook above.
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(test)]
-    let fail = FAIL_READ.with(|f| {
-        let mut f = f.borrow_mut();
-        let Some((at, ok, sticky)) = f.as_mut() else { return false };
-        if at != path {
-            return false;
+    {
+        let fail = FAIL_READ.with(|f| {
+            let mut f = f.borrow_mut();
+            let Some((at, ok, sticky)) = f.as_mut() else { return false };
+            if at != path {
+                return false;
+            }
+            if *ok > 0 {
+                *ok -= 1;
+                return false;
+            }
+            if !*sticky {
+                f.take();
+            }
+            true
+        });
+        if fail {
+            return Err(io::Error::other("injected read failure"));
         }
-        if *ok > 0 {
-            *ok -= 1;
-            return false;
-        }
-        if !*sticky {
-            f.take();
-        }
-        true
-    });
-    if fail {
-        return Err(io::Error::other("injected read failure"));
     }
     fs::read(path)
 }

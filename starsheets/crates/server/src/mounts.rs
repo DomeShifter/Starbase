@@ -816,7 +816,7 @@ pub fn check_only(store: &Store, user: &User, kind: Kind, skip: Option<&str>, pa
     check_account(store, user)?;
     let table = mount_table();
     let prefs = spaces::try_prefs(store, &user.username)?;
-    let saved = materialise(store, user, &prefs);
+    let mut saved = materialise(store, user, &prefs);
     check_path(store, user, kind, saved.list(kind), skip, path, false, &table, &prefs).map(|_| ())
 }
 
