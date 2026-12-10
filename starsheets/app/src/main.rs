@@ -28,6 +28,8 @@ mod chartpanel;
 mod colourpicker;
 #[cfg(test)]
 mod dark_colours_tests;
+#[cfg(test)]
+mod rowwrapfit_tests;
 #[cfg(any(target_arch = "wasm32", test))]
 mod unload_guard;
 // The web app's "continue to" after sign-in; its check is also tested natively.
