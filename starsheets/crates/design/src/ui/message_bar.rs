@@ -327,6 +327,12 @@ pub fn show(ctx: &egui::Context, look: &Look) -> MessageBarOut {
     show_in(ctx, look, None)
 }
 
+/// [`show`] for the editors (Docs, Slides): the house bar colours of Sheets and Drive whatever the
+/// editor's own colour scheme is, so every app's "Made … Open" / "Undo" bar looks the same (card 293 S7).
+pub fn show_editor(ctx: &egui::Context) -> MessageBarOut {
+    show(ctx, &Look::LIGHT)
+}
+
 /// Like [`show`], anchored to `inside` (see [`message_bar_at`]).
 pub fn show_in(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBarOut {
     let pass = ctx.cumulative_pass_nr();
