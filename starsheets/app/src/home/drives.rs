@@ -459,7 +459,13 @@ impl Home {
                     let row = ui.horizontal(|ui| {
                         let by = e["by"].as_str().unwrap_or("");
                         let shown = parts.first().map_or("", |p| p.0.as_str());
-                        crate::avatar::show(ui, by, shown, &starbase_design::people::css(starbase_design::people::person_colour(by)), 32.0);
+                        starbase_design::account::avatar(
+                            ui,
+                            shown,
+                            &starbase_design::people::css(starbase_design::people::person_colour(by)),
+                            None,
+                            32.0,
+                        );
                         let mut job = egui::text::LayoutJob::default();
                         for (w, strong) in &parts {
                             let font = if *strong { bold.clone() } else { egui::FontId::proportional(house::BODY) };
