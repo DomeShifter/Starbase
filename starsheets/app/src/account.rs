@@ -2040,7 +2040,9 @@ impl Account {
                 self.draft.scheme = None;
                 self.draft.only_here = None;
                 theme::set_scheme(starbase_design::scheme::Scheme::System);
-                RESET_UNDO_STATE.with(|c| *c.borrow_mut() = json!({"names": u.before.keys().collect::<Vec<_>>(), "only_here": u.only_here, "here": u.here.word()}));
+                RESET_UNDO_STATE.with(|c| {
+                    *c.borrow_mut() = json!({"names": u.before.keys().collect::<Vec<_>>(), "only_here": u.only_here, "here": u.here.word()})
+                });
                 self.reset_undo = Some(u);
                 self.error = None;
                 house::snackbar(ctx, crate::appearance::RESET_DONE, Some("Undo"));

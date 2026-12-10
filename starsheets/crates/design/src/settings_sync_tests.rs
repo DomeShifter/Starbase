@@ -249,7 +249,11 @@ fn reset_saves_dated_empty_values_and_undo_puts_back_only_its_own() {
     let body = l.save_due(2000 + DEBOUNCE_MS, false).unwrap();
     assert_eq!(body["changes"]["scheme"], json!({"v": null, "t": 2000}), "dated, so it wins on every computer");
     // Another computer chose a view again before Undo: that newer choice stays.
-    l.sent(200, Some(&json!({"settings": {"scheme": {"v": null, "t": 2000}, "compact": {"v": null, "t": 2000}, "drive.view": {"v": "list", "t": 2500}}})), 2600);
+    l.sent(
+        200,
+        Some(&json!({"settings": {"scheme": {"v": null, "t": 2000}, "compact": {"v": null, "t": 2000}, "drive.view": {"v": "list", "t": 2500}}})),
+        2600,
+    );
     assert!(l.undo_reset("bob", &before, 3000).is_err(), "someone else's undo changes nothing");
     assert_eq!(l.get("scheme"), None);
     let mut back = l.undo_reset("ann", &before, 3000).unwrap();
