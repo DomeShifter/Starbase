@@ -164,19 +164,21 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
     assert_eq!(ph[0]["name"], "a.jpg");
     assert_eq!(ph[0]["best"], true);
     assert_eq!(ph[0]["ticked"], false);
-    assert!(ph[1..].iter().all(|p| p["ticked"] == true && p["can_bin"] == true), "{}", g.json);
+    // James, 10 Dec: a cropped or recoloured copy always stays unticked (only "saved" is ticked).
+    assert!(ph[1..].iter().all(|p| p["ticked"] == false && p["can_bin"] == true), "{}", g.json);
+    assert!(ph[1..].iter().all(|p| p["why_not"] == super::lookalike_route::CHANGED_STAYS), "{}", g.json);
     assert_eq!(groups[0]["kind"], "Edited or cropped copies");
-    // The labels of the crop search reach the API (ticked for the Bin, D1).
+    // The labels of the crop search reach the API (D1).
     let why = |n: &str| ph.iter().find(|p| p["name"] == n).map(|p| p["reason"].clone()).unwrap_or_else(|| panic!("{n} missing: {}", g.json));
     assert_eq!(why("b.jpg"), "Cropped (about 30% cut)", "{}", g.json);
     assert_eq!(why("c.jpg"), "Colours changed", "{}", g.json);
     let best_why = why("a.jpg");
     assert!(best_why.as_str().is_some_and(|w| !w.is_empty() && w != "Best copy"), "the best copy says why: {}", g.json);
-    assert_eq!(groups[0]["bin_n"], 2);
+    assert_eq!(groups[0]["bin_n"], 0);
     // Card 319 S1b: every file in exactly one bucket; reasons from the one ranking.
     let g0 = &groups[0];
     let n = |k: &str| g0[k].as_u64().unwrap_or(99);
-    assert_eq!((n("keep_n"), n("bin_n"), n("stay_n"), n("files_n"), n("versions_n")), (1, 2, 0, 3, 3), "{g0}");
+    assert_eq!((n("keep_n"), n("bin_n"), n("stay_n"), n("files_n"), n("versions_n")), (1, 0, 2, 3, 3), "{g0}");
     assert_eq!(g0["kind_id"], "edited", "{g0}");
     assert_eq!(g0["lost_counts"]["lost.smaller_picture"], 2, "{g0}");
     assert_eq!(ph[0]["version"]["bucket"], "keep", "{g0}");
