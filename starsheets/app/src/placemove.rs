@@ -10,6 +10,7 @@
 
 use std::cell::RefCell;
 
+#[cfg(any(test, target_arch = "wasm32"))]
 use serde_json::Value as Json;
 #[cfg(any(test, target_arch = "wasm32"))]
 use starbase_design::ui::folder_browse::Place as Top;
