@@ -355,6 +355,15 @@ struct FakeServer {
 
 impl crate::serverfile::Api for FakeServer {
     fn call(&self, method: &str, path: &str, _body: Option<&[u8]>, if_match: Option<&str>) -> Result<starbase_connect::Reply, String> {
+        // The shared move driver's calls must be absolute (a page under /docs/ or /slides/ resolves a
+        // relative url to the HTML fallback, not the API); the app's own calls are made relative to the
+        // connected server and are left alone.
+        assert!(
+            path.starts_with('/')
+                || !(path.contains("/place") || path.contains("/move?") || path.starts_with("api/users") || path.starts_with("api/folders")),
+            "relative url from the move driver: {path}"
+        );
+        let path = path.trim_start_matches('/');
         self.asked.borrow_mut().push((method.into(), path.into(), if_match.map(str::to_string)));
         let moved = self.asked.borrow().iter().any(|(m, p, _)| m == "POST" && p.contains("/move?"));
         let json = |status: u16, v: serde_json::Value| starbase_connect::Reply { status, body: v.to_string().into_bytes(), ..Default::default() };

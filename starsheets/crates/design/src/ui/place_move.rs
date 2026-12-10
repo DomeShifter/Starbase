@@ -583,13 +583,13 @@ fn enc(s: &str) -> String {
 /// The HTTP calls (method, path under the app's base) one request needs, in order.
 pub fn calls(n: &Net) -> Vec<(&'static str, String)> {
     match n {
-        Net::Place(id) => vec![("GET", format!("api/files/{}/place", enc(id)))],
-        Net::List => vec![("GET", "api/users".into()), ("GET", "api/files".into())],
-        Net::Move { id, to, from } => vec![("POST", format!("api/files/{}/move?folder={}&from={}", enc(id), enc(to), enc(from)))],
+        Net::Place(id) => vec![("GET", format!("/api/files/{}/place", enc(id)))],
+        Net::List => vec![("GET", "/api/users".into()), ("GET", "/api/files".into())],
+        Net::Move { id, to, from } => vec![("POST", format!("/api/files/{}/move?folder={}&from={}", enc(id), enc(to), enc(from)))],
         Net::Undo { id, to, from, name } => {
-            vec![("POST", format!("api/files/{}/move?folder={}&from={}&as={}", enc(id), enc(to), enc(from), enc(name)))]
+            vec![("POST", format!("/api/files/{}/move?folder={}&from={}&as={}", enc(id), enc(to), enc(from), enc(name)))]
         }
-        Net::NewFolder(parent) => vec![("POST", format!("api/folders?path={}&name=New%20folder", enc(parent)))],
+        Net::NewFolder(parent) => vec![("POST", format!("/api/folders?path={}&name=New%20folder", enc(parent)))],
     }
 }
 

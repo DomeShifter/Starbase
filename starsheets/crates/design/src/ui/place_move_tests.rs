@@ -238,3 +238,23 @@ fn a_viewer_gets_no_move() {
     press(&mut h, target(&t, "bar:place").center());
     assert!(take_requests().is_empty(), "no folder list, no dialog");
 }
+
+#[test]
+fn every_server_call_is_an_absolute_url() {
+    // A page under /docs/ or /slides/ resolves a relative url to the HTML fallback, never the API.
+    let all = [
+        Net::Place("a b".into()),
+        Net::List,
+        Net::Move { id: "i".into(), to: "t".into(), from: "f".into() },
+        Net::Undo { id: "i".into(), to: "t".into(), from: "f".into(), name: "n".into() },
+        Net::NewFolder("p".into()),
+    ];
+    let mut count = 0;
+    for n in &all {
+        for (_, url) in calls(n) {
+            count += 1;
+            assert!(url.starts_with("/api/"), "relative url from the move driver: {url}");
+        }
+    }
+    assert_eq!(count, 6, "every call of every request was checked");
+}
