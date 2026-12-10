@@ -98,7 +98,15 @@ pub fn describe(store: &Store, a: &Access, path: &str, role: Role) -> Value {
     let folder = store::parent_of(path);
     let me = a.me().to_string();
     let mut crumbs = Vec::new();
-    if let Some(root) = a.given_root(&folder) {
+    // Card 303 S2 (I11, 310 S1 L7): in a shared drive I'm in, the drive's own name, ahead of the
+    // server owner's "<name>'s files" (a member never sees `+<id>`'s files).
+    let drive = (a.in_drive(&folder) && a.folder_role(&folder) > Role::None)
+        .then(|| store::space_of(&folder).to_string())
+        .map(|top| (crate::drives::name_of(store, top.trim_start_matches('+')).unwrap_or_default(), top));
+    if let Some((name, top)) = &drive {
+        crumbs.push(crumb(name, Some(top)));
+        below(top, &folder, &mut crumbs);
+    } else if let Some(root) = a.given_root(&folder) {
         // A server folder given to me (card 116): Drive shows it by its own name.
         // Its name is the one Drive lists it by (the key in mounts::choices).
         let name = a
@@ -136,7 +144,7 @@ pub fn describe(store: &Store, a: &Access, path: &str, role: Role) -> Value {
         "crumbs": crumbs,
         "text": text,
         "can_move": why_not.is_none(),
-        "owner": store::space_of(path),
+        "owner": drive.as_ref().map_or_else(|| store::space_of(path).to_string(), |(name, _)| name.clone()),
     });
     if let Some(why) = why_not {
         reply["why_not"] = json!(why);

@@ -81,6 +81,11 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
     store.save_json(&retired_path(store), &Value::Object(map))
 }
 
+/// The drive's own name (card 303 S2, the place route), None for a drive that isn't there.
+pub(crate) fn name_of(store: &Store, id: &str) -> Option<String> {
+    load(store, id)?["name"].as_str().map(str::to_string)
+}
+
 /// The drive's record when the drive is available: a plain folder (no link) holding a plain,
 /// well-formed `.drive.json` for this id.
 fn load(store: &Store, id: &str) -> Option<Value> {

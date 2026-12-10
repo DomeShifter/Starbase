@@ -652,10 +652,51 @@ impl Access {
     /// `drives_sweep_tests::raw_path_of_only_where_allowed` lists those places.
     pub fn path_for(store: &Store, auth: bool, user: Option<&User>, id: &str) -> Option<String> {
         let path = store.path_of(id).ok().flatten()?;
-        if auth && in_a_drive(store, &path) && !Access::cached(store, true, user, false).file_paths.contains_key(id) {
+        // Card 303 S2 (I9): judged on the path `path_of` resolved, never the stored one, so a
+        // file moved by hand on the NAS into a drive is refused to a non-member at once.
+        if auth && in_a_drive(store, &path) && Access::cached(store, true, user, false).folder_role(&path) == Role::None {
             return None;
         }
         Some(path)
+    }
+
+    /// Card 303 S2 (I8): the drive's own top folder `+<id>`, its Bin and its record: never moved,
+    /// renamed, binned or moved into (only the drive routes act on them).
+    pub fn drive_fixed(&self, path: &str) -> bool {
+        self.in_drive(path) && (!path.contains('/') || matches!(path.split('/').nth(1), Some(".bin" | ".drive.json")))
+    }
+
+    /// Card 303 S2 (I4, I7, I8): the drive rule for moving `from` into the folder `to`, on top of
+    /// the usual role gates (Edit on `to`; Owner on `from` across spaces, so Manager to move out).
+    /// `Some(why)` refuses. Into a drive: only my own item (my space, a server folder given to me,
+    /// or another drive I manage), never someone else's, not even for the server owner. Out of a
+    /// drive: only into my own files, a server folder given to me, or another drive.
+    pub fn drive_move(&self, from: &str, to: &str) -> Option<&'static str> {
+        if !self.in_drive(from) && !self.in_drive(to) {
+            return None;
+        }
+        if self.drive_fixed(from) || (to.contains('/') && self.drive_fixed(to)) {
+            return Some(DRIVE_FIXED);
+        }
+        let (sf, st) = (crate::store::space_of(from), crate::store::space_of(to));
+        if sf == st {
+            return None;
+        }
+        let me = self.me();
+        let mine = |p: &str| (!me.is_empty() && crate::store::space_of(p) == me && !crate::mounts::private_path(p)) || self.in_given_folder(p);
+        if self.in_drive(from) {
+            if self.drive_role(from) < Role::Owner {
+                return Some(DRIVE_OUT_MANAGER);
+            }
+            if !self.in_drive(to) && !mine(to) {
+                return Some(DRIVE_OUT_ONLY_MINE);
+            }
+            return None;
+        }
+        if !mine(from) {
+            return Some(DRIVE_IN_ONLY_OWNER);
+        }
+        None
     }
 
     /// What I may do with a file.
@@ -840,7 +881,9 @@ impl Access {
     pub fn shared_roots(&self) -> (Vec<String>, Vec<String>) {
         let me = self.me().to_string();
         let named = |s: &Share| s.people.iter().any(|(p, _)| *p == me);
-        let not_mine = |p: &str| crate::store::space_of(p) != me;
+        // Card 303 S2 (I3): nothing in a shared drive is ever "shared with me" (members reach it
+        // through the drive itself), so an old share can never surface it.
+        let not_mine = |p: &str| crate::store::space_of(p) != me && !self.in_drive(p);
         let folder_named = |p: &str| self.folders.get(p).is_some_and(named);
         let above_named = |p: &str| {
             let mut q = crate::store::parent_of(p);
@@ -873,7 +916,7 @@ impl Access {
     pub fn reachable_roots(&self) -> (Vec<String>, Vec<String>) {
         let me = self.me().to_string();
         let gives = |s: &Share| s.link != Role::None || s.people.iter().any(|(p, r)| *p == me && *r > Role::None);
-        let not_mine = |p: &str| crate::store::space_of(p) != me;
+        let not_mine = |p: &str| crate::store::space_of(p) != me && !self.in_drive(p);
         let folder_gives = |p: &str| self.folders.get(p).is_some_and(gives);
         let above_gives = |p: &str| {
             let mut q = crate::store::parent_of(p);
@@ -1109,6 +1152,28 @@ pub fn no_file_id(store: &Store, file: &str) -> String {
     }
     fake
 }
+
+/// Card 303 S2 (I2, Q4, lead decision 10 Dec): the ONE step that ends sharing when a move LANDS
+/// across spaces with a drive on either side (into a drive, out of one, drive to drive). Every
+/// move path calls it after the item is at `to` (ids already follow it), under the store lock,
+/// only on success: store.rs file and folder move, batch_move.rs, transfer.rs (allow-list test
+/// `every_move_path_calls_after_move_landed`). Rule: after landing, no named share, link setting
+/// or public link exists on an item that is or was inside a drive. Into a drive this ends them
+/// FOR GOOD (Undo moves the item back and restores nothing: "Bob and anyone with the link will
+/// lose access"). Out of a drive it ends any left over from a crashed earlier landing. Idempotent:
+/// nothing to end changes nothing, so a redo after a crash is safe.
+pub fn after_move_landed(store: &Store, from: &str, to: &str) -> std::io::Result<()> {
+    if crate::store::space_of(from) == crate::store::space_of(to) || !(in_a_drive(store, to) || in_a_drive(store, from)) {
+        return Ok(());
+    }
+    forget_within(store, to)?;
+    crate::publiclink::forget_within(store, to)
+}
+
+pub const DRIVE_FIXED: &str = "A shared drive's own folder and Bin can't be moved, renamed or changed this way.";
+pub const DRIVE_OUT_MANAGER: &str = "Only the drive's Managers can move things out of it.";
+pub const DRIVE_OUT_ONLY_MINE: &str = "Things from a shared drive can only move to your own files or another shared drive.";
+pub const DRIVE_IN_ONLY_OWNER: &str = "Only its owner can move it into a shared drive.";
 
 pub fn in_a_drive(store: &Store, relpath: &str) -> bool {
     store.spaces && crate::drives::is_drive_space(crate::store::space_of(relpath))
