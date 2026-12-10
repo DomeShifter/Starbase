@@ -122,6 +122,20 @@ pub const SCHEMA_V15: &str = "BEGIN;
     PRAGMA user_version = 15;
     COMMIT;";
 
+/// Card 319: the marks the best-copy ranking reads (`copy_marks::Marks`), on the same row. A
+/// row read before 319 has `marks_version` NULL: the back-fill reads its header again.
+pub const SCHEMA_V16: &str = "BEGIN;
+    ALTER TABLE lookalike_shot ADD COLUMN quality INTEGER;
+    ALTER TABLE lookalike_shot ADD COLUMN software TEXT;
+    ALTER TABLE lookalike_shot ADD COLUMN notes INTEGER;
+    ALTER TABLE lookalike_shot ADD COLUMN date_changed INTEGER;
+    ALTER TABLE lookalike_shot ADD COLUMN people TEXT;
+    ALTER TABLE lookalike_shot ADD COLUMN rating INTEGER;
+    ALTER TABLE lookalike_shot ADD COLUMN edited_name INTEGER;
+    ALTER TABLE lookalike_shot ADD COLUMN marks_version INTEGER;
+    PRAGMA user_version = 16;
+    COMMIT;";
+
 /// A picture's sketch: pHash (signs of the 8 x 8 lowest DCT frequencies of a 32 x 32 grey copy,
 /// bit `v * 8 + u`, the DC bit always 0), dHash (64 bits), the thumbnail's shape and its count
 /// of strong edges.
@@ -743,10 +757,29 @@ pub fn shot(ix: &Index, thumb: &str) -> rusqlite::Result<(Option<String>, Shot, 
     Ok(row.map(|(p, s, read)| (Some(p), s, read)).unwrap_or((None, Shot::default(), false)))
 }
 
-/// Keeps a picture's sub-seconds and picture hash (`decode::shot_marks`).
-pub fn shot_save(ix: &Index, thumb: &str, subsec: Option<&str>, scan: Option<&str>) -> rusqlite::Result<()> {
-    ix.conn().execute("INSERT OR REPLACE INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, ?2, ?3)", params![thumb, subsec, scan])?;
+/// Keeps all of a picture's marks (card 319; `scan` is the caller's: a header read keeps the
+/// one it had). `edited` = the file name ends in -edited / _edited.
+pub fn marks_save(ix: &Index, thumb: &str, m: &super::copy_marks::Marks, edited: bool) -> rusqlite::Result<()> {
+    let people = m.people.as_ref().map(|p| serde_json::to_string(p).unwrap_or_default());
+    ix.conn().execute(
+        "INSERT OR REPLACE INTO lookalike_shot(thumb, subsec, scan, quality, software, notes, date_changed, people, rating, edited_name, marks_version)
+         VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![thumb, m.subsec, m.scan, m.quality, m.software, m.notes, m.date_changed, people, m.rating, edited, super::copy_marks::MARKS_VERSION],
+    )?;
     Ok(())
+}
+
+/// Thumbs in confirmed same-picture pairs whose marks are missing or older than
+/// `copy_marks::MARKS_VERSION` (the back-fill's next `limit`), with a path and the scan it has.
+pub fn marks_stale(ix: &Index, limit: usize) -> rusqlite::Result<Vec<(String, String, Option<String>)>> {
+    let mut s = ix.conn().prepare(
+        "SELECT h.thumb, (SELECT path FROM photos p WHERE p.thumb = h.thumb ORDER BY path LIMIT 1), s.scan
+         FROM (SELECT a AS thumb FROM lookalike_pair WHERE verdict = ?1 UNION SELECT b FROM lookalike_pair WHERE verdict = ?1) h
+         LEFT JOIN lookalike_shot s ON s.thumb = h.thumb
+         WHERE s.thumb IS NULL OR s.marks_version IS NULL OR s.marks_version < ?2 LIMIT ?3",
+    )?;
+    let rows = s.query_map(params![SAME, super::copy_marks::MARKS_VERSION, limit as i64], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get(2)?)))?;
+    Ok(rows.filter_map(Result::ok).filter_map(|(t, p, sc)| Some((t, p?, sc))).collect())
 }
 
 /// True when `thumb` is "Taken a moment apart" from any of `others` (confirmed pairs).
@@ -850,6 +883,10 @@ impl Photos {
                 did = true;
             }
         }
+        // Card 319: last, the best-copy marks of pictures confirmed before 319 (header reads).
+        if !did && !self.stopped() && self.queued() == (0, 0) {
+            did = self.backfill_marks(BACKFILL_BATCH) > 0;
+        }
         did
     }
 
@@ -897,8 +934,33 @@ impl Photos {
         if std::io::Read::read_to_end(&mut std::io::Read::take(f, super::MAX_FILE), &mut buf).is_err() {
             return s;
         }
-        (s.subsec, s.scan) = super::decode::shot_marks(&buf);
-        let _ = self.with_db(|ix| shot_save(ix, thumb, s.subsec.as_deref(), s.scan.as_deref()));
+        // Card 319: one read gives the ranking's marks too.
+        let m = super::copy_marks::copy_marks(&buf);
+        (s.subsec, s.scan) = (m.subsec.clone(), m.scan.clone());
+        let edited = super::copy_marks::edited_name(&path);
+        let _ = self.with_db(|ix| marks_save(ix, thumb, &m, edited));
         s
+    }
+
+    /// Card 319 back-fill (the low-priority worker): reads up to `n` stale pictures' headers
+    /// (capped at `copy_marks::HEADER_CAP`; the whole file only when no scan is kept yet) and
+    /// keeps their marks. Returns how many were read; 0 = nothing left.
+    pub fn backfill_marks(&self, n: usize) -> usize {
+        let todo = self.with_db(|ix| marks_stale(ix, n)).unwrap_or_default();
+        for (thumb, path, scan) in &todo {
+            let mut buf = Vec::new();
+            if let Some(f) = self.store.open_safe(path) {
+                let cap = if scan.is_some() { super::copy_marks::HEADER_CAP } else { super::MAX_FILE };
+                let _ = std::io::Read::read_to_end(&mut std::io::Read::take(f, cap), &mut buf);
+            }
+            let mut m = super::copy_marks::copy_marks(&buf);
+            if scan.is_some() {
+                m.scan = scan.clone();
+            }
+            let edited = super::copy_marks::edited_name(path);
+            // A file that can't be opened still gets a row (NULLs: not recorded), so it is not read forever.
+            let _ = self.with_db(|ix| marks_save(ix, thumb, &m, edited));
+        }
+        todo.len()
     }
 }

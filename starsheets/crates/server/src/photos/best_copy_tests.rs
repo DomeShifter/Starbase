@@ -1,0 +1,233 @@
+//! Card 319 spec §5: the best-copy ranking on fixtures built from the research's recorded
+//! values (real files can't go in the public repo).
+
+use super::best_copy::*;
+
+const KB: u64 = 1024;
+
+fn v(key: &str) -> Version {
+    Version {
+        key: key.into(),
+        mine: true,
+        owner: None,
+        pixels: (6000, 4000),
+        scan: Some(format!("scan-{key}")),
+        quality: Fact::Rec(95),
+        original: Fact::Rec(Original { yes: true, why: None, software: None }),
+        people: Fact::None,
+        place: Fact::None,
+        notes: Fact::Rec(true),
+        folder: FolderKind::Sorted,
+        folders: 1,
+        size: 5_000 * KB,
+        oldest_s: 1_600_000_000,
+    }
+}
+
+fn same_scan(a: &mut Version, b: &mut Version) {
+    a.scan = Some("shared".into());
+    b.scan = Some("shared".into());
+}
+
+fn people(names: &[&str]) -> Fact<People> {
+    Fact::Rec(People { names: names.iter().map(|s| s.to_string()).collect(), rating: None })
+}
+
+fn lightroom() -> Fact<Original> {
+    Fact::Rec(Original { yes: false, why: Some("software"), software: Some("Adobe Lightroom".into()) })
+}
+
+fn decided(r: &Ranking, i: usize) -> Option<Check> {
+    r.per[i].lost.as_ref().and_then(|l| l.check)
+}
+
+fn cell(r: &Ranking, i: usize, c: Check) -> &Cell {
+    &r.per[i].cells[c as usize - 1]
+}
+
+#[test]
+fn same_picture_people_tags_beat_a_bigger_file() {
+    // Pair 0 (DSCF7278): A 5.11 MB q97 with notes, no XMP; B +5 KB with people tags.
+    let (mut a, mut b) = (v("a"), v("b"));
+    same_scan(&mut a, &mut b);
+    (a.size, a.quality) = (5_110 * KB, Fact::Rec(97));
+    (b.size, b.people) = (5_115 * KB, people(&["Ada"]));
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::People)));
+    assert_eq!(Check::People.lost_key(), "lost.no_people_tags");
+    assert_eq!(cell(&r, 0, Check::Size).outcome, "na", "file size does not count: same picture");
+    assert_eq!(cell(&r, 0, Check::People).recorded, "none");
+    assert_eq!(reason_line(&r), "Same picture · has people tags");
+    assert_eq!((r.won.clone(), r.only.clone()), (vec![Check::People], vec![Check::People]));
+}
+
+#[test]
+fn people_tags_before_camera_notes() {
+    // Pair 10 (Sony): people tags on one, camera notes on the other.
+    let (mut a, mut b) = (v("a"), v("b"));
+    same_scan(&mut a, &mut b);
+    (a.people, a.notes) = (people(&["Ben"]), Fact::Rec(false));
+    b.notes = Fact::Rec(true);
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 1)), (0, Some(Check::People)));
+}
+
+#[test]
+fn resaves_are_decided_by_quality_from_a_gap_of_two() {
+    for (qa, qb) in [(83u8, 79u8), (90, 88)] {
+        let (mut a, mut b) = (v("a"), v("b"));
+        (a.quality, b.quality) = (Fact::Rec(qa), Fact::Rec(qb));
+        let r = rank(&[b, a], None);
+        assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Quality)), "q{qa} vs q{qb}");
+    }
+    // Pair 12: camera q96 vs Lightroom q93.
+    let (mut a, mut b) = (v("a"), v("b"));
+    (a.quality, b.quality, b.original) = (Fact::Rec(96), Fact::Rec(93), lightroom());
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 1)), (0, Some(Check::Quality)));
+    assert_eq!(reason_line(&r), "Higher quality save");
+}
+
+#[test]
+fn a_gap_of_one_falls_to_the_camera_original() {
+    // Design C: Lightroom q95 vs camera q96.
+    let (mut a, mut b) = (v("a"), v("b"));
+    (a.quality, a.original, b.quality) = (Fact::Rec(95), lightroom(), Fact::Rec(96));
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Original)));
+    assert_eq!(cell(&r, 0, Check::Quality).outcome, "same");
+}
+
+#[test]
+fn an_18_kb_gap_on_5_mb_does_not_decide() {
+    let (mut a, mut b) = (v("a"), v("b"));
+    (a.size, b.size) = (5_120 * KB, 5_102 * KB);
+    b.oldest_s -= 60;
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Oldest)), "the 0.35% gap is not a real difference");
+    assert_eq!(cell(&r, 0, Check::Size).outcome, "same");
+    assert_eq!(cell(&r, 0, Check::Size).value["gap_pct_x10"], 3, "0.35%");
+    // 1.75% doesn't decide; 2.1% does.
+    let (mut a, mut b) = (v("a"), v("b"));
+    (a.size, b.size, b.oldest_s) = (5_800 * KB, 5_700 * KB, a.oldest_s - 60);
+    assert_eq!(compare(&a, &b).check, Some(Check::Oldest));
+    a.size = 5_820 * KB;
+    assert_eq!((compare(&a, &b).winner, compare(&a, &b).check), (Win::A, Some(Check::Size)));
+    // Same picture data: a 5 KB gap never reaches the size check.
+    same_scan(&mut a, &mut b);
+    (a.size, b.oldest_s) = (5_705 * KB, a.oldest_s);
+    assert_eq!(compare(&a, &b), Pair { winner: Win::Tie, check: None, branch: Branch::Same });
+}
+
+#[test]
+fn not_recorded_and_unread_marks() {
+    let (mut a, mut b) = (v("a"), v("b"));
+    same_scan(&mut a, &mut b);
+    a.people = people(&["Cy"]);
+    let r = rank(&[a.clone(), b.clone()], None);
+    assert_eq!(decided(&r, 1), Some(Check::People));
+    assert_eq!((cell(&r, 1, Check::People).recorded, cell(&r, 1, Check::Place).recorded), ("none", "none"));
+    assert_eq!(cell(&r, 1, Check::Place).outcome, "same");
+    assert!(!r.reading);
+    // Unread people on one side: the check is skipped, the group is "reading".
+    b.people = Fact::Unread;
+    b.oldest_s -= 60;
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Oldest)));
+    assert!(r.reading);
+    assert_eq!(cell(&r, 1, Check::People).recorded, "unread");
+}
+
+#[test]
+fn an_edit_with_two_more_quality_points_ranks_first() {
+    // Pair 34: -edited q93 vs original q91. Ranked at check 3 (the owner keeps both: S1 step 5
+    // puts the edit in Stay, "Your edit, kept").
+    let (mut a, mut b) = (v("a/IMG_1.jpg"), v("a/IMG_1-edited.jpg"));
+    (a.quality, b.quality) = (Fact::Rec(91), Fact::Rec(93));
+    b.original = Fact::Rec(Original { yes: false, why: Some("edited_name"), software: None });
+    let r = rank(&[a, b], None);
+    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Quality)));
+}
+
+#[test]
+fn my_copy_beats_a_bigger_one_i_do_not_own() {
+    let (a, mut b) = (v("a"), v("b"));
+    (b.mine, b.owner, b.pixels) = (false, Some("ben".into()), (8000, 6000));
+    let r = rank(&[b, a], None);
+    assert_eq!((r.best, decided(&r, 0)), (1, Some(Check::Yours)));
+    assert_eq!(r.per[0].lost.as_ref().unwrap().mine["owner"], "ben");
+}
+
+#[test]
+fn any_input_order_gives_the_same_answer() {
+    let mut vs = vec![v("d"), v("b"), v("c"), v("a")];
+    vs[0].pixels = (7000, 5000);
+    vs[1].quality = Fact::Rec(80);
+    vs[2].place = Fact::Rec((51.0, -2.0));
+    let base = rank(&vs, None);
+    let keys = |r: &Ranking, vs: &[Version]| r.order.iter().map(|&i| vs[i].key.clone()).collect::<Vec<_>>();
+    let want = keys(&base, &vs);
+    assert_eq!(want[0], "d");
+    let mut idx = [0usize, 1, 2, 3];
+    // All 24 orders (Heap's algorithm).
+    let mut c = [0usize; 4];
+    let mut i = 0;
+    let mut seen = 1;
+    while i < 4 {
+        if c[i] < i {
+            if i % 2 == 0 { idx.swap(0, i) } else { idx.swap(c[i], i) }
+            let p: Vec<Version> = idx.iter().map(|&k| vs[k].clone()).collect();
+            assert_eq!(keys(&rank(&p, None), &p), want);
+            seen += 1;
+            c[i] += 1;
+            i = 0;
+        } else {
+            c[i] = 0;
+            i += 1;
+        }
+    }
+    assert_eq!(seen, 24);
+    // All equal: the lowest path wins, the others "no real difference".
+    let mut eq = vec![v("z"), v("m"), v("b")];
+    for e in &mut eq {
+        e.scan = Some("x".into());
+    }
+    let r = rank(&eq, None);
+    assert_eq!(eq[r.best].key, "b");
+    assert_eq!(decided(&r, 0), None);
+    assert!(r.per[0].lost.is_some());
+    assert_eq!(reason_line(&r), "No real difference: kept the first one found");
+}
+
+#[test]
+fn checks_in_a_circle_never_panic_and_the_winner_over_best_stays_a_close_call() {
+    // v1 people, no place; v2 place (same picture as v1); v3 a re-save with a place, newer than v2.
+    let (mut v1, mut v2, mut v3) = (v("v1"), v("v2"), v("v3"));
+    same_scan(&mut v1, &mut v2);
+    v1.people = people(&["Dee"]);
+    v2.place = Fact::Rec((1.0, 2.0));
+    v3.place = Fact::Rec((1.0, 2.0));
+    v3.oldest_s += 100;
+    assert_eq!(compare(&v1, &v2).winner, Win::A);
+    assert_eq!(compare(&v2, &v3).winner, Win::A);
+    assert_eq!(compare(&v3, &v1).winner, Win::A);
+    let all = [v1.clone(), v2.clone(), v3.clone()];
+    let r = rank(&all, None);
+    let best = all[r.best].key.clone();
+    assert_eq!(r.per.iter().filter(|p| p.close_call.is_some()).count(), 1, "one copy beats the best pairwise");
+    for p in [[v3.clone(), v1.clone(), v2.clone()], [v2.clone(), v3.clone(), v1.clone()]] {
+        let q = rank(&p, None);
+        assert_eq!(p[q.best].key, best);
+    }
+}
+
+#[test]
+fn folder_kinds_and_dates() {
+    assert_eq!(folder_kind("Photos/2019/a.jpg"), FolderKind::Sorted);
+    assert_eq!(folder_kind("Photos/Unsorted stuff/a.jpg"), FolderKind::Unsorted);
+    assert_eq!(folder_kind("Downloads/a.jpg"), FolderKind::Downloads);
+    assert_eq!(folder_kind("x/For Facebook/a.jpg"), FolderKind::Export);
+    assert_eq!(folder_kind("Phone/Camera Inbox/a.jpg"), FolderKind::Inbox);
+    assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+    assert_eq!(iso(1_575_291_605), "2019-12-02T13:00:05Z");
+}

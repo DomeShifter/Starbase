@@ -141,3 +141,33 @@ fn garbage_or_cut_xmp_is_not_recorded_and_never_panics() {
 fn edited_names() {
     assert!(edited_name("a/IMG_1-edited.jpg") && edited_name("IMG_1_EDITED.JPG") && !edited_name("a/edited/IMG_1.jpg"));
 }
+
+/// Schema 16 back-fill queue: pictures in confirmed same-picture pairs whose marks are missing
+/// or pre-319 (kept scan returned so a header read never replaces it); a saved row leaves it.
+#[test]
+fn backfill_queue_lists_stale_pair_pictures_once() {
+    use super::lookalike::{SAME, decide, marks_save, marks_stale};
+    let dir = std::env::temp_dir().join(format!("copymarks-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ix = super::index::Index::open(&dir.join("index.db")).unwrap();
+    let t = |n: u32| format!("{n:064x}");
+    for n in 0..3 {
+        super::lookalike_tests::add_photo(&ix, n as usize, &t(n));
+    }
+    decide(&ix, &t(0), &t(1), SAME, "saved", 0, 0.9).unwrap();
+    // A row from card 320 (scan only, marks_version NULL).
+    ix.conn().execute("INSERT INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, NULL, 'abc')", [t(0)]).unwrap();
+    let mut q = marks_stale(&ix, 10).unwrap();
+    q.sort();
+    assert_eq!(q, vec![(t(0), "f/0.jpg".into(), Some("abc".into())), (t(1), "f/1.jpg".into(), None)], "picture 2 is in no pair");
+    let m = Marks { scan: Some("abc".into()), quality: Some(91), people: Some(vec!["Ada".into()]), ..Marks::default() };
+    marks_save(&ix, &t(0), &m, false).unwrap();
+    marks_save(&ix, &t(1), &Marks::default(), true).unwrap();
+    assert!(marks_stale(&ix, 10).unwrap().is_empty());
+    let (q0, p0, v0): (Option<i64>, Option<String>, i64) = ix
+        .conn()
+        .query_row("SELECT quality, people, marks_version FROM lookalike_shot WHERE thumb = ?1", [t(0)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+        .unwrap();
+    assert_eq!((q0, p0.as_deref(), v0), (Some(91), Some(r#"["Ada"]"#), super::copy_marks::MARKS_VERSION));
+    let _ = std::fs::remove_dir_all(&dir);
+}

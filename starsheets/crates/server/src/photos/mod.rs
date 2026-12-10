@@ -30,6 +30,9 @@
 
 pub mod albums;
 pub mod crs;
+pub mod best_copy;
+#[cfg(test)]
+mod best_copy_tests;
 pub mod copy_marks;
 #[cfg(test)]
 mod copy_marks_tests;
