@@ -21,10 +21,13 @@ pub const MAX_VALUE_BYTES: usize = 1024;
 /// Longest setting name.
 pub const MAX_NAME_LEN: usize = 40;
 
+/// What a value must look like for one setting.
+pub type Rule = fn(&Value) -> bool;
+
 /// Every setting that follows the account, and what its value must look like. Anything else is
 /// refused: a changed browser cannot store other data on the account. Choices about this screen
 /// or this computer (side panel, column widths, recent albums...) are deliberately not here.
-pub const NAMES: &[(&str, fn(&Value) -> bool)] = &[
+pub const NAMES: &[(&str, Rule)] = &[
     // Colour scheme (card 121).
     ("scheme", |v| one_of(v, &["system", "light", "dark"])),
     // Compact mode, one for every app.
