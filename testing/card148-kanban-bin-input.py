@@ -257,8 +257,10 @@ def check_review(browser, testn):
             s.click_text("notes:nav:archive")
             titles = [n["title"] for n in nt()["notes"]]
             s.click_text(f"notes:card:{titles.index(f'Note {tag}{k}')}:bin")
-            assert s.wait_for(lambda k=k: not any(n["title"] == f"Note {tag}{k}" for n in nt().get("notes") or []) and not nt().get("itemOps"), secs=20)
-            s.click_text("notes:nav:notes") if k == 0 else None
+            assert s.wait_for(lambda k=k: not any(n["title"] == f"Note {tag}{k}" for n in nt().get("notes") or []) and not nt().get("pending"), secs=20), nt()
+            nb = nt()["id"]
+            assert s.wait_for(lambda k=k: any(n.get("title") == f"Note {tag}{k}" and n.get("state") == "binned" for n in s.pg.request.get(f"{s.base}/api/notes/{nb}").json().get("notes", [])), secs=20), "note not binned on the server"
+            s.click_text("notes:nav:notes")
         s.click_text("notes:nav:bin")
         assert s.wait_for(lambda: sum(tag in n["title"] for n in nt().get("notes") or []) == 2, secs=20), nt().get("notes")
         assert s.wait_text("notes:empty-bin"), "Empty bin button (the 30-day text row) missing"
