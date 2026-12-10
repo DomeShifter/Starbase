@@ -890,7 +890,7 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     {
         let short = SHORT_READ.with(|f| {
             let mut f = f.borrow_mut();
-            let Some((at, n, keep)) = f.as_mut() else { return None };
+            let (at, n, keep) = f.as_mut()?;
             if at != path || *n == 0 {
                 return None;
             }
