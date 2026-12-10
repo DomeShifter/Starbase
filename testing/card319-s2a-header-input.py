@@ -75,13 +75,13 @@ def api(s, method, url, body=None, **kw):
 
 
 def seed(s, tag):
-    """One picture in three folders of ada's: the original, a smaller copy, and the same smaller file again. Returns names."""
+    """One picture in three folders of ada's: the original, a lower-quality re-save of it at the same size, and the same re-save again. Returns names."""
     from PIL import Image
     s.sign_in("ada")
     api(s, "POST", "/api/photos/enable?folder=ada")
     big = jpg(7, (1800, 1200), 30000)
-    im = Image.open(io.BytesIO(big)).resize((900, 600))
-    b = io.BytesIO(); im.save(b, "JPEG", quality=90); small = b.getvalue()
+    im = Image.open(io.BytesIO(big))  # same size, saved again at lower quality: the only kind of copy the Bin may take
+    b = io.BytesIO(); im.save(b, "JPEG", quality=60); small = b.getvalue()
     names = {}
     for role, data in (("Orig", big), ("Small", small), ("Again", small)):
         st, j = api(s, "POST", f"/api/folders?path=ada&name={quote(s.unique(role + ' ' + tag))}")
