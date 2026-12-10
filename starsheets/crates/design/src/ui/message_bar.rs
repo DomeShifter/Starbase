@@ -451,18 +451,24 @@ mod tests {
             },
             MessageBarOut::default(),
         );
-        h.run_steps(3);
+        // Let the area's fade-in finish: while it fades the fill is see-through, so it never equals `want`.
+        for _ in 0..30 {
+            h.step();
+        }
         let bar = h.state().bar.expect("bar drawn");
-        let mut filled = false;
-        for cs in &h.output().shapes {
-            if let egui::Shape::Rect(r) = &cs.shape
-                && r.fill == want
-                && r.rect.width() >= bar.width() - 2.0
-            {
-                filled = true;
+        fn rects(s: &egui::Shape, out: &mut Vec<(Color32, f32)>) {
+            match s {
+                egui::Shape::Rect(r) => out.push((r.fill, r.rect.width())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| rects(s, out)),
+                _ => {}
             }
         }
-        assert!(filled, "a rect the bar's width with fill {want:?}");
+        let mut seen = Vec::new();
+        for cs in &h.output().shapes {
+            rects(&cs.shape, &mut seen);
+        }
+        let filled = seen.iter().any(|(f, w)| *f == want && *w >= bar.width() - 2.0);
+        assert!(filled, "a rect the bar's width ({}) with fill {want:?}; rects seen: {seen:?}", bar.width());
     }
 
     #[test]
