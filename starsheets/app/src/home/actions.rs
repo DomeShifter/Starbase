@@ -507,6 +507,27 @@ impl Home {
         let prefix = if cut { "drive:move" } else { "drive:copy" };
         let mut flow = MoveFlow::new(&label, cut, prefix, places, &here);
         flow.moving = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
+        // The shared flow asks "Change who owns it?" itself (card 310), naming people as Drive does.
+        if cut && self.accounts {
+            flow.owners = items
+                .iter()
+                .map(|i| match i {
+                    Item::File(id) => self.file(id).map(|f| f.owner.clone()).unwrap_or_default(),
+                    Item::Folder(p) => self.owner_of(p),
+                })
+                .collect();
+            let (space, names): (String, HashMap<String, String>) =
+                (self.space.clone(), self.people.iter().map(|(u, p)| (u.clone(), p.name.clone())).collect());
+            flow.person = Box::new(move |u: &str| {
+                if u == space {
+                    "me".into()
+                } else if u.is_empty() || u.starts_with('~') {
+                    "someone".into()
+                } else {
+                    names.get(u).cloned().unwrap_or_else(|| u.to_string())
+                }
+            });
+        }
         self.answer_move_browse(&mut flow, &items);
         self.move_to = Some(MoveTo { items, flow });
         ctx.request_repaint();
@@ -577,8 +598,14 @@ impl Home {
                     Reply::MoveNewFolder(v["path"].as_str().unwrap_or("").to_string())
                 });
             }
-            // Drive's own owner check (send_to) asks "Change who owns it?": paste and drag use it too.
-            Some(MoveEvent::Use { to, .. }) => return self.send_to(ctx, mv.items, to, mv.flow.cut),
+            // The flow already asked "Change who owns it?" and the person said Move.
+            Some(MoveEvent::Use { to, owner: Some(_) }) => {
+                let items: Vec<Item> = mv.items.into_iter().filter(|i| !matches!(i, Item::Folder(p) if under(&to, p))).collect();
+                return self.really_send(ctx, items, &to, mv.flow.cut);
+            }
+            // No owner change by the flow's list: Drive's own check (send_to, as paste and drag)
+            // still asks if its account view disagrees.
+            Some(MoveEvent::Use { to, owner: None }) => return self.send_to(ctx, mv.items, to, mv.flow.cut),
             None => {}
         }
         self.move_to = Some(mv);
@@ -794,6 +821,9 @@ impl Home {
 
     /// The question shown by "Change who owns it?" (None when no move is waiting); also read by the test hook.
     pub(super) fn move_ask_text(&self) -> Option<String> {
+        if let Some(q) = self.move_to.as_ref().and_then(|m| m.flow.owner_asked()) {
+            return Some(q);
+        }
         let pm = self.pending_move.as_ref()?;
         let who = self.person(&pm.owner);
         let what = if pm.items.len() == 1 { format!("\u{201c}{}\u{201d}", self.label_of(&pm.items[0])) } else { format!("{} items", pm.items.len()) };
@@ -802,18 +832,20 @@ impl Home {
 
     pub(super) fn pending_move_ui(&mut self, ctx: &egui::Context) {
         let Some(text) = self.move_ask_text() else { return };
-        let mut close = false;
-        let mut choice = None;
-        house::dialog(ctx, "home_move_ask", 420.0, starbase_design::ui::move_file::OWNER_TITLE, Some(&mut close), |ui| {
-            house::text(ui, &text);
-            choice = house::actions_in(ui, &["Cancel", "Move"], ACCENT);
-        });
-        if close || choice == Some(0) {
-            self.pending_move = None;
-        } else if choice == Some(1)
-            && let Some(pm) = self.pending_move.take()
-        {
-            self.really_send(ctx, pm.items, &pm.to, true);
+        // The shared "Change who owns it?" dialog (the same one Move to… asks inside its flow).
+        crate::input::note_modal(ctx);
+        let (answer, targets) = starbase_design::ui::move_file::owner_dialog(ctx, theme::look(), "drive:move", &text);
+        for (n, r) in targets {
+            house::target(ctx, &n, r);
+        }
+        match answer {
+            starbase_design::ui::Confirm::Cancel => self.pending_move = None,
+            starbase_design::ui::Confirm::Yes => {
+                if let Some(pm) = self.pending_move.take() {
+                    self.really_send(ctx, pm.items, &pm.to, true);
+                }
+            }
+            starbase_design::ui::Confirm::Open => {}
         }
     }
 }

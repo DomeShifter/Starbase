@@ -198,9 +198,49 @@ fn owner_question_only_for_a_real_owner_change() {
         h.run();
         let main = h.state().target("drive:move:main");
         click(&mut h, main.center());
-        assert_eq!(h.state().uses(), vec![("ada/Work".to_string(), Some("ada".to_string()))], "different owner: asks first");
+        assert!(h.state().uses().is_empty(), "different owner: nothing is sent before the question is answered");
+        h.run();
+        let q = "Move \u{201c}Budget\u{201d} into ada's folder?";
+        assert!(h.query_by_label_contains(OWNER_TITLE).is_some() && h.query_by_label_contains(q).is_some(), "asks Change who owns it?");
+        assert_eq!(h.state().flow.owner_asked().as_deref().map(|t| t.starts_with(q)), Some(true), "the hook reads it");
+        let yes = h.state().target("drive:move:owner:move");
+        click(&mut h, yes.center());
+        assert_eq!(h.state().uses(), vec![("ada/Work".to_string(), Some("ada".to_string()))], "Move: sent, with the new owner");
     }
     assert!(owner_question("\u{201c}Budget\u{201d}", "Ann").starts_with("Move \u{201c}Budget\u{201d} into Ann's folder?"));
+}
+
+/// Card 310 (data review of slice 4): the owner question lives in the flow, so no app can skip
+/// it. A folder owned by someone else asks; Cancel moves nothing and closes; nothing is sent
+/// until Move.
+#[test]
+fn another_owners_folder_asks_and_cancel_moves_nothing() {
+    for look in LOOKS {
+        // ada's Budget in ada/Work/2026, moved into Ann's shared "Holiday".
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Ok(list()));
+        // It opens at Work; Back goes to My files, which lists the other places.
+        let back = h.state().target("drive:move:back");
+        click(&mut h, back.center());
+        h.run();
+        let row = h.state().target("drive:move:row:Holiday (shared by Ann)");
+        click(&mut h, row.center());
+        h.run();
+        assert_eq!(h.state().flow.pick.place_id(), "~7/Holiday");
+        let main = h.state().target("drive:move:main");
+        click(&mut h, main.center());
+        h.run();
+        assert!(h.state().uses().is_empty(), "no move before the answer");
+        assert!(
+            h.query_by_label_contains("Move \u{201c}Budget\u{201d} into ann's folder? ann will own it").is_some(),
+            "the question names the owner"
+        );
+        let no = h.state().target("drive:move:owner:cancel");
+        click(&mut h, no.center());
+        h.run();
+        assert!(h.state().uses().is_empty(), "Cancel moves nothing");
+        assert_eq!(h.state().events.last(), Some(&MoveEvent::Cancel), "Cancel closes the flow");
+        assert!(h.state().flow.owner_asked().is_none(), "the question is gone");
+    }
 }
 
 /// (d) A folder-load error shows "Couldn't load folders", never an empty list.

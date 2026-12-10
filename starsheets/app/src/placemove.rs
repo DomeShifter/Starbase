@@ -69,6 +69,8 @@ struct Undo {
     now: String,
     was: String,
     name: String,
+    /// The toast it belongs to ("Moved to Home"): gone from the bar = Undo is gone too.
+    said: String,
 }
 
 #[derive(Default)]
@@ -190,21 +192,26 @@ pub fn apply(ctx: &egui::Context, r: Reply) {
             }
         }
         Reply::Moved(Ok((name, folder))) => {
-            let (old_name, was) = s.sent.take().unwrap_or_default();
+            // A reply for a move this tab no longer waits for (another file opened since): ignored,
+            // so its Undo can never name the wrong file.
+            let Some((old_name, was)) = s.sent.take() else { return };
             let label = s
                 .tops
                 .iter()
                 .find(|(id, _)| *id == folder)
                 .map(|(_, l)| l.clone())
                 .unwrap_or_else(|| folder.rsplit('/').next().unwrap_or("").to_string());
-            s.undo = Some(Undo { id: s.id.clone(), now: path_of(&folder, &name), was, name: old_name });
-            s.say = Some(format!("Moved to {label}"));
+            let said = format!("Moved to {label}");
+            s.undo = Some(Undo { id: s.id.clone(), now: path_of(&folder, &name), was, name: old_name, said: said.clone() });
+            s.say = Some(said);
             s.name = name;
             s.folder = folder;
             s.queue.push(Net::Place(s.id.clone()));
         }
         Reply::Moved(Err(e)) => {
-            s.sent = None;
+            if s.sent.take().is_none() {
+                return;
+            }
             s.say = Some(format!("Couldn't move it: {e}"));
         }
         Reply::Undone(r) => {
@@ -249,6 +256,8 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
                     s.queue.push(Net::NewFolder(parent));
                     ctx.request_repaint();
                 }
+                // The shared flow has already asked "Change who owns it?" when the owner changes
+                // (card 310 data review): Use comes only after the person said Move.
                 Some(MoveEvent::Use { to, .. }) => {
                     s.sent = Some((s.name.clone(), s.folder.clone()));
                     // The server's `from` check wants the file's path, not its folder: a folder
@@ -269,14 +278,21 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
         let undo = with(|s| s.undo.is_some()).then_some("Undo").filter(|_| text.starts_with("Moved to"));
         crate::house::snackbar(ctx, &text, undo);
     }
-    if crate::house::show_snackbar(ctx) {
-        with(|s| {
-            if let Some(u) = s.undo.as_ref() {
-                s.queue.push(Net::Undo { id: u.id.clone(), to: u.was.clone(), from: u.now.clone(), name: u.name.clone() });
+    let clicked = crate::house::show_snackbar(ctx);
+    let showing = starbase_design::ui::message_bar::current(ctx).map(|m| m.text);
+    with(|s| {
+        // Undo is used once, and only while our own "Moved to …" shows (another message's action
+        // on the shared bar never undoes a move).
+        let ours = s.undo.as_ref().is_some_and(|u| showing.as_deref() == Some(u.said.as_str()));
+        match s.undo.take() {
+            Some(u) if ours && clicked => {
+                s.queue.push(Net::Undo { id: u.id, to: u.was, from: u.now, name: u.name });
                 ctx.request_repaint();
             }
-        });
-    }
+            Some(u) if ours => s.undo = Some(u),
+            _ => {}
+        }
+    });
 }
 
 /// A file's path from its folder and name, as the server's `?from=` check reads it.
@@ -296,6 +312,8 @@ pub fn test_state() -> Json {
             "saving": s.flow.as_ref().map(|f| f.saving),
             "now_in": s.flow.as_ref().map(|f| f.now_in.clone()),
             "undo": s.undo.is_some(),
+            // "Change who owns it?" while the flow asks it (targets sheets:move:owner:cancel/move).
+            "owner_ask": s.flow.as_ref().and_then(|f| f.owner_asked()),
             "waiting": s.queue.len(),
         })
     })
@@ -538,6 +556,63 @@ mod tests {
         press(&mut h, target(&t, "sheets:move:main").center());
         let sent = take_requests();
         assert_eq!(sent, vec![Net::Move { id: "f1".into(), to: "ada/Home".into(), from: "ada/Work/2026/Budget.xlsx".into() }]);
+    }
+
+    /// Card 310 data review (slice 4): ada's Budget into bob's shared "Holiday" sends no move
+    /// until she answers "Change who owns it?"; Cancel moves nothing, Move sends it.
+    #[test]
+    fn another_owners_folder_asks_before_any_move() {
+        let shared = serde_json::json!({
+            "space": "ada",
+            "files": [],
+            "folders": ["ada", "ada/Work", "ada/Work/2026", "ada/Home", "~9/Holiday"],
+            "folder_info": { "~9/Holiday": { "owner": "bob", "role": "editor" } },
+            "shared": { "folders": ["~9/Holiday"] },
+            "people": [{ "username": "bob", "name": "Bob" }]
+        });
+        for answer in ["sheets:move:owner:cancel", "sheets:move:owner:move"] {
+            let (mut h, t, _) = app(true);
+            open_with_file(&mut h);
+            press(&mut h, target(&t, "bar:place").center());
+            take_requests();
+            apply(&h.ctx, Reply::List(shared.clone()));
+            h.run();
+            press(&mut h, target(&t, "sheets:move:back").center());
+            h.run();
+            press(&mut h, target(&t, "sheets:move:row:Holiday (shared by Bob)").center());
+            h.run();
+            press(&mut h, target(&t, "sheets:move:main").center());
+            h.run();
+            assert!(take_requests().iter().all(|n| !matches!(n, Net::Move { .. })), "no move request before the answer");
+            assert!(h.query_by_label_contains("Change who owns it?").is_some(), "the owner question shows");
+            assert!(test_state()["owner_ask"].as_str().is_some_and(|q| q.contains("bob")), "the hook reads it");
+            press(&mut h, target(&t, answer).center());
+            h.run();
+            let moves: Vec<Net> = take_requests().into_iter().filter(|n| matches!(n, Net::Move { .. })).collect();
+            if answer.ends_with("cancel") {
+                assert!(moves.is_empty(), "Cancel moves nothing");
+                assert!(test_state()["open"] == false, "and closes the dialog");
+            } else {
+                assert_eq!(
+                    moves,
+                    vec![Net::Move { id: "f1".into(), to: "~9/Holiday".into(), from: "ada/Work/2026/Budget.xlsx".into() }],
+                    "Move sends it"
+                );
+            }
+        }
+    }
+
+    /// A move reply that comes after another file was opened is ignored (no Undo for the wrong file).
+    #[test]
+    fn a_late_move_reply_for_another_file_is_ignored() {
+        let (mut h, _, _) = app(true);
+        open_with_file(&mut h);
+        sync(Some(("f2", "Other.xlsx", "ada/Home")));
+        take_requests();
+        apply(&h.ctx, Reply::Moved(Ok(("Budget.xlsx".into(), "ada/Home".into()))));
+        h.run();
+        assert_eq!(test_state()["undo"], false, "no Undo");
+        assert!(h.query_by_label("Moved to Home").is_none(), "no toast");
     }
 
     /// Done when 3: after a `Moved{folder}` (another tab, or ours) the hover shows the new place.

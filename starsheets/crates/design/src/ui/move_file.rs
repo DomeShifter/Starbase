@@ -14,7 +14,7 @@
 
 use super::folder_browse::{Ask, Folder, FolderBrowse, Place};
 use super::folder_picker::filter_rows;
-use super::{Look, PickAction, PickRow, PickView, folder_picker};
+use super::{Confirm, Look, PickAction, PickRow, PickView, folder_picker, question_dialog};
 use egui::Color32;
 
 /// The question before a move that gives the items to someone else.
@@ -46,8 +46,9 @@ pub struct MoveFolder {
 pub enum MoveEvent {
     /// The flow is looking somewhere new: call [`MoveFlow::answer`].
     Browse,
-    /// Move (or copy) into `to`. `owner` is the new owner when the move would change who owns the
-    /// items: ask [`OWNER_TITLE`] before sending it.
+    /// Move (or copy) into `to`. `owner` is the new owner when the move changes who owns the
+    /// items: the flow has already asked [`OWNER_TITLE`] and the person said Move (card 310: the
+    /// question lives here, so no app can skip it). The host just sends it.
     Use {
         to: String,
         owner: Option<String>,
@@ -86,6 +87,15 @@ pub struct MoveFlow {
     pub saving: bool,
     /// A folder made and not listed yet: picked as soon as an answer lists it.
     waiting: Option<String>,
+    /// "\u{201c}Budget\u{201d}" or "3 items", for the owner question.
+    what: String,
+    /// Move here was clicked for a folder of another owner: (to, new owner) while
+    /// [`OWNER_TITLE`] is asked. Nothing is sent until the person says Move.
+    asking: Option<(String, String)>,
+    /// A username as the owner question names it ("Ann", "me", "someone"); the host sets it
+    /// (Drive: display names, "me" for yourself). Default: the username, "someone" for none
+    /// or a card 252 stand-in (`~<id>`).
+    pub person: Box<dyn Fn(&str) -> String>,
 }
 
 impl MoveFlow {
@@ -112,12 +122,20 @@ impl MoveFlow {
             selected: None,
             saving: false,
             waiting: None,
+            what: what.to_string(),
+            asking: None,
+            person: Box::new(|u: &str| if u.is_empty() || u.starts_with('~') { "someone".to_string() } else { u.to_string() }),
         }
     }
 
     /// After a "+ New folder": pick `full` (and let Move here go into it) as soon as an answer lists it.
     pub fn select_when_listed(&mut self, full: String) {
         self.waiting = Some(full);
+    }
+
+    /// The [`OWNER_TITLE`] question while it is asked (test hooks), else None.
+    pub fn owner_asked(&self) -> Option<String> {
+        self.asking.as_ref().map(|(_, o)| owner_question(&self.what, &(self.person)(o)))
     }
 
     /// The folder being looked at (full path).
@@ -207,6 +225,19 @@ impl MoveFlow {
         new_folder: bool,
         icon: &dyn Fn(&str, Color32) -> Option<egui::Image<'static>>,
     ) -> (Option<MoveEvent>, Vec<(String, egui::Rect)>) {
+        // "Change who owns it?" is asked in place of the picker; Use is sent only after Move.
+        if let Some(text) = self.owner_asked() {
+            let (answer, targets) = owner_dialog(ctx, look, &self.pick.prefix, &text);
+            let event = match answer {
+                Confirm::Yes => self.asking.take().map(|(to, owner)| MoveEvent::Use { to, owner: Some(owner) }),
+                Confirm::Cancel => {
+                    self.asking = None;
+                    Some(MoveEvent::Cancel)
+                }
+                Confirm::Open => None,
+            };
+            return (event, targets);
+        }
         let others = self.other_places();
         // A picked folder that the search hides is not picked any more (Move here must never go
         // where the person cannot see).
@@ -276,14 +307,23 @@ impl MoveFlow {
                 PickAction::NewFolder => ask_new = Some(self.looking_at()),
             }
         }
-        let event = ask.map(|a| match a {
-            Ask::Browse { .. } => MoveEvent::Browse,
-            Ask::Cancel => MoveEvent::Cancel,
-            Ask::Use { place, at } => {
+        let event = match ask {
+            None => None,
+            Some(Ask::Browse { .. }) => Some(MoveEvent::Browse),
+            Some(Ask::Cancel) => Some(MoveEvent::Cancel),
+            Some(Ask::Use { place, at }) => {
                 let to = join_path(&place, &at);
-                MoveEvent::Use { owner: self.owner_change(&to), to }
+                match self.owner_change(&to) {
+                    // Ask first (drawn from the next frame); nothing goes to the host yet.
+                    Some(owner) => {
+                        self.asking = Some((to, owner));
+                        ctx.request_repaint();
+                        None
+                    }
+                    None => Some(MoveEvent::Use { owner: None, to }),
+                }
             }
-        });
+        };
         let event = event.or(ask_new.map(|parent| MoveEvent::NewFolder { parent }));
         (event, targets)
     }
@@ -297,6 +337,15 @@ fn start_at(places: &[Place], here: &str) -> (String, String) {
         .max_by_key(|p| p.id.len())
         .map(|p| (p.id.clone(), here.strip_prefix(&p.id).unwrap_or("").trim_start_matches('/').to_string()))
         .unwrap_or_default()
+}
+
+/// The [`OWNER_TITLE`] dialog (the flow's own, and Drive's for a paste or drag): `text` from
+/// [`owner_question`], then Cancel and the blue Move. Targets "<prefix>:owner:cancel" and
+/// "<prefix>:owner:move".
+pub fn owner_dialog(ctx: &egui::Context, look: &Look, prefix: &str, text: &str) -> (Confirm, Vec<(String, egui::Rect)>) {
+    let (answer, rects) = question_dialog(ctx, look, &format!("{prefix}:owner"), OWNER_TITLE, text, "Cancel", "Move");
+    let targets = ["cancel", "move"].iter().zip(rects).map(|(n, r)| (format!("{prefix}:owner:{n}"), r)).collect();
+    (answer, targets)
 }
 
 /// "Move \u{201c}Budget\u{201d} into Ann's folder? …": the [`OWNER_TITLE`] question. `who` is the
