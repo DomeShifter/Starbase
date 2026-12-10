@@ -24,8 +24,8 @@ fn home() -> Home {
     });
     h.files.push(FileRow { id: "k1".into(), name: "Uniform list.docx".into(), folder: "+ks03".into(), role: "edit".into(), ..Default::default() });
     h.drives = Some(vec![
-        DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 4 },
-        DriveInfo { id: "ks03".into(), name: "Kids' school".into(), role: "edit".into(), members: 12 },
+        DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 4, changed: 0 },
+        DriveInfo { id: "ks03".into(), name: "Kids' school".into(), role: "edit".into(), members: 12, changed: 0 },
     ]);
     h
 }
