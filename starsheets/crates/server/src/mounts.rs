@@ -116,14 +116,14 @@ type MountTable = HashMap<PathBuf, Option<Mount>>;
 #[cfg(test)]
 pub fn account_key(store: &Store, user: &User) -> io::Result<String> {
     check_account(store, user)?;
-    let mut prefs = spaces::prefs(store, &user.username);
-    if let Some(key) = prefs.get(KEY).and_then(Value::as_str).filter(|key| valid_key(key)) {
-        return Ok(key.to_string());
-    }
-    let key = store::random_hex(16);
-    prefs.insert(KEY.to_string(), json!(key));
-    spaces::save_prefs(store, &user.username, &prefs)?;
-    Ok(key)
+    spaces::update_prefs(store, &user.username, |prefs| {
+        if let Some(key) = prefs.get(KEY).and_then(Value::as_str).filter(|key| valid_key(key)) {
+            return key.to_string();
+        }
+        let key = store::random_hex(16);
+        prefs.insert(KEY.to_string(), json!(key));
+        key
+    })
 }
 
 /// The verified IDs and container-relative targets assigned to this account.

@@ -127,7 +127,13 @@ pub fn retire(store: &Store, username: &str) -> io::Result<Option<String>> {
     sharing::forget_person(store, username)?;
     crate::commenting::forget_person(store, username);
     crate::photos::shared_albums::forget_person(store, username);
-    let _ = fs::remove_file(prefs_path(store, username));
+    {
+        // Under the person's lock, so a save already under way can't bring the file back.
+        let path = prefs_path(store, username);
+        let lock = person_lock(&path);
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = fs::remove_file(path);
+    }
     crate::words::forget(store, username);
     let owner = sharing::server_owner(store);
     if !store.spaces || username.is_empty() || owner.is_empty() || owner == username || !store.full(username).is_dir() {
@@ -237,29 +243,64 @@ pub(crate) fn prefs(store: &Store, username: &str) -> Map<String, Value> {
     store.load_json(&prefs_path(store, username))
 }
 
-pub(crate) fn save_prefs(store: &Store, username: &str, p: &Map<String, Value>) -> io::Result<()> {
+/// One lock per person's file (keyed by its path, so separate stores never share one).
+fn person_lock(path: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Arc<std::sync::Mutex<()>>>>> =
+        std::sync::LazyLock::new(Default::default);
+    LOCKS.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_default().clone()
+}
+
+/// THE one place a person's file (`people/<username>.json`: stars, folder colours, recent,
+/// mentions, the colour scheme, external-content choices) is changed (card 142 slice 0). It takes
+/// that person's lock, reads the file fresh, lets `change` edit it, and writes it back whole
+/// through [`Store::save_json`] (temp file, flushed, then renamed over). Two saves at once (a star
+/// and a folder colour) therefore both survive; before, each read the file, changed its part and
+/// wrote everything back, so the slower one silently undid the other. Nothing else may write the
+/// file (`only_update_prefs_writes_the_persons_file` checks the source).
+pub(crate) fn update_prefs<R>(store: &Store, username: &str, change: impl FnOnce(&mut Map<String, Value>) -> R) -> io::Result<R> {
+    let path = prefs_path(store, username);
+    let lock = person_lock(&path);
+    let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(bytes) = fs::read(&path)
+        && !bytes.is_empty()
+        && !matches!(serde_json::from_slice::<Value>(&bytes), Ok(Value::Object(_)))
+    {
+        // Damaged (by hand or a disk fault; a save never leaves it so): kept aside, never lost.
+        let bad = std::path::PathBuf::from(format!("{}.bad", path.display()));
+        eprintln!("{} is damaged: kept as {} and started again.", path.display(), bad.display());
+        fs::rename(&path, &bad)?;
+    }
+    let mut p = store.load_json(&path);
+    let out = change(&mut p);
     fs::create_dir_all(store.meta().join("people"))?;
-    store.save_json(&prefs_path(store, username), &Value::Object(p.clone()))
+    store.save_json(&path, &Value::Object(p))?;
+    Ok(out)
+}
+
+/// A list inside the person's map, as strings.
+fn strings(p: &Map<String, Value>, key: &str) -> Vec<String> {
+    p.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// An object inside the person's map (empty when missing).
+fn object(p: &Map<String, Value>, key: &str) -> Map<String, Value> {
+    p.get(key).and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
 /// Starred items as "f:<file id>" / "d:<folder id>".
 pub fn starred(store: &Store, user: &User) -> Vec<String> {
-    prefs(store, &user.username)
-        .get("starred")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default()
+    strings(&prefs(store, &user.username), "starred")
 }
 
 pub fn set_star(store: &Store, user: &User, item: &str, on: bool) -> io::Result<()> {
-    let mut p = prefs(store, &user.username);
-    let mut list = starred(store, user);
-    list.retain(|i| i != item);
-    if on {
-        list.insert(0, item.to_string());
-    }
-    p.insert("starred".into(), json!(list));
-    save_prefs(store, &user.username, &p)
+    update_prefs(store, &user.username, |p| {
+        let mut list = strings(p, "starred");
+        list.retain(|i| i != item);
+        if on {
+            list.insert(0, item.to_string());
+        }
+        p.insert("starred".into(), json!(list));
+    })
 }
 
 /// The colour scheme `user` picked in Settings > Appearance ("system", "light" or "dark"; card 121).
@@ -273,9 +314,10 @@ pub fn set_appearance(store: &Store, user: &User, scheme: &str) -> Result<(), St
     if !matches!(scheme, "system" | "light" | "dark") {
         return Err("Pick system, light or dark.".into());
     }
-    let mut p = prefs(store, &user.username);
-    p.insert("appearance".into(), json!(scheme));
-    save_prefs(store, &user.username, &p).map_err(|e| e.to_string())
+    update_prefs(store, &user.username, |p| {
+        p.insert("appearance".into(), json!(scheme));
+    })
+    .map_err(|e| e.to_string())
 }
 
 /// Folder colours `user` picked (folder id → "#RRGGBB"). Personal, as in Drive: they only change
@@ -286,16 +328,16 @@ pub fn colours(store: &Store, user: &User) -> Map<String, Value> {
 
 /// Sets (or with "" clears) a folder's colour for `user`. Only "#RRGGBB" is kept.
 pub fn set_colour(store: &Store, user: &User, folder: &str, colour: &str) -> io::Result<()> {
-    let mut p = prefs(store, &user.username);
-    let mut all = colours(store, user);
     let ok = colour.len() == 7 && colour.starts_with('#') && colour[1..].chars().all(|c| c.is_ascii_hexdigit());
-    if ok {
-        all.insert(folder.to_string(), json!(colour.to_uppercase()));
-    } else {
-        all.remove(folder);
-    }
-    p.insert("colours".into(), Value::Object(all));
-    save_prefs(store, &user.username, &p)
+    update_prefs(store, &user.username, |p| {
+        let mut all = object(p, "colours");
+        if ok {
+            all.insert(folder.to_string(), json!(colour.to_uppercase()));
+        } else {
+            all.remove(folder);
+        }
+        p.insert("colours".into(), Value::Object(all));
+    })
 }
 
 /// When `user` last opened each file (file id → Unix seconds), newest kept to 100.
@@ -304,20 +346,18 @@ pub fn opened(store: &Store, user: &User) -> Map<String, Value> {
 }
 
 pub fn note_opened(store: &Store, user: &User, file: &str) -> io::Result<()> {
-    let mut p = prefs(store, &user.username);
-    // Opening a file clears its "mentioned you" marker.
-    if let Some(m) = p.get_mut("mentions").and_then(Value::as_object_mut)
-        && m.remove(file).is_some()
-    {
-        let _ = save_prefs(store, &user.username, &p);
-    }
-    let mut list: Vec<(String, i64)> =
-        opened(store, user).into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).filter(|(k, _)| k != file).collect();
-    list.push((file.to_string(), now() as i64));
-    list.sort_by_key(|(_, t)| -t);
-    list.truncate(100);
-    p.insert("opened".into(), Value::Object(list.into_iter().map(|(k, t)| (k, json!(t))).collect()));
-    save_prefs(store, &user.username, &p)
+    update_prefs(store, &user.username, |p| {
+        // Opening a file clears its "mentioned you" marker.
+        if let Some(m) = p.get_mut("mentions").and_then(Value::as_object_mut) {
+            m.remove(file);
+        }
+        let mut list: Vec<(String, i64)> =
+            object(p, "opened").into_iter().filter_map(|(k, v)| Some((k, v.as_i64()?))).filter(|(k, _)| k != file).collect();
+        list.push((file.to_string(), now() as i64));
+        list.sort_by_key(|(_, t)| -t);
+        list.truncate(100);
+        p.insert("opened".into(), Value::Object(list.into_iter().map(|(k, t)| (k, json!(t))).collect()));
+    })
 }
 
 /// Files where someone mentioned `user` in a comment and they haven't opened it since
@@ -331,15 +371,15 @@ const MAX_MENTIONS: usize = 200;
 
 /// Records that `by` mentioned `username` in a comment on `file`.
 pub fn note_mention(store: &Store, username: &str, file: &str, by: &str) -> io::Result<()> {
-    let mut p = prefs(store, username);
-    let mut m = p.get("mentions").and_then(Value::as_object).cloned().unwrap_or_default();
-    m.insert(file.to_string(), json!({ "by": by, "at": now() as i64 }));
-    while m.len() > MAX_MENTIONS {
-        let Some(oldest) = m.iter().min_by_key(|(_, v)| v["at"].as_i64().unwrap_or(0)).map(|(k, _)| k.clone()) else { break };
-        m.remove(&oldest);
-    }
-    p.insert("mentions".into(), Value::Object(m));
-    save_prefs(store, username, &p)
+    update_prefs(store, username, |p| {
+        let mut m = object(p, "mentions");
+        m.insert(file.to_string(), json!({ "by": by, "at": now() as i64 }));
+        while m.len() > MAX_MENTIONS {
+            let Some(oldest) = m.iter().min_by_key(|(_, v)| v["at"].as_i64().unwrap_or(0)).map(|(k, _)| k.clone()) else { break };
+            m.remove(&oldest);
+        }
+        p.insert("mentions".into(), Value::Object(m));
+    })
 }
 
 // ---------------------------------------------------------------- external content
@@ -360,16 +400,16 @@ pub fn external_allowed(store: &Store, user: &User, file: &str, own: bool) -> bo
 
 /// Remembers `user`'s choice for `file` (true: allowed; false: blocked until they allow it).
 pub fn set_external(store: &Store, user: &User, file: &str, allowed: bool) -> io::Result<()> {
-    let mut p = prefs(store, &user.username);
-    let mut all = p.get("external").and_then(Value::as_object).cloned().unwrap_or_default();
-    all.remove(file);
-    while all.len() >= MAX_EXTERNAL {
-        let Some(first) = all.keys().next().cloned() else { break };
-        all.remove(&first);
-    }
-    all.insert(file.to_string(), json!(allowed));
-    p.insert("external".into(), Value::Object(all));
-    save_prefs(store, &user.username, &p)
+    update_prefs(store, &user.username, |p| {
+        let mut all = object(p, "external");
+        all.remove(file);
+        while all.len() >= MAX_EXTERNAL {
+            let Some(first) = all.keys().next().cloned() else { break };
+            all.remove(&first);
+        }
+        all.insert(file.to_string(), json!(allowed));
+        p.insert("external".into(), Value::Object(all));
+    })
 }
 
 #[cfg(test)]
@@ -605,5 +645,131 @@ mod tests {
         assert!(external_allowed(&s, &ann, "f2", false), "remembered once allowed");
         set_external(&s, &ann, "f1", false).unwrap();
         assert!(!external_allowed(&s, &ann, "f1", true), "an upload marked blocked stays blocked");
+    }
+
+    // ------------------------------------------------ card 142 slice 0: one writer per person's file
+
+    fn person(name: &str) -> User {
+        User { username: name.into(), name: name.into(), colour: String::new(), owner: false }
+    }
+
+    #[test]
+    fn a_star_and_a_colour_saved_at_once_both_survive() {
+        let s = store();
+        let ann = person("ann");
+        for i in 0..50 {
+            let gate = std::sync::Barrier::new(3);
+            std::thread::scope(|t| {
+                t.spawn(|| {
+                    gate.wait();
+                    set_star(&s, &ann, &format!("f:star{i}"), true).unwrap();
+                });
+                t.spawn(|| {
+                    gate.wait();
+                    set_colour(&s, &ann, &format!("dir{i}"), "#aa0000").unwrap();
+                });
+                t.spawn(|| {
+                    gate.wait();
+                    note_opened(&s, &ann, &format!("open{i}")).unwrap();
+                });
+            });
+            let p = prefs(&s, "ann");
+            assert!(strings(&p, "starred").contains(&format!("f:star{i}")), "round {i}: lost update, the star vanished: {p:?}");
+            assert_eq!(object(&p, "colours").get(&format!("dir{i}")), Some(&json!("#AA0000")), "round {i}: lost update, the colour vanished: {p:?}");
+            assert!(object(&p, "opened").contains_key(&format!("open{i}")), "round {i}: lost update, the recent entry vanished: {p:?}");
+        }
+        let p = prefs(&s, "ann");
+        assert_eq!((strings(&p, "starred").len(), object(&p, "colours").len()), (50, 50), "every star and colour kept");
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
+    #[test]
+    fn a_crash_mid_write_never_leaves_the_settings_file_damaged_or_empty() {
+        let s = store();
+        let ann = person("ann");
+        set_star(&s, &ann, "f:a", true).unwrap();
+        set_colour(&s, &ann, "d1", "#00ff00").unwrap();
+        let path = prefs_path(&s, "ann");
+        let tmp = std::path::PathBuf::from(format!("{}.tmp", path.display()));
+        // A crash halfway through writing the temp file: the real file was never touched.
+        fs::write(&tmp, b"{\"starred\": [\"f:a\", \"f:").unwrap();
+        assert_eq!(starred(&s, &ann), vec!["f:a".to_string()], "the half-written temp file is never read");
+        set_star(&s, &ann, "f:b", true).unwrap();
+        let after: Value = serde_json::from_slice(&fs::read(&path).unwrap()).expect("the file still parses");
+        assert_eq!(after["starred"], json!(["f:b", "f:a"]));
+        assert_eq!(after["colours"], json!({"d1": "#00FF00"}), "the colour survives the crash and the next save");
+        assert!(!tmp.exists(), "the next save replaces the leftover temp file");
+        // A file damaged some other way (by hand, a disk fault) is kept aside, never silently lost.
+        fs::write(&path, b"{\"starred\": [\"f:a\"").unwrap();
+        set_star(&s, &ann, "f:c", true).unwrap();
+        assert_eq!(fs::read(format!("{}.bad", path.display())).unwrap(), b"{\"starred\": [\"f:a\"", "the damaged copy is kept as .bad");
+        assert_eq!(starred(&s, &ann), vec!["f:c".to_string()], "saving works again after the damage");
+        let _ = fs::remove_dir_all(&s.root);
+    }
+
+    /// Allow-list: only [`update_prefs`] writes a person's file. A new writer that reads, changes
+    /// and saves the file itself (and so can lose another save's change) fails here.
+    #[test]
+    fn only_update_prefs_writes_the_persons_file() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+        assert!(files.len() > 20, "the source walk found the server's files");
+        // Built from pieces so this test's own text doesn't match.
+        let path_fn = ["prefs", "_path("].concat();
+        let old_save = ["save", "_prefs"].concat();
+        let people = ["join(\"", "people\")"].concat();
+        let mut found = Vec::new();
+        for f in &files {
+            let text = fs::read_to_string(f).unwrap();
+            let name = f.file_name().unwrap().to_string_lossy().to_string();
+            let code = if name == "spaces.rs" { text.split("#[cfg(test)]").next().unwrap_or("") } else { &text };
+            for (n, line) in code.lines().enumerate() {
+                if line.contains(&path_fn) || line.contains(&old_save) || line.contains(&people) {
+                    found.push(format!("{name}:{}: {}", n + 1, line.trim()));
+                }
+            }
+        }
+        // The path itself, the one reader, update_prefs, and the account removal (under the lock).
+        let allowed = [
+            "fn prefs_path(store: &Store, username: &str) -> std::path::PathBuf {",
+            "store.meta().join(\"people\").join(format!(\"{username}.json\"))",
+            "store.load_json(&prefs_path(store, username))",
+            "let path = prefs_path(store, username);",
+            "fs::create_dir_all(store.meta().join(\"people\"))?;",
+        ];
+        let stray: Vec<_> = found.iter().filter(|l| !l.starts_with("spaces.rs:") || !allowed.iter().any(|a| l.ends_with(a))).collect();
+        assert!(stray.is_empty(), "the person's file is touched outside update_prefs: {stray:#?}");
+        assert_eq!(found.iter().filter(|l| l.ends_with("let path = prefs_path(store, username);")).count(), 2, "update_prefs and account removal only: {found:#?}");
+    }
+
+    /// Through the real routes: a file star and a folder colour posted at the same moment, 50 times.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn star_and_colour_routes_at_once_keep_both() {
+        use crate::tests::{owned, post, send};
+        let (app, ip, boss) = owned().await;
+        for i in 0..50 {
+            let r = send(&app, &ip, "POST", &format!("/api/folders?path=boss&name=F{i}"), &boss, &[], vec![]).await;
+            assert!(r.status < 300, "folder: {}", r.json);
+            let r = send(&app, &ip, "POST", &format!("/api/files?name=S{i}.csv&as_is=1&folder=boss"), &boss, &[], b"a\n".to_vec()).await;
+            let file = r.json["id"].as_str().unwrap_or_else(|| panic!("upload: {}", r.json)).to_string();
+            let (a, b) = (app.clone(), app.clone());
+            let (ia, ib, ca, cb) = (ip.clone(), ip.clone(), boss.clone(), boss.clone());
+            let star = tokio::spawn(async move { post(&a, &ia, &format!("/api/files/{file}/star"), &ca, json!({"on": true})).await.status });
+            let colour = tokio::spawn(async move { post(&b, &ib, &format!("/api/folders/colour?path=boss/F{i}"), &cb, json!({"colour": "#0000ff"})).await.status });
+            assert_eq!((star.await.unwrap(), colour.await.unwrap()), (200, 200), "round {i}");
+            let me = person("boss");
+            assert_eq!(starred(&app.store, &me).len(), i + 1, "round {i}: a star vanished");
+            assert_eq!(colours(&app.store, &me).len(), i + 1, "round {i}: a colour vanished");
+        }
     }
 }
