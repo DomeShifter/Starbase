@@ -176,7 +176,8 @@ def main():
             print("INFO mixed: selected", home(p).get("selected"), flush=True)
             before = (where(indrive2), where(shared))
             if click(p, "drive:head:sel:move", secs=8) or click(p, "bar:sel:move", secs=8):
-                time.sleep(1.0)
+                time.sleep(1.0); snap(s, p, f"c303s6-{b}-mixed-after-move")
+                print("DIAG mixed after Move:", {k: v for k, v in home(p).items() if k in ("error", "selected", "dialog", "move", "picker", "search", "path", "folder")}, flush=True)
                 check("separately from your other files" in str(home(p).get("error") or ""), "mixed selection is refused with the message", home(p).get("error"))
                 check((where(indrive2), where(shared)) == before, "mixed refused: nothing moved (server)", (before, where(indrive2), where(shared)))
             else:
