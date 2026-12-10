@@ -190,3 +190,23 @@ async fn the_hourly_pass_deletes_after_30_days_and_pauses_on_a_clock_jump() {
     assert_eq!(got["gone"], json!(["u2"]));
     assert_eq!(got["columns"][0]["cards"], json!([card(1, "a")]));
 }
+
+/// Review M6 (2g), through the real route: an editor's save that leaves a card out puts it in the
+/// Bin (bob, server time), never deletes it; the owner can still restore it by its id.
+#[tokio::test]
+async fn a_save_that_leaves_a_card_out_bins_it_through_the_route() {
+    let (app, ip, ann, bob) = two().await;
+    let card = |u: u64, t: &str| json!({"uid": u, "title": t, "description": "", "label": "", "due": "", "checklist": []});
+    let board = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "Keep"), card(2, "Left out")]}]});
+    let id = upload(&app, &ip, &ann, "Omit-plan.kanban", &board).await;
+    let g = post(&app, &ip, &format!("/api/files/{id}/sharing"), &ann, json!({"people": {"bob": "edit"}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let omit = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "Keep")]}]});
+    assert!(save(&app, &ip, &bob, &id, &omit).await < 300);
+    let got = read(&app, &ip, &ann, &id).await;
+    assert_eq!((got["bin"][0]["title"].as_str(), got["bin"][0]["deleted_by"].as_str(), got["bin"][0]["from"].as_str()), (Some("Left out"), Some("bob"), Some("To do")), "{got}");
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/2/restore"), &ann, json!({})).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let got = read(&app, &ip, &ann, &id).await;
+    assert_eq!(got["columns"][0]["cards"].as_array().map(Vec::len), Some(2), "{got}");
+}
