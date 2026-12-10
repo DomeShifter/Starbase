@@ -118,6 +118,11 @@ async fn sweep(app: &Shared, ip: &str, boss: &str, bob: &str, id: &str, fid: &st
         "/api/folders/live".into(),
         "/api/bin".into(),
         format!("/api/bin?space=%2B{id}"),
+        // Card 303 S3: the drive Bin by `drive=` too, and its confirm summary.
+        format!("/api/bin?drive={id}"),
+        format!("/api/bin?drive={id}&shared=1"),
+        format!("/api/bin/summary?drive={id}"),
+        format!("/api/bin/summary?space=%2B{id}"),
         "/api/bin/summary".into(),
         "/api/drives".into(),
         "/api/usage".into(),
