@@ -374,7 +374,7 @@ fn kittest_card303_drives_table_has_a_last_changed_column() {
     let mut home = with_drives();
     home.drives.as_mut().unwrap()[0].changed = 1_700_000_000;
     let h = main_page(home, View::Drives);
-    assert!(crate::house::target_rect(&h.ctx, &format!("drive:drives:col:{}", super::drives::LAST_CHANGED)).is_some(), "the column heading");
+    assert!(crate::house::targets(&h.ctx).get(format!("drive:drives:col:{}", super::drives::LAST_CHANGED)).is_some(), "the column heading");
 }
 
 #[test]
