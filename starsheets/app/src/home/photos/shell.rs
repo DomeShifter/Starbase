@@ -872,9 +872,10 @@ impl Home {
             // Library › My files › … (mockup A); a server folder: Library › its name › ….
             parts.push(match &row {
                 _ if base == root => "My files".to_string(),
-                Some((id, name)) if *id == base => name.clone(),
-                // A shared drive's top: its name, never the "+id" the server knows it by.
+                // A shared drive's top: its name, never the "+id" the server knows it by (before the
+                // row arm: a drive with Photos on has a row whose name IS that "+id", browser run 9).
                 _ if self.drive_top_name(&base).is_some() => self.drive_top_name(&base).unwrap_or_default(),
+                Some((id, name)) if *id == base => name.clone(),
                 _ => name_of(&base).to_string(),
             });
             paths.push(base.clone());
