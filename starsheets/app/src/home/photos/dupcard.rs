@@ -62,7 +62,11 @@ pub(super) fn page_line(n: usize, free: u64) -> String {
 /// A group's title: the server's kind on Look-alikes; where the copies are on Exact copies.
 pub(super) fn title(g: &LGroup, exact: bool) -> String {
     if !exact {
-        return g.kind.clone();
+        // Card 319 (design v2 B16): the neutral title when the copies differ.
+        return match g.counts.as_ref().map(|c| c.kind.as_str()) {
+            Some("copies") => "Look-alike copies".into(),
+            _ => g.kind.clone(),
+        };
     }
     let folders: std::collections::BTreeSet<&str> = g.pics.iter().map(|p| p.folder.as_str()).collect();
     if folders.len() <= 1 {
@@ -70,6 +74,70 @@ pub(super) fn title(g: &LGroup, exact: bool) -> String {
     } else {
         format!("Same picture in {} folders", folders.len())
     }
+}
+
+/// "3 versions" ("photos" when they were taken a moment apart: different photos, card 320).
+fn versions_chip(c: &super::lookalikes::Counts) -> String {
+    let unit = if c.kind == "moment" { ("photo", "photos") } else { ("version", "versions") };
+    format!("{} {}", starbase_design::ui::thousands(c.versions), if c.versions == 1 { unit.0 } else { unit.1 })
+}
+
+/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before.
+fn keep_label(g: &LGroup, bn: usize) -> String {
+    match g.tally() {
+        Some((_, bin, _)) if bin == bn as u64 => format!("Keep best, bin {}", super::lookalikes::files_word(bin)),
+        _ if g.counts.is_some() => format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)),
+        _ => format!("Keep best, bin {bn}"),
+    }
+}
+
+/// Card 319 header rows under the title: "Keep 1 file + Bin 5 files = 6 files" (and "Goes to the
+/// Bin. You can restore it." at the right), then "Why the others lost:" with one chip per reason.
+fn tally_rows(ui: &mut Ui, ctx: &egui::Context, gi: usize, g: &LGroup) {
+    let (Some(c), Some((keep, bin, stay))) = (g.counts.as_ref(), g.tally()) else { return };
+    let dark = ui.visuals().dark_mode;
+    let dim = |t: &str| RichText::new(t.to_string()).size(house::NOTE).color(theme::text_dim());
+    let fw = super::lookalikes::files_word;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = house::XS;
+        let r = ui.label(RichText::new(format!("Keep {}", fw(keep))).size(house::NOTE).color(starbase_design::ui::kept_colour(dark)));
+        let mut rect = r.rect;
+        let mut parts = vec![dim("+"), dim(&format!("Bin {}", fw(bin)))];
+        if stay > 0 {
+            parts.extend([dim("+"), dim(&format!("Stay {}", fw(stay)))]);
+        }
+        parts.push(dim(&format!("= {}", fw(c.files))));
+        for t in parts {
+            rect = rect.union(ui.label(t).rect);
+        }
+        house::target(ctx, &format!("look:tally:{gi}"), rect);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui.label(dim("Goes to the Bin. You can restore it."));
+            house::target(ctx, &format!("look:bin-note:{gi}"), r.rect);
+        });
+    });
+    // Why the others lost: the server's reasons while its best copy stands; after "Make this the
+    // best copy" those reasons no longer hold, so the line says what changed instead.
+    let moved = g.pics.iter().any(|p| p.best != p.server_best);
+    if c.lost.is_empty() && !moved {
+        return;
+    }
+    ui.add_space(house::XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = house::S;
+        ui.label(dim("Why the others lost:"));
+        let amber = starbase_design::ui::warning_colour(dark);
+        if moved {
+            let r = ui.add(starbase_design::ui::tone_chip("You chose another copy", amber));
+            house::target(ctx, &format!("look:lost:{gi}:chosen"), r.rect);
+            return;
+        }
+        for (key, n) in &c.lost {
+            let unit = if *n == 1 { "version" } else { "versions" };
+            let r = ui.add(starbase_design::ui::tone_chip(&format!("{} · {n} {unit}", super::lookalikes::lost_words(key)), amber));
+            house::target(ctx, &format!("look:lost:{gi}:{key}"), r.rect);
+        }
+    });
 }
 
 /// The tab's link at the right of the title, if it has one.
@@ -163,7 +231,7 @@ impl PhotoMode {
                     let r = if bn == 0 {
                         ui.add_enabled(false, house::primary_off("Nothing to bin"))
                     } else {
-                        ui.add(house::primary(&format!("Keep best, bin {bn}")))
+                        ui.add(house::primary(&keep_label(g, bn)))
                     };
                     house::target(&ctx, &format!("{pre}:keep:{gi}"), r.rect);
                     if r.clicked() {
@@ -187,7 +255,18 @@ impl PhotoMode {
             let mut below = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title(g, exact)).size(house::BODY).strong().color(theme::text()));
-                let _ = ui.add(starbase_design::ui::chip(look, &format!("{} copies", g.pics.len()), false));
+                // Card 319: versions and files are counted apart ("3 versions", "6 files").
+                match g.counts.as_ref().filter(|_| !exact) {
+                    Some(c) => {
+                        let r = ui.add(starbase_design::ui::chip(look, &versions_chip(c), false));
+                        house::target(&ctx, &format!("{pre}:versions:{gi}"), r.rect);
+                        let r = ui.add(starbase_design::ui::chip(look, &super::lookalikes::files_word(c.files), false));
+                        house::target(&ctx, &format!("{pre}:files:{gi}"), r.rect);
+                    }
+                    None => {
+                        let _ = ui.add(starbase_design::ui::chip(look, &format!("{} copies", g.pics.len()), false));
+                    }
+                }
                 let r = ui.add(starbase_design::ui::chip(look, &g.free_chip(), false));
                 house::target(&ctx, &format!("{pre}:free:{gi}"), r.rect);
                 if ui.available_width() >= need + house::L {
@@ -204,6 +283,9 @@ impl PhotoMode {
                     act = act.take().or(a);
                     ui.data_mut(|d| d.insert_temp(wid, w));
                 });
+            }
+            if !exact {
+                tally_rows(ui, &ctx, gi, g);
             }
             // The box only when Keep adds something or the copies differ. Nothing to say: Exact
             // copies show nothing (the files are the same); Look-alikes one dim line, as the

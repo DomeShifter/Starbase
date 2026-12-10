@@ -566,7 +566,7 @@ impl PhotoMode {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use egui::vec2;
     use egui_kittest::kittest::Queryable;
@@ -632,7 +632,7 @@ mod tests {
         })
     }
 
-    fn harness(p: PhotoMode) -> egui_kittest::Harness<'static, PhotoMode> {
+    pub(super) fn harness(p: PhotoMode) -> egui_kittest::Harness<'static, PhotoMode> {
         let store = Backend::default();
         let mut h = egui_kittest::Harness::builder()
             .with_size(vec2(900.0, 700.0))
@@ -644,7 +644,7 @@ mod tests {
         h
     }
 
-    fn base(tab: usize) -> PhotoMode {
+    pub(super) fn base(tab: usize) -> PhotoMode {
         let mut p = PhotoMode::default();
         p.dups.tab = tab;
         p.dups.asked = Some(ALL.into());
@@ -673,9 +673,10 @@ mod tests {
             {"id": "p0", "name": "a.jpg", "size": 10, "where": "A", "can_bin": true, "best": true},
             {"id": "p1", "name": "b.jpg", "size": 10, "where": "B", "can_bin": true, "ticked": true}
         ]);
-        p.dups
-            .look
-            .take(ALL, &serde_json::json!({"enabled": true, "offset": 0, "total": 1, "groups": [{"key": "k", "kind": "x", "photos": photos}]}));
+        p.dups.look.take(
+            ALL,
+            &serde_json::json!({"enabled": true, "offset": 0, "total": 1, "groups": [{"key": "k", "kind": "x", "stamp": "s1", "photos": photos}]}),
+        );
         let g = &mut Rc::make_mut(&mut p.dups.look.groups)[0];
         g.preview_for = g.keep_body("").unwrap().to_string();
         g.preview = Some(super::super::keepdetails::Preview::parse(&preview_json()));
@@ -733,7 +734,7 @@ mod tests {
         ]);
         p.dups.look.take(
             ALL,
-            &serde_json::json!({"enabled": true, "ai_tags": "on", "offset": 0, "total": 1886, "free": free, "groups": [{"key": "k", "kind": "Smaller copies", "photos": photos}]}),
+            &serde_json::json!({"enabled": true, "ai_tags": "on", "offset": 0, "total": 1886, "free": free, "groups": [{"key": "k", "kind": "Smaller copies", "stamp": "s1", "photos": photos}]}),
         );
         if let Some(pv) = preview {
             let g = &mut Rc::make_mut(&mut p.dups.look.groups)[0];
@@ -981,3 +982,7 @@ mod tests {
         let _ = h.get_by_label_contains("Keep the best copy in 3 groups and move 3 copies");
     }
 }
+
+#[cfg(test)]
+#[path = "lookalikes_header_tests.rs"]
+mod header_tests;
