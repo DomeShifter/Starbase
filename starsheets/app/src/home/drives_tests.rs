@@ -2,7 +2,7 @@
 //! the Viewer's greyed New and the drive Bin's buttons by role.
 
 use egui::vec2;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::drives::{DRIVE_BIN_MANAGER_ONLY, DRIVE_VIEW_ONLY, DriveInfo};
 use super::*;
