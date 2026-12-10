@@ -532,7 +532,10 @@ impl Home {
         let mut flow = MoveFlow::new(&label, cut, prefix, places, &here);
         flow.moving = items.iter().filter_map(|i| if let Item::Folder(p) = i { Some(p.clone()) } else { None }).collect();
         // The shared flow asks "Change who owns it?" itself (card 310), naming people as Drive does.
-        if cut && self.accounts {
+        // Never for things in a drive: moving out of a drive goes through the drive move-out
+        // warning (card 303 D8), and a drive item has no personal owner to change.
+        let in_drive = items.iter().any(|i| self.item_drive(i).is_some());
+        if cut && self.accounts && !in_drive {
             flow.owners = items
                 .iter()
                 .map(|i| match i {

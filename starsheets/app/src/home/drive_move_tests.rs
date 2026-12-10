@@ -231,3 +231,28 @@ fn kittest_card303_partial_move_says_which_stayed_and_why() {
     assert_eq!(b.undo.done.len(), 1, "the two that moved can be undone");
     assert!(b.error.is_none(), "one summary, not a toast per refusal");
 }
+
+/// The real Move to… path: a Manager moves a drive file out to My files. The drive move-out warning
+/// shows; the card-310 "Change who owns it?" question must not (bug seen in the browser).
+#[test]
+fn kittest_card303_move_to_my_files_from_a_drive_asks_the_drive_warning_not_the_owner_question() {
+    let mut b = manager_home();
+    let ctx = egui::Context::default();
+    b.open_move_to(&ctx, &Item::File("t1".into()), vec![Item::File("t1".into())], true);
+    assert!(b.move_to.as_ref().is_some_and(|m| m.flow.owners.is_empty()), "no owner question for a drive item");
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+        |ui, h: &mut Home| {
+            h.move_to_ui(ui.ctx());
+            h.drive_move_ui(ui.ctx());
+        },
+        b,
+    );
+    h.run_steps(3);
+    h.get_by_label_contains("My files").click();
+    h.run_steps(3);
+    h.get_by_label("Move here").click();
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("Change who owns it?").is_none(), "the owner question is not asked");
+    let _ = h.get_by_label_contains("Drive members lose access; it becomes yours");
+    assert!(h.state().drive_move.is_some() && h.state().undo.waiting.is_empty(), "the warning waits, nothing moved");
+}
