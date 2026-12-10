@@ -54,6 +54,64 @@ pub(super) fn sentence(e: &Json) -> String {
     }
 }
 
+/// A shared drive's Activity line (card 303 slice 7b-B, `api/drives/<id>/activity`) as parts of a
+/// sentence, names bold: "Ada added Bob to Family". `me` reads as "You" / "you"; a line of a kind
+/// this app doesn't know is None (left out, never guessed at).
+pub(super) fn drive_parts(e: &Json, me: &str, drive: &str) -> Option<Vec<(String, bool)>> {
+    let person = |user: &str, shown: &str, you: &str| {
+        let u = e[user].as_str().unwrap_or("");
+        if !me.is_empty() && u == me {
+            you.to_string()
+        } else {
+            e[shown].as_str().filter(|s| !s.is_empty()).unwrap_or(if u.is_empty() { "Someone" } else { u }).to_string()
+        }
+    };
+    let (by, who) = (person("by", "name", "You"), person("who", "who_name", "you"));
+    let item = e["item"].as_str().filter(|s| !s.is_empty()).unwrap_or("an item").to_string();
+    let item = match e["count"].as_u64() {
+        Some(c) if c > 1 => format!("{item} and {} more", c - 1),
+        _ => item,
+    };
+    let b = |s: &str| (s.to_string(), true);
+    let t = |s: &str| (s.to_string(), false);
+    let role = match e["role"].as_str().unwrap_or("") {
+        "manager" | "owner" => Some("a Manager"),
+        "editor" | "edit" => Some("an Editor"),
+        "viewer" | "view" => Some("a Viewer"),
+        _ => None,
+    };
+    let mut p = vec![b(&by)];
+    match e["kind"].as_str()? {
+        "created" => p.extend([t(" created "), b(drive)]),
+        "added" => p.extend([t(" added "), b(&who), t(" to "), b(drive)]),
+        "removed" => p.extend([t(" removed "), b(&who), t(" from "), b(drive)]),
+        "role" => match role {
+            Some(r) => p.extend([t(" made "), b(&who), t(&format!(" {r}"))]),
+            None => p.extend([t(" changed the role of "), b(&who)]),
+        },
+        "left" if e["reason"] == "account" => p.push(t("'s account was removed")),
+        "left" => p.push(t(" left")),
+        "moved_in" => p.extend([t(" moved "), b(&item), t(" into "), b(drive)]),
+        "moved_out" => p.extend([t(" moved "), b(&item), t(" out of "), b(drive)]),
+        "renamed" => p.extend([t(" renamed "), b(&item), t(" to "), b(e["item2"].as_str().unwrap_or("a new name"))]),
+        "binned" => p.extend([t(" moved "), b(&item), t(" to the Bin")]),
+        "restored" => p.extend([t(" restored "), b(&item), t(" from the Bin")]),
+        _ => return None,
+    }
+    Some(p)
+}
+
+/// A drive line's sentence and time as the test hook shows them ("Ada added Bob to Family · 2 h ago").
+pub(super) fn drive_row(e: &Json, me: &str, drive: &str) -> Option<String> {
+    let s: String = drive_parts(e, me, drive)?.into_iter().map(|(w, _)| w).collect();
+    Some(format!("{s} · {}", drive_time(e)))
+}
+
+/// A drive line's time (the server gives milliseconds).
+pub(super) fn drive_time(e: &Json) -> String {
+    relative(e["at"].as_i64().unwrap_or(0) / 1000, now())
+}
+
 /// The rows as shown ("Ada edited · 2 h ago"), for the test hook.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub(super) fn rows(list: &Json) -> Vec<String> {
