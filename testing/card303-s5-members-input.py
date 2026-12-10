@@ -189,8 +189,12 @@ def main():
             it = wait(lambda: targets(p).get(f"item:{name}"))
             if not it: return False
             p.mouse.move(it[0], it[1]); p.mouse.click(it[0], it[1], button="right"); time.sleep(1.0); return True
+        def diag_paste(p):
+            st = home(p)
+            print("DIAG before paste: clipboard", st.get("clipboard"), "| selected", st.get("selected"), "| menu", [m.get("label") for m in st.get("menu", [])], flush=True)
+            return True
         # CONTROL: the same Cut + "Paste into folder" into an ordinary My files folder (Archive).
-        if right(MV2) and click(p, "Cut") and right("Archive") and click(p, "Paste into folder"):
+        if right(MV2) and click(p, "Cut") and right("Archive") and diag_paste(p) and click(p, "Paste into folder"):
             time.sleep(4)
             _g = api("get", "/api/files").json()
             print("CONTROL ordinary-folder paste: file is now in", [x.get("folder") for x in _g.get("files", []) if x.get("name") == MV2], flush=True)
