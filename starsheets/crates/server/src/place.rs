@@ -26,12 +26,56 @@ pub const VIEW_ONLY: &str = "Only people who can change this file can move it.";
 /// text: that names the folder being moved, which may sit above a share (card 252).
 pub const MOVING: &str = "Its folder is being moved; try again when that finishes.";
 
-/// The 409 text for a change refused because `path` is being moved (`why`, the store's text):
-/// the store's words only in the caller's own space (or with sign-in off); anyone else gets
-/// [`MOVING`], as the moving folder may be one they were never shown.
-pub fn busy_text(a: &Access, path: &str, why: String) -> String {
-    if a.user.is_none() || store::space_of(path) == a.me() { why } else { MOVING.to_string() }
+/// Card 318: the wording for someone who may not see what is moving (James, 10 Dec).
+pub const SOMETHING_MOVING: &str = "Something is being moved. Try again when it has finished.";
+
+/// Card 318: THE one place a "being moved" refusal is worded. `viewer` sees today's words, naming
+/// `src` as their Drive shows it, only when they may see `src` itself (their own, the server's
+/// owner, sign-in off, or shared with them at or above it); otherwise, and with no viewer at all
+/// (the default every store refusal starts with), [`SOMETHING_MOVING`].
+pub fn moving_text(viewer: Option<&Access>, src: &str) -> String {
+    let name = match viewer {
+        Some(a) if a.folder_listed(src) => store::base_of(&a.shown_folder(src)),
+        _ => String::new(),
+    };
+    if name.is_empty() {
+        SOMETHING_MOVING.to_string()
+    } else {
+        format!("\u{201c}{name}\u{201d} is being moved. Try again when it has finished.")
+    }
 }
+
+/// The store's 409 for `path` (inside, around or the target of) the moving `src`: safe words.
+pub(crate) fn busy(src: &str) -> store::Bad {
+    store::Bad { code: 409, msg: moving_text(None, src), moving: Some(src.to_string()) }
+}
+
+/// A refusal worded for `a`: only a "being moved" one changes (card 318).
+pub fn worded_for(a: &Access, mut b: store::Bad) -> store::Bad {
+    if let Some(src) = &b.moving {
+        b.msg = moving_text(Some(a), src);
+    }
+    b
+}
+
+/// As [`worded_for`], for a request's signed-in person (the rights are only read when needed).
+pub fn worded_for_user(store: &Store, auth: bool, user: Option<&crate::auth::User>, b: store::Bad) -> store::Bad {
+    if b.moving.is_none() {
+        return b;
+    }
+    worded_for(&Access::new(store, auth, user), b)
+}
+
+/// A mass move/Bin's per-file text, worded when it fails for the person who started it (`who`,
+/// the job record's starter), so a name they may not see is never written into the record.
+pub(crate) fn worded_for_starter(store: &Store, who: &str, b: store::Bad) -> String {
+    if b.moving.is_none() {
+        return b.msg;
+    }
+    let a = if !store.spaces || who.is_empty() { Access::new(store, false, None) } else { store.bin_access(who) };
+    worded_for(&a, b).msg
+}
+
 
 /// One crumb: its words, and the folder it opens (None: a view, not a folder).
 fn crumb(label: &str, folder: Option<&str>) -> Value {

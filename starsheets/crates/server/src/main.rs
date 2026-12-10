@@ -1775,8 +1775,8 @@ async fn gate(
                     // Anyone who can change it may share it; the rules are in sharing::update (card 159).
                     (["sharing"], "POST") => {
                         need(role, Role::View)?;
-                        if let Some(why) = store.being_moved(&path) {
-                            return Err(error(409, &place::busy_text(&a, &path, why)));
+                        if let Err(b) = store.not_busy(&path) {
+                            return Err(error(409, &place::worded_for(&a, b).msg));
                         }
                         return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
@@ -1869,8 +1869,8 @@ async fn gate(
                             }
                             (["sharing"], "POST") => {
                                 need(role, Role::View)?;
-                                if let Some(why) = store.being_moved(&path) {
-                                    return Err(error(409, &place::busy_text(&a, &path, why)));
+                                if let Err(b) = store.not_busy(&path) {
+                                    return Err(error(409, &place::worded_for(&a, b).msg));
                                 }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => {
@@ -3382,7 +3382,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             return Ok(Reply::Json(app2.store.bin_summary_size(pick), 200));
         }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
-        app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
+        let r = app2.store.route(&m, &p, &q, if_match.as_deref(), &body);
+        drop(_g);
+        // Card 318: a "being moved" refusal names what moves only to someone who may see it.
+        r.map_err(|b| place::worded_for_user(&app2.store, app2.auth, me2.as_ref(), b))
     })
     .await;
     match out {
