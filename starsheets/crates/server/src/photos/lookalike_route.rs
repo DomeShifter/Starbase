@@ -528,7 +528,10 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     None
                 };
                 let edits = units[u].rows.iter().any(|r| r.edits.is_some());
-                (why_not(can_bin, in_album, starred, held, edits, theirs.as_deref()), stay_key(can_bin, in_album, starred, held, edits, theirs.is_some()))
+                (
+                    why_not(can_bin, in_album, starred, held, edits, theirs.as_deref()),
+                    stay_key(can_bin, in_album, starred, held, edits, theirs.is_some()),
+                )
             };
             guards.push(Guard { stay: key, moment: is_moment });
             facts.push((id, theirs, can_bin, reason, crop, is_moment, wn));
@@ -548,7 +551,11 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             let (bucket, stay) = decided[k];
             let p = &rk.per[k];
             if u != best {
-                if *is_moment { moments_n += 1 } else { copies_n += 1 }
+                if *is_moment {
+                    moments_n += 1
+                } else {
+                    copies_n += 1
+                }
                 if !*is_moment {
                     *lost_counts.entry(bc::why_key(&rk, k, false)).or_default() += 1;
                 }
@@ -561,7 +568,9 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 _ => None,
             });
             let ticked = bucket == Bucket::Bin;
-            let mine_copies = units[u].rows[1..].iter().filter(|c| ids.get(&c.path).is_some_and(|i| super::dups_keep::theirs(&who, &c.path).is_none() && !i.is_empty()));
+            let mine_copies = units[u].rows[1..]
+                .iter()
+                .filter(|c| ids.get(&c.path).is_some_and(|i| super::dups_keep::theirs(&who, &c.path).is_none() && !i.is_empty()));
             let copies: Vec<String> = mine_copies.clone().filter_map(|c| ids.get(&c.path).cloned()).filter(|i| bin.contains(i)).collect();
             let size: u64 = r.size + mine_copies.map(|c| c.size).sum::<u64>();
             if ticked {
@@ -658,10 +667,8 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         };
         let stamp = super::lookalike_keep::stamp(&who, &snap);
         snaps.borrow_mut().insert(stamp.clone(), snap);
-        let folders: Vec<Value> = folders
-            .into_iter()
-            .map(|(f, n)| json!({"folder": f, "files": n[0], "bytes": n[1], "keep": n[2], "bin": n[3], "stay": n[4]}))
-            .collect();
+        let folders: Vec<Value> =
+            folders.into_iter().map(|(f, n)| json!({"folder": f, "files": n[0], "bytes": n[1], "keep": n[2], "bin": n[3], "stay": n[4]})).collect();
         // "Not duplicates" marks the group's own links (every pair of a group of 3000 identical
         // copies would be millions).
         let mut own: Vec<(usize, usize)> = links.iter().filter(|(a, b)| inside.contains(a) && inside.contains(b)).copied().collect();
@@ -675,7 +682,13 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 }
             }
         }
-        let kind_id = if moments_n > 0 && copies_n == 0 { "moment" } else if kind_edited { "edited" } else { "copies" };
+        let kind_id = if moments_n > 0 && copies_n == 0 {
+            "moment"
+        } else if kind_edited {
+            "edited"
+        } else {
+            "copies"
+        };
         json!({
             "key": gkey,
             "kind": match kind_id { "moment" => MOMENT, "edited" => "Edited or cropped copies", _ => "Smaller copies" },

@@ -1,8 +1,8 @@
 //! Look-alikes (card #199 PR-b): the star rule, the best copy, ticks, and the route through
 //! the real router as a NON-owner (dismiss, undismiss, another person unaffected).
 
-use super::http::{get, send};
 use super::best_copy::{Fact, FolderKind, Version};
+use super::http::{get, send};
 use super::lookalike_route::{dismissed, edited, label, stars, stars_with_sets, why_not};
 use super::*;
 use crate::{Shared, auth};

@@ -4,7 +4,6 @@
 //! [`compare`]; [`rank`] only sorts by keys and integers.
 // Card 319 S1 step 4 wires the route to this; until then only tests use parts of it.
 
-
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 
@@ -461,9 +460,9 @@ pub struct ShotMarks {
 
 /// Every stored row's marks by thumbnail key (one query, inside the route's `with_db`).
 pub fn load_marks(ix: &super::index::Index) -> rusqlite::Result<std::collections::HashMap<String, ShotMarks>> {
-    let mut s = ix.conn().prepare(
-        "SELECT thumb, scan, quality, software, notes, date_changed, people, rating, edited_name, marks_version FROM lookalike_shot",
-    )?;
+    let mut s = ix
+        .conn()
+        .prepare("SELECT thumb, scan, quality, software, notes, date_changed, people, rating, edited_name, marks_version FROM lookalike_shot")?;
     let rows = s.query_map([], |r| {
         let people: Option<String> = r.get(6)?;
         Ok((
@@ -490,9 +489,7 @@ pub fn load_marks(ix: &super::index::Index) -> rusqlite::Result<std::collections
 pub fn marks_unread(m: Option<&ShotMarks>, size: u64) -> bool {
     match m.and_then(|m| m.version.map(|v| (m, v))) {
         None => true,
-        Some((m, v)) => {
-            v < super::copy_marks::MARKS_VERSION && size > super::copy_marks::HEADER_CAP && (m.notes.is_none() || m.people.is_none())
-        }
+        Some((m, v)) => v < super::copy_marks::MARKS_VERSION && size > super::copy_marks::HEADER_CAP && (m.notes.is_none() || m.people.is_none()),
     }
 }
 
@@ -547,11 +544,7 @@ pub fn version_of(i: &VersionIn, marks: Option<&ShotMarks>) -> Version {
         scan: if unread { None } else { m.scan.clone() },
         quality: if unread { Fact::Unread } else { m.quality.map_or(Fact::None, Fact::Rec) },
         original: if unread { Fact::Unread } else { original_of(&m, export) },
-        people: if unread {
-            Fact::Unread
-        } else {
-            m.people.clone().map_or(Fact::None, |names| Fact::Rec(People { names, rating: m.rating }))
-        },
+        people: if unread { Fact::Unread } else { m.people.clone().map_or(Fact::None, |names| Fact::Rec(People { names, rating: m.rating })) },
         place: i.place.map_or(Fact::None, Fact::Rec),
         notes: if unread { Fact::Unread } else { m.notes.map_or(Fact::None, Fact::Rec) },
         folder,
