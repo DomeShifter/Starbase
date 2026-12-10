@@ -516,18 +516,14 @@ impl Home {
     /// with you that you can edit, and for the server's owner everyone's.
     // pub(crate): the shared-path kittests read the list the dialog shows.
     pub(crate) fn move_places(&self) -> Vec<(String, String)> {
-        let mut tops: Vec<(String, String)> = self.mine_root().map(|root| (root.to_string(), "My files".into())).into_iter().collect();
-        for t in &self.shared_folders {
-            if self.folder(t).is_some_and(|f| may_edit(&f.role)) {
-                tops.push((t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
-            }
-        }
-        if self.accounts && self.admin {
-            for f in self.folders.iter().filter(|f| !f.path.contains('/') && f.path != self.space && !f.path.is_empty()) {
-                tops.push((f.path.clone(), format!("{}'s files", self.person(&f.path))));
-            }
-        }
-        tops
+        let shared = self
+            .shared_folders
+            .iter()
+            .filter(|t| self.folder(t).is_some_and(|f| may_edit(&f.role)))
+            .map(|t| (t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
+        let everyone =
+            self.folders.iter().filter(|f| self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty());
+        places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
     }
 
     /// The folders inside `full` for the New popup's Save in picker (card 293), and why `full`
@@ -827,7 +823,7 @@ impl Home {
 use starbase_design::ui::move_file::join_path;
 
 /// Drive's folder rows as the shared Move to… flow's rows.
-fn move_rows(folders: &[FolderRow]) -> Vec<starbase_design::ui::move_file::MoveFolder> {
+pub(super) fn move_rows(folders: &[FolderRow]) -> Vec<starbase_design::ui::move_file::MoveFolder> {
     folders
         .iter()
         .map(|f| starbase_design::ui::move_file::MoveFolder { path: f.path.clone(), owner: f.owner.clone(), role: f.role.clone(), shared: f.shared })
@@ -1081,4 +1077,14 @@ mod photo_paste_tests {
         starbase_clipboard::close_prompt();
         assert!(!starbase_clipboard::prompt_shown());
     }
+}
+
+/// The top places of Move to…: your files, then folders shared with you that you can change, then
+/// (for the server's owner) everyone's. One list for Drive and for the editors' folder icon.
+pub(super) fn places_from(
+    mine: Option<&str>,
+    shared: impl Iterator<Item = (String, String)>,
+    everyone: impl Iterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    mine.map(|root| (root.to_string(), "My files".to_string())).into_iter().chain(shared).chain(everyone).collect()
 }

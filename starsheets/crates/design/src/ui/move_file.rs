@@ -13,6 +13,7 @@
 //! must not ask "Change who owns it?".
 
 use super::folder_browse::{Ask, Folder, FolderBrowse, Place};
+use super::folder_picker::filter_rows;
 use super::{Look, PickAction, PickRow, PickView, folder_picker};
 use egui::Color32;
 
@@ -22,6 +23,8 @@ pub const OWNER_TITLE: &str = "Change who owns it?";
 pub const VIEW_ONLY: &str = "You can only view this folder";
 /// Why Move here is off in the folder the items are in now.
 pub const ALREADY_HERE: &str = "Already in this folder";
+/// What Move here reads while the file's own edits are still being saved.
+pub const SAVING_FIRST: &str = "Saving first\u{2026}";
 /// The list when the folders could not be loaded (never an empty list: card 310 §6 class 7).
 pub const LOAD_FAILED: &str = "Couldn't load folders";
 
@@ -79,6 +82,8 @@ pub struct MoveFlow {
     folders: Vec<MoveFolder>,
     /// The folder just made with "+ New folder" (full path): picked, Move here goes into it.
     pub selected: Option<String>,
+    /// The file has unsaved edits: Move reads "Saving first…" and is off until they are saved.
+    pub saving: bool,
     /// A folder made and not listed yet: picked as soon as an answer lists it.
     waiting: Option<String>,
 }
@@ -105,6 +110,7 @@ impl MoveFlow {
             error: None,
             folders: Vec::new(),
             selected: None,
+            saving: false,
             waiting: None,
         }
     }
@@ -142,6 +148,8 @@ impl MoveFlow {
                 if let Some(w) = self.waiting.take_if(|w| kids.iter().any(|k| join_path(&full, &k.name) == *w)) {
                     self.selected = Some(w);
                 }
+                // A picked folder the new list no longer has (or now greys) is not picked any more.
+                let _ = self.selected.take_if(|s| !kids.iter().any(|k| k.blocked.is_none() && join_path(&full, &k.name) == *s));
                 self.pick.set_folders(&place, &at, kids);
                 self.pick.block_here(&place, &at, here);
             }
@@ -200,8 +208,22 @@ impl MoveFlow {
         icon: &dyn Fn(&str, Color32) -> Option<egui::Image<'static>>,
     ) -> (Option<MoveEvent>, Vec<(String, egui::Rect)>) {
         let others = self.other_places();
+        // A picked folder that the search hides is not picked any more (Move here must never go
+        // where the person cannot see).
+        if self.selected.is_some() {
+            let hidden = !filter_rows(&self.rows(), &self.search).iter().any(|(_, r)| r.picked);
+            if hidden {
+                self.selected = None;
+            }
+        }
         let rows = self.rows();
-        let main = if self.cut { "Move here" } else { "Copy here" };
+        let main = if self.saving {
+            SAVING_FIRST
+        } else if self.cut {
+            "Move here"
+        } else {
+            "Copy here"
+        };
         let heading = self.pick.crumbs().last().cloned().unwrap_or_default();
         let view = PickView {
             title: &self.pick.title,
@@ -211,8 +233,12 @@ impl MoveFlow {
             rows: &rows,
             loading: self.pick.loading,
             main,
-            main_on: (self.selected.is_some() || self.pick.main_on()) && self.error.is_none(),
-            new_folder: new_folder && self.error.is_none() && !self.pick.loading && self.pick.here_blocked.as_deref() != Some(VIEW_ONLY),
+            main_on: (self.selected.is_some() || self.pick.main_on()) && self.error.is_none() && !self.saving,
+            // Only where Move here is allowed (the folder the items are in now is fine: the new folder is picked).
+            new_folder: new_folder
+                && self.error.is_none()
+                && !self.pick.loading
+                && matches!(self.pick.here_blocked.as_deref(), None | Some(ALREADY_HERE)),
             error: self.error.as_deref(),
         };
         let mut search = std::mem::take(&mut self.search);
@@ -225,7 +251,10 @@ impl MoveFlow {
         for a in out.actions {
             match a {
                 PickAction::Cancel => ask = Some(Ask::Cancel),
+                PickAction::Main if self.saving => {}
                 PickAction::Main => match self.selected.clone() {
+                    // A greyed picked row is refused.
+                    Some(_) if rows.iter().any(|r| r.picked && r.blocked.is_some()) => self.selected = None,
                     Some(to) => ask = Some(Ask::Use { place: String::new(), at: to }),
                     None => ask = self.pick.chosen().or(ask),
                 },

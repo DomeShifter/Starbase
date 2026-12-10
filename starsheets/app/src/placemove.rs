@@ -1,0 +1,500 @@
+//! Card 310 slice 4: the folder icon beside Sheets' title. Holds where the open file is (the
+//! reply of `GET api/files/<id>/place`), opens the shared Move flow (design `ui::move_file`) on a
+//! click, waits for the file's own save before moving, and offers Undo after a move.
+//!
+//! State is in a thread-local so the header (shell.rs) and the file code (files.rs) reach it
+//! without being wired together. Nothing here fetches directly: it queues [`Net`] requests,
+//! which `pump` sends in the web app; replies come back through [`apply`] (tests call it with
+//! fake ones). The place is read again whenever the file's folder changes (own move, or another
+//! tab's `Moved` through live.rs, which files.rs hands over in [`sync`]).
+
+use std::cell::RefCell;
+
+use serde_json::Value as Json;
+use starbase_design::ui::folder_browse::Place as Top;
+use starbase_design::ui::move_file::{MoveEvent, MoveFlow, MoveFolder};
+
+use crate::{house, theme};
+
+/// Prefix of the Move dialog's click targets: `sheets:move:main`, `…:row:<name>`, …
+const PREFIX: &str = "sheets:move";
+
+/// Where the file is, as the server words it to this person.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaceInfo {
+    pub crumbs: Vec<(String, Option<String>)>,
+    pub text: String,
+    pub can_move: bool,
+    pub owner: String,
+}
+
+/// A request for the web app to send.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Net {
+    Place(String),
+    List,
+    Move { id: String, to: String, from: String },
+    Undo { id: String, to: String, from: String, name: String },
+    NewFolder(String),
+}
+
+/// What came back.
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Place(Result<PlaceInfo, String>),
+    List(Json),
+    /// The move went through: the file's new (name, folder), or why not.
+    Moved(Result<(String, String), String>),
+    Undone(Result<(), String>),
+    FolderMade(Result<String, String>),
+}
+
+struct Undo {
+    id: String,
+    now: String,
+    was: String,
+    name: String,
+}
+
+#[derive(Default)]
+struct St {
+    id: String,
+    name: String,
+    folder: String,
+    place: Option<PlaceInfo>,
+    flow: Option<MoveFlow>,
+    /// A click is waiting for the folder list.
+    opening: bool,
+    rows: Vec<MoveFolder>,
+    tops: Vec<(String, String)>,
+    /// The move sent and not answered yet (name, folder before).
+    sent: Option<(String, String)>,
+    undo: Option<Undo>,
+    say: Option<String>,
+    queue: Vec<Net>,
+    error: Option<String>,
+}
+
+thread_local! {
+    static ST: RefCell<St> = RefCell::new(St::default());
+}
+
+fn with<R>(f: impl FnOnce(&mut St) -> R) -> R {
+    ST.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Forgets everything (tests).
+#[cfg(test)]
+pub fn reset() {
+    with(|s| *s = St::default());
+}
+
+/// The open file, from files.rs each frame: (id, name, folder), or None when it isn't on the
+/// server. A new id or a changed folder (our move, or another tab's) reads the place again.
+pub fn sync(file: Option<(&str, &str, &str)>) {
+    with(|s| match file {
+        None => {
+            if !s.id.is_empty() {
+                *s = St::default();
+            }
+        }
+        Some((id, name, folder)) => {
+            if s.id != id {
+                *s = St::default();
+                s.id = id.to_string();
+            }
+            s.name = name.to_string();
+            if s.folder != folder || s.place.is_none() && !s.queue.contains(&Net::Place(id.to_string())) && s.error.is_none() {
+                s.folder = folder.to_string();
+                s.queue.retain(|n| !matches!(n, Net::Place(_)));
+                s.queue.push(Net::Place(id.to_string()));
+            }
+        }
+    });
+}
+
+/// The place to draw, once the server has said.
+pub fn place() -> Option<PlaceInfo> {
+    with(|s| s.place.clone())
+}
+
+/// The folder icon was clicked: a person who can change the file gets the Move dialog (after the
+/// folder list arrives).
+pub fn click() {
+    with(|s| {
+        if s.place.as_ref().is_some_and(|p| p.can_move) && s.flow.is_none() {
+            s.opening = true;
+            s.queue.push(Net::List);
+        }
+    });
+}
+
+/// The requests waiting to be sent.
+pub fn take_requests() -> Vec<Net> {
+    with(|s| std::mem::take(&mut s.queue))
+}
+
+fn open_flow(s: &mut St) {
+    let tops: Vec<Top> = s.tops.iter().map(|(id, label)| Top { id: id.clone(), label: label.clone() }).collect();
+    let title = s.name.rsplit_once('.').map_or(s.name.as_str(), |(t, _)| t);
+    let mut flow = MoveFlow::new(&format!("\u{201c}{title}\u{201d}"), true, PREFIX, tops, &s.folder);
+    flow.owners = s.place.iter().map(|p| p.owner.clone()).filter(|o| !o.is_empty()).collect();
+    answer(s, &mut flow);
+    s.flow = Some(flow);
+}
+
+fn answer(s: &St, flow: &mut MoveFlow) {
+    let here = s.folder.clone();
+    flow.answer(Ok(&s.rows), |_| true, |full| full == here);
+}
+
+/// Takes a reply (the web app's, or a test's).
+pub fn apply(ctx: &egui::Context, r: Reply) {
+    with(|s| match r {
+        Reply::Place(Ok(p)) => {
+            s.error = None;
+            s.place = Some(p);
+        }
+        Reply::Place(Err(e)) => s.error = Some(e),
+        Reply::List(v) => {
+            let (rows, tops) = crate::home::move_source(&v);
+            s.rows = rows;
+            s.tops = tops;
+            if s.opening {
+                s.opening = false;
+                open_flow(s);
+            } else if let Some(mut flow) = s.flow.take() {
+                answer(s, &mut flow);
+                s.flow = Some(flow);
+            }
+        }
+        Reply::Moved(Ok((name, folder))) => {
+            let (old_name, was) = s.sent.take().unwrap_or_default();
+            let label = s
+                .tops
+                .iter()
+                .find(|(id, _)| *id == folder)
+                .map(|(_, l)| l.clone())
+                .unwrap_or_else(|| folder.rsplit('/').next().unwrap_or("").to_string());
+            s.undo = Some(Undo { id: s.id.clone(), now: folder.clone(), was, name: old_name });
+            s.say = Some(format!("Moved to {label}"));
+            s.name = name;
+            s.folder = folder;
+            s.queue.push(Net::Place(s.id.clone()));
+        }
+        Reply::Moved(Err(e)) => {
+            s.sent = None;
+            s.say = Some(format!("Couldn't move it: {e}"));
+        }
+        Reply::Undone(r) => {
+            s.undo = None;
+            s.say = Some(match r {
+                Ok(()) => "Moved back".to_string(),
+                Err(e) => format!("Couldn't undo: {e}"),
+            });
+            s.queue.push(Net::Place(s.id.clone()));
+        }
+        Reply::FolderMade(Ok(path)) => {
+            if let Some(flow) = s.flow.as_mut() {
+                flow.select_when_listed(path);
+            }
+            s.queue.push(Net::List);
+        }
+        Reply::FolderMade(Err(e)) => s.say = Some(format!("Couldn't make the folder: {e}")),
+    });
+    ctx.request_repaint();
+}
+
+/// Draws the dialog and the Undo bar, and does what they ask. `saved`: the file's own edits are
+/// all on the server (the chip reads Saved), so a move can't leave them behind.
+pub fn ui(ctx: &egui::Context, saved: bool) {
+    #[cfg(target_arch = "wasm32")]
+    pump(ctx);
+    let flow = with(|s| s.flow.take());
+    if let Some(mut flow) = flow {
+        flow.saving = !saved;
+        crate::input::note_modal(ctx);
+        let (asked, targets) = flow.ui(ctx, theme::look(), true, &|n, c| crate::icons::icon_in(n, c));
+        for (n, r) in targets {
+            house::target(ctx, &n, r);
+        }
+        with(|s| {
+            match asked {
+                Some(MoveEvent::Browse) => {
+                    answer(s, &mut flow);
+                    ctx.request_repaint();
+                }
+                Some(MoveEvent::NewFolder { parent }) => s.queue.push(Net::NewFolder(parent)),
+                Some(MoveEvent::Use { to, .. }) => {
+                    s.sent = Some((s.name.clone(), s.folder.clone()));
+                    s.queue.push(Net::Move { id: s.id.clone(), to, from: s.folder.clone() });
+                    return;
+                }
+                Some(MoveEvent::Cancel) => return,
+                None => {}
+            }
+            s.flow = Some(flow);
+        });
+    }
+    if let Some(text) = with(|s| s.say.take()) {
+        let undo = with(|s| s.undo.is_some()).then_some("Undo").filter(|_| text.starts_with("Moved to"));
+        crate::house::snackbar(ctx, &text, undo);
+    }
+    if crate::house::show_snackbar(ctx) {
+        with(|s| {
+            if let Some(u) = s.undo.as_ref() {
+                s.queue.push(Net::Undo { id: u.id.clone(), to: u.was.clone(), from: u.now.clone(), name: u.name.clone() });
+            }
+        });
+    }
+}
+
+/// For the test hook: what the icon and the dialog show now.
+pub fn test_state() -> Json {
+    with(|s| {
+        serde_json::json!({
+            "id": s.id, "folder": s.folder,
+            "place": s.place.as_ref().map(|p| p.text.clone()),
+            "can_move": s.place.as_ref().map(|p| p.can_move),
+            "open": s.flow.is_some(),
+            "saving": s.flow.as_ref().map(|f| f.saving),
+            "now_in": s.flow.as_ref().map(|f| f.now_in.clone()),
+            "undo": s.undo.is_some(),
+            "waiting": s.queue.len(),
+        })
+    })
+}
+
+/// Parses the place route's reply.
+pub fn parse_place(v: &Json) -> PlaceInfo {
+    PlaceInfo {
+        crumbs: v["crumbs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| (c["label"].as_str().unwrap_or("").to_string(), c["folder"].as_str().map(str::to_string)))
+            .collect(),
+        text: v["text"].as_str().unwrap_or("").to_string(),
+        can_move: v["can_move"].as_bool().unwrap_or(false),
+        owner: v["owner"].as_str().unwrap_or("").to_string(),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static INBOX: std::rc::Rc<RefCell<Vec<Reply>>> = Default::default();
+}
+
+/// Sends the queued requests and applies the replies that came back (web app).
+#[cfg(target_arch = "wasm32")]
+fn pump(ctx: &egui::Context) {
+    use crate::files::{Method, enc, fetch};
+    for r in INBOX.with(|i| std::mem::take(&mut *i.borrow_mut())) {
+        apply(ctx, r);
+    }
+    for n in take_requests() {
+        let inbox = INBOX.with(|i| i.clone());
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let json = |b: &[u8]| serde_json::from_slice::<Json>(b).unwrap_or_default();
+            let fail = |s: u16, b: &[u8]| json(b)["error"].as_str().map_or(format!("server said {s}"), str::to_string);
+            let reply = match n {
+                Net::Place(id) => match fetch(Method::Get, &format!("api/files/{id}/place"), None, None).await {
+                    Ok((s, _, b)) if s < 400 => Reply::Place(Ok(parse_place(&json(&b)))),
+                    Ok((s, _, b)) => Reply::Place(Err(fail(s, &b))),
+                    Err(e) => Reply::Place(Err(e)),
+                },
+                Net::List => match fetch(Method::Get, "api/files", None, None).await {
+                    Ok((s, _, b)) if s < 400 => Reply::List(json(&b)),
+                    _ => Reply::List(Json::Null),
+                },
+                Net::Move { id, to, from } => {
+                    let url = format!("api/files/{id}/move?folder={}&from={}", enc(&to), enc(&from));
+                    Reply::Moved(match fetch(Method::Post, &url, None, None).await {
+                        Ok((s, _, b)) if s < 400 => Ok((json(&b)["name"].as_str().unwrap_or("").to_string(), to)),
+                        Ok((s, _, b)) => Err(fail(s, &b)),
+                        Err(e) => Err(e),
+                    })
+                }
+                Net::Undo { id, to, from, name } => {
+                    let url = format!("api/files/{id}/move?folder={}&from={}&as={}", enc(&to), enc(&from), enc(&name));
+                    Reply::Undone(match fetch(Method::Post, &url, None, None).await {
+                        Ok((s, _, _)) if s < 400 => Ok(()),
+                        Ok((s, _, b)) => Err(fail(s, &b)),
+                        Err(e) => Err(e),
+                    })
+                }
+                Net::NewFolder(parent) => {
+                    let url = format!("api/folders?path={}&name=New%20folder", enc(&parent));
+                    Reply::FolderMade(match fetch(Method::Post, &url, None, None).await {
+                        Ok((s, _, b)) if s < 400 => Ok(json(&b)["path"].as_str().unwrap_or("").to_string()),
+                        Ok((s, _, b)) => Err(fail(s, &b)),
+                        Err(e) => Err(e),
+                    })
+                }
+            };
+            inbox.borrow_mut().push(reply);
+            ctx.request_repaint();
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use std::cell::{Cell, RefCell as Cell2};
+
+    fn info(text: &str, can_move: bool) -> PlaceInfo {
+        PlaceInfo { crumbs: text.split(" \u{203a} ").map(|c| (c.to_string(), None)).collect(), text: text.into(), can_move, owner: "ada".into() }
+    }
+
+    fn files() -> Json {
+        serde_json::json!({
+            "space": "ada",
+            "files": [],
+            "folders": [
+                { "path": "ada", "owner": "ada", "role": "owner" },
+                { "path": "ada/Work", "owner": "ada", "role": "owner" },
+                { "path": "ada/Work/2026", "owner": "ada", "role": "owner" },
+                { "path": "ada/Home", "owner": "ada", "role": "owner" }
+            ]
+        })
+    }
+
+    /// The header's folder icon and the dialog, as the shell wires them (shell.rs title_and_menus).
+    fn app(saved: bool) -> (Harness<'static, ()>, std::rc::Rc<Cell2<Vec<(String, egui::Rect)>>>, std::rc::Rc<Cell<bool>>) {
+        let targets = std::rc::Rc::new(Cell2::new(Vec::new()));
+        let saved_flag = std::rc::Rc::new(Cell::new(saved));
+        let (t, f) = (targets.clone(), saved_flag.clone());
+        let h = Harness::builder().with_size(egui::vec2(1000.0, 800.0)).allow_missing_glyphs().build_ui(move |ui| {
+            let mut out = starbase_design::header::Out::default();
+            if let Some(p) = place() {
+                let pl = starbase_design::header::Place { crumbs: &p.crumbs, text: &p.text, can_move: p.can_move };
+                starbase_design::header::place_button(ui, theme::look(), &pl, &mut out);
+            }
+            if out.place {
+                click();
+            }
+            CTX.with(|c| c.set(Some(ui.ctx().clone())));
+            super::ui(ui.ctx(), f.get());
+            let mut all = out.targets.iter().map(|(n, r)| (n.to_string(), *r)).collect::<Vec<_>>();
+            t.set(all);
+        });
+        (h, targets, saved_flag)
+    }
+
+    fn press(h: &mut Harness<'_, ()>, at: egui::Pos2) {
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+            h.step();
+        }
+    }
+
+    thread_local! { static CTX: Cell2<Option<egui::Context>> = const { Cell2::new(None) }; }
+
+    fn target(t: &Cell2<Vec<(String, egui::Rect)>>, name: &str) -> egui::Rect {
+        let v = t.take();
+        let own = v.iter().find(|(n, _)| n == name).map(|(_, r)| *r);
+        t.set(v);
+        own.or_else(|| {
+            CTX.with(|c| {
+                c.take().and_then(|ctx| {
+                    let r = house::target_rect(&ctx, name);
+                    c.set(Some(ctx));
+                    r
+                })
+            })
+        })
+        .unwrap_or_else(|| panic!("no target {name}"))
+    }
+
+    fn open_with_file(h: &mut Harness<'_, ()>) {
+        reset();
+        sync(Some(("f1", "Budget.xlsx", "ada/Work/2026")));
+        assert_eq!(take_requests(), vec![Net::Place("f1".into())], "the place is asked for on open");
+        apply(&h.ctx, Reply::Place(Ok(info("My files \u{203a} Work \u{203a} 2026", true))));
+        h.run();
+    }
+
+    /// Done when 1: a click on `bar:place` opens "Move "Budget"".
+    #[test]
+    fn click_on_the_folder_icon_opens_move() {
+        let (mut h, t, _) = app(true);
+        open_with_file(&mut h);
+        press(&mut h, target(&t, "bar:place").center());
+        assert_eq!(take_requests(), vec![Net::List], "the click asks for the folders");
+        apply(&h.ctx, Reply::List(files()));
+        h.run();
+        assert!(h.query_by_label("Move \u{201c}Budget\u{201d}").is_some(), "the picker opens");
+        assert!(h.query_by_label("Move here").is_some(), "Move here is on when saved");
+    }
+
+    /// Done when 2: with unsaved edits Move reads "Saving first…" and moves nothing.
+    #[test]
+    fn unsaved_edits_make_move_wait() {
+        let (mut h, t, _) = app(false);
+        open_with_file(&mut h);
+        press(&mut h, target(&t, "bar:place").center());
+        take_requests();
+        apply(&h.ctx, Reply::List(files()));
+        h.run();
+        assert!(h.query_by_label("Saving first\u{2026}").is_some(), "the button says why");
+        let main = target(&t, "sheets:move:main");
+        press(&mut h, main.center());
+        assert!(take_requests().iter().all(|n| !matches!(n, Net::Move { .. })), "no move while saving");
+    }
+
+    /// Moving into a folder sends the move with `from=`, then shows "Moved to …" with Undo; Undo goes back.
+    #[test]
+    fn move_then_undo() {
+        let (mut h, t, _) = app(true);
+        open_with_file(&mut h);
+        press(&mut h, target(&t, "bar:place").center());
+        take_requests();
+        apply(&h.ctx, Reply::List(files()));
+        h.run();
+        // Up from 2026's parent (Work) to My files, then into Home.
+        press(&mut h, target(&t, "sheets:move:back").center());
+        h.run();
+        press(&mut h, target(&t, "sheets:move:row:Home").center());
+        h.run();
+        press(&mut h, target(&t, "sheets:move:main").center());
+        assert_eq!(take_requests(), vec![Net::Move { id: "f1".into(), to: "ada/Home".into(), from: "ada/Work/2026".into() }]);
+        apply(&h.ctx, Reply::Moved(Ok(("Budget.xlsx".into(), "ada/Home".into()))));
+        h.run();
+        assert!(h.query_by_label("Moved to Home").is_some(), "the toast says where");
+        assert_eq!(take_requests(), vec![Net::Place("f1".into())], "the place is read again");
+        press(&mut h, target(&t, "snackbar:action").center());
+        assert_eq!(
+            take_requests(),
+            vec![Net::Undo { id: "f1".into(), to: "ada/Work/2026".into(), from: "ada/Home".into(), name: "Budget.xlsx".into() }]
+        );
+    }
+
+    /// Done when 3: after a `Moved{folder}` (another tab, or ours) the hover shows the new place.
+    #[test]
+    fn a_live_move_updates_the_hover_text() {
+        let (mut h, _, _) = app(true);
+        open_with_file(&mut h);
+        assert_eq!(place().map(|p| p.text).as_deref(), Some("My files \u{203a} Work \u{203a} 2026"));
+        sync(Some(("f1", "Budget.xlsx", "ada/Home")));
+        assert_eq!(take_requests(), vec![Net::Place("f1".into())], "the folder changed: ask where it is now");
+        apply(&h.ctx, Reply::Place(Ok(info("My files \u{203a} Home", true))));
+        assert_eq!(place().map(|p| p.text).as_deref(), Some("My files \u{203a} Home"));
+    }
+
+    /// A viewer's click opens nothing (no Move).
+    #[test]
+    fn a_viewer_gets_no_move() {
+        let (mut h, t, _) = app(true);
+        open_with_file(&mut h);
+        apply(&h.ctx, Reply::Place(Ok(info("Shared with me", false))));
+        h.run();
+        press(&mut h, target(&t, "bar:place").center());
+        assert!(take_requests().is_empty(), "no folder list, no dialog");
+    }
+}

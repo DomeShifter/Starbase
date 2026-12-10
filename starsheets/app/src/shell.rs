@@ -1170,6 +1170,9 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
         has_password: true,
         owner: *owner,
     });
+    // Card 310: the folder icon, once the server has said where the file is.
+    let place_info = crate::placemove::place();
+    let place = place_info.as_ref().map(|p| starbase_design::header::Place { crumbs: &p.crumbs, text: &p.text, can_move: p.can_move });
     let bar = starbase_design::header::Bar {
         save: &info,
         dark: theme::photo_dark(),
@@ -1179,7 +1182,7 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
         search: true,
         app: "sheets",
         me,
-        place: None,
+        place,
     };
     let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
     let out = starbase_design::header::two_line(ui, look, &bar, &titles, &mut |ui, part| match part {
@@ -1207,6 +1210,10 @@ fn title_and_menus(app: &mut SheetApp, ui: &mut Ui, title_draft: &mut Option<Str
             None
         }
     });
+    if out.place {
+        crate::placemove::click();
+    }
+    crate::placemove::ui(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved);
     #[cfg(target_arch = "wasm32")]
     crate::account::header_done(ui.ctx(), &out.account);
     if let Some(slug) = out.switch {

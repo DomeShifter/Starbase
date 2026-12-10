@@ -444,6 +444,51 @@ fn in_extra(path: &str) -> bool {
     path.split('/').nth(1) == Some("starbase-mounts")
 }
 
+/// Card 310 slice 4: the Move picker's folder rows and top places from a `GET api/files` reply,
+/// for an editor, which has no Drive screen to ask (same rules as Drive's `move_places`).
+pub(crate) fn move_source(v: &Json) -> (Vec<starbase_design::ui::move_file::MoveFolder>, Vec<(String, String)>) {
+    let (_, folders) = parse_rows(v);
+    let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
+    let accounts = v.get("space").is_some();
+    let space = s(v, "space");
+    let mine = match v.get("my_files_library") {
+        Some(p) => p.as_str().map(str::to_string),
+        None => Some(space.clone()),
+    };
+    let name_of_user = |u: &str| {
+        v["people"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["username"].as_str() == Some(u))
+            .and_then(|p| p["name"].as_str())
+            .unwrap_or(u)
+            .to_string()
+    };
+    let owner_of = |path: &str| {
+        folders
+            .iter()
+            .filter(|f| !f.owner.is_empty() && under(path, &f.path))
+            .max_by_key(|f| f.path.len())
+            .map_or_else(|| space_of(path).to_string(), |f| f.owner.clone())
+    };
+    let shared = v["shared"]["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str())
+        .filter(|t| folders.iter().find(|f| f.path == *t).is_some_and(|f| may_edit(&f.role)))
+        .map(|t| (t.to_string(), format!("{} (shared by {})", name_of(t), name_of_user(&owner_of(t)))))
+        .collect::<Vec<_>>();
+    let admin = v["admin"].as_bool().unwrap_or(!accounts);
+    let everyone = folders
+        .iter()
+        .filter(|f| accounts && admin && !f.path.contains('/') && f.path != space && !f.path.is_empty())
+        .map(|f| (f.path.clone(), format!("{}'s files", name_of_user(&f.path))))
+        .collect::<Vec<_>>();
+    (actions::move_rows(&folders), actions::places_from(mine.as_deref(), shared.into_iter(), everyone.into_iter()))
+}
+
 /// The file and folder rows of a files listing (the whole Drive, or one extra folder).
 fn parse_rows(v: &Json) -> (Vec<FileRow>, Vec<FolderRow>) {
     let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();

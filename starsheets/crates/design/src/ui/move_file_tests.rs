@@ -203,23 +203,119 @@ fn owner_question_only_for_a_real_owner_change() {
     assert!(owner_question("\u{201c}Budget\u{201d}", "Ann").starts_with("Move \u{201c}Budget\u{201d} into Ann's folder?"));
 }
 
-/// (d) A folder-load error shows "Couldn't load folders" with Move off; Try again asks again.
+/// (d) A folder-load error shows "Couldn't load folders", never an empty list.
 #[test]
-fn load_error_shows_and_move_is_off() {
+fn load_error_shows_the_message_never_an_empty_list() {
     for look in LOOKS {
-        let mut h = harness(look, "ada/Work/2026", &["ada"], Err("offline".into()));
+        let h = harness(look, "ada/Work/2026", &["ada"], Err("offline".into()));
         assert!(h.query_by_label(LOAD_FAILED).is_some(), "the error shows");
         assert!(h.query_by_label("No folders in here.").is_none(), "never an empty list");
-        assert!(!h.state().flow.pick.main_on() || h.state().flow.error.is_some());
+    }
+}
+
+/// (d) While the list failed, the flow itself says Move is off (its own guard) and a click on it does nothing.
+#[test]
+fn load_error_flow_guard_is_set() {
+    for look in LOOKS {
+        let h = harness(look, "ada/Work/2026", &["ada"], Err("offline".into()));
+        assert_eq!(h.state().flow.error.as_deref(), Some(LOAD_FAILED), "the flow's error is set");
+    }
+}
+
+/// (d) The button guard: Move here sends nothing while the list failed.
+#[test]
+fn load_error_move_here_sends_nothing() {
+    for look in LOOKS {
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Err("offline".into()));
         let main = h.state().target("drive:move:main");
         click(&mut h, main.center());
         assert!(h.state().uses().is_empty(), "Move is off: {:?}", h.state().events);
-        // Try again, now that the list loads.
+    }
+}
+
+/// (d) Try again asks again and shows the folders once they load.
+#[test]
+fn load_error_try_again_loads() {
+    for look in LOOKS {
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Err("offline".into()));
         h.state_mut().folders = Ok(list());
         let again = h.state().target("drive:move:retry");
         click(&mut h, again.center());
         h.run();
         assert!(h.query_by_label(LOAD_FAILED).is_none(), "the error is gone");
         assert!(h.query_by_label("2026").is_some(), "the folders show");
+    }
+}
+
+/// Make "New folder" inside Work and pick it, like the host does.
+fn with_new_folder(h: &mut Harness<'static, T>) {
+    let nf = h.state().target("drive:move:new-folder");
+    click(h, nf.center());
+    let t = h.state_mut();
+    t.folders.as_mut().unwrap().push(folder("ada/Work/New folder", "ada", "owner"));
+    t.flow.select_when_listed("ada/Work/New folder".into());
+    t.answer();
+    h.run();
+    assert_eq!(h.state().flow.selected.as_deref(), Some("ada/Work/New folder"), "picked");
+}
+
+/// L2: a search that hides the picked folder clears the pick (Move here must not go where it cannot be seen).
+#[test]
+fn search_hiding_the_picked_folder_clears_the_pick() {
+    for look in LOOKS {
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Ok(list()));
+        with_new_folder(&mut h);
+        h.state_mut().flow.search = "2026".into();
+        h.run();
+        assert_eq!(h.state().flow.selected, None, "hidden by the search, so not picked");
+        let main = h.state().target("drive:move:main");
+        click(&mut h, main.center());
+        assert_eq!(h.state().uses(), vec![("ada/Work".to_string(), None)], "Move here goes where it is looking, not into the hidden folder");
+    }
+}
+
+/// L2: a refresh that no longer has the picked folder clears the pick.
+#[test]
+fn refresh_dropping_the_picked_folder_clears_the_pick() {
+    for look in LOOKS {
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Ok(list()));
+        with_new_folder(&mut h);
+        let t = h.state_mut();
+        t.folders.as_mut().unwrap().retain(|f| f.path != "ada/Work/New folder");
+        t.answer();
+        h.run();
+        assert_eq!(h.state().flow.selected, None, "the folder is gone, so not picked");
+    }
+}
+
+/// L1: a picked row that a refresh greys (now view-only) is not picked, and Move here refuses it.
+#[test]
+fn greyed_picked_row_is_refused() {
+    for look in LOOKS {
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Ok(list()));
+        with_new_folder(&mut h);
+        let t = h.state_mut();
+        for f in t.folders.as_mut().unwrap().iter_mut().filter(|f| f.path == "ada/Work/New folder") {
+            f.role = "viewer".into();
+        }
+        t.answer();
+        h.run();
+        assert_eq!(h.state().flow.selected, None, "a view-only folder is not picked");
+        assert!(h.state().uses().is_empty());
+    }
+}
+
+/// Slice 4: with unsaved edits Move reads "Saving first…" and sends nothing.
+#[test]
+fn saving_first_turns_move_off() {
+    for look in LOOKS {
+        let mut h = harness(look, "ada/Work/2026", &["ada"], Ok(list()));
+        h.state_mut().flow.saving = true;
+        h.run();
+        assert!(h.query_by_label(SAVING_FIRST).is_some(), "the button says why");
+        assert!(h.query_by_label("Move here").is_none());
+        let main = h.state().target("drive:move:main");
+        click(&mut h, main.center());
+        assert!(h.state().uses().is_empty(), "nothing is sent while saving: {:?}", h.state().events);
     }
 }
