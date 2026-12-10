@@ -359,6 +359,8 @@ impl Store {
             return Ok(false);
         }
         self.finish_restored(&space, &back, &mut results)?;
+        let restored: Vec<String> = back.iter().map(|(name, _)| format!("{space}/{name}")).collect();
+        crate::drive_activity::note_items(self, s(rec, "who"), "restored", &restored);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
         Ok(true)

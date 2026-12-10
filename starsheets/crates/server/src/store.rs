@@ -2367,6 +2367,10 @@ impl Store {
         for chunk in todo.chunks(BIN_CHUNK) {
             self.bin_chunk(relpaths, chunk, index, &mut out, who);
         }
+        // Card 303 slice 7b-B: one "binned" line per drive for what went (Drive, folder DELETE,
+        // batch, Photos all end here).
+        let binned: Vec<String> = relpaths.iter().zip(&out).filter(|(_, r)| r.is_ok()).map(|(p, _)| p.clone()).collect();
+        crate::drive_activity::note_items(self, who, "binned", &binned);
         out
     }
 
@@ -2894,8 +2898,9 @@ impl Store {
                 if new != path {
                     with_sidecar(&fpath, &sidecar_of(&fpath), &self.full(&new), false)?;
                     crate::photos::file_moved(self, &path, &new);
-                    index.insert(fid.to_string(), new);
+                    index.insert(fid.to_string(), new.clone());
                     self.save_index(index)?;
+                    crate::drive_activity::note_rename(self, qs(q, "who").unwrap_or(""), &path, &new);
                 }
                 ok(json!({"name": name, "id": fid}))
             }
@@ -2931,6 +2936,7 @@ impl Store {
                 crate::photos::file_moved(self, &path, &new);
                 // Card 303 S2 (I2): landed, so sharing ends now if it crossed into or out of a drive.
                 crate::sharing::after_move_landed(self, &path, &new)?;
+                crate::drive_activity::note_moves(self, qs(q, "who").unwrap_or(""), &[(path.clone(), new)]);
                 ok(json!({"name": name, "id": fid}))
             }
             (["copy"], "POST") => {
@@ -3090,6 +3096,7 @@ impl Store {
                 let new = join(&parent, &free);
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
+                crate::drive_activity::note_rename(self, qs(q, "who").unwrap_or(""), &path, &new);
                 ok(json!({"path": new, "id": fid}))
             }
             ("move" | "copy", "POST") => {
@@ -3122,6 +3129,7 @@ impl Store {
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
                 crate::sharing::after_move_landed(self, &path, &new)?;
+                crate::drive_activity::note_moves(self, qs(q, "who").unwrap_or(""), &[(path.clone(), new.clone())]);
                 ok(json!({"path": new, "id": fid}))
             }
             _ => Err(Bad::new(404, "not found")),
@@ -3301,7 +3309,11 @@ impl Store {
                     return Err(Bad::new(404, "That isn't in the Bin any more."));
                 }
                 allowed(&bins, name)?;
-                self.restore_one(&space, name, &bin_of(name), &mut bins, index, q, foreign, access.as_ref())
+                let r = self.restore_one(&space, name, &bin_of(name), &mut bins, index, q, foreign, access.as_ref())?;
+                if matches!(r, Reply::Json(_, 200)) {
+                    crate::drive_activity::note_items(self, qs(q, "who").unwrap_or(""), "restored", &[format!("{space}/{name}")]);
+                }
+                Ok(r)
             }
             // Many at once: {"names": [...]} (at most BATCH_NAMES), one answer per name, none stops
             // the others. "op": "restore" (the same rules as one) or "forget" (owner only).
@@ -3320,6 +3332,7 @@ impl Store {
                 }
                 let mut results = Vec::new();
                 let mut seen = BTreeSet::new();
+                let mut restored = Vec::new();
                 for name in names {
                     let one: R<Value> = (|| {
                         if !seen.insert(name.clone()) {
@@ -3343,6 +3356,9 @@ impl Store {
                     })();
                     results.push(match one {
                         Ok(mut v) => {
+                            if op == "restore" {
+                                restored.push(format!("{space}/{name}"));
+                            }
                             v["name"] = json!(name);
                             v["ok"] = json!(true);
                             v
@@ -3353,6 +3369,7 @@ impl Store {
                 if op == "forget" {
                     self.save_json(&self.bin_index_path(), &Value::Object(bins))?;
                 }
+                crate::drive_activity::note_items(self, qs(q, "who").unwrap_or(""), "restored", &restored);
                 ok(json!({ "results": results }))
             }
             ([], "DELETE") => {
