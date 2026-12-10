@@ -142,35 +142,64 @@ pub fn watch_dark(ctx: &egui::Context) -> std::rc::Rc<std::cell::Cell<bool>> {
     if let Some(m) = &media {
         let _ = m.add_event_listener_with_callback("change", on_change.as_ref().unchecked_ref());
     }
-    // The choice saved to the account (card 121) wins over this browser's copy: ask the server once
-    // on load, so Docs and Slides match it even in a browser where Drive was never opened.
-    let again: js_sys::Function = on_change.as_ref().unchecked_ref::<js_sys::Function>().clone();
+    // The choice saved to the account (card 142) wins over this browser's copy: the settings
+    // engine learns it at sign-in and on focus, and `follow_account` (called every frame) runs
+    // `refresh` when it changes.
+    REFRESH.with(|r| *r.borrow_mut() = Some(on_change.as_ref().unchecked_ref::<js_sys::Function>().clone()));
     on_change.forget();
-    wasm_bindgen_futures::spawn_local(async move {
-        if let Some(scheme) = account_scheme().await {
-            if load() != scheme {
-                save(scheme);
-            }
-            let _ = again.call0(&wasm_bindgen::JsValue::NULL);
-        }
-    });
     dark
 }
 
-/// The colour scheme saved to the account (GET /api/info `appearance`); None when signed out,
-/// offline or nothing picked yet (the browser's copy then stays).
 #[cfg(all(target_arch = "wasm32", feature = "egui"))]
-async fn account_scheme() -> Option<Scheme> {
-    use wasm_bindgen::JsCast;
-    use wasm_bindgen_futures::JsFuture;
-    let reply = JsFuture::from(web_sys::window()?.fetch_with_str("/api/info")).await.ok()?;
-    let reply: web_sys::Response = reply.dyn_into().ok()?;
-    if !reply.ok() {
-        return None;
+thread_local! {
+    /// `watch_dark`'s refresh, run when the account's choice reaches this page.
+    static REFRESH: std::cell::RefCell<Option<js_sys::Function>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The account's colour scheme to take now (card 142 slice 3), given the account's `scheme`
+/// setting as the settings engine holds it and the one this page last took. `None` = keep what
+/// this browser has: the account's choice is not known (not signed in, not read yet, the copy was
+/// dropped), it is the default/reset, it does not read, or it was already taken.
+#[cfg(feature = "settings")]
+pub fn account_choice(account: Option<&serde_json::Value>, taken: Option<Scheme>) -> Option<Scheme> {
+    let s = Scheme::parse(account?.as_str())?;
+    (taken != Some(s)).then_some(s)
+}
+
+#[cfg(feature = "settings")]
+thread_local! {
+    /// The account choice this page last took (so a local preview is not undone every frame).
+    static TAKEN: std::cell::Cell<Option<Scheme>> = const { std::cell::Cell::new(None) };
+}
+
+/// Call every frame after `settings_sync::tick`: when the account's colour scheme changes (first
+/// read, or another computer's change picked up on focus) it is kept in this browser for the next
+/// load and returned, and Docs/Slides' `watch_dark` flag is refreshed. Drive takes the returned
+/// value into its own cache.
+#[cfg(feature = "settings")]
+pub fn follow_account() -> Option<Scheme> {
+    let s = account_choice(crate::settings_sync::get("scheme").as_ref(), TAKEN.with(std::cell::Cell::get))?;
+    TAKEN.with(|t| t.set(Some(s)));
+    if load() != s {
+        save(s);
     }
-    let info = JsFuture::from(reply.json().ok()?).await.ok()?;
-    let word = js_sys::Reflect::get(&info, &"appearance".into()).ok()?.as_string();
-    Scheme::parse(word.as_deref())
+    #[cfg(all(target_arch = "wasm32", feature = "egui"))]
+    REFRESH.with(|r| {
+        if let Some(f) = r.borrow().as_ref() {
+            let _ = f.call0(&wasm_bindgen::JsValue::NULL);
+        }
+    });
+    Some(s)
+}
+
+/// Saves the person's own choice to their account through the settings engine (card 142): used
+/// here at once, sent shortly. `Err` = not saved to the account (nobody known to be signed in
+/// yet); this browser keeps it.
+#[cfg(feature = "settings")]
+pub fn save_to_account(s: Scheme) -> Result<(), String> {
+    crate::settings_sync::set("scheme", serde_json::Value::from(s.word()))?;
+    TAKEN.with(|t| t.set(Some(s)));
+    Ok(())
 }
 
 thread_local! {
@@ -261,6 +290,21 @@ mod tests {
         assert_eq!(Scheme::parse(Some("blue")), None);
         assert_eq!(Scheme::parse(None), None);
         assert_eq!(Scheme::default(), Scheme::System);
+    }
+
+    #[cfg(feature = "settings")]
+    #[test]
+    fn the_account_choice_is_taken_once_and_only_when_it_reads() {
+        use serde_json::json;
+        // Not known yet / dropped copy / reset to default / junk: keep this browser's choice.
+        assert_eq!(account_choice(None, None), None);
+        assert_eq!(account_choice(Some(&json!(null)), Some(Scheme::Dark)), None);
+        assert_eq!(account_choice(Some(&json!("purple")), None), None);
+        assert_eq!(account_choice(Some(&json!(3)), None), None);
+        // A choice made on another computer is taken; the same one again is not re-applied.
+        assert_eq!(account_choice(Some(&json!("dark")), None), Some(Scheme::Dark));
+        assert_eq!(account_choice(Some(&json!("dark")), Some(Scheme::Dark)), None);
+        assert_eq!(account_choice(Some(&json!("system")), Some(Scheme::Dark)), Some(Scheme::System));
     }
 
     #[test]

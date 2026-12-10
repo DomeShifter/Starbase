@@ -184,6 +184,8 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
+        // The colour scheme follows the account: a change refreshes the shared dark flag.
+        let _ = starbase_design::scheme::follow_account();
         if let Some(bridge) = &self.bridge {
             bridge.open_files(&mut self.app);
         }
