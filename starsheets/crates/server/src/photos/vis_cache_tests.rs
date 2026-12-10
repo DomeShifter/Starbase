@@ -239,12 +239,12 @@ async fn pick_only(app: &Shared, pick: &str) {
     assert_eq!(post(app, "/api/library-paths/photos-mode", "ada", json!({"mode": "only"})).await.status, 200);
     let g = post(app, "/api/library-paths/photos-only", "ada", json!({"path": pick})).await;
     assert_eq!(g.status, 200, "{}", g.json);
-    let mut prefs = crate::spaces::prefs(&app.store, "bob");
+    let mut prefs = crate::spaces::prefs_for_display(&app.store, "bob");
     prefs.insert(
         "library_paths".into(),
         json!({"version": 2, "drive": [], "photos": [{"id": "b1", "path": "ada/Pics", "label": ""}], "face_scope": "x"}),
     );
-    crate::spaces::save_prefs(&app.store, "bob", &prefs).unwrap();
+    crate::spaces::replace_prefs(&app.store, "bob", &prefs).unwrap();
 }
 
 /// The Photos folders `who` has listed, and the folders Photos is switched on for.
@@ -273,7 +273,7 @@ async fn renaming_the_photos_folder_keeps_it_in_photos_with_its_names() {
     assert_eq!(picks(&app, "ada").await, (vec!["ada/Photos".to_string()], vec!["ada/Photos".to_string()]), "the pick and the switch follow");
     // Read from bob's saved settings: his answer no longer names ada's path (card 252: it isn't
     // shared with him in this fixture, so the server shows him a blank, not "ada/Photos").
-    let bob = crate::spaces::prefs(&app.store, "bob");
+    let bob = crate::spaces::prefs_for_display(&app.store, "bob");
     assert_eq!(bob["library_paths"]["photos"][0]["path"], "ada/Photos", "bob's listing of it follows too");
     assert_eq!(names(&app, "ada").await, ["Sally"], "renamed library folder: still named");
     assert_eq!(shown(&app, "ada").await, 1);
