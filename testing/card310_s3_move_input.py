@@ -103,7 +103,7 @@ def run(browser, base):
         s.pg.set_viewport_size({"width": 1280, "height": 800})
         s.open("drive", path=f"/?test&dir={quote(src)}")
         assert s.wait_for(lambda: len(files()) > 5, secs=20)
-        last = [f for f in files() if f.get("rect")][-1]
+        last = [f for f in files() if f.get("rect") and centre(f["rect"])[1] < 780][-1]
         s.right_click_xy(*centre(last["rect"]))
         time.sleep(1)
         menu = s.snapshot("home.menu") or []
