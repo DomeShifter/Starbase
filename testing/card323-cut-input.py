@@ -48,7 +48,7 @@ def main():
         # A: rect click
         if right(names["A"]):
             m = next((m["rect"] for m in menu(p) if m["label"] == "Cut"), None)
-            print("INFO Cut rect", m, "menu labels", [x["label"] for x in menu(p)], "targets with Cut", [k for k in targets(p) if "ut" in k][:5], flush=True)
+            print("INFO viewport", p.viewport_size, "Cut rect", m, "Cut target", targets(p).get("Cut"), "menu labels", [x["label"] for x in menu(p)], "targets with Cut", [k for k in targets(p) if "ut" in k][:5], flush=True)
             if check(m is not None, "A: Cut row in menu state"):
                 p.mouse.click((m[0] + m[2]) / 2, (m[1] + m[3]) / 2); time.sleep(1.5)
                 check(bool(clip(p)), "A: clipboard set after clicking Cut by rect", clip(p))
@@ -56,7 +56,7 @@ def main():
         p.keyboard.press("Escape"); time.sleep(0.5)
         # B: target click
         if right(names["B"]):
-            t = wait(lambda: targets(p).get("Cut") or targets(p).get("menu:Cut"), 3)
+            t = wait(lambda: targets(p).get("Cut"), 3)
             print("INFO Cut target", t, flush=True)
             if t:
                 p.mouse.move(t[0], t[1]); p.mouse.click(t[0], t[1]); time.sleep(1.5)
@@ -70,11 +70,12 @@ def main():
             check(bool(clip(p)), "C: clipboard set after Ctrl+X", clip(p))
         # Paste into folder after A-style cut of file A
         if right(names["A"]):
-            m = next((m["rect"] for m in menu(p) if m["label"] == "Cut"), None)
-            if m: p.mouse.click((m[0] + m[2]) / 2, (m[1] + m[3]) / 2); time.sleep(1.5)
+            m = targets(p).get("Cut")
+            if m: p.mouse.click(m[0], m[1]); time.sleep(1.5)
             if right(FOLD):
-                m = next((m["rect"] for m in menu(p) if m["label"] == "Paste into folder"), None)
-                if m: p.mouse.click((m[0] + m[2]) / 2, (m[1] + m[3]) / 2); time.sleep(4)
+                m = targets(p).get("Paste into folder")
+                print("INFO Paste target", m, flush=True)
+                if m: p.mouse.click(m[0], m[1]); time.sleep(4)
                 w = where(names["A"]); check(any(str(f).endswith(FOLD) for f in w), "A moved into the folder on the server", w)
         s.shot(f"c323-{b}", page=p)
     print("SBK result", "FAIL" if FAILS else "PASS", FAILS, flush=True)
