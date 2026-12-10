@@ -56,6 +56,8 @@ enum Response {
     Failed(String),
     /// Card 148 step 2g: the server deleted this Bin card (id, its `binned` time) for good.
     Forgot(u64, Option<String>),
+    /// Review M1 (2g): the server restored a Bin card next to a live card with its id.
+    Restored,
     /// No answer within [`REQUEST_TIMEOUT_MS`]: the change stays unsaved and is sent again later.
     TimedOut,
 }
@@ -102,6 +104,10 @@ pub(super) struct Kanban {
     bin_open: bool,
     /// The Bin row whose "Delete forever" is waiting for the "can't be undone" answer.
     forget_from_bin: Option<usize>,
+    /// Review M2 (2g): a Bin op (restore / delete forever) is out, so its 409 shows the plain words.
+    bin_op: bool,
+    /// Review low (2g): not the board's owner, so "Delete forever" (owner only) is not shown.
+    not_owner: bool,
     /// Why a Bin action didn't happen, in plain words (review L4: never "deleted for good" unless
     /// the server said so with a 200).
     bin_note: Option<String>,
@@ -474,6 +480,7 @@ impl Kanban {
         let response = self.inbox.borrow_mut().take();
         if let Some(response) = response {
             self.pending = false;
+            let bin_op = std::mem::take(&mut self.bin_op);
             match response {
                 Response::Opened(board, version) => {
                     self.base = Some(board.clone());
@@ -492,7 +499,16 @@ impl Kanban {
                         self.dirty = false;
                     }
                 }
-                Response::Conflict => self.fetch_theirs(ctx),
+                Response::Conflict => {
+                    if bin_op {
+                        self.bin_note = Some(super::kanban_bin::BIN_CHANGED.into());
+                    }
+                    self.fetch_theirs(ctx);
+                }
+                Response::Restored => {
+                    self.bin_note = None;
+                    self.fetch_theirs(ctx);
+                }
                 Response::Theirs(board, version) => self.merge_in(board, version),
                 Response::Failed(error) => self.error = Some(error),
                 Response::TimedOut => self.timed_out(ctx),
@@ -1428,6 +1444,7 @@ impl Kanban {
     /// days left, Restore and Delete forever (asked first). Restore puts it back where it came from.
     fn bin_ui(&mut self, ui: &mut Ui) {
         let can_edit = self.editable() && !self.pending;
+        let may_forget = !self.not_owner;
         if let Some(note) = &self.bin_note {
             let r = ui.label(egui::RichText::new(note.as_str()).color(house::ERROR));
             house::target(ui.ctx(), "kanban:bin-note", r.rect);
@@ -1454,11 +1471,13 @@ impl Kanban {
                 let area = row.rect.shrink2(vec2(18.0, 0.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                     ui.spacing_mut().item_spacing.x = house::S;
-                    if can_edit {
+                    if can_edit && may_forget {
                         let purge = ui.add(egui::Button::new(egui::RichText::new("Delete forever").color(house::ERROR)).frame(false));
                         if target(ui, &format!("kanban:bin-forever:{index}"), purge) {
                             forget = Some(index);
                         }
+                    }
+                    if can_edit {
                         let back = ui.add(house::quiet("Restore"));
                         if target(ui, &format!("kanban:bin-restore:{index}"), back) {
                             restore = Some(index);
@@ -1474,10 +1493,23 @@ impl Kanban {
                 });
             }
         });
+        // Review M1 (2g): next to a live card with the same id the server restores it (its
+        // `restore_card`), so its Bin copy goes too; the board is then read again and merged.
+        let mut by_server = None;
         if let Some(index) = restore {
-            super::kanban_bin::restore_from_bin(board, index);
-            self.bin_note = None;
-            self.dirty = true;
+            let twin = board.bin.get(index).filter(|c| c.binned.is_some() && super::kanban_bin::live_twin(board, index));
+            by_server = twin.map(|c| (c.uid, c.binned.clone().unwrap_or_default()));
+            if by_server.is_none() {
+                super::kanban_bin::restore_from_bin(board, index);
+                self.bin_note = None;
+                self.dirty = true;
+            }
+        }
+        if let Some((uid, binned)) = by_server {
+            let url = format!("api/files/{}/kanban/{uid}/restore?binned={}", enc(&self.id), enc(&binned));
+            let ctx = ui.ctx().clone();
+            self.request(&ctx, Method::Post, url, Some(b"{}".to_vec()), None, |_, _| Ok(Response::Restored));
+            self.bin_op = true;
         }
         if forget.is_some() {
             self.forget_from_bin = forget;
@@ -1506,6 +1538,7 @@ impl Kanban {
                 }
                 let (uid, binned) = (card.uid, card.binned.clone());
                 self.request(ctx, Method::Post, url, Some(b"{}".to_vec()), None, move |_, _| Ok(Response::Forgot(uid, binned)));
+                self.bin_op = true;
             }
             blocks::Confirm::Cancel => self.forget_from_bin = None,
             blocks::Confirm::Open => {}
@@ -1763,7 +1796,10 @@ impl Home {
     /// Opens without touching the address: used at start-up and by Back/Forward, where the address already names the board.
     pub(super) fn open_kanban(&mut self, ctx: &egui::Context, id: &str) -> bool {
         let Some(file) = self.file(id).filter(|file| is_board(&file.name)) else { return false };
-        self.kanban = Some(Kanban::open(ctx, id, &file.name, super::may_edit(&file.role)));
+        let mut board = Kanban::open(ctx, id, &file.name, super::may_edit(&file.role));
+        // Review low (2g): the server lets only the board's owner (its space) delete forever.
+        board.not_owner = !self.space.is_empty() && file.owner != self.space;
+        self.kanban = Some(board);
         true
     }
 }

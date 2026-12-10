@@ -214,3 +214,20 @@ async fn a_save_that_leaves_a_card_out_bins_it_through_the_route() {
     let got = read(&app, &ip, &ann, &id).await;
     assert_eq!(got["columns"][0]["cards"].as_array().map(Vec::len), Some(2), "{got}");
 }
+
+/// Review M1 + M2 (2g) through HTTP: a save holding two live cards with one id gets a 409 and
+/// changes nothing; Delete forever naming a binned time no Bin copy has gets a 409 and deletes
+/// nothing.
+#[tokio::test]
+async fn twin_ids_and_a_stale_forget_are_refused_through_the_route() {
+    let (app, ip, ann, _bob) = two().await;
+    let board = json!({"columns": [{"name": "A", "limit": null, "cards": [card(5, "e v2")]}], "bin": [{"uid": 6, "title": "x", "number": 6, "description": "", "label": "", "due": "", "checklist": [], "binned": "2026-12-09T12:00:00Z", "deleted_by": "ann", "deleted_by_id": "u1", "from": "A"}]});
+    let id = upload(&app, &ip, &ann, "Twins.kanban", &board).await;
+    let before = read(&app, &ip, &ann, &id).await;
+    let twins = json!({"columns": [{"name": "A", "limit": null, "cards": [card(5, "e v2"), card(5, "e")]}], "bin": before["bin"].clone()});
+    assert_eq!(save(&app, &ip, &ann, &id, &twins).await, 409);
+    assert_eq!(read(&app, &ip, &ann, &id).await, before);
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/6/forget?binned=2026-01-01T00%3A00%3A00Z"), &ann, json!({})).await;
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some("That card was deleted again since. Nothing has been changed.")));
+    assert_eq!(read(&app, &ip, &ann, &id).await, before, "the stale forget deleted nothing");
+}

@@ -4,10 +4,14 @@
 
 #![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 
-use super::kanban_model::{Board, Card};
+use super::kanban_model::{Board, Card, new_uid, same_card};
 
 /// Review L4 (2f): the words shown when "Delete forever" can't be sent for a card from before ids.
 pub(super) const LEGACY_FORGET: &str = "This card was made before cards had their own id, so it can't be deleted forever by hand. It is still in the Bin and goes by itself after 30 days.";
+
+/// Review M2 (2g): what a Bin op the server refused with 409 shows (the card was binned again,
+/// restored or deleted since this tab saw it); the Bin is then read again.
+pub(super) const BIN_CHANGED: &str = "That card was deleted again since. Nothing has been changed.";
 
 /// Puts a card in the board's Bin (from: its column, or "archive"). The server stamps its own
 /// time and the caller when the board is saved.
@@ -33,13 +37,34 @@ pub(super) fn forget_blocked(card: &Card) -> bool {
     card.uid == 0
 }
 
+/// Review M1 (2g): whether a live card (in a column or the archive) already has this Bin card's id
+/// (an edit a merge kept while the Bin kept the older copy).
+pub(super) fn live_twin(board: &Board, index: usize) -> bool {
+    board.bin.get(index).is_some_and(|b| b.uid != 0 && board.columns.iter().flat_map(|c| &c.cards).chain(&board.archive).any(|c| c.uid == b.uid))
+}
+
 /// Takes a card out of the Bin and puts it back where it came from: its column (by name), the
 /// archive, or the first column when that column is gone.
+/// Review M1 (2g), as the server's `restore_card`: when a live card already has this id, the same
+/// card is just dropped from the Bin (the live one stays); a different one comes back as its own
+/// card with a new id (and a new number), never two live cards with one id.
 pub(super) fn restore_from_bin(board: &mut Board, index: usize) {
     if index >= board.bin.len() {
         return;
     }
+    let twin = live_twin(board, index);
     let mut card = board.bin.remove(index);
+    if twin {
+        let live = board.columns.iter().flat_map(|c| &c.cards).chain(&board.archive).find(|c| c.uid == card.uid);
+        if live.is_some_and(|l| same_card(l, &card)) {
+            return;
+        }
+        card.uid = new_uid();
+        if card.number.is_some() {
+            board.last_number = board.last_number.saturating_add(1);
+            card.number = Some(board.last_number);
+        }
+    }
     let from = card.from.take().unwrap_or_default();
     card.binned = None;
     card.deleted_by = None;
@@ -110,6 +135,30 @@ mod tests {
         assert_eq!(board.columns[0].cards[0].title, "a");
         assert_eq!(board.archive[0].title, "b");
         assert!(board.bin.is_empty());
+    }
+
+    /// Review M1 (2g), the reviewer's sequence: tab A deletes X; stale tab B edits it, gets a 409
+    /// and merges (X "e v2" live, the Bin still has X "e"); Restore. One live X, holding the edit.
+    #[test]
+    fn restoring_next_to_a_live_edit_never_makes_two_live_cards_with_one_id() {
+        let mut board = Board { numbering: true, last_number: 5, ..Board::default() };
+        board.columns[0].cards.push(Card { number: Some(5), ..card(9, "e v2") });
+        board.bin.push(Card { number: Some(5), binned: Some("2026-12-09T12:00:00Z".into()), from: Some("To do".into()), ..card(9, "e") });
+        assert!(live_twin(&board, 0));
+        restore_from_bin(&mut board, 0);
+        let live: Vec<&Card> = board.columns.iter().flat_map(|c| &c.cards).chain(&board.archive).collect();
+        let x: Vec<&str> = live.iter().filter(|c| c.uid == 9).map(|c| c.title.as_str()).collect();
+        assert_eq!(x, ["e v2"], "one live X holding the newest edit");
+        let mut ids: Vec<u64> = live.iter().map(|c| c.uid).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), live.len(), "no two live cards share an id");
+        assert!(live.iter().any(|c| c.title == "e" && c.number == Some(6)), "the older text comes back as its own card");
+        assert!(board.bin.is_empty());
+        // The same card as the live one: only the Bin copy goes.
+        board.bin.push(card(9, "e v2"));
+        board.columns[0].cards[0].number = None;
+        restore_from_bin(&mut board, 0);
+        assert_eq!(board.columns.iter().flat_map(|c| &c.cards).filter(|c| c.uid == 9).count(), 1);
     }
 
     #[test]

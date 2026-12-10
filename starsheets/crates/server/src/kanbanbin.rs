@@ -227,6 +227,22 @@ pub fn keep_bin(old: &[u8], new: &[u8], now: &str, who: &str, who_id: &str) -> R
     // shared same-card rule and the same content): anything else keeps the stored copy.
     let mut changed = false;
     let sent_board = Value::Object(std::mem::take(&mut sent));
+    // Review M1 (2g): a save that would hold two live cards with one id is refused (409: the tab
+    // fetches the newer board, merges and tries again), since a later merge would overwrite one of
+    // them. A board already stored that way is not made worse, so it can still be saved.
+    let ids = |b: &Value| {
+        let mut n: HashMap<u64, usize> = HashMap::new();
+        for (c, _) in on_board(b) {
+            if uid(c) != 0 {
+                *n.entry(uid(c)).or_default() += 1;
+            }
+        }
+        n
+    };
+    let had_ids = ids(&old);
+    if ids(&sent_board).iter().any(|(u, n)| *n > 1 && *n > had_ids.get(u).copied().unwrap_or(1)) {
+        return Err((409, "That board changed since. Reload the board and try again."));
+    }
     let live = Cards::of(on_board(&sent_board));
     let was = Cards::of(on_board(&old));
     let Value::Object(board) = sent_board else { unreachable!() };
@@ -388,7 +404,14 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, w
     // the `binned` time the client names picks which one, else the first.
     let in_bin = board.get("bin").and_then(Value::as_array).and_then(|b| {
         let hit = |c: &Value| id != 0 && uid(c) == id && is_card(c);
-        seen.and_then(|s| b.iter().position(|c| hit(c) && c["binned"].as_str() == Some(s))).or_else(|| b.iter().position(hit))
+        // Review M2 (2g): Delete forever never falls back to another copy than the one named.
+        match seen {
+            Some(s) => b
+                .iter()
+                .position(|c| hit(c) && c["binned"].as_str() == Some(s))
+                .or_else(|| (what != "forget").then(|| b.iter().position(hit)).flatten()),
+            None => b.iter().position(hit),
+        }
     });
     let mut v = Value::Object(std::mem::take(&mut board));
     let on = id != 0 && cards_mut(&mut v).iter().any(|c| uid(c) == id);
@@ -445,6 +468,12 @@ pub fn item_op(old: &[u8], what: &str, id: u64, seen: Option<&str>, now: &str, w
             card
         }
         "restore" | "forget" => {
+            let named_other = what == "forget"
+                && seen.is_some()
+                && board.get("bin").and_then(Value::as_array).is_some_and(|b| b.iter().any(|c| id != 0 && uid(c) == id && is_card(c)));
+            if in_bin.is_none() && named_other {
+                return Err((409, "That card was deleted again since. Nothing has been changed."));
+            }
             let Some(i) = in_bin else { return Err(why_not(on)) };
             if what == "restore" && seen.is_some_and(|s| board["bin"][i]["binned"].as_str() != Some(s)) {
                 return Err((409, "That card was deleted again since. Nothing has been changed."));
@@ -900,5 +929,30 @@ mod tests {
         let new = json!({"columns": [{"name": "A", "limit": null, "cards": [with(c(1, "a"), json!({"number": u64::MAX})), with(c(2, "b"), json!({"number": 1}))]}], "numbering": true, "last_number": u64::MAX});
         let got = keep(max, new);
         assert_eq!(got["columns"][0]["cards"][1]["number"].as_u64(), Some(u64::MAX));
+    }
+
+    /// Review M1 (2g): a save that holds two live cards with one id is refused with a 409 (the tab
+    /// merges and retries); a board already stored that way can still be saved.
+    #[test]
+    fn a_save_with_two_live_cards_sharing_an_id_is_refused() {
+        let stored = json!({"columns": [{"name": "A", "limit": null, "cards": [c(5, "e v2")]}]});
+        let save = json!({"columns": [{"name": "A", "limit": null, "cards": [c(5, "e v2"), c(5, "e")]}]});
+        assert_eq!(
+            run(&stored, &save).map(|_| ()),
+            Err((409, "That board changed since. Reload the board and try again.")),
+            "two live cards with id 5"
+        );
+        let twice = json!({"columns": [{"name": "A", "limit": null, "cards": [c(5, "a"), c(5, "b")]}]});
+        assert!(run(&twice, &twice).is_ok(), "a board stored with the twins is not made worse");
+    }
+
+    /// Review M2 (2g): Delete forever with a binned time that matches no Bin copy answers 409 and
+    /// deletes nothing (never the first copy instead).
+    #[test]
+    fn forget_with_a_stale_binned_time_deletes_nothing() {
+        let t2 = with(c(5, "e v3"), json!({"binned": NOW, "deleted_by": "ben", "deleted_by_id": "u2", "from": "A"}));
+        let board = json!({"columns": [{"name": "A", "limit": null, "cards": []}], "bin": [t2]});
+        let got = item_op(&serde_json::to_vec(&board).unwrap(), "forget", 5, Some("2026-01-01T00:00:00Z"), NOW, "ann", "u1");
+        assert_eq!(got.map(|_| ()), Err((409, "That card was deleted again since. Nothing has been changed.")), "stale forget must delete nothing");
     }
 }
