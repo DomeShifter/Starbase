@@ -13,7 +13,7 @@ use starbase_design::ui::drive_move::{DriveMoveAsk, MOVE_OUT_MANAGER_ONLY, drive
 
 /// A move into a drive waiting for the sharing answers and then for "Move".
 pub(super) struct DriveMove {
-    seq: u64,
+    pub(super) seq: u64,
     items: Vec<Item>,
     /// Every item being moved (some may already be in the drive).
     all: Vec<Item>,
