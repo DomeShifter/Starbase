@@ -130,6 +130,26 @@ pub fn enc(s: &str) -> String {
 }
 
 impl Store for ServerDoc {
+    fn server_place(&self) -> Option<(String, String, String)> {
+        Some((self.id.clone(), self.name.clone(), self.folder.clone().unwrap_or_default()))
+    }
+
+    fn server_call(&self, method: &str, path: &str) -> Option<starbase_design::ui::place_move::Answer> {
+        Some(self.api.call(method, path, None, None).map(|r| (r.status, r.body)))
+    }
+
+    /// The move kept the file's id: only its folder (where a "keep a copy" goes), name and, when
+    /// the server said, version change. The next save is a PUT to the same id.
+    fn moved(&mut self, m: &starbase_design::ui::place_move::Moved) {
+        self.folder = Some(m.folder.clone());
+        if !m.name.is_empty() {
+            self.name = m.name.clone();
+        }
+        if let Some(v) = m.version.clone().filter(|v| !v.is_empty()) {
+            self.version = v;
+        }
+    }
+
     fn name(&self) -> String {
         self.name.clone()
     }
