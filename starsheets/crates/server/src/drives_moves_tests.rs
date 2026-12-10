@@ -127,7 +127,7 @@ async fn a_folder_moved_in_loses_its_shares_and_is_for_members_only() {
     assert!(a.shared_roots().0.iter().chain(&a.reachable_roots().0).all(|p| !p.starts_with('+')), "roots name the drive");
 }
 
-// I3 on its own: a share record left inside a drive (as a restore could leave) is no root.
+// I3 on its own: a share record left inside a drive (as a crash could leave) is no root.
 #[tokio::test]
 async fn roots_skip_drive_paths() {
     let (app, ip, _boss, ann, _bob, _cy, _dan, id) = team().await;
@@ -318,25 +318,46 @@ async fn a_failed_batch_move_in_keeps_shares_and_links() {
     still_shared(&app, &ip, &dan, &fid, &token, "after a failed batch move-in").await;
 }
 
-// M1: Undo of a move-in (the move back with the move's own `ended` record) brings the share
-// and the SAME link token back.
+// Lead decision 10 Dec: moving in ends shares and links FOR GOOD. Undo of a move-in (the move
+// back with from= and as=) moves the item home and restores no share and no link.
 #[tokio::test]
-async fn undo_of_a_move_in_restores_shares_and_links() {
+async fn undo_of_a_move_in_restores_no_shares_or_links() {
     let (app, ip, _boss, ann, _bob, _cy, dan, id) = team().await;
     let fid = upload(&app, &ip, &ann, "ann", "Plan.csv").await;
     let g = post(&app, &ip, &format!("/api/files/{fid}/sharing"), &ann, json!({"people": {"dan": "edit"}, "public": {"on": true}})).await;
     let token = g.json["public"]["token"].as_str().unwrap().to_string();
     let m = mv(&app, &ip, &ann, &fid, &format!("+{id}")).await;
     assert_eq!(m.status, 200, "in: {}", m.json);
-    let ended = m.json["ended"].as_str().unwrap_or_else(|| panic!("the move's record: {}", m.json)).to_string();
-    assert_ne!(get(&app, &ip, &format!("/api/files/{fid}"), &dan).await.status, 200, "ended at move-in");
-    let uri = format!("/api/files/{fid}/move?folder=ann&from={}&as=Plan.csv&ended={ended}", enc(&format!("+{id}/Plan.csv")));
+    assert!(m.json.get("ended").is_none(), "the move answer carries a restore record: {}", m.json);
+    let uri = format!("/api/files/{fid}/move?folder=ann&from={}&as=Plan.csv", enc(&format!("+{id}/Plan.csv")));
     let back = send(&app, &ip, "POST", &uri, &ann, &[], vec![]).await;
     assert_eq!(back.status, 200, "undo: {}", back.json);
     assert_eq!(path(&app, &fid), "ann/Plan.csv");
-    still_shared(&app, &ip, &dan, &fid, &token, "after Undo").await;
-    // The record is used up: a second move-out with it brings nothing back.
-    assert!(!std::fs::read_to_string(app.store.meta().join("drive_ended.json")).unwrap_or_default().contains(&ended), "record kept");
+    assert_ne!(get(&app, &ip, &format!("/api/files/{fid}"), &dan).await.status, 200, "Undo gave dan his share back");
+    assert_ne!(send(&app, &ip, "GET", &format!("/api/public/{token}"), "", &[], vec![]).await.status, 200, "Undo brought the link back");
+}
+
+// M2 (round 2): a share and a link left on a drive item (as a crash between landing and ending
+// could leave them) end when a Manager moves the item OUT, so they never work again.
+#[tokio::test]
+async fn a_stale_share_ends_when_moved_out() {
+    let (app, ip, _boss, ann, _bob, _cy, dan, id) = team().await;
+    let fid = upload(&app, &ip, &ann, &format!("+{id}"), "Left.csv").await;
+    let file = app.store.meta().join("sharing.json");
+    let mut all: Value = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}));
+    all["files"][&fid] = json!({"people": {"dan": "edit"}, "link": "view"});
+    std::fs::write(&file, all.to_string()).unwrap();
+    sharing::bump_access_gen(&app.store.root);
+    crate::publiclink::update(&app.store, &fid, &json!({"public": {"on": true}})).unwrap();
+    let token = crate::publiclink::describe(&app.store, &fid)["token"].as_str().unwrap_or_default().to_string();
+    assert!(!token.is_empty(), "seeded link: {}", crate::publiclink::describe(&app.store, &fid));
+    let out = mv(&app, &ip, &ann, &fid, "ann").await;
+    assert_eq!(out.status, 200, "the Manager moves it out: {}", out.json);
+    assert_eq!(path(&app, &fid), "ann/Left.csv");
+    let shares = std::fs::read_to_string(&file).unwrap_or_default();
+    assert!(!shares.contains(&fid), "the stale share survived the move out");
+    assert_ne!(get(&app, &ip, &format!("/api/files/{fid}"), &dan).await.status, 200, "dan reads it through the stale share");
+    assert_ne!(send(&app, &ip, "GET", &format!("/api/public/{token}"), "", &[], vec![]).await.status, 200, "the stale link opens it");
 }
 
 /// M1 allow-list: every place a move LANDS (ids follow it) must call the one after-landing step,
@@ -349,10 +370,9 @@ fn every_move_path_calls_after_move_landed() {
         ("store/batch_move.rs", include_str!("store/batch_move.rs")),
         ("store/transfer.rs", include_str!("store/transfer.rs")),
     ];
-    let landed =
-        sources.iter().map(|(_, s)| s.matches("self.move_landed(").count() + s.matches("sharing::after_move_landed(").count()).sum::<usize>();
-    // store.rs file move + folder move, batch_move.rs, transfer.rs; (move_landed itself calls it once).
-    assert_eq!(landed, 5, "a move path was added or lost its after-landing step");
+    let landed = sources.iter().map(|(_, s)| s.matches("sharing::after_move_landed(").count()).sum::<usize>();
+    // store.rs file move + folder move, batch_move.rs, transfer.rs.
+    assert_eq!(landed, 4, "a move path was added or lost its after-landing step");
     let main = include_str!("main.rs");
     assert!(!main.contains("forget_within(") && !main.contains("after_move_landed("), "the gate ends sharing again");
 }

@@ -1612,16 +1612,6 @@ impl Store {
         self.load_index().get(id).cloned()
     }
 
-    /// Card 303 S2 (I2, M1): a move has landed at `to` (ids already there). Sharing ends if it
-    /// came into a drive, kept in the move's record (returned as `ended`); ?ended=<id> (an
-    /// Undo) puts that record's shares and links back once it is home again.
-    pub(crate) fn move_landed(&self, from: &str, to: &str, q: &HashMap<String, String>) -> io::Result<Option<String>> {
-        if let Some(rec) = qs(q, "ended") {
-            crate::sharing::restore_ended(self, rec, to)?;
-        }
-        crate::sharing::after_move_landed(self, from, to)
-    }
-
     fn save_index(&self, index: &Index) -> io::Result<()> {
         let path = self.index_path();
         self.save_json(&path, &json!(index))?;
@@ -2850,16 +2840,9 @@ impl Store {
                 index.insert(fid.to_string(), new.clone());
                 self.save_index(index)?;
                 crate::photos::file_moved(self, &path, &new);
-                // Card 303 S2 (I2): landed, so sharing ends now if it came into a drive (or, on
-                // an Undo, comes back from the move's record).
-                let ended = self.move_landed(&path, &new, q)?;
-                {
-                    let mut out = json!({"name": name, "id": fid});
-                    if let Some(e) = ended {
-                        out["ended"] = json!(e); // only when a move into a drive ended shares (old answer shape otherwise)
-                    }
-                    ok(out)
-                }
+                // Card 303 S2 (I2): landed, so sharing ends now if it crossed into or out of a drive.
+                crate::sharing::after_move_landed(self, &path, &new)?;
+                ok(json!({"name": name, "id": fid}))
             }
             (["copy"], "POST") => {
                 let parent = parent_of(&path);
@@ -3049,14 +3032,8 @@ impl Store {
                 }
                 fs::rename(self.full(&path), self.full(&new))?;
                 self.moved_prefix(index, &path, &new)?;
-                let ended = self.move_landed(&path, &new, q)?;
-                {
-                    let mut out = json!({"path": new, "id": fid});
-                    if let Some(e) = ended {
-                        out["ended"] = json!(e); // only when a move into a drive ended shares (old answer shape otherwise)
-                    }
-                    ok(out)
-                }
+                crate::sharing::after_move_landed(self, &path, &new)?;
+                ok(json!({"path": new, "id": fid}))
             }
             _ => Err(Bad::new(404, "not found")),
         }

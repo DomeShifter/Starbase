@@ -1153,79 +1153,21 @@ pub fn no_file_id(store: &Store, file: &str) -> String {
     fake
 }
 
-fn ended_path(store: &Store) -> std::path::PathBuf {
-    store.meta().join("drive_ended.json")
-}
-
-/// Card 303 S2 (I2, Q4, M1): the ONE step that ends sharing when a move LANDS in a drive. Every
+/// Card 303 S2 (I2, Q4, lead decision 10 Dec): the ONE step that ends sharing when a move LANDS
+/// across spaces with a drive on either side (into a drive, out of one, drive to drive). Every
 /// move path calls it after the item is at `to` (ids already follow it), under the store lock,
 /// only on success: store.rs file and folder move, batch_move.rs, transfer.rs (allow-list test
-/// `every_move_path_calls_after_move_landed`). An item from outside a drive now belongs to the
-/// drive: every named share, link setting and public link on it (and inside it) ends. What it
-/// ended is kept in the move's record (`drive_ended.json`, a server-made id returned as the
-/// move's `ended`), written BEFORE anything is removed, so Undo of this move can put it back
-/// ([`restore_ended`]); nothing else ever brings it back.
-pub fn after_move_landed(store: &Store, from: &str, to: &str) -> std::io::Result<Option<String>> {
-    if !in_a_drive(store, to) || in_a_drive(store, from) {
-        return Ok(None);
+/// `every_move_path_calls_after_move_landed`). Rule: after landing, no named share, link setting
+/// or public link exists on an item that is or was inside a drive. Into a drive this ends them
+/// FOR GOOD (Undo moves the item back and restores nothing: "Bob and anyone with the link will
+/// lose access"). Out of a drive it ends any left over from a crashed earlier landing. Idempotent:
+/// nothing to end changes nothing, so a redo after a crash is safe.
+pub fn after_move_landed(store: &Store, from: &str, to: &str) -> std::io::Result<()> {
+    if crate::store::space_of(from) == crate::store::space_of(to) || !(in_a_drive(store, to) || in_a_drive(store, from)) {
+        return Ok(());
     }
-    let inside = |p: &String| crate::mounts::within(p, to);
-    let files: std::collections::HashSet<String> = store.index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
-    let folders: std::collections::HashSet<String> = store.folder_index().iter().filter(|(_, p)| inside(p)).map(|(id, _)| id.clone()).collect();
-    let all = load(store);
-    let mut shares = Map::new();
-    for (group, ids) in [("files", &files), ("folders", &folders)] {
-        let kept: Map<String, Value> = all
-            .get(group)
-            .and_then(Value::as_object)
-            .map(|m| m.iter().filter(|(id, _)| ids.contains(*id)).map(|(k, v)| (k.clone(), v.clone())).collect())
-            .unwrap_or_default();
-        shares.insert(group.into(), Value::Object(kept));
-    }
-    let links = crate::publiclink::within(store, to);
-    let mut records = store.load_json(&ended_path(store));
-    let nothing = shares.values().all(|v| v.as_object().is_none_or(Map::is_empty)) && links.is_empty();
-    if nothing {
-        // A redo after a crash (transfer): the record this move already made, if any.
-        return Ok(records.iter().find(|(_, r)| r["from"] == from && r["item"] == to).map(|(k, _)| k.clone()));
-    }
-    let id = crate::store::random_hex(8);
-    records.insert(id.clone(), json!({"from": from, "item": to, "shares": shares, "links": links, "at": now()}));
-    store.save_json(&ended_path(store), &Value::Object(records))?;
     forget_within(store, to)?;
-    crate::publiclink::forget_within(store, to)?;
-    Ok(Some(id))
-}
-
-/// Undo of a move into a drive (?ended=<id> on the move back, from the move's own record): once
-/// the item has landed back exactly where it was (`now` = the record's `from`, outside any
-/// drive), its shares and public links come back as they were, the same link token included.
-/// A share or token someone set since is never overwritten. Anything else: nothing changes.
-pub fn restore_ended(store: &Store, rec_id: &str, now_at: &str) -> std::io::Result<bool> {
-    let mut records = store.load_json(&ended_path(store));
-    let Some(rec) = records.get(rec_id).cloned() else { return Ok(false) };
-    if rec["from"].as_str() != Some(now_at) || in_a_drive(store, now_at) {
-        return Ok(false);
-    }
-    let mut all = load(store);
-    for group in ["files", "folders"] {
-        let Some(saved) = rec["shares"][group].as_object() else { continue };
-        let items = all.entry(group.to_string()).or_insert_with(|| json!({}));
-        if let Some(items) = items.as_object_mut() {
-            for (k, v) in saved {
-                items.entry(k.clone()).or_insert_with(|| v.clone());
-            }
-        }
-    }
-    store.save_json(&path(store), &Value::Object(all))?;
-    bump_access_gen(&store.root);
-    crate::listcache::changed();
-    if let Some(links) = rec["links"].as_object() {
-        crate::publiclink::put_back(store, links)?;
-    }
-    records.remove(rec_id);
-    store.save_json(&ended_path(store), &Value::Object(records))?;
-    Ok(true)
+    crate::publiclink::forget_within(store, to)
 }
 
 pub const DRIVE_FIXED: &str = "A shared drive's own folder and Bin can't be moved, renamed or changed this way.";
