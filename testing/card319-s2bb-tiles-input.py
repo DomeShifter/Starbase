@@ -143,14 +143,13 @@ def word(n):
     return f"{n} file" + ("" if n == 1 else "s")
 
 
-def exact_text(s, text, secs=8):
-    # The label is a hidden accessibility node (the tile itself is painted): count it, don't ask for it to be "visible".
-    def seen():
-        try:
-            return s.pg.get_by_text(text).count() > 0 or text in json.dumps(s.pg.evaluate("document.body.innerText || ''"))
-        except Exception:
-            return False
-    return bool(s.wait_for(seen, secs))
+def tile_words(s, gi, pi, key):
+    # The tile's words are painted on the canvas (no DOM text, no clickable label): the app's test state
+    # reports them from the same calls the tile draws with; the look:*:G:P target proves the tile drew them.
+    try:
+        return (look(s)["groups"][gi]["photos"][pi] or {}).get(key)
+    except Exception:
+        return None
 
 
 def run(s, b, tag):
@@ -184,17 +183,20 @@ def run(s, b, tag):
         label = {"keep": "Keep", "bin": "Bin", "stay": "Stays"}[v["bucket"]]
         want = f"{label} · {word(n)}"
         n_checked += 1
-        check(f"look:verdict:{gi}:{pi}" in t and exact_text(s, want, 5), f"{b}: tile {pi} ({p['name']}) shows '{want}'")
+        got = tile_words(s, gi, pi, "verdict")
+        check(f"look:verdict:{gi}:{pi}" in t and got == want, f"{b}: tile {pi} ({p['name']}) shows '{want}' (drawn: {got!r})")
         if v["bucket"] == "bin":
             bin_files += [f["name"] for f in v["files"] if f["bucket"] == "bin"]
         if n >= 2:
             seen_stack += 1
-            check(f"look:stack:{gi}:{pi}" in t and exact_text(s, f"{n} identical files", 5), f"{b}: tile {pi} stacked, pill '{n} identical files'")
+            pill = tile_words(s, gi, pi, "pill")
+            check(f"look:stack:{gi}:{pi}" in t and pill == f"{n} identical files", f"{b}: tile {pi} stacked, pill '{n} identical files' (drawn: {pill!r})")
         else:
-            check(f"look:stack:{gi}:{pi}" not in t, f"{b}: single-file tile {pi} has no stack")
+            check(f"look:stack:{gi}:{pi}" not in t and tile_words(s, gi, pi, "pill") is None, f"{b}: single-file tile {pi} has no stack")
         check(f"look:why:{gi}:{pi}" in t, f"{b}: tile {pi} has its Why line")
     check(n_checked >= 2 and seen_stack >= 1, f"{b}: compared {n_checked} tiles, {seen_stack} stacked")
-    check(any(p["version"]["files_total"] == 2 for p in pics) and exact_text(s, "2 identical files", 3), f"{b}: a tile says '2 identical files'")
+    pills = [tile_words(s, gi, k, "pill") for k in range(len(pics))]
+    check(any(p["version"]["files_total"] == 2 for p in pics) and "2 identical files" in pills, f"{b}: a tile says '2 identical files' (drawn: {pills})")
     check(sum(p["version"]["files_total"] for p in pics) == sg["files_n"], f"{b}: tile file counts add up to the group's {sg['files_n']} files")
     s.shot(f"c319s2bb-{b}-tiles")
     check(sorted(bin_files) == sorted([names["Small"], names["Again"]]), f"{b}: Bin tiles hold {sorted(bin_files)}")

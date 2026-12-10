@@ -535,10 +535,14 @@ impl Looks {
     #[cfg(target_arch = "wasm32")]
     pub fn test_state(&self) -> Json {
         let g = |g: &LGroup| {
+            // The tile's painted words (verdict line, stack pill), from the same calls dupcard draws them with.
+            let rich = g.pics.iter().any(|p| verdict(p).is_some());
             json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(), "stamp": g.stamp,
                 "tally": g.tally(), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
-                    "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>(),
+                    "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len(),
+                    "verdict": verdict(p).map(|v| v.1),
+                    "pill": starbase_design::ui::photo_stack::pill_text(if rich { p.files_total } else { 1 })})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
         json!({"loaded": self.loaded, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
