@@ -186,3 +186,37 @@ async fn drive_pictures_never_join_a_photos_library() {
         assert!(!a.photo_in_library(&app.store, &pic), "{name}'s library takes a drive picture");
     }
 }
+
+/// Relay 2 (regression from the all-methods swap): a file in NO drive, in odd states (a folder in
+/// its place, gone from disk), keeps its id and the stored index exactly as it was, for its owner,
+/// another account and signed out, so every route answers as on main (kanbanbin's 404, not 403).
+#[tokio::test]
+async fn a_non_drive_file_in_odd_states_is_left_as_before() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let _bob = account(&app, &ip, &boss, "bob").await;
+    for (name, odd_folder) in [("odd-folder.csv", true), ("odd-gone.csv", false)] {
+        let up = send(&app, &ip, "POST", &format!("/api/files?name={name}&as_is=1"), &ann, &[], b"a,1\n".to_vec()).await;
+        assert_eq!(up.status, 201, "upload {name}: {}", up.json);
+        let fid = up.json["id"].as_str().unwrap().to_string();
+        let path = app.store.full(&app.store.path_of(&fid).unwrap().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        if odd_folder {
+            std::fs::create_dir(&path).unwrap();
+        }
+        let before = app.store.load_index();
+        let users = auth::users(&app.store);
+        for u in users.iter().map(Some).chain([None]) {
+            assert_eq!(sharing::seen_id(&app.store, true, u, &fid), fid, "{name}: the id is kept");
+            assert!(!sharing::unseen_drive_file(&app.store, u, &fid), "{name}: not a drive file");
+        }
+        assert_eq!(app.store.load_index(), before, "{name}: the check leaves the stored index as it was");
+        // Through the route: the owner's save is refused as before the swap, never 403.
+        let r = send(&app, &ip, "PUT", &format!("/api/files/{fid}"), &ann, &[("if-match", "*")], b"a,2\n".to_vec()).await;
+        assert_ne!(r.status, 403, "{name}: {} {:?}", r.status, r.json);
+        if odd_folder {
+            assert!(r.status == 404 || r.status == 503, "{name}: refused as on main: {}", r.status);
+            assert!(path.is_dir(), "{name}: the folder is untouched");
+        }
+    }
+}

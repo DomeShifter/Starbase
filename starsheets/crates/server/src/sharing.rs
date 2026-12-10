@@ -1011,8 +1011,10 @@ pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared by adding 
 /// answer as for an id with no file at all (the server owner included: his rights stop at drives).
 pub fn unseen_drive_file(store: &Store, user: Option<&User>, file: &str) -> bool {
     // Review 3: the cached view (as for a made-up id, no full build per request).
-    store.path_of(file).ok().flatten().is_some_and(|p| in_a_drive(store, &p))
-        && Access::cached(store, true, user, false).file_role(file) == Role::None
+    // Relay 2: the stored index only, never `path_of`: that re-syncs the index when the file is
+    // odd (gone, a folder in its place) and so changed what later routes answer for files that
+    // are in no drive at all (404 became 403). A drive file always has its id in the index.
+    store.load_index().get(file).is_some_and(|p| in_a_drive(store, p)) && Access::cached(store, true, user, false).file_role(file) == Role::None
 }
 
 /// The id every route should act on: `file` itself, or (with accounts, for a drive file `user` is
