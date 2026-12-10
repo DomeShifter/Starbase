@@ -14,6 +14,11 @@ pub struct PickRow {
     pub name: String,
     /// The place the item is in now: greyed, "Current location", no ›.
     pub current: bool,
+    /// Why it can't be used ("You can only view this folder"): greyed with the reason at the right
+    /// (card 310). You can still go inside it.
+    pub blocked: Option<String>,
+    /// The folder just made with "+ New folder": picked (filled like a chosen row), Move here goes into it.
+    pub picked: bool,
 }
 
 /// What to show.
@@ -33,6 +38,8 @@ pub struct PickView<'a> {
     pub main_on: bool,
     /// Offer "+ New folder".
     pub new_folder: bool,
+    /// The folders could not be loaded: the list says so with "Try again" (never an empty list).
+    pub error: Option<&'a str>,
 }
 
 /// What was done this frame.
@@ -44,6 +51,8 @@ pub enum PickAction {
     Main,
     NewFolder,
     Cancel,
+    /// "Try again" after the folders could not be loaded.
+    Retry,
 }
 
 pub struct PickOut {
@@ -98,7 +107,7 @@ pub fn folder_picker(
         });
         ui.label(RichText::new(format!("Now in: {}", view.now_in)).size(text::BODY).color(look.dim));
         ui.add_space(space::M);
-        let s = super::search_field_icon(ui, look, "picker", search, "Search folders", icon("search", look.dim));
+        let s = super::search_field_icon_filled(ui, look, "picker", search, "Search folders", icon("search", look.dim));
         out.targets.push(("picker:search".into(), s.rect));
         ui.add_space(space::M);
         // The back arrow and where we are.
@@ -119,6 +128,18 @@ pub fn folder_picker(
         let height = (ctx.content_rect().height() - 360.0).clamp(96.0, ROW * 6.0);
         let list_top = ui.cursor().min;
         egui::ScrollArea::vertical().id_salt("picker_list").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
+            if let Some(err) = view.error {
+                ui.add_space(space::L);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(err).size(text::BODY).color(look.text));
+                    let again = ui.add(secondary_button(look, "Try again"));
+                    out.targets.push(("picker:retry".into(), again.rect));
+                    if again.clicked() {
+                        out.actions.push(PickAction::Retry);
+                    }
+                });
+                return;
+            }
             if view.loading {
                 ui.add_space(space::L);
                 ui.vertical_centered(|ui| ui.label(RichText::new("Loading folders…").size(text::BODY).color(look.dim)));
@@ -149,7 +170,7 @@ pub fn folder_picker(
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = space::S;
-                let main = ui.add_enabled(view.main_on && !view.loading, primary_button(look, view.main));
+                let main = ui.add_enabled(view.main_on && !view.loading && view.error.is_none(), primary_button(look, view.main));
                 out.targets.push(("picker:main".into(), main.rect));
                 if main.clicked() {
                     out.actions.push(PickAction::Main);
@@ -172,18 +193,30 @@ pub fn folder_picker(
 fn row_ui(ui: &mut Ui, look: &Look, icon: &dyn Fn(&str, Color32) -> Option<egui::Image<'static>>, i: usize, row: &PickRow, out: &mut PickOut) {
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
     let p = ui.painter_at(rect);
-    if r.hovered() {
+    if r.hovered() || row.picked {
         p.rect_filled(rect, CornerRadius::same(8), look.selected);
     }
-    let ink = if row.current { look.dim.gamma_multiply(0.8) } else { look.text };
-    if let Some(img) = icon("folder", if row.current { ink } else { look.dim }) {
+    let grey = row.current || row.blocked.is_some();
+    let ink = if grey { look.dim.gamma_multiply(0.8) } else { look.text };
+    if let Some(img) = icon("folder", if grey { ink } else { look.dim }) {
         img.paint_at(ui, egui::Rect::from_center_size(rect.left_center() + vec2(space::L + 10.0, 0.0), vec2(22.0, 22.0)));
     }
     p.text(rect.left_center() + vec2(space::L + 22.0 + space::M, 0.0), Align2::LEFT_CENTER, &row.name, FontId::proportional(text::BODY), ink);
-    if row.current {
-        p.text(rect.right_center() - vec2(space::L, 0.0), Align2::RIGHT_CENTER, "Current location", FontId::proportional(text::NOTE), look.dim);
-    } else if let Some(img) = icon("chevron_right", look.dim) {
-        img.paint_at(ui, egui::Rect::from_center_size(rect.right_center() - vec2(space::L + 8.0, 0.0), vec2(20.0, 20.0)));
+    // The row reads as its name (tests and screen readers find it by label).
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &row.name));
+    let note = if row.current { Some("Current location") } else { row.blocked.as_deref() };
+    if let Some(note) = note {
+        // A real label (not paint) so the reason can be found by its words; it takes no clicks.
+        let at = egui::Rect::from_min_max(rect.center_top(), rect.right_bottom() - vec2(space::L, 0.0));
+        let words = egui::Label::new(RichText::new(note).size(text::NOTE).color(look.dim)).selectable(false).truncate();
+        let layout = egui::Layout::right_to_left(egui::Align::Center);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(at).layout(layout), |ui| ui.add(words));
+    }
+    if !row.current
+        && let Some(img) = icon("chevron_right", look.dim)
+    {
+        let at = if row.blocked.is_some() { rect.right_center() - vec2(4.0, 0.0) } else { rect.right_center() - vec2(space::L + 8.0, 0.0) };
+        img.paint_at(ui, egui::Rect::from_center_size(at, vec2(20.0, 20.0)));
     }
     out.targets.push((format!("picker:row:{}", row.name), rect));
     if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
