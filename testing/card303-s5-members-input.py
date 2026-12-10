@@ -54,7 +54,7 @@ def png(seed):
     return b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + ch(b"IDAT", zlib.compress(raw)) + ch(b"IEND", b"")
 
 def main():
-    b = os.environ.get("SBK_BROWSER") or "chromium"
+    b = os.environ.get("SBK_BROWSER") or (sys.argv[sys.argv.index("--browser") + 1] if "--browser" in sys.argv else "chromium")
     with session(browser=b, verify_theme=False) as s:
         own = s.owner_ctx()
         def api(m, path, **kw): return getattr(own.request, m)(s.base + path, **kw)
@@ -180,6 +180,8 @@ def main():
         DEST = s.unique("c303dest")
         r = api("post", f"/api/folders?path={quote('+' + id1)}&name={quote(DEST)}")
         check(r.status in (200, 201), "seed: a folder in the drive to paste into", r.status)
+        print("seed folder answer", r.text()[:200], flush=True)
+        print("server files answer for the drive", api("get", f"/api/files?folder={quote('+' + id1)}").text()[:600], flush=True)
         click(p, "My files"); expand(p); wait(lambda: drives(p).get("drives"))
         def right(name):
             it = wait(lambda: targets(p).get(f"item:{name}"))
