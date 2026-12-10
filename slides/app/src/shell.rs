@@ -911,7 +911,7 @@ impl Shell {
             .and_then(Value::as_f64)
             .map_or(starbase_design::ui::SizeShown::Default(18.0), |s| starbase_design::ui::SizeShown::Size((s * 10.0).round() / 10.0));
         let sizes: Vec<f64> = deckcraft_engine::cmd::format::SIZES.iter().copied().chain([72.0, 96.0]).collect();
-        let out = starbase_design::ui::size_box(ui, &look, shown, &sizes);
+        let out = starbase_design::ui::size_box(ui, look, shown, &sizes);
         if let Some(v) = out.chosen {
             self.run(app, drive, "format.size", json!({ "size": v }));
         }
