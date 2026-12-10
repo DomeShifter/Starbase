@@ -778,7 +778,8 @@ pub fn marks_stale(ix: &Index, limit: usize) -> rusqlite::Result<Vec<(String, St
          LEFT JOIN lookalike_shot s ON s.thumb = h.thumb
          WHERE s.thumb IS NULL OR s.marks_version IS NULL OR s.marks_version < ?2 LIMIT ?3",
     )?;
-    let rows = s.query_map(params![SAME, super::copy_marks::MARKS_VERSION, limit as i64], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get(2)?)))?;
+    let rows =
+        s.query_map(params![SAME, super::copy_marks::MARKS_VERSION, limit as i64], |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?, r.get(2)?)))?;
     Ok(rows.filter_map(Result::ok).filter_map(|(t, p, sc)| Some((t, p?, sc))).collect())
 }
 

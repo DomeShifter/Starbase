@@ -65,8 +65,22 @@ pub fn copy_marks(bytes: &[u8]) -> Marks {
 
 /// Words in EXIF Software that mean an editor saved the file (not the camera).
 pub const EDITORS: [&str; 16] = [
-    "lightroom", "photoshop", "adobe", "gimp", "picasa", "google", "aperture", "snapseed", "darktable", "capture one", "affinity", "luminar",
-    "facebook", "instagram", "acdsee", "paint.net",
+    "lightroom",
+    "photoshop",
+    "adobe",
+    "gimp",
+    "picasa",
+    "google",
+    "aperture",
+    "snapseed",
+    "darktable",
+    "capture one",
+    "affinity",
+    "luminar",
+    "facebook",
+    "instagram",
+    "acdsee",
+    "paint.net",
 ];
 
 /// True when `software` names an editor from [`EDITORS`].
@@ -118,8 +132,8 @@ fn segments(b: &[u8]) -> Vec<(u8, &[u8])> {
 
 /// libjpeg's base luminance table (natural order; compared sorted, so the order is irrelevant).
 const BASE: [u16; 64] = [
-    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22,
-    37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56,
+    68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
 ];
 
 /// The libjpeg quality whose scaled luminance table is closest to the file's first table 0.
@@ -135,7 +149,11 @@ pub fn jpeg_quality(b: &[u8]) -> Option<u8> {
             let n = 64 * (pq as usize + 1);
             let Some(v) = p.get(i + 1..i + 1 + n) else { break };
             if tq == 0 {
-                table = Some(if pq == 0 { v.iter().map(|&x| x as u32).collect() } else { v.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as u32).collect() });
+                table = Some(if pq == 0 {
+                    v.iter().map(|&x| x as u32).collect()
+                } else {
+                    v.chunks(2).map(|c| u16::from_be_bytes([c[0], c[1]]) as u32).collect()
+                });
                 break;
             }
             i += 1 + n;

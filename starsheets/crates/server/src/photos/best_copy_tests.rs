@@ -175,7 +175,11 @@ fn any_input_order_gives_the_same_answer() {
     let mut seen = 1;
     while i < 4 {
         if c[i] < i {
-            if i % 2 == 0 { idx.swap(0, i) } else { idx.swap(c[i], i) }
+            if i % 2 == 0 {
+                idx.swap(0, i)
+            } else {
+                idx.swap(c[i], i)
+            }
             let p: Vec<Version> = idx.iter().map(|&k| vs[k].clone()).collect();
             assert_eq!(keys(&rank(&p, None), &p), want);
             seen += 1;

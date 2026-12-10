@@ -332,11 +332,14 @@ pub fn rank(vs: &[Version], centre: Option<usize>) -> Ranking {
         by_key.iter().copied().find(|&i| (0..n).all(|j| j == i || !beats(j, i))).unwrap_or_else(|| {
             // A circle: the most pairwise wins, then the lowest key (first in key order).
             let wins = |i: usize| (0..n).filter(|&j| j != i && beats(i, j)).count();
-            by_key.iter().copied().fold(None, |acc: Option<usize>, i| match acc {
-                Some(a) if wins(a) >= wins(i) => Some(a),
-                _ => Some(i),
-            })
-            .unwrap_or(0)
+            by_key
+                .iter()
+                .copied()
+                .fold(None, |acc: Option<usize>, i| match acc {
+                    Some(a) if wins(a) >= wins(i) => Some(a),
+                    _ => Some(i),
+                })
+                .unwrap_or(0)
         })
     });
     let reading = vs.iter().any(|v| ALL.iter().any(|&c| unread(c, v)));
