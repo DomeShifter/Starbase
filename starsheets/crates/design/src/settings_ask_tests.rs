@@ -119,3 +119,34 @@ fn the_question_shows_what_differs_and_each_button_answers() {
     h.run();
     assert!(got.borrow().contains(&Some(Answer::UseAccount)));
 }
+
+#[test]
+fn an_account_choice_left_here_is_not_the_next_persons_to_import_or_be_asked_about() {
+    // Ada signs in: her account's dark is taken into this browser (card 142 slice 3a).
+    assert_eq!(crate::scheme::follow_with(Some(&json!("dark")), "ada"), Some(crate::scheme::Scheme::Dark));
+    assert_eq!(crate::scheme::load(), crate::scheme::Scheme::Dark);
+    // She signs out (the engine copy is forgotten; this browser's colour scheme stays). Bob signs
+    // in with an empty account: nothing here is his computer's own choice.
+    let bob = read("bob", json!({}));
+    let here = super::here();
+    assert!(here.is_empty(), "ada's account choice is not this computer's: {here:?}");
+    assert_eq!(plan(&bob, false, &here), Step::Settled, "nothing imported into bob's account, and he is not asked");
+    assert_eq!(bob.raw("scheme"), None, "bob's account stays empty of a scheme");
+}
+
+#[test]
+fn an_old_choice_made_on_this_computer_still_counts_and_junk_is_ignored() {
+    // An old (untagged) choice from before the settings engine: imported into an empty account.
+    crate::scheme::save(crate::scheme::Scheme::Dark);
+    let empty = read("bob", json!({}));
+    assert_eq!(plan(&empty, false, &super::here()), Step::Import(here("dark")));
+    // Junk under the new key, and an old Dark switch left off, are not choices: nothing happens.
+    crate::scheme::store(crate::scheme::KEY, "purple");
+    assert_eq!(super::here(), Map::new(), "junk is ignored, not turned into Match system");
+    assert_eq!(plan(&empty, false, &super::here()), Step::Settled, "no import, no question");
+    assert_eq!(scheme_here(Some("purple"), None, None, false), None);
+    assert_eq!(scheme_here(Some("purple"), Some("1"), None, false), None);
+    assert_eq!(scheme_here(None, Some("0"), None, false), None);
+    assert_eq!(scheme_here(None, Some("1"), None, false), Some(crate::scheme::Scheme::Dark));
+    assert_eq!(scheme_here(Some("dark"), None, None, true), None, "Only on this computer: kept here on purpose");
+}
