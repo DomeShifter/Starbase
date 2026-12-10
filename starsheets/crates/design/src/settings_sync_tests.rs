@@ -208,8 +208,6 @@ fn the_focus_catch_up_stores_nothing_from_another_person() {
 fn the_focus_catch_up_with_nobody_or_no_settings_changes_nothing() {
     let mut l = Local::new("ann");
     l.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
-    assert!(l.caught_up(&info(None, Value::Null)).is_err());
-    assert!(l.caught_up(&json!({"user": {"username": ""}, "settings": {"scheme": {"v": "dark", "t": 20}}})).is_err());
     assert!(l.caught_up(&info(Some("ann"), Value::Null)).is_err(), "settings missing");
     assert_eq!((l.owner(), l.get("scheme")), ("ann", Some(json!("light"))), "kept as it was");
 }
@@ -220,4 +218,18 @@ fn the_focus_catch_up_takes_the_same_persons_newer_choice() {
     l.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
     l.caught_up(&info(Some("ann"), json!({"scheme": {"v": "dark", "t": 20}}))).unwrap();
     assert_eq!(l.get("scheme"), Some(json!("dark")));
+}
+
+#[test]
+fn the_focus_catch_up_with_nobody_signed_in_drops_the_copy() {
+    // Ann signed out in another tab: her copy must not be written back into the browser.
+    let mut l = Local::new("ann");
+    l.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
+    l.set("compact", json!(true), 1000).unwrap();
+    assert!(l.caught_up(&info(None, Value::Null)).is_err());
+    assert!(l.dropped(), "nothing of Ann's is kept once nobody is signed in");
+    let mut m = Local::new("ann");
+    m.fetched(&json!({"scheme": {"v": "light", "t": 10}})).unwrap();
+    assert!(m.caught_up(&json!({"user": {"username": ""}, "settings": {}})).is_err());
+    assert!(m.dropped());
 }
