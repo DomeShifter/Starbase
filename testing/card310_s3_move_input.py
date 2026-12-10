@@ -67,12 +67,12 @@ def run(browser, base):
         s.click_text("drive:head:sel:move")
         tg = lambda: s.snapshot("targets") or {}  # noqa: E731
         mv = lambda: s.snapshot("home.move_to") or {}  # noqa: E731
-        ok("opens at the file's folder", s.wait_for(lambda: (mv().get("crumbs") or [""])[-1] == "Src" and not mv().get("loading"), secs=8), mv())
-        ok("Move here off where it is now", mv().get("here_blocked") == "Already in this folder", mv())
+        # Opens one level above Src (the mockup): Src is the greyed "Current location" row, Dest is beside it.
+        ok("opens above the file's folder", s.wait_for(lambda: (mv().get("crumbs") or [""])[-1].startswith("C310") and "Dest" in (mv().get("folders") or []) and not mv().get("loading"), secs=8), mv())
+        ok("Current location row", s.wait_text("Current location", secs=5))
+        ok("Move here on (the folder above is a fine place)", bool(mv().get("main_on")), mv())
         s.shot(f"{browser}-move-open")
         print("targets", [k for k in tg() if "move" in k], flush=True)
-        s.click_text("drive:move:back")  # up from Src: its sibling Dest is listed
-        ok("back goes up to the parent", s.wait_for(lambda: (mv().get("crumbs") or [""])[-1].startswith("C310") and "Dest" in (mv().get("folders") or []), secs=8), mv())
         s.click_text("drive:move:search")
         s.pg.keyboard.type("De", delay=40)
         ok("smoke: typing filters the folders", s.wait_for(lambda: "drive:move:row:Dest" in tg() and not any(k.startswith("drive:move:row:") and k != "drive:move:row:Dest" for k in tg()), secs=5),
@@ -86,6 +86,42 @@ def run(browser, base):
         ok("Undo shows", s.wait_for(lambda: "message:undo" in tg(), secs=8), list(tg())[:20])
         s.click_text("message:undo")
         ok("Undo puts it back in Src", s.wait_for(lambda: FILE in in_folder(src) and FILE not in in_folder(dest), secs=15), (in_folder(src)[:3], in_folder(dest)))
+
+        # + New folder: made inside the folder shown, picked; Move here moves into it.
+        s.click_xy(*centre(next(f["rect"] for f in files() if f["name"] == FILE)))
+        s.click_text("drive:head:sel:move")
+        assert s.wait_for(lambda: "Dest" in (mv().get("folders") or []) and not mv().get("loading"), secs=8), mv()
+        s.click_text("drive:move:new-folder")
+        ok("New folder is listed", s.wait_for(lambda: "New folder" in (mv().get("folders") or []), secs=10), mv())
+        s.shot(f"{browser}-move-newfolder")
+        s.click_text("drive:move:main")
+        newf = lambda: next((f["path"] for f in api("get", "api/files").json()["folders"] if f["path"] == f"{root}/New folder"), None)  # noqa: E731
+        ok("the folder exists in the folder shown", newf() is not None)
+        ok("Move here moved the file into the new folder", s.wait_for(lambda: FILE in in_folder(f"{root}/New folder"), secs=15), in_folder(f"{root}/New folder"))
+
+        # Menu probe (card for the row-menu clip): right-click the last visible row in an 800 px window.
+        s.pg.set_viewport_size({"width": 1280, "height": 800})
+        s.open("drive", path=f"/?test&dir={quote(src)}")
+        assert s.wait_for(lambda: len(files()) > 5, secs=20)
+        last = [f for f in files() if f.get("rect")][-1]
+        s.right_click_xy(*centre(last["rect"]))
+        time.sleep(1)
+        menu = s.snapshot("home.menu") or []
+        print("MENU-PROBE", browser, "row", last["name"], last["rect"], "menu", [(m["label"], [round(v) for v in m["rect"]]) for m in menu], flush=True)
+        s.shot(f"{browser}-menu-800")
+        s.pg.keyboard.press("Escape")
+
+        # Side-by-sides with the mockup: dialog at 1280 / 960 / 640 wide (c310.txt is back in Src after Undo? it is in New folder now).
+        api("post", f"api/files/{next(f['id'] for f in api('get', 'api/files').json()['files'] if f['name'] == FILE)}/move?folder={quote(src)}")
+        for w in (1280, 960, 640):
+            s.pg.set_viewport_size({"width": w, "height": 800})
+            s.open("drive", path=f"/?test&dir={quote(src)}")
+            assert s.wait_for(lambda: any(f["name"] == FILE and f.get("rect") for f in files()), secs=20)
+            s.click_xy(*centre(next(f["rect"] for f in files() if f["name"] == FILE)))
+            s.click_text("drive:head:sel:move")
+            assert s.wait_for(lambda: "Dest" in (mv().get("folders") or []) and not mv().get("loading"), secs=8), mv()
+            s.shot(f"{browser}-sbs-{w}")
+            s.click_text("drive:move:cancel")
         print(f"SBK browser: {browser}", flush=True)
     return wrong
 
