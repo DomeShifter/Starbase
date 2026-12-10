@@ -108,8 +108,27 @@ fn kittest_card303_unreadable_sharing_drops_the_move() {
     b.send_to(&ctx, vec![Item::File("f1".into())], "+tp01".into(), true);
     let seq = b.drive_move.as_ref().unwrap().seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
-    b.drive_move_answer(seq, Err(()));
+    b.drive_move_answer(seq, Err(None));
     assert!(b.drive_move.is_none() && b.error.is_some(), "fail closed: nothing moves");
+}
+
+// 7a review: the server's own words for a refusal it means (400 over 500 items, 409 busy), word for
+// word as drives.rs sends them; any other failure keeps "Try again".
+#[test]
+fn kittest_card303_preview_refusal_shows_the_servers_words() {
+    for (status, said, want) in [
+        (400, "Too many items to check at once. Move fewer at a time.", "Too many items to check at once. Move fewer at a time."),
+        (409, "Couldn't check who has access right now. Try again.", "Couldn't check who has access right now. Try again."),
+        (500, "boom", "Couldn't check who has access, so nothing was moved. Try again."),
+    ] {
+        let mut b = home();
+        b.send_to(&egui::Context::default(), vec![Item::File("f1".into())], "+tp01".into(), true);
+        let seq = b.drive_move.as_ref().unwrap().seq;
+        b.drive_move_answer(seq, Ok((None, drive_detail())));
+        b.drive_move_answer(seq, super::drive_move::server_answer(Err((status, said.to_string()))).map(|v| (Some(0), v)));
+        assert!(b.drive_move.is_none(), "{status}: nothing moves");
+        assert_eq!(b.error.as_deref(), Some(want), "{status}");
+    }
 }
 
 #[test]
@@ -161,7 +180,7 @@ fn kittest_card303_folder_move_in_waits_while_the_preview_is_unread_and_drops_wh
     let seq = b.drive_move.as_ref().unwrap().seq;
     b.drive_move_answer(seq, Ok((None, drive_detail())));
     assert!(b.drive_move_ask().is_none(), "no question, so no Move button, until the preview is read");
-    b.drive_move_answer(seq, Err(()));
+    b.drive_move_answer(seq, Err(None));
     assert!(b.drive_move.is_none() && b.error.as_deref().is_some_and(|e| e.contains("nothing was moved")), "fail closed: nothing moves");
     assert_eq!(b.undo.waiting.len(), 0);
 }
@@ -189,7 +208,7 @@ fn kittest_card303_undo_of_a_move_out_asks_before_going_back_in_and_does_nothing
     let seq = b.drive_move.as_ref().expect("Undo waits for the warning").seq;
     assert!(b.undo.undoing.is_none(), "nothing undone before the answer");
     b.drive_move_answer(seq, Ok((None, drive_detail())));
-    b.drive_move_answer(seq, Err(()));
+    b.drive_move_answer(seq, Err(None));
     assert!(b.drive_move.is_none() && b.undo.undoing.is_none(), "unreadable: Undo did nothing");
     assert!(b.error.as_deref().is_some_and(|e| e.contains("Undo did nothing")), "and says why");
 }

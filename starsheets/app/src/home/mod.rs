@@ -198,8 +198,8 @@ enum Reply {
     Drives(Option<Vec<drives::DriveInfo>>),
     /// A move into a drive: the drive's members (`GET api/drives/<id>`) or one item's sharing
     /// (index), or None when the server could not say.
-    DriveMoveMembers(u64, Option<Json>),
-    DriveMoveShare(u64, usize, Option<Json>),
+    DriveMoveMembers(u64, Result<Json, Option<String>>),
+    DriveMoveShare(u64, usize, Result<Json, Option<String>>),
     /// A new shared drive was made (its id) or refused (why).
     DriveMade(Result<String, String>),
     /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
@@ -2014,8 +2014,8 @@ impl Home {
                     self.notes_listed(ctx);
                 }
                 Reply::Drives(d) => self.drives = d,
-                Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v)).ok_or(())),
-                Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v)).ok_or(())),
+                Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
+                Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v))),
                 Reply::DriveMade(Ok(id)) => {
                     self.load_drives(ctx);
                     if !id.is_empty() {

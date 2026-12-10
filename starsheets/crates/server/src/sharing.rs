@@ -336,6 +336,8 @@ pub fn move_preview(store: &Store, roots: &[String], members: &[String], leaving
     let mut seen = std::collections::HashSet::new();
     let (index, findex) = (store.index(), store.folder_index());
     let folder_id: HashMap<&str, &str> = findex.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
+    // Server folders and the accounts they are given to (read once; a missing table names nobody extra).
+    let given: HashMap<String, Vec<String>> = crate::mounts::server_folders(store).into_iter().filter(|f| f.given).map(|f| (f.path, f.accounts)).collect();
     for root in roots {
         let root_folder = folder_id.contains_key(root.as_str());
         let mut through = std::collections::HashSet::new();
@@ -349,6 +351,13 @@ pub fn move_preview(store: &Store, roots: &[String], members: &[String], leaving
         let mut up = root.as_str();
         while let Some((parent, _)) = up.rsplit_once('/') {
             up = parent;
+            // A server folder above it given to people (7a review): they reach it through that
+            // folder, not through a share, and lose it the same way.
+            for u in given.get(parent).into_iter().flatten().filter(|u| !members.contains(*u)) {
+                if through.insert(u.clone()) {
+                    loses.push(json!({ "person": u, "name": name_of(u), "path": root, "folder": root_folder, "via": parent }));
+                }
+            }
             let Some(id) = folder_id.get(parent) else { continue };
             let share = all.get("folders").and_then(|g| g.get(*id)).map(parse).unwrap_or_default();
             let owner = owner_of(store, parent);
