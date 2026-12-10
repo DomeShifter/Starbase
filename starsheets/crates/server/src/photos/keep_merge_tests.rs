@@ -278,6 +278,7 @@ async fn keep_and_undo_through_the_route() {
     // bob, keeping his own copy with ann's view-only copy: the copy is left out, nothing to add.
     let pb = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
     assert_eq!((pb.status, pb.json["copies"].as_array().map(Vec::len), pb.json["say"].as_str()), (200, Some(1), Some("")), "{}", pb.json);
+    super::dups_keep_tests::saved_pairs(&app, "ann/Trip/a.jpg", &["ann/Old/a.jpg", "ann/Phone/a.jpg"]).await;
     // A stale etag: nothing written, nothing binned.
     let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale"})).await;
     assert_eq!(g.status, 409, "{}", g.json);

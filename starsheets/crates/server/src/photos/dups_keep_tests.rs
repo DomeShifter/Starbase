@@ -343,6 +343,45 @@ async fn indexed(app: &crate::Shared, files: &[&str]) {
     }
 }
 
+/// Card 319 round 2: a Look-alikes Keep bins a copy only when Photos has read it and it has the
+/// same content as the kept picture or a direct, final, current-version "saved" pair to it. Reads
+/// every file (enabling Photos for each owner's space) and seeds that pair where the content differs.
+pub(super) async fn saved_pairs(app: &crate::Shared, kept: &str, others: &[&str]) {
+    let mut users: Vec<&str> = std::iter::once(kept).chain(others.iter().copied()).filter_map(|p| p.split('/').next()).collect();
+    users.sort_unstable();
+    users.dedup();
+    for u in &users {
+        let r = send(app, "POST", &format!("/api/photos/enable?folder={u}"), Some(u), &[], "").await;
+        assert_eq!(r.status, 200, "{}", r.json);
+    }
+    let svc = service(&app.store).unwrap();
+    let thumb = |p: &str| svc.with_db(|ix| ix.get(p).ok().flatten()).and_then(|r| r.thumb_key().map(str::to_string));
+    let t = Instant::now();
+    while !std::iter::once(kept).chain(others.iter().copied()).all(|p| thumb(p).is_some()) {
+        for u in &users {
+            let _ = get(app, &format!("/api/photos/lookalikes?folder={u}"), Some(u), &[]).await;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never read");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let tk = thumb(kept).unwrap();
+    for o in others {
+        let to = thumb(o).unwrap();
+        if to == tk {
+            continue;
+        }
+        let (a, b) = if tk <= to { (tk.clone(), to) } else { (to, tk.clone()) };
+        svc.with_db(|ix| {
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, ?3, 1, 'saved', 0)",
+                    rusqlite::params![a, b, super::lookalike::CHECK_VERSION],
+                )
+                .unwrap();
+        });
+    }
+}
+
 /// Data review 3 (7 Dec): Undo takes out only the details its own Keep wrote. The owner keeps Ann's
 /// copy (nothing written there) and undoes: Ann's sidecar, holding her own earlier Keep's record,
 /// stays byte-identical, even when he sends her Keep's id.
@@ -363,6 +402,7 @@ async fn undo_never_touches_someone_elses_kept_copy() {
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let app = app_of(root.clone(), s);
     let (kept, other, mine) = (&ids["ann/Kept/d.jpg"], &ids["ann/Other/d.jpg"], &ids["boss/Mine/d.jpg"]);
+    saved_pairs(&app, "ann/Kept/d.jpg", &["ann/Other/d.jpg", "boss/Mine/d.jpg"]).await;
     // Ann's own Keep adds the place to her kept copy (her record).
     let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &json!({"keep": kept, "others": [other]}).to_string()).await;
     assert_eq!(r.status, 200, "{}", r.json);
