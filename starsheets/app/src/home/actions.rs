@@ -536,7 +536,7 @@ impl Home {
             .map(|t| (t.clone(), format!("{} (shared by {})", name_of(t), self.person(&self.owner_of(t)))));
         let everyone =
             self.folders.iter().filter(|f| self.accounts && self.admin && !f.path.contains('/') && f.path != self.space && !f.path.is_empty());
-        places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
+        starbase_design::ui::move_file::places_from(self.mine_root(), shared, everyone.map(|f| (f.path.clone(), format!("{}'s files", self.person(&f.path)))))
     }
 
     /// The folders inside `full` for the New popup's Save in picker (card 293), and why `full`
@@ -1103,12 +1103,3 @@ mod photo_paste_tests {
     }
 }
 
-/// The top places of Move to…: your files, then folders shared with you that you can change, then
-/// (for the server's owner) everyone's. One list for Drive and for the editors' folder icon.
-pub(super) fn places_from(
-    mine: Option<&str>,
-    shared: impl Iterator<Item = (String, String)>,
-    everyone: impl Iterator<Item = (String, String)>,
-) -> Vec<(String, String)> {
-    mine.map(|root| (root.to_string(), "My files".to_string())).into_iter().chain(shared).chain(everyone).collect()
-}
