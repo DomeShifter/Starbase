@@ -300,11 +300,7 @@ fn legacy_face_scope_in(store: &Store, user: &User, prefs: &Map<String, Value>) 
 }
 
 /// The My Files and Photos paths of the saved single-root selection, available or not.
-fn stored_roots(store: &Store, user: &User) -> Option<(String, String)> {
-    stored_roots_in(store, user, &spaces::prefs_for_display(store, &user.username))
-}
-
-/// [`stored_roots`] from a map already read (the locked one, for a write).
+/// From a map already read (the locked one, for a write).
 fn stored_roots_in(store: &Store, user: &User, prefs: &Map<String, Value>) -> Option<(String, String)> {
     if !store.spaces || !valid_account_name(store, user) {
         return None;
