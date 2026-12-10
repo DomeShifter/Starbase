@@ -154,6 +154,7 @@ fn backfill_queue_lists_stale_pair_pictures_once() {
     for n in 0..3 {
         super::lookalike_tests::add_photo(&ix, n as usize, &t(n));
     }
+    ix.conn().execute("INSERT INTO lookalike_pair(a, b, turn, tier) VALUES(?1, ?2, 0, 1)", [t(0), t(1)]).unwrap();
     decide(&ix, &t(0), &t(1), SAME, "saved", 0, 0.9).unwrap();
     // A row from card 320 (scan only, marks_version NULL).
     ix.conn().execute("INSERT INTO lookalike_shot(thumb, subsec, scan) VALUES(?1, NULL, 'abc')", [t(0)]).unwrap();
