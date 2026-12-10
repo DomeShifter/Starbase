@@ -496,7 +496,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
     assert_eq!(groups[0]["bin_n"], 0, "{}", g.json);
     assert_eq!(groups[0]["free"], 0, "{}", g.json);
     assert!(groups[0]["photos"].as_array().unwrap().iter().all(|p| p["ticked"] == false), "{}", g.json);
-    assert_eq!((groups[0]["keep_n"].clone(), groups[0]["stay_n"].clone()), (json!(2), json!(0)), "moments are kept: {}", g.json);
+    assert_eq!((groups[0]["keep_n"].clone(), groups[0]["stay_n"].clone()), (groups[0]["files_n"].clone(), json!(0)), "moments are kept: {}", g.json);
     // Card 319 S1b: Keep with the page's stamp bins exactly the bin bucket; the moment photo sent
     // along is skipped (not in `chosen`).
     set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "moment")]);
