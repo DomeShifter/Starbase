@@ -452,7 +452,8 @@ fn after_a_move_the_next_save_is_a_put_to_the_same_id() {
     press(&mut h, "docs:move:main");
     steps(&mut h, 3);
     assert!(fake.asked.borrow().iter().any(|(m, p, _)| m == "POST" && p.starts_with("api/files/abc/move?")), "moved: {:?}", fake.asked.borrow());
-    type_text(&mut h, "After the move ");
+    h.state_mut().app.run("text.insert", json!({ "text": "After the move " })).unwrap();
+    steps(&mut h, 2);
     wait_for_save(&mut h, &clock);
     let asked = fake.asked.borrow();
     let puts: Vec<_> = asked.iter().filter(|(m, _, _)| m == "PUT").collect();
