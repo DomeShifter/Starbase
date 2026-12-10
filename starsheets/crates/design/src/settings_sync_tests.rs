@@ -156,3 +156,27 @@ fn the_test_hook_only_answers_its_own_command_and_checks_its_input() {
     super::test_state(&mut snap);
     assert_eq!(snap, json!({"screen": "home"}));
 }
+
+#[test]
+fn another_person_signing_in_drops_the_copy_and_nothing_is_stored_under_the_first() {
+    // Review M1: Ann's tab left open, Ann signs out, Bob signs in, the tab gets focus again.
+    let mut l = Local::new("ada");
+    l.set("compact", json!(true), 1000).unwrap();
+    let body = l.save_due(2000, true).expect("due");
+    assert_eq!(body["for"], "ada", "every save says whose choices it holds");
+    // Before the send, the browser learns the owner is now bob: the copy goes, nothing is sent.
+    let mut early = l.clone();
+    early.sending = None;
+    assert!(!early.owned_by("bob"));
+    assert!(early.pending().is_empty() && early.save_due(9000, true).is_none());
+    // Or the send went out and the server said 409 (written nothing): dropped, not kept for ada.
+    l.sent(409, Some(&json!({"error": "signed in as someone else"})), 2100);
+    assert!(l.dropped() && l.pending().is_empty());
+    assert_eq!(l.get("compact"), None);
+    assert_eq!(l.save_due(99_999, true), None, "nothing is sent again");
+    let cache: Value = serde_json::from_str(&l.to_cache()).unwrap();
+    assert_eq!(cache["owner"], "", "nothing stored under ada");
+    assert_eq!(cache["pending"], json!({}));
+    assert_eq!(cache["known"], json!({}));
+    assert!(Local::from_cache(Some(&l.to_cache()), "ada").pending().is_empty());
+}

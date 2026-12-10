@@ -113,7 +113,29 @@ impl Local {
             return None;
         }
         self.sending = Some(self.pending.clone());
-        Some(json!({ "changes": self.pending }))
+        // Stamped with whose choices these are: the server refuses it if another person is
+        // signed in by now (409), so a tab left open across a sign-out saves nothing for them.
+        Some(json!({ "for": self.owner, "changes": self.pending }))
+    }
+
+    /// Checks the copy still belongs to `who`, the person this browser last knew to be signed in.
+    /// If not, the copy and everything pending is dropped at once (nothing is sent for them).
+    pub fn owned_by(&mut self, who: &str) -> bool {
+        if self.owner == who {
+            return true;
+        }
+        self.drop_all();
+        false
+    }
+
+    fn drop_all(&mut self) {
+        *self = Local::default();
+        self.focused = true;
+    }
+
+    /// True once the copy has been dropped (another person is signed in): ask who it is again.
+    pub fn dropped(&self) -> bool {
+        self.owner.is_empty()
     }
 
     /// The page's focus this frame. True when it just came back: ask the server again
@@ -140,10 +162,15 @@ impl Local {
 
     /// The server's answer to the save on its way: `status` and its JSON. 200: the server's merge
     /// is the truth; what was sent and not changed since is no longer pending. 400 (refused): the
-    /// sent choices are dropped (sending them again cannot work). Anything else (offline, 503,
+    /// sent choices are dropped (sending them again cannot work). 409 (another person is signed in): the whole copy is dropped. Anything else (offline, 503,
     /// a damaged answer): everything stays pending and is tried again after [`RETRY_MS`].
     pub fn sent(&mut self, status: u16, body: Option<&Value>, now: u64) {
         let Some(sent) = self.sending.take() else { return };
+        if status == 409 {
+            // "Signed in as someone else": nothing was saved; this copy is not theirs.
+            self.drop_all();
+            return;
+        }
         let unchanged = |p: &Map<String, Value>, n: &str, e: &Value| p.get(n) == Some(e);
         match (status, body.map(|b| &b["settings"])) {
             (200, Some(s)) if read_area(s).is_some() => {
@@ -246,6 +273,8 @@ mod web {
         static BUSY: Cell<bool> = const { Cell::new(false) };
         static STARTED: Cell<bool> = const { Cell::new(false) };
         static WAS_FOCUSED: Cell<bool> = const { Cell::new(true) };
+        /// Who `api/info` last said is signed in here.
+        static KNOWN: RefCell<String> = const { RefCell::new(String::new()) };
     }
 
     fn now() -> u64 {
@@ -258,6 +287,7 @@ mod web {
 
     pub fn forget() {
         LOCAL.with(|l| *l.borrow_mut() = None);
+        KNOWN.with(|k| k.borrow_mut().clear());
         if let Some(s) = storage() {
             let _ = s.remove_item(CACHE_KEY);
         }
@@ -267,7 +297,27 @@ mod web {
         LOCAL.with(|l| l.borrow_mut().as_mut().map(f))
     }
 
+    /// Drops a copy that is not the known person's, or one the server said is not theirs, and
+    /// makes the next tick ask who is signed in. True = the copy is fine.
+    fn check_owner() -> bool {
+        let who = KNOWN.with(|k| k.borrow().clone());
+        let ok = with(|l| !l.dropped() && l.owned_by(&who)).unwrap_or(false);
+        if !ok {
+            LOCAL.with(|l| *l.borrow_mut() = None);
+            KNOWN.with(|k| k.borrow_mut().clear());
+            STARTED.with(|s| s.set(false));
+            if let Some(s) = storage() {
+                let _ = s.remove_item(CACHE_KEY);
+            }
+        }
+        ok
+    }
+
+    /// Keeps the copy in the browser, never one stamped for someone but the known person.
     fn keep() {
+        if !check_owner() {
+            return;
+        }
         if let (Some(text), Some(s)) = (with(|l| l.to_cache()), storage()) {
             let _ = s.set_item(CACHE_KEY, &text);
         }
@@ -325,11 +375,16 @@ mod web {
                 let Some(owner) = info["user"]["username"].as_str().filter(|u| !u.is_empty()) else { return };
                 let cached = storage().and_then(|s| s.get_item(CACHE_KEY).ok().flatten());
                 // Another person's (or a damaged) copy reads as empty and is written over now.
+                KNOWN.with(|k| *k.borrow_mut() = owner.to_string());
                 let mut l = Local::from_cache(cached.as_deref(), owner);
                 let _ = l.fetched(&info["settings"]);
                 LOCAL.with(|x| *x.borrow_mut() = Some(l));
                 keep();
             });
+            return;
+        }
+        // The copy must be the known person's before anything is sent.
+        if LOCAL.with(|l| l.borrow().is_some()) && !check_owner() {
             return;
         }
         let t = now();
@@ -345,6 +400,7 @@ mod web {
                 let r = call("POST", url, Some(body.to_string())).await;
                 let (status, json) = r.unwrap_or((0, None));
                 with(|l| l.sent(status, json.as_ref(), now()));
+                // A 409 dropped the copy: forget it here too and ask who is signed in again.
                 keep();
             });
         } else if back {

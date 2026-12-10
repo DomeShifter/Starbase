@@ -64,9 +64,10 @@ pub const NAMES: &[(&str, Rule)] = &[
 ];
 
 /// Characters that change how text is drawn without being seen: direction marks and overrides,
-/// zero-width spaces and joiners, the word joiner and the byte order mark.
+/// zero-width spaces and non-joiners, the word joiner and the byte order mark. The zero-width
+/// joiner (U+200D) is not here: emoji are built with it.
 pub fn invisible(c: char) -> bool {
-    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{061C}' | '\u{FEFF}' | '\u{00AD}')
+    matches!(c, '\u{200B}'..='\u{200C}' | '\u{200E}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{061C}' | '\u{FEFF}' | '\u{00AD}')
 }
 
 /// What a save may quietly tidy before checking: the author name loses invisible characters.

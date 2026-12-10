@@ -1119,6 +1119,16 @@ mod tests {
     }
 
     #[test]
+    fn the_zero_width_joiner_of_emoji_stays_in_the_author_name() {
+        // Slice 2 review L-b: a joiner builds one emoji from several; direction marks still go.
+        let s = store();
+        let ann = person("ann");
+        let all = set(&s, &ann, json!({"author_name": {"v": "Ann \u{1F469}\u{200D}\u{1F4BB}\u{200E}\u{200F}\u{202A}\u{202E}\u{2066}\u{2069}"}}), 10)
+            .unwrap();
+        assert_eq!(v(&all, "author_name"), json!("Ann \u{1F469}\u{200D}\u{1F4BB}"), "{all:?}");
+    }
+
+    #[test]
     fn a_save_without_a_time_in_the_same_millisecond_wins() {
         // Slice 1 review L5: two saves without t, same server millisecond: the second is newer.
         let s = store();
