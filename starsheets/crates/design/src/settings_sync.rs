@@ -160,6 +160,18 @@ impl Local {
         Ok(())
     }
 
+    /// The focus catch-up's answer (`GET api/info`): its `settings` are taken only once the reply
+    /// says this copy's owner is still the one signed in. Another person drops the copy (nothing
+    /// of theirs is stored under this owner); a reply with nobody in it or no readable settings
+    /// changes nothing (`Err`).
+    pub fn caught_up(&mut self, info: &Value) -> Result<(), String> {
+        let who = info["user"]["username"].as_str().filter(|u| !u.is_empty()).ok_or("The answer did not say who is signed in.")?;
+        if !self.owned_by(who) {
+            return Err("Someone else is signed in now.".into());
+        }
+        self.fetched(&info["settings"])
+    }
+
     /// The server's answer to the save on its way: `status` and its JSON. 200: the server's merge
     /// is the truth; what was sent and not changed since is no longer pending. 400 (refused): the
     /// sent choices are dropped (sending them again cannot work). 409 (another person is signed in): the whole copy is dropped. Anything else (offline, 503,
@@ -404,10 +416,13 @@ mod web {
                 keep();
             });
         } else if back {
-            let url = format!("{base}api/me/settings");
+            // api/info, not api/me/settings: the answer must say whose settings these are before
+            // they are stored under this copy's owner (card 142 step 2 review, item 2).
+            let url = format!("{base}api/info");
             spawn(async move {
-                if let Ok((200, Some(v))) = call("GET", url, None).await {
-                    let _ = with(|l| l.fetched(&v["settings"]));
+                if let Ok((200, Some(info))) = call("GET", url, None).await {
+                    let _ = with(|l| l.caught_up(&info));
+                    // Someone else's answer dropped the copy: forget it here and ask again.
                     keep();
                 }
             });
