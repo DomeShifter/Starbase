@@ -65,8 +65,9 @@ def main():
         r = own.request.post(s.base + f"/api/folders?path={quote('+' + did)}&name=Trips"); check(r.status in (200, 201), "seed: folder in the drive", r.status)
         r = own.request.post(s.base + f"/api/files?folder={quote('+' + did)}&name=old.txt&as_is=1", data=b"old")
         check(r.status in (200, 201), "seed: file in the drive", r.status)
-        r = own.request.post(s.base + "/api/files/batch", headers=J, data=json.dumps({"op": "bin", "paths": [f"+{did}/old.txt"]}))
-        print("seed: bin the file", r.status, flush=True)
+        fid = (r.json() or {}).get("id")
+        r = own.request.delete(s.base + f"/api/files/{fid}")
+        check(r.status == 200, "seed: bin the file", r.status)
 
         def expand_drives(p):
             # Shared drives starts closed on purpose (card 316): open it the way a person does.
