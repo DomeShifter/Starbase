@@ -590,7 +590,8 @@ impl Home {
                 });
                 left.push(HeadItem::Count { full, short, longest });
                 note = owner.as_ref().map(|o| crate::foldertree::view_note(o.as_deref()));
-                reason = why;
+                // No Share on a drive page, so no "why Share is off" line either.
+                reason = if in_drive { None } else { why };
             }
         } else if let Some(View::Kind(kind)) = self.view
             && !searching

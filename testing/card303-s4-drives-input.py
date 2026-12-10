@@ -95,7 +95,7 @@ def main():
         hd = (home(p).get("tree") or {}).get("head") or {}
         tg0 = targets(p)
         check("drive:share" not in tg0 and "drive:head:chip" not in tg0 and "drive:head:note" not in tg0 and hd.get("share") is None
-              and "owner" not in str(hd.get("count")) and hd.get("note") is None, "viewer: drive page has no Share and no owner line", hd)
+              and "owner" not in str(hd.get("count")) and hd.get("note") is None and hd.get("reason") is None, "viewer: drive page has no Share and no owner line", hd)
         check("drive:bar:members-button" in tg0 and "drive:bar:role" in tg0, "viewer: Members button and the role bar are there", None)
         sh = drives(p).get("shown") or {}
         check(sh.get("name") == D and sh.get("role") == "Viewer", "viewer: clicking the drive opens it, role Viewer", sh)

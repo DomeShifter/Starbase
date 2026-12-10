@@ -222,6 +222,7 @@ fn kittest_card303_drive_page_has_members_not_share_or_owner() {
         assert!(h.query_by_label("Share").is_none(), "{id}: a drive page has no Share");
         assert!(house::targets(&h.ctx).get("drive:share").is_none(), "{id}: no Share pill drawn");
         assert!(h.query_by_label_contains("owner").is_none(), "{id}: no owner line");
+        assert!(h.query_by_label_contains("can share").is_none(), "{id}: no line about who can share");
         assert!(h.query_by_label("Members").is_some(), "{id}: Members button");
         assert!(h.query_by_label(role_line).is_some(), "{id}: role bar says {role_line}");
     }
