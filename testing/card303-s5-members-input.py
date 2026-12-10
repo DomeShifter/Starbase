@@ -211,8 +211,11 @@ def main():
                 asked = wait(lambda: targets(p).get("drive:move:owner:move"), 8)
                 print("INFO owner question shown after Paste into a drive folder:", bool(asked), flush=True)
                 if asked: click(p, "drive:move:owner:move")
-                now = wait(lambda: (lambda n: n if n is not None and before is not None and n == before + 1 else None)((tree(p).get("counts") or {}).get(f"d:+{id1}")), 25)
-                check(now is not None, "side-menu count of the drive goes up by one after Cut+Paste (no reload)", (now, before))
+                # Lead 2026-12-10: the paste lands in a SUB-folder, so the drive's top-level side-menu count is not expected to change
+                # (and its "before" value is not loaded while My files is open). Check what matters: the server has the file in the drive folder.
+                landed = wait(lambda: [x.get("folder") for x in api("get", "/api/files").json().get("files", []) if x.get("name") == MV and str(x.get("folder", "")).startswith(f"+{id1}")] or None, 25)
+                check(bool(landed), "after Cut + Paste into the drive folder, the server has the file inside the drive", landed)
+                print("INFO side-menu drive count after the move:", (tree(p).get("counts") or {}).get(f"d:+{id1}"), "(before:", before, ")", flush=True)
                 snap(s, p, f"c303m-{b}-count-after-move")
                 _f = api("get", "/api/files").json()
                 print("DIAG where is my file now:", [(x.get("folder"), x.get("name")) for x in _f.get("files", []) if x.get("name") == MV], "| moving", json.dumps(_f.get("moving"))[:200], "| counts", {k: v for k, v in (tree(p).get("counts") or {}).items() if k in (f"d:+{id1}", "m:ada")}, flush=True)
