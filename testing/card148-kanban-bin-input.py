@@ -24,12 +24,15 @@ def check(browser, testn):
         name = f"b148s2g {browser} {int(time.time())}"
         s.click_text("New")
         s.click_text("New Kanban board")
-        s.click_text("kanban:board-name")
+        s.click_text("new:name")
+        s.pg.keyboard.press("Control+a")
         s.pg.keyboard.type(name)
-        s.click_text("kanban:create")
+        s.click_text("new:create")
         assert s.wait_text("kanban:save:saved")
         root = s.base + "/api/files"
-        row = next(r for r in s.pg.request.get(root).json()["files"] if r["name"] == name + ".kanban")
+        files = lambda: s.pg.request.get(root).json()["files"]
+        assert s.wait_for(lambda: any(r["name"] == name + ".kanban" for r in files()), secs=15), str([r["name"] for r in files()][:8])
+        row = next(r for r in files() if r["name"] == name + ".kanban")
         api = f"{root}/{row['id']}"
         kb = lambda: s.snapshot("home.kanban") or {}
         stored = lambda: s.pg.request.get(api).json()
