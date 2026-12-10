@@ -277,7 +277,7 @@ fn move_preview(store: &Store, me: &str, id: &str, q: &HashMap<String, String>, 
     let mut roots = Vec::new();
     let raws: Vec<&str> = q.get("from").map(String::as_str).unwrap_or("").split('\n').filter(|s| !s.is_empty()).collect();
     if raws.is_empty() {
-        return error(400, "Say what is being moved.");
+        return error(400, "Say which items to move.");
     }
     for raw in raws {
         let Ok(from) = crate::store::rel(Some(raw)) else { return error(403, "You can't move that into this drive.") };
