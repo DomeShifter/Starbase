@@ -204,7 +204,11 @@ async fn a_save_that_leaves_a_card_out_bins_it_through_the_route() {
     let omit = json!({"columns": [{"name": "To do", "limit": null, "cards": [card(1, "Keep")]}]});
     assert!(save(&app, &ip, &bob, &id, &omit).await < 300);
     let got = read(&app, &ip, &ann, &id).await;
-    assert_eq!((got["bin"][0]["title"].as_str(), got["bin"][0]["deleted_by"].as_str(), got["bin"][0]["from"].as_str()), (Some("Left out"), Some("bob"), Some("To do")), "{got}");
+    assert_eq!(
+        (got["bin"][0]["title"].as_str(), got["bin"][0]["deleted_by"].as_str(), got["bin"][0]["from"].as_str()),
+        (Some("Left out"), Some("bob"), Some("To do")),
+        "{got}"
+    );
     let r = post(&app, &ip, &format!("/api/files/{id}/kanban/2/restore"), &ann, json!({})).await;
     assert_eq!(r.status, 200, "{:?}", r.json);
     let got = read(&app, &ip, &ann, &id).await;

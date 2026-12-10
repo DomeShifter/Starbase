@@ -825,8 +825,19 @@ mod tests {
         let old = json!({"columns": [{"name": "A", "limit": null, "cards": [c(1, "keep"), c(2, "left out")]}], "archive": [c(3, "old")]});
         let save = json!({"columns": [{"name": "A", "limit": null, "cards": [c(1, "keep")]}]});
         let got = keep(old, save);
-        let bin: Vec<(&str, &str, &str, &str)> = got["bin"].as_array().into_iter().flatten()
-            .map(|c| (c["title"].as_str().unwrap_or(""), c["from"].as_str().unwrap_or(""), c["binned"].as_str().unwrap_or(""), c["deleted_by"].as_str().unwrap_or(""))).collect();
+        let bin: Vec<(&str, &str, &str, &str)> = got["bin"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| {
+                (
+                    c["title"].as_str().unwrap_or(""),
+                    c["from"].as_str().unwrap_or(""),
+                    c["binned"].as_str().unwrap_or(""),
+                    c["deleted_by"].as_str().unwrap_or(""),
+                )
+            })
+            .collect();
         assert_eq!(bin, [("left out", "A", NOW, "ben"), ("old", "archive", NOW, "ben")], "left out = in the Bin, never gone: {got}");
     }
 
@@ -834,7 +845,10 @@ mod tests {
     #[test]
     fn an_edited_card_from_before_ids_is_not_binned() {
         let card = |t: &str| json!({"title": t, "description": "", "label": "", "due": "", "checklist": [], "number": 4});
-        let got = keep(json!({"columns": [{"name": "A", "limit": null, "cards": [card("a")]}]}), json!({"columns": [{"name": "A", "limit": null, "cards": [card("a edited")]}]}));
+        let got = keep(
+            json!({"columns": [{"name": "A", "limit": null, "cards": [card("a")]}]}),
+            json!({"columns": [{"name": "A", "limit": null, "cards": [card("a edited")]}]}),
+        );
         assert!(got.get("bin").is_none_or(|b| b.as_array().is_some_and(Vec::is_empty)), "{got}");
     }
 
