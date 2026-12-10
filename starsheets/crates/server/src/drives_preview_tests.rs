@@ -101,11 +101,11 @@ async fn preview_is_what_the_move_then_ends() {
 }
 
 // A server folder given to ann (the sharing.rs `in_given_folder` path): a subfolder in it that
-// ada shared with dan, and never opened by ann, is in the preview and ends with the move.
+// ann shared with dan, and never opened by ann, is in the preview and ends with the move.
 #[tokio::test]
 async fn preview_covers_a_server_folder_given_to_you() {
     let (app, ip, boss, ann, _bob, _cy, dan, id) = team().await;
-    let ada = account(&app, &ip, &boss, "ada").await;
+    let _ada = account(&app, &ip, &boss, "ada").await;
     let root = "ada/starbase-mounts/Shared Stuff";
     let sub = format!("{root}/Pics");
     std::fs::create_dir_all(app.store.full(&sub)).unwrap();
@@ -113,7 +113,7 @@ async fn preview_covers_a_server_folder_given_to_you() {
     crate::mounts::fake_mount(&app.store, root);
     crate::mounts::give_folder(&app.store, root, "change", "boss", Some("ann")).unwrap();
     let fid = app.store.give_id(&format!("{sub}/Note.txt"));
-    let shared = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&sub)), &ada, json!({"people": {"dan": "view"}})).await;
+    let shared = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&sub)), &ann, json!({"people": {"dan": "view"}})).await;
     assert_eq!(shared.status, 200, "{}", shared.json);
 
     let r = preview(&app, &ip, &ann, &id, &[&sub]).await;
