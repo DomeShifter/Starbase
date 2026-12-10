@@ -534,6 +534,12 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
                 svc.as_ref()?.with_db(|ix| ix.conn().query_row(q, [p], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))).ok())
             };
             match super::lookalike_keep::verify_keep(&user, &v, &now) {
+                // Card 319 2b-a2: a Keep without the page's stamp bins nothing unless the server
+                // proves every copy byte-identical (Exact copies); a page from before the stamp
+                // reloads instead of acting on its old list.
+                None if v["exact"] != true && !super::dups_keep::exact_group(a, me.as_ref(), &keep, &v) => {
+                    return Err(send_json(&json!({"error": super::lookalike_keep::RELOAD, "reload": true}), 409));
+                }
                 None => {}
                 Some(Err(r)) => return Err(r),
                 Some(Ok((ok, skipped))) => {

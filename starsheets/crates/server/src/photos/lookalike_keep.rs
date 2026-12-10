@@ -73,6 +73,10 @@ pub type Verified = Result<(Vec<String>, Vec<Value>), Response<Body>>;
 
 pub const CHANGED: &str = "This group changed; it was looked at again.";
 
+/// A Keep with no stamp that is not an Exact-copies group (card 319 2b-a2): a page from before
+/// the stamp; it bins nothing and reloads.
+pub const RELOAD: &str = "This list changed. Reload Look-alikes and try again.";
+
 fn changed() -> Response<Body> {
     send_json(&json!({"error": CHANGED, "reload": true}), 409)
 }

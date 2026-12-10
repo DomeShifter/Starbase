@@ -875,3 +875,111 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
     assert!(!app.store.full("di/Abc/b.jpg").exists(), "the copy saved again from A is binned: {}", k.json);
     assert!(app.store.full("di/Abc/c.jpg").exists(), "C (linked only through B) stays: {}", k.json);
 }
+
+/// Card 319 2b-a2 test helper: waits until `n` pictures of `folder` are indexed and returns each
+/// name's thumb key.
+pub(super) async fn indexed(app: &Shared, user: &str, folder: &str, n: usize) -> HashMap<String, String> {
+    let t = Instant::now();
+    loop {
+        read_marks(app);
+        let _ = get(app, &format!("/api/photos/lookalikes?folder={folder}"), Some(user), &[]).await;
+        let rows = service(&app.store).unwrap().rows(folder, true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() >= n {
+            return m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Card 319 2b-a2 test helper: records a final "saved again" pair between two thumb keys, as the
+/// look-alike worker does.
+pub(super) fn saved_pair(app: &Shared, x: &str, y: &str) {
+    let (a, b) = if x <= y { (x, y) } else { (y, x) };
+    service(&app.store).unwrap().with_db(|ix| {
+        ix.conn()
+            .execute(
+                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'saved', 0)",
+                rusqlite::params![a, b],
+            )
+            .unwrap();
+    });
+    read_marks(app);
+}
+
+/// Card 319 2b-a2 test helper: the Look-alikes page's group holding `name` (real list call), so
+/// a Keep can send its real `{key, stamp}`.
+pub(super) async fn group_with(app: &Shared, user: &str, folder: &str, name: &str) -> serde_json::Value {
+    read_marks(app);
+    let g = get(app, &format!("/api/photos/lookalikes?folder={folder}"), Some(user), &[]).await;
+    assert_eq!(g.status, 200, "{}", g.json);
+    let has = |g: &&serde_json::Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == name);
+    g.json["groups"].as_array().into_iter().flatten().find(has).cloned().unwrap_or_else(|| panic!("no group with {name}: {}", g.json))
+}
+
+/// The page's `lookalike` part of a Keep body.
+pub(super) fn stamp_of(g: &serde_json::Value) -> serde_json::Value {
+    json!({"key": g["key"], "stamp": g["stamp"]})
+}
+
+/// Card 319 2b-a2: a Keep with no stamp (a page from before the stamp) bins nothing and asks for
+/// a reload, unless the server proves every copy byte-identical (Exact copies keep working).
+#[tokio::test]
+async fn an_unstamped_keep_bins_nothing_unless_exact() {
+    let root = tmp("lookalikes-unstamped");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "un", "Ann", "annpassword").unwrap();
+    let pic = jpeg(&halves(80, 60));
+    for (p, b) in [("un/Ls/a.jpg", jpeg(&halves(80, 60))), ("un/Ls/b.jpg", jpeg(&halves(60, 40))), ("un/Ex/a.jpg", pic.clone()), ("un/Ex2/a.jpg", pic)] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    for f in ["un/Ls", "un/Ex", "un/Ex2"] {
+        assert_eq!(send(&app, "POST", &format!("/api/photos/enable?folder={f}"), Some("un"), &[], "").await.status, 200);
+    }
+    let thumbs = indexed(&app, "un", "un/Ls", 2).await;
+    saved_pair(&app, &thumbs["a.jpg"], &thumbs["b.jpg"]);
+    let g0 = group_with(&app, "un", "un/Ls", "a.jpg").await;
+    let id = |n: &str| g0["photos"].as_array().unwrap().iter().find(|p| p["name"] == n).unwrap()["id"].clone();
+    let (keep, bin) = if g0["photos"][0]["name"] == "a.jpg" { ("a.jpg", "b.jpg") } else { ("b.jpg", "a.jpg") };
+    let body = json!({"keep": id(keep), "others": [id(bin)]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("un"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 409, "an unstamped Keep of a look-alike was not refused: {}", k.json);
+    assert_eq!(k.json["reload"], true, "{}", k.json);
+    assert_eq!(k.json["error"], super::lookalike_keep::RELOAD, "{}", k.json);
+    assert!(app.store.full(&format!("un/Ls/{bin}")).exists(), "an unstamped Keep binned a look-alike");
+    // The same Keep with the page's stamp still bins the copy saved again.
+    let body = json!({"keep": id(keep), "others": [id(bin)], "lookalike": stamp_of(&g0)});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("un"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(!app.store.full(&format!("un/Ls/{bin}")).exists(), "the stamped Keep binned nothing: {}", k.json);
+    // Exact copies (byte-identical, proven by the server) need no stamp, even without `exact`.
+    let t = Instant::now();
+    let (ex, ex2) = loop {
+        let v = get(&app, "/api/photos/duplicates", Some("un"), &[]).await.json;
+        let all: Vec<serde_json::Value> = v["groups"].as_array().into_iter().flatten().flat_map(|g| g["photos"].as_array().cloned().unwrap_or_default()).collect();
+        let at = |f: &str| all.iter().find(|p| p["folder"] == f).map(|p| p["id"].clone());
+        if let (Some(x), Some(y)) = (at("un/Ex"), at("un/Ex2")) {
+            break (x, y);
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "exact copies never listed: {v}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let body = json!({"keep": ex, "others": [ex2]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("un"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 200, "an unstamped Exact-copies Keep was refused: {}", k.json);
+    assert!(!app.store.full("un/Ex2/a.jpg").exists(), "the exact copy was not binned: {}", k.json);
+    assert!(app.store.full("un/Ex/a.jpg").exists());
+}
