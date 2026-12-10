@@ -17,7 +17,7 @@
 //! per-field choice from the client wins. Privacy: a kept copy without a place in a folder shared
 //! with other people doesn't get one unless the client chose it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 
 use axum::{body::Body, http::Response};
@@ -718,6 +718,92 @@ pub(super) fn keep_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) 
     keep_with(a, me, keep, v, &super::dups_keep::Protect::load(a, me))
 }
 
+/// Card 320 (James, 10 Dec): a separate photo "Taken a moment apart" from another picture of
+/// this Keep is never binned as a copy unless the person ticked it themselves (listed in
+/// `chosen`). The server decides from its own pairs; a failed check keeps the picture.
+/// The moment guard's answer, or "keep them all" when it couldn't be asked (no photo service,
+/// DB error): never bins on a missing check (card 320 review, LOW 2).
+pub(super) fn fail_closed(r: Option<rusqlite::Result<Vec<bool>>>, n: usize) -> Vec<bool> {
+    match r {
+        Some(Ok(v)) if v.len() == n => v,
+        _ => vec![true; n],
+    }
+}
+
+/// For each path to bin: true when it has a moment pair (or a SAME pair not yet re-judged at the
+/// current check version) with a picture that stays (one with a
+/// path outside `paths`), repeated until stable, since a kept moment picture keeps its partners.
+fn moment_kept(ix: &super::index::Index, paths: &[String]) -> rusqlite::Result<Vec<bool>> {
+    use rusqlite::{OptionalExtension, params};
+    let c = ix.conn();
+    let mut thumb_of = c.prepare_cached("SELECT thumb FROM photos WHERE path = ?1")?;
+    // A moment pair, or any SAME pair judged under an older check version (not final yet: it may
+    // be a moment the new check would find, card 320 review 2). Fails closed: such a picture stays.
+    let mut partners = c.prepare_cached(&format!(
+        "SELECT CASE WHEN a = ?1 THEN b ELSE a END FROM lookalike_pair
+         WHERE (a = ?1 OR b = ?1) AND verdict = ?2 AND (reason = 'moment' OR NOT {})",
+        super::lookalike::final_sql(super::lookalike::SAME)
+    ))?;
+    let mut paths_of = c.prepare_cached("SELECT path FROM photos WHERE thumb = ?1")?;
+    let mut stays = vec![false; paths.len()];
+    let mut links: Vec<Vec<String>> = Vec::with_capacity(paths.len());
+    for (i, p) in paths.iter().enumerate() {
+        let t: Option<String> = thumb_of.query_row(params![p], |r| r.get(0)).optional()?.flatten();
+        let mut l = Vec::new();
+        if let Some(t) = t {
+            for o in partners.query_map(params![t, super::lookalike::SAME], |r| r.get::<_, String>(0))? {
+                let o = o?;
+                for q in paths_of.query_map(params![o], |r| r.get::<_, String>(0))? {
+                    l.push(q?);
+                }
+            }
+        }
+        stays[i] = l.iter().any(|q| !paths.contains(q));
+        links.push(l);
+    }
+    loop {
+        let kept: HashSet<&str> = paths.iter().zip(&stays).filter(|(_, s)| **s).map(|(p, _)| p.as_str()).collect();
+        let mut changed = false;
+        for i in 0..paths.len() {
+            if !stays[i] && links[i].iter().any(|q| kept.contains(q.as_str())) {
+                stays[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return Ok(stays);
+        }
+    }
+}
+
+fn moments_stay(a: &App, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>, paths: &mut Vec<String>, skipped: &mut Vec<Value>) {
+    if ids.is_empty() {
+        return;
+    }
+    let chosen: HashSet<&str> = v["chosen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    // A picture with a moment pair to ANY picture that is not binned by this request (the kept
+    // one, or anything else that stays) stays too. Pairs come from the DB, never the request;
+    // a failed lookup or no photo service keeps the picture (fails closed, card 320 review).
+    let r = service(&a.store).map(|svc| svc.with_db(|ix| moment_kept(ix, paths)));
+    let failed = !matches!(&r, Some(Ok(v)) if v.len() == ids.len());
+    let stays = fail_closed(r, ids.len());
+    // Couldn't check: every picture stays, ticked or not, and the person is told so plainly.
+    let why = if failed { super::lookalike_route::CHECK_FAILED } else { super::lookalike_route::MOMENT_STAYS };
+    let mut i = 0;
+    let mut k = 0;
+    while i < ids.len() {
+        if stays[k] && (failed || !chosen.contains(ids[i].as_str())) {
+            skipped.push(json!({"id": ids[i], "why": why}));
+            others.remove(i);
+            ids.remove(i);
+            paths.remove(i);
+        } else {
+            i += 1;
+        }
+        k += 1;
+    }
+}
+
 pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
@@ -725,6 +811,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
     let mut others = Vec::new();
     let mut ids = Vec::new();
     let mut skipped = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
     for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
         if let Some(why) = protect.why(id) {
             skipped.push(json!({"id": id, "why": why}));
@@ -755,7 +842,9 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         }
         others.push(copy_of(&o, id));
         ids.push(id.to_string());
+        paths.push(o.path.clone());
     }
+    moments_stay(a, v, &mut others, &mut ids, &mut paths, &mut skipped);
     let left = super::dups_keep::left_say(&skipped);
     if ids.is_empty() && !skipped.is_empty() {
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));

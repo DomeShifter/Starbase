@@ -427,6 +427,51 @@ pub fn encode_png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
 // ---------------------------------------------------------------- EXIF
 
 /// Orientation, date, camera and place from the picture's EXIF (all optional; none = defaults).
+/// Card 320: what tells two frames of a burst from one picture saved again. The EXIF
+/// sub-seconds of the taken time (SubSecTimeOriginal, digits only) and a hash of a JPEG's
+/// compressed picture data (from the first start-of-scan marker on, so no metadata): equal
+/// picture data is the same picture whatever its EXIF says. Not a JPEG: no picture hash.
+pub fn shot_marks(bytes: &[u8]) -> (Option<String>, Option<String>) {
+    use sha2::{Digest, Sha256};
+    let subsec = exif::Reader::new().read_from_container(&mut Cursor::new(bytes)).ok().and_then(|e| {
+        let f = e.get_field(exif::Tag::SubSecTimeOriginal, exif::In::PRIMARY)?;
+        let exif::Value::Ascii(v) = &f.value else { return None };
+        let d: String = String::from_utf8_lossy(v.first()?).chars().filter(char::is_ascii_digit).take(9).collect();
+        (!d.is_empty()).then_some(d)
+    });
+    (subsec, jpeg_scan(bytes).map(|d| hex::encode(Sha256::digest(d))))
+}
+
+/// A JPEG's bytes from its first start-of-scan marker (walking the segments, never searching:
+/// a thumbnail inside the EXIF has its own).
+fn jpeg_scan(b: &[u8]) -> Option<&[u8]> {
+    if b.get(..2)? != [0xFF, 0xD8] {
+        return None;
+    }
+    let mut i = 2;
+    loop {
+        while *b.get(i)? == 0xFF && *b.get(i + 1)? == 0xFF {
+            i += 1;
+        }
+        if *b.get(i)? != 0xFF {
+            return None;
+        }
+        let m = *b.get(i + 1)?;
+        if m == 0xDA {
+            return b.get(i..);
+        }
+        if m == 0x01 || (0xD0..=0xD7).contains(&m) {
+            i += 2;
+            continue;
+        }
+        let len = u16::from_be_bytes([*b.get(i + 2)?, *b.get(i + 3)?]) as usize;
+        if len < 2 {
+            return None;
+        }
+        i += 2 + len;
+    }
+}
+
 pub fn exif_meta(bytes: &[u8]) -> Meta {
     exif_meta_with(bytes, true)
 }

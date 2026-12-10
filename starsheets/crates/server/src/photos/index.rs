@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::decode::Meta;
 
 /// The schema version this server writes.
-pub const SCHEMA: i32 = 14;
+pub const SCHEMA: i32 = 15;
 /// The error a picture gets when its file couldn't be read (tried again at the next start).
 pub const UNREADABLE: &str = "couldn't read the file";
 
@@ -299,6 +299,10 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
             PRAGMA user_version = 14;
             COMMIT;"
         ))?;
+    }
+    if v < 15 {
+        // Card 320: look-alikes' sub-seconds and picture-data hashes (lookalike.rs `SCHEMA_V15`).
+        conn.execute_batch(super::lookalike::SCHEMA_V15)?;
     }
     Ok(())
 }
