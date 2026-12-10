@@ -283,3 +283,25 @@ async fn the_first_save_stamps_a_legacy_bin_row_and_answers_with_the_stamps() {
     assert!(crate::notes::stamp_secs(stamp).is_some(), "the first save stamps the legacy Bin row: {stamp:?}");
     assert_eq!(r.json["stamps"]["bin"][0], json!({"uid": 7, "binned": stamp, "deleted_by": null}), "the save answer carries the stored stamp");
 }
+
+/// Card 148 step 2h, the stale tab's Empty bin through HTTP: the tab saw X in the Bin; Y was binned
+/// since. Empty bin sends only X with the time the tab saw, so Y stays; and if X was restored and
+/// deleted again meanwhile (a new time), the old time is refused (409) and X stays too.
+#[tokio::test]
+async fn a_stale_tabs_empty_bin_deletes_only_what_it_saw() {
+    let (app, ip, ann, _bob) = two().await;
+    let col = |cards: Vec<Value>| json!({"columns": [{"name": "A", "limit": null, "cards": cards}]});
+    let id = upload(&app, &ip, &ann, "Empty-stale.kanban", &col(vec![card(5, "X"), card(6, "Y")])).await;
+    assert!(save(&app, &ip, &ann, &id, &col(vec![card(6, "Y")])).await < 300, "X is deleted");
+    let seen = read(&app, &ip, &ann, &id).await;
+    let x_at = seen["bin"][0]["binned"].as_str().unwrap().replace(':', "%3A");
+    assert!(save(&app, &ip, &ann, &id, &col(vec![])).await < 300, "Y is deleted after the tab last read");
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/5/forget?binned={x_at}"), &ann, json!({})).await;
+    assert_eq!(r.status, 200, "{:?}", r.json);
+    let now = read(&app, &ip, &ann, &id).await;
+    let titles: Vec<&str> = now["bin"].as_array().unwrap().iter().filter_map(|c| c["title"].as_str()).collect();
+    assert_eq!(titles, vec!["Y"], "Y was binned after the tab's last read and stays: {now}");
+    let r = post(&app, &ip, &format!("/api/files/{id}/kanban/6/forget?binned=2020-01-01T00%3A00%3A00Z"), &ann, json!({})).await;
+    assert_eq!(r.status, 409, "an old time deletes nothing");
+    assert_eq!(read(&app, &ip, &ann, &id).await, now);
+}
