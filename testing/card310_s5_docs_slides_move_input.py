@@ -34,16 +34,28 @@ def run(browser, base):
         place = lambda: snap("place") or {}  # noqa: E731
         tg = lambda: snap("targets") or {}  # noqa: E731
 
+        def content_point(app):
+            if app == "docs":
+                r = (snap("pages") or [None])[0]
+                ok("docs: a page rect is in the hook", bool(r), r)
+                return (r[0] + r[2] / 2, r[1] + 200) if r else (0, 0)
+            t = tg()
+            k = next((k for k in t if k.startswith("slide:canvas") or k == "canvas"), None)
+            ok("slides: a canvas target is in the hook", bool(k), [k for k in t][:30])
+            r = t.get(k) if k else None
+            return (r[0] + r[2] / 2, r[1] + r[3] / 2) if r else (0, 0)
+
         for app in ("docs", "slides"):
             dest_name = f"C310S5 {app} {browser} {int(time.time())}"
             dest = api("post", f"api/folders?name={quote(dest_name)}").json()["path"]
-            s.open(app, path=f"/{app}/?new=1&test")
+            s.open(app)  # starbase_ui makes a blank file on the server (api/new) and opens it
             time.sleep(3)
-            # Smoke: click into the main content, type / edit, wheel.
-            s.click_xy(640, 420)
+            # Smoke: click into the main content (a rect read from the hook), type / edit, wheel.
+            cx, cy = content_point(app)
+            s.click_xy(cx, cy)
             if app == "docs":
                 s.pg.keyboard.type(f"hello {browser}", delay=40)
-                ok("smoke: docs typing lands in the text", s.wait_for(lambda: f"hello {browser}" in (snap("text") or ""), secs=8), snap("text"))
+                ok("smoke: docs typing lands in the text", s.wait_for(lambda: f"hello {browser}" in (snap("text") or "").lower(), secs=8), snap("text"))
             else:
                 n0 = snap("slides") or 0
                 s.hook("slide.new")
@@ -53,30 +65,98 @@ def run(browser, base):
             s.pg.mouse.wheel(0, -400)
             ok(f"{app}: the folder icon appears with the place", s.wait_for(lambda: place().get("place") and "bar:place" in tg(), secs=40), place())
             fid = place().get("id")
-            folder_of = lambda: next((f["folder"] for f in api("get", "api/files").json()["files"] if f["id"] == fid), None)  # noqa: E731
+            listing = lambda: api("get", "api/files").json()["files"]  # noqa: E731
+            folder_of = lambda: next((f["folder"] for f in listing() if f["id"] == fid), None)  # noqa: E731
+            conflicts = lambda: [f["name"] for f in listing() if "conflicted" in f["name"] and f["folder"] in (dest, folder_of())]  # noqa: E731
             top = folder_of()
+            dirty = lambda: (snap("dirty") if app == "docs" else any(d.get("dirty") for d in (snap("documents") or []))) if True else None  # noqa: E731
+
+
+            def edit(tagword):
+                """Real input: click into the content, type (Docs) or add a slide (Slides), then wait for the save."""
+                cx, cy = content_point(app)
+                s.click_xy(cx, cy)
+                if app == "docs":
+                    s.hook("caret.docStart")
+                    s.pg.keyboard.type(tagword + " ", delay=30)
+                    good = s.wait_for(lambda: tagword.lower() in (snap("text") or "").lower(), secs=8)
+                else:
+                    n = snap("slides") or 0
+                    s.hook("slide.new")
+                    good = s.wait_for(lambda: (snap("slides") or 0) > n, secs=8)
+                ok(f"{app}: edit '{tagword}' lands on screen", good, snap("text") if app == "docs" else snap("slides"))
+                return good
+
+            def saved(label):
+                ok(f"{app}: {label}: the save finishes", s.wait_for(lambda: dirty() is False, secs=40), (dirty(), snap("status") if app == "docs" else None))
+                time.sleep(2)
+                ok(f"{app}: {label}: NO conflicted copy, same file id", not conflicts() and folder_of() is not None, (conflicts(), folder_of()))
+
             s.shot(f"{browser}-{app}-sbs-1280-rest")
-            s.click_text("bar:place")
-            ok(f"{app}: the picker opens", s.wait_for(lambda: place().get("open"), secs=15), place())
-            ok(f"{app}: Move here turns on once saved", s.wait_for(lambda: place().get("saving") is False, secs=15), place())
-            s.shot(f"{browser}-{app}-sbs-1280-move")
-            ok(f"{app}: the new folder is listed", s.wait_for(lambda: f"{app}:move:row:{dest_name}" in tg(), secs=10), [k for k in tg() if "move" in k][:12])
-            s.click_text(f"{app}:move:row:{dest_name}")
-            s.click_text(f"{app}:move:main")
+
+            def open_picker(shot=None):
+                s.click_text("bar:place")
+                ok(f"{app}: the picker opens", s.wait_for(lambda: place().get("open"), secs=15), place())
+                ok(f"{app}: Move here turns on once saved", s.wait_for(lambda: place().get("saving") is False, secs=15), place())
+                if shot:
+                    s.shot(shot)
+
+            def move_to(row):
+                open_picker(f"{browser}-{app}-sbs-1280-move" if row == dest_name else None)
+                ok(f"{app}: folder row {row} is listed", s.wait_for(lambda: f"{app}:move:row:{row}" in tg(), secs=10), [k for k in tg() if "move" in k][:12])
+                s.click_text(f"{app}:move:row:{row}")
+                s.click_text(f"{app}:move:main")
+
+            # 1) Move into the folder; the hover text and toast.
+            move_to(dest_name)
             ok(f"{app}: moved into the folder", s.wait_for(lambda: folder_of() == dest, secs=15), (folder_of(), dest))
             ok(f"{app}: the hover text names it", s.wait_for(lambda: dest_name in (place().get("place") or ""), secs=15), place())
             ok(f"{app}: the toast has Undo", s.wait_for(lambda: "snackbar:action" in tg(), secs=8), list(tg())[:20])
             s.shot(f"{browser}-{app}-sbs-1280-toast")
+            # 2) Undo, then a later edit still saves onto the same file.
             s.click_text("snackbar:action")
             ok(f"{app}: Undo puts it back", s.wait_for(lambda: folder_of() == top, secs=15), (folder_of(), top))
             ok(f"{app}: the hover text is back", s.wait_for(lambda: dest_name not in (place().get("place") or ""), secs=15), place())
+            edit(f"undo{app}{browser}")
+            saved("after Undo")
+            ok(f"{app}: still at the top after the save", folder_of() == top, (folder_of(), top))
+            # 3) Move again; KEY (data review Low 1): edit AFTER the move, the save lands on the same file, no conflict.
+            move_to(dest_name)
+            ok(f"{app}: moved again", s.wait_for(lambda: folder_of() == dest, secs=15), (folder_of(), dest))
+            w1 = f"after{app}{browser}"
+            edit(w1)
+            saved("after the move")
+            ok(f"{app}: still in the new folder after the save", folder_of() == dest, (folder_of(), dest))
+            s.shot(f"{browser}-{app}-after-move-edit")
+            nslides = snap("slides")
+            s.open(app, path=f"/{app}/?file={fid}&test")
+            time.sleep(3)
+            if app == "docs":
+                ok("docs: re-opened from the new folder, the edit is there", s.wait_for(lambda: w1.lower() in (snap("text") or "").lower(), secs=20), (snap("text") or "")[:100])
+            else:
+                ok("slides: re-opened from the new folder, the slide count is kept", s.wait_for(lambda: (snap("slides") or 0) == nslides, secs=20), (snap("slides"), nslides))
+            ok(f"{app}: re-opened file shows the new folder", s.wait_for(lambda: dest_name in (place().get("place") or ""), secs=20), place())
+            # 4) A move into someone else's folder asks who owns it; Cancel leaves the file where it is.
+            open_picker()
+            rows = [k for k in tg() if k.startswith(f"{app}:move:row:")]
+            ok(f"{app}: bob's folder is listed", f"{app}:move:row:bob" in tg(), rows)
+            if f"{app}:move:row:bob" in tg():
+                s.click_text(f"{app}:move:row:bob")
+                s.click_text(f"{app}:move:main")
+                ok(f"{app}: the owner question is asked", s.wait_for(lambda: place().get("owner_ask"), secs=10), place())
+                s.shot(f"{browser}-{app}-owner-ask")
+                s.click_text(f"{app}:move:owner:cancel")
+                time.sleep(1)
+                ok(f"{app}: Cancel leaves the file in the folder", folder_of() == dest, (folder_of(), dest))
         print(f"SBK browser: {browser}", flush=True)
     return wrong
 
 
 if __name__ == "__main__":
-    pos = [x for x in sys.argv[1:] if x and not x.startswith("--")]
-    wrong = run(pos[0] if pos else (os.environ.get("SBK_BROWSER") or "chromium"), os.environ.get("SBK_BASE"))
+    av = sys.argv[1:]
+    br = av[av.index("--browser") + 1] if "--browser" in av else (os.environ.get("SBK_BROWSER") or "chromium")
+    base = os.environ.get("SBK_BASE") or (f"http://192.168.178.105:{3100 + int(av[av.index('--testn') + 1])}" if "--testn" in av else None)
+    wrong = run(br or "chromium", base)
     if wrong:
         sys.exit("FAIL:\n" + "\n".join(wrong))
     print("PASS", flush=True)
