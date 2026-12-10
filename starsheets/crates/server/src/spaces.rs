@@ -1090,6 +1090,48 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_value_todays_rule_refuses_counts_as_unset_for_that_setting_only() {
+        // Slice 1 review L1: a later build tightens a rule, so an old stored value fails it.
+        let s = store();
+        let ann = person("ann");
+        let area = json!({"scheme": {"v": "purple", "t": 500}, "compact": {"v": true, "t": 400}});
+        replace_prefs(&s, "ann", &json!({"starred": ["f:1"], "settings": area}).as_object().unwrap().clone()).unwrap();
+        let all = settings(&s, &ann).expect("one old value must not make every read fail");
+        assert_eq!((all.get("scheme"), v(&all, "compact")), (None, json!(true)), "only that setting is unset: {all:?}");
+        // Saving another setting works, and saving that one replaces it even with an older time.
+        let all = set(&s, &ann, json!({"drive.view": {"v": "grid"}}), 1000).expect("other saves still work");
+        assert_eq!(v(&all, "drive.view"), json!("grid"));
+        let all = set(&s, &ann, json!({"scheme": {"v": "dark", "t": 100}}), 1000).expect("the refused value can be replaced");
+        assert_eq!(v(&all, "scheme"), json!("dark"));
+        assert_eq!(strings(&prefs_for_display(&s, "ann"), "starred"), vec!["f:1"], "stars kept");
+    }
+
+    #[test]
+    fn invisible_direction_characters_are_taken_out_of_the_author_name() {
+        // Slice 1 review L2.
+        let s = store();
+        let ann = person("ann");
+        let all = set(&s, &ann, json!({"author_name": {"v": "An\u{202E}n\u{200B} B\u{2066}ee\u{FEFF}"}}), 10).unwrap();
+        assert_eq!(v(&all, "author_name"), json!("Ann Bee"), "{all:?}");
+        // One already stored with them (an older build) counts as unset, never shown as is.
+        replace_prefs(&s, "ann", &json!({"settings": {"author_name": {"v": "x\u{202E}y", "t": 5}}}).as_object().unwrap().clone()).unwrap();
+        assert_eq!(settings(&s, &ann).unwrap().get("author_name"), None);
+    }
+
+    #[test]
+    fn a_save_without_a_time_in_the_same_millisecond_wins() {
+        // Slice 1 review L5: two saves without t, same server millisecond: the second is newer.
+        let s = store();
+        let ann = person("ann");
+        set(&s, &ann, json!({"drive.view": {"v": "grid"}}), 1000).unwrap();
+        let all = set(&s, &ann, json!({"drive.view": {"v": "list"}}), 1000).unwrap();
+        assert_eq!(v(&all, "drive.view"), json!("list"), "the later save must not be dropped");
+        // A sent time that ties still keeps what is stored.
+        let all = set(&s, &ann, json!({"drive.view": {"v": "grid", "t": 1000}}), 1000).unwrap();
+        assert_eq!(v(&all, "drive.view"), json!("list"));
+    }
+
+    #[test]
     fn unknown_or_bad_settings_are_refused_whole_and_nothing_is_saved() {
         let s = store();
         let ann = person("ann");
@@ -1153,7 +1195,9 @@ mod tests {
         let s = store();
         let ann = person("ann");
         // A damaged entry, and a settings area that is not an object: an error, file untouched.
-        for area in [json!({"scheme": {"v": "dark"}}), json!({"scheme": {"v": "purple", "t": 1}}), json!("junk")] {
+        // (A well-formed entry whose value today's rule refuses is "unset" instead: see
+        // `a_stored_value_todays_rule_refuses_counts_as_unset_for_that_setting_only`.)
+        for area in [json!({"scheme": {"v": "dark"}}), json!({"scheme": {"v": "dark", "t": "1"}}), json!("junk")] {
             replace_prefs(&s, "ann", &json!({"starred": ["f:1"], "settings": area}).as_object().unwrap().clone()).unwrap();
             let before = fs::read(prefs_path(&s, "ann")).unwrap();
             assert!(matches!(settings(&s, &ann), Err(SettingsError::Unreadable(_))), "damaged must not read as empty: {area}");

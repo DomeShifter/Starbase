@@ -58,8 +58,25 @@ pub const NAMES: &[(&str, Rule)] = &[
     ("clipboard.explain_off", Value::is_boolean),
     ("docs.synonyms_off", Value::is_boolean),
     // The name shown on comments and changes.
-    ("author_name", |v| v.as_str().is_some_and(|s| s.chars().count() <= 100 && !s.chars().any(char::is_control))),
+    // Invisible characters (direction marks, zero-width) are taken out on save (`tidy`) and
+    // refused here, so a stored name can never show differently from how it reads.
+    ("author_name", |v| v.as_str().is_some_and(|s| s.chars().count() <= 100 && !s.chars().any(|c| c.is_control() || invisible(c)))),
 ];
+
+/// Characters that change how text is drawn without being seen: direction marks and overrides,
+/// zero-width spaces and joiners, the word joiner and the byte order mark.
+pub fn invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{061C}' | '\u{FEFF}' | '\u{00AD}')
+}
+
+/// What a save may quietly tidy before checking: the author name loses invisible characters.
+/// Everything else is checked as sent.
+pub fn tidy(name: &str, v: &Value) -> Value {
+    match (name, v.as_str()) {
+        ("author_name", Some(s)) if s.chars().any(invisible) => Value::String(s.chars().filter(|c| !invisible(*c)).collect()),
+        _ => v.clone(),
+    }
+}
 
 fn one_of(v: &Value, words: &[&str]) -> bool {
     v.as_str().is_some_and(|s| words.contains(&s))
@@ -127,9 +144,11 @@ impl Entry {
 }
 
 /// The settings to send back: every KNOWN name, each checked. Names not on the list (from a
-/// later build, say) are left in the file but not sent. A known entry that is damaged, or holds
-/// a value the list refuses, is an error, never skipped: a reply that quietly left it out would
-/// look like "never chosen", and the browser would then act on that guess.
+/// later build, say) are left in the file but not sent. A known entry that is damaged (not
+/// `{"v", "t"}`) is an error, never skipped: a reply that quietly left it out would look like
+/// "never chosen", and the browser would then act on that guess. A well-formed entry whose value
+/// today's rule refuses (a later build tightened the rule) counts as unset for that one name:
+/// the default applies and any save replaces it, so one old value never blocks every save.
 pub fn shown(area: &Map<String, Value>) -> Result<Map<String, Value>, String> {
     let mut out = Map::new();
     for (name, x) in area {
@@ -137,7 +156,9 @@ pub fn shown(area: &Map<String, Value>) -> Result<Map<String, Value>, String> {
             continue;
         }
         let e = Entry::read(x).ok_or_else(|| format!("The saved setting '{name}' is damaged."))?;
-        check(name, &e.v).map_err(|_| format!("The saved setting '{name}' is damaged."))?;
+        if check(name, &e.v).is_err() {
+            continue;
+        }
         out.insert(name.clone(), e.to_value());
     }
     Ok(out)
@@ -146,8 +167,10 @@ pub fn shown(area: &Map<String, Value>) -> Result<Map<String, Value>, String> {
 /// Applies `changes` (`{name: {"v": value, "t": millis?}}`) to the stored `area`, at server time
 /// `now`. Every change is checked before any is applied: one bad name or value refuses the whole
 /// save and `area` is left exactly as it was. A change's `t` is believed only up to `now` (a
-/// browser clock running fast cannot win forever); a change without `t` is stamped `now`. Per
-/// name the later `t` wins; a tie keeps what is stored. The result must still fit
+/// browser clock running fast cannot win forever); a change without `t` is stamped `now` and wins
+/// a tie (it is the newest thing the server has heard, even in the same millisecond). Per name
+/// the later `t` wins; a tie with a sent `t` keeps what is stored. A stored value that today's
+/// rule refuses counts as unset (see [`shown`]). The result must still fit
 /// [`MAX_AREA_BYTES`] or nothing changes.
 pub fn merge(area: &mut Map<String, Value>, changes: &Value, now: u64) -> Result<(), String> {
     let Some(changes) = changes.as_object() else {
@@ -162,8 +185,8 @@ pub fn merge(area: &mut Map<String, Value>, changes: &Value, now: u64) -> Result
         if c.keys().any(|k| k != "v" && k != "t") {
             return Err(format!("The change for '{name}' may only hold v and t."));
         }
-        let v = c.get("v").ok_or_else(|| format!("The change for '{name}' has no value (v)."))?;
-        check(name, v)?;
+        let v = tidy(name, c.get("v").ok_or_else(|| format!("The change for '{name}' has no value (v)."))?);
+        check(name, &v)?;
         let t = match c.get("t") {
             None => now,
             Some(t) => {
@@ -174,8 +197,10 @@ pub fn merge(area: &mut Map<String, Value>, changes: &Value, now: u64) -> Result
         let stored = match area.get(name.as_str()) {
             None => None,
             Some(x) => Some(Entry::read(x).ok_or_else(|| format!("The saved setting '{name}' is damaged; nothing changed."))?),
-        };
-        if stored.is_none_or(|s| t > s.t) {
+        }
+        .filter(|s| check(name, &s.v).is_ok());
+        let unstamped = c.get("t").is_none();
+        if stored.is_none_or(|s| t > s.t || (unstamped && t == s.t)) {
             apply.push((name.clone(), Entry { v: v.clone(), t }));
         }
     }
