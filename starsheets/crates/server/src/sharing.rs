@@ -460,8 +460,20 @@ impl Access {
             store.folder_index().iter().filter(|(_, p)| allowed(p)).map(|(id, p)| (p.clone(), id.clone())).collect();
         let folders = folder_ids.iter().filter_map(|(p, id)| Some((p.clone(), by_id.get(id)?.clone()))).collect();
         let mut hidden = crate::photos::locked::hidden_for(store, user.map(|u| u.username.as_str()), with_mine);
+        let drives: HashMap<String, Role> = if auth && store.spaces { crate::drives::access_roles(store, me) } else { Default::default() };
+        // Card 303, THE id rule (review 5): a file in a shared drive I'm not in is left out of this
+        // view altogether, not hidden, so `file_role` and every path lookup through `file_paths`
+        // answer for it exactly as for an id with no file (the server owner too: Owner, then "no
+        // such file"). Every route judges ids through an Access, whatever the id came in.
+        let unseen_drive = |p: &str| {
+            auth && store.spaces && {
+                let space = crate::store::space_of(p);
+                crate::drives::is_drive_space(space) && drives.get(space).copied().unwrap_or(Role::None) == Role::None
+            }
+        };
         let file_paths = index
             .iter()
+            .filter(|(_, p)| !unseen_drive(p))
             .map(|(id, p)| (id.clone(), p.clone()))
             .filter(|(id, p)| {
                 if !allowed(p) && !shared_files.contains(id) {
@@ -481,7 +493,7 @@ impl Access {
             private_roots,
             view_roots,
             photo_root: std::sync::OnceLock::new(),
-            drives: if auth && store.spaces { crate::drives::access_roles(store, me) } else { Default::default() },
+            drives,
             spaces: store.spaces,
             others: if auth && store.spaces && user.is_some_and(|u| u.owner) {
                 auth::users(store).into_iter().map(|u| u.username).filter(|u| u.as_str() != me).collect()
@@ -1024,7 +1036,20 @@ pub fn unseen_drive_file(store: &Store, user: Option<&User>, file: &str) -> bool
     // odd (gone, a folder in its place) and so changed what later routes answer for files that
     // are in no drive at all (404 became 403). A drive file always has its id in the index.
     // Review 4 (L3): the shared snapshot, never a clone of the whole index per id.
-    store.index().get(file).is_some_and(|p| in_a_drive(store, p)) && Access::cached(store, true, user, false).file_role(file) == Role::None
+    // Review 5: the view leaves such a file out (see `Access::build`), so not being in it is the test.
+    store.index().get(file).is_some_and(|p| in_a_drive(store, p)) && !Access::cached(store, true, user, false).file_paths.contains_key(file)
+}
+
+/// Whether any path segment after the first or any query value (comma lists too) is the id of a
+/// file in a shared drive: only then does [`hide_unseen_ids`] need a view (review 5: the router
+/// entry reads the index snapshot alone for every other request, no store lock, no blocking hop).
+pub fn names_a_drive_file(store: &Store, p: &[String], q: &HashMap<String, String>) -> bool {
+    if !store.spaces {
+        return false;
+    }
+    let index = store.index();
+    let drive = |s: &str| index.get(s).is_some_and(|path| in_a_drive(store, path));
+    p.iter().skip(1).any(|s| drive(s)) || q.values().any(|v| v.split(',').any(drive))
 }
 
 /// Card 303, the ONE place every id from a request is judged (review 4: route-by-route patching

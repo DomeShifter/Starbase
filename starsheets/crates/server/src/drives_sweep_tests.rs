@@ -125,6 +125,17 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
         }
     }
     // Nothing above changed the drive file.
+    // Review 5: ids in a JSON body, judged by the same rule (sharing::Access), every account.
+    for (who, cookie) in [("bob", bob.as_str()), ("the server owner", boss.as_str()), ("signed out", "")] {
+        for (uri, body) in BODY_ROUTES {
+            let fake = made_up(&fid);
+            let send_with = |id: &str| send(&app, &ip, "POST", uri, cookie, &[], body.replace("ID", id).into_bytes());
+            let (a, b) = (send_with(&fid).await, send_with(&fake).await);
+            assert!(!leaks(&a, &id), "{who} sees the drive at {uri} {body}");
+            let (ta, tb) = (String::from_utf8_lossy(&a.bytes).replace(&fid, "ID"), String::from_utf8_lossy(&b.bytes).replace(&fake, "ID"));
+            assert_eq!((a.status, ta), (b.status, tb), "{who}: body {uri} {body} answers unlike a made-up id");
+        }
+    }
     let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
     let still = get(&app, &ip, &format!("/api/files/{fid}"), &ann).await;
     assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
@@ -234,6 +245,86 @@ fn enumerated() -> (usize, usize, usize) {
     let body = main.matches("json[\"ids\"]").count();
     (files, photos, body)
 }
+
+/// Review 5: the census of body-id reads in EVERY server module (not only main.rs): each
+/// `["keep"]`, `["others"]`, `["pairs"]`, `["ids"]`, `["id"]`, `["file"]` and `["files"]` outside
+/// the test modules, per file. Since review 5 every such id is judged by `sharing::Access`, which
+/// leaves a drive file one is not in out of one's view; this tripwire makes whoever adds or moves
+/// such a read look at it (and add its route to `BODY_ROUTES` below if it takes a file id).
+fn body_id_reads() -> Vec<(String, usize)> {
+    const KEYS: [&str; 7] = ["[\"keep\"]", "[\"others\"]", "[\"pairs\"]", "[\"ids\"]", "[\"id\"]", "[\"file\"]", "[\"files\"]"];
+    fn walk(dir: &std::path::Path, top: &std::path::Path, out: &mut Vec<(String, usize)>) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir).expect("src").flatten().map(|e| e.path()).collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy().to_string();
+            if path.is_dir() {
+                walk(&path, top, out);
+                continue;
+            }
+            if !name.ends_with(".rs") || name.ends_with("_tests.rs") || name == "tests.rs" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).unwrap();
+            // Up to the file's own inline test module (`#[cfg(test)] mod x;` lines are only declarations).
+            let end = text
+                .match_indices("\n#[cfg(test)]\nmod ")
+                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .map_or(text.len(), |(i, _)| i);
+            let n: usize = KEYS.iter().map(|k| text[..end].matches(k).count()).sum();
+            if n > 0 {
+                out.push((path.strip_prefix(top).unwrap().to_string_lossy().replace('\\', "/"), n));
+            }
+        }
+    }
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut out = Vec::new();
+    walk(&top, &top, &mut out);
+    out.sort();
+    out
+}
+
+#[test]
+fn every_body_id_read_is_counted() {
+    let pinned = [
+        ("backup.rs", 3),
+        ("devices.rs", 1),
+        ("drives.rs", 2),
+        ("main.rs", 11),
+        ("notes.rs", 6),
+        ("photos/albums.rs", 10),
+        ("photos/dups_keep.rs", 6),
+        ("photos/export.rs", 2),
+        ("photos/keep_merge.rs", 3),
+        ("photos/library.rs", 2),
+        ("photos/locked.rs", 1),
+        ("photos/lookalike_route.rs", 1),
+        ("photos/people.rs", 3),
+        ("photos/people_merge.rs", 3),
+        ("photos/routes.rs", 2),
+        ("photos/shared_albums.rs", 7),
+        ("publiclink.rs", 5),
+        ("store.rs", 1),
+        ("store/batch.rs", 2),
+        ("store/batch_move.rs", 3),
+        ("store/transfer.rs", 2),
+    ];
+    let pinned: Vec<(String, usize)> = pinned.iter().map(|(f, n)| (f.to_string(), *n)).collect();
+    assert_eq!(body_id_reads(), pinned, "a body-id read was added or removed: check its route judges ids through sharing::Access, then pin it");
+}
+
+/// Photos routes that take file ids in a JSON body (review 5), each as (uri, body).
+const BODY_ROUTES: [(&str, &str); 9] = [
+    ("/api/photos/duplicates/keep", r#"{"keep": "ID", "others": []}"#),
+    ("/api/photos/duplicates/keep", r#"{"keep": "0000aaaa", "others": ["ID"]}"#),
+    ("/api/photos/duplicates/undo", r#"{"keep": "ID", "others": []}"#),
+    ("/api/photos/duplicates/preview", r#"{"keep": "ID", "others": []}"#),
+    ("/api/photos/duplicates/preview", r#"{"keep": "0000aaaa", "others": ["ID"]}"#),
+    ("/api/photos/duplicates/keepmany", r#"{"groups": [{"keep": "ID", "others": []}]}"#),
+    ("/api/photos/duplicates/keepmany", r#"{"groups": [{"keep": "0000aaaa", "others": ["ID"]}]}"#),
+    ("/api/photos/duplicates/undomany", r#"{"groups": [{"keep": "ID", "etag": "", "binned": []}]}"#),
+    ("/api/photos/duplicates/keepall", r#"{"key": "k1", "ids": ["ID", "0000aaaa"]}"#),
+];
 
 async fn job_end(app: &Shared, ip: &str, cookie: &str, started: &Got) -> String {
     let Some(job) = started.json["job"].as_str() else { return format!("{} {}", started.status, String::from_utf8_lossy(&started.bytes)) };

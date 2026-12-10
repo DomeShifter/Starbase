@@ -3130,18 +3130,23 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // Card 303 sweep, in one place: reading a file in a shared drive one is not in (the server
     // owner too) answers exactly as an id with no file does: status, body and headers, every route.
     // Every method (review M1) and every route (review 4: photos info/edits/rotate/export missed
-    // it): each id in the path or query is judged here, once, by sharing::hide_unseen_ids. Ids in
-    // a JSON body (the batch job) are judged in its gate below with the same rule.
+    // it): each id in the path or query is judged here, once, by sharing::hide_unseen_ids.
+    // Review 5: the rule itself lives in sharing::Access (a drive file one is not in is not in
+    // one's view at all), which every route, body ids included, judges ids by; this rewrite stays
+    // as belt and braces for routes that look a path up from the store, not from the view.
+    // Only a request naming a drive file's id pays for it (the index snapshot decides, no store
+    // lock, no blocking hop); if the check can't run, the request is refused, never let through.
     let (mut p, mut q) = (p, q);
-    if app.auth {
-        let (mut p2, mut q2, me2) = (p.clone(), q.clone(), me.clone());
-        if let Some((p2, q2)) = blocking(&app, move |a| {
-            sharing::hide_unseen_ids(&a.store, me2.as_ref(), &mut p2, &mut q2);
-            (p2, q2)
+    if app.auth && sharing::names_a_drive_file(&app.store, &p, &q) {
+        let (app2, me2) = (app.clone(), me.clone());
+        match tokio::task::spawn_blocking(move || {
+            sharing::hide_unseen_ids(&app2.store, me2.as_ref(), &mut p, &mut q);
+            (p, q)
         })
         .await
         {
-            (p, q) = (p2, q2);
+            Ok((p2, q2)) => (p, q) = (p2, q2),
+            Err(_) => return error(503, "the server is busy"),
         }
     }
     // Notes' own store (card 311): never through Drive's routes.
