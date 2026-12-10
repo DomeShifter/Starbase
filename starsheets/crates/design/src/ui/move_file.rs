@@ -52,7 +52,9 @@ pub enum MoveEvent {
     Cancel,
     /// "+ New folder": make a folder inside `parent` (full path), then call
     /// [`MoveFlow::select_when_listed`] with its path.
-    NewFolder { parent: String },
+    NewFolder {
+        parent: String,
+    },
 }
 
 /// The open Move to… / Copy to… dialog.
@@ -171,7 +173,12 @@ impl MoveFlow {
                 picked: self.selected.as_deref() == Some(join_path(&join_path(self.pick.place_id(), &here), &f.name).as_str()),
             })
             .collect();
-        rows.extend(self.other_places().iter().map(|i| PickRow { name: self.pick.places[*i].label.clone(), current: false, blocked: None, picked: false }));
+        rows.extend(self.other_places().iter().map(|i| PickRow {
+            name: self.pick.places[*i].label.clone(),
+            current: false,
+            blocked: None,
+            picked: false,
+        }));
         rows
     }
 
