@@ -157,3 +157,179 @@ fn the_file_menu_has_open_recent_and_connect() {
     use crate::localfile::Request;
     assert_eq!(s.link.take_requests(), [Request::Connect, Request::New]);
 }
+
+// ---- Card 310: the folder icon by the title (a presentation on a Starbase server, and on this computer).
+use egui::Event;
+
+/// A pretend Starbase server for [`crate::serverfile::ServerDoc`]: answers by method and path,
+/// remembers what was asked (with its If-Match). A move gives the file a new version, so a save
+/// that still sends the old one is refused (409) as a real server would.
+#[derive(Clone, Default)]
+struct FakeServer {
+    asked: Rc<std::cell::RefCell<Vec<(String, String, Option<String>)>>>,
+    doc: Rc<Vec<u8>>,
+    place: Rc<serde_json::Value>,
+    listing: Rc<serde_json::Value>,
+}
+
+impl crate::serverfile::Api for FakeServer {
+    fn call(&self, method: &str, path: &str, _body: Option<&[u8]>, if_match: Option<&str>) -> Result<starbase_connect::Reply, String> {
+        self.asked.borrow_mut().push((method.into(), path.into(), if_match.map(str::to_string)));
+        let moved = self.asked.borrow().iter().any(|(m, p, _)| m == "POST" && p.contains("/move?"));
+        let json = |status: u16, v: serde_json::Value| starbase_connect::Reply { status, body: v.to_string().into_bytes(), ..Default::default() };
+        Ok(match (method, path) {
+            ("GET", "api/files/abc") => starbase_connect::Reply {
+                status: 200,
+                etag: Some("v1".into()),
+                name: Some("Report.pptx".into()),
+                folder: Some("ada/Work/2026".into()),
+                body: (*self.doc).clone(),
+            },
+            ("GET", "api/files/abc/place") => json(200, (*self.place).clone()),
+            ("GET", "api/users") => json(200, json!([{ "username": "bob", "name": "Bob" }])),
+            ("GET", "api/files") => json(200, (*self.listing).clone()),
+            ("POST", p) if p.starts_with("api/files/abc/move?") => json(200, json!({ "name": "Report.pptx", "version": "v2" })),
+            ("PUT", "api/files/abc") if if_match == Some(if moved { "v2" } else { "v1" }) => json(200, json!({ "version": "v3" })),
+            ("PUT", _) => json(409, json!({ "error": "changed elsewhere" })),
+            ("POST", _) => json(201, json!({ "id": "copy1", "name": "Report (1).pptx", "version": "c1" })),
+            _ => json(404, json!({ "error": "no such thing" })),
+        })
+    }
+}
+
+fn place_json(text: &str, can_move: bool) -> serde_json::Value {
+    json!({
+        "text": text,
+        "crumbs": text.split(" \u{203a} ").map(|c| json!({ "label": c })).collect::<Vec<_>>(),
+        "can_move": can_move,
+        "owner": "ada",
+    })
+}
+
+fn listing() -> serde_json::Value {
+    json!({
+        "space": "ada",
+        "files": [],
+        "folders": ["ada", "ada/Work", "ada/Work/2026", "ada/Home", "~9/Holiday"],
+        "folder_info": { "~9/Holiday": { "owner": "bob", "role": "editor" } },
+        "shared": { "folders": ["~9/Holiday"] },
+        "people": [{ "username": "bob", "name": "Bob" }]
+    })
+}
+
+/// The window on the server presentation "Report.pptx" in ada/Work/2026.
+fn server_window(name: &str, can_move: bool) -> (Harness<'static, Win>, FakeServer, Clock) {
+    let dir = temp_dir(name);
+    let path = dir.join("Report.pptx");
+    deck(&path, 1);
+    let fake = FakeServer {
+        doc: Rc::new(std::fs::read(&path).unwrap()),
+        place: Rc::new(place_json("My files \u{203a} Work \u{203a} 2026", can_move)),
+        listing: Rc::new(listing()),
+        ..Default::default()
+    };
+    starbase_design::ui::place_move::reset();
+    let clock: Clock = Rc::default();
+    let doc = crate::serverfile::ServerDoc::new(Box::new(fake.clone()), "abc", "Report.pptx");
+    let c = clock.clone();
+    let link = Link::new(Box::new(doc), folders(&dir)).with_clock(move || c.get());
+    let mut app = crate::native::make_app(&link, deckcraft_ui_egui::Services::default(), false);
+    assert!(link.open(&mut app), "{:?}", link.notice());
+    let win = Win { app, shell: crate::shell::Shell::default(), link };
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_ui_state(
+        |ui, w: &mut Win| {
+            w.app.logic(ui.ctx());
+            w.link.tick(&mut w.app, ui.ctx());
+            w.shell.ui(&mut w.app, ui, Some(&w.link));
+            w.app.ui(ui);
+        },
+        win,
+    );
+    egui_extras::install_image_loaders(&h.ctx);
+    h.run_steps(3);
+    (h, fake, clock)
+}
+
+/// Presses at a control the shell named for the test hook (`slides:move:…`, `bar:place`).
+fn press(h: &mut Harness<'static, Win>, name: &str) {
+    let t = crate::shell::targets(&h.ctx);
+    let at = t[name].as_array().unwrap_or_else(|| panic!("no {name} in {t}"));
+    let pos = egui::pos2(at[0].as_f64().unwrap() as f32, at[1].as_f64().unwrap() as f32);
+    let ev = |pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    h.input_mut().events.extend([Event::PointerMoved(pos), ev(true), ev(false)]);
+    h.run_steps(3);
+}
+
+fn place_state() -> serde_json::Value {
+    starbase_design::ui::place_move::test_state()
+}
+
+#[test]
+fn server_deck_folder_icon_opens_the_picker() {
+    let (mut h, fake, _) = server_window("place_open", true);
+    h.run_steps(3);
+    assert_eq!(place_state()["place"], "My files \u{203a} Work \u{203a} 2026", "the place came from the server: {:?}", fake.asked.borrow());
+    press(&mut h, "bar:place");
+    h.run_steps(3);
+    assert_eq!(place_state()["open"], true, "bar:place opens the Move picker");
+    assert!(h.query_by_label_contains("Move here").is_some(), "the picker offers Move here");
+}
+
+#[test]
+fn after_a_move_the_next_save_is_a_put_to_the_same_id() {
+    let (mut h, fake, clock) = server_window("place_put", true);
+    h.run_steps(3);
+    press(&mut h, "bar:place");
+    press(&mut h, "slides:move:back");
+    press(&mut h, "slides:move:row:Home");
+    press(&mut h, "slides:move:main");
+    h.run_steps(3);
+    assert!(fake.asked.borrow().iter().any(|(m, p, _)| m == "POST" && p.starts_with("api/files/abc/move?")), "moved: {:?}", fake.asked.borrow());
+    h.state_mut().app.run("slide.new", json!({})).unwrap();
+    wait_and_save(&mut h, &clock);
+    let asked = fake.asked.borrow();
+    let puts: Vec<_> = asked.iter().filter(|(m, _, _)| m == "PUT").collect();
+    assert_eq!(
+        puts.last().map(|p| (p.1.as_str(), p.2.as_deref())),
+        Some(("api/files/abc", Some("v2"))),
+        "a plain save of the same file after the move: {asked:?}"
+    );
+    assert!(!asked.iter().any(|(m, p, _)| m == "POST" && p.starts_with("api/files?")), "after a move the save never becomes a copy: {asked:?}");
+}
+
+#[test]
+fn a_viewer_clicking_the_folder_icon_gets_no_move_here() {
+    let (mut h, _, _) = server_window("place_viewer", false);
+    h.run_steps(3);
+    press(&mut h, "bar:place");
+    assert_eq!(place_state()["open"], false);
+    assert!(h.query_by_label_contains("Move here").is_none(), "a viewer is never offered Move here");
+}
+
+#[test]
+fn another_owners_folder_asks_change_who_owns_it_first() {
+    let (mut h, fake, _) = server_window("place_owner", true);
+    h.run_steps(3);
+    press(&mut h, "bar:place");
+    press(&mut h, "slides:move:back");
+    press(&mut h, "slides:move:row:Holiday (shared by Bob)");
+    press(&mut h, "slides:move:main");
+    assert!(h.query_by_label_contains("Change who owns it?").is_some(), "the owner question shows first");
+    assert!(!fake.asked.borrow().iter().any(|(m, p, _)| m == "POST" && p.contains("/move?")), "no move before the answer");
+}
+
+#[test]
+fn a_file_on_this_computer_says_this_computer_documents() {
+    let dir = temp_dir("place_local");
+    let docs = dir.join("home/Documents");
+    std::fs::create_dir_all(&docs).unwrap();
+    let path = docs.join("Letter.pptx");
+    deck(&path, 1);
+    starbase_design::ui::place_move::reset();
+    let clock: Clock = Rc::default();
+    let mut h = window(&dir, Some(path), &clock);
+    h.run_steps(3);
+    assert!(h.query_by_label("Where this file is: This computer \u{203a} Documents").is_some(), "{}", place_state());
+    press(&mut h, "bar:place");
+    assert_eq!(place_state()["open"], false, "no Move for a file on this computer");
+}
