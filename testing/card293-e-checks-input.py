@@ -238,7 +238,7 @@ def editor_checks(s, br):
                     check(False, f"{lab}: the Made/Open bar shows (targets {sorted(set(tg) - set(t))[:20]})")
                     continue
                 # a real click on the bar's action must open the file (a fresh click is allowed to open a tab)
-                p.evaluate("window.__calls = []; const o = window.__origOpen; window.open = function (...a) { window.__calls.push(a.join('|')); return o.apply(window, a); }")
+                p.evaluate("window.__calls = []; const o = window.__origOpen; window.open = function (...a) { window.__calls.push(JSON.stringify(a) + ' @ ' + (new Error().stack || '').split('\\n').slice(1,6).join(' < ')); return o.apply(window, a); }")
                 act = [k for k in bar if k == "message-bar:action"] or [k for k in bar if "action" in k.lower()] or bar
                 for x in list(s.ctx.pages):
                     if x != p:
@@ -264,14 +264,27 @@ def redirects(s, br):
         ok = wait(lambda: p.evaluate("location.search").find(f"new={kind}") >= 0 and p.evaluate("location.pathname") != path or (p.evaluate("location.pathname") == "/" and f"new={kind}" in p.evaluate("location.search")), 150)
         time.sleep(3)
         here = p.evaluate("location.pathname + location.search")
-        # The redirect drops &test, so the hook is absent: reload the landing address with &test (as Create does) and read the popup.
-        final = p.evaluate("location.href")
-        if "test" not in p.evaluate("location.search"):
-            p.goto(final + ("&" if "?" in final else "?") + "test", wait_until="commit")
-            time.sleep(3)
-        shown = bool(wait(lambda: "new:create" in targets(p), 60))
-        check(bool(ok) and shown, f"{br} ?new=1 on {path} lands on Drive's popup ({here}, popup={shown})")
+        # The redirect drops &test (so no hook) and Drive then removes ?new= from the bar once it has opened the popup.
+        # Proof 1: the page landed on Drive (path "/"); proof 2 (hook-free): the picture differs from plain Drive (the popup dims it).
+        landed = p.evaluate("location.pathname") == "/"
+        a = p.screenshot()
         s.shot(f"e3-{br}-redirect-{kind}")
+        p.goto(s.base + "/", wait_until="commit")
+        time.sleep(4)
+        b2 = p.screenshot()
+        try:
+            from PIL import Image, ImageChops
+            import io
+            ia, ib = Image.open(io.BytesIO(a)).convert("L"), Image.open(io.BytesIO(b2)).convert("L")
+            d = ImageChops.difference(ia, ib).point(lambda v: 255 if v > 12 else 0)
+            frac = sum(1 for v in d.getdata() if v) / (d.size[0] * d.size[1])
+        except ImportError:
+            invalid("PIL missing: cannot compare the redirected page with plain Drive")
+        check(landed and frac > 0.05, f"{br} ?new=1 on {path} lands on Drive with the popup showing (url {here}, differs from plain Drive by {frac:.0%})")
+        # Proof 3 (hook): the address the redirect makes, with &test, shows the popup in the hook.
+        p.goto(s.base + f"/?new={kind}&test", wait_until="commit")
+        shown = bool(wait(lambda: "new:create" in targets(p), 60))
+        check(shown, f"{br} /?new={kind}&test: hook shows the popup (new:create)")
 
 
 def mock_shots(s, br):
