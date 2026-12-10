@@ -30,6 +30,10 @@ mod devices;
 mod docx_comments;
 mod drives;
 #[cfg(test)]
+mod drives_bin_tests;
+#[cfg(test)]
+mod drives_moves_tests;
+#[cfg(test)]
 mod drives_sweep_tests;
 #[cfg(test)]
 mod drives_tests;
@@ -1657,7 +1661,9 @@ async fn gate(
                         Ok(f) if store::space_of(&f) != store::space_of(&path) && role < Role::Owner => {
                             Some("Only its owner can move it into someone else's folder.")
                         }
-                        Ok(_) => None,
+                        // Card 303 S2: shared drive rules (the refusal only). Shares end when the
+                        // move lands, in the store (sharing::after_move_landed, I2).
+                        Ok(f) => a.drive_move(&path, &f),
                     };
                     if let Some(why) = why {
                         refused.insert(id.to_string(), json!(why));
@@ -1683,8 +1689,21 @@ async fn gate(
                 }
             }
             (["files", id, sub @ ..], _) => {
-                let role = a.file_role(id);
-                let path = a.file_paths.get(*id).cloned().unwrap_or_default();
+                let mut role = a.file_role(id);
+                let mut path = a.file_paths.get(*id).cloned().unwrap_or_default();
+                // Card 303 S2 (I9, index lag): a file moved by hand on the NAS still has its old
+                // stored path; it is judged where `path_of` finds it now. In a drive I'm not in:
+                // no such file (the server owner too); in one I'm in: my member role there.
+                if !path.is_empty() && store.safe_file(&path).is_none() {
+                    match sharing::Access::path_for(store, true, Some(&me), id) {
+                        None => return Err(error(404, "no such file")),
+                        Some(now) if a.in_drive(&now) => {
+                            role = a.folder_role(&now);
+                            path = now;
+                        }
+                        _ => {}
+                    }
+                }
                 match (sub, m.as_str()) {
                     ([], "GET") => {
                         need(role, Role::View)?;
@@ -1718,6 +1737,11 @@ async fn gate(
                         need(a.folder_role(&target), Role::Edit)?;
                         // Into someone else's folder: it becomes theirs, so only its owner may.
                         need(role, if store::space_of(&target) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
+                        // Card 303 S2: shared drive rules (the refusal only). Shares end when the
+                        // move lands, under the store lock (sharing::after_move_landed, I2).
+                        if let Some(why) = a.drive_move(&path, &target) {
+                            return Err(error(403, why));
+                        }
                     }
                     // Activity: anyone who can see the file may read what happened to it.
                     (["activity"], "GET") => {
@@ -1775,8 +1799,8 @@ async fn gate(
                     // Anyone who can change it may share it; the rules are in sharing::update (card 159).
                     (["sharing"], "POST") => {
                         need(role, Role::View)?;
-                        if let Some(why) = store.being_moved(&path) {
-                            return Err(error(409, &place::busy_text(&a, &path, why)));
+                        if let Err(b) = store.not_busy(&path) {
+                            return Err(error(409, &place::worded_for(&a, b).msg));
                         }
                         return Err(match sharing::update(store, Item::File(id), &path, &json, role) {
                             Ok(skipped) => send_json(&sharing::saved(store, Item::File(id), &path, role, skipped), 200),
@@ -1841,11 +1865,22 @@ async fn gate(
                         }
                         need(a.folder_role(&path), Role::Edit)?;
                     }
-                    (["rename"], "POST") | ([], "DELETE") => need(a.folder_role(&path), Role::Edit)?,
+                    (["rename"], "POST") | ([], "DELETE") => {
+                        need(a.folder_role(&path), Role::Edit)?;
+                        // Card 303 S2 (I8): only the drive routes act on a drive's own folder.
+                        if a.drive_fixed(&path) {
+                            return Err(error(403, sharing::DRIVE_FIXED));
+                        }
+                    }
                     (["move"], "POST") => {
                         let to = path_q(&q, "to")?;
                         need(a.folder_role(&to), Role::Edit)?;
                         need(a.folder_role(&path), if store::space_of(&to) == store::space_of(&path) { Role::Edit } else { Role::Owner })?;
+                        // Card 303 S2: shared drive rules (the refusal only). Shares end when the
+                        // move lands, under the store lock (sharing::after_move_landed, I2).
+                        if let Some(why) = a.drive_move(&path, &to) {
+                            return Err(error(403, why));
+                        }
                     }
                     (["copy"], "POST") => {
                         need(a.folder_role(&path), Role::View)?;
@@ -1869,8 +1904,8 @@ async fn gate(
                             }
                             (["sharing"], "POST") => {
                                 need(role, Role::View)?;
-                                if let Some(why) = store.being_moved(&path) {
-                                    return Err(error(409, &place::busy_text(&a, &path, why)));
+                                if let Err(b) = store.not_busy(&path) {
+                                    return Err(error(409, &place::worded_for(&a, b).msg));
                                 }
                                 match sharing::update(store, Item::Folder(&id), &path, &json, role) {
                                     Ok(skipped) => {
@@ -1914,7 +1949,17 @@ async fn gate(
             // decides what they may do there (store/binroles.rs); the one rule that needs no look at
             // the Bin is here: only the owner of a space deletes in its Bin for good.
             (["bin", ..], _) => {
+                // Card 303 S3: `drive=<id>` names a shared drive's Bin (the same as `space=+<id>`);
+                // the drive role is checked in the store (Store::bin_who), under the lock.
+                let drive = q.get("drive").filter(|d| !d.is_empty()).map(|d| format!("+{d}"));
                 let space = match q.get("space").map(String::as_str) {
+                    _ if drive.is_some() => {
+                        let s = drive.clone().unwrap_or_default();
+                        if s.contains('/') {
+                            return Err(error(400, "which bin?"));
+                        }
+                        s
+                    }
                     Some(s) if !s.is_empty() => {
                         let s = path_q(&q, "space")?;
                         if s.is_empty() || s.contains('/') {
@@ -1925,7 +1970,7 @@ async fn gate(
                     _ => home.clone(),
                 };
                 let forever = m == "DELETE" || (p.get(1).map(String::as_str) == Some("batch") && json["op"] == "forget");
-                if space != home && forever {
+                if space != home && forever && !drives::is_drive_space(&space) {
                     return Err(error(403, "Only its owner can delete things there for good."));
                 }
                 q.insert("space".into(), space);
@@ -3382,7 +3427,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             return Ok(Reply::Json(app2.store.bin_summary_size(pick), 200));
         }
         let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
-        app2.store.route(&m, &p, &q, if_match.as_deref(), &body)
+        let r = app2.store.route(&m, &p, &q, if_match.as_deref(), &body);
+        drop(_g);
+        // Card 318: a "being moved" refusal names what moves only to someone who may see it.
+        r.map_err(|b| place::worded_for_user(&app2.store, app2.auth, me2.as_ref(), b))
     })
     .await;
     match out {
@@ -3614,6 +3662,8 @@ async fn serve() {
             n => println!("Removed {n} empty placeholder(s) a stop left behind."),
         }
         store.recover_transfers();
+        // Card 303 S3: a shared drive delete a stop cut short is finished.
+        drives::finish_deletes(&store);
         // Many-file jobs (card 189) carry on from the chunk a restart cut off.
         store.recover_batches();
         // Uploads in pieces nobody carried on for a day (card 193).

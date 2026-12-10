@@ -458,7 +458,8 @@ async fn an_editor_bins_and_names_things_without_learning_the_owners_path() {
     let mine = send(&app, &ip, "GET", "/api/files", &ada, &[], vec![]).await;
     let row = mine.json["files"].as_array().unwrap().iter().find(|f| f["id"] == json!(ids[3])).cloned().unwrap();
     let name = row["name"].as_str().unwrap();
-    assert!(name.starts_with('~') && !name.contains("Private") && !name.contains("ada"), "the name was stored as typed: {row}");
+    // The stand-in's own hex may contain the letters "ada" by chance (seen 10 Dec: ~…dd0ada954-…): look for ada's PATH, not the letters.
+    assert!(name.starts_with('~') && !name.contains("Private") && !name.contains("ada/"), "the name was stored as typed: {row}");
     let folders = mine.json.to_string();
     assert!(!folders.contains("ada-Private"), "no folder or file is named after ada's real path: {folders}");
     let act = send(&app, &ip, "GET", &format!("/api/files/{}/activity", ids[3]), &ada, &[], vec![]).await;

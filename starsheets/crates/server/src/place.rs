@@ -26,11 +26,50 @@ pub const VIEW_ONLY: &str = "Only people who can change this file can move it.";
 /// text: that names the folder being moved, which may sit above a share (card 252).
 pub const MOVING: &str = "Its folder is being moved; try again when that finishes.";
 
-/// The 409 text for a change refused because `path` is being moved (`why`, the store's text):
-/// the store's words only in the caller's own space (or with sign-in off); anyone else gets
-/// [`MOVING`], as the moving folder may be one they were never shown.
-pub fn busy_text(a: &Access, path: &str, why: String) -> String {
-    if a.user.is_none() || store::space_of(path) == a.me() { why } else { MOVING.to_string() }
+/// Card 318: the wording for someone who may not see what is moving (James, 10 Dec).
+pub const SOMETHING_MOVING: &str = "Something is being moved. Try again when it has finished.";
+
+/// Card 318: THE one place a "being moved" refusal is worded. `viewer` sees today's words, naming
+/// `src` as their Drive shows it, only when they may see `src` itself (their own, the server's
+/// owner, sign-in off, or shared with them at or above it); otherwise, and with no viewer at all
+/// (the default every store refusal starts with), [`SOMETHING_MOVING`].
+pub fn moving_text(viewer: Option<&Access>, src: &str) -> String {
+    let name = match viewer {
+        Some(a) if a.folder_listed(src) => store::base_of(&a.shown_folder(src)),
+        _ => String::new(),
+    };
+    if name.is_empty() { SOMETHING_MOVING.to_string() } else { format!("\u{201c}{name}\u{201d} is being moved. Try again when it has finished.") }
+}
+
+/// The store's 409 for `path` (inside, around or the target of) the moving `src`: safe words.
+pub(crate) fn busy(src: &str) -> store::Bad {
+    store::Bad { code: 409, msg: moving_text(None, src), moving: Some(src.to_string()) }
+}
+
+/// A refusal worded for `a`: only a "being moved" one changes (card 318).
+pub fn worded_for(a: &Access, mut b: store::Bad) -> store::Bad {
+    if let Some(src) = &b.moving {
+        b.msg = moving_text(Some(a), src);
+    }
+    b
+}
+
+/// As [`worded_for`], for a request's signed-in person (the rights are only read when needed).
+pub fn worded_for_user(store: &Store, auth: bool, user: Option<&crate::auth::User>, b: store::Bad) -> store::Bad {
+    if b.moving.is_none() {
+        return b;
+    }
+    worded_for(&Access::new(store, auth, user), b)
+}
+
+/// A mass move/Bin's per-file text, worded when it fails for the person who started it (`who`,
+/// the job record's starter), so a name they may not see is never written into the record.
+pub(crate) fn worded_for_starter(store: &Store, who: &str, b: store::Bad) -> String {
+    if b.moving.is_none() {
+        return b.msg;
+    }
+    let a = if !store.spaces || who.is_empty() { Access::new(store, false, None) } else { store.bin_access(who) };
+    worded_for(&a, b).msg
 }
 
 /// One crumb: its words, and the folder it opens (None: a view, not a folder).
@@ -59,7 +98,15 @@ pub fn describe(store: &Store, a: &Access, path: &str, role: Role) -> Value {
     let folder = store::parent_of(path);
     let me = a.me().to_string();
     let mut crumbs = Vec::new();
-    if let Some(root) = a.given_root(&folder) {
+    // Card 303 S2 (I11, 310 S1 L7): in a shared drive I'm in, the drive's own name, ahead of the
+    // server owner's "<name>'s files" (a member never sees `+<id>`'s files).
+    let drive = (a.in_drive(&folder) && a.folder_role(&folder) > Role::None)
+        .then(|| store::space_of(&folder).to_string())
+        .map(|top| (crate::drives::name_of(store, top.trim_start_matches('+')).unwrap_or_default(), top));
+    if let Some((name, top)) = &drive {
+        crumbs.push(crumb(name, Some(top)));
+        below(top, &folder, &mut crumbs);
+    } else if let Some(root) = a.given_root(&folder) {
         // A server folder given to me (card 116): Drive shows it by its own name.
         // Its name is the one Drive lists it by (the key in mounts::choices).
         let name = a
@@ -97,7 +144,7 @@ pub fn describe(store: &Store, a: &Access, path: &str, role: Role) -> Value {
         "crumbs": crumbs,
         "text": text,
         "can_move": why_not.is_none(),
-        "owner": store::space_of(path),
+        "owner": drive.as_ref().map_or_else(|| store::space_of(path).to_string(), |(name, _)| name.clone()),
     });
     if let Some(why) = why_not {
         reply["why_not"] = json!(why);
