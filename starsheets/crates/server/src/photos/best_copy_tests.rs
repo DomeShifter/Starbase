@@ -291,7 +291,7 @@ fn rating_inside_the_file_does_not_protect() {
     let r = rank(&vs, None);
     assert_eq!(r.best, 0);
     assert_eq!(decide(&r, &vs, &guards(2))[1], (Bucket::Bin, None));
-    let g = vec![Guard::default(), Guard { stay: Some("rated"), moment: false }];
+    let g = vec![Guard::default(), Guard { stay: Some("rated"), ..Guard::default() }];
     assert_eq!(decide(&r, &vs, &g)[1], (Bucket::Stay, Some("rated")), "a Starbase rating protects");
 }
 
@@ -307,7 +307,7 @@ fn still_reading_and_moments_are_never_ticked() {
     let mut vs = vs;
     vs[1].notes = Fact::Rec(true);
     let r = rank(&vs, None);
-    let g = vec![Guard::default(), Guard { stay: None, moment: true }];
+    let g = vec![Guard::default(), Guard { moment: true, ..Guard::default() }];
     assert_eq!(decide(&r, &vs, &g)[1], (Bucket::Keep, Some("moment_default")));
     assert_eq!(decide(&r, &vs, &guards(2))[1], (Bucket::Bin, None));
 }
@@ -330,4 +330,23 @@ fn old_capped_reads_count_as_unread() {
     assert!(!marks_unread(Some(&old), 1000), "a small file was read whole");
     let now = ShotMarks { version: Some(super::copy_marks::MARKS_VERSION), ..ShotMarks::default() };
     assert!(!marks_unread(Some(&now), 5 << 20));
+}
+
+/// James, 10 Dec: only "saved" (and no crop-sized cut) may be ticked; any other label stays.
+#[test]
+fn only_saved_again_is_tickable() {
+    assert!(tickable("saved", 0) && tickable("saved", 4));
+    for (r, c) in [
+        ("saved", 5),
+        ("cropped", 30),
+        ("cropped bw", 8),
+        ("cropped colours", 8),
+        ("colours", 0),
+        ("turned", 0),
+        ("smaller", 0),
+        ("", 0),
+        ("moment", 0),
+    ] {
+        assert!(!tickable(r, c), "{r} {c}");
+    }
 }

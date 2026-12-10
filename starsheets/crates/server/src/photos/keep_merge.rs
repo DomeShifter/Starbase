@@ -836,6 +836,77 @@ fn moments_stay(a: &App, v: &Value, others: &mut Vec<Dup>, ids: &mut Vec<String>
     }
 }
 
+/// For each path to bin: true when its look-alike pair says it is a changed copy (cropped,
+/// colours, turned, smaller), not one saved again (`best_copy::tickable`, James 10 Dec). The pair
+/// with the kept picture decides; without one, any pair with another file of this Keep that is
+/// not "saved" keeps it. Pairs come from the DB, never the request.
+fn changed_kept(ix: &super::index::Index, kept: &str, paths: &[String]) -> rusqlite::Result<Vec<bool>> {
+    use rusqlite::{OptionalExtension, params};
+    let c = ix.conn();
+    let mut thumb_of = c.prepare_cached("SELECT thumb FROM photos WHERE path = ?1")?;
+    let mut thumb = |p: &str| -> rusqlite::Result<Option<String>> { Ok(thumb_of.query_row(params![p], |r| r.get(0)).optional()?.flatten()) };
+    let mut pair = c.prepare_cached(&format!(
+        "SELECT COALESCE(reason, ''), COALESCE(crop_pct, 0) FROM lookalike_pair
+         WHERE ((a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)) AND tier != {} AND reason != 'moment' AND {}",
+        super::lookalike::TIER_IDENTICAL,
+        super::lookalike::final_sql(super::lookalike::SAME)
+    ))?;
+    let kept_t = thumb(kept)?;
+    let ts: Vec<Option<String>> = paths.iter().map(|p| thumb(p)).collect::<rusqlite::Result<_>>()?;
+    let mut out = Vec::with_capacity(paths.len());
+    for (i, t) in ts.iter().enumerate() {
+        let Some(t) = t else {
+            out.push(false);
+            continue;
+        };
+        let mut judge = |o: &str| -> rusqlite::Result<Option<bool>> {
+            let r: Option<(String, i64)> = pair.query_row(params![t, o], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            Ok(r.map(|(reason, crop)| !super::best_copy::tickable(&reason, crop)))
+        };
+        let direct = match &kept_t {
+            Some(k) if k != t => judge(k)?,
+            _ => None,
+        };
+        let changed = match direct {
+            Some(c) => c,
+            None => {
+                let mut any = false;
+                for (j, o) in ts.iter().enumerate() {
+                    if let Some(o) = o.as_deref().filter(|o| j != i && *o != t.as_str()) {
+                        any |= judge(o)?.unwrap_or(false);
+                    }
+                }
+                any
+            }
+        };
+        out.push(changed);
+    }
+    Ok(out)
+}
+
+/// Keep's own re-check of James's 10 Dec answer, so a page drawn before it (or one that sends
+/// such a file anyway) can't bin a changed copy. A failed check keeps every picture.
+fn changed_stay(a: &App, kept: &str, others: &mut Vec<Dup>, ids: &mut Vec<String>, paths: &mut Vec<String>, skipped: &mut Vec<Value>) {
+    if ids.is_empty() {
+        return;
+    }
+    let r = service(&a.store).map(|svc| svc.with_db(|ix| changed_kept(ix, kept, paths)));
+    let failed = !matches!(&r, Some(Ok(v)) if v.len() == ids.len());
+    let stays = fail_closed(r, ids.len());
+    let why = if failed { super::lookalike_route::CHECK_FAILED } else { super::lookalike_route::CHANGED_STAYS };
+    let mut i = 0;
+    for s in stays {
+        if s {
+            skipped.push(json!({"id": ids[i], "why": why}));
+            others.remove(i);
+            ids.remove(i);
+            paths.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+}
+
 pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect: &super::dups_keep::Protect) -> Done {
     let l = kept_look(a, me, keep, v)?;
     let kept = copy_of(&l, keep);
@@ -877,6 +948,7 @@ pub(super) fn keep_with(a: &App, me: Option<&auth::User>, keep: &str, v: &Value,
         paths.push(o.path.clone());
     }
     moments_stay(a, v, &mut others, &mut ids, &mut paths, &mut skipped);
+    changed_stay(a, &l.path, &mut others, &mut ids, &mut paths, &mut skipped);
     let left = super::dups_keep::left_say(&skipped);
     if ids.is_empty() && !skipped.is_empty() {
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));

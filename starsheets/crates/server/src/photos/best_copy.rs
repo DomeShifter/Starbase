@@ -579,12 +579,23 @@ impl Bucket {
 pub struct Guard {
     pub stay: Option<&'static str>,
     pub moment: bool,
+    /// The pair with the best copy says the picture was changed (cropped, colours, turned,
+    /// smaller), not just saved again: see [`tickable`].
+    pub changed: bool,
+}
+
+/// James, 10 Dec (binding): only a copy "saved again" from the best one may be ticked for the
+/// Bin. A cropped, recoloured, turned or much smaller copy always stays, and so does a pair
+/// whose stored cut is a crop (an older tier-1 "saved" with `crop_pct` at the crop line). Any
+/// other or missing label stays too (fails closed).
+pub fn tickable(reason: &str, crop_pct: i64) -> bool {
+    reason == "saved" && crop_pct < i64::from(super::lookalike_ai::CROP_LABEL_MIN)
 }
 
 /// THE one place that decides each version's bucket (spec §4, owner answers 10 Dec): the best
 /// copy and moment photos are kept (never ticked); an edit against the camera original stays
 /// ("Your edit, kept", Q1); a close call stays (Q2); a guarded or still-reading version stays;
-/// only a plain loser is ticked for the Bin.
+/// a changed copy (not "saved" again) stays (James, 10 Dec); only a plain loser is ticked.
 pub fn decide(r: &Ranking, vs: &[Version], g: &[Guard]) -> Vec<(Bucket, Option<&'static str>)> {
     let reading = |v: &Version| ALL.iter().any(|&c| unread(c, v));
     (0..vs.len())
@@ -599,6 +610,8 @@ pub fn decide(r: &Ranking, vs: &[Version], g: &[Guard]) -> Vec<(Bucket, Option<&
                 (Bucket::Stay, Some(s))
             } else if p.edit_pair.is_some() {
                 (Bucket::Stay, Some("edit"))
+            } else if gi.changed {
+                (Bucket::Stay, Some("changed"))
             } else if p.close_call.is_some() {
                 (Bucket::Stay, Some("close_call"))
             } else if reading(&vs[i]) || reading(&vs[r.best]) || p.lost.is_none() {

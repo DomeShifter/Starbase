@@ -994,7 +994,11 @@ impl Photos {
         } else {
             let (Some(a), Some(b)) = (load_rgb(&fa), load_rgb(&fb)) else { return false };
             match same_frame(&a, &b, p.turn, p.flat) {
-                Verdict::Same { colours, shift_pct, corr } => (SAME, reason(p.turn, colours, (pa, pb)), shift_pct, corr),
+                Verdict::Same { colours, shift_pct, corr } => {
+                    // A cut of 5% or more is a crop, not a re-save (card 319, James 10 Dec).
+                    let bw = colours && super::lookalike_ai::mono(&a) != super::lookalike_ai::mono(&b);
+                    (SAME, super::lookalike_ai::crop_reason(p.turn, colours, bw, shift_pct, (pa, pb)), shift_pct, corr)
+                }
                 Verdict::Different(why, score) => (DIFFERENT, why, 0, score),
             }
         };

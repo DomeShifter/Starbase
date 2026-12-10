@@ -218,6 +218,8 @@ pub fn edited(reason: &str) -> bool {
 pub const EDIT_STAYS: &str = "Your edit, kept";
 /// The checks went round in a circle and it is better on one: it stays (owner, Q2).
 pub const CLOSE_CALL: &str = "Left: close call, it is better on one check";
+/// A cropped, recoloured, turned or much smaller copy: never ticked (James, 10 Dec).
+pub const CHANGED_STAYS: &str = "Left: a changed copy, not just saved again";
 /// Its details are not read yet: never ticked until they are (card 319 S1b).
 pub const READING: &str = "Left: still reading its details";
 
@@ -533,7 +535,9 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     stay_key(can_bin, in_album, starred, held, edits, theirs.is_some()),
                 )
             };
-            guards.push(Guard { stay: key, moment: is_moment });
+            // Only a pair "saved" again may be ticked (James, 10 Dec); the best copy has no pair.
+            let changed = u != best && !bc::tickable(&reason, crop);
+            guards.push(Guard { stay: key, moment: is_moment, changed });
             facts.push((id, theirs, can_bin, reason, crop, is_moment, wn));
         }
         let vs: Vec<Version> = us.iter().map(|&u| ranks[u].clone()).collect();
@@ -564,6 +568,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 _ if *is_moment => Some(MOMENT_STAYS.to_string()),
                 Some("edit") => Some(EDIT_STAYS.to_string()),
                 Some("close_call") => Some(CLOSE_CALL.to_string()),
+                Some("changed") => Some(CHANGED_STAYS.to_string()),
                 Some("reading") => Some(READING.to_string()),
                 _ => None,
             });

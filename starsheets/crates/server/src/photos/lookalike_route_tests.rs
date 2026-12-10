@@ -682,3 +682,84 @@ fn moment_guard_fails_closed() {
     assert_eq!(super::keep_merge::fail_closed(Some(Err(rusqlite::Error::InvalidQuery)), 1), vec![true]);
     assert_eq!(super::keep_merge::fail_closed(Some(Ok(vec![false, true])), 2), vec![false, true]);
 }
+
+/// James, 10 Dec (binding): cropped, recoloured, turned and much smaller copies always stay
+/// unticked; only a pair "saved" again is ticked. Keep refuses or keeps them too, with the
+/// page's stamp and without one (a page drawn before this rule).
+#[tokio::test]
+async fn changed_copies_are_never_ticked_or_binned() {
+    let root = tmp("lookalikes-changed");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    let files = [("a.jpg", (80, 60)), ("b.jpg", (60, 40)), ("c.jpg", (40, 60)), ("d.jpg", (50, 40)), ("e.jpg", (40, 50)), ("f.jpg", (60, 30))];
+    for (n, (w, h)) in files {
+        let p = format!("ann/Ch/{n}");
+        std::fs::create_dir_all(s.full(&p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(&p), jpeg(&halves(w, h))).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann/Ch", Some("ann"), &[], "").await.status, 200);
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
+        let _ = get(&app, "/api/photos/lookalikes?folder=ann/Ch", Some("ann"), &[]).await;
+        let rows = service(&app.store).unwrap().rows("ann/Ch", true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == files.len() {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    svc.with_db(|ix| {
+        for (y, why, cut) in
+            [("b.jpg", "cropped", 30), ("c.jpg", "colours", 0), ("d.jpg", "turned", 0), ("e.jpg", "smaller", 0), ("f.jpg", "saved", 0)]
+        {
+            let (ta, tb) = (thumbs["a.jpg"].clone(), thumbs[y].clone());
+            let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+            ix.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 2, 1, ?3, ?4)",
+                    rusqlite::params![ta, tb, why, cut],
+                )
+                .unwrap();
+        }
+    });
+    read_marks(&app);
+    let g = get(&app, "/api/photos/lookalikes?folder=ann/Ch", Some("ann"), &[]).await;
+    let groups = g.json["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1, "{}", g.json);
+    let g0 = groups[0].clone();
+    let ph = g0["photos"].as_array().unwrap().clone();
+    let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
+    assert_eq!(pic("a.jpg")["best"], true, "{g0}");
+    for n in ["b.jpg", "c.jpg", "d.jpg", "e.jpg"] {
+        assert_eq!(pic(n)["ticked"], false, "{n}: a changed copy is never ticked: {g0}");
+        assert_eq!(pic(n)["why_not"], super::lookalike_route::CHANGED_STAYS, "{n}: {g0}");
+    }
+    assert_eq!(pic("f.jpg")["ticked"], true, "a copy saved again is still ticked: {g0}");
+    assert_eq!(g0["bin_n"], 1, "{g0}");
+    // With the page's stamp: a changed copy sent along is refused, nothing binned.
+    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("c.jpg")["id"]], "lookalike": {"key": g0["key"], "stamp": g0["stamp"]}});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 409, "{}", k.json);
+    assert!(app.store.full("ann/Ch/c.jpg").exists(), "a colours copy is never binned");
+    // Without a stamp (an old page): the server keeps the cropped copy and bins only the re-save.
+    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("f.jpg")["id"]]});
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("ann"), &[], &body.to_string()).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(k.json["skipped"].to_string().contains(super::lookalike_route::CHANGED_STAYS), "{}", k.json);
+    assert!(app.store.full("ann/Ch/b.jpg").exists(), "a cropped copy is never binned");
+    assert!(!app.store.full("ann/Ch/f.jpg").exists(), "the copy saved again is binned");
+}
