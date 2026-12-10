@@ -1317,13 +1317,17 @@ impl Account {
                     }
                     None => reload(),
                 },
-                Reply::SignedOut(to) => match (to, web_sys::window()) {
-                    (Some(url), Some(w)) => {
-                        crate::files::clear_unsaved_flag();
-                        let _ = w.location().set_href(&url);
+                Reply::SignedOut(to) => {
+                    // This browser's copy of the account's settings goes first (card 142).
+                    starbase_design::settings_sync::forget();
+                    match (to, web_sys::window()) {
+                        (Some(url), Some(w)) => {
+                            crate::files::clear_unsaved_flag();
+                            let _ = w.location().set_href(&url);
+                        }
+                        _ => reload(),
                     }
-                    _ => reload(),
-                },
+                }
                 Reply::Saved(me) => {
                     ME.with(|m| *m.borrow_mut() = Some(me));
                     self.dialog = Dialog::None;

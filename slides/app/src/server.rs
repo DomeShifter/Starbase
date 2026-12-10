@@ -845,6 +845,8 @@ pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body:
 /// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
 /// provider's sign-out page or the sign-in form (card 155).
 pub(crate) fn sign_out() {
+    // This browser's copy of the account's settings goes first (card 142): a shared computer.
+    starbase_design::settings_sync::forget();
     wasm_bindgen_futures::spawn_local(async {
         let url = match fetch("POST", &api("api/logout"), None, None).await {
             Ok((_, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string)),
