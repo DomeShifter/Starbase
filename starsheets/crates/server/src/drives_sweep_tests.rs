@@ -347,7 +347,7 @@ async fn job_end(app: &Shared, ip: &str, cookie: &str, started: &Got) -> String 
 async fn every_id_route_answers_for_a_drive_file_as_for_a_made_up_id() {
     let (app, ip, boss, bob, id, fid) = seeded().await;
     // One entry per gate arm of /api/files/<id> (same order as main.rs).
-    let files_arms: [&[(&str, &str)]; 16] = [
+    let files_arms: [&[(&str, &str)]; 18] = [
         &[("GET", "")],
         &[("GET", "/versions"), ("GET", "/history")],
         &[("POST", "/versions/v1/name"), ("POST", "/versions/v1/restore")],
@@ -364,6 +364,8 @@ async fn every_id_route_answers_for_a_drive_file_as_for_a_made_up_id() {
         &[("POST", "/imports")],
         &[("POST", "/star")],
         &[("GET", "/place")],
+        &[("POST", "/kanban/1/bin"), ("POST", "/kanban/1/restore")],
+        &[("POST", "/kanban/1/forget")],
     ];
     // One entry per photos route that takes the id as p[2] (same order as photos/routes.rs).
     let photo_routes: [&[(&str, &str)]; 6] = [
