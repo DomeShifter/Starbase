@@ -503,7 +503,15 @@ fn a_cross_disk_move_into_a_drive_is_one_line_when_it_lands() {
     fs::write(dir.join("A/clip.mp4"), vec![7u8; 1000]).unwrap();
     let fid = id_of(&store, "A/clip.mp4");
     let (_, id) = begin(&store, &format!("files/{fid}/move?folder=+abc127&who=ann"));
-    let v = wait(&store, &id);
+    // The job is ann's: its status is read as ann.
+    let mut v = Value::Null;
+    for _ in 0..1000 {
+        v = call(&store, "GET", &format!("transfers/{id}?who=ann")).1;
+        if matches!(v["state"].as_str(), Some("done" | "failed" | "cancelled")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(v["state"], "done", "{v}");
     let lines = crate::drive_activity::read(&store, "abc127");
     let got: Vec<(&str, &str, &str)> =
