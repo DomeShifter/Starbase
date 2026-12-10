@@ -8,7 +8,7 @@ use super::drives::{DRIVE_BIN_MANAGER_ONLY, DRIVE_VIEW_ONLY, DriveInfo};
 use super::*;
 
 fn drive(id: &str, name: &str, role: &str, members: u64) -> DriveInfo {
-    DriveInfo { id: id.into(), name: name.into(), role: role.into(), members }
+    DriveInfo { id: id.into(), name: name.into(), role: role.into(), members, changed: 0 }
 }
 
 /// Me with my own files, a folder Sam shared with me, and three drives (Manager, Viewer, Editor).
@@ -276,4 +276,158 @@ fn kittest_card303_no_share_route_offers_share_for_a_drive_file() {
         h.run_steps(3);
         assert_eq!(h.query_by_label("Share…").is_some(), expect, "right-click Share present = {expect}");
     }
+}
+
+// ---- Card 303 slice 5: members window, leave / delete, Last changed, Share in the bar ----
+
+/// The server's real answers (words copied from crates/server/src/drives.rs).
+fn detail_json() -> Json {
+    serde_json::json!({"id": "tp01", "name": "Team plans", "role": "manager", "version": 3, "members": [
+        {"username": "me", "name": "Me", "role": "manager"},
+        {"username": "ann", "name": "Ann Price", "role": "manager"},
+        {"username": "bob", "name": "Bob Turner", "role": "editor"}]})
+}
+
+fn users_json() -> Json {
+    serde_json::json!([{"username": "me", "name": "Me", "colour": "#112233"}, {"username": "ann", "name": "Ann Price", "colour": "#445566"},
+        {"username": "bob", "name": "Bob Turner", "colour": "#778899"}, {"username": "cat", "name": "Cat", "colour": "#aabbcc"}])
+}
+
+fn open_members(role: &str) -> egui_kittest::Harness<'static, Home> {
+    let mut home = with_drives();
+    let d = home.drives.as_ref().unwrap().iter().find(|d| d.role == role).cloned().unwrap();
+    let ctx = egui::Context::default();
+    home.open_drive_members(&ctx, &d);
+    let is_manager = matches!(role, "owner");
+    home.take_drive_detail(
+        &d.id,
+        if is_manager {
+            detail_json()
+        } else {
+            serde_json::json!({"role": "viewer", "members": [{"username": "ann", "name": "Ann Price", "role": "manager"}]})
+        },
+    );
+    home.take_drive_users(users_json());
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(vec2(1280.0, 800.0))
+        .build_ui_state(|ui, h: &mut Home| h.drive_members_ui_for_test(ui.ctx()), home);
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn kittest_card303_a_manager_sees_the_member_list_with_roles() {
+    let h = open_members("owner");
+    let any = |t: &str| h.query_all_by_label_contains(t).next().is_some();
+    assert!(any("Team plans"), "window named after the drive");
+    assert!(any("Ann Price") && any("Bob Turner"), "members listed");
+    assert!(any("Manager") && any("Editor"), "roles in words");
+}
+
+#[test]
+fn kittest_card303_a_viewer_reads_the_list_and_cannot_change_it() {
+    let h = open_members("view");
+    assert!(h.query_by_label("Only a Manager can add people, change roles or remove members.").is_some());
+    assert!(h.query_by_label("Ann Price").is_some());
+    assert!(h.query_by_label("Done").is_none(), "no Done: nothing to save");
+}
+
+/// Leave: the last Manager of a drive with files is refused in the server's words; of an empty
+/// drive the clear warning shows and Enter never confirms; a plain leave goes after a click.
+#[test]
+fn kittest_card303_leave_flows() {
+    let mut home = with_drives();
+    let d = home.drives.as_ref().unwrap().iter().find(|d| d.id == "tp01").cloned().unwrap();
+    home.drive_ask = Some(super::drives::DriveAsk::new(&d, super::drives::Step::Leave));
+    let ctx = egui::Context::default();
+    home.take_drive_answer(
+        &ctx,
+        super::drives::Step::Leave,
+        409,
+        &serde_json::json!({"error": "You're the only Manager and the drive still holds files. Make someone else a Manager first."}),
+    );
+    let mut h =
+        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drive_ask_ui_for_test(ui.ctx()), home);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("only Manager and the drive still holds files").is_some());
+    assert!(h.query_by_label("Leave and delete drive").is_none() && h.query_by_label("Leave").is_none(), "refused: only Close");
+    // The empty drive: the second warning.
+    let mut home = with_drives();
+    home.drive_ask = Some(super::drives::DriveAsk::new(&d, super::drives::Step::Leave));
+    home.take_drive_answer(
+        &ctx,
+        super::drives::Step::Leave,
+        409,
+        &serde_json::json!({"error": "You're the last Manager. Leaving deletes this empty shared drive.", "confirm": "delete"}),
+    );
+    let mut h =
+        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drive_ask_ui_for_test(ui.ctx()), home);
+    h.run_steps(3);
+    assert!(h.query_by_label("Leave and delete drive").is_some(), "clear warning with its own button");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().drive_ask.as_ref().is_some_and(|a| !a.is_waiting()), "Enter never confirms");
+}
+
+#[test]
+fn kittest_card303_drives_table_has_a_last_changed_column() {
+    let mut home = with_drives();
+    home.drives.as_mut().unwrap()[0].changed = 1_700_000_000;
+    let h = main_page(home, View::Drives);
+    assert!(crate::house::targets(&h.ctx).get(format!("drive:drives:col:{}", super::drives::LAST_CHANGED)).is_some(), "the column heading");
+}
+
+#[test]
+fn kittest_card303_selection_bar_has_no_share_for_a_drive_file() {
+    let mut home = with_drives();
+    home.files.push(FileRow { id: "f1".into(), name: "plan.xlsx".into(), folder: "+tp01".into(), role: "owner".into(), ..Default::default() });
+    home.selected = vec![Item::File("f1".into())];
+    let h = main_page(home, View::Drive("tp01".into(), "+tp01".into()));
+    assert!(h.query_by_label("Download").is_some(), "the bar is there");
+    assert!(h.query_by_label("Share").is_none(), "no Share at all for a drive file");
+}
+
+#[test]
+fn kittest_card303_selection_state_lists_no_share_for_a_drive_file() {
+    let mut home = with_drives();
+    home.files.push(FileRow { id: "f1".into(), name: "plan.xlsx".into(), folder: "+tp01".into(), role: "owner".into(), ..Default::default() });
+    home.selected = vec![Item::File("f1".into())];
+    let h = main_page(home, View::Drive("tp01".into(), "+tp01".into()));
+    let acts = h.state().head_shown["selection"]["actions"].as_array().expect("the selection actions").clone();
+    assert!(!acts.is_empty(), "the other actions are listed");
+    assert!(acts.iter().all(|a| a["name"] != "share"), "the state the scripts read has no Share either: {acts:?}");
+}
+
+#[test]
+fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others() {
+    let mut home = with_drives();
+    let solo = drive("so01", "Solo plans", "owner", 1);
+    home.drive_ask = Some(super::drives::DriveAsk::new(&solo, super::drives::Step::Leave));
+    let ctx = egui::Context::default();
+    home.take_drive_answer(
+        &ctx,
+        super::drives::Step::Leave,
+        409,
+        &serde_json::json!({"error": "Leaving deletes this empty shared drive.", "confirm": "delete"}),
+    );
+    let mut h =
+        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drive_ask_ui_for_test(ui.ctx()), home);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("is empty, so leaving deletes it. This can't be undone here.").is_some(), "plain warning");
+    assert!(h.query_by_label_contains("0 other").is_none(), "never '0 other members'");
+}
+
+/// Cut + "Paste into folder" into a drive folder: the move asks "Change who owns it?" first (the
+/// drive owns what is in it), so nothing moves until that is answered Yes.
+#[test]
+fn kittest_card303_paste_into_a_drive_folder_asks_who_owns_it() {
+    let mut home = with_drives();
+    home.files.push(FileRow { id: "m1".into(), name: "mine.txt".into(), folder: "me".into(), owner: "me".into(), ..Default::default() });
+    let ctx = egui::Context::default();
+    home.set_clipboard(vec![Item::File("m1".into())], true);
+    home.paste_into(&ctx, "+tp01/Budgets".into());
+    let ask = home.pending_move.as_ref().map(|p| (p.to.clone(), p.owner.clone()));
+    assert_eq!(ask, Some(("+tp01/Budgets".to_string(), "+tp01".to_string())), "the move waits for the owner question");
+    assert!(home.clipboard.is_none(), "a cut clipboard is spent");
+    assert!(home.move_ask_text().is_some(), "the dialog has its question");
 }

@@ -224,8 +224,32 @@ fn not_available() -> Response<Body> {
     error(404, NOT_AVAILABLE)
 }
 
-fn summary(id: &str, rec: &Value, role: Role, retired: &HashMap<String, i64>, owner: &str) -> Value {
-    json!({ "id": id, "name": rec["name"], "role": role.name(), "members": members(rec, retired, owner).len() })
+/// When the drive last changed, in seconds: the newest modification time of what sits directly
+/// in it (the Bin included, the drive's own record left out so a member change isn't a file
+/// change). `null` when nothing is there or it can't be read; the app then shows "-", never a guess.
+fn last_changed(store: &Store, id: &str) -> Value {
+    let space = format!("+{id}");
+    if !store.plain_space(&space) {
+        return Value::Null;
+    }
+    let dir = store.full(&space);
+    let secs = |m: &fs::Metadata| m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+    let Ok(rd) = fs::read_dir(&dir) else { return Value::Null };
+    let mut newest: Option<i64> = None;
+    for e in rd.flatten() {
+        if e.file_name() == RECORD {
+            continue;
+        }
+        if let Some(t) = e.metadata().ok().and_then(|m| secs(&m)) {
+            newest = newest.max(Some(t));
+        }
+    }
+    json!(newest)
+}
+
+/// The ONE place that builds a drive's entry in `GET api/drives`.
+fn summary(store: &Store, id: &str, rec: &Value, role: Role, retired: &HashMap<String, i64>, owner: &str) -> Value {
+    json!({ "id": id, "name": rec["name"], "role": role.name(), "members": members(rec, retired, owner).len(), "changed": last_changed(store, id) })
 }
 
 fn detail(store: &Store, id: &str, rec: &Value, role: Role, retired: &HashMap<String, i64>) -> Value {
@@ -305,7 +329,7 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], q: &HashMap<
     match (m, p.len()) {
         ("GET", 1) => {
             let owner = crate::sharing::server_owner(store);
-            let mut all: Vec<Value> = mine(store, me).iter().map(|(id, rec, r)| summary(id, rec, *r, &retired, &owner)).collect();
+            let mut all: Vec<Value> = mine(store, me).iter().map(|(id, rec, r)| summary(store, id, rec, *r, &retired, &owner)).collect();
             let key = |v: &Value| (v["name"].as_str().unwrap_or("").to_lowercase(), v["id"].as_str().unwrap_or("").to_string());
             all.sort_by_key(key);
             send_json(&json!({ "drives": all, "notices": notices(store, me) }), 200)

@@ -5,6 +5,8 @@
 
 use super::*;
 use crate::foldertree;
+use starbase_design::Role;
+use starbase_design::ui::share_dialog::{Kind, ShareDialog, ShareEvent, SharePerson};
 
 /// One drive I'm in, as `GET api/drives` lists it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -14,6 +16,8 @@ pub(super) struct DriveInfo {
     /// The server's role word: "owner" (Manager), "edit" (Editor) or "view" (Viewer).
     pub role: String,
     pub members: u64,
+    /// When something in the drive last changed (seconds); 0 = the server couldn't say.
+    pub changed: i64,
 }
 
 impl DriveInfo {
@@ -24,6 +28,9 @@ impl DriveInfo {
         starbase_design::Role::or_viewer(Some(&self.role)).can_edit()
     }
 }
+
+/// The drives table's last column.
+pub(super) const LAST_CHANGED: &str = "Last changed";
 
 /// The label of the create button, menu row and dialog.
 pub(super) const NEW_DRIVE: &str = "New shared drive";
@@ -72,6 +79,7 @@ pub(super) fn parse_drives(v: &Json) -> Vec<DriveInfo> {
                 }
                 .to_string(),
                 members: d["members"].as_u64().unwrap_or(0),
+                changed: d["changed"].as_i64().unwrap_or(0),
             })
         })
         .collect()
@@ -180,9 +188,9 @@ impl Home {
         });
         ui.add_space(house::M);
         let w = ui.available_width();
-        let (c2, c3) = (w * 0.55, w * 0.78);
+        let (c2, c3, c4) = (w * 0.42, w * 0.60, w * 0.78);
         let head = ui.allocate_exact_size(egui::vec2(w, 24.0), Sense::hover()).0;
-        for (x, t) in [(0.0, "Name"), (c2, "Your role"), (c3, "Members")] {
+        for (x, t) in [(0.0, "Name"), (c2, "Your role"), (c3, "Members"), (c4, LAST_CHANGED)] {
             house::target(
                 ui.ctx(),
                 &format!("drive:drives:col:{t}"),
@@ -206,7 +214,15 @@ impl Home {
                 let font = egui::FontId::proportional(house::BODY);
                 ui.painter().text(mid + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, &d.name, font.clone(), theme::text());
                 ui.painter().text(mid + egui::vec2(c2 + 8.0, 0.0), egui::Align2::LEFT_CENTER, role_label(&d.role), font.clone(), theme::text_dim());
-                ui.painter().text(mid + egui::vec2(c3 + 8.0, 0.0), egui::Align2::LEFT_CENTER, members_words(d.members), font, theme::text_dim());
+                ui.painter().text(
+                    mid + egui::vec2(c3 + 8.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    members_words(d.members),
+                    font.clone(),
+                    theme::text_dim(),
+                );
+                let when = if d.changed > 0 { ago(d.changed) } else { "-".to_string() };
+                ui.painter().text(mid + egui::vec2(c4 + 8.0, 0.0), egui::Align2::LEFT_CENTER, when, font, theme::text_dim());
                 house::target(ui.ctx(), &format!("drive:drives:row:{}", d.name), rect);
                 if r.clicked() {
                     self.navigate(View::Drive(d.id.clone(), format!("+{}", d.id)));
@@ -278,9 +294,30 @@ impl Home {
                 // Members keeps its word at every width (critic Minor: never icon-only at 640).
                 let mem = ui.add(house::secondary("Members"));
                 house::target(ui.ctx(), "drive:bar:members-button", mem.rect);
-                egui::Popup::menu(&mem).show(|ui| {
-                    house::menu(ui, 240.0);
-                    house::note(ui, &format!("{} in this drive.", members_words(d.members)));
+                if mem.clicked() {
+                    self.open_drive_members(ui.ctx(), &d);
+                }
+                let more = ui.add(house::secondary("More"));
+                house::target(ui.ctx(), "drive:bar:more", more.rect);
+                egui::Popup::menu(&more).show(|ui| {
+                    house::menu(ui, 260.0);
+                    if house::menu_row(ui, Some("group"), "Members", "", true) {
+                        self.open_drive_members(ui.ctx(), &d);
+                        ui.close();
+                    }
+                    if house::menu_row(ui, Some("logout"), "Leave drive", "", true) {
+                        self.drive_ask = Some(DriveAsk::new(&d, Step::Leave));
+                        ui.close();
+                    }
+                    house::menu_sep(ui);
+                    if house::menu_row_danger(ui, Some("delete"), "Delete drive", "", d.manager()) {
+                        self.drive_call(ui.ctx(), Method::Delete, format!("api/drives/{}", enc(&d.id)), Some(serde_json::json!({})), Step::Delete);
+                        self.drive_ask = Some(DriveAsk::new(&d, Step::Delete));
+                        ui.close();
+                    }
+                    if !d.manager() {
+                        house::note(ui, DRIVE_DELETE_MANAGERS);
+                    }
                 });
                 let bin = ui.add_enabled(d.editor_or_more(), house::secondary("Bin"));
                 house::target(ui.ctx(), "drive:bar:bin", bin.rect);
@@ -304,10 +341,368 @@ impl Home {
     pub(super) fn drives_state(&self) -> Json {
         let shown = self.shown_drive();
         serde_json::json!({
-            "drives": self.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })).collect::<Vec<_>>()),
+            "drives": self.drives.as_ref().map(|v| v.iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role), "changed": if d.changed > 0 { ago(d.changed) } else { "-".to_string() } })).collect::<Vec<_>>()),
             "shown": shown.map(|d| serde_json::json!({ "id": d.id, "name": d.name, "role": role_label(&d.role) })),
             "bin_purge": self.bin_purge_allowed(),
             "move_in": self.drive_move_state(),
+            // The Leave / Delete question: what step, whether it is the "this deletes the empty drive" warning, and the server's refusal words.
+            "ask": self.drive_ask.as_ref().map(|a| serde_json::json!({ "step": format!("{:?}", a.step), "confirm": a.confirm, "refused": a.refused, "waiting": a.waiting })),
+            "members_open": self.drive_members.as_ref().map(|m| m.id.clone()),
         })
+    }
+}
+
+/// Why Delete drive is greyed for an Editor or a Viewer.
+pub(super) const DRIVE_DELETE_MANAGERS: &str = "Only the drive's Managers can delete it.";
+
+/// What a drive request was for (its answer is told apart by this).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Step {
+    Save,
+    Leave,
+    Delete,
+}
+
+/// The state of the Members window: the drive, the server's two answers, the window.
+pub(super) struct DriveMembers {
+    id: String,
+    name: String,
+    detail: Option<Json>,
+    users: Option<Json>,
+    dialog: Option<ShareDialog>,
+}
+
+/// A Leave or Delete question. `confirm` = the server said "this deletes the empty drive".
+pub(super) struct DriveAsk {
+    id: String,
+    name: String,
+    step: Step,
+    members: u64,
+    /// The server asked for the second, clear warning (empty drive).
+    confirm: bool,
+    /// The server refused: its words are shown with only a Close button.
+    refused: Option<String>,
+    /// Asked, waiting for the answer (no window yet for a Delete).
+    waiting: bool,
+}
+
+impl DriveAsk {
+    pub(super) fn new(d: &DriveInfo, step: Step) -> Self {
+        DriveAsk { id: d.id.clone(), name: d.name.clone(), step, members: d.members, confirm: false, refused: None, waiting: step == Step::Delete }
+    }
+}
+
+impl Home {
+    /// One drive request; the answer comes back as `Reply::DriveAnswer(step, status, body)`.
+    pub(super) fn drive_call(&self, ctx: &egui::Context, method: Method, url: String, body: Option<Json>, step: Step) {
+        let (inbox, c2) = (self.inbox.clone(), ctx.clone());
+        self.store.call_if(
+            ctx,
+            method,
+            &url,
+            body.map(|b| b.to_string().into_bytes()),
+            None,
+            Box::new(move |answer| {
+                let (s, v) = match answer {
+                    Ok((s, b)) => (s, serde_json::from_slice(&b).unwrap_or_default()),
+                    Err(e) => (0, serde_json::json!({ "error": e })),
+                };
+                inbox.borrow_mut().push(Reply::DriveAnswer(step, s, v));
+                c2.request_repaint();
+            }),
+        );
+    }
+
+    fn get_drive(&self, ctx: &egui::Context, url: String, make: impl FnOnce(Json) -> Reply + 'static) {
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| match r {
+            Ok(b) => make(serde_json::from_slice(&b).unwrap_or_default()),
+            Err(_) => make(Json::Null),
+        });
+    }
+
+    pub(super) fn open_drive_members(&mut self, ctx: &egui::Context, d: &DriveInfo) {
+        let read_only = !d.manager();
+        let dialog = (!read_only).then(|| {
+            let mut s = ShareDialog::new(Kind::Drive, &d.name);
+            // No one is "the owner": every Manager can change every other member.
+            s.owner = Some(String::new());
+            s
+        });
+        self.drive_members = Some(DriveMembers { id: d.id.clone(), name: d.name.clone(), detail: None, users: None, dialog });
+        let id = d.id.clone();
+        self.get_drive(ctx, format!("api/drives/{}", enc(&d.id)), move |v| Reply::DriveDetail(id, v));
+        self.get_drive(ctx, "api/users".into(), Reply::DriveUsers);
+    }
+
+    pub(super) fn take_drive_detail(&mut self, id: &str, v: Json) {
+        if let Some(m) = self.drive_members.as_mut().filter(|m| m.id == id) {
+            m.detail = Some(v);
+            m.load();
+        }
+    }
+
+    pub(super) fn take_drive_users(&mut self, v: Json) {
+        if let Some(m) = self.drive_members.as_mut() {
+            m.users = Some(v);
+            m.load();
+        }
+    }
+
+    /// The server's answer to a member save, Leave or Delete. Anything but a clear yes leaves
+    /// everything as it was and says why.
+    pub(super) fn take_drive_answer(&mut self, ctx: &egui::Context, step: Step, status: u16, v: &Json) {
+        let words = crate::home::photos::said(v, status);
+        match step {
+            Step::Save => {
+                if status < 400 {
+                    self.drive_members = None;
+                    house::toast(ctx, "Members saved");
+                    self.load_drives(ctx);
+                } else if let Some(d) = self.drive_members.as_mut().and_then(|m| m.dialog.as_mut()) {
+                    d.failed(&words);
+                }
+            }
+            Step::Leave | Step::Delete => {
+                let Some(ask) = self.drive_ask.as_mut().filter(|a| a.step == step) else { return };
+                ask.waiting = false;
+                if status < 400 {
+                    let (name, verb) = (ask.name.clone(), if step == Step::Leave && v["left"] == true { "You left" } else { "Deleted" });
+                    self.drive_ask = None;
+                    self.drive_members = None;
+                    house::toast(ctx, &format!("{verb} {name}"));
+                    self.load_drives(ctx);
+                    self.navigate(View::Drives);
+                } else if status == 409 && v["confirm"] == "delete" {
+                    ask.confirm = true;
+                    ask.refused = None;
+                } else {
+                    ask.refused = Some(words);
+                }
+            }
+        }
+    }
+
+    pub(super) fn drive_members_ui(&mut self, ctx: &egui::Context) {
+        let Some(m) = self.drive_members.as_mut() else { return };
+        let mut save = None;
+        let mut close = false;
+        if let Some(d) = m.dialog.as_mut() {
+            let out = d.show(ctx, &house::house_look(), "drive_members");
+            if let Some(r) = out.dialog {
+                house::target(ctx, "drive:members:dialog", r);
+            }
+            for (name, rect) in [
+                ("share: search", out.search),
+                ("share: cancel", out.buttons.first().copied().filter(|_| out.buttons.len() == 2)),
+                ("share: close", out.buttons.first().copied().filter(|_| !d.loaded)),
+                ("share: done", out.buttons.get(1).copied().filter(|_| d.loaded)),
+            ] {
+                if let Some(r) = rect {
+                    house::target(ctx, name, r);
+                }
+            }
+            for (u, tick, menu) in &out.rows {
+                house::target(ctx, &format!("share: tick {u}"), *tick);
+                house::target(ctx, &format!("share: role {u}"), *menu);
+            }
+            for (u, w, r) in &out.options {
+                house::target(ctx, &format!("share: option {u} {w}"), *r);
+            }
+            starbase_design::typing::consume_escape(ctx);
+            match out.event {
+                Some(ShareEvent::Close) => close = true,
+                Some(ShareEvent::Save { .. }) => save = Some((m.id.clone(), m.to_send())),
+                Some(ShareEvent::Retry) => {
+                    let d = DriveInfo { id: m.id.clone(), name: m.name.clone(), role: "owner".into(), ..Default::default() };
+                    self.open_drive_members(ctx, &d);
+                    return;
+                }
+                _ => {}
+            }
+        } else {
+            let (id, name) = (m.id.clone(), m.name.clone());
+            let list: Vec<(String, String, String)> = m
+                .detail
+                .as_ref()
+                .map(|d| {
+                    d["members"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|p| {
+                            (
+                                p["name"].as_str().unwrap_or("").to_string(),
+                                p["username"].as_str().unwrap_or("").to_string(),
+                                role_label(&parse_role(p["role"].as_str())).to_string(),
+                            )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let loaded = m.detail.is_some();
+            house::dialog(ctx, "drive_members_read", 460.0, &format!("Members of {name}"), None, |ui| {
+                house::note(ui, "Only a Manager can add people, change roles or remove members.");
+                ui.add_space(house::S);
+                if !loaded {
+                    starbase_design::ui::loading_line(ui, crate::theme::look());
+                }
+                for (n, u, r) in &list {
+                    ui.horizontal(|ui| {
+                        let shown = if n.is_empty() { u } else { n };
+                        let l = ui.label(RichText::new(shown).size(house::BODY).color(theme::text()));
+                        house::target(ui.ctx(), &format!("drive:members:row:{u}"), l.rect);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(r).size(house::NOTE).color(theme::text_dim()));
+                        });
+                    });
+                }
+                ui.add_space(house::M);
+                if house::actions(ui, &["Close"]) == Some(0) {
+                    close = true;
+                }
+            });
+            let _ = id;
+            close |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        }
+        if close {
+            self.drive_members = None;
+        }
+        if let Some((id, body)) = save {
+            self.drive_call(ctx, Method::Put, format!("api/drives/{}/members", enc(&id)), Some(body), Step::Save);
+        }
+    }
+
+    /// The Leave / Delete windows. Enter never confirms: only a click on the button does.
+    pub(super) fn drive_ask_ui(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.drive_ask.as_ref() else { return };
+        if ask.waiting {
+            return;
+        }
+        let (id, name, step, others) = (ask.id.clone(), ask.name.clone(), ask.step, ask.members.saturating_sub(1));
+        let (confirm, refused) = (ask.confirm, ask.refused.clone());
+        let title = match (&refused, confirm, step) {
+            (Some(_), _, Step::Delete) => format!("{name} can't be deleted yet"),
+            (Some(_), _, _) => format!("You can't leave {name} yet"),
+            (None, true, Step::Delete) => format!("Delete {name}?"),
+            (None, true, _) => format!("Leave and delete {name}?"),
+            (None, false, _) => format!("Leave {name}?"),
+        };
+        let (mut close, mut go) = (false, false);
+        house::dialog(ctx, "drive_ask", 460.0, &title, None, |ui| {
+            let line = match (&refused, confirm, step) {
+                (Some(w), _, _) => w.clone(),
+                (None, true, Step::Delete) => {
+                    format!("{name} is empty. Deleting it removes it for its {} too. This can't be undone here.", members_words(others + 1))
+                }
+                (None, true, _) if others == 0 => format!("{name} is empty, so leaving deletes it. This can't be undone here."),
+                (None, true, _) => format!(
+                    "{name} is empty, so leaving deletes it, and {} lose it too. This can't be undone here.",
+                    if others == 1 { "the 1 other member".to_string() } else { format!("the {others} other members") }
+                ),
+                (None, false, _) => format!("You'll lose access to its files. They stay in the drive for the other {}.", members_words(others)),
+            };
+            let l = ui.label(RichText::new(line).size(house::BODY).color(theme::text()));
+            house::target(ui.ctx(), "drive:ask:text", l.rect);
+            ui.add_space(house::M);
+            if refused.is_some() {
+                if house::actions(ui, &["Close"]) == Some(0) {
+                    close = true;
+                }
+            } else {
+                let go_label = match (confirm, step) {
+                    (true, Step::Delete) => "Delete drive",
+                    (true, _) => "Leave and delete drive",
+                    _ => "Leave",
+                };
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let b = if confirm { ui.add(house::danger(go_label)) } else { ui.add(house::primary(go_label)) };
+                        house::target(ui.ctx(), "drive:ask:go", b.rect);
+                        go = b.clicked();
+                        let c = ui.add(house::secondary("Cancel"));
+                        house::target(ui.ctx(), "drive:ask:cancel", c.rect);
+                        close |= c.clicked();
+                    });
+                });
+            }
+        });
+        close |= ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if close {
+            self.drive_ask = None;
+        } else if go {
+            if let Some(a) = self.drive_ask.as_mut() {
+                a.waiting = true;
+            }
+            let body = if confirm { serde_json::json!({ "confirm": "delete" }) } else { serde_json::json!({}) };
+            match step {
+                Step::Delete => self.drive_call(ctx, Method::Delete, format!("api/drives/{}", enc(&id)), Some(body), Step::Delete),
+                _ => self.drive_call(ctx, Method::Post, format!("api/drives/{}/leave", enc(&id)), Some(body), Step::Leave),
+            }
+        }
+    }
+}
+
+fn parse_role(w: Option<&str>) -> String {
+    match w {
+        Some("manager" | "owner") => "owner",
+        Some("editor" | "edit") => "edit",
+        _ => "view",
+    }
+    .to_string()
+}
+
+impl DriveMembers {
+    /// Fills the window once both answers are in: the members with their roles, everyone else
+    /// without access, and my own role.
+    fn load(&mut self) {
+        let (Some(d), Some(detail), Some(users)) = (self.dialog.as_mut(), &self.detail, &self.users) else { return };
+        if d.loaded {
+            return;
+        }
+        let me = detail["role"].as_str().map(|r| Role::or_viewer(Some(r))).unwrap_or(Role::Viewer);
+        let person = |p: &Json, role: Option<Role>| SharePerson {
+            username: p["username"].as_str().unwrap_or("").into(),
+            name: p["name"].as_str().unwrap_or("").into(),
+            colour: p["colour"].as_str().unwrap_or("").into(),
+            role,
+            you: false,
+        };
+        let with: Vec<SharePerson> =
+            detail["members"].as_array().into_iter().flatten().map(|m| person(m, Some(Role::or_viewer(m["role"].as_str())))).collect();
+        let everyone: Vec<SharePerson> = users.as_array().into_iter().flatten().map(|u| person(u, None)).collect();
+        d.load(with, everyone, None, me);
+    }
+
+    /// The whole list Done sends: everyone ticked, with the server's role words, and the version
+    /// the list was read at (a stale list is refused by the server).
+    fn to_send(&self) -> Json {
+        let (Some(d), Some(detail)) = (self.dialog.as_ref(), &self.detail) else { return Json::Null };
+        let mut names: Vec<String> =
+            detail["members"].as_array().into_iter().flatten().filter_map(|m| m["username"].as_str().map(String::from)).collect();
+        for p in &d.people {
+            if !names.contains(&p.username) {
+                names.push(p.username.clone());
+            }
+        }
+        let list: Vec<Json> =
+            names.iter().filter(|u| d.ticked(u)).filter_map(|u| d.shown_role(u).map(|r| serde_json::json!([u, Kind::Drive.word(Some(r))]))).collect();
+        serde_json::json!({ "members": list, "version": detail["version"] })
+    }
+}
+
+impl DriveAsk {
+    #[cfg(test)]
+    pub(super) fn is_waiting(&self) -> bool {
+        self.waiting
+    }
+}
+
+#[cfg(test)]
+impl Home {
+    pub(super) fn drive_members_ui_for_test(&mut self, ctx: &egui::Context) {
+        self.drive_members_ui(ctx);
+    }
+    pub(super) fn drive_ask_ui_for_test(&mut self, ctx: &egui::Context) {
+        self.drive_ask_ui(ctx);
     }
 }

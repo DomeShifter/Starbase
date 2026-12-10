@@ -2,6 +2,7 @@
 """Verify Kanban autosave, card controls, drag and the archive on CT105."""
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +15,7 @@ from starbase_ui import Session, ship_and_run
 def check(browser, testn):
     with Session(browser, testn=testn) as s:
         # Use the LAN origin to exercise the clipboard fallback used on plain HTTP.
-        s.base = f"http://192.168.178.105:{3100 + testn}"
+        s.base = os.environ.get("SBK_BASE") or sys.exit("SBK_BASE is not set: run through starbase-browser-kit")
         s.sign_in()
         s.open("drive")
         assert not s.pg.evaluate("window.isSecureContext")

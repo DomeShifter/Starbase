@@ -439,3 +439,13 @@ fn parent_of(path: &str) -> &str {
 fn under(path: &str, top: &str) -> bool {
     path.strip_prefix(top).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
+
+/// The top places of Move to…: your files, then folders shared with you that you can change, then
+/// (for the server's owner) everyone's. One list for Drive and for the editors' folder icon.
+pub fn places_from(
+    mine: Option<&str>,
+    shared: impl Iterator<Item = (String, String)>,
+    everyone: impl Iterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    mine.map(|root| (root.to_string(), "My files".to_string())).into_iter().chain(shared).chain(everyone).collect()
+}

@@ -13,7 +13,7 @@ name = "starsheets-server"
 path = "src/main.rs"
 
 [dependencies]
-starbase-design = { path = "../design" }
+starbase-design = { path = "../design", features = ["settings"] }
 axum = { version = "0.8", features = ["ws"] }
 # Gzip for big JSON and text replies (the Photos list of a big library is MBs).
 # Already in the build through reqwest; these features add async-compression.

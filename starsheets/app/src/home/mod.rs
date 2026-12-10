@@ -202,6 +202,11 @@ enum Reply {
     DriveMoveShare(u64, usize, Option<Json>),
     /// A new shared drive was made (its id) or refused (why).
     DriveMade(Result<String, String>),
+    /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
+    /// a member save, Leave or Delete: (what, status, body).
+    DriveDetail(String, Json),
+    DriveUsers(Json),
+    DriveAnswer(drives::Step, u16, Json),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
@@ -319,6 +324,10 @@ pub struct Home {
     /// The "New shared drive" dialog's name while it is open.
     new_drive: Option<String>,
     new_drive_err: Option<String>,
+    /// The Members window of the shown drive (card 303 S5).
+    drive_members: Option<drives::DriveMembers>,
+    /// A Leave / Delete drive question (card 303 S5).
+    drive_ask: Option<drives::DriveAsk>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -476,52 +485,6 @@ const RELIST_MS: f64 = 10_000.0;
 /// Whether a path is inside someone's extra folders (`<account>/starbase-mounts/…`).
 fn in_extra(path: &str) -> bool {
     path.split('/').nth(1) == Some("starbase-mounts")
-}
-
-/// Card 310 slice 4: the Move picker's folder rows and top places from a `GET api/files` reply,
-/// for an editor, which has no Drive screen to ask (same rules as Drive's `move_places`).
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn move_source(v: &Json) -> (Vec<starbase_design::ui::move_file::MoveFolder>, Vec<(String, String)>) {
-    let (_, folders) = parse_rows(v);
-    let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
-    let accounts = v.get("space").is_some();
-    let space = s(v, "space");
-    let mine = match v.get("my_files_library") {
-        Some(p) => p.as_str().map(str::to_string),
-        None => Some(space.clone()),
-    };
-    let name_of_user = |u: &str| {
-        v["people"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|p| p["username"].as_str() == Some(u))
-            .and_then(|p| p["name"].as_str())
-            .unwrap_or(u)
-            .to_string()
-    };
-    let owner_of = |path: &str| {
-        folders
-            .iter()
-            .filter(|f| !f.owner.is_empty() && under(path, &f.path))
-            .max_by_key(|f| f.path.len())
-            .map_or_else(|| space_of(path).to_string(), |f| f.owner.clone())
-    };
-    let shared = v["shared"]["folders"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|x| x.as_str())
-        .filter(|t| folders.iter().find(|f| f.path == *t).is_some_and(|f| may_edit(&f.role)))
-        .map(|t| (t.to_string(), format!("{} (shared by {})", name_of(t), name_of_user(&owner_of(t)))))
-        .collect::<Vec<_>>();
-    let admin = v["admin"].as_bool().unwrap_or(!accounts);
-    let everyone = folders
-        .iter()
-        .filter(|f| accounts && admin && !f.path.contains('/') && f.path != space && !f.path.is_empty())
-        .map(|f| (f.path.clone(), format!("{}'s files", name_of_user(&f.path))))
-        .collect::<Vec<_>>();
-    (actions::move_rows(&folders), actions::places_from(mine.as_deref(), shared.into_iter(), everyone.into_iter()))
 }
 
 /// The file and folder rows of a files listing (the whole Drive, or one extra folder).
@@ -2059,6 +2022,9 @@ impl Home {
                         self.navigate(View::Drive(id.clone(), format!("+{id}")));
                     }
                 }
+                Reply::DriveDetail(id, v) => self.take_drive_detail(&id, v),
+                Reply::DriveUsers(v) => self.take_drive_users(v),
+                Reply::DriveAnswer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
                 Reply::DriveMade(Err(e)) => {
                     self.new_drive = Some(String::new());
                     self.new_drive_err = Some(e);
@@ -2379,6 +2345,8 @@ impl Home {
         self.commands_ui(&ctx);
         self.new_popup_ui(&ctx);
         self.new_drive_ui(&ctx);
+        self.drive_members_ui(&ctx);
+        self.drive_ask_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
         egui::Panel::top("home_top")

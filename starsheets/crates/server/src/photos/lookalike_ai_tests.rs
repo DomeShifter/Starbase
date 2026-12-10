@@ -59,12 +59,12 @@ fn crop_search_finds_crops_and_strong_filters() {
                 match cut {
                     Some(p) => {
                         assert!(shift_pct.abs_diff(p) <= 6, "scene {seed} {name}: cut {shift_pct}% (want about {p}%), corr {corr}");
-                        assert_eq!(crop_reason(t, c, false, shift_pct, (4, 1)), "cropped");
+                        assert_eq!(crop_reason(t, c, false, shift_pct, ((2, 2), (1, 1))), "cropped");
                     }
                     None => {
                         assert!(shift_pct < CROP_LABEL_MIN, "scene {seed} {name}: cut {shift_pct}%");
-                        assert_eq!(crop_reason(t, c, false, shift_pct, (1, 1)), "colours");
-                        assert_eq!(crop_reason(t, c, true, shift_pct, (1, 1)), "colours");
+                        assert_eq!(crop_reason(t, c, false, shift_pct, ((1, 1), (1, 1))), "colours");
+                        assert_eq!(crop_reason(t, c, true, shift_pct, ((1, 1), (1, 1))), "colours");
                     }
                 }
             }
@@ -135,7 +135,7 @@ fn crop_search_finds_black_and_white_crops() {
                     assert!(colours, "scene {seed} {name} {mix}: colour label");
                     assert!(shift_pct.abs_diff(*cut) <= 6, "scene {seed} {name} {mix}: cut {shift_pct}% (want about {cut}%)");
                     assert!(mono(&tb) != mono(&ta));
-                    assert_eq!(crop_reason(t, colours, true, shift_pct, (4, 1)), "cropped bw");
+                    assert_eq!(crop_reason(t, colours, true, shift_pct, ((2, 2), (1, 1))), "cropped bw");
                 }
             }
         }
