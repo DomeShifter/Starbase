@@ -139,6 +139,9 @@ def main():
         tg = targets(p)
         check("Move out of the drive" in tg, "Editor: right-click shows Move out of the drive", sorted(tg)[:20])
         mo = (home(p).get("menu") or [])
+        # The menu scrolls inside itself: wheel it down so the greyed row and its reason are in the shot.
+        p.mouse.move(780, 600)
+        p.mouse.wheel(0, 400); time.sleep(0.8)
         snap(s, p, f"c303s6-{b}-editor-greyed")
         c.close()
         # Manager moving out
