@@ -126,7 +126,7 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
     }
     // Nothing above changed the drive file.
     let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
-    let still = get(&app, &ip, &format!("/api/files/{fid}/raw"), &ann).await;
+    let still = get(&app, &ip, &format!("/api/files/{fid}"), &ann).await;
     assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
     // Review L4: live rooms (spreadsheet tabs) and folder watches judge the drive as a made-up id.
     let users = auth::users(&app.store);
