@@ -435,6 +435,36 @@ mod tests {
         }
     }
 
+    /// Card 293 S7: the editors' bar ("Made … Open") has the house bar colours of Sheets and Drive,
+    /// never the light one the dark palette would give.
+    #[test]
+    fn editor_bar_always_has_the_house_bar_fill() {
+        let want = colours(&Look::LIGHT).0;
+        assert_ne!(want, colours(&Look::DARK).0, "the two palettes differ, so this test can tell");
+        let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
+            |ui, st: &mut MessageBarOut| {
+                let ctx = ui.ctx().clone();
+                if current(&ctx).is_none() {
+                    say(&ctx, "t", "Made \u{201c}Deck\u{201d}.", Some("Open"));
+                }
+                *st = show_editor(&ctx);
+            },
+            MessageBarOut::default(),
+        );
+        h.run_steps(3);
+        let bar = h.state().bar.expect("bar drawn");
+        let mut filled = false;
+        for cs in &h.output().shapes {
+            if let egui::Shape::Rect(r) = &cs.shape
+                && r.fill == want
+                && r.rect.width() >= bar.width() - 2.0
+            {
+                filled = true;
+            }
+        }
+        assert!(filled, "a rect the bar's width with fill {want:?}");
+    }
+
     #[test]
     fn choice_bar_actions_are_painted_in_the_accent() {
         let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
