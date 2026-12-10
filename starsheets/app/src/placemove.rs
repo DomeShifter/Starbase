@@ -11,6 +11,7 @@
 use std::cell::RefCell;
 
 use serde_json::Value as Json;
+#[cfg(any(test, target_arch = "wasm32"))]
 use starbase_design::ui::folder_browse::Place as Top;
 use starbase_design::ui::move_file::{MoveEvent, MoveFlow, MoveFolder};
 
@@ -32,14 +33,25 @@ pub struct PlaceInfo {
 /// A request for the web app to send.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Net {
+    #[cfg(any(test, target_arch = "wasm32"))]
     Place(String),
     List,
-    Move { id: String, to: String, from: String },
-    Undo { id: String, to: String, from: String, name: String },
+    Move {
+        id: String,
+        to: String,
+        from: String,
+    },
+    Undo {
+        id: String,
+        to: String,
+        from: String,
+        name: String,
+    },
     NewFolder(String),
 }
 
 /// What came back.
+#[cfg(any(test, target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub enum Reply {
     Place(Result<PlaceInfo, String>),
@@ -67,12 +79,14 @@ struct St {
     /// A click is waiting for the folder list.
     opening: bool,
     rows: Vec<MoveFolder>,
+    #[cfg(any(test, target_arch = "wasm32"))]
     tops: Vec<(String, String)>,
     /// The move sent and not answered yet (name, folder before).
     sent: Option<(String, String)>,
     undo: Option<Undo>,
     say: Option<String>,
     queue: Vec<Net>,
+    #[cfg(any(test, target_arch = "wasm32"))]
     error: Option<String>,
 }
 
@@ -92,6 +106,7 @@ pub fn reset() {
 
 /// The open file, from files.rs each frame: (id, name, folder), or None when it isn't on the
 /// server. A new id or a changed folder (our move, or another tab's) reads the place again.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn sync(file: Option<(&str, &str, &str)>) {
     with(|s| match file {
         None => {
@@ -131,6 +146,7 @@ pub fn click() {
 }
 
 /// The requests waiting to be sent.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn take_requests() -> Vec<Net> {
     with(|s| std::mem::take(&mut s.queue))
 }
@@ -253,6 +269,7 @@ pub fn ui(ctx: &egui::Context, saved: bool) {
 }
 
 /// For the test hook: what the icon and the dialog show now.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn test_state() -> Json {
     with(|s| {
         serde_json::json!({
@@ -269,6 +286,7 @@ pub fn test_state() -> Json {
 }
 
 /// Parses the place route's reply.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub fn parse_place(v: &Json) -> PlaceInfo {
     PlaceInfo {
         crumbs: v["crumbs"]
