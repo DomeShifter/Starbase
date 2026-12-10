@@ -207,7 +207,7 @@ impl Home {
     /// "New shared drive" dialog: a name, then Create (POST api/drives). The person is the Manager.
     pub(super) fn new_drive_ui(&mut self, ctx: &egui::Context) {
         let Some(mut name) = self.new_drive.take() else { return };
-        let (mut close, mut create) = (false, false);
+        let (mut close, mut create, mut cancel) = (false, false, false);
         house::dialog(ctx, "new_shared_drive", 420.0, NEW_DRIVE, Some(&mut close), |ui| {
             let f = ui.add(house::field(&mut name, 15.0).hint_text("Name").desired_width(f32::INFINITY));
             f.request_focus();
@@ -219,11 +219,12 @@ impl Home {
             }
             ui.add_space(house::M);
             match house::actions_gated(ui, &["Cancel", "Create"], !name.trim().is_empty()) {
-                Some(0) => close = true,
+                Some(0) => cancel = true,
                 Some(1) => create = true,
                 _ => {}
             }
         });
+        close |= cancel;
         let enter = ctx.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty();
         if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.new_drive_err = None;
