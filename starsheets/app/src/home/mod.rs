@@ -1980,6 +1980,8 @@ impl Home {
                 Reply::Listed(v) => {
                     self.take_list(v);
                     if self.accounts {
+                        // The first refresh() asked before `accounts` was known and load_drives skipped it.
+                        self.load_drives(ctx);
                         call(&self.store, &self.inbox, ctx, Method::Get, "api/library-paths".into(), None, |b| {
                             Reply::PhotoPaths(serde_json::from_slice(&b).unwrap_or_default())
                         });

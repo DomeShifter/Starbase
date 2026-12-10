@@ -185,3 +185,21 @@ fn kittest_card303_stale_empty_bin_dialog_never_empties_a_drive_bin() {
     assert!(d.home().confirm_purge.is_none(), "the dialog for My bin is closed");
     assert!(s.sent(Method::Delete, "api/bin").is_empty(), "no DELETE was sent for the drive bin");
 }
+
+/// The real order: refresh() runs before the first files reply says the server has accounts, so
+/// the drives are asked for when that reply arrives (the browser never showed the section).
+#[test]
+fn kittest_card303_drives_load_once_the_first_files_reply_sets_accounts() {
+    use super::driver::{Driver, FakeServer};
+    use crate::store::Method;
+    let s = FakeServer::new();
+    s.on(Method::Get, "api/files", serde_json::json!({"space": "me", "files": [], "folders": []}));
+    s.on(Method::Get, "api/drives", serde_json::json!([{"id": "tp01", "name": "Team plans", "role": "owner", "members": 4}]));
+    let mut d = Driver::new(&s);
+    for _ in 0..4 {
+        d.idle("first loads");
+    }
+    assert!(!s.sent(Method::Get, "api/drives").is_empty(), "the drives request was sent after accounts became true");
+    let names: Vec<String> = d.home().drives.iter().flatten().map(|x| x.name.clone()).collect();
+    assert_eq!(names, ["Team plans"], "the drives section has its drive");
+}
