@@ -866,11 +866,13 @@ mod tests {
                 }
             }
         }
-        // The path itself, the one reader, update_prefs, and the account removal (under the lock).
+        // The path itself, the two readers (display + strict), update_prefs, and the account removal (under the lock).
         let allowed = [
             "fn prefs_path(store: &Store, username: &str) -> std::path::PathBuf {",
             "store.meta().join(\"people\").join(format!(\"{username}.json\"))",
             "store.load_json(&prefs_path(store, username))",
+            // The strict reader (round 2): a read error is an Err, never an empty map.
+            "store.try_load_json(&prefs_path(store, username))",
             "let path = prefs_path(store, username);",
             "fs::create_dir_all(store.meta().join(\"people\"))?;",
         ];
