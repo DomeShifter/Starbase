@@ -257,12 +257,12 @@ pub(crate) fn try_prefs(store: &Store, username: &str) -> io::Result<Map<String,
 /// [`try_prefs`], and also an error when the file reads back empty (a save never leaves it so) or
 /// is not a JSON object, after one more try. Never an empty map for a file that has content.
 pub(crate) fn try_prefs_strict(store: &Store, username: &str) -> io::Result<Map<String, Value>> {
-    let path = prefs_path(store, username);
-    let (mut p, mut bytes) = store.try_load_json_with_bytes(&path)?;
-    if empty_read(&path, &bytes) || damaged(&bytes) {
-        (p, bytes) = store.try_load_json_with_bytes(&path)?;
+    let read_only = prefs_path(store, username);
+    let (mut p, mut bytes) = store.try_load_json_with_bytes(&read_only)?;
+    if empty_read(&read_only, &bytes) || damaged(&bytes) {
+        (p, bytes) = store.try_load_json_with_bytes(&read_only)?;
     }
-    if empty_read(&path, &bytes) || damaged(&bytes) {
+    if empty_read(&read_only, &bytes) || damaged(&bytes) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the settings file is empty or damaged"));
     }
     Ok(p)
@@ -1016,6 +1016,8 @@ mod tests {
             "store.load_json(&prefs_path(store, username))",
             // The strict reader (round 2): a read error is an Err, never an empty map.
             "store.try_load_json(&prefs_path(store, username))",
+            // The strict reader for settings (card 142 slice 1): reads only, through the store.
+            "let read_only = prefs_path(store, username);",
             "let path = prefs_path(store, username);",
             "fs::create_dir_all(store.meta().join(\"people\"))?;",
         ];
