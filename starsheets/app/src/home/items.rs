@@ -820,8 +820,11 @@ impl Home {
             o.insert("fold".into(), serde_json::json!(out.fold.word()));
             o.insert("note".into(), serde_json::json!(note));
             o.insert("reason".into(), serde_json::json!(reason));
-            let acts: Vec<_> =
-                sel_rules.iter().filter(|(a, _, _)| !(sel_in_drive && matches!(a, SelAct::Share))).map(|(a, on, _)| serde_json::json!({ "name": a.name(), "enabled": on })).collect();
+            let acts: Vec<_> = sel_rules
+                .iter()
+                .filter(|(a, _, _)| !(sel_in_drive && matches!(a, SelAct::Share)))
+                .map(|(a, on, _)| serde_json::json!({ "name": a.name(), "enabled": on }))
+                .collect();
             o.insert(
                 "selection".into(),
                 if self.selected.is_empty() { serde_json::Value::Null } else { serde_json::json!({ "count": self.selected.len(), "actions": acts }) },

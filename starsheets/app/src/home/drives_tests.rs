@@ -386,3 +386,22 @@ fn kittest_card303_selection_bar_has_no_share_for_a_drive_file() {
     assert!(h.query_by_label("Download").is_some(), "the bar is there");
     assert!(h.query_by_label("Share").is_none(), "no Share at all for a drive file");
 }
+
+#[test]
+fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others() {
+    let mut home = with_drives();
+    let solo = drive("so01", "Solo plans", "owner", 1);
+    home.drive_ask = Some(super::drives::DriveAsk::new(&solo, super::drives::Step::Leave));
+    let ctx = egui::Context::default();
+    home.take_drive_answer(
+        &ctx,
+        super::drives::Step::Leave,
+        409,
+        &serde_json::json!({"error": "Leaving deletes this empty shared drive.", "confirm": "delete"}),
+    );
+    let mut h =
+        egui_kittest::Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(|ui, h: &mut Home| h.drive_ask_ui_for_test(ui.ctx()), home);
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("is empty, so leaving deletes it. This can't be undone here.").is_some(), "plain warning");
+    assert!(h.query_by_label_contains("0 other").is_none(), "never '0 other members'");
+}
