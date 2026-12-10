@@ -89,12 +89,13 @@ with session(browser=b, verify_theme=False) as s:
     click_target(p1, "settings:save")
     check(wait(lambda: entry(server(c1), "scheme") == "dark", 20) is True, "(a) after Save the server has scheme=dark (GET /api/me/settings)", server(c1))
     check(wait(lambda: eng(p1).get("pending") == [], 20) is True, "(a) nothing left waiting to be saved", eng(p1))
-    check((state(p1).get("home") or {}).get("account", {}).get("scheme", {}).get("dark") is True or (state(p1).get("account") or {}).get("scheme", {}).get("dark") is True, "(a) Drive itself shows dark", (state(p1).get("home") or {}).get("account"))
+    sc1 = ((state(p1).get("account") or {}).get("scheme")) or {}
+    check(sc1.get("choice") == "dark" and sc1.get("dark") is True, "(a) Drive itself shows dark", sc1)
     # (b) Docs, same person, other context
     for _ in range(4):
         refocus(p2)
         if wait(lambda: docs_scheme(p2) == "dark", 8): break
-    check(docs_scheme(p2) == "dark", "(b) second context: Docs is dark after focus", docs_scheme(p2)); snap(s, p2, f"c142s3-{b}-docs-dark")
+    check(docs_scheme(p2) == "dark", "(b) second context: Docs is dark after focus", [docs_scheme(p2), eng(p2), p2.evaluate("localStorage.getItem('starbase.scheme')")]); snap(s, p2, f"c142s3-{b}-docs-dark")
     # (d) Sheets
     for _ in range(4):
         refocus(p3)
