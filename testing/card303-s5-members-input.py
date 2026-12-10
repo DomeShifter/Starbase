@@ -82,6 +82,9 @@ def main():
         check(r.status in (200, 201), "seed: a folder in the drive to paste into", r.status)
         r = api("post", f"/api/files?folder=&name={quote(MV)}&as_is=1", data=b"mine")
         check(r.status in (200, 201), "seed: ada's own file to move", r.status)
+        MV2 = s.unique("c303ctl") + ".txt"
+        r = api("post", f"/api/files?folder=&name={quote(MV2)}&as_is=1", data=b"control")
+        check(r.status in (200, 201), "seed: control file for an ordinary folder paste", r.status)
 
         def roles():
             m = api("get", f"/api/drives/{id1}").json().get("members") or []
@@ -186,6 +189,11 @@ def main():
             it = wait(lambda: targets(p).get(f"item:{name}"))
             if not it: return False
             p.mouse.move(it[0], it[1]); p.mouse.click(it[0], it[1], button="right"); time.sleep(1.0); return True
+        # CONTROL: the same Cut + "Paste into folder" into an ordinary My files folder (Archive).
+        if right(MV2) and click(p, "Cut") and right("Archive") and click(p, "Paste into folder"):
+            time.sleep(4)
+            _g = api("get", "/api/files").json()
+            print("CONTROL ordinary-folder paste: file is now in", [x.get("folder") for x in _g.get("files", []) if x.get("name") == MV2], flush=True)
         before = (tree(p).get("counts") or {}).get(f"d:+{id1}")
         print("count before", before, tree(p).get("counts"), flush=True)
         if check(right(MV), "my own file is listed in My files", sorted(k for k in targets(p) if k.startswith("item:"))[:6]) and click(p, "Cut"):
