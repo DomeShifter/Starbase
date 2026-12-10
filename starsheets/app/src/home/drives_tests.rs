@@ -388,6 +388,17 @@ fn kittest_card303_selection_bar_has_no_share_for_a_drive_file() {
 }
 
 #[test]
+fn kittest_card303_selection_state_lists_no_share_for_a_drive_file() {
+    let mut home = with_drives();
+    home.files.push(FileRow { id: "f1".into(), name: "plan.xlsx".into(), folder: "+tp01".into(), role: "owner".into(), ..Default::default() });
+    home.selected = vec![Item::File("f1".into())];
+    let h = main_page(home, View::Drive("tp01".into(), "+tp01".into()));
+    let acts = h.state().head_shown["selection"]["actions"].as_array().expect("the selection actions").clone();
+    assert!(!acts.is_empty(), "the other actions are listed");
+    assert!(acts.iter().all(|a| a["name"] != "share"), "the state the scripts read has no Share either: {acts:?}");
+}
+
+#[test]
 fn kittest_card303_leave_warning_with_no_other_members_does_not_say_zero_others() {
     let mut home = with_drives();
     let solo = drive("so01", "Solo plans", "owner", 1);
