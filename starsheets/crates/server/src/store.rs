@@ -844,7 +844,7 @@ static READ_FAILED: std::sync::Mutex<BTreeSet<PathBuf>> = std::sync::Mutex::new(
 #[cfg(test)]
 thread_local! {
     /// Tests: the next read of this file fails once, as a network share blip does.
-    static FAIL_READ: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static FAIL_READ: std::cell::RefCell<Option<(PathBuf, usize, bool)>> = const { std::cell::RefCell::new(None) };
 }
 
 /// A read of `path` failed since the last whole write: its map is not kept in memory (snap.rs).
@@ -855,14 +855,41 @@ fn read_failed(path: &Path) -> bool {
 /// Tests: the next read of `path` (on this thread) fails once, as a network share blip does.
 #[cfg(test)]
 pub(crate) fn fail_next_read(path: &Path) {
-    FAIL_READ.with(|f| *f.borrow_mut() = Some(path.to_path_buf()));
+    FAIL_READ.with(|f| *f.borrow_mut() = Some((path.to_path_buf(), 0, false)));
+}
+
+/// Tests: on this thread, the first `ok` reads of `path` work and every later one fails (a share
+/// that drops out mid-request), until [`stop_failing_reads`].
+#[cfg(test)]
+pub(crate) fn fail_reads_after(path: &Path, ok: usize) {
+    FAIL_READ.with(|f| *f.borrow_mut() = Some((path.to_path_buf(), ok, true)));
+}
+
+/// Tests: ends [`fail_reads_after`].
+#[cfg(test)]
+pub(crate) fn stop_failing_reads() {
+    FAIL_READ.with(|f| f.borrow_mut().take());
 }
 
 /// `fs::read`, with the test hook above.
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
     #[cfg(test)]
-    if FAIL_READ.with(|f| f.borrow().as_deref() == Some(path)) {
-        FAIL_READ.with(|f| f.borrow_mut().take());
+    let fail = FAIL_READ.with(|f| {
+        let mut f = f.borrow_mut();
+        let Some((at, ok, sticky)) = f.as_mut() else { return false };
+        if at != path {
+            return false;
+        }
+        if *ok > 0 {
+            *ok -= 1;
+            return false;
+        }
+        if !*sticky {
+            f.take();
+        }
+        true
+    });
+    if fail {
         return Err(io::Error::other("injected read failure"));
     }
     fs::read(path)

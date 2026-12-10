@@ -240,8 +240,17 @@ fn prefs_path(store: &Store, username: &str) -> std::path::PathBuf {
     store.meta().join("people").join(format!("{username}.json"))
 }
 
-pub(crate) fn prefs(store: &Store, username: &str) -> Map<String, Value> {
+/// The person's map FOR SHOWING ONLY: a read error gives an empty map. Never let its result
+/// reach a write (card 142 slice 0 review round 2: a blip here once fed the Folders lists that
+/// were then saved); a change reads inside [`update_prefs`], a check that must not guess uses
+/// [`try_prefs`].
+pub(crate) fn prefs_for_display(store: &Store, username: &str) -> Map<String, Value> {
     store.load_json(&prefs_path(store, username))
+}
+
+/// The person's map, or the read error (only "missing" is empty).
+pub(crate) fn try_prefs(store: &Store, username: &str) -> io::Result<Map<String, Value>> {
+    store.try_load_json(&prefs_path(store, username))
 }
 
 /// Person files whose account was removed ([`retire`]): no late save may bring one back.
@@ -282,12 +291,18 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
     // Only "missing" means empty. Any other read error (a network share blip, EIO) stops here,
     // before `change` runs, so the change is never applied to an empty map and saved over the
     // stars and colours (card 142 slice 0 review, blocker 1).
-    let bytes = match fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        Err(e) => return Err(e),
+    let read = || match fs::read(&path) {
+        Ok(b) => Ok(b),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
     };
-    if !bytes.is_empty() && !matches!(serde_json::from_slice::<Value>(&bytes), Ok(Value::Object(_))) {
+    let damaged = |bytes: &[u8]| !bytes.is_empty() && !matches!(serde_json::from_slice::<Value>(bytes), Ok(Value::Object(_)));
+    let mut bytes = read()?;
+    if damaged(&bytes) {
+        // A short read with no error (a share hiccup) looks damaged too: read once more first.
+        bytes = read()?;
+    }
+    if damaged(&bytes) {
         // Damaged (by hand or a disk fault; a save never leaves it so): kept aside, never lost.
         // Each damaged copy gets its own name, so an earlier one is never overwritten.
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
@@ -328,7 +343,7 @@ fn object(p: &Map<String, Value>, key: &str) -> Map<String, Value> {
 
 /// Starred items as "f:<file id>" / "d:<folder id>".
 pub fn starred(store: &Store, user: &User) -> Vec<String> {
-    strings(&prefs(store, &user.username), "starred")
+    strings(&prefs_for_display(store, &user.username), "starred")
 }
 
 pub fn set_star(store: &Store, user: &User, item: &str, on: bool) -> io::Result<()> {
@@ -345,7 +360,7 @@ pub fn set_star(store: &Store, user: &User, item: &str, on: bool) -> io::Result<
 /// The colour scheme `user` picked in Settings > Appearance ("system", "light" or "dark"; card 121).
 /// Saved to the account so every browser they sign in to looks the same.
 pub fn appearance(store: &Store, user: &User) -> Option<String> {
-    prefs(store, &user.username).get("appearance").and_then(Value::as_str).map(str::to_string)
+    prefs_for_display(store, &user.username).get("appearance").and_then(Value::as_str).map(str::to_string)
 }
 
 /// Saves the colour scheme choice. Only the three known words are kept.
@@ -362,7 +377,7 @@ pub fn set_appearance(store: &Store, user: &User, scheme: &str) -> Result<(), St
 /// Folder colours `user` picked (folder id → "#RRGGBB"). Personal, as in Drive: they only change
 /// how the folders look to that person.
 pub fn colours(store: &Store, user: &User) -> Map<String, Value> {
-    prefs(store, &user.username).get("colours").and_then(Value::as_object).cloned().unwrap_or_default()
+    prefs_for_display(store, &user.username).get("colours").and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
 /// Sets (or with "" clears) a folder's colour for `user`. Only "#RRGGBB" is kept.
@@ -381,7 +396,7 @@ pub fn set_colour(store: &Store, user: &User, folder: &str, colour: &str) -> io:
 
 /// When `user` last opened each file (file id → Unix seconds), newest kept to 100.
 pub fn opened(store: &Store, user: &User) -> Map<String, Value> {
-    prefs(store, &user.username).get("opened").and_then(Value::as_object).cloned().unwrap_or_default()
+    prefs_for_display(store, &user.username).get("opened").and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
 pub fn note_opened(store: &Store, user: &User, file: &str) -> io::Result<()> {
@@ -402,7 +417,7 @@ pub fn note_opened(store: &Store, user: &User, file: &str) -> io::Result<()> {
 /// Files where someone mentioned `user` in a comment and they haven't opened it since
 /// (file id -> `{by, at}`): the "mentioned you" marker in the file list.
 pub fn mentions(store: &Store, user: &User) -> Map<String, Value> {
-    prefs(store, &user.username).get("mentions").and_then(Value::as_object).cloned().unwrap_or_default()
+    prefs_for_display(store, &user.username).get("mentions").and_then(Value::as_object).cloned().unwrap_or_default()
 }
 
 /// The most mentions kept per person (oldest dropped first).
@@ -431,7 +446,7 @@ const MAX_EXTERNAL: usize = 2000;
 /// from outside) wins; otherwise only their own files are allowed (`own`: in their own folder
 /// and last changed by them). docs/privacy.md, "External content".
 pub fn external_allowed(store: &Store, user: &User, file: &str, own: bool) -> bool {
-    match prefs(store, &user.username).get("external").and_then(|m| m.get(file)).and_then(Value::as_bool) {
+    match prefs_for_display(store, &user.username).get("external").and_then(|m| m.get(file)).and_then(Value::as_bool) {
         Some(choice) => choice,
         None => own,
     }
@@ -712,12 +727,12 @@ mod tests {
                     note_opened(&s, &ann, &format!("open{i}")).unwrap();
                 });
             });
-            let p = prefs(&s, "ann");
+            let p = prefs_for_display(&s, "ann");
             assert!(strings(&p, "starred").contains(&format!("f:star{i}")), "round {i}: lost update, the star vanished: {p:?}");
             assert_eq!(object(&p, "colours").get(&format!("dir{i}")), Some(&json!("#AA0000")), "round {i}: lost update, the colour vanished: {p:?}");
             assert!(object(&p, "opened").contains_key(&format!("open{i}")), "round {i}: lost update, the recent entry vanished: {p:?}");
         }
-        let p = prefs(&s, "ann");
+        let p = prefs_for_display(&s, "ann");
         assert_eq!((strings(&p, "starred").len(), object(&p, "colours").len()), (50, 50), "every star and colour kept");
         let _ = fs::remove_dir_all(&s.root);
     }

@@ -131,13 +131,13 @@ pub fn choices(store: &Store, user: &User) -> BTreeMap<String, String> {
     if !valid_account_name(store, user) {
         return BTreeMap::new();
     }
-    let prefs = spaces::prefs(store, &user.username);
+    let prefs = spaces::prefs_for_display(store, &user.username);
     prefs.get(KEY).map_or_else(BTreeMap::new, |key| choices_with(store, user, Some(key), &mount_table()))
 }
 
 /// Report the caller's choices and effective paths, including an unavailable saved selection.
 pub fn settings(store: &Store, user: &User) -> Value {
-    let prefs = spaces::prefs(store, &user.username);
+    let prefs = spaces::prefs_for_display(store, &user.username);
     let selected = prefs.get(SELECTION).and_then(|v| serde_json::from_value::<SavedRoots>(v.clone()).ok()).unwrap_or_default();
     let photos = selected.photos.map(|choice| match choice {
         SavedPhotos::Folder(path) => PhotosChoice::Folder(path),
@@ -185,7 +185,11 @@ pub fn configured_roots(store: &Store, user: &User) -> Option<Roots> {
 /// The roots the old single-root form saved (before the lists existed), as it resolved them:
 /// My files may be a mount here. Only the upgrade to lists reads this.
 fn legacy_roots(store: &Store, user: &User) -> Option<Roots> {
-    let prefs = spaces::prefs(store, &user.username);
+    legacy_roots_in(store, user, &spaces::prefs_for_display(store, &user.username))
+}
+
+/// [`legacy_roots`] from a map already read (the locked one, for a write).
+fn legacy_roots_in(store: &Store, user: &User, prefs: &Map<String, Value>) -> Option<Roots> {
     let selection = prefs.get(SELECTION)?;
     let choices = prefs.get(KEY).map_or_else(BTreeMap::new, |key| choices_with(store, user, Some(key), &mount_table()));
     Some(resolve_saved(store, user, selection, &choices))
@@ -282,21 +286,29 @@ pub fn face_model(store: &Store, user: Option<&User>, model: &str) -> String {
 /// What `face_model` used before accounts listed several folders: unchanged, so faces already
 /// stored under it stay findable (it is saved as the account's scope on the first list change).
 fn legacy_face_scope(store: &Store, user: &User) -> Option<String> {
+    legacy_face_scope_in(store, user, &spaces::prefs_for_display(store, &user.username))
+}
+
+/// [`legacy_face_scope`] from a map already read (the locked one, for a write).
+fn legacy_face_scope_in(store: &Store, user: &User, prefs: &Map<String, Value>) -> Option<String> {
     use sha2::{Digest as _, Sha256};
 
     // From the stored selection, whether or not its mount is up right now: the scope must not change when a mount is down.
-    let (_, root) = stored_roots(store, user)?;
-    let prefs = spaces::prefs(store, &user.username);
+    let (_, root) = stored_roots_in(store, user, prefs)?;
     let Some(key) = prefs.get(KEY).and_then(Value::as_str).filter(|key| valid_key(key)) else { return Some("unavailable".into()) };
     Some(hex::encode(Sha256::digest(format!("{key}\0{}\0{root}", user.username))))
 }
 
 /// The My Files and Photos paths of the saved single-root selection, available or not.
 fn stored_roots(store: &Store, user: &User) -> Option<(String, String)> {
+    stored_roots_in(store, user, &spaces::prefs_for_display(store, &user.username))
+}
+
+/// [`stored_roots`] from a map already read (the locked one, for a write).
+fn stored_roots_in(store: &Store, user: &User, prefs: &Map<String, Value>) -> Option<(String, String)> {
     if !store.spaces || !valid_account_name(store, user) {
         return None;
     }
-    let prefs = spaces::prefs(store, &user.username);
     let saved = serde_json::from_value::<SavedRoots>(prefs.get(SELECTION)?.clone()).ok()?;
     let files = saved.my_files.as_ref().map_or_else(|| user.username.clone(), |a| a.path.clone());
     let photos = match &saved.photos {
@@ -334,7 +346,8 @@ fn set_in(
     table: &MountTable,
     prefs: &mut Map<String, Value>,
 ) -> io::Result<Roots> {
-    let first_scope = saved_paths(store, user).is_none().then(|| legacy_face_scope(store, user));
+    // Everything written back comes from the locked `prefs`, never a fresh lossy read (review round 2).
+    let first_scope = saved_paths_in(user, prefs).is_none().then(|| legacy_face_scope_in(store, user, prefs));
     let choices = choices_with(store, user, prefs.get(KEY), table);
     let assigned = |id: &str| -> io::Result<Assignment> {
         choices
@@ -361,7 +374,7 @@ fn set_in(
         }
         prefs.insert(SELECTION.to_string(), json!(saved));
     }
-    if let Some(mut list) = saved_paths(store, user) {
+    if let Some(mut list) = saved_paths_in(user, prefs) {
         // The older single-folder form replaces the lists with one folder each.
         let one = |root: &Root, old: &[LibraryPath]| match root {
             Root::Available(path) => {
@@ -535,7 +548,11 @@ fn upgrade(user: &User, mut saved: SavedPaths) -> (SavedPaths, Vec<String>) {
 
 /// The stored lists, upgraded, and whether they were stored as version 2 already.
 fn stored_paths(store: &Store, user: &User) -> Option<(SavedPaths, Vec<String>, bool)> {
-    let prefs = spaces::prefs(store, &user.username);
+    stored_paths_in(user, &spaces::prefs_for_display(store, &user.username))
+}
+
+/// [`stored_paths`] from a map already read (the locked one, for a write).
+fn stored_paths_in(user: &User, prefs: &Map<String, Value>) -> Option<(SavedPaths, Vec<String>, bool)> {
     // A damaged list fails closed (nothing listed), never back to everything.
     prefs.get(PATHS).map(|v| {
         let saved: SavedPaths = serde_json::from_value(v.clone()).unwrap_or_default();
@@ -549,9 +566,15 @@ fn saved_paths(store: &Store, user: &User) -> Option<SavedPaths> {
     stored_paths(store, user).map(|(saved, _, _)| saved)
 }
 
+fn saved_paths_in(user: &User, prefs: &Map<String, Value>) -> Option<SavedPaths> {
+    stored_paths_in(user, prefs).map(|(saved, _, _)| saved)
+}
+
 /// The lists in force: the stored ones, or (never saved) the ones the old single-root settings imply.
 fn current_paths(store: &Store, user: &User, table: &MountTable) -> SavedPaths {
-    saved_paths(store, user).unwrap_or_else(|| upgrade(user, legacy_paths(store, user, table)).0)
+    let prefs = spaces::prefs_for_display(store, &user.username);
+    let _ = table;
+    saved_paths_in(user, &prefs).unwrap_or_else(|| upgrade(user, legacy_paths(store, user, &prefs)).0)
 }
 
 /// A folder the account can already reach: its own part of the store, or a mount the
@@ -563,7 +586,7 @@ fn reachable(store: &Store, user: &User, path: &str, choices: &BTreeMap<String, 
 }
 
 fn paths_with(store: &Store, user: &User, kind: Kind, saved: &SavedPaths, table: &MountTable) -> Vec<(LibraryPath, Root)> {
-    let prefs = spaces::prefs(store, &user.username);
+    let prefs = spaces::prefs_for_display(store, &user.username);
     let choices = choices_with(store, user, prefs.get(KEY), table);
     saved
         .get(kind)
@@ -603,12 +626,12 @@ pub fn photos_mode(store: &Store, user: &User) -> PhotosMode {
 
 /// The version-1 lists an account that never saved any had: one folder per list, from the old
 /// single-root settings.
-fn legacy_paths(store: &Store, user: &User, _table: &MountTable) -> SavedPaths {
-    let legacy = legacy_roots(store, user)
+fn legacy_paths(store: &Store, user: &User, prefs: &Map<String, Value>) -> SavedPaths {
+    let legacy = legacy_roots_in(store, user, prefs)
         .unwrap_or(Roots { my_files: Root::Available(user.username.clone()), photos: Root::Available(user.username.clone()) });
     let one = |kind: Kind| {
         let root = if kind == Kind::Drive { &legacy.my_files } else { &legacy.photos };
-        let path = match (root, stored_roots(store, user)) {
+        let path = match (root, stored_roots_in(store, user, prefs)) {
             (Root::Available(path), _) => path.clone(),
             (_, Some((files, photos))) => {
                 if kind == Kind::Drive {
@@ -621,15 +644,15 @@ fn legacy_paths(store: &Store, user: &User, _table: &MountTable) -> SavedPaths {
         };
         vec![LibraryPath { id: "main".into(), path, label: String::new() }]
     };
-    SavedPaths { drive: one(Kind::Drive), photos: one(Kind::Photos), face_scope: legacy_face_scope(store, user), ..SavedPaths::default() }
+    SavedPaths { drive: one(Kind::Drive), photos: one(Kind::Photos), face_scope: legacy_face_scope_in(store, user, prefs), ..SavedPaths::default() }
 }
 
 /// The lists to write on a change, upgraded; logs (once, on the write that upgrades them) each
 /// Drive entry dropped because My files holds it (A12).
-fn materialise(store: &Store, user: &User, table: &MountTable) -> SavedPaths {
-    let (saved, dropped) = match stored_paths(store, user) {
+fn materialise(store: &Store, user: &User, prefs: &Map<String, Value>) -> SavedPaths {
+    let (saved, dropped) = match stored_paths_in(user, prefs) {
         Some((saved, dropped, current)) => (saved, if current { Vec::new() } else { dropped }),
-        None => upgrade(user, legacy_paths(store, user, table)),
+        None => upgrade(user, legacy_paths(store, user, prefs)),
     };
     for path in dropped {
         eprintln!("Folders: {}: Drive entry {path:?} dropped, it is inside My files.", user.username);
@@ -696,9 +719,9 @@ fn check_path(
     path: &str,
     remove_inside: bool,
     table: &MountTable,
+    prefs: &Map<String, Value>,
 ) -> io::Result<(String, Vec<String>)> {
     let path = path.strip_prefix('/').unwrap_or(path).trim_end_matches('/').to_string();
-    let prefs = spaces::prefs(store, &user.username);
     let choices = choices_with(store, user, prefs.get(KEY), table);
     let anywhere = || invalid("Choose an existing folder in your own space or in a mount assigned to you.");
     if !is_relative(&path) || !safe_folder(store, &path) {
@@ -735,18 +758,27 @@ fn check_path(
 }
 
 /// Read, edit and write the account's lists in one go (stored as version 2 from then on).
-fn change<T>(store: &Store, user: &User, table: &MountTable, edit: impl FnOnce(&mut SavedPaths) -> io::Result<T>) -> io::Result<T> {
+fn change<T>(
+    store: &Store,
+    user: &User,
+    table: &MountTable,
+    edit: impl FnOnce(&mut SavedPaths, &Map<String, Value>) -> io::Result<T>,
+) -> io::Result<T> {
+    let _ = table;
     check_account(store, user)?;
-    let mut saved = materialise(store, user, table);
-    let done = edit(&mut saved)?;
-    saved.version = VERSION;
-    spaces::update_prefs(store, &user.username, |prefs| {
+    // The lists are read from the locked map, inside the one read-change-write (card 142 slice 0
+    // review round 2): before, they came from a lossy read outside the lock, so a read error
+    // gave the default lists, which were then saved over the person's real ones.
+    spaces::try_update_prefs(store, &user.username, |prefs| {
+        let mut saved = materialise(store, user, prefs);
+        let done = edit(&mut saved, prefs)?;
+        saved.version = VERSION;
         if !prefs.get(KEY).and_then(Value::as_str).is_some_and(valid_key) {
             prefs.insert(KEY.to_string(), json!(store::random_hex(16)));
         }
         prefs.insert(PATHS.to_string(), json!(saved));
-    })?;
-    Ok(done)
+        Ok(done)
+    })
 }
 
 /// A folder the Drive renamed or moved (card 275): every account's Photos picks at or inside
@@ -783,8 +815,9 @@ pub(crate) fn folder_moved(store: &Store, from: &str, to: &str) {
 pub fn check_only(store: &Store, user: &User, kind: Kind, skip: Option<&str>, path: &str) -> io::Result<()> {
     check_account(store, user)?;
     let table = mount_table();
-    let mut saved = materialise(store, user, &table);
-    check_path(store, user, kind, saved.list(kind), skip, path, false, &table).map(|_| ())
+    let prefs = spaces::try_prefs(store, &user.username)?;
+    let saved = materialise(store, user, &prefs);
+    check_path(store, user, kind, saved.list(kind), skip, path, false, &table, &prefs).map(|_| ())
 }
 
 /// The result of an add or change: the entry, and the entries it replaced with their old
@@ -827,9 +860,9 @@ pub fn add_path_with_options(store: &Store, user: &User, kind: Kind, add: Add) -
 
 fn add_path_full(store: &Store, user: &User, kind: Kind, add: Add, table: &MountTable) -> io::Result<Changed> {
     let label = clean_label(add.label)?;
-    change(store, user, table, |saved| {
+    change(store, user, table, |saved, prefs| {
         let list = saved.list(kind);
-        let (path, inside) = check_path(store, user, kind, list, None, add.path, add.remove_inside, table)?;
+        let (path, inside) = check_path(store, user, kind, list, None, add.path, add.remove_inside, table, prefs)?;
         if list.len() - inside.len() >= MAX_PATHS {
             return Err(invalid("That is too many folders."));
         }
@@ -861,12 +894,12 @@ pub fn update_path_with_options(
 ) -> io::Result<Changed> {
     let table = mount_table();
     let label = label.map(clean_label).transpose()?;
-    change(store, user, &table, |saved| {
+    change(store, user, &table, |saved, prefs| {
         let list = saved.list(kind);
         list.iter().position(|entry| entry.id == id).ok_or_else(not_found)?;
         let mut removed = Vec::new();
         if let Some(path) = path {
-            let (path, inside) = check_path(store, user, kind, list, Some(id), path, remove_inside, &table)?;
+            let (path, inside) = check_path(store, user, kind, list, Some(id), path, remove_inside, &table, prefs)?;
             removed = take_inside(list, &inside);
             let at = list.iter().position(|entry| entry.id == id).ok_or_else(not_found)?;
             list[at].path = path;
@@ -881,7 +914,7 @@ pub fn update_path_with_options(
 
 /// Take a folder out of the list. Nothing on disk or in the index changes.
 pub fn remove_path(store: &Store, user: &User, kind: Kind, id: &str) -> io::Result<LibraryPath> {
-    change(store, user, &mount_table(), |saved| {
+    change(store, user, &mount_table(), |saved, _| {
         let list = saved.list(kind);
         let at = list.iter().position(|entry| entry.id == id).ok_or_else(not_found)?;
         Ok(list.remove(at))
@@ -890,7 +923,7 @@ pub fn remove_path(store: &Store, user: &User, kind: Kind, id: &str) -> io::Resu
 
 /// Photos: look for pictures in all of My files, or only in the "only these folders" list.
 pub fn set_photos_mode(store: &Store, user: &User, mode: PhotosMode) -> io::Result<PhotosMode> {
-    change(store, user, &mount_table(), |saved| {
+    change(store, user, &mount_table(), |saved, _| {
         saved.photos_mode = mode;
         Ok(mode)
     })
@@ -1175,7 +1208,10 @@ fn server_path(path: &str) -> bool {
 
 /// Mount key -> account name, for every account that has a key.
 fn key_owners(store: &Store) -> BTreeMap<String, String> {
-    auth::users(store).into_iter().filter_map(|u| Some((spaces::prefs(store, &u.username).get(KEY)?.as_str()?.to_string(), u.username))).collect()
+    auth::users(store)
+        .into_iter()
+        .filter_map(|u| Some((spaces::prefs_for_display(store, &u.username).get(KEY)?.as_str()?.to_string(), u.username)))
+        .collect()
 }
 
 fn given_paths(store: &Store) -> BTreeMap<String, Vec<String>> {
@@ -1317,7 +1353,10 @@ fn give_with(store: &Store, path: &str, access: &str, by: &str, to: Option<&str>
 pub fn take_folder(store: &Store, path: &str, from: Option<&str>) -> io::Result<()> {
     let file = store.meta().join("mounts.json");
     let mut grants = store.load_json(&file);
-    let key = from.map(|name| spaces::prefs(store, name).get(KEY).and_then(Value::as_str).unwrap_or("").to_string());
+    let key = match from {
+        Some(name) => Some(spaces::try_prefs(store, name)?.get(KEY).and_then(Value::as_str).unwrap_or("").to_string()),
+        None => None,
+    };
     let mut found = false;
     for (_, entries) in grants.iter_mut().filter(|(k, _)| key.as_ref().is_none_or(|key| key == *k)) {
         let Some(entries) = entries.as_object_mut() else { continue };
@@ -1371,7 +1410,7 @@ fn set_access(store: &Store, path: &str, account: &str, view: bool) -> io::Resul
 
 /// The one-time notes for this account ("<name>" folders given to it), and clearing them.
 pub fn notices(store: &Store, username: &str) -> Vec<String> {
-    spaces::prefs(store, username)
+    spaces::prefs_for_display(store, username)
         .get(NOTICE)
         .and_then(Value::as_array)
         .into_iter()
@@ -1498,7 +1537,7 @@ mod tests {
         let f = Fixture::new();
         assert_eq!(roots(&f.store, &f.ann), Roots { my_files: Root::Available("ann".into()), photos: Root::Available("ann".into()) });
         assert!(choices(&f.store, &f.ann).is_empty());
-        assert!(spaces::prefs(&f.store, "ann").get(KEY).is_none());
+        assert!(spaces::prefs_for_display(&f.store, "ann").get(KEY).is_none());
     }
 
     #[test]
@@ -1539,7 +1578,7 @@ mod tests {
             ("ann/starbase-mounts/Nested", "/sources/nested"),
             ("ann/starbase-mounts/Nested/Child", "/sources/bob"),
         ]);
-        let prefs = spaces::prefs(&f.store, "ann");
+        let prefs = spaces::prefs_for_display(&f.store, "ann");
         // Card 116 step 3: a folder in another account's space, or one also given to someone else,
         // is fine once it is given to this account (one folder can go to several accounts).
         assert_eq!(
@@ -1550,7 +1589,7 @@ mod tests {
                 ("wrong-account".into(), "bob/starbase-mounts/BobFiles".into()),
             ])
         );
-        assert!(spaces::prefs(&f.store, "ann").get(SELECTION).is_none());
+        assert!(spaces::prefs_for_display(&f.store, "ann").get(SELECTION).is_none());
     }
 
     #[test]
@@ -1566,7 +1605,7 @@ mod tests {
         let inside = Some(PhotosChoice::Folder("starbase-mounts/Media/Images/Avatars".into()));
         let roots = set_with(&f.store, &f.ann, None, inside, &table).unwrap();
         assert_eq!(roots.photos, Root::Available("ann/starbase-mounts/Media/Images/Avatars".into()));
-        let choices = choices_with(&f.store, &f.ann, spaces::prefs(&f.store, "ann").get(KEY), &table);
+        let choices = choices_with(&f.store, &f.ann, spaces::prefs_for_display(&f.store, "ann").get(KEY), &table);
         assert!(reachable(&f.store, &f.ann, "ann/starbase-mounts/Media/Images/Avatars", &choices));
         assert!(photo_allows(Some(std::slice::from_ref(&roots.photos)), "ann/starbase-mounts/Media/Images/Avatars/me.jpg"));
         // An unassigned folder under starbase-mounts, or another account's: refused.
@@ -1601,16 +1640,16 @@ mod tests {
             set_with(&f.store, &f.ann, Some("files"), Some(PhotosChoice::Folder("Family".into())), &table).unwrap(),
             Roots { my_files: my_files.clone(), photos: Root::Available("ann/starbase-mounts/Files/Family".into()) }
         );
-        let before = spaces::prefs(&f.store, "ann");
+        let before = spaces::prefs_for_display(&f.store, "ann");
         for path in ["../Separate Photos", "/bob/Family", "Link", "Missing"] {
             assert!(set_with(&f.store, &f.ann, Some("files"), Some(PhotosChoice::Folder(path.into())), &table).is_err(), "{path}");
-            assert_eq!(spaces::prefs(&f.store, "ann"), before);
+            assert_eq!(spaces::prefs_for_display(&f.store, "ann"), before);
         }
         let separate = Some(PhotosChoice::Mount("photos".into()));
         let expected = Roots { my_files, photos: Root::Available("ann/starbase-mounts/Separate Photos".into()) };
         assert_eq!(set_with(&f.store, &f.ann, Some("files"), separate, &table).unwrap(), expected);
 
-        let prefs = spaces::prefs(&f.store, "ann");
+        let prefs = spaces::prefs_for_display(&f.store, "ann");
         let selected = &prefs[SELECTION];
         let available = choices_with(&f.store, &f.ann, prefs.get(KEY), &table);
         assert_eq!(resolve_saved(&f.store, &f.ann, selected, &available), expected);
@@ -1637,7 +1676,7 @@ mod tests {
         auth::remove(&f.store, "bob").unwrap();
         spaces::retire(&f.store, "bob").unwrap();
         let bob = auth::add_hashed(&f.store, "bob", "New Bob", String::new()).unwrap();
-        let key = spaces::prefs(&f.store, "bob").remove(KEY);
+        let key = spaces::prefs_for_display(&f.store, "bob").remove(KEY);
         assert!(key.is_none());
         assert!(choices_with(&f.store, &bob, key.as_ref(), &f.table(&[("bob/starbase-mounts/Files", "/private")])).is_empty());
     }
@@ -1733,7 +1772,7 @@ mod tests {
         assert!(library_paths(&f.store, &f.ann, Kind::Photos).unwrap().is_empty());
         assert!(library_paths(&f.store, &f.ann, Kind::Drive).unwrap().is_empty());
         assert_eq!(photos_mode(&f.store, &f.ann), PhotosMode::All);
-        assert!(spaces::prefs(&f.store, "ann").get(PATHS).is_none());
+        assert!(spaces::prefs_for_display(&f.store, "ann").get(PATHS).is_none());
         assert_eq!(photo_scope(&f.store, &f.ann), None);
         // A saved single Photos folder (old form) becomes "only these folders".
         set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Library".into())), &MountTable::new()).unwrap();
@@ -1745,7 +1784,7 @@ mod tests {
         let photos: Vec<_> = library_paths(&f.store, &f.ann, Kind::PhotosOnly).unwrap().into_iter().map(|(e, _)| e.path).collect();
         assert_eq!(photos, ["ann/Library", "ann/Other"]);
         assert!(library_paths(&f.store, &f.ann, Kind::Drive).unwrap().is_empty(), "My files is never a Drive entry");
-        assert_eq!(spaces::prefs(&f.store, "ann")[PATHS]["version"], json!(2));
+        assert_eq!(spaces::prefs_for_display(&f.store, "ann")[PATHS]["version"], json!(2));
         // The face scope is the one used before the lists existed, and did not change.
         assert_eq!(face_model(&f.store, Some(&f.ann), "m"), scope_before);
         assert!(photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Other/x.jpg"));
@@ -1775,7 +1814,7 @@ mod tests {
         let key = account_key(&f.store, &f.ann).unwrap();
         f.provision(json!({ (key.as_str()): {"other": mount} }));
         let table = f.table(&[(mount, "/srv/other")]);
-        let mut prefs = spaces::prefs(&f.store, "ann");
+        let mut prefs = spaces::prefs_for_display(&f.store, "ann");
         prefs.insert(
             PATHS.into(),
             json!({"drive": [entry("main", "ann", ""), entry("d1", mount, "Other Files")], "photos": [entry("main", "ann", "")], "face_scope": "k"}),
@@ -1787,12 +1826,12 @@ mod tests {
         assert_eq!(roots(&f.store, &f.ann).my_files, Root::Available("ann".into()));
         assert_eq!(paths(&f, &f.ann, Kind::Drive, &table), [("d1".into(), "Other Files".into(), true)], "the added mount stays");
         // Writing the upgrade (any change) keeps both.
-        let _ = materialise(&f.store, &f.ann, &table);
+        let _ = materialise(&f.store, &f.ann, &spaces::prefs_for_display(&f.store, "ann"));
         assert_eq!(configured_roots(&f.store, &f.ann).unwrap().my_files, Root::Available("ann".into()));
 
         // A legacy single-root account whose My files was a mount: the mount becomes an added
         // Drive folder (not lost) and My files is the own space.
-        let mut prefs = spaces::prefs(&f.store, "bob");
+        let mut prefs = spaces::prefs_for_display(&f.store, "bob");
         let bob_mount = "bob/starbase-mounts/Media";
         f.directory(bob_mount);
         let bob_key = account_key(&f.store, &f.bob).unwrap();
@@ -1817,7 +1856,7 @@ mod tests {
         f.provision(json!({ (key.as_str()): {"media": mount} }));
         let table = f.table(&[(mount, "/srv/media")]);
         let save = |user: &str, lists: Value| {
-            let mut prefs = spaces::prefs(&f.store, user);
+            let mut prefs = spaces::prefs_for_display(&f.store, user);
             prefs.insert(PATHS.into(), lists);
             spaces::replace_prefs(&f.store, user, &prefs).unwrap();
         };
@@ -1857,9 +1896,9 @@ mod tests {
         assert_eq!(paths(&f, &f.ann, Kind::Photos, &table), [("p1".into(), String::new(), true)], "mount stays added, order kept");
         assert!(paths(&f, &f.ann, Kind::Drive, &table).is_empty());
         // Reading changed nothing; the first write stores version 2 and keeps the face scope.
-        assert!(spaces::prefs(&f.store, "ann")[PATHS].get("version").is_none());
+        assert!(spaces::prefs_for_display(&f.store, "ann")[PATHS].get("version").is_none());
         set_photos_mode(&f.store, &f.ann, PhotosMode::Only).unwrap();
-        let stored = spaces::prefs(&f.store, "ann")[PATHS].clone();
+        let stored = spaces::prefs_for_display(&f.store, "ann")[PATHS].clone();
         assert_eq!((stored["version"].clone(), stored["face_scope"].clone()), (json!(2), json!("keep")));
         assert_eq!(stored["photos_only"].as_array().map(Vec::len), Some(3));
         assert_eq!(face_model(&f.store, Some(&f.ann), "m"), "m:keep");
@@ -1868,7 +1907,7 @@ mod tests {
         assert_eq!(photos_mode(&f.store, &f.ann), PhotosMode::Only);
         assert!(!photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "ann/Pics/a.jpg"));
         // Bob was never touched.
-        assert_eq!(spaces::prefs(&f.store, "bob")[PATHS], bob_lists);
+        assert_eq!(spaces::prefs_for_display(&f.store, "bob")[PATHS], bob_lists);
     }
 
     #[test]
@@ -1935,7 +1974,7 @@ mod tests {
         assert!(refusal(&e).is_none() && e.kind() == io::ErrorKind::InvalidInput, "{e}");
         assert!(add_path_with(&f.store, &boss, Kind::Drive, &format!("{mount}/../../../bob/Secret"), "", &table).is_err());
         // Bob's lists were never written.
-        assert!(spaces::prefs(&f.store, "bob").get(PATHS).is_none());
+        assert!(spaces::prefs_for_display(&f.store, "bob").get(PATHS).is_none());
     }
 
     #[test]
@@ -1957,6 +1996,60 @@ mod tests {
         assert_eq!(library_paths(&f.store, &f.ann, Kind::PhotosOnly).unwrap().len(), MAX_PATHS);
     }
 
+    /// Ann's lists (Photos picks A and B, "only these folders", a face scope from the old form),
+    /// and the path of her settings file.
+    fn lists_with_a_face_scope(f: &Fixture) -> std::path::PathBuf {
+        for d in ["ann/A", "ann/B", "ann/C"] {
+            f.directory(d);
+        }
+        set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("A".into())), &MountTable::new()).unwrap();
+        let mut prefs = spaces::prefs_for_display(&f.store, "ann");
+        prefs.remove(PATHS);
+        spaces::replace_prefs(&f.store, "ann", &prefs).unwrap();
+        add(&f, &f.ann, Kind::PhotosOnly, "ann/B").unwrap();
+        let lists = &spaces::prefs_for_display(&f.store, "ann")[PATHS];
+        assert!(lists["face_scope"].is_string(), "set-up: a face scope is saved");
+        assert_eq!(lists["photos_only"].as_array().map(Vec::len), Some(2), "set-up: two Photos picks");
+        f.store.meta().join("people").join("ann.json")
+    }
+
+    /// Review round 2 blocker: a read error while adding a Photos folder saves nothing. Before,
+    /// the lists came from a lossy read outside the lock, so the default lists replaced hers.
+    #[test]
+    fn a_read_error_while_adding_a_photos_folder_keeps_the_lists() {
+        let f = Fixture::new();
+        let file = lists_with_a_face_scope(&f);
+        let was = fs::read(&file).unwrap();
+        let lists = spaces::prefs_for_display(&f.store, "ann")[PATHS].clone();
+        crate::store::fail_next_read(&file);
+        let added = add_path_with(&f.store, &f.ann, Kind::PhotosOnly, "ann/C", "", &MountTable::new());
+        crate::store::stop_failing_reads();
+        assert_eq!(fs::read(&file).unwrap(), was, "a read error while adding a Photos folder leaves the file untouched");
+        assert!(added.is_err(), "a read error while adding a Photos folder is an error");
+        assert_eq!(spaces::prefs_for_display(&f.store, "ann")[PATHS], lists, "picks, mode and face scope are intact");
+        add(&f, &f.ann, Kind::PhotosOnly, "ann/C").unwrap();
+        let now = &spaces::prefs_for_display(&f.store, "ann")[PATHS];
+        assert_eq!(now["photos_only"].as_array().map(Vec::len), Some(3), "the next add keeps both picks");
+        assert_eq!(now["face_scope"], lists["face_scope"], "and the face scope");
+    }
+
+    /// The same for the single-root form (set_in): reads after the locked one fail, and the face
+    /// scope and the picks' names are still what the file held.
+    #[test]
+    fn a_read_error_while_setting_the_old_form_keeps_the_face_scope() {
+        let f = Fixture::new();
+        let file = lists_with_a_face_scope(&f);
+        let scope = spaces::prefs_for_display(&f.store, "ann")[PATHS]["face_scope"].clone();
+        crate::store::fail_reads_after(&file, 1);
+        let set = set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("C".into())), &MountTable::new());
+        crate::store::stop_failing_reads();
+        let lists = &spaces::prefs_for_display(&f.store, "ann")[PATHS];
+        assert_eq!(lists["face_scope"], scope, "a read error while setting Photos keeps the face scope (named faces stay found)");
+        if set.is_ok() {
+            assert_eq!(lists["photos"][0]["path"], json!("ann/C"), "the setting saved is the one asked for");
+        }
+    }
+
     #[test]
     fn face_scope_ignores_which_paths_are_listed() {
         let f = Fixture::new();
@@ -1964,7 +2057,7 @@ mod tests {
         f.directory("ann/B");
         set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("A".into())), &MountTable::new()).unwrap();
         // An account saved before lists existed: a selection and no list.
-        let mut prefs = spaces::prefs(&f.store, "ann");
+        let mut prefs = spaces::prefs_for_display(&f.store, "ann");
         prefs.remove(PATHS);
         spaces::replace_prefs(&f.store, "ann", &prefs).unwrap();
         let first = face_model(&f.store, Some(&f.ann), "m");
@@ -2092,7 +2185,7 @@ mod tests {
         let ann_key = account_key(&f.store, &f.ann).unwrap();
         set_with(&f.store, &f.ann, None, Some(PhotosChoice::Folder("Lib".into())), &MountTable::new()).unwrap();
         // Undo the list the PUT wrote, to model an account saved before lists existed.
-        let mut prefs = spaces::prefs(&f.store, "ann");
+        let mut prefs = spaces::prefs_for_display(&f.store, "ann");
         prefs.remove(PATHS);
         spaces::replace_prefs(&f.store, "ann", &prefs).unwrap();
         let before = face_model(&f.store, Some(&f.ann), "m");
@@ -2125,7 +2218,7 @@ mod tests {
         assert_eq!(photo_scope(&f.store, &f.ann), None);
         // A first change (it writes the lists) that leaves Photos on all of My files.
         set_photos_mode(&f.store, &f.ann, PhotosMode::All).unwrap();
-        assert!(spaces::prefs(&f.store, "ann").get(PATHS).is_some());
+        assert!(spaces::prefs_for_display(&f.store, "ann").get(PATHS).is_some());
         // None: pictures other people shared with ann (outside ann/) are still covered.
         assert_eq!(photo_scope(&f.store, &f.ann), None);
         assert!(photo_allows(photo_scope(&f.store, &f.ann).as_deref(), "bob/Shared/x.jpg"));
@@ -2157,7 +2250,7 @@ mod tests {
         ]
         .concat();
         let table = parse_mount_table(info.as_bytes());
-        let mine = choices_with(&f.store, &f.ann, spaces::prefs(&f.store, "ann").get(KEY), &table);
+        let mine = choices_with(&f.store, &f.ann, spaces::prefs_for_display(&f.store, "ann").get(KEY), &table);
         assert_eq!(mine.len(), 2, "both extra folders found: {mine:?}");
         set_photos_mode(&f.store, &f.ann, PhotosMode::Only).unwrap();
         add_path_with(&f.store, &f.ann, Kind::PhotosOnly, "ann/Photos", "", &table).unwrap();
