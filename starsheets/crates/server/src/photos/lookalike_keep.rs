@@ -68,6 +68,9 @@ fn find(user: &str, stamp: &str) -> Option<GroupSnap> {
     s.get(user)?.iter().rev().find_map(|a| a.get(stamp).cloned())
 }
 
+/// The `others` that may go and the ones dropped, or a 409 that bins nothing.
+pub type Verified = Result<(Vec<String>, Vec<Value>), Response<Body>>;
+
 pub const CHANGED: &str = "This group changed; it was looked at again.";
 
 fn changed() -> Response<Body> {
@@ -77,7 +80,7 @@ fn changed() -> Response<Body> {
 /// Keep-time check (spec §4). `None`: the body has no `lookalike` stamp (the old app). Else the
 /// `others` that may go and the ones dropped (`skipped`), or a 409 that bins nothing. `now(path)`
 /// = the file's current (size, mtime_ns) from the index.
-pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64)>) -> Option<Result<(Vec<String>, Vec<Value>), Response<Body>>> {
+pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64)>) -> Option<Verified> {
     let l = v.get("lookalike")?;
     let (Some(key), Some(st)) = (l["key"].as_str(), l["stamp"].as_str()) else { return Some(Err(changed())) };
     let Some(g) = find(user, st).filter(|g| g.key == key && stamp(user, g) == st) else { return Some(Err(changed())) };
