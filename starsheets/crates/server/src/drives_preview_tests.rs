@@ -114,6 +114,8 @@ async fn preview_covers_a_server_folder_given_to_you() {
     crate::mounts::give_folder(&app.store, root, "change", "boss", Some("ada")).unwrap();
     crate::mounts::give_folder(&app.store, root, "change", "boss", Some("ann")).unwrap();
     let fid = app.store.give_id(&format!("{sub}/Note.txt"));
+    // Ada opens the folder once so it has an id (a share needs one); ann never opens it.
+    assert_eq!(get(&app, &ip, &format!("/api/files?folder={}", enc(&sub)), &ada).await.status, 200);
     let shared = post(&app, &ip, &format!("/api/folders/sharing?path={}", enc(&sub)), &ada, json!({"people": {"dan": "view"}})).await;
     assert_eq!(shared.status, 200, "{}", shared.json);
 
