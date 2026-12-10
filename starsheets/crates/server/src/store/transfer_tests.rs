@@ -502,7 +502,7 @@ fn a_cross_disk_move_into_a_drive_is_one_line_when_it_lands() {
     fs::create_dir_all(dir.join("+abc127")).unwrap();
     fs::write(dir.join("A/clip.mp4"), vec![7u8; 1000]).unwrap();
     let fid = id_of(&store, "A/clip.mp4");
-    let (_, id) = begin(&store, &format!("files/{fid}/move?folder=%2Babc127&who=ann"));
+    let (_, id) = begin(&store, &format!("files/{fid}/move?folder=+abc127&who=ann"));
     let v = wait(&store, &id);
     assert_eq!(v["state"], "done", "{v}");
     let lines = crate::drive_activity::read(&store, "abc127");

@@ -254,7 +254,7 @@ fn a_wrong_clock_never_empties_the_feed_and_a_stray_tmp_goes() {
     let dir = store.meta().join("drive-activity");
     std::fs::write(dir.join(format!("{id}.jsonl.tmp")), "{}\n").unwrap();
     std::fs::write(dir.join("abc125.jsonl.tmp"), "{}\n").unwrap();
-    assert_eq!(drive_activity::purge_orphans(&store, &|_| false), 2, "the orphan feed and its tmp");
+    assert_eq!(drive_activity::purge_orphans(&store, &|_| false), 3, "the orphan feed and both tmps");
     drive_activity::note_at(&store, "abc126", now, json!({"by": "ann", "kind": "left"}));
     std::fs::write(dir.join("abc126.jsonl.tmp"), "{}\n").unwrap();
     drive_activity::remove(&store, "abc126");
