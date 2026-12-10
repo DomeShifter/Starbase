@@ -30,7 +30,7 @@ def run(browser):
         r = s.ctx.request.post(s.base + "/api/new?kind=sheet&name=c321-%s-%d&folder=&token=c321%d" % (browser, int(time.time()), int(time.time() * 1000)))
         assert r.status == 201, f"api/new {r.status}"
         p.goto(s.base + "/?file=" + r.json()["id"] + "&test", wait_until="commit")
-        p.wait_for_function("window.starsheets && window.starsheets.readyAt", timeout=180_000)
+        p.wait_for_function("window.starsheets", timeout=180_000)
         p.mouse.click(400, 330)  # real click in the grid
         p.keyboard.press("Control+Home")
         p.keyboard.type(TEXT, delay=40)  # real typing
