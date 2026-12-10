@@ -298,9 +298,10 @@ fn open_members(role: &str) -> egui_kittest::Harness<'static, Home> {
     let d = home.drives.as_ref().unwrap().iter().find(|d| d.role == role).cloned().unwrap();
     let ctx = egui::Context::default();
     home.open_drive_members(&ctx, &d);
+    let is_manager = matches!(role, "owner");
     home.take_drive_detail(
         &d.id,
-        if role == "owner" {
+        if is_manager {
             detail_json()
         } else {
             serde_json::json!({"role": "viewer", "members": [{"username": "ann", "name": "Ann Price", "role": "manager"}]})
