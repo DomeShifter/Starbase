@@ -3,15 +3,29 @@
 use super::*;
 
 impl Home {
+    /// Open the "Delete forever?" dialog for the bin shown now (`None` = the whole bin).
+    pub(super) fn open_purge(&mut self, which: Option<String>) {
+        self.purge_bin = self.bin_query();
+        self.confirm_purge = Some(which);
+    }
+
     /// The shared "Delete forever?" dialog for one bin item or the whole bin.
     fn purge_dialog(&mut self, ctx: &egui::Context) {
         let Some(which) = self.confirm_purge.clone() else { return };
+        // The dialog belongs to the bin it was opened on; if another bin (or page) is shown now, drop it.
+        if self.purge_bin != self.bin_query() {
+            self.confirm_purge = None;
+            return;
+        }
         let line = if which.is_none() { "Everything in the bin will be gone. This can't be undone." } else { "This can't be undone." };
         match house::confirm(ctx, "bin_purge", "Delete forever?", line, "Delete forever") {
             starbase_design::ui::Confirm::Yes => {
+                let q = self.purge_bin.clone();
+                let amp = if q.is_empty() { String::new() } else { format!("&{q}") };
                 let url = match &which {
-                    Some(name) => format!("api/bin?name={}", enc(name)),
-                    None => "api/bin".to_string(),
+                    Some(name) => format!("api/bin?name={}{amp}", enc(name)),
+                    None if q.is_empty() => "api/bin".to_string(),
+                    None => format!("api/bin?{q}"),
                 };
                 call(&self.store, &self.inbox, ctx, Method::Delete, url, None, refresh_after);
                 self.confirm_purge = None;
@@ -25,6 +39,18 @@ impl Home {
         self.empty_kind = None;
         self.purge_dialog(ui.ctx());
         // The count line and Empty bin are in the page's top section now (card 250, items.rs).
+        let q = self.bin_query();
+        let amp = if q.is_empty() { String::new() } else { format!("&{q}") };
+        let may_purge = self.bin_purge_allowed();
+        if matches!(self.view, Some(View::DriveBin(_))) {
+            ui.horizontal(|ui| {
+                house::note(ui, drives::DRIVE_BIN_LINE);
+                if !may_purge {
+                    let r = ui.label(RichText::new(drives::DRIVE_BIN_MANAGER_ONLY).color(theme::text_dim()).size(house::NOTE));
+                    house::target(ui.ctx(), "bin:manager-only", r.rect);
+                }
+            });
+        }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             if self.loading && self.bin.is_empty() {
                 ui.label(RichText::new("Loading…").color(theme::text_dim()));
@@ -41,7 +67,10 @@ impl Home {
                 }
                 p.text(r.left_center() + vec2(44.0, -8.0), Align2::LEFT_CENTER, name_of(&b.original), FontId::proportional(14.0), theme::text());
                 let from = parent_of(&b.original);
-                let from = if from.is_empty() || from == self.space {
+                let from = if let Some(d) = drives::drive_id_of(from).and_then(|id| self.drive_info(id)) {
+                    let top = format!("+{}", d.id);
+                    if from == top { d.name.clone() } else { name_of(from).to_string() }
+                } else if from.is_empty() || from == self.space {
                     "My files".to_string()
                 } else {
                     from.strip_prefix(&format!("{}/", self.space)).unwrap_or(from).to_string()
@@ -58,12 +87,29 @@ impl Home {
                 let rr = ui.put(restore, house::secondary_in("Restore", ACCENT));
                 house::target(ui.ctx(), &format!("bin:restore:{}", b.name), rr.rect);
                 if rr.clicked() {
-                    call(&self.store, &self.inbox, ui.ctx(), Method::Post, format!("api/bin/restore?name={}", enc(&b.name)), None, refresh_after);
+                    call(
+                        &self.store,
+                        &self.inbox,
+                        ui.ctx(),
+                        Method::Post,
+                        format!("api/bin/restore?name={}{amp}", enc(&b.name)),
+                        None,
+                        refresh_after,
+                    );
                 }
-                let r = ui.put(purge, egui::Button::new(RichText::new("Delete forever").color(house::ERROR)).frame(false));
+                let ink = if may_purge { house::ERROR } else { theme::text_dim() };
+                let r = ui.put(
+                    purge,
+                    egui::Button::new(RichText::new("Delete forever").color(ink)).frame(false).sense(if may_purge {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    }),
+                );
                 house::target(ui.ctx(), &format!("bin:purge:{}", b.name), r.rect);
-                if r.clicked() {
-                    self.confirm_purge = Some(Some(b.name.clone()));
+                let r = if may_purge { r } else { r.on_hover_text(drives::DRIVE_BIN_MANAGER_ONLY) };
+                if may_purge && r.clicked() {
+                    self.open_purge(Some(b.name.clone()));
                 }
             }
         });

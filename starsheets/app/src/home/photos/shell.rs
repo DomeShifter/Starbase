@@ -355,6 +355,11 @@ pub(in crate::home) fn picture_nodes(folders: &[(String, Kind, Access)], counts:
         .collect()
 }
 
+/// A folder is shared from Photos' head, except a shared drive's, which is shared through its members.
+fn shows_share_chip(current: &str) -> bool {
+    !current.starts_with('+')
+}
+
 impl Home {
     /// The top bar in Photo Mode (card 127): the app logos and name, search, then only the account
     /// picture (Upload moved to the top of the side menu, card 170 step 7). View options and Slideshow are in the page's ⋮ menu
@@ -563,7 +568,11 @@ impl Home {
                 } else if foldertree::sources::is_heading(&path) {
                     self.photos.ftree.toggle(&path);
                 } else {
-                    let path = path.strip_prefix("e:").or_else(|| path.strip_prefix("s:")).map_or(path.clone(), str::to_string);
+                    let path = path
+                        .strip_prefix("e:")
+                        .or_else(|| path.strip_prefix("s:"))
+                        .or_else(|| path.strip_prefix("d:"))
+                        .map_or(path.clone(), str::to_string);
                     self.photo_nav.tree_open = true;
                     self.photo_open_tree_folder(&ctx, &path);
                 }
@@ -753,7 +762,14 @@ impl Home {
         foldertree::sources::source_nodes(&foldertree::sources::Sources {
             shared,
             shared_extra: 0,
-            drives: None,
+            drives: self.drive_nodes(&folder_node).map(|v| {
+                v.into_iter()
+                    .map(|mut n| {
+                        n.count = None;
+                        n
+                    })
+                    .collect()
+            }),
             spaces,
             me: &self.space,
             admin: self.admin,
@@ -820,6 +836,23 @@ impl Home {
         }
     }
 
+    /// The name of the shared drive whose top folder `base` is (`+id`), once the drives are loaded.
+    fn drive_top_name(&self, base: &str) -> Option<String> {
+        self.drives.as_ref()?.iter().find(|d| format!("+{}", d.id) == base).map(|d| d.name.clone())
+    }
+
+    /// The crumb for a place's top folder: My files, a shared drive's NAME (never the "+id" the
+    /// server knows it by; it comes before the row arm because a drive with Photos on has a row
+    /// whose name IS that "+id", browser run 9), a menu row's name, else the folder's own name.
+    fn place_top_title(&self, base: &str, root: &str, row: Option<&(String, String)>) -> String {
+        match row {
+            _ if base == root => "My files".to_string(),
+            _ if self.drive_top_name(base).is_some() => self.drive_top_name(base).unwrap_or_default(),
+            Some((id, name)) if id == base => name.clone(),
+            _ => name_of(base).to_string(),
+        }
+    }
+
     fn photo_place_ui(&mut self, ui: &mut Ui) {
         self.photos.header_count = None;
         // No header row drawn: Slideshow stays reachable from the ⋮ menu.
@@ -849,11 +882,7 @@ impl Home {
                 .unwrap_or_else(|| root.clone());
             let mut at = base.clone();
             // Library › My files › … (mockup A); a server folder: Library › its name › ….
-            parts.push(match &row {
-                _ if base == root => "My files".to_string(),
-                Some((id, name)) if *id == base => name.clone(),
-                _ => name_of(&base).to_string(),
-            });
+            parts.push(self.place_top_title(&base, &root, row.as_ref()));
             paths.push(base.clone());
             for seg in current.strip_prefix(&base).unwrap_or("").split('/').filter(|s| !s.is_empty()) {
                 at = format!("{at}/{seg}");
@@ -906,7 +935,8 @@ impl Home {
         use starbase_design::ui::{HeadIcons, HeadItem, SectionHead};
         let icon = crate::icons::icon;
         let mut left = Vec::new();
-        if let Some(a) = access {
+        // A shared drive is shared through its members, not from Photos.
+        if let Some(a) = access.filter(|_| shows_share_chip(&current)) {
             left.push(HeadItem::Share { access: a.chip_word(), access_icon: icon(a.icon()), can: why.is_none() });
         }
         // All photos is a view, not a folder: no switch (mockup frame 15).
@@ -1509,6 +1539,30 @@ mod tests {
 #[cfg(test)]
 mod head_nav_tests {
     use super::*;
+
+    #[test]
+    fn kittest_card303_photos_drive_page_is_named_and_has_no_share_chip() {
+        let mut h = Home { accounts: true, space: "me".into(), ..Default::default() };
+        h.drives =
+            Some(vec![crate::home::drives::DriveInfo { id: "tp01".into(), name: "Team plans".into(), role: "owner".into(), members: 4, changed: 0 }]);
+        assert_eq!(h.drive_top_name("+tp01").as_deref(), Some("Team plans"), "the title is the drive's name");
+        assert_eq!(h.drive_top_name("+zz99"), None, "an unknown drive keeps the old fallback");
+        assert!(!shows_share_chip("+tp01") && !shows_share_chip("+tp01/Budgets"), "no Share chip inside a drive");
+        assert!(shows_share_chip("me/Holidays"), "My files keeps it");
+    }
+
+    /// The real title path: drives as the server answers, the drive's Photos row named "+id".
+    #[test]
+    fn kittest_card303_photos_drive_title_from_a_server_answer_is_the_name() {
+        let answer = serde_json::json!({"drives": [{"id": "tp01", "name": "Team plans", "role": "owner", "members": 4}]});
+        let mut h = Home { accounts: true, space: "me".into(), ..Default::default() };
+        h.drives = Some(crate::home::drives::parse_drives(&answer));
+        assert_eq!(h.drives.as_ref().map(Vec::len), Some(1), "the answer was read");
+        let row = ("+tp01".to_string(), "+tp01".to_string());
+        assert_eq!(h.place_top_title("+tp01", "me", Some(&row)), "Team plans", "drive with Photos on: name, not +id");
+        assert_eq!(h.place_top_title("+tp01", "me", None), "Team plans");
+        assert_eq!(h.place_top_title("me", "me", None), "My files");
+    }
 
     #[test]
     fn photos_arrows_enabled_per_place() {
