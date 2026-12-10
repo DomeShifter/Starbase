@@ -103,7 +103,11 @@ fn estimate(note: &Note, inner: f32) -> f32 {
         shown(note).lines().map(|line| (line.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>() * 18.0
     };
     let chips = if note.labels.is_empty() { 0.0 } else { 26.0 };
-    let actions = match note.state { State::Active => 0.0, State::Binned => 54.0, _ => 36.0 };
+    let actions = match note.state {
+        State::Active => 0.0,
+        State::Binned => 54.0,
+        _ => 36.0,
+    };
     2.0 * house::M + title + body + chips + actions
 }
 
@@ -176,7 +180,9 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
             if note.state == State::Binned {
                 let days = starbase_design::days::bin_days_left(note.extra.get("binned").and_then(|b| b.as_str()), crate::datepicker::today_serial());
                 let colour = if days < 3 { house::ERROR } else { theme::text_dim() };
-                let r = ui.add(egui::Label::new(RichText::new(starbase_design::days::days_left_words(days)).size(house::NOTE).color(colour)).selectable(false));
+                let r = ui.add(
+                    egui::Label::new(RichText::new(starbase_design::days::days_left_words(days)).size(house::NOTE).color(colour)).selectable(false),
+                );
                 house::target(ui.ctx(), &format!("notes:card:{index}:days"), r.rect);
             }
             // The archive and the bin have their actions on the card itself, always in view.
@@ -2003,7 +2009,15 @@ mod tests {
         n.view = View::Bin;
         let today = crate::datepicker::today_serial();
         let (y, m, d) = starbase_design::days::ymd(today - 10);
-        n.book.as_mut().unwrap().notes.iter_mut().find(|x| x.id == "a").unwrap().extra.insert("binned".into(), serde_json::json!(format!("{y:04}-{m:02}-{d:02}T00:00:00Z")));
+        n.book
+            .as_mut()
+            .unwrap()
+            .notes
+            .iter_mut()
+            .find(|x| x.id == "a")
+            .unwrap()
+            .extra
+            .insert("binned".into(), serde_json::json!(format!("{y:04}-{m:02}-{d:02}T00:00:00Z")));
         let h = body_in(n, 1400.0);
         h.get_by_label("Notes in the bin are deleted for good after 30 days.");
         h.get_by_label("20 days left");
@@ -2018,7 +2032,12 @@ mod tests {
         let h = body_in(n, 640.0);
         let count = h.get_by_label("1 note");
         let all = h.get_by_label("New");
-        assert!(count.rect().min.y >= all.rect().max.y - 1.0 || count.rect().max.x <= all.rect().min.x, "count {:?} vs New {:?}", count.rect(), all.rect());
+        assert!(
+            count.rect().min.y >= all.rect().max.y - 1.0 || count.rect().max.x <= all.rect().min.x,
+            "count {:?} vs New {:?}",
+            count.rect(),
+            all.rect()
+        );
         assert!(count.rect().max.x <= 640.0 && count.rect().min.x >= 0.0, "count inside the window: {:?}", count.rect());
     }
 
