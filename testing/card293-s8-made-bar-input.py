@@ -78,7 +78,7 @@ def bar_for(s, kind, path, theme):
 with session() as s:
     print("SBK browser:", s.browser.browser_type.name, flush=True)
     s.page.set_viewport_size({"width": 1280, "height": 800})
-    s.goto("/"); time.sleep(3)
+    s.goto("/?test"); time.sleep(3)
     for theme in ("dark", "light"):
         s.ensure_theme(theme == "dark")
         for kind, (hook, path) in HOOKS.items():
