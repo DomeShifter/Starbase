@@ -81,6 +81,9 @@ def main():
         # Narrow window: the path is shortened, Change... stays visible.
         p.set_viewport_size({"width": 640, "height": 800})
         time.sleep(1)
+        if "drive:menu:new" not in targets(p):
+            click_t(p, "Menu")  # narrow window: the side menu is behind the Menu button
+            time.sleep(0.5)
         click_t(p, "drive:menu:new")
         click_t(p, "New Kanban board")
         wait(lambda: "new:create" in targets(p), 10)
