@@ -124,17 +124,36 @@ pub const SCHEMA_V15: &str = "BEGIN;
 
 /// Card 319: the marks the best-copy ranking reads (`copy_marks::Marks`), on the same row. A
 /// row read before 319 has `marks_version` NULL: the back-fill reads its header again.
-pub const SCHEMA_V16: &str = "BEGIN;
-    ALTER TABLE lookalike_shot ADD COLUMN quality INTEGER;
-    ALTER TABLE lookalike_shot ADD COLUMN software TEXT;
-    ALTER TABLE lookalike_shot ADD COLUMN notes INTEGER;
-    ALTER TABLE lookalike_shot ADD COLUMN date_changed INTEGER;
-    ALTER TABLE lookalike_shot ADD COLUMN people TEXT;
-    ALTER TABLE lookalike_shot ADD COLUMN rating INTEGER;
-    ALTER TABLE lookalike_shot ADD COLUMN edited_name INTEGER;
-    ALTER TABLE lookalike_shot ADD COLUMN marks_version INTEGER;
-    PRAGMA user_version = 16;
-    COMMIT;";
+pub const SCHEMA_V16_COLUMNS: [(&str, &str); 8] = [
+    ("quality", "INTEGER"),
+    ("software", "TEXT"),
+    ("notes", "INTEGER"),
+    ("date_changed", "INTEGER"),
+    ("people", "TEXT"),
+    ("rating", "INTEGER"),
+    ("edited_name", "INTEGER"),
+    ("marks_version", "INTEGER"),
+];
+
+/// Steps to schema 16: adds each of [`SCHEMA_V16_COLUMNS`] that `lookalike_shot` lacks. A column
+/// already there (an index or kept copy stepped down by hand, which keeps the table) is kept, so
+/// the step can run again, like index.rs's steps 13 and 14.
+pub fn schema_v16(conn: &rusqlite::Connection) -> rusqlite::Result<()> {
+    let have: std::collections::HashSet<String> =
+        conn.prepare("SELECT name FROM pragma_table_info('lookalike_shot')")?.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+    let mut sql = String::from("BEGIN;");
+    for (col, ty) in SCHEMA_V16_COLUMNS {
+        if !have.contains(col) {
+            sql.push_str(&format!("ALTER TABLE lookalike_shot ADD COLUMN {col} {ty};"));
+        }
+    }
+    let r = conn.execute_batch(&(sql + "PRAGMA user_version = 16; COMMIT;"));
+    if r.is_err() && !conn.is_autocommit() {
+        // Leave nothing half-done: the next open tries the whole step again.
+        let _ = conn.execute_batch("ROLLBACK;");
+    }
+    r
+}
 
 /// A picture's sketch: pHash (signs of the 8 x 8 lowest DCT frequencies of a 32 x 32 grey copy,
 /// bit `v * 8 + u`, the DC bit always 0), dHash (64 bits), the thumbnail's shape and its count

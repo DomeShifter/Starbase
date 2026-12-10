@@ -305,8 +305,8 @@ fn migrate(conn: &Connection) -> rusqlite::Result<()> {
         conn.execute_batch(super::lookalike::SCHEMA_V15)?;
     }
     if v < 16 {
-        // Card 319: the best-copy ranking's marks (lookalike.rs `SCHEMA_V16`).
-        conn.execute_batch(super::lookalike::SCHEMA_V16)?;
+        // Card 319: the best-copy ranking's marks (lookalike.rs `schema_v16`, which may run again).
+        super::lookalike::schema_v16(conn)?;
     }
     Ok(())
 }
@@ -808,6 +808,52 @@ mod tests {
         let (ix, opened) = Index::open_or_rebuild(&dir.join("index.sqlite"), &[]).unwrap();
         assert!(opened.aside.is_some_and(|a| a.is_file()), "the broken file is kept aside");
         assert_eq!(ix.enabled().unwrap().len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn shot_columns(ix: &Index) -> Vec<String> {
+        ix.conn
+            .prepare("SELECT name FROM pragma_table_info('lookalike_shot') ORDER BY cid")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect()
+    }
+
+    /// Card 319: a schema 15 index (card 320's `lookalike_shot`, no marks yet) steps up to 16
+    /// with every marks column, and opening it again (a restart) is no error; a fresh index ends
+    /// with the same columns, and a table that already has them (stepped down by hand) is kept.
+    #[test]
+    fn schema_16_upgrade_is_repeatable_and_matches_a_fresh_index() {
+        let dir = std::env::temp_dir().join(format!("starbase-photo-index-{}", crate::store::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fresh = Index::open(&dir.join("fresh.sqlite")).unwrap();
+        let want = shot_columns(&fresh);
+        for (col, _) in super::super::lookalike::SCHEMA_V16_COLUMNS {
+            assert!(want.iter().any(|c| c == col), "fresh index has {col}");
+        }
+        let path = dir.join("index.sqlite");
+        {
+            let ix = Index::open(&path).unwrap();
+            ix.conn.execute_batch("DROP TABLE lookalike_shot;").unwrap();
+            ix.conn.execute_batch(super::super::lookalike::SCHEMA_V15).unwrap();
+            let v: i32 = ix.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, 15, "set up as a schema 15 index");
+            assert_eq!(shot_columns(&ix), ["thumb", "subsec", "scan"]);
+        }
+        for _ in 0..2 {
+            let ix = Index::open(&path).unwrap();
+            let v: i32 = ix.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+            assert_eq!(v, SCHEMA);
+            assert_eq!(shot_columns(&ix), want, "upgrade gives a fresh index's columns");
+        }
+        // Stepped down by hand with the columns kept: the step runs again without an error.
+        Index::open(&path).unwrap().conn.execute_batch("PRAGMA user_version = 15;").unwrap();
+        let ix = Index::open(&path).unwrap();
+        let v: i32 = ix.conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(v, SCHEMA);
+        assert_eq!(shot_columns(&ix), want);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
