@@ -115,7 +115,8 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The server owner's notes "this drive is yours now" (Q1), in the drives list until cleared.
+/// The server owner's notes "this drive is yours now" (Q1) and "you were added" notes (slice 7,
+/// `kind: "added"`), in the drives list until cleared.
 const NOTICES: &str = "drive_notices";
 
 fn notices(store: &Store, me: &str) -> Value {
@@ -266,6 +267,9 @@ fn detail(store: &Store, id: &str, rec: &Value, role: Role, retired: &HashMap<St
     json!({ "id": id, "name": rec["name"], "role": role.name(), "members": list, "version": rec["version"] })
 }
 
+/// The most paths one move-preview call may ask about (S6 review: the cost is paths × index).
+pub(crate) const MAX_PREVIEW_PATHS: usize = 500;
+
 /// `GET api/drives/<id>/move-preview?from=<path>[%0A<path>…]` (card 303 S6): who would lose
 /// access if these items moved into the drive. Read-only; the lead's rule is that the words
 /// come from the one place that ends the shares, so this reads the very lists
@@ -285,6 +289,12 @@ fn move_preview(store: &Store, me: &str, id: &str, q: &HashMap<String, String>, 
     if raws.is_empty() {
         return error(400, "Say which items to move.");
     }
+    // The preview walks the index once per item under the store lock: a bounded list (S6 review).
+    if raws.len() > MAX_PREVIEW_PATHS {
+        return error(400, "Too many items to check at once. Move fewer at a time.");
+    }
+    let mut leaving: HashMap<String, Vec<String>> = HashMap::new();
+    let mut sources: HashMap<String, Vec<String>> = HashMap::new();
     for raw in raws {
         let Ok(from) = crate::store::rel(Some(raw)) else { return error(403, "You can't move that into this drive.") };
         // `drive_move` is the move's own gate: only my own item (my files, a server folder given
@@ -293,12 +303,25 @@ fn move_preview(store: &Store, me: &str, id: &str, q: &HashMap<String, String>, 
             return error(403, "You can't move that into this drive.");
         }
         // Already in this drive: the move ends nothing.
-        if crate::store::space_of(&from) != to {
-            roots.push(from);
+        let space = crate::store::space_of(&from);
+        if space == to {
+            continue;
         }
+        // Drive to drive (S6 review): the source drive's members lose it too. A source drive whose
+        // record can't be read can't be checked, so nothing is previewed (fail closed).
+        if let Some(src) = space.strip_prefix('+') {
+            if !sources.contains_key(src) {
+                let Some(src_rec) = load(store, src) else { return error(409, "Couldn't check who has access right now. Try again.") };
+                sources.insert(src.to_string(), members(&src_rec, retired, &owner).into_iter().map(|(u, _, _)| u).collect());
+            }
+            leaving.insert(from.clone(), sources[src].iter().filter(|u| *u != me).cloned().collect());
+        }
+        roots.push(from);
     }
     let members: Vec<String> = members(&rec, retired, &owner).into_iter().map(|(u, _, _)| u).collect();
-    let (loses, kept) = crate::sharing::move_preview(store, &roots, &members);
+    let (mut loses, kept) = crate::sharing::move_preview(store, &roots, &members, &leaving);
+    // The mover keeps what they move (a server folder given to them shares it with them too).
+    loses.retain(|l| l["person"] != me);
     send_json(&json!({ "loses": loses, "count": loses.len(), "kept": kept }), 200)
 }
 
@@ -493,6 +516,22 @@ fn set_members(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<S
     }
     for (u, _, _) in was.iter().filter(|(u, _, _)| !list.iter().any(|(x, _, _)| x == u)) {
         crate::drive_activity::note_at(store, id, now, json!({ "by": me, "kind": "removed", "who": u }));
+    }
+    // "You were added" (spec: notices): told only after the record is saved; a notice that can't
+    // be written is logged and skipped, it never changes who is in the drive.
+    let at = now_ms();
+    for (u, _, _) in list.iter().filter(|(u, _, _)| u != me && !old.contains_key(u)) {
+        let told = crate::spaces::try_update_prefs(store, u, |prefs| {
+            let list = prefs.entry(NOTICES).or_insert_with(|| json!([]));
+            if let Some(a) = list.as_array_mut() {
+                a.retain(|n| n["drive"] != id);
+                a.push(json!({ "kind": "added", "drive": id, "name": rec["name"], "by": me, "at": at }));
+            }
+            Ok(())
+        });
+        if let Err(e) = told {
+            eprintln!("shared drive: couldn't tell {u} they were added to {id}: {e}");
+        }
     }
     match role_in(&rec, retired, &owner, me) {
         Some(role) => send_json(&detail(store, id, &rec, role, retired), 200),
