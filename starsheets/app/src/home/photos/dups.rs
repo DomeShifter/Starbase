@@ -836,7 +836,7 @@ pub(super) mod tests {
         let _ = h.get_by_label("Bin this copy: IMG_2.jpg in B");
         let _ = h.get_by_label("Open IMG_1.jpg in A");
         let h = looks(1, None);
-        let _ = h.get_by_label("Bin this copy (1 file): b.jpg in B");
+        let _ = h.get_by_label("Bin this copy: b.jpg in B");
         let _ = h.get_by_label("Make this the best copy: b.jpg in B");
     }
 
