@@ -86,7 +86,19 @@ fn card(uid: u64, title: &str) -> Value {
 }
 
 async fn op(app: &Shared, ip: &str, cookie: &str, id: &str, uid: u64, what: &str) -> (u16, Value) {
-    let r = post(app, ip, &format!("/api/files/{id}/kanban/{uid}/{what}"), cookie, json!({})).await;
+    // Review M2b (2g): Restore and Delete forever name the Bin copy by its binned time, as the
+    // client does; the time is read from the board like the client's Bin view (none when the card
+    // isn't in the Bin).
+    let mut q = String::new();
+    if what != "bin" {
+        let got = send(app, ip, "GET", &format!("/api/files/{id}"), cookie, &[], vec![]).await;
+        let board: Value = serde_json::from_slice(&got.bytes).unwrap_or(Value::Null);
+        let at = board["bin"].as_array().into_iter().flatten().find(|c| c["uid"].as_u64() == Some(uid)).and_then(|c| c["binned"].as_str());
+        if let Some(at) = at {
+            q = format!("?binned={}", at.replace(':', "%3A"));
+        }
+    }
+    let r = post(app, ip, &format!("/api/files/{id}/kanban/{uid}/{what}{q}"), cookie, json!({})).await;
     (r.status, r.json)
 }
 
