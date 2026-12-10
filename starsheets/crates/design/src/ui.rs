@@ -41,6 +41,7 @@ pub use folder_picker::*;
 pub mod pages;
 pub use pages::*;
 pub mod chip;
+pub mod photo_stack;
 pub mod new_button;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
