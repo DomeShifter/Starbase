@@ -521,7 +521,7 @@ impl Home {
                 })
                 .unwrap_or_default();
             let loaded = m.detail.is_some();
-            house::dialog(ctx, "drive_members_read", 460.0, &format!("Members of {name}"), Some(&mut close), |ui| {
+            house::dialog(ctx, "drive_members_read", 460.0, &format!("Members of {name}"), None, |ui| {
                 house::note(ui, "Only a Manager can add people, change roles or remove members.");
                 ui.add_space(house::S);
                 if !loaded {
