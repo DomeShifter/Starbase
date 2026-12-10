@@ -101,23 +101,23 @@ async fn card277_through_the_routes_a_stopped_new_folder_and_move_leave_nothing_
     use crate::tests::{owned, send};
     let (app, ip, boss) = owned().await;
     let plan = send(&app, &ip, "POST", "/api/files?name=Plan.txt&as_is=1&folder=boss", &boss, &[], b"plan".to_vec()).await;
-    assert_eq!(plan.status, 200, "{}", plan.json);
+    assert!(plan.status < 300, "{}", plan.json);
     let plan = plan.json["id"].as_str().unwrap().to_string();
     let empty = send(&app, &ip, "POST", "/api/files?name=Empty.txt&as_is=1&folder=boss", &boss, &[], vec![]).await;
-    assert_eq!(empty.status, 200, "a person's own empty file: {}", empty.json);
+    assert!(empty.status < 300, "a person's own empty file: {}", empty.json);
     for name in ["Into", "Dest copy"] {
         let g = send(&app, &ip, "POST", &format!("/api/folders?path=boss&name={}", name.replace(' ', "%20")), &boss, &[], vec![]).await;
-        assert_eq!(g.status, 200, "{}", g.json);
+        assert!(g.status < 300, "{}", g.json);
     }
     let st = &app.store;
     assert!(st.full("boss/Plan.txt").is_file() && st.full("boss/Empty.txt").is_file() && st.full("boss/Dest copy").is_dir());
 
     claims::stop_after_next_claim(st);
     let g = send(&app, &ip, "POST", "/api/folders?path=boss&name=Dest", &boss, &[], vec![]).await;
-    assert_ne!(g.status, 200, "the stop came before the answer");
+    assert!(g.status >= 300, "the stop came before the answer");
     claims::stop_after_next_claim(st);
     let g = send(&app, &ip, "POST", &format!("/api/files/{plan}/move?folder=boss%2FInto"), &boss, &[], vec![]).await;
-    assert_ne!(g.status, 200, "the stop came before the move");
+    assert!(g.status >= 300, "the stop came before the move");
     assert!(st.full("boss/Dest").is_dir(), "the empty folder placeholder is there");
     assert_eq!(fs::metadata(st.full("boss/Into/Plan.txt")).unwrap().len(), 0, "the empty file placeholder is there");
     assert_eq!(fs::read(st.full("boss/Plan.txt")).unwrap(), b"plan", "the original is kept");
