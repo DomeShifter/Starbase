@@ -58,7 +58,35 @@ pub(crate) fn days_left(deleted: i64, now_s: i64) -> i64 {
     if left <= 0 { 0 } else { (left + 86399) / 86400 }
 }
 
+/// Who is asking in a Bin, from [`Store::bin_who`].
+pub(crate) struct BinWho {
+    /// Someone else's Bin: only their own deletes are seen and put back.
+    pub foreign: bool,
+    pub access: Option<Access>,
+    /// May delete for good / empty (the space's owner; a drive's Manager).
+    pub may_forget: bool,
+    pub drive: bool,
+}
+
 impl Store {
+    /// Card 303 S3, THE place for a Bin's rights: a shared drive's Bin by the caller's drive role
+    /// (from the drive record, never the request): non-member = the drive's one 404, Viewer 403,
+    /// Editor sees and restores everything, only a Manager deletes for good. Any other space as
+    /// before (its owner does anything, others only their own deletes).
+    pub(crate) fn bin_who(&self, space: &str, who: &str) -> R<BinWho> {
+        if self.spaces && crate::drives::is_drive_space(space) {
+            let role = if who.is_empty() { Role::None } else { self.bin_access(who).folder_role(space) };
+            return match role {
+                Role::Owner => Ok(BinWho { foreign: false, access: None, may_forget: true, drive: true }),
+                Role::Edit => Ok(BinWho { foreign: false, access: None, may_forget: false, drive: true }),
+                Role::View | Role::Comment => Err(Bad::new(403, "Only the drive's Editors and Managers can use its Bin.")),
+                Role::None => Err(Bad::new(404, crate::drives::NOT_AVAILABLE)),
+            };
+        }
+        let foreign = self.spaces && !who.is_empty() && space != who;
+        Ok(BinWho { foreign, access: foreign.then(|| self.bin_access(who)), may_forget: !foreign, drive: false })
+    }
+
     /// The person's rights right now (nobody known = no rights).
     pub(crate) fn bin_access(&self, who: &str) -> Access {
         let user = crate::auth::users(self).into_iter().find(|u| u.username == who);
@@ -93,7 +121,9 @@ impl Store {
         access: Option<&Access>,
     ) -> Vec<Row> {
         let mut out = Vec::new();
-        let foreign = self.spaces && !who.is_empty() && space != who;
+        // A shared drive's Bin is never "someone else's" here: Store::bin_who let only its
+        // Editors and Managers this far, and they see every item (card 303 S3).
+        let foreign = self.spaces && !who.is_empty() && space != who && !crate::drives::is_drive_space(space);
         for (name, dir) in where_ {
             let info = bins.get(&self.bin_key(space, name)).cloned().unwrap_or(json!({}));
             if foreign && !access.is_some_and(|a| self.deleter_may(a, who, &info) == Mine::Yes) {
@@ -204,8 +234,7 @@ impl Store {
             return Err(Bad::new(400, "which bin?"));
         }
         let who = qs(q, "who").unwrap_or("");
-        let foreign = self.spaces && !who.is_empty() && space != who;
-        let access = foreign.then(|| self.bin_access(who));
+        let access = self.bin_who(&space, who)?.access;
         let mut bins = self.load_json(&self.bin_index_path());
         let (where_, _) = self.bin_tidy(&space, &mut bins, now() as i64, &listing);
         let rows = self.bin_rows(&space, who, q, &bins, &where_, access.as_ref());
