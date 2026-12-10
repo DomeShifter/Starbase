@@ -221,3 +221,41 @@ fn the_focus_catch_up_takes_the_same_persons_newer_choice() {
     l.caught_up(&info(Some("ann"), json!({"scheme": {"v": "dark", "t": 20}}))).unwrap();
     assert_eq!(l.get("scheme"), Some(json!("dark")));
 }
+
+/// Card 142 slice 3b: Reset needs the server's answer first; a cached copy alone may miss
+/// choices made elsewhere, which Undo could not put back.
+#[test]
+fn reset_is_refused_until_the_server_has_answered() {
+    let cached = json!({"owner": "ann", "known": {"compact": {"v": true, "t": 10}}, "pending": {}}).to_string();
+    let mut l = Local::from_cache(Some(&cached), "ann");
+    assert!(l.reset(2000).is_err());
+    assert_eq!(l.get("compact"), Some(json!(true)), "nothing changed");
+    assert!(l.pending().is_empty());
+}
+
+/// Reset writes a dated empty value for every name in use (so other computers follow); Undo puts
+/// back only what is still at the default, and only for the person whose reset it was.
+#[test]
+fn reset_saves_dated_empty_values_and_undo_puts_back_only_its_own() {
+    let mut l = Local::new("ann");
+    let server = json!({"scheme": {"v": "dark", "t": 100}, "compact": {"v": true, "t": 200}, "drive.view": {"v": "grid", "t": 300}});
+    l.fetched(&server).unwrap();
+    let before = l.reset(2000).unwrap();
+    assert_eq!(before.len(), 3);
+    for n in ["scheme", "compact", "drive.view"] {
+        assert_eq!(l.get(n), None, "{n} is back at its default");
+        assert_eq!(l.raw(n), Some(Value::Null), "{n} is saved as an empty value");
+    }
+    let body = l.save_due(2000 + DEBOUNCE_MS, false).unwrap();
+    assert_eq!(body["changes"]["scheme"], json!({"v": null, "t": 2000}), "dated, so it wins on every computer");
+    // Another computer chose a view again before Undo: that newer choice stays.
+    l.sent(200, Some(&json!({"settings": {"scheme": {"v": null, "t": 2000}, "compact": {"v": null, "t": 2000}, "drive.view": {"v": "list", "t": 2500}}})), 2600);
+    assert!(l.undo_reset("bob", &before, 3000).is_err(), "someone else's undo changes nothing");
+    assert_eq!(l.get("scheme"), None);
+    let mut back = l.undo_reset("ann", &before, 3000).unwrap();
+    back.sort();
+    assert_eq!(back, vec!["compact".to_string(), "scheme".to_string()]);
+    assert_eq!(l.get("scheme"), Some(json!("dark")));
+    assert_eq!(l.get("compact"), Some(json!(true)));
+    assert_eq!(l.get("drive.view"), Some(json!("list")), "a newer choice is never overwritten by Undo");
+}

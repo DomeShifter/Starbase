@@ -156,14 +156,110 @@ thread_local! {
     static REFRESH: std::cell::RefCell<Option<js_sys::Function>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The account's colour scheme to take now (card 142 slice 3), given the account's `scheme`
-/// setting as the settings engine holds it and the one this page last took. `None` = keep what
-/// this browser has: the account's choice is not known (not signed in, not read yet, the copy was
-/// dropped), it is the default/reset, it does not read, or it was already taken.
+/// The account's colour scheme to take now (card 142 slice 3), given what the settings engine
+/// holds for `scheme` (a reset is `Null`), the one this page last took, and whether this computer
+/// keeps its own ("Only on this computer"). `None` = keep what this browser has: the switch is on,
+/// the account never chose one or is not known yet (not signed in, not read yet, the copy was
+/// dropped), it does not read, or it was already taken. A reset means Match system.
 #[cfg(feature = "settings")]
-pub fn account_choice(account: Option<&serde_json::Value>, taken: Option<Scheme>) -> Option<Scheme> {
-    let s = Scheme::parse(account?.as_str())?;
+pub fn account_choice(account: Option<&serde_json::Value>, taken: Option<Scheme>, only_here: bool) -> Option<Scheme> {
+    if only_here {
+        return None;
+    }
+    let a = account?;
+    let s = if a.is_null() { Scheme::System } else { Scheme::parse(a.as_str())? };
     (taken != Some(s)).then_some(s)
+}
+
+/// This browser's key for "Only on this computer" (`"1"` = on; anything else = off).
+pub const HERE_KEY: &str = "starbase.scheme.here";
+
+thread_local! {
+    /// Off the browser (tests): the switch lives here.
+    static HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this computer keeps its own colour scheme instead of the account's.
+pub fn only_here() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(HERE_KEY).ok().flatten())
+        .is_some_and(|v| v == "1");
+    #[cfg(not(target_arch = "wasm32"))]
+    HERE.with(std::cell::Cell::get)
+}
+
+/// Turns "Only on this computer" on or off for this browser. Turned off, the next frame takes
+/// the account's choice again.
+pub fn set_only_here(on: bool) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = if on { s.set_item(HERE_KEY, "1") } else { s.remove_item(HERE_KEY) };
+    }
+    HERE.with(|h| h.set(on));
+    #[cfg(feature = "settings")]
+    if !on {
+        TAKEN.with(|t| t.set(None));
+    }
+}
+
+/// The line under the "Only on this computer" switch (mockup v1, screens 1 and 2). `account` =
+/// the account's choice (`None` = never chosen or reset: Match system).
+pub fn only_here_line(on: bool, here: Scheme, account: Option<Scheme>) -> String {
+    if on {
+        format!("This computer shows {}. Your other computers keep {}.", here.label(), account.unwrap_or_default().label())
+    } else {
+        "Off: this choice is saved to your account and is the same on every computer you sign in to.".to_string()
+    }
+}
+
+/// The account's own choice as the settings engine holds it (`None` = never chosen, reset, or
+/// not known yet).
+#[cfg(feature = "settings")]
+pub fn account_scheme() -> Option<Scheme> {
+    Scheme::parse(crate::settings_sync::get("scheme")?.as_str())
+}
+
+/// What Undo needs after [`reset_all`]: whose reset it was, the account values it cleared, and
+/// this computer's switch and colour scheme before it.
+#[cfg(feature = "settings")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResetUndo {
+    pub owner: String,
+    pub before: serde_json::Map<String, serde_json::Value>,
+    pub only_here: bool,
+    pub here: Scheme,
+}
+
+/// "Reset my settings to the defaults" (card 142 slice 3b): every account setting goes back to
+/// its default (saved as dated empty values, so other computers follow), "Only on this computer"
+/// is turned off and this computer shows Match system. `Err` = nothing changed at all.
+#[cfg(feature = "settings")]
+pub fn reset_all() -> Result<ResetUndo, String> {
+    let owner = crate::settings_sync::owner().ok_or("Not signed in yet, so nothing was reset.")?;
+    let (only, here) = (only_here(), load());
+    let before = crate::settings_sync::reset_all()?;
+    set_only_here(false);
+    save(Scheme::System);
+    Ok(ResetUndo { owner, before, only_here: only, here })
+}
+
+/// Undo for [`reset_all`]: the account values come back (those not chosen again since), and so
+/// do this computer's switch and colour scheme. Returns the scheme this computer shows now.
+/// `Err` = someone else is signed in now; nothing changed.
+#[cfg(feature = "settings")]
+pub fn undo_reset(u: &ResetUndo) -> Result<Scheme, String> {
+    crate::settings_sync::undo_reset(&u.owner, &u.before)?;
+    if u.only_here {
+        set_only_here(true);
+        save(u.here);
+        return Ok(u.here);
+    }
+    set_only_here(false);
+    let s = account_choice(crate::settings_sync::raw("scheme").as_ref(), None, false).unwrap_or(u.here);
+    save(s);
+    Ok(s)
 }
 
 #[cfg(feature = "settings")]
@@ -178,7 +274,7 @@ thread_local! {
 /// value into its own cache.
 #[cfg(feature = "settings")]
 pub fn follow_account() -> Option<Scheme> {
-    let s = account_choice(crate::settings_sync::get("scheme").as_ref(), TAKEN.with(std::cell::Cell::get))?;
+    let s = account_choice(crate::settings_sync::raw("scheme").as_ref(), TAKEN.with(std::cell::Cell::get), only_here())?;
     TAKEN.with(|t| t.set(Some(s)));
     if load() != s {
         save(s);
@@ -296,15 +392,38 @@ mod tests {
     #[test]
     fn the_account_choice_is_taken_once_and_only_when_it_reads() {
         use serde_json::json;
-        // Not known yet / dropped copy / reset to default / junk: keep this browser's choice.
-        assert_eq!(account_choice(None, None), None);
-        assert_eq!(account_choice(Some(&json!(null)), Some(Scheme::Dark)), None);
-        assert_eq!(account_choice(Some(&json!("purple")), None), None);
-        assert_eq!(account_choice(Some(&json!(3)), None), None);
+        // Never chosen / not known yet / dropped copy / junk: keep this browser's choice.
+        assert_eq!(account_choice(None, None, false), None);
+        assert_eq!(account_choice(Some(&json!("purple")), None, false), None);
+        assert_eq!(account_choice(Some(&json!(3)), None, false), None);
         // A choice made on another computer is taken; the same one again is not re-applied.
-        assert_eq!(account_choice(Some(&json!("dark")), None), Some(Scheme::Dark));
-        assert_eq!(account_choice(Some(&json!("dark")), Some(Scheme::Dark)), None);
-        assert_eq!(account_choice(Some(&json!("system")), Some(Scheme::Dark)), Some(Scheme::System));
+        assert_eq!(account_choice(Some(&json!("dark")), None, false), Some(Scheme::Dark));
+        assert_eq!(account_choice(Some(&json!("dark")), Some(Scheme::Dark), false), None);
+        assert_eq!(account_choice(Some(&json!("system")), Some(Scheme::Dark), false), Some(Scheme::System));
+        // A reset on another computer (a dated empty value) means Match system here too (slice 3b).
+        assert_eq!(account_choice(Some(&json!(null)), Some(Scheme::Dark), false), Some(Scheme::System));
+    }
+
+    #[cfg(feature = "settings")]
+    #[test]
+    fn only_on_this_computer_keeps_this_computers_choice() {
+        use serde_json::json;
+        assert_eq!(account_choice(Some(&json!("dark")), None, true), None);
+        assert_eq!(account_choice(Some(&json!(null)), Some(Scheme::Light), true), None);
+        set_only_here(true);
+        assert!(only_here());
+        set_only_here(false);
+        assert!(!only_here());
+    }
+
+    #[test]
+    fn the_line_under_the_switch_says_what_other_computers_keep() {
+        assert_eq!(
+            only_here_line(false, Scheme::Dark, Some(Scheme::Dark)),
+            "Off: this choice is saved to your account and is the same on every computer you sign in to."
+        );
+        assert_eq!(only_here_line(true, Scheme::Light, Some(Scheme::Dark)), "This computer shows Light. Your other computers keep Dark.");
+        assert_eq!(only_here_line(true, Scheme::Dark, None), "This computer shows Dark. Your other computers keep Match system.");
     }
 
     #[test]
