@@ -76,6 +76,10 @@ def main():
         check(r.status in (200, 201), "seed: picture in drive", r.status)
         api("post", f"/api/photos/enable?folder={quote('+' + id1)}")
         MV = s.unique("c303mv") + ".txt"
+        # Seeded BEFORE the page loads (the page lists what the server had when it loaded; a folder made later shows after a reload).
+        DEST = s.unique("c303dest")
+        r = api("post", f"/api/folders?path={quote('+' + id1)}&name={quote(DEST)}")
+        check(r.status in (200, 201), "seed: a folder in the drive to paste into", r.status)
         r = api("post", f"/api/files?folder=&name={quote(MV)}&as_is=1", data=b"mine")
         check(r.status in (200, 201), "seed: ada's own file to move", r.status)
 
@@ -177,15 +181,6 @@ def main():
         # 7. Side-menu count after a move into a drive, no reload (Cut, then Paste into a folder of the drive).
         # Drives are not in the Move to... picker, so the move is Cut + "Paste into folder".
         run(p, "home:photos", on=False); time.sleep(1.5)
-        DEST = s.unique("c303dest")
-        r = api("post", f"/api/folders?path={quote('+' + id1)}&name={quote(DEST)}")
-        check(r.status in (200, 201), "seed: a folder in the drive to paste into", r.status)
-        print("seed folder answer", r.text()[:200], flush=True)
-        _full = api("get", "/api/files").json()
-        print("REAL folders", json.dumps([x for x in _full.get("folders", []) if id1 in json.dumps(x)])[:600], flush=True)
-        print("REAL folder_info", json.dumps({k: v for k, v in (_full.get("folder_info") or {}).items() if id1 in k})[:600], flush=True)
-        print("REAL files", json.dumps([x for x in _full.get("files", []) if id1 in json.dumps(x)])[:900], flush=True)
-        print("REAL space", json.dumps(_full.get("space")), flush=True)
         click(p, "My files"); expand(p); wait(lambda: drives(p).get("drives"))
         def right(name):
             it = wait(lambda: targets(p).get(f"item:{name}"))
