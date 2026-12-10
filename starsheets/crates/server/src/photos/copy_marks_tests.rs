@@ -1,0 +1,143 @@
+//! Card 319: `copy_marks` reads quality, software, camera notes, a rewritten date, XMP people
+//! and rating from real encoded files (spec §5 item 11).
+
+use super::copy_marks::{Marks, copy_marks, edited_name, editor_software, jpeg_quality, xmp_people};
+
+fn plain(q: u8) -> Vec<u8> {
+    let img = image::RgbImage::from_fn(48, 32, |x, y| image::Rgb([(x * 5) as u8, (y * 7) as u8, ((x + y) * 3) as u8]));
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q).encode_image(&img).unwrap();
+    out
+}
+
+/// A little-endian TIFF with IFD0 ASCII entries and an Exif sub-IFD (tag, type, bytes).
+fn tiff(ifd0: &[(u16, &str)], sub: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let n0 = ifd0.len() + 1;
+    let sub_off = 8 + 2 + 12 * n0 + 4;
+    let data_off = sub_off + 2 + 12 * sub.len() + 4;
+    let mut data: Vec<u8> = Vec::new();
+    let mut entry = |out: &mut Vec<u8>, tag: u16, ty: u16, bytes: &[u8]| {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&ty.to_le_bytes());
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+        if bytes.len() <= 4 {
+            let mut v = bytes.to_vec();
+            v.resize(4, 0);
+            out.extend_from_slice(&v);
+        } else {
+            out.extend_from_slice(&((data_off + data.len()) as u32).to_le_bytes());
+            data.extend_from_slice(bytes);
+            if data.len() % 2 == 1 {
+                data.push(0);
+            }
+        }
+    };
+    let mut t = b"II*\0".to_vec();
+    t.extend_from_slice(&8u32.to_le_bytes());
+    t.extend_from_slice(&(n0 as u16).to_le_bytes());
+    for (tag, s) in ifd0 {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        entry(&mut t, *tag, 2, &b);
+    }
+    t.extend_from_slice(&0x8769u16.to_le_bytes());
+    t.extend_from_slice(&4u16.to_le_bytes());
+    t.extend_from_slice(&1u32.to_le_bytes());
+    t.extend_from_slice(&(sub_off as u32).to_le_bytes());
+    t.extend_from_slice(&0u32.to_le_bytes());
+    t.extend_from_slice(&(sub.len() as u16).to_le_bytes());
+    for (tag, ty, b) in sub {
+        entry(&mut t, *tag, *ty, b);
+    }
+    t.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(t.len(), data_off);
+    t.extend_from_slice(&data);
+    t
+}
+
+fn with_app1(jpeg: &[u8], prefix: &[u8], body: &[u8]) -> Vec<u8> {
+    let len = (2 + prefix.len() + body.len()) as u16;
+    let mut out = jpeg[..2].to_vec();
+    out.extend_from_slice(&[0xFF, 0xE1]);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(prefix);
+    out.extend_from_slice(body);
+    out.extend_from_slice(&jpeg[2..]);
+    out
+}
+
+fn with_exif(jpeg: &[u8], software: Option<&str>, saved: &str, taken: &str, maker: bool) -> Vec<u8> {
+    let mut ifd0 = vec![];
+    if let Some(s) = software {
+        ifd0.push((0x0131, s));
+    }
+    ifd0.push((0x0132, saved));
+    let mut dto = taken.as_bytes().to_vec();
+    dto.push(0);
+    let mut sub = vec![(0x9003u16, 2u16, dto)];
+    if maker {
+        sub.push((0x927C, 7, b"FUJIFILM-notes-0123".to_vec()));
+    }
+    with_app1(jpeg, b"Exif\0\0", &tiff(&ifd0, &sub))
+}
+
+const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
+
+#[test]
+fn quality_is_estimated_from_the_luminance_table() {
+    for q in [50u8, 75, 90, 97] {
+        let est = jpeg_quality(&plain(q)).expect("a JPEG has a quality");
+        assert!(est.abs_diff(q) <= 1, "q{q} estimated as {est}");
+    }
+    assert_eq!(jpeg_quality(b"not a jpeg"), None);
+    assert_eq!(copy_marks(b"not a jpeg"), Marks::default());
+}
+
+#[test]
+fn exif_software_camera_notes_and_rewritten_date() {
+    let j = plain(90);
+    let cam = copy_marks(&with_exif(&j, None, "2019:12:02 13:06:45", "2019:12:02 13:06:45", true));
+    assert_eq!((cam.notes, cam.date_changed, cam.software.as_deref()), (Some(true), Some(false), None));
+    assert_eq!(cam.quality, Some(90));
+    let lr = copy_marks(&with_exif(&j, Some("Adobe Photoshop Lightroom Classic 12.0"), "2021:01:05 10:00:00", "2019:12:02 13:06:45", false));
+    assert_eq!((lr.notes, lr.date_changed), (Some(false), Some(true)));
+    assert!(editor_software(lr.software.as_deref().unwrap()));
+    assert!(!editor_software("Ver.1.10") && editor_software("GIMP 2.10"));
+    // No EXIF at all: not recorded, never "no notes".
+    assert_eq!((copy_marks(&j).notes, copy_marks(&j).date_changed), (None, None));
+}
+
+#[test]
+fn xmp_people_from_mwg_mp_and_iptc_with_rating() {
+    let xml = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+      <rdf:Description xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:mwg-rs="http://www.metadataworkinggroup.com/schemas/regions/"
+        xmlns:MPRI="http://ns.microsoft.com/photo/1.2/t/RegionInfo#" xmlns:Iptc4xmpExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmp:Rating="4">
+        <mwg-rs:Regions><rdf:Bag><rdf:li mwg-rs:Name="Ada"/><rdf:li><mwg-rs:Name>Ben</mwg-rs:Name></rdf:li></rdf:Bag></mwg-rs:Regions>
+        <MPRI:Regions><rdf:Bag><rdf:li MPRI:PersonDisplayName="Cy"/><rdf:li MPRI:PersonDisplayName="Ada"/></rdf:Bag></MPRI:Regions>
+        <Iptc4xmpExt:PersonInImage><rdf:Bag><rdf:li>Dee</rdf:li></rdf:Bag></Iptc4xmpExt:PersonInImage>
+      </rdf:Description></rdf:RDF></x:xmpmeta>"#;
+    let m = copy_marks(&with_app1(&plain(80), XMP, xml.as_bytes()));
+    assert_eq!(m.people, Some(vec!["Ada".to_string(), "Ben".into(), "Cy".into(), "Dee".into()]));
+    assert_eq!(m.rating, Some(4));
+    // An XMP packet with nobody in it: recorded, empty.
+    let none = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"/></x:xmpmeta>"#;
+    assert_eq!(xmp_people(none), (Some(vec![]), None));
+}
+
+#[test]
+fn garbage_or_cut_xmp_is_not_recorded_and_never_panics() {
+    let cut = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Descr"#;
+    assert_eq!(xmp_people(cut), (None, None));
+    assert_eq!(xmp_people("\u{0}\u{1}<<>>"), (None, None));
+    let m = copy_marks(&with_app1(&plain(80), XMP, b"<x:xmpmeta><!DOCTYPE a [<!ENTITY b 'c'>]></x:xmpmeta>"));
+    assert_eq!(m.people, None);
+    // A file cut inside its segments still gives what it can.
+    let j = plain(80);
+    let _ = copy_marks(&j[..j.len() / 3]);
+    let _ = copy_marks(&j[..7]);
+}
+
+#[test]
+fn edited_names() {
+    assert!(edited_name("a/IMG_1-edited.jpg") && edited_name("IMG_1_EDITED.JPG") && !edited_name("a/edited/IMG_1.jpg"));
+}

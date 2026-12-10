@@ -30,6 +30,9 @@
 
 pub mod albums;
 pub mod crs;
+pub mod copy_marks;
+#[cfg(test)]
+mod copy_marks_tests;
 pub mod decode;
 pub mod describe;
 #[cfg(test)]
