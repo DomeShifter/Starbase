@@ -442,20 +442,22 @@ mod tests {
         let want = colours(&Look::LIGHT).0;
         assert_ne!(want, colours(&Look::DARK).0, "the two palettes differ, so this test can tell");
         let mut h = Harness::builder().with_size(vec2(1280.0, 800.0)).build_ui_state(
-            |ui, st: &mut MessageBarOut| {
+            |ui, st: &mut Option<Rect>| {
                 let ctx = ui.ctx().clone();
                 if current(&ctx).is_none() {
                     say(&ctx, "t", "Made \u{201c}Deck\u{201d}.", Some("Open"));
                 }
-                *st = show_editor(&ctx);
+                if let Some(b) = show_editor(&ctx).bar {
+                    *st = Some(b);
+                }
             },
-            MessageBarOut::default(),
+            None,
         );
         // Let the area's fade-in finish: while it fades the fill is see-through, so it never equals `want`.
         for _ in 0..30 {
             h.step();
         }
-        let bar = h.state().bar.expect("bar drawn");
+        let bar = h.state().expect("bar drawn");
         fn rects(s: &egui::Shape, out: &mut Vec<(Color32, f32)>) {
             match s {
                 egui::Shape::Rect(r) => out.push((r.fill, r.rect.width())),
