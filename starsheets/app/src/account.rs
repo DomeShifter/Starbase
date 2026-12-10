@@ -2052,33 +2052,23 @@ impl Account {
                     *c.borrow_mut() = json!({"names": u.before.keys().collect::<Vec<_>>(), "only_here": u.only_here, "here": u.here.word()})
                 });
                 self.error = None;
-                house::snackbar(ctx, crate::appearance::RESET_DONE, Some("Undo"));
+                starbase_design::scheme::say_reset(ctx, crate::appearance::RESET_DONE);
             }
             Err(e) => self.error = Some(e),
         }
     }
 
-    /// Whether the snackbar showing is the reset's own (its Undo is the reset's).
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
-    fn reset_snack(ctx: &egui::Context) -> bool {
-        starbase_design::ui::message_bar::current(ctx).is_some_and(|m| m.text == crate::appearance::RESET_DONE)
-    }
-
-    /// Ends the reset's Undo once its snackbar is gone or the person signed in changed.
+    /// Once a frame before the Settings tabs: runs the reset's Undo when its own Undo was clicked
+    /// (even if a screen drawn earlier this frame already took the message down), else ends the
+    /// record once its message is gone or the person signed in changed.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
     fn tick_reset(&mut self, ctx: &egui::Context) {
-        self.reset_wait.tick(now_ms() as u64, starbase_design::settings_sync::owner().as_deref(), Self::reset_snack(ctx));
+        let owner = starbase_design::settings_sync::owner();
+        let undo = starbase_design::scheme::reset_frame(&mut self.reset_wait, ctx, now_ms() as u64, owner.as_deref());
         if self.reset_wait.waiting().is_none() {
             RESET_UNDO_STATE.with(|c| *c.borrow_mut() = Json::Null);
         }
-    }
-
-    /// Undo for [`Self::reset_settings`]: only that reset's own values come back. `snack` = the
-    /// snackbar whose Undo was clicked was the reset's.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
-    fn undo_reset(&mut self, ctx: &egui::Context, snack: bool) {
-        let Some(u) = self.reset_wait.take(now_ms() as u64, starbase_design::settings_sync::owner().as_deref(), snack) else { return };
-        RESET_UNDO_STATE.with(|c| *c.borrow_mut() = Json::Null);
+        let Some(u) = undo else { return };
         match starbase_design::scheme::undo_reset(&u) {
             Ok(s) => {
                 theme::set_scheme(s);
@@ -2216,10 +2206,8 @@ impl Account {
                 if out.reset {
                     self.reset_settings(ctx);
                 }
-                let snack = Self::reset_snack(ctx);
-                if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
-                    self.undo_reset(ctx, snack);
-                }
+                // The reset's own Undo is read in tick_reset (its message has its own name).
+                let _ = house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get()));
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);
             } else {
@@ -2430,8 +2418,8 @@ impl Account {
         if owner {
             self.storage_picker_ui(ctx);
         }
-        let reset_snack = Self::reset_snack(ctx);
-        if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) && !reset_snack {
+        // The reset's message has its own name, so its Undo never fires here (review r1 S1).
+        if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
             if let Some(calls) = self.server_undo.take() {
                 self.server_run(ctx, calls, "Folder given back.", None);
             } else {
@@ -2882,8 +2870,8 @@ impl Account {
             editor["kind"] = json!(e.kind);
             state["editor"] = editor;
         }
-        let reset_snack = Self::reset_snack(ctx);
-        if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) && !reset_snack {
+        // The reset's message has its own name, so its Undo never fires here (review r1 S1).
+        if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
             self.undo_path(ctx);
         }
         PHOTOS_LOOK_STATE.with(|s| *s.borrow_mut() = state);

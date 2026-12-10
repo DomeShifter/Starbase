@@ -331,6 +331,31 @@ impl ResetWait {
     }
 }
 
+/// The reset snackbar's own name on the shared message bar: its Undo fires only for the reset,
+/// and no other snackbar's Undo (Folders, Photos) reaches it (review r1 S1).
+#[cfg(all(feature = "settings", feature = "egui"))]
+pub const RESET_BAR: &str = "settings-reset";
+
+/// Shows the reset's message with its Undo (see [`RESET_BAR`]).
+#[cfg(all(feature = "settings", feature = "egui"))]
+pub fn say_reset(ctx: &egui::Context, text: &str) {
+    crate::ui::message_bar::say(ctx, RESET_BAR, text, Some("Undo"));
+}
+
+/// Once a frame, before the Settings tabs: the record to undo now when the reset's Undo was
+/// clicked (inside 8 s, same person); else it ends the record once its message is gone. Another
+/// screen may draw the bar earlier in the frame (Drive's share dialog does), which takes the
+/// message down as Undo is clicked, so the click is read before "is the message still showing".
+#[cfg(all(feature = "settings", feature = "egui"))]
+pub fn reset_frame(wait: &mut ResetWait, ctx: &egui::Context, now: u64, owner: Option<&str>) -> Option<ResetUndo> {
+    if crate::ui::message_bar::take_action(ctx, RESET_BAR) {
+        return wait.take(now, owner, true);
+    }
+    let showing = crate::ui::message_bar::current(ctx).is_some_and(|m| m.owner == RESET_BAR);
+    wait.tick(now, owner, showing);
+    None
+}
+
 /// What turning "Only on this computer" off shows (review r1 S2, James: off = this computer
 /// follows the account again): the account's choice (`account` = its raw value), Match system
 /// when it never chose or was reset. This computer's own scheme is never sent.
@@ -610,6 +635,46 @@ mod tests {
         assert!(w.take(100, Some("bob"), true).is_none(), "someone else signed in: no Undo");
         w.reset(0, rec).unwrap();
         assert!(w.take(RESET_UNDO_MS - 1, Some("ada"), true).is_some(), "inside 8 s the reset's own Undo works");
+    }
+
+    /// Browser run k142s3d: in Drive the share dialog draws the message bar BEFORE Settings, so
+    /// clicking Undo had already taken the message down when Settings asked "is the reset's
+    /// message still showing?", the record ended, and Undo did nothing. Same frame order here.
+    #[cfg(all(feature = "settings", feature = "egui"))]
+    #[test]
+    fn the_reset_undo_works_when_the_bar_is_drawn_first_elsewhere() {
+        use egui_kittest::kittest::Queryable;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let rec = ResetUndo { owner: "ada".into(), before: serde_json::Map::new(), only_here: true, here: Scheme::Light };
+        let wait = Rc::new(RefCell::new(ResetWait::default()));
+        let got = Rc::new(RefCell::new(None::<ResetUndo>));
+        let (w, g) = (wait.clone(), got.clone());
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui(move |ui| {
+            let ctx = ui.ctx().clone();
+            ui.label("Drive");
+            // Drive: share.ui draws the bar first, then the Settings window runs.
+            crate::ui::message_bar::show(&ctx, &crate::ui::Look::LIGHT);
+            if let Some(u) = reset_frame(&mut w.borrow_mut(), &ctx, 1_000, Some("ada")) {
+                *g.borrow_mut() = Some(u);
+            }
+        });
+        wait.borrow_mut().reset(0, || Ok(rec.clone())).unwrap();
+        say_reset(&h.ctx, "Settings reset to the defaults.");
+        h.run();
+        assert!(wait.borrow().waiting().is_some(), "the record waits while its message shows");
+        h.get_by_label("Undo").click();
+        h.run();
+        assert_eq!(got.borrow().as_ref().map(|u| u.here), Some(Scheme::Light), "the reset's Undo reaches its record");
+        // Another snackbar's Undo (Folders) never reaches the reset's record.
+        wait.borrow_mut().reset(0, || Ok(rec.clone())).unwrap();
+        *got.borrow_mut() = None;
+        crate::ui::message_bar::say(&h.ctx, "snackbar", "Folder removed.", Some("Undo"));
+        h.run();
+        assert!(wait.borrow().waiting().is_none(), "another message replaced the reset's: its Undo ended");
+        h.get_by_label("Undo").click();
+        h.run();
+        assert!(got.borrow().is_none(), "Folders' Undo does not undo the reset");
     }
 
     /// Review r1 S2 (James: off = this computer follows the account again): turning the switch
