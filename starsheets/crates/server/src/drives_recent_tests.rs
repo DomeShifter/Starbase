@@ -162,7 +162,7 @@ async fn a_preview_names_who_sees_it_through_a_folder_above() {
 // preview names them (never the mover) and an unreadable source drive gives no preview at all.
 #[tokio::test]
 async fn a_drive_to_drive_preview_names_the_source_drives_members() {
-    let (app, ip, ann, bob, dan, id, fid) = team().await;
+    let (app, ip, ann, bob, _dan, id, fid) = team().await;
     let other = create(&app, &ip, &ann, "Other").await;
     set(&app, &ip, &other, &ann, json!([["ann", "manager"], ["dan", "editor"]])).await;
     let from = format!("+{id}/Zebrafile.csv");
