@@ -1010,7 +1010,21 @@ pub const DRIVE_NO_SHARES: &str = "Files in a shared drive are shared by adding 
 /// Card 303 sweep: `file` is inside a shared drive that `user` is not in, so every item route must
 /// answer as for an id with no file at all (the server owner included: his rights stop at drives).
 pub fn unseen_drive_file(store: &Store, user: Option<&User>, file: &str) -> bool {
-    store.path_of(file).ok().flatten().is_some_and(|p| in_a_drive(store, &p)) && Access::new(store, true, user).file_role(file) == Role::None
+    // Review 3: the cached view (as for a made-up id, no full build per request).
+    store.path_of(file).ok().flatten().is_some_and(|p| in_a_drive(store, &p))
+        && Access::cached(store, true, user, false).file_role(file) == Role::None
+}
+
+/// The id every route should act on: `file` itself, or (with accounts, for a drive file `user` is
+/// not in) [`no_file_id`], so reads, writes and live joins answer as for a made-up id.
+pub fn seen_id(store: &Store, auth: bool, user: Option<&User>, file: &str) -> String {
+    if auth && unseen_drive_file(store, user, file) { no_file_id(store, file) } else { file.to_string() }
+}
+
+/// Whether `rel` (a path from the server folder) is in a `+<id>` top folder: a shared drive's
+/// name, which only its members may see (D7). Listings of folders drop these.
+pub fn drive_top(rel: &str) -> bool {
+    rel.trim_start_matches('/').split('/').next().is_some_and(|top| top.starts_with('+'))
 }
 
 /// An id that names no file, for [`unseen_drive_file`]: `file` backwards (same characters, so

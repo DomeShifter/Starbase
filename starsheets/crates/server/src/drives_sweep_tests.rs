@@ -39,6 +39,18 @@ async fn seeded() -> (Shared, String, String, String, String, String) {
     (app, ip, boss, bob, id, fid)
 }
 
+/// A made-up id like `real` (same length, hex), random each run (review L2: never derived from it).
+fn made_up(real: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut out = String::new();
+    while out.len() < real.len() {
+        out.push_str(&format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish()));
+    }
+    out.truncate(real.len());
+    assert_ne!(out, real);
+    out
+}
+
 fn leaks(g: &Got, id: &str) -> bool {
     let text = String::from_utf8_lossy(&g.bytes);
     text.contains(SECRET) || text.contains(&format!("+{id}")) || text.contains(&format!("%2B{id}"))
@@ -67,15 +79,20 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
         "/api/photos/places".into(),
         "/api/photos/events".into(),
         format!("/api/find-path?q={SECRET}"),
+        format!("/api/find-path?path=%2B{id}"),
+        "/api/storage/watch".into(),
+        "/api/backup".into(),
     ];
+    // Review L6: an extra folder recorded inside the drive (as a restore could leave) never lists.
+    let grants = app.store.meta().join("mounts.json");
+    std::fs::write(&grants, json!({"ann": {"x": format!("+{id}/{}/{SECRET}", mounts::DIRECTORY)}}).to_string()).unwrap();
     for (who, cookie) in [("bob", bob.as_str()), ("the server owner", boss.as_str()), ("signed out", "")] {
         for uri in &lists {
             let r = get(&app, &ip, uri, cookie).await;
             assert!(!leaks(&r, &id), "{who} sees the drive at {uri}: {} {}", r.status, String::from_utf8_lossy(&r.bytes));
         }
         // One item's routes: the same answer as a made-up id, byte for byte.
-        let fake: String = fid.chars().rev().collect();
-        let fake_drive: String = id.chars().rev().collect();
+        let (fake, fake_drive) = (made_up(&fid), made_up(&id));
         for (real, made_up) in [
             (format!("/api/files/{fid}"), format!("/api/files/{fake}")),
             (format!("/api/files/{fid}/preview"), format!("/api/files/{fake}/preview")),
@@ -98,6 +115,32 @@ async fn no_byte_of_a_drive_reaches_a_non_member_on_any_route() {
             let heads = |g: &Got| g.headers.iter().filter(|(k, _)| *k != "date").map(|(k, v)| format!("{k}: {v:?}")).collect::<Vec<_>>();
             assert_eq!(heads(&a), heads(&b), "{who}: {real} sends other headers than a made-up id");
         }
+        // Review M1: writes too (the server owner's gate let a made-up id through but not his
+        // drive file, so the status told them apart).
+        for (m, tail) in [("POST", "/rename?name=x.csv"), ("DELETE", ""), ("PUT", ""), ("POST", "/sharing")] {
+            let a = send(&app, &ip, m, &format!("/api/files/{fid}{tail}"), cookie, &[], b"{}".to_vec()).await;
+            let b = send(&app, &ip, m, &format!("/api/files/{fake}{tail}"), cookie, &[], b"{}".to_vec()).await;
+            assert!(!leaks(&a, &id), "{who} sees the drive at {m} {tail}");
+            assert_eq!((a.status, &a.bytes), (b.status, &b.bytes), "{who}: {m} /api/files/<id>{tail} answers unlike a made-up id");
+        }
+    }
+    // Nothing above changed the drive file.
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    let still = get(&app, &ip, &format!("/api/files/{fid}/raw"), &ann).await;
+    assert_eq!((still.status, String::from_utf8_lossy(&still.bytes).to_string()), (200, format!("{SECRET},1\n")), "the drive file is untouched");
+    // Review L4: live rooms (spreadsheet tabs) and folder watches judge the drive as a made-up id.
+    let users = auth::users(&app.store);
+    for u in users.iter().filter(|u| u.owner || u.username == "bob").map(Some).chain([None]) {
+        let seen = sharing::seen_id(&app.store, true, u, &fid);
+        assert_ne!(seen, fid, "live join keeps the real id");
+        let fake = made_up(&fid);
+        assert_eq!(sharing::file_role(&app.store, true, u, &seen), sharing::file_role(&app.store, true, u, &fake), "live join role");
+        let fake_drive = made_up(&id);
+        assert_eq!(
+            folderlive::can_see(&app.store, true, u, &format!("+{id}")),
+            folderlive::can_see(&app.store, true, u, &format!("+{fake_drive}")),
+            "folder watch"
+        );
     }
     // Live rooms name nothing for the owner who is not in it (hidepath).
     let me = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap();

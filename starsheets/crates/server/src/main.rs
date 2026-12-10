@@ -2248,7 +2248,8 @@ fn backup_settings(app: &App, base: &Path) -> Value {
         "last": s.get("last").cloned().unwrap_or(Value::Null),
         "last_ok": s.get("last_ok").cloned().unwrap_or(Value::Null),
         "suggest": suggest,
-        "folders": mounts::extra_folders(&app.store),
+        // Card 303: never a folder inside a shared drive (its `+<id>` is for members only).
+        "folders": mounts::extra_folders(&app.store).into_iter().filter(|f| !sharing::drive_top(&f.path)).collect::<Vec<_>>(),
     })
 }
 
@@ -3084,18 +3085,19 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         if app.auth && !current_user(&app, &headers).is_some_and(|u| u.owner) {
             return error(403, "Only the owner of this server can see this.");
         }
-        return send_json(&json!({ "roots": changesource::status() }), 200);
+        // Card 303: a drive's `+<id>` is for its members only, never in this list.
+        let roots: Vec<_> = changesource::status().into_iter().filter(|r| !sharing::drive_top(&r.label)).collect();
+        return send_json(&json!({ "roots": roots }), 200);
     }
     let me = current_user(&app, &headers);
     // Card 303 sweep, in one place: reading a file in a shared drive one is not in (the server
     // owner too) answers exactly as an id with no file does: status, body and headers, every route.
     let mut p = p;
-    if app.auth && (m == "GET" || m == "HEAD") && p.len() >= 2 && p[0] == "files" {
+    // Every method (review M1): a write to such a file answers as a write to a made-up id too.
+    if app.auth && p.len() >= 2 && p[0] == "files" {
         let (id, me2) = (p[1].clone(), me.clone());
-        if let Some(Some(fake)) =
-            blocking(&app, move |a| sharing::unseen_drive_file(&a.store, me2.as_ref(), &id).then(|| sharing::no_file_id(&a.store, &id))).await
-        {
-            p[1] = fake;
+        if let Some(seen) = blocking(&app, move |a| sharing::seen_id(&a.store, true, me2.as_ref(), &id)).await {
+            p[1] = seen;
         }
     }
     // Notes' own store (card 311): never through Drive's routes.
