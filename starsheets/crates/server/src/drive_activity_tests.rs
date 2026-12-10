@@ -276,7 +276,10 @@ async fn folder_moves_folder_bin_failed_moves_and_concurrent_members() {
     assert_eq!(m.status, 200, "{}", m.json);
     // A move that fails after the permission check (into itself) records nothing.
     let n = feed(&app, &id).len();
-    assert_eq!(send(&app, &ip, "POST", "/api/folders?path=%2B{id}%2FBox&name=Sub".replace("{id}", &id).as_str(), &ann, &[], vec![]).await.status / 100, 2);
+    assert_eq!(
+        send(&app, &ip, "POST", "/api/folders?path=%2B{id}%2FBox&name=Sub".replace("{id}", &id).as_str(), &ann, &[], vec![]).await.status / 100,
+        2
+    );
     let n = n.max(feed(&app, &id).len());
     let bad = send(&app, &ip, "POST", &format!("/api/folders/move?path=%2B{id}%2FBox&to=%2B{id}%2FBox%2FSub"), &ann, &[], vec![]).await;
     assert_ne!(bad.status, 200, "a folder can't go into itself");

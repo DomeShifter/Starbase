@@ -506,7 +506,8 @@ fn a_cross_disk_move_into_a_drive_is_one_line_when_it_lands() {
     let v = wait(&store, &id);
     assert_eq!(v["state"], "done", "{v}");
     let lines = crate::drive_activity::read(&store, "abc127");
-    let got: Vec<(&str, &str, &str)> = lines.iter().map(|l| (l["kind"].as_str().unwrap_or(""), l["by"].as_str().unwrap_or(""), l["item"].as_str().unwrap_or(""))).collect();
+    let got: Vec<(&str, &str, &str)> =
+        lines.iter().map(|l| (l["kind"].as_str().unwrap_or(""), l["by"].as_str().unwrap_or(""), l["item"].as_str().unwrap_or(""))).collect();
     assert_eq!(got, vec![("moved_in", "ann", "clip.mp4")]);
     let _ = fs::remove_dir_all(&dir);
 }
