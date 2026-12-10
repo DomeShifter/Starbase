@@ -54,6 +54,34 @@ pub(super) fn has_unstamped(board: &Board) -> bool {
     board.bin.iter().any(forget_needs_stamp)
 }
 
+/// Card 148 step 2h: what "Empty bin" sends, worked out from the Bin as this tab shows it NOW.
+#[derive(Debug, PartialEq)]
+pub(super) struct EmptyPlan {
+    /// One Delete forever per card: its id and the server time of the copy that was shown. Only
+    /// these are sent, so a card binned (or binned again) after this tab last read goes untouched:
+    /// the server refuses a stale time with a 409.
+    pub send: Vec<(u64, String)>,
+    /// Cards from before ids: never sent, they stay and go by themselves after 30 days.
+    pub legacy: usize,
+    /// A row binned in this tab has no server time yet: nothing is sent, the board is read first.
+    pub needs_read: bool,
+}
+
+pub(super) fn empty_plan(board: &Board) -> EmptyPlan {
+    let mut plan = EmptyPlan { send: Vec::new(), legacy: 0, needs_read: false };
+    for card in &board.bin {
+        match (forget_blocked(card), &card.binned) {
+            (true, _) => plan.legacy += 1,
+            (false, Some(at)) => plan.send.push((card.uid, at.clone())),
+            (false, None) => plan.needs_read = true,
+        }
+    }
+    if plan.needs_read {
+        plan.send.clear();
+    }
+    plan
+}
+
 /// Review round 3 (2g): ids the server deleted for good (its `gone` list, `u<id>` entries).
 pub(super) fn gone_ids(gone: &serde_json::Value) -> Vec<u64> {
     gone.as_array().into_iter().flatten().filter_map(|g| g.as_str()?.strip_prefix('u')?.parse().ok()).collect()
@@ -145,15 +173,12 @@ pub(super) fn restore_from_bin(board: &mut Board, index: usize) {
 
 /// Days a Bin card has left of its 30 (a card binned in this tab and not yet stamped: 30).
 pub(super) fn bin_days_left(card: &Card, today: i64) -> i64 {
-    let Some(b) = card.binned.as_deref().filter(|b| b.len() >= 10) else { return 30 };
-    let n = |r: std::ops::Range<usize>| b.get(r).and_then(|t| t.parse::<i64>().ok());
-    let (Some(y), Some(m), Some(d)) = (n(0..4), n(5..7), n(8..10)) else { return 30 };
-    (30 - (today - starbase_design::days::day(y, m, d))).clamp(0, 30)
+    starbase_design::days::bin_days_left(card.binned.as_deref(), today)
 }
 
 /// The plain-words line under a Bin card: who deleted it and the days left.
 pub(super) fn bin_info(card: &Card, days: i64) -> String {
-    let left = if days == 1 { "1 day left".to_string() } else { format!("{days} days left") };
+    let left = starbase_design::days::days_left_words(days);
     let by = card.deleted_by.as_deref().map(|w| format!("Deleted by {w} \u{b7} ")).unwrap_or_default();
     format!("{by}{left}")
 }
@@ -174,6 +199,31 @@ mod tests {
         archive_delete(&mut board, 0);
         assert!(board.archive.is_empty());
         assert_eq!(board.bin.iter().map(|c| (c.title.as_str(), c.from.as_deref())).collect::<Vec<_>>(), [("Old idea", Some("archive"))]);
+    }
+
+    /// Done when (2h): Empty bin names each card's own server time; a stale row is never sent.
+    #[test]
+    fn empty_bin_sends_each_card_with_the_time_it_was_shown() {
+        let mut b = Board::default();
+        let mut one = card(5, "One");
+        one.binned = Some("2026-12-01T10:00:00Z".into());
+        let mut two = card(6, "Two");
+        two.binned = Some("2026-12-02T10:00:00Z".into());
+        b.bin = vec![one, two, card(0, "Legacy")];
+        let plan = empty_plan(&b);
+        assert_eq!(plan.send, vec![(5, "2026-12-01T10:00:00Z".to_string()), (6, "2026-12-02T10:00:00Z".to_string())]);
+        assert_eq!((plan.legacy, plan.needs_read), (1, false));
+        b.bin.push(card(7, "Binned here, no server time yet"));
+        let plan = empty_plan(&b);
+        assert!(plan.needs_read && plan.send.is_empty(), "a row with no server time sends nothing at all");
+    }
+
+    /// Done when (2h): the shared days-left words say the same in every app.
+    #[test]
+    fn days_left_wording_is_shared() {
+        assert_eq!(starbase_design::days::days_left_words(1), "1 day left");
+        assert_eq!(starbase_design::days::days_left_words(12), "12 days left");
+        assert_eq!(starbase_design::days::bin_days_left(None, 1000), 30);
     }
 
     /// Done when (review L4): Delete forever on a card from before ids is never sent; it has a

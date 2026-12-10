@@ -103,7 +103,7 @@ fn estimate(note: &Note, inner: f32) -> f32 {
         shown(note).lines().map(|line| (line.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>() * 18.0
     };
     let chips = if note.labels.is_empty() { 0.0 } else { 26.0 };
-    let actions = if note.state == State::Active { 0.0 } else { 36.0 };
+    let actions = match note.state { State::Active => 0.0, State::Binned => 54.0, _ => 36.0 };
     2.0 * house::M + title + body + chips + actions
 }
 
@@ -171,6 +171,13 @@ fn card(ui: &mut Ui, index: usize, note: &Note, inner: f32, can_edit: bool, cata
                         house::target(ui.ctx(), &format!("notes:card:{index}:label:{j}"), chip.response.rect);
                     }
                 });
+            }
+            // Card 148 (2h): a binned note says how long it has left, as the Kanban Bin does.
+            if note.state == State::Binned {
+                let days = starbase_design::days::bin_days_left(note.extra.get("binned").and_then(|b| b.as_str()), crate::datepicker::today_serial());
+                let colour = if days < 3 { house::ERROR } else { theme::text_dim() };
+                let r = ui.add(egui::Label::new(RichText::new(starbase_design::days::days_left_words(days)).size(house::NOTE).color(colour)).selectable(false));
+                house::target(ui.ctx(), &format!("notes:card:{index}:days"), r.rect);
             }
             // The archive and the bin have their actions on the card itself, always in view.
             if can_edit && note.state != State::Active {
@@ -615,7 +622,7 @@ impl Notes {
         // An empty bin shows only the shared empty page (its hint says the same thing).
         if view == View::Bin && book.count(State::Binned) > 0 {
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Notes in the bin stay here until you empty it.").size(house::NOTE).color(theme::text_dim()));
+                ui.label(RichText::new("Notes in the bin are deleted for good after 30 days.").size(house::NOTE).color(theme::text_dim()));
                 if can_edit && book.count(State::Binned) > 0 {
                     let button = ui.add(house::secondary("Empty bin"));
                     house::target(ui.ctx(), "notes:empty-bin", button.rect);
@@ -628,7 +635,7 @@ impl Notes {
             let (icon, text) = match (self.filter.is_set(), view) {
                 (true, _) => ("search", ("No matches", "No notes match the search and filters.")),
                 (_, View::Archive) => ("archive", ("Nothing is archived", "Archive a note to keep it out of the way.")),
-                (_, View::Bin) => ("delete", ("The bin is empty", "Notes you delete wait here until you empty it.")),
+                (_, View::Bin) => ("delete", ("The bin is empty", "Notes you delete wait here for 30 days, then they are deleted for good.")),
                 (_, View::Notes) if can_edit => ("sticky_note_2", ("No notes yet", "Write your first one in the box above.")),
                 _ => ("sticky_note_2", ("No notes", "This notebook has no notes.")),
             };
@@ -1074,13 +1081,21 @@ impl Notes {
                         self.filter = book::Filter::default();
                     }
                 }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add_space(house::M);
-                    let r = ui.label(RichText::new(&count).size(house::NOTE).color(theme::text_dim()));
-                    house::target(ui.ctx(), "notes:title:count", r.rect);
-                });
+                // Card 148 (2h): narrow, the count has no room in the row (it wrapped under "New"
+                // and was clipped), so it goes on its own line under the row.
+                if !narrow {
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add_space(house::M);
+                        let r = ui.label(RichText::new(&count).size(house::NOTE).color(theme::text_dim()));
+                        house::target(ui.ctx(), "notes:title:count", r.rect);
+                    });
+                }
             });
         });
+        if narrow {
+            let r = ui.label(RichText::new(&count).size(house::NOTE).color(theme::text_dim()));
+            house::target(ui.ctx(), "notes:title:count", r.rect);
+        }
         ui.add_space(house::S);
         leave
     }
@@ -1978,6 +1993,33 @@ mod tests {
         a.extra.insert("binned".into(), serde_json::json!("2026-12-01T00:00:00Z"));
         n.book = Some(b);
         n
+    }
+
+    /// Done when (2h): the Notes Bin says notes go for good after 30 days and each note shows its days left,
+    /// in the Kanban Bin's words.
+    #[test]
+    fn card148_2h_notes_bin_says_thirty_days_and_shows_days_left() {
+        let mut n = bin_book("owner");
+        n.view = View::Bin;
+        let today = crate::datepicker::today_serial();
+        let (y, m, d) = starbase_design::days::ymd(today - 10);
+        n.book.as_mut().unwrap().notes.iter_mut().find(|x| x.id == "a").unwrap().extra.insert("binned".into(), serde_json::json!(format!("{y:04}-{m:02}-{d:02}T00:00:00Z")));
+        let h = body_in(n, 1400.0);
+        h.get_by_label("Notes in the bin are deleted for good after 30 days.");
+        h.get_by_label("20 days left");
+        assert!(h.query_by_label("Notes in the bin stay here until you empty it.").is_none());
+    }
+
+    /// Done when (2h): at 640 px the Notes Bin's note count is not clipped under New.
+    #[test]
+    fn card148_2h_notes_bin_header_count_is_not_clipped_at_640() {
+        let mut n = bin_book("owner");
+        n.view = View::Bin;
+        let h = body_in(n, 640.0);
+        let count = h.get_by_label("1 note");
+        let all = h.get_by_label("New");
+        assert!(count.rect().min.y >= all.rect().max.y - 1.0 || count.rect().max.x <= all.rect().min.x, "count {:?} vs New {:?}", count.rect(), all.rect());
+        assert!(count.rect().max.x <= 640.0 && count.rect().min.x >= 0.0, "count inside the window: {:?}", count.rect());
     }
 
     fn item_answer(n: &mut Notes, status: u16, v: serde_json::Value) {
