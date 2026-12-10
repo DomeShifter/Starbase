@@ -46,6 +46,7 @@ pub(in crate::home) struct LPic {
 
 /// One file of a version (`version.files[]`): the stacks and the where-list read these (2b).
 #[derive(Clone, Debug, Default)]
+#[allow(dead_code)] // read by the stacks and the where-list (slice 2b)
 pub(in crate::home) struct LFile {
     pub id: String,
     pub name: String,
