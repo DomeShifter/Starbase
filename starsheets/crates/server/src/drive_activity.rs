@@ -111,6 +111,10 @@ fn write(store: &Store, id: &str, at_ms: i64, fields: Value) -> io::Result<()> {
     let p = path(store, id).ok_or_else(|| io::Error::other("not a drive id"))?;
     fs::create_dir_all(dir(store))?;
     let mut all = read(store, id);
+    // A wrong clock must never empty the feed: age is measured from the newest line already
+    // stored or from this line, whichever is OLDER. Only the 500-line cap removes lines otherwise.
+    let newest = all.iter().filter_map(|l| l["at_ms"].as_i64()).max();
+    let reference = newest.map_or(at_ms, |t| t.min(at_ms));
     let n = all.iter().filter_map(|l| l["n"].as_u64()).max().unwrap_or(0) + 1;
     let mut line = Map::new();
     line.insert("n".into(), json!(n));
@@ -119,7 +123,7 @@ fn write(store: &Store, id: &str, at_ms: i64, fields: Value) -> io::Result<()> {
         line.extend(f.into_iter().filter(|(_, v)| !v.is_null()));
     }
     all.push(Value::Object(line));
-    all.retain(|l| l["at_ms"].as_i64().is_some_and(|t| t >= at_ms - MAX_AGE_MS));
+    all.retain(|l| l["at_ms"].as_i64().is_some_and(|t| t >= reference - MAX_AGE_MS));
     let skip = all.len().saturating_sub(KEEP);
     let mut text = String::new();
     for l in &all[skip..] {
@@ -178,11 +182,14 @@ pub(crate) fn note_rename(store: &Store, by: &str, from: &str, to: &str) {
 
 /// The feed goes with its drive ([`crate::drives::finish_deletes`]).
 pub(crate) fn remove(store: &Store, id: &str) {
-    if let Some(p) = path(store, id)
-        && let Err(e) = fs::remove_file(&p)
-        && e.kind() != io::ErrorKind::NotFound
-    {
-        eprintln!("shared drive: couldn't remove the Activity of {id}: {e}");
+    if let Some(p) = path(store, id) {
+        // A `.jsonl.tmp` left by a crash between write and rename goes with it.
+        let _ = fs::remove_file(p.with_extension("jsonl.tmp"));
+        if let Err(e) = fs::remove_file(&p)
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            eprintln!("shared drive: couldn't remove the Activity of {id}: {e}");
+        }
     }
 }
 
@@ -193,7 +200,7 @@ pub(crate) fn purge_orphans(store: &Store, keep: &dyn Fn(&str) -> bool) -> usize
     let mut n = 0;
     for e in rd.flatten() {
         let name = e.file_name();
-        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".jsonl")) else { continue };
+        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".jsonl.tmp").or_else(|| s.strip_suffix(".jsonl"))) else { continue };
         if !crate::drives::id_ok(id) || !e.file_type().is_ok_and(|t| t.is_file()) {
             continue;
         }
