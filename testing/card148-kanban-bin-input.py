@@ -225,6 +225,8 @@ def check_review(browser, testn):
         print(f"PASS {browser} partial 409: note {note!r}; {last} restored by Bob stays on the board", flush=True)
 
         # 4) Kanban Bin days left (bin has cards after the 409): shots at 1280 and 640.
+        assert s.pg.request.post(f"{api}/kanban/{uid_last}/bin", data={}).ok
+        assert s.wait_for(lambda: snap_titles() == [last], secs=30), kb().get("bin")
         if not kb().get("binOpen"):
             s.click_text("kanban:bin")
         assert s.wait_text("kanban:bin-days:0")
