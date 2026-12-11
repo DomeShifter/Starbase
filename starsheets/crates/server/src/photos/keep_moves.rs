@@ -28,6 +28,9 @@ pub const PLACE_SHARED: &str = "its place would be shown to the people the kept 
 /// The most undo records kept per person (the oldest go first).
 const MAX_RECORDS: usize = 50;
 
+/// A sidecar this Keep wrote: (kept copy id, bytes before, bytes written).
+type Written = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+
 /// One kept copy and the binned copies moving onto it (best-ranked first).
 struct Target {
     id: String,
@@ -176,7 +179,10 @@ pub fn run(
             }
         }
         for (d, n, _) in &from {
-            for x in n.iter().filter(|x| !names.contains(x) && !p.people.contains(x)) {
+            for x in n {
+                if names.contains(x) || p.people.contains(x) {
+                    continue;
+                }
                 p.people.push(x.clone());
                 if !p.added.iter().any(|a| a.field == Field::People) {
                     p.added.push(Added { field: Field::People, from: d.folder.clone(), replaced: false, count: 0 });
@@ -202,7 +208,7 @@ pub fn run(
     let starred: Vec<String> = me.map(|u| crate::spaces::starred(&a.store, u)).unwrap_or_default();
     let mut stars: Vec<String> = Vec::new();
     for id in binned.iter().filter(|id| starred.contains(&format!("f:{id}"))) {
-        let Some(t) = target_for(id) else { continue };
+        let Some(t) = target_for(id.as_str()) else { continue };
         let item = format!("f:{t}");
         if !starred.contains(&item) && !stars.contains(&item) {
             stars.push(item);
@@ -212,7 +218,7 @@ pub fn run(
     let mut album_rows: Vec<(String, String)> = Vec::new();
     for al in albums.iter_mut() {
         let files = super::super::albums::files_of(al);
-        let mut add: Vec<String> = files.iter().filter(|f| binned.contains(*f)).filter_map(|f| target_for(f)).collect();
+        let mut add: Vec<String> = files.iter().filter(|f| binned.contains(*f)).filter_map(|f| target_for(f.as_str())).collect();
         add.dedup();
         for t in add.into_iter().filter(|t| !files.contains(t)) {
             if album_rows.iter().any(|(x, y)| Some(x.as_str()) == al["id"].as_str() && *y == t) {
@@ -240,9 +246,9 @@ pub fn run(
         return Err(fail());
     }
     // Rule 9 (v): every sidecar; a failure puts back the ones written.
-    let mut done: Vec<(String, Option<Vec<u8>>, Option<Vec<u8>>)> = Vec::new();
+    let mut done: Vec<Written> = Vec::new();
     let mut words: Vec<Added> = Vec::new();
-    let back = |a: &App, done: &[(String, Option<Vec<u8>>, Option<Vec<u8>>)]| {
+    let back = |a: &App, done: &[Written]| {
         for (id, before, now) in done.iter().rev() {
             if let Ok(l) = look(a, me, id)
                 && l.bytes().map(<[u8]>::to_vec) == *now
@@ -278,7 +284,9 @@ pub fn run(
                 p.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
             list.retain(|i| !stars.contains(i));
             if on {
-                list.splice(0..0, stars.iter().cloned());
+                for (i, s) in stars.iter().enumerate() {
+                    list.insert(i, s.clone());
+                }
             }
             p.insert("starred".into(), json!(list));
         })
