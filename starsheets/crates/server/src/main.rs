@@ -2476,6 +2476,29 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
     }
 }
 
+/// Card 312 S3: one Drive tile drawing at a time per file version (server folder, id, version):
+/// twenty tiles asked for at once make one picture, the rest wait for it here (never on the
+/// store lock) and then find it kept. The entry goes when the last one waiting is done.
+fn one_drawing<T>(root: &Path, id: &str, version: &str, f: impl FnOnce() -> T) -> T {
+    type Turns = std::sync::Mutex<HashMap<(PathBuf, String, String), Arc<std::sync::Mutex<()>>>>;
+    static TURNS: LazyLock<Turns> = LazyLock::new(Default::default);
+    let key = (root.to_path_buf(), id.to_string(), version.to_string());
+    let turn = TURNS.lock().unwrap_or_else(|e| e.into_inner()).entry(key.clone()).or_default().clone();
+    let out = {
+        let _mine = turn.lock().unwrap_or_else(|e| e.into_inner());
+        f()
+    };
+    // Turns are cloned and let go only under the table's lock, so the count is exact here:
+    // ours and the table's means nobody else is waiting for this one.
+    let mut all = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    if Arc::strong_count(&turn) == 2 {
+        all.remove(&key);
+    }
+    drop(turn);
+    drop(all);
+    out
+}
+
 /// Tests (card 312 S3): how many Drive tiles were drawn per file id.
 #[cfg(test)]
 static TILE_DRAWS: LazyLock<std::sync::Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
@@ -2489,27 +2512,57 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
     type DrawJob = Box<dyn FnOnce(&App) -> Result<Vec<u8>, String> + Send>;
     enum Got {
         Have(Vec<u8>, String),
-        Draw(String, Vec<u8>, String),
+        Draw(String, PathBuf, String),
         Photo(String, String),
         Video(String, String),
-        Pdf(Vec<u8>, String),
+        Pdf(PathBuf, String),
     }
-    let f2 = file.clone();
-    let got = blocking(app, move |app| -> Result<Got, Response<Body>> {
-        if sharing::file_role(&app.store, app.auth, me.as_ref(), &f2) < sharing::Role::View {
-            return Err(error(403, "You don't have access to that."));
+    // Card 312 S3: who may see it is judged on the kept view (`Access::cached`, built again the
+    // moment a share, account, mount or settings file changes) and the file is read WITHOUT the
+    // store lock, so Drive tiles never wait behind a walk or a save. `None`: the view doesn't
+    // have the file where it is now (moved by hand a moment ago): the old way, under the lock.
+    let (a, me2, f2) = (app.clone(), me.clone(), file.clone());
+    let quick = crate::lockstat::spawn_blocking(move || -> Option<Result<Got, Response<Body>>> {
+        let acc = sharing::Access::cached(&a.store, a.auth, me2.as_ref(), false);
+        if acc.file_role(&f2) < sharing::Role::View {
+            return Some(Err(error(403, "You don't have access to that.")));
         }
-        let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &f2).ok_or_else(|| error(404, "no such file"))?;
+        let path = acc.file_paths.get(&f2).cloned()?;
+        if a.auth && sharing::in_a_drive(&a.store, &path) && acc.folder_role(&path) == sharing::Role::None {
+            return Some(Err(error(404, "no such file")));
+        }
+        a.store.safe_file(&path)?;
+        Some(look(&a, &f2, path, dark))
+    })
+    .await;
+    let got = match quick {
+        Ok(Some(got)) => got,
+        Ok(None) => {
+            let f2 = file.clone();
+            blocking(app, move |app| -> Result<Got, Response<Body>> {
+                if sharing::file_role(&app.store, app.auth, me.as_ref(), &f2) < sharing::Role::View {
+                    return Err(error(403, "You don't have access to that."));
+                }
+                let path = sharing::Access::path_for(&app.store, app.auth, me.as_ref(), &f2).ok_or_else(|| error(404, "no such file"))?;
+                look(app, &f2, path, dark)
+            })
+            .await
+            .unwrap_or_else(|| Err(error(500, "server error")))
+        }
+        Err(_) => Err(error(500, "server error")),
+    };
+    /// What there is to show for `path` (id `f2`): a kept picture, or what to draw it from.
+    fn look(app: &App, f2: &str, path: String, dark: bool) -> Result<Got, Response<Body>> {
         let full = app.store.full(&path);
         let version = app.store.version_of(&full).map_err(|_| error(404, "no such file"))?;
         let media = photos::media_of(&path);
         if media.is_some_and(|(kind, _)| photos::video::is_video(kind)) {
             return Ok(Got::Video(path, version));
         }
-        if let Some(png) = dark.then(|| thumbs::cached_look(&app.store, &f2, &version, true)).flatten() {
+        if let Some(png) = dark.then(|| thumbs::cached_look(&app.store, f2, &version, true)).flatten() {
             return Ok(Got::Have(png, format!("{version}/dark")));
         }
-        if let Some(png) = thumbs::cached(&app.store, &f2, &version) {
+        if let Some(png) = thumbs::cached(&app.store, f2, &version) {
             return Ok(Got::Have(png, version));
         }
         // Photos use their thumbnail as a tile. PDFs show the top of page 1.
@@ -2520,8 +2573,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
             if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(u64::MAX) > thumbs::MAX_PDF {
                 return Err(error(404, "too big for a picture"));
             }
-            let bytes = std::fs::read(&full).map_err(|_| error(404, "no such file"))?;
-            return Ok(Got::Pdf(bytes, version));
+            return Ok(Got::Pdf(full, version));
         }
         if !store::is_editable(&path) && !store::is_board(&path) {
             return Err(error(404, "no picture for this kind of file"));
@@ -2529,7 +2581,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         // A document's picture comes from StarDocs (put_thumb); none for this version yet.
         if store::is_doc(&path) {
             // The last picture is kept until the new one arrives (card 266).
-            if let Some((png, old)) = thumbs::stale_look(&app.store, &f2, dark) {
+            if let Some((png, old)) = thumbs::stale_look(&app.store, f2, dark) {
                 return Ok(Got::Have(png, old));
             }
             return Err(error(404, "no picture of this version yet"));
@@ -2537,11 +2589,8 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         if std::fs::metadata(&full).map(|m| m.len()).unwrap_or(0) > thumbs::MAX_READ {
             return Err(error(404, "too big for a picture"));
         }
-        let bytes = std::fs::read(&full).map_err(|_| error(404, "no such file"))?;
-        Ok(Got::Draw(store::base_of(&path), bytes, version))
-    })
-    .await
-    .unwrap_or_else(|| Err(error(500, "server error")));
+        Ok(Got::Draw(store::base_of(&path), full, version))
+    }
     let (png, version) = match got {
         Err(resp) => return resp,
         Ok(Got::Have(png, v)) => (png, v),
@@ -2555,21 +2604,29 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         }
         Ok(got) => {
             let (store_root, f3) = (app.clone(), file.clone());
+            let read = |full: &Path| std::fs::read(full).map_err(|_| "no such file".to_string());
             let (job, v): (DrawJob, String) = match got {
-                Got::Draw(name, bytes, v) => (Box::new(move |_| thumbs::from_bytes(&name, &bytes)), v),
+                Got::Draw(name, full, v) => (Box::new(move |_| thumbs::from_bytes(&name, &read(&full)?)), v),
                 Got::Photo(path, v) => (Box::new(move |a| thumbs::tile(&photos::drive_thumb(&a.store, &path)?)), v),
-                Got::Pdf(bytes, v) => (Box::new(move |_| thumbs::from_pdf(bytes)), v),
+                Got::Pdf(full, v) => (Box::new(move |_| thumbs::from_pdf(read(&full)?)), v),
                 Got::Have(..) | Got::Video(..) => unreachable!(),
             };
             let v2 = v.clone();
             let drawn = crate::lockstat::spawn_blocking(move || {
-                #[cfg(test)]
-                {
-                    *TILE_DRAWS.lock().unwrap_or_else(|e| e.into_inner()).entry(f3.clone()).or_insert(0) += 1;
-                }
-                let png = job(&store_root)?;
-                let _ = thumbs::keep(&store_root.store, &f3, &v2, &png);
-                Ok::<_, String>(png)
+                // Card 312 S3: one drawing per file version; the others that asked meanwhile
+                // wait for it and send the picture it kept.
+                one_drawing(&store_root.store.root, &f3, &v2, || {
+                    if let Some(png) = thumbs::cached(&store_root.store, &f3, &v2) {
+                        return Ok(png);
+                    }
+                    #[cfg(test)]
+                    {
+                        *TILE_DRAWS.lock().unwrap_or_else(|e| e.into_inner()).entry(f3.clone()).or_insert(0) += 1;
+                    }
+                    let png = job(&store_root)?;
+                    let _ = thumbs::keep(&store_root.store, &f3, &v2, &png);
+                    Ok::<_, String>(png)
+                })
             })
             .await;
             match drawn {
