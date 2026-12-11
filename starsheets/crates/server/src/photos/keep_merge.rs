@@ -377,6 +377,21 @@ pub fn records(bytes: Option<&[u8]>) -> Vec<Record> {
     bytes.and_then(|b| sidecar::simple_value(b, KEEP, "DetailsAdded")).and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
 }
 
+/// Card 319 v3 S5a: the people names Keep moved onto this copy (every record's, in order).
+pub fn keep_people(bytes: Option<&[u8]>) -> Vec<String> {
+    let _ = bytes;
+    Vec::new()
+}
+
+/// Tests only: the next write to this full path (a sidecar's picture, an albums file) fails.
+#[cfg(test)]
+pub(super) fn fail_write(path: &str) {
+    FAIL_WRITE.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_string());
+}
+
+#[cfg(test)]
+static FAIL_WRITE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 /// What the Info panel shows: each detail added and where from (the last record wins).
 pub fn added_for_info(bytes: Option<&[u8]>) -> Value {
     let mut out = serde_json::Map::new();

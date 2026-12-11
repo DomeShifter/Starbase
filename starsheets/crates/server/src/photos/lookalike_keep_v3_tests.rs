@@ -162,13 +162,13 @@ async fn v3_stale_answer_marks_and_moves_are_refused() {
     )
     .await;
     assert_eq!(m.status, 200, "{}", m.json);
-    // A starred copy can't be binned until its star moves (S5b): not ready, nothing binned.
+    // S5b lifted S4's "not ready": a starred copy goes and its star moves to the kept copy.
     let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("ada"), &[], r#"{"on":true}"#).await;
     assert_eq!(star.status, 200, "{}", star.json);
     let (g, _) = group(&app, "ada", "a.jpg").await;
     let r = keep(&app, "ada", body(&g, &[&id("b.jpg")], &[])).await;
-    assert_eq!((r.status, r.json["not_ready"].clone()), (409, json!([id("b.jpg")])), "{}", r.json);
-    assert!(there(&app, "ada/T/b.jpg"));
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    assert!(!there(&app, "ada/T/b.jpg"));
 }
 
 /// Rule 11: a moment photo stays unless chosen; chosen with a direct final moment pair it goes.
