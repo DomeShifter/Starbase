@@ -3335,7 +3335,10 @@ impl Store {
     /// gone). A walk overtaken by a write to the ids (an upload, move, rename, delete, a held id)
     /// is thrown away and done once more; if that one is overtaken too, the list is made the old
     /// way, walk under the lock. A stale walk is never applied.
-    pub fn list_snapshot_unlocked(&self, lock: &std::sync::Mutex<()>) -> R<ListSnap> {
+    ///
+    /// `lock` is the timed store lock (#868): each short hold below (the count read, the apply)
+    /// is measured like any other; the walk runs between them, so it is neither wait nor hold.
+    pub fn list_snapshot_unlocked(&self, lock: &crate::lockstat::TimedMutex) -> R<ListSnap> {
         for _ in 0..2 {
             // Read UNDER the lock (review r1): a writer bumps the count at the start of its hold
             // and may change the disk after it (a big move: index first, then the move-aside), so

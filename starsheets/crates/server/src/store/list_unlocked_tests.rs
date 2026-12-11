@@ -4,7 +4,8 @@
 
 use super::tests::{READ_DIR_FAILS, SLOW_WALK};
 use super::*;
-use std::sync::{Arc, Mutex};
+use crate::lockstat::TimedMutex;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 fn slow_next_walk(root: &Path, ms: u64) {
@@ -24,7 +25,7 @@ async fn a_slow_walk_does_not_hold_up_the_photo_list() {
     let app: crate::Shared = Arc::new(crate::App {
         store: Store { root: shared.store.root.clone(), keep: 3, spaces: true },
         base: shared.base.clone(),
-        lock: Box::leak(Box::new(Mutex::new(()))),
+        lock: Box::leak(Box::new(TimedMutex::new())),
         location: "here".into(),
         auth: true,
         site: None,
@@ -84,7 +85,7 @@ fn a_move_during_the_walk_is_not_undone_by_the_stale_walk() {
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });
     store.synced_folders().unwrap();
     let id = id_of(&store.synced_index().unwrap(), "a.xlsx").expect("id for a.xlsx");
-    let lock: &'static Mutex<()> = Box::leak(Box::new(Mutex::new(())));
+    let lock: &'static TimedMutex = Box::leak(Box::new(TimedMutex::new()));
     slow_next_walk(&dir, 800);
     let list = {
         let store = store.clone();
@@ -120,7 +121,7 @@ fn an_unreadable_folder_during_the_unlocked_list_drops_no_id() {
     fs::write(dir.join("b.xlsx"), b"b").unwrap();
     let store = Store { root: dir.clone(), keep: 3, spaces: false };
     let a = id_of(&store.synced_index().unwrap(), "Work/a.xlsx").expect("id for a");
-    let lock = Mutex::new(());
+    let lock = TimedMutex::new();
     READ_DIR_FAILS.with(|f| f.borrow_mut().push("Work".into()));
     let snap = store.list_snapshot_unlocked(&lock);
     READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
@@ -133,7 +134,7 @@ fn an_unreadable_folder_during_the_unlocked_list_drops_no_id() {
 /// Moves `id` from `from` to `to` the way a big Move's finish does (store/transfer.rs): in ONE
 /// hold of the store lock the id map is written first (the count bumps), then, after `mid` has
 /// run and a pause, the disk changes. Review r1 must-fix 1.
-fn move_in_one_hold(store: &Store, lock: &Mutex<()>, id: &str, from: &str, to: &str, mid: impl FnOnce()) {
+fn move_in_one_hold(store: &Store, lock: &TimedMutex, id: &str, from: &str, to: &str, mid: impl FnOnce()) {
     let _g = lock.lock().unwrap();
     let mut ix = store.load_index();
     ix.insert(id.to_string(), to.to_string());
@@ -143,7 +144,7 @@ fn move_in_one_hold(store: &Store, lock: &Mutex<()>, id: &str, from: &str, to: &
     fs::rename(store.root.join(from), store.root.join(to)).unwrap();
 }
 
-fn list_now(store: &Arc<Store>, lock: &'static Mutex<()>) -> std::thread::JoinHandle<R<ListSnap>> {
+fn list_now(store: &Arc<Store>, lock: &'static TimedMutex) -> std::thread::JoinHandle<R<ListSnap>> {
     let store = store.clone();
     std::thread::spawn(move || store.list_snapshot_unlocked(lock))
 }
@@ -173,7 +174,7 @@ fn a_list_interleaved_with_a_move_and_its_undo_never_makes_a_second_id() {
     let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });
     store.synced_folders().unwrap();
     let id = id_of(&store.synced_index().unwrap(), "a.xlsx").expect("id for a.xlsx");
-    let lock: &'static Mutex<()> = Box::leak(Box::new(Mutex::new(())));
+    let lock: &'static TimedMutex = Box::leak(Box::new(TimedMutex::new()));
 
     // Point 1: the list starts inside the move's hold, after the bump, before the disk change.
     let mut list = None;
@@ -214,5 +215,34 @@ fn a_list_interleaved_with_a_move_and_its_undo_never_makes_a_second_id() {
     move_in_one_hold(&store, lock, &id, "a.xlsx", "Dest/a.xlsx", || {});
     list.join().unwrap().unwrap();
     one_id_each(&store, &id, "Dest/a.xlsx", "a.xlsx", "move during the walk");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// (e) Round 3, with #868's timed lock: the slow walk is neither lock wait nor lock hold in the
+/// request's numbers; the two short holds (count read, apply) are each measured as a take.
+#[tokio::test]
+async fn the_off_lock_walk_is_not_counted_as_lock_hold() {
+    let dir = std::env::temp_dir().join(format!("starsheets-s1stat-{}", random_hex(6)));
+    fs::create_dir_all(dir.join("Work")).unwrap();
+    fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
+    let store = Arc::new(Store { root: dir.clone(), keep: 3, spaces: false });
+    store.synced_folders().unwrap();
+    let lock: &'static TimedMutex = Box::leak(Box::new(TimedMutex::new()));
+    slow_next_walk(&dir, 600);
+    let ((ok, took), acc) = crate::lockstat::scope(async {
+        let store = store.clone();
+        crate::lockstat::spawn_blocking(move || {
+            let t = Instant::now();
+            (store.list_snapshot_unlocked(lock).is_ok(), t.elapsed())
+        })
+        .await
+        .unwrap()
+    })
+    .await;
+    assert!(ok);
+    assert!(took >= Duration::from_millis(600), "the slow walk ran: {took:?}");
+    assert_eq!(acc.takes(), 2, "count read + apply, each timed");
+    assert!(acc.hold_ms() < 300, "the walk counted as hold: {} ms", acc.hold_ms());
+    assert!(acc.wait_ms() < 300, "the walk counted as wait: {} ms", acc.wait_ms());
     let _ = fs::remove_dir_all(&dir);
 }
