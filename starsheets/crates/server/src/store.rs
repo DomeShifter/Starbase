@@ -1859,7 +1859,14 @@ impl Store {
     }
 
     fn walk_dir(&self, here: &str, files: &mut Vec<String>, folders: &mut Vec<String>) {
-        let Ok(rd) = fs::read_dir(self.full(here)) else { return };
+        let rd = fs::read_dir(self.full(here));
+        #[cfg(test)]
+        let rd = if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == here)) {
+            Err(io::Error::other("injected: folder unreadable (NAS hiccup)"))
+        } else {
+            rd
+        };
+        let Ok(rd) = rd else { return };
         let mut dirs = Vec::new();
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
@@ -4688,6 +4695,43 @@ mod tests {
         let store = Store { root: dir.clone(), keep: 3, spaces: false };
         fs::write(dir.join("f/p.jpg.xmp"), b"theirs").unwrap();
         assert_eq!(store.claim_name("f", "p", ".jpg", None).unwrap(), "p (2).jpg");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    thread_local! {
+        /// Folders whose `read_dir` fails in this test thread (walk_dir's test seam).
+        pub(super) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Data review S3 (investigation, fails on main): one folder that can't be read for a moment
+    /// (a NAS hiccup) must not cost the files under it their ids. `path_of` for a file whose
+    /// indexed path is unreachable falls back on `synced_index`, which walks, skips the
+    /// unreadable folder without a word, drops every id under it and SAVES the index; when the
+    /// folder is back the same files get NEW ids, orphaning stars, shares, links and comments.
+    #[test]
+    fn unreadable_folder_during_a_sync_keeps_ids_beneath_it() {
+        let dir = std::env::temp_dir().join(format!("starsheets-walkfail-{}", random_hex(6)));
+        fs::create_dir_all(dir.join("Work/Deep")).unwrap();
+        fs::create_dir_all(dir.join("Other")).unwrap();
+        fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
+        fs::write(dir.join("Work/Deep/b.xlsx"), b"b").unwrap();
+        fs::write(dir.join("Other/c.xlsx"), b"c").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let before = store.synced_index().unwrap();
+        let id_of = |ix: &Index, p: &str| ix.iter().find(|(_, v)| *v == p).map(|(k, _)| k.clone());
+        let a = id_of(&before, "Work/a.xlsx").expect("id for a");
+        let b = id_of(&before, "Work/Deep/b.xlsx").expect("id for b");
+        // The NAS drops "Work" for a moment; an open file elsewhere asks where it is now.
+        READ_DIR_FAILS.with(|f| f.borrow_mut().push("Work".into()));
+        let _ = store.path_of("no-such-id");
+        READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
+        let saved = store.load_index();
+        assert_eq!(saved.get(&a).map(String::as_str), Some("Work/a.xlsx"), "id of Work/a.xlsx survives an unreadable Work (saved index)");
+        assert_eq!(saved.get(&b).map(String::as_str), Some("Work/Deep/b.xlsx"), "id of Work/Deep/b.xlsx survives");
+        // Folder back: same ids, not new ones.
+        let after = store.synced_index().unwrap();
+        assert_eq!(id_of(&after, "Work/a.xlsx"), Some(a), "Work/a.xlsx keeps its id after the folder is back");
+        assert_eq!(id_of(&after, "Work/Deep/b.xlsx"), Some(b), "Work/Deep/b.xlsx keeps its id");
         let _ = fs::remove_dir_all(&dir);
     }
 
