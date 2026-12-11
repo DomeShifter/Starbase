@@ -751,8 +751,8 @@ pub(super) mod tests {
     fn same_preview() -> Json {
         serde_json::json!({
             "copies": [
-                {"id": "p0", "folder": "james/A", "d": {"taken": "2019-06-01T14:03:00"}},
-                {"id": "p1", "folder": "james/B", "d": {"taken": "2019-06-01T14:03:00"}}
+                {"id": "p0", "folder": "james/A", "d": {"taken": "2019-06-01T14:03:00", "lat": 51.885, "lon": -1.758, "make": "Canon", "model": "EOS"}},
+                {"id": "p1", "folder": "james/B", "d": {"taken": "2019-06-01T14:03:00", "lat": 51.885, "lon": -1.758, "make": "Canon", "model": "EOS"}}
             ],
             "new": {"taken": "2019-06-01T14:03:00"}, "added": [], "etag": "t1", "writable": true
         })
@@ -828,6 +828,31 @@ pub(super) mod tests {
         let h = looks(1, Some(same_preview()));
         assert!(h.query_by_label("Same date, place and camera on every copy.").is_some(), "Look-alikes: the dim line");
         assert!(h.query_by_label("Compare details").is_some());
+    }
+
+    #[test]
+    fn kittest_the_details_line_reads_every_copy_not_only_the_ticked_ones() {
+        // Card 319 S0: James's group. The ticked copies agree, but an unticked copy (in `all`) has
+        // no date and no camera: the page must not say "Same ... on every copy".
+        let mut pv = same_preview();
+        pv["all"] = serde_json::json!([
+            pv["copies"][0].clone(),
+            pv["copies"][1].clone(),
+            {"id": "p2", "folder": "james/C", "d": {"lat": 51.885, "lon": -1.758}}
+        ]);
+        let h = looks(1, Some(pv));
+        assert!(h.query_by_label_contains("Same date, place and camera").is_none(), "the line over-claimed");
+        assert!(h.query_by_label("Date and camera: on 2 of 3 copies only.").is_some());
+        // The positive control: every copy has all three and they agree.
+        let mut pv = same_preview();
+        pv["all"] = pv["copies"].clone();
+        let h = looks(1, Some(pv));
+        assert!(h.query_by_label("Same date, place and camera on every copy.").is_some());
+        // Nothing recorded in any file.
+        let pv = serde_json::json!({"copies": [{"id": "p0", "folder": "james/A", "d": {}}, {"id": "p1", "folder": "james/B", "d": {}}],
+            "new": {}, "added": [], "etag": "t1", "writable": true});
+        let h = looks(1, Some(pv));
+        assert!(h.query_by_label("Date, place and camera: not recorded in any file.").is_some());
     }
 
     #[test]

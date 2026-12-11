@@ -281,6 +281,25 @@ async fn keep_and_undo_through_the_route() {
     // bob, keeping his own copy with ann's view-only copy: the copy is left out, nothing to add.
     let pb = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
     assert_eq!((pb.status, pb.json["copies"].as_array().map(Vec::len), pb.json["say"].as_str()), (200, Some(1), Some("")), "{}", pb.json);
+    // Card 319 S0: `all` describes EVERY named copy (ticked in `others`, unticked in `also`), so the
+    // page's "same on every copy" line cannot ignore an unticked copy that differs.
+    let body = json!({"keep": k, "others": [old], "also": [phone]}).to_string();
+    let pa = send(&app, "POST", "/api/photos/duplicates/preview", Some("ann"), &[], &body).await;
+    assert_eq!((pa.status, pa.json["all"].as_array().map(Vec::len), pa.json["unread"].as_u64()), (200, Some(3), Some(0)), "{}", pa.json);
+    assert_eq!(pa.json["copies"].as_array().map(Vec::len), Some(2), "the plan still reads only the ticked copies: {}", pa.json);
+    assert_eq!(pa.json["all"][0]["id"], k.as_str(), "{}", pa.json);
+    assert_eq!(pa.json["all"][1]["d"]["taken"], "2019-07-14T18:30:05+01:00", "{}", pa.json);
+    assert_eq!(pa.json["all"][2]["d"]["make"], "Canon", "the unticked copy's camera is reported: {}", pa.json);
+    // The three copies' cameras differ (none / EOS R6 2 / EOS R5), so no "same on every copy" claim holds.
+    let models: Vec<&Value> = (0..3).map(|i| &pa.json["all"][i]["d"]["model"]).collect();
+    assert_eq!(models, [&Value::Null, &json!("EOS R6 2"), &json!("EOS R5")], "copies differ: {}", pa.json);
+    // bob cannot read ann/Phone (no share): it is counted as unread and none of its details are sent.
+    let body = json!({"keep": mine, "others": [old], "also": [phone]}).to_string();
+    let pu = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &body).await;
+    assert_eq!((pu.status, pu.json["all"].as_array().map(Vec::len), pu.json["unread"].as_u64()), (200, Some(2), Some(1)), "{}", pu.json);
+    let raw = pu.json.to_string();
+    // ann/Old is shared with bob (View), so its "Canon EOS R6 2" may show; only Phone's own details may not.
+    assert!(!raw.contains("EOS R5") && !raw.contains("London") && !raw.contains("ann/Phone") && !raw.contains(phone.as_str()), "leak: {raw}");
     super::dups_keep_tests::saved_pairs(&app, "ann/Trip/a.jpg", &["ann/Old/a.jpg", "ann/Phone/a.jpg"]).await;
     // Card 319 2b-a2: Look-alikes groups are stars around the best copy (lookalike_route::stars), so
     // every two of the three are paired, as the checker pairs three copies of one picture. With only
