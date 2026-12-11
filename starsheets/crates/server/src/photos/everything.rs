@@ -18,7 +18,7 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     let stars = stars_of(app, me.as_ref()).await;
     let a = app.clone();
     let sort = sort.to_string();
-    let got = tokio::task::spawn_blocking(move || {
+    let got = crate::lockstat::spawn_blocking(move || {
         let svc = super::service(&a.store)?;
         let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
         let (reply, t, hit) = library::answer(&a, &svc, me.as_ref(), stars, &sort, desc, since.as_deref());
@@ -82,14 +82,21 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     let out = crate::send_json_bytes(body, 200);
     // One line per request (card 188 step 0): where a slow list spends its time.
     eprintln!(
-        "photos all=1 user={user} rows={rows} waiting={waiting} kept={hit} access_ms={} seen_ms={} rows_ms={} json_ms={} tags_ms={} send_ms={} total_ms={}",
+        "photos all=1 user={user} rows={rows} waiting={waiting} kept={hit} access_ms={} seen_ms={} rows_ms={} json_ms={} tags_ms={} send_ms={} total_ms={} {}",
         t.access_ms,
         t.seen_ms,
         t.rows_ms,
         t.json_ms,
         t.tags_ms,
         t1.elapsed().as_millis(),
-        t0.elapsed().as_millis()
+        t0.elapsed().as_millis(),
+        // Card 312: the request's lock wait and hold, on this line instead of a second one.
+        crate::lockstat::current()
+            .map(|a| {
+                a.mark_logged();
+                crate::lockstat::fields(&a)
+            })
+            .unwrap_or_default()
     );
     out
 }

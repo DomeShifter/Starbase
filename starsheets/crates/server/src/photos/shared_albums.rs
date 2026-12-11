@@ -174,7 +174,7 @@ pub(super) async fn open(app: &Shared, me: Option<auth::User>, owner: String, id
         None => return error(500, "server error"),
     };
     let app = app.clone();
-    let (rows, waiting) = tokio::task::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
+    let (rows, waiting) = crate::lockstat::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
     let mut photos: Vec<Value> = rows
         .iter()
         .map(|(id, r, g)| {

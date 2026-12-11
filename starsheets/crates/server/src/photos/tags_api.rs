@@ -289,7 +289,7 @@ async fn keep(app: &Shared, me: Option<auth::User>, id: String, b: &Value) -> Re
         }
     }
     let app2 = app.clone();
-    let out = tokio::task::spawn_blocking(move || -> Answer {
+    let out = crate::lockstat::spawn_blocking(move || -> Answer {
         let s = svc(&app2)?;
         s.with_db(|ix| tags::remove(ix, &key, &word)).map_err(|_| error(500, "couldn't save"))?;
         Ok(json!({"labels": labels, "tags": tag_list(&s, &path)}))
@@ -306,7 +306,7 @@ async fn keep(app: &Shared, me: Option<auth::User>, id: String, b: &Value) -> Re
 /// are on. `v` (the thumbnail key's first 16 characters) says which picture is which.
 pub async fn attach(app: &Shared, mut photos: Vec<Value>) -> Vec<Value> {
     let app2 = app.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::lockstat::spawn_blocking(move || {
         let Some(s) = service(&app2.store).filter(|s| s.tags_on()) else { return photos };
         let want: HashSet<String> = photos.iter().filter_map(|p| p["v"].as_str().map(str::to_string)).collect();
         let model = s.tags_model();

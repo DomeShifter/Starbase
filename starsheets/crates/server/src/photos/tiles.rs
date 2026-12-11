@@ -68,7 +68,7 @@ fn fetch(url: &str) -> Result<Vec<u8>, String> {
 pub async fn tile(z: &str, x: &str, y: &str) -> Response<Body> {
     let Some(src) = source() else { return error(404, "no map tiles on this server") };
     let Some((z, x, y)) = parse(z, x, y) else { return error(400, "not a map tile") };
-    let got = tokio::task::spawn_blocking(move || {
+    let got = crate::lockstat::spawn_blocking(move || {
         let path = cache_dir().join(format!("{:016x}", hash(&src))).join(format!("{z}/{x}/{y}"));
         if let Ok(b) = std::fs::read(&path) {
             return Ok(b);

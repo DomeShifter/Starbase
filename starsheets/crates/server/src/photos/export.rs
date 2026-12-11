@@ -371,7 +371,7 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, bo
         return error(429, "Another export is running; try again in a moment.");
     };
     let (app2, path2, opts2) = (app.clone(), path.clone(), opts.clone());
-    let made = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
+    let made = crate::lockstat::spawn_blocking(move || -> Result<Vec<u8>, String> {
         let _one = permit;
         use std::io::{Seek, SeekFrom};
         let edits = match given {
