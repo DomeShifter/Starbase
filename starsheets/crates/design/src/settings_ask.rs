@@ -146,7 +146,10 @@ pub fn here() -> Map<String, Value> {
     use crate::scheme;
     let mut m = Map::new();
     let (new, old, from) = (scheme::stored(scheme::KEY), scheme::stored(scheme::OLD_DARK_KEY), scheme::stored(scheme::FROM_KEY));
-    if let Some(s) = scheme_here(new.as_deref(), old.as_deref(), from.as_deref(), scheme::only_here()) {
+    // Review r3 M1: a scheme left under the old browser-wide switch (slice 3b) is nobody's own:
+    // never offered, never uploaded (it stays stored, unused).
+    let kept = scheme::only_here() || scheme::stored(scheme::HERE_KEY).is_some();
+    if let Some(s) = scheme_here(new.as_deref(), old.as_deref(), from.as_deref(), kept) {
         m.insert("scheme".into(), Value::from(s.word()));
     }
     m

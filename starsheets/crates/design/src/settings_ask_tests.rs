@@ -205,3 +205,103 @@ fn switching_only_here_off_marks_the_accounts_scheme() {
     assert_eq!(follow_with(None, "bob"), Some(Scheme::System), "Bob with an empty account: the default");
     assert_eq!(load(), Scheme::System);
 }
+
+/// Review r3 M1: Ada leaves "Only on this computer" on with her local dark and signs out. Bob
+/// never gets her switch or her dark: his defaults with an empty account, his own with saved ones.
+#[test]
+fn a_switch_left_on_by_one_person_is_not_the_next_persons() {
+    use crate::scheme::{Scheme, follow_with, load, new_page, only_here, save, set_only_here, sign_in};
+    sign_in(Some("ada"));
+    assert_eq!(follow_with(Some(&json!("light")), "ada"), Some(Scheme::Light));
+    set_only_here(true);
+    save(Scheme::Dark);
+    assert!(only_here(), "positive control: Ada's switch is on");
+    assert_eq!(load(), Scheme::Dark, "positive control: Ada's local dark shows");
+    sign_in(None);
+    // Bob, empty account, on a new page.
+    let _ = new_page();
+    sign_in(Some("bob"));
+    assert!(!only_here(), "Ada's switch is not Bob's");
+    let bob = read("bob", json!({}));
+    assert_eq!(plan(&bob, false, &super::here()), Step::Settled, "Ada's dark is not this computer's: no question");
+    assert_eq!(follow_with(bob.raw("scheme").as_ref(), "bob"), Some(Scheme::System), "Bob gets the defaults");
+    assert_eq!(load(), Scheme::System);
+    assert_eq!(bob.raw("scheme"), None, "nothing copied into Bob's account");
+    // Carol, saved light, after Ada again left dark with her switch on.
+    sign_in(Some("ada"));
+    let _ = new_page();
+    assert_eq!(follow_with(Some(&json!("light")), "ada"), Some(Scheme::Dark), "Ada's own local dark");
+    let _ = new_page();
+    sign_in(Some("carol"));
+    assert!(!only_here());
+    assert_eq!(follow_with(Some(&json!("light")), "carol"), Some(Scheme::Light), "Carol gets her saved light");
+    assert_eq!(load(), Scheme::Light);
+}
+
+/// Review r3 M1 (lead decision): Ada signs in again after Bob and gets her switch and her local
+/// choice back.
+#[test]
+fn the_person_coming_back_gets_their_local_choice() {
+    use crate::scheme::{Scheme, follow_with, load, new_page, only_here, save, set_only_here, sign_in};
+    sign_in(Some("ada"));
+    set_only_here(true);
+    save(Scheme::Dark);
+    let _ = new_page();
+    sign_in(Some("bob"));
+    assert_eq!(follow_with(Some(&json!("light")), "bob"), Some(Scheme::Light));
+    assert_eq!(load(), Scheme::Light, "positive control: Bob's light shows");
+    let _ = new_page();
+    sign_in(Some("ada"));
+    assert!(only_here(), "Ada's switch is on again");
+    assert_eq!(follow_with(Some(&json!("light")), "ada"), Some(Scheme::Dark), "Ada's local dark, not her account's light");
+    assert_eq!(load(), Scheme::Dark);
+    assert!(super::here().is_empty(), "her local choice is never offered for upload");
+}
+
+/// Review r3 M1: a value kept under the old browser-wide switch (slice 3b, no owner) is ignored
+/// for anyone and never uploaded; it stays stored.
+#[test]
+fn an_old_unowned_local_value_is_ignored() {
+    use crate::scheme::{FROM_KEY, HERE_KEY, KEY, Scheme, follow_with, forget, load, new_page, only_here, save, sign_in, store, stored};
+    save(Scheme::Dark);
+    forget(FROM_KEY);
+    assert_eq!(super::here(), here("dark"), "positive control: without the old switch an unmarked dark is this computer's");
+    store(HERE_KEY, "1");
+    sign_in(Some("bob"));
+    assert!(!only_here(), "the old switch is nobody's");
+    assert!(super::here().is_empty(), "never offered, so never uploaded");
+    let bob = read("bob", json!({}));
+    assert_eq!(plan(&bob, false, &super::here()), Step::Settled);
+    assert_eq!(follow_with(bob.raw("scheme").as_ref(), "bob"), Some(Scheme::System), "Bob: the defaults");
+    assert_eq!(stored(HERE_KEY).as_deref(), Some("1"), "browser data kept in place");
+    // Same for someone with saved choices.
+    store(KEY, "dark");
+    forget(FROM_KEY);
+    let _ = new_page();
+    sign_in(Some("carol"));
+    assert_eq!(follow_with(Some(&json!("light")), "carol"), Some(Scheme::Light));
+    assert_eq!(load(), Scheme::Light);
+}
+
+/// Review r3 M1 / L1: two tabs share this browser's keys. Ada's second tab shows her local
+/// choice; after Bob signs in, Ada's stale tab never writes her choice over Bob's.
+#[test]
+fn two_tabs_keep_to_their_own_person() {
+    use crate::scheme::{Scheme, back_to_page, follow_with, load, new_page, save, set_only_here, sign_in};
+    sign_in(Some("ada"));
+    set_only_here(true);
+    save(Scheme::Dark);
+    assert_eq!(follow_with(Some(&json!("light")), "ada"), Some(Scheme::Dark), "tab 1 shows Ada's local dark");
+    // Tab 2 (Ada).
+    let tab1 = new_page();
+    assert_eq!(follow_with(Some(&json!("light")), "ada"), Some(Scheme::Dark), "tab 2 shows Ada's local dark");
+    assert_eq!(follow_with(Some(&json!("light")), "ada"), None, "once per page");
+    // Bob signs in on tab 2.
+    sign_in(Some("bob"));
+    assert_eq!(follow_with(None, "bob"), Some(Scheme::System));
+    // Ada's tab 1 is stale and still thinks Ada is signed in.
+    let _tab2 = new_page();
+    back_to_page(tab1);
+    let _ = follow_with(Some(&json!("light")), "ada");
+    assert_eq!(load(), Scheme::System, "a stale tab leaves Bob's look alone");
+}
