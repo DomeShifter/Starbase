@@ -1616,6 +1616,22 @@ pub fn toast(ctx: &egui::Context, text: &str) {
     starbase_design::ui::message_bar::say(ctx, "app", text, None);
 }
 
+/// A message with two buttons on the shared bar ("Ada added you to the shared drive Family   Open
+/// Dismiss", card 303). `owner` reads the clicks with [`toast_first`] / [`toast_second`].
+pub fn toast_two(ctx: &egui::Context, owner: &str, text: &str, first: &str, second: &str) {
+    starbase_design::ui::message_bar::say_two(ctx, owner, text, first, second);
+}
+
+/// True once after `owner`'s message had its first button clicked.
+pub fn toast_first(ctx: &egui::Context, owner: &str) -> bool {
+    starbase_design::ui::message_bar::take_action(ctx, owner)
+}
+
+/// True once after `owner`'s two-button message had its second button clicked.
+pub fn toast_second(ctx: &egui::Context, owner: &str) -> bool {
+    starbase_design::ui::message_bar::take_second(ctx, owner)
+}
+
 /// The app-wide message showing now, if any (for the test hook).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn toast_text() -> Option<String> {
@@ -1641,7 +1657,13 @@ pub fn show_message_in(ctx: &egui::Context, inside: Option<egui::Rect>) -> starb
 /// Names a drawn message bar's parts for the test hook.
 pub fn name_message_targets(ctx: &egui::Context, out: &starbase_design::ui::MessageBarOut) {
     let undo = out.action.filter(|_| out.undo);
-    for (name, rect) in [("message-bar", out.bar), ("message-bar:action", out.action), ("message-bar:close", out.close), ("message:undo", undo)] {
+    for (name, rect) in [
+        ("message-bar", out.bar),
+        ("message-bar:action", out.action),
+        ("message-bar:second", out.second),
+        ("message-bar:close", out.close),
+        ("message:undo", undo),
+    ] {
         if let Some(r) = rect {
             target(ctx, name, r);
         }

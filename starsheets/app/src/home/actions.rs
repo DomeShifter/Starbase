@@ -137,6 +137,14 @@ impl Home {
             let _ = (folder, key);
             ui.close();
         }
+        // A drive file found in Search, Recent or Starred: open the drive folder that holds it.
+        if let Some((drive, folder)) = self.show_in_drive_target(item)
+            && single
+            && row(ui, "folder_shared", &format!("Show in {}", self.drive_name_or_generic(&drive)), "", true)
+        {
+            self.navigate(View::Drive(drive, folder));
+            ui.close();
+        }
         let starred = match item {
             Item::Folder(f) => self.folder(f).is_some_and(|f| f.starred),
             Item::File(id) => self.file(id).is_some_and(|f| f.starred),

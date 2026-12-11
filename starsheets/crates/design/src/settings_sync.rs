@@ -34,6 +34,9 @@ pub struct Local {
     last_edit: u64,
     retry_after: u64,
     focused: bool,
+    /// The server has answered a read in this page's life (a cached copy alone is not enough to
+    /// reset from: it may miss choices made elsewhere since).
+    fresh: bool,
 }
 
 /// Reads `{name: {"v", "t"}}` strictly: `None` if anything in it is not a valid entry.
@@ -83,6 +86,44 @@ impl Local {
     pub fn get(&self, name: &str) -> Option<Value> {
         let e = self.pending.get(name).or_else(|| self.known.get(name)).and_then(Entry::read)?;
         (!e.v.is_null()).then_some(e.v)
+    }
+
+    /// What this copy holds for `name`, the reset (`Null`) included: `None` = no choice was ever
+    /// made for it on the account (or nothing is known yet).
+    pub fn raw(&self, name: &str) -> Option<Value> {
+        self.pending.get(name).or_else(|| self.known.get(name)).and_then(Entry::read).map(|e| e.v)
+    }
+
+    /// Reset my settings to the defaults (card 142 slice 3b): every name that has a value gets
+    /// a dated `Null` at `now`, so other computers follow. Returns what was in use (for Undo).
+    /// Refused, with nothing changed, until the server has answered a read in this page (a
+    /// cached copy may miss choices made elsewhere, which Undo could then not put back).
+    pub fn reset(&mut self, now: u64) -> Result<Map<String, Value>, String> {
+        if self.owner.is_empty() || !self.fresh {
+            return Err("Your settings have not been read from the server yet, so nothing was reset. Try again in a moment.".into());
+        }
+        let before: Map<String, Value> = crate::settings::NAMES.iter().filter_map(|(n, _)| self.get(n).map(|v| (n.to_string(), v))).collect();
+        for n in before.keys() {
+            self.set(n, Value::Null, now)?;
+        }
+        Ok(before)
+    }
+
+    /// Undo for [`Local::reset`]: puts back each value from `before` that is still at the
+    /// default; a name chosen again since (here or on another computer) is left as it is.
+    /// Returns the names put back; `Err` (nothing changed) when this copy is not `owner`'s, the
+    /// person whose reset it was.
+    pub fn undo_reset(&mut self, owner: &str, before: &Map<String, Value>, now: u64) -> Result<Vec<String>, String> {
+        if owner.is_empty() || self.owner != owner {
+            return Err("Someone else is signed in now, so nothing was put back.".into());
+        }
+        let mut back = Vec::new();
+        for (n, v) in before {
+            if self.get(n).is_none() && self.set(n, v.clone(), now).is_ok() {
+                back.push(n.clone());
+            }
+        }
+        Ok(back)
     }
 
     /// Names chosen here and not yet taken by the server.
@@ -154,6 +195,7 @@ impl Local {
     pub fn fetched(&mut self, settings: &Value) -> Result<(), String> {
         let area = read_area(settings).ok_or("The settings answer did not read cleanly.")?;
         self.known = area;
+        self.fresh = true;
         // A pending choice the server already has something as new as stays only if newer.
         let known = &self.known;
         self.pending.retain(|n, e| Entry::read(e).is_some_and(|e| time_of(known, n).is_none_or(|k| e.t > k)));
@@ -223,6 +265,46 @@ pub fn get(name: &str) -> Option<Value> {
     {
         let _ = name;
         None
+    }
+}
+
+/// What the account holds for `name`, a reset (`Null`) included; `None` = never chosen, or not
+/// known yet. See [`Local::raw`].
+pub fn raw(name: &str) -> Option<Value> {
+    #[cfg(target_arch = "wasm32")]
+    return web::with(|l| l.raw(name)).flatten();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+/// Who this browser's copy belongs to (`None` = nobody known yet).
+pub fn owner() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return web::with(|l| l.owner().to_string()).filter(|o| !o.is_empty());
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
+/// Resets every setting of the person signed in here (see [`Local::reset`]); the values that
+/// were in use come back for Undo. `Err` = nothing was reset.
+pub fn reset_all() -> Result<Map<String, Value>, String> {
+    #[cfg(target_arch = "wasm32")]
+    return web::reset_all();
+    #[cfg(not(target_arch = "wasm32"))]
+    Err("Settings are kept by the browser build.".into())
+}
+
+/// Undo for [`reset_all`] (see [`Local::undo_reset`]). `Err` = nobody is signed in here now.
+pub fn undo_reset(owner: &str, before: &Map<String, Value>) -> Result<Vec<String>, String> {
+    #[cfg(target_arch = "wasm32")]
+    return web::undo_reset(owner, before);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (owner, before);
+        Err("Settings are kept by the browser build.".into())
     }
 }
 
@@ -343,6 +425,24 @@ mod web {
         with(|l| l.set(name, v, now())).ok_or("Not signed in yet.")??;
         keep();
         Ok(())
+    }
+
+    pub fn reset_all() -> Result<serde_json::Map<String, Value>, String> {
+        if !check_owner() {
+            return Err("Not signed in yet, so nothing was reset.".into());
+        }
+        let out = with(|l| l.reset(now())).ok_or("Not signed in yet, so nothing was reset.")??;
+        keep();
+        Ok(out)
+    }
+
+    pub fn undo_reset(owner: &str, before: &serde_json::Map<String, Value>) -> Result<Vec<String>, String> {
+        if !check_owner() {
+            return Err("Someone else is signed in now, so nothing was put back.".into());
+        }
+        let out = with(|l| l.undo_reset(owner, before, now())).ok_or("Not signed in now, so nothing was put back.")??;
+        keep();
+        Ok(out)
     }
 
     async fn call(method: &str, url: String, body: Option<String>) -> Result<(u16, Option<Value>), String> {

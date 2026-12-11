@@ -195,11 +195,11 @@ enum View {
 enum Reply {
     Listed(Json),
     /// `api/drives` (card 303); None = no shared drives on this server.
-    Drives(Option<Vec<drives::DriveInfo>>),
+    Drives(Option<Vec<drives::DriveInfo>>, Vec<(String, String, String)>),
     /// A move into a drive: the drive's members (`GET api/drives/<id>`) or one item's sharing
     /// (index), or None when the server could not say.
-    DriveMoveMembers(u64, Option<Json>),
-    DriveMoveShare(u64, usize, Option<Json>),
+    DriveMoveMembers(u64, Result<Json, Option<String>>),
+    DriveMoveShare(u64, usize, Result<Json, Option<String>>),
     /// A new shared drive was made (its id) or refused (why).
     DriveMade(Result<String, String>),
     /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
@@ -431,6 +431,11 @@ pub struct Home {
     /// A move into a shared drive waiting for the warning to be answered (card 303 slice 6).
     drive_move: Option<drive_move::DriveMove>,
     drive_move_seq: u64,
+    /// The "added you" notice on show (drive id, name), and the drives already told this visit.
+    drive_notice: Option<(String, String)>,
+    drive_notice_seen: std::collections::HashSet<String>,
+    /// More "added you" notices waiting to be shown, one after another.
+    drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -2017,9 +2022,12 @@ impl Home {
                     #[cfg(target_arch = "wasm32")]
                     self.notes_listed(ctx);
                 }
-                Reply::Drives(d) => self.drives = d,
-                Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v)).ok_or(())),
-                Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v)).ok_or(())),
+                Reply::Drives(d, n) => {
+                    self.drives = d;
+                    self.drive_notice_arrived(ctx, n);
+                }
+                Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
+                Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v))),
                 Reply::DriveMade(Ok(id)) => {
                     self.load_drives(ctx);
                     if !id.is_empty() {
@@ -2397,6 +2405,7 @@ impl Home {
         self.panel_ui(&ctx, panel_area, sheet);
         self.pending_move_ui(&ctx);
         self.drive_move_ui(&ctx);
+        self.drive_notice_ui(&ctx);
         self.note_ui(&ctx);
         // Card 271: an Undo asked while the last change was still out runs now it's done.
         if self.undo.due() {

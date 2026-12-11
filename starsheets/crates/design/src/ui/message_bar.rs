@@ -27,6 +27,9 @@ const ROW: f32 = 48.0;
 pub struct Message {
     pub text: String,
     pub action: Option<String>,
+    /// A second button after `action` ("Open   Dismiss", card 303): drawn without the ×, and the
+    /// click comes through [`take_second`].
+    pub second: Option<String>,
     /// Who said it (for [`take_action`]); free text such as "drive".
     pub owner: String,
     /// `ctx.input(|i| i.time)` when it hides.
@@ -37,7 +40,13 @@ impl Message {
     /// A message said at `now` (seconds): shows 4 s, 8 s with an action.
     pub fn new(now: f64, owner: &str, text: &str, action: Option<&str>) -> Message {
         let ms = if action.is_some() { deep_space::motion::SNACKBAR_ACTION } else { deep_space::motion::SNACKBAR };
-        Message { text: text.to_string(), action: action.map(str::to_string), owner: owner.to_string(), until: now + f64::from(ms) / 1000.0 }
+        Message {
+            text: text.to_string(),
+            action: action.map(str::to_string),
+            second: None,
+            owner: owner.to_string(),
+            until: now + f64::from(ms) / 1000.0,
+        }
     }
 
     pub fn expired(&self, now: f64) -> bool {
@@ -93,14 +102,14 @@ pub fn message_bar_at(ctx: &egui::Context, look: &Look, msg: &mut Option<Message
     let screen = ctx.content_rect();
     let width = message_bar_width(screen.width());
     let mut out = MessageBarOut::default();
-    let (words, action) = (m.text.clone(), m.action.clone());
+    let (words, action, second) = (m.text.clone(), m.action.clone(), m.second.clone());
     let area = egui::Area::new(egui::Id::unique("starbase_message_bar")).order(egui::Order::Tooltip);
     let area = match inside {
         Some(r) => area.pivot(Align2::CENTER_BOTTOM).fixed_pos(r.center_bottom() + vec2(0.0, -MESSAGE_BAR_MARGIN)),
         None => area.anchor(Align2::CENTER_BOTTOM, vec2(0.0, -MESSAGE_BAR_MARGIN)),
     };
     let area = area.show(ctx, |ui| {
-        out = bar_body(ui, look, width, &words, action.as_deref(), None, true);
+        out = bar_body(ui, look, width, &words, action.as_deref(), second.as_deref(), second.is_none());
     });
     out.bar = Some(area.response.rect);
     if area.response.contains_pointer()
@@ -309,6 +318,15 @@ pub fn say(ctx: &egui::Context, owner: &str, text: &str, action: Option<&str>) {
     ctx.request_repaint();
 }
 
+/// Like [`say`] with two buttons ("Open", "Dismiss"; card 303 "You were added"): no ×, the second
+/// button closes it too. `owner` gets the clicks through [`take_action`] and [`take_second`].
+pub fn say_two(ctx: &egui::Context, owner: &str, text: &str, first: &str, second: &str) {
+    let mut m = Message::new(ctx.input(|i| i.time), owner, text, Some(first));
+    m.second = Some(second.to_string());
+    ctx.data_mut(|d| d.insert_temp(said_id(), Some(m)));
+    ctx.request_repaint();
+}
+
 /// The app-wide message showing now (for test hooks).
 pub fn current(ctx: &egui::Context) -> Option<Message> {
     ctx.data(|d| d.get_temp::<Option<Message>>(said_id()).flatten())
@@ -350,7 +368,7 @@ pub fn show_in(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> Messag
     if let Some((p, out)) = ctx.data(|d| d.get_temp::<(u64, MessageBarOut)>(drawn))
         && p == pass
     {
-        return MessageBarOut { action_clicked: false, closed: false, ..out };
+        return MessageBarOut { action_clicked: false, second_clicked: false, closed: false, ..out };
     }
     let out = show_now(ctx, look, inside);
     ctx.data_mut(|d| d.insert_temp(drawn, (pass, out)));
@@ -361,14 +379,31 @@ fn show_now(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBa
     let mut m = current(ctx);
     let owner = m.as_ref().map(|m| m.owner.clone());
     let out = message_bar_at(ctx, look, &mut m, inside);
-    if out.action_clicked || out.closed {
+    if out.action_clicked || out.second_clicked || out.closed {
         m = None;
     }
     if out.action_clicked {
-        ctx.data_mut(|d| d.insert_temp(fired_id(), owner));
+        ctx.data_mut(|d| d.insert_temp(fired_id(), owner.clone()));
+    }
+    if out.second_clicked {
+        ctx.data_mut(|d| d.insert_temp(fired_second_id(), owner));
     }
     ctx.data_mut(|d| d.insert_temp(said_id(), m));
     out
+}
+
+fn fired_second_id() -> egui::Id {
+    egui::Id::unique("starbase_message_bar_fired_second")
+}
+
+/// True once after the app-wide message said by `owner` (with [`say_two`]) had its second button clicked.
+pub fn take_second(ctx: &egui::Context, owner: &str) -> bool {
+    let fired = ctx.data(|d| d.get_temp::<Option<String>>(fired_second_id()).flatten());
+    if fired.as_deref() == Some(owner) {
+        ctx.data_mut(|d| d.insert_temp(fired_second_id(), None::<String>));
+        return true;
+    }
+    false
 }
 
 /// True once after the app-wide message said by `owner` had its button clicked.

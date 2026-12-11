@@ -133,9 +133,13 @@ fn notices(store: &Store, me: &str) -> Value {
     Value::Array(list)
 }
 
-fn clear_notices(store: &Store, me: &str) -> io::Result<()> {
+/// Clears ONLY the "added" notice for `drive` (the one the app showed). Every other notice, and
+/// any kind the app does not show yet, stays until it is shown.
+fn clear_notice(store: &Store, me: &str, drive: &str) -> io::Result<()> {
     crate::spaces::try_update_prefs(store, me, |prefs| {
-        prefs.remove(NOTICES);
+        if let Some(a) = prefs.get_mut(NOTICES).and_then(Value::as_array_mut) {
+            a.retain(|n| !(n["kind"] == "added" && n["drive"] == drive));
+        }
         Ok(())
     })
 }
@@ -402,9 +406,10 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], q: &HashMap<
         ("GET", 3) if p[2] == "move-preview" => move_preview(store, me, &p[1], q, &retired),
         ("PUT", 3) if p[2] == "members" => set_members(store, me, &p[1], &b, &retired),
         ("POST", 3) if p[2] == "leave" => leave(store, me, &p[1], &b, &retired),
-        ("DELETE", 2) if p[1] == "notices" => match clear_notices(store, me) {
-            Ok(()) => send_json(&json!({ "ok": true }), 200),
-            Err(e) => error(500, &e.to_string()),
+        ("DELETE", 2) if p[1] == "notices" => match b["drive"].as_str().filter(|d| !d.is_empty()).map(|d| clear_notice(store, me, d)) {
+            None => error(400, "Say which notice to clear."),
+            Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
+            Some(Err(e)) => error(500, &e.to_string()),
         },
         ("DELETE", 2) => delete_drive(store, me, &p[1], &b, &retired),
         _ => not_available(),
