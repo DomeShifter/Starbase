@@ -226,3 +226,51 @@ async fn v3_keep_second_user() {
     assert!(there(&app, "ada/M/b.jpg") && there(&app, "ben/T/a.jpg"));
     let _ = get(&app, "/api/photos/lookalikes", Some("ben"), &[]).await;
 }
+
+/// Review r885 (card 177 tri-state): the "not ready" guard reads stars and albums with readers
+/// that turn a read error into "none". A NAS blip on the person's starred list must refuse the
+/// Keep (unknown), never bin the starred copy as if it had no star.
+#[tokio::test]
+async fn r885_v3_star_list_read_error_refuses() {
+    let (app, _, ids) = james("lk-v3-r885-star").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("ada"), &[], r#"{"on":true}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    // The starred list can't be read now (a read error, not "missing").
+    let prefs = app.store.meta().join("people").join("ada.json");
+    assert!(prefs.is_file(), "the star was saved at {}", prefs.display());
+    std::fs::remove_file(&prefs).unwrap();
+    std::fs::create_dir_all(&prefs).unwrap();
+    let r = keep(&app, "ada", body(&g, &[&id("b.jpg")], &[])).await;
+    assert!(there(&app, "ada/T/b.jpg"), "the starred copy was binned on an unreadable star list: {} {}", r.status, r.json);
+    assert_eq!(r.status, 409, "{}", r.json);
+}
+
+/// Review r885 M2: a copy with Starbase edits AND a rating in its sidecar. The guard asked
+/// `keep_reason`, which answers "edited" first, so the rating was never seen and the rated copy
+/// was binned. The rating must hold it whatever else the sidecar has.
+#[tokio::test]
+async fn r885_v3_edited_and_rated_copy_refuses() {
+    let (app, _, ids) = james("lk-v3-r885-rated").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    // B's sidecar now holds a quarter turn and a 3-star rating (made in another tab).
+    const RATED: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="3"/></rdf:RDF></x:xmpmeta>"#;
+    let e: starbase_photo_edit::Edits = serde_json::from_str(r#"{"rot90": 1}"#).unwrap();
+    let geo = super::sidecar::Geo { width: 72, height: 54, orientation: 1 };
+    let super::sidecar::Merged::Write(x) = super::sidecar::merge(Some(RATED.as_bytes()), Some(&e), &geo).unwrap() else { panic!("no write") };
+    assert_eq!(super::dups_keep::edited_or_rated(&x), Some(super::dups_keep::EDITED), "fixture: edited (which hid the rating)");
+    assert!(String::from_utf8_lossy(&x).contains(r#"xmp:Rating="3""#), "fixture keeps the rating");
+    std::fs::write(app.store.full("ada/T/b.jpg.xmp"), x).unwrap();
+    let r = keep(&app, "ada", body(&g, &[&id("b.jpg")], &[])).await;
+    // S5: the rating is never lost: refused (nothing binned), or moved onto the kept copy a.
+    let moved = std::fs::read(app.store.full("ada/T/a.jpg.xmp"))
+        .ok()
+        .and_then(|b| super::sidecar::simple_value(&b, "http://ns.adobe.com/xap/1.0/", "Rating"));
+    match r.status {
+        409 => assert!(there(&app, "ada/T/b.jpg"), "{}", r.json),
+        200 => assert_eq!(moved.as_deref(), Some("3"), "the edited + rated copy was binned without its rating: {}", r.json),
+        s => panic!("{s} {}", r.json),
+    }
+}

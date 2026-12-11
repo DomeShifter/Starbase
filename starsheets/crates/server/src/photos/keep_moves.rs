@@ -103,12 +103,7 @@ fn own(a: &App, l: &Look) -> Option<(Vec<String>, i32)> {
 
 /// `who`'s albums; None when the file can't be read (never "no albums", card 177).
 fn albums_of(a: &App, who: &str) -> Option<Vec<Value>> {
-    let m = a.store.try_load_json(&super::super::albums::path_for(&a.store, who)).ok()?;
-    match m.get("albums") {
-        None => Some(Vec::new()),
-        Some(Value::Array(v)) => Some(v.clone()),
-        Some(_) => None,
-    }
+    super::super::albums::try_load_for(a, who).ok()
 }
 
 /// My starred items; None when my settings can't be read.
@@ -169,7 +164,7 @@ pub fn run(
     skipped: &mut Vec<Value>,
     protect: &super::super::dups_keep::Protect,
 ) -> Result<Moved, Response<Body>> {
-    let who = me.map_or("local", |u| u.username.as_str()).to_string();
+    let who = super::super::dups_keep::album_key(me).to_string();
     let rank = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id)).unwrap_or(usize::MAX);
     ids.sort_by_key(|(f, _)| rank(&f.id));
     let going: HashSet<&str> = ids.iter().map(|(f, _)| f.id.as_str()).collect();
@@ -412,7 +407,7 @@ pub fn undo(a: &App, me: Option<&auth::User>, v: &Value) -> Done {
         }
     }
     super::index_back(a, &back);
-    let who = me.map_or("local", |u| u.username.as_str()).to_string();
+    let who = super::super::dups_keep::album_key(me).to_string();
     let keep_id = v["keep_id"].as_str().unwrap_or_default();
     let mut left = false;
     if let Some(rec) = (!keep_id.is_empty()).then(|| drop_record(a, &who, keep_id)).flatten() {

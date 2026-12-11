@@ -1095,6 +1095,9 @@ fn keep_checked(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect
     Ok((reply, saved))
 }
 
+/// Review r885 M1: the person's stars or albums couldn't be read, so nothing is binned.
+pub const MARKS_UNREAD: &str = "Couldn't check your stars and albums just now, so nothing was binned. Try again.";
+
 fn thumb_at(ix: &super::index::Index, path: &str) -> Option<String> {
     ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [path], |r| r.get(0)).ok().flatten()
 }
@@ -1111,7 +1114,11 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
     let user = lk::owner(&a.store.root, &who);
     let lock = lk::keep_lock(&user);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let protect = super::dups_keep::Protect::load(a, me);
+    // Review r885 M1 (card 177 tri-state): stars and albums from the strict readers; a list that
+    // can't be read refuses the whole Keep, never reads as "none" (which would bin a starred copy).
+    let Ok(protect) = super::dups_keep::Protect::try_load(a, me) else {
+        return Err(error(409, MARKS_UNREAD));
+    };
     let svc = service(&a.store);
     let db = |f: &dyn Fn(&super::index::Index) -> Option<Value>| svc.as_ref().and_then(|s| s.with_db(|ix| f(ix)));
     let now = |p: &str| -> Option<(u64, i64)> {

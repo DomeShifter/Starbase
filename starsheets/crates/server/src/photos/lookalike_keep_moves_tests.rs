@@ -267,3 +267,33 @@ async fn v3_keep_unreadable_kept_sidecar_refuses() {
     assert!(app.store.full("ada/T/b.jpg").is_file(), "nothing binned");
     assert_eq!(side_of(&app, "ada/T/a.jpg").as_deref(), Some(&b"not xmp at all"[..]), "nothing written");
 }
+
+/// S4 round-2 review: with sign-in off the albums live under "local" (the albums writer's key).
+/// Every Keep-path reader uses that key: an album copy is never binned without its album moving.
+#[tokio::test]
+async fn sign_in_off_album_copy_is_never_lost() {
+    let (app, _, ids) = four("lk-v3-moves-local", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let off: Shared = Arc::new(crate::App {
+        store: Store { root: app.store.root.clone(), keep: 3, spaces: true },
+        base: app.base.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: false,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert!(albums::save_for(&off, "local", vec![json!({"id": "al1", "name": "Trip", "files": [id("b.jpg")]})]).is_ok());
+    let p = dups_keep::Protect::load(&off, None);
+    assert_eq!(p.why(&id("b.jpg")), Some(dups_keep::IN_ALBUM), "the old Keep's reader sees the album");
+    let p = dups_keep::Protect::try_load(&off, None).unwrap();
+    assert_eq!(p.why(&id("b.jpg")), Some(dups_keep::IN_ALBUM), "the strict reader too");
+    let g = super::http::get(&off, "/api/photos/lookalikes", None, &[]).await;
+    let has = |g: &&Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == "a.jpg");
+    let g0 = g.json["groups"].as_array().into_iter().flatten().find(has).cloned().unwrap_or(Value::Null);
+    let r = send(&off, "POST", KEEP, None, &[], &body(&g0, &[&id("b.jpg")], &[])).await;
+    let trip = albums::files_of(&albums::load_for(&off, "local")[0]);
+    assert!(off.store.full("ada/T/b.jpg").is_file() || trip.contains(&id("a.jpg")), "b binned and its album lost: {} {}", r.status, r.json);
+}
