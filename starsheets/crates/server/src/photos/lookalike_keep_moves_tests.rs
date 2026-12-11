@@ -304,12 +304,7 @@ async fn sign_in_off_album_copy_is_never_lost() {
 async fn r887_typed_title_caption_labels_on_binned_copy_are_not_lost() {
     let (app, _th, ids) = four("lk-v3-r887-info", &["ada"], "ada/T").await;
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
-    let info = sidecar::Info {
-        title: "Beach day".into(),
-        caption: "With Gran".into(),
-        labels: vec!["Holiday".into()],
-        ..sidecar::Info::default()
-    };
+    let info = sidecar::Info { title: "Beach day".into(), caption: "With Gran".into(), labels: vec!["Holiday".into()], ..sidecar::Info::default() };
     let sidecar::Merged::Write(b) = sidecar::merge_info(None, &info).unwrap() else { panic!() };
     std::fs::write(app.store.full("ada/T/b.jpg.xmp"), b).unwrap();
     let (g, _) = group(&app, "ada", "a.jpg").await;
@@ -328,4 +323,62 @@ async fn r887_typed_title_caption_labels_on_binned_copy_are_not_lost() {
         }
         s => panic!("{s} {}", r.json),
     }
+}
+
+fn info_side(app: &Shared, path: &str, info: &sidecar::Info) {
+    let sidecar::Merged::Write(b) = sidecar::merge_info(side_of(app, path).as_deref(), info).unwrap() else { panic!() };
+    std::fs::write(app.store.full(&format!("{path}.xmp")), b).unwrap();
+}
+
+/// Review r887 M1 (lead's rule): two different typed titles refuse the Keep with the copy's name;
+/// nothing binned, the kept copy's sidecar untouched.
+#[tokio::test]
+async fn r887_different_titles_refuse_and_bin_nothing() {
+    let (app, _th, ids) = four("lk-v3-r887-clash", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    info_side(&app, "ada/T/a.jpg", &sidecar::Info { title: "Kept title".into(), ..sidecar::Info::default() });
+    info_side(&app, "ada/T/b.jpg", &sidecar::Info { title: "Other title".into(), ..sidecar::Info::default() });
+    let before = side_of(&app, "ada/T/a.jpg");
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert_eq!(r.status, 409, "{}", r.json);
+    let msg = r.json["error"].as_str().unwrap_or_default();
+    assert!(msg.contains("b.jpg") && msg.contains("title"), "{msg}");
+    assert!(app.store.full("ada/T/b.jpg").is_file());
+    assert_eq!(side_of(&app, "ada/T/a.jpg"), before);
+}
+
+/// Sweep (review r887): subject, copyright, artist and licence typed on a binned copy move like a
+/// title; Undo takes them out again; an Undo with no record left says so (L2).
+#[tokio::test]
+async fn r887_info_text_moves_and_undo_says_when_left() {
+    let (app, _th, ids) = four("lk-v3-r887-text", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let info = sidecar::Info {
+        subject: "Gran".into(),
+        copyright: "Ada 2026".into(),
+        artist: "Ada".into(),
+        licence: "CC-BY".into(),
+        labels: vec!["Sea".into()],
+        ..sidecar::Info::default()
+    };
+    info_side(&app, "ada/T/b.jpg", &info);
+    info_side(&app, "ada/T/a.jpg", &sidecar::Info { labels: vec!["sea".into(), "Sand".into()], ..sidecar::Info::default() });
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    let got = side_of(&app, "ada/T/a.jpg").map(|s| sidecar::read_info(&s)).unwrap_or_default();
+    assert_eq!(
+        (got.subject.as_str(), got.copyright.as_str(), got.artist.as_str(), got.licence.as_str(), got.labels.len()),
+        ("Gran", "Ada 2026", "Ada", "CC-BY", 2),
+        "{}",
+        r.json
+    );
+    let u = send(&app, "POST", UNDO, Some("ada"), &[], &json!({"keep_id": r.json["keep_id"], "binned": r.json["binned"]}).to_string()).await;
+    assert_eq!((u.status, u.json["say"].as_str()), (200, Some("")), "{}", u.json);
+    let got = side_of(&app, "ada/T/a.jpg").map(|s| sidecar::read_info(&s)).unwrap_or_default();
+    assert_eq!((got.subject.as_str(), got.licence.as_str(), got.labels.len()), ("", "", 2), "{}", u.json);
+    // The same Undo again: its record is gone, so it says some details were left (never silent).
+    let again = send(&app, "POST", UNDO, Some("ada"), &[], &json!({"keep_id": r.json["keep_id"], "binned": []}).to_string()).await;
+    assert_ne!(again.json["say"].as_str().unwrap_or_default(), "", "{}", again.json);
 }

@@ -20,12 +20,21 @@ use serde_json::{Value, json};
 use super::super::edits::{Look, look};
 use super::super::lookalike_keep::GroupSnap;
 use super::super::service;
-use super::{Added, Done, Dup, Field, Plan, copy_of, has, keep_bytes, take, unbin_one, undo_bytes, write};
+use super::sidecar::{MAX_LABEL, MAX_LABELS};
+use super::{Added, Done, Dup, Field, Plan, TEXTS, copy_of, has, keep_bytes, take, text, unbin_one, undo_bytes, write};
 use crate::{App, auth, send_json, sharing, store};
 
 pub const MOVE_FAIL: &str = "Couldn't add the details to the kept copy. Nothing was binned.";
 pub const PLACE_SHARED: &str = "its place would be shown to the people the kept copy is shared with, so it's kept";
 const UNDO_LEFT: &str = "The copies are back. A kept copy changed since, so some details added to it were left.";
+/// Review r887 L3: a copy that didn't come back keeps the details on the kept copy.
+const UNDO_NOT_ALL: &str = "Some copies couldn't come back, so the details added to the kept copy were left.";
+
+/// Review r887 M1: a binned copy's typed text that can't reach the kept copy refuses the Keep.
+fn clash(path: &str, why: &str) -> Response<Body> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    send_json(&json!({"error": format!("Nothing was binned: {name} {why}.")}), 409)
+}
 /// The most undo records kept per person (the oldest go first).
 const MAX_RECORDS: usize = 50;
 
@@ -191,6 +200,7 @@ pub fn run(
         let shared = acc.folder_people(&store::parent_of(&l.path));
         let mut p = Plan { new: kept.d.clone(), ..Plan::default() };
         let mut from: Vec<(Dup, Vec<String>, i32)> = Vec::new();
+        let mut paths: Vec<String> = Vec::new();
         for id in &t.from {
             let o = look(a, me, id).map_err(|_| fail())?;
             let d = copy_of(&o, id);
@@ -202,6 +212,7 @@ pub fn run(
             }
             let (n, r) = own(a, &o).ok_or_else(fail)?;
             from.push((d, n, r));
+            paths.push(o.path.clone());
         }
         for field in [Field::Date, Field::Place, Field::Camera] {
             if has(field, &kept.d) {
@@ -211,6 +222,44 @@ pub fn run(
                 take(field, &mut p.new, &d.d);
                 p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
             }
+        }
+        // Review r887 M1: typed text (title, caption, subject, copyright, artist, licence) fills
+        // what the kept copy lacks; two different texts refuse the Keep (nothing binned).
+        for field in TEXTS {
+            for ((d, _, _), path) in from.iter().zip(&paths) {
+                let Some(v) = text(field, &d.d).map(str::trim).filter(|v| !v.is_empty()) else { continue };
+                match text(field, &p.new).map(str::trim).filter(|k| !k.is_empty()) {
+                    None => {
+                        take(field, &mut p.new, &d.d);
+                        p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
+                    }
+                    Some(k) if k == v => {}
+                    Some(_) => {
+                        let what = super::say(&[Added { field, from: String::new(), replaced: false, count: 1 }]);
+                        let what = what.trim_start_matches("Added ");
+                        return Err(clash(path, &format!("has a different {what} from the kept copy; make them the same or clear one first")));
+                    }
+                }
+            }
+        }
+        // Labels: all of them (no repeats, any case); one that can't be added refuses the Keep.
+        let mut n_labels = 0;
+        let mut labels_from: Option<String> = None;
+        for ((d, _, _), path) in from.iter().zip(&paths) {
+            for l in d.d.labels.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+                if p.new.labels.iter().any(|k| k.eq_ignore_ascii_case(l)) {
+                    continue;
+                }
+                if l.chars().count() > MAX_LABEL || p.new.labels.len() >= MAX_LABELS {
+                    return Err(clash(path, "has labels the kept copy has no room for"));
+                }
+                p.new.labels.push(l.to_string());
+                labels_from.get_or_insert_with(|| d.folder.clone());
+                n_labels += 1;
+            }
+        }
+        if let Some(f) = labels_from {
+            p.added.push(Added { field: Field::Labels, from: f, replaced: false, count: n_labels });
         }
         for (d, n, _) in &from {
             for x in n {
@@ -334,17 +383,32 @@ pub fn run(
         return Err(fail());
     }
     if !album_rows.is_empty() {
+        // Review r887 L4: the albums file read again just before the save, so a change made in
+        // another tab since the plan isn't overwritten (the albums API itself has no lock).
         let path = super::super::albums::path_for(&a.store, &who);
-        if failing(&path) || super::super::albums::save_for(a, &who, albums).is_err() {
+        let fresh = albums_of(a, &who).map(|mut list| {
+            for (aid, t) in &album_rows {
+                if let Some(files) = list.iter_mut().find(|al| al["id"].as_str() == Some(aid.as_str())).and_then(|al| al["files"].as_array_mut())
+                    && !files.iter().any(|f| f.as_str() == Some(t.as_str()))
+                {
+                    files.push(json!(t));
+                }
+            }
+            list
+        });
+        let saved = fresh.is_some_and(|list| !failing(&path) && super::super::albums::save_for(a, &who, list).is_ok());
+        if !saved {
             set_stars(false);
             back(a, &done);
             return Err(fail());
         }
     }
     let mut parts: Vec<String> = Vec::new();
-    for w in [Field::Date, Field::Place, Field::Camera, Field::People, Field::Rating] {
+    let order = [Field::Date, Field::Place, Field::Camera].into_iter().chain(TEXTS).chain([Field::Labels, Field::People, Field::Rating]);
+    for w in order {
+        let count: usize = words.iter().filter(|x| x.field == w).map(|x| x.count).sum();
         if words.iter().any(|x| x.field == w) {
-            parts.push(super::say(&[Added { field: w, from: String::new(), replaced: false, count: 1 }]).trim_start_matches("Added ").to_string());
+            parts.push(super::say(&[Added { field: w, from: String::new(), replaced: false, count }]).trim_start_matches("Added ").to_string());
         }
     }
     let n = |k: usize, one: &str| if k == 1 { format!("1 {one}") } else { format!("{k} {one}s") };
@@ -397,6 +461,11 @@ fn other_albums(a: &App, who: &str, binned: &HashSet<String>) -> String {
 /// copy's sidecar loses only this Keep's record and the fields still holding our values, then the
 /// stars and album rows this Keep added come out. Only the person's own undo record is read.
 pub fn undo(a: &App, me: Option<&auth::User>, v: &Value) -> Done {
+    // Review r887 L1: under the person's Keep lock, like Keep, so the undo record's
+    // read-modify-write can't race a Keep or a second Undo.
+    let user = super::super::lookalike_keep::owner(&a.store.root, &me.map(|u| u.username.clone()).unwrap_or_default());
+    let lock = super::super::lookalike_keep::keep_lock(&user);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
     let protect = super::super::dups_keep::Protect::load(a, me);
     let acc = sharing::Access::new(&a.store, a.auth, me);
     let (mut back, mut not_back) = (Vec::new(), Vec::new());
@@ -410,7 +479,14 @@ pub fn undo(a: &App, me: Option<&auth::User>, v: &Value) -> Done {
     let who = super::super::dups_keep::album_key(me).to_string();
     let keep_id = v["keep_id"].as_str().unwrap_or_default();
     let mut left = false;
-    if let Some(rec) = (!keep_id.is_empty()).then(|| drop_record(a, &who, keep_id)).flatten() {
+    // Review r887 L3: a copy that didn't come back keeps what moved (its record stays).
+    if !keep_id.is_empty() && !not_back.is_empty() {
+        return Ok((json!({"unbinned": back, "not_unbinned": not_back, "say": UNDO_NOT_ALL}), None));
+    }
+    // Review r887 L2: a record that is gone (trimmed) or can't be dropped reverses nothing and says so.
+    let rec = (!keep_id.is_empty()).then(|| drop_record(a, &who, keep_id));
+    left |= matches!(rec, Some(None));
+    if let Some(rec) = rec.flatten() {
         for t in rec["targets"].as_array().into_iter().flatten() {
             let Some(id) = t["id"].as_str() else { continue };
             let done = look(a, me, id).ok().filter(|l| mine_ok(l, &protect)).and_then(|l| {

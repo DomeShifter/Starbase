@@ -55,6 +55,11 @@ pub struct Details {
     pub title: String,
     pub caption: String,
     pub labels: Vec<String>,
+    /// Card 319 v3 S5 (review r887): the Info panel's other typed text.
+    pub subject: String,
+    pub copyright: String,
+    pub artist: String,
+    pub licence: String,
 }
 
 /// One copy: its file id, folder and details.
@@ -78,6 +83,40 @@ pub enum Field {
     People,
     /// Card 319 v3 S5a: a binned copy's rating, when the kept copy has none (`xmp:Rating`).
     Rating,
+    /// Card 319 v3 S5 (review r887): the Info panel's other typed text, moved like a title.
+    Subject,
+    Copyright,
+    Artist,
+    Licence,
+}
+
+/// The typed text fields (Info panel), in the order Keep names them.
+pub const TEXTS: [Field; 6] = [Field::Title, Field::Caption, Field::Subject, Field::Copyright, Field::Artist, Field::Licence];
+
+/// A typed text field's value in `d` (None: not a text field).
+pub fn text(field: Field, d: &Details) -> Option<&str> {
+    Some(match field {
+        Field::Title => &d.title,
+        Field::Caption => &d.caption,
+        Field::Subject => &d.subject,
+        Field::Copyright => &d.copyright,
+        Field::Artist => &d.artist,
+        Field::Licence => &d.licence,
+        _ => return None,
+    })
+}
+
+/// The sidecar's slot for a typed text field (None: not a text field).
+fn info_text(field: Field, i: &mut Info) -> Option<&mut String> {
+    Some(match field {
+        Field::Title => &mut i.title,
+        Field::Caption => &mut i.caption,
+        Field::Subject => &mut i.subject,
+        Field::Copyright => &mut i.copyright,
+        Field::Artist => &mut i.artist,
+        Field::Licence => &mut i.licence,
+        _ => return None,
+    })
 }
 
 impl Field {
@@ -171,8 +210,9 @@ fn has(field: Field, d: &Details) -> bool {
         Field::Date => d.taken.is_some(),
         Field::Place => d.lat.is_some() && d.lon.is_some(),
         Field::Camera => d.make.is_some() || d.model.is_some(),
-        Field::Title => !d.title.is_empty(),
-        Field::Caption => !d.caption.is_empty(),
+        Field::Title | Field::Caption | Field::Subject | Field::Copyright | Field::Artist | Field::Licence => {
+            text(field, d).is_some_and(|t| !t.trim().is_empty())
+        }
         Field::Labels => !d.labels.is_empty(),
         Field::People | Field::Rating => false,
     }
@@ -194,8 +234,10 @@ fn better(field: Field, a: &Details, b: &Details) -> bool {
             let score = |d: &Details| d.make.is_some() as u8 + d.model.is_some() as u8;
             score(a) > score(b)
         }
-        Field::Title => a.title.chars().count() > b.title.chars().count(),
-        Field::Caption => a.caption.chars().count() > b.caption.chars().count(),
+        Field::Title | Field::Caption | Field::Subject | Field::Copyright | Field::Artist | Field::Licence => {
+            let n = |d: &Details| text(field, d).map_or(0, |t| t.chars().count());
+            n(a) > n(b)
+        }
         Field::Labels | Field::People | Field::Rating => false,
     }
 }
@@ -207,8 +249,9 @@ fn same(field: Field, kept: &Details, pick: &Details) -> bool {
         Field::Date => same_moment(kept.taken.as_deref().unwrap_or(""), pick.taken.as_deref().unwrap_or("")),
         Field::Place => metres((kept.lat.unwrap_or(0.0), kept.lon.unwrap_or(0.0)), (pick.lat.unwrap_or(0.0), pick.lon.unwrap_or(0.0))) <= 50.0,
         Field::Camera => low(&kept.make) == low(&pick.make) && low(&kept.model) == low(&pick.model),
-        Field::Title => kept.title == pick.title,
-        Field::Caption => kept.caption == pick.caption,
+        Field::Title | Field::Caption | Field::Subject | Field::Copyright | Field::Artist | Field::Licence => {
+            text(field, kept).map(str::trim) == text(field, pick).map(str::trim)
+        }
         Field::Labels | Field::People | Field::Rating => true,
     }
 }
@@ -220,6 +263,10 @@ fn take(field: Field, into: &mut Details, from: &Details) {
         Field::Camera => (into.make, into.model) = (from.make.clone(), from.model.clone()),
         Field::Title => into.title = from.title.clone(),
         Field::Caption => into.caption = from.caption.clone(),
+        Field::Subject => into.subject = from.subject.clone(),
+        Field::Copyright => into.copyright = from.copyright.clone(),
+        Field::Artist => into.artist = from.artist.clone(),
+        Field::Licence => into.licence = from.licence.clone(),
         Field::Labels | Field::People | Field::Rating => {}
     }
 }
@@ -290,6 +337,10 @@ pub fn say(added: &[Added]) -> String {
             Field::Camera => "camera".into(),
             Field::Title => "title".into(),
             Field::Caption => "caption".into(),
+            Field::Subject => "subject".into(),
+            Field::Copyright => "copyright".into(),
+            Field::Artist => "artist".into(),
+            Field::Licence => "licence".into(),
             Field::Labels if a.count == 1 => "1 label".into(),
             Field::Labels => format!("{} labels", a.count),
             Field::People => "people tags".into(),
@@ -463,13 +514,12 @@ pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan, id: &str) -> Result<Option<Ve
                     set.push(SetProp { ns, prefix, name, value: now });
                 }
             }
-            Field::Title => {
-                (f.was, f.now) = (Some(info.title.clone()), Some(plan.new.title.clone()));
-                info.title = plan.new.title.clone();
-            }
-            Field::Caption => {
-                (f.was, f.now) = (Some(info.caption.clone()), Some(plan.new.caption.clone()));
-                info.caption = plan.new.caption.clone();
+            Field::Title | Field::Caption | Field::Subject | Field::Copyright | Field::Artist | Field::Licence => {
+                let now = text(a.field, &plan.new).unwrap_or_default().to_string();
+                if let Some(slot) = info_text(a.field, &mut info) {
+                    (f.was, f.now) = (Some(slot.clone()), Some(now.clone()));
+                    *slot = now;
+                }
             }
             Field::Labels => {
                 f.labels = plan.new.labels.iter().filter(|l| !info.labels.iter().any(|k| k.eq_ignore_ascii_case(l))).cloned().collect();
@@ -522,8 +572,8 @@ pub fn undo_bytes(cur: Option<&[u8]>, id: &str) -> Result<Option<UndoParts>, Str
                 }
                 back.push(f.field);
             }
-            Field::Title | Field::Caption => {
-                let slot = if f.field == Field::Title { &mut info.title } else { &mut info.caption };
+            Field::Title | Field::Caption | Field::Subject | Field::Copyright | Field::Artist | Field::Licence => {
+                let Some(slot) = info_text(f.field, &mut info) else { continue };
                 if Some(&*slot) != f.now.as_ref() {
                     left.push(f.field);
                     continue;
@@ -665,6 +715,10 @@ fn copy_of(l: &Look, id: &str) -> Dup {
             title: info.title,
             caption: info.caption,
             labels: info.labels,
+            subject: info.subject,
+            copyright: info.copyright,
+            artist: info.artist,
+            licence: info.licence,
         },
     }
 }
