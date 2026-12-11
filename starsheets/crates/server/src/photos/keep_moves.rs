@@ -25,6 +25,7 @@ use crate::{App, auth, send_json, sharing, store};
 
 pub const MOVE_FAIL: &str = "Couldn't add the details to the kept copy. Nothing was binned.";
 pub const PLACE_SHARED: &str = "its place would be shown to the people the kept copy is shared with, so it's kept";
+const UNDO_LEFT: &str = "The copies are back. A kept copy changed since, so some details added to it were left.";
 /// The most undo records kept per person (the oldest go first).
 const MAX_RECORDS: usize = 50;
 
@@ -60,8 +61,11 @@ fn target_of(g: &GroupSnap, fid: &str, going: &HashSet<&str>, mine: &dyn Fn(&str
 fn marks_of(a: &App, path: &str) -> Option<(Vec<String>, i32)> {
     service(&a.store)?.with_db(|ix| {
         let thumb: String = ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [path], |r| r.get(0)).ok()?;
-        let q = "SELECT people, rating FROM lookalike_shot WHERE thumb = ?1";
-        let (people, rating): (Option<String>, Option<i32>) = ix.conn().query_row(q, [&thumb], |r| Ok((r.get(0)?, r.get(1)?))).ok()?;
+        // Tri-state (card 177): no row, never read, or a DB error = unknown, never "no tags".
+        let q = "SELECT people, rating, marks_version FROM lookalike_shot WHERE thumb = ?1";
+        let (people, rating, version): (Option<String>, Option<i32>, Option<i64>) =
+            ix.conn().query_row(q, [&thumb], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
+        version?;
         let names: Vec<String> = match people {
             Some(p) => serde_json::from_str(&p).ok()?,
             None => Vec::new(),
@@ -71,15 +75,50 @@ fn marks_of(a: &App, path: &str) -> Option<(Vec<String>, i32)> {
 }
 
 /// A copy's names (its file's and those Keep moved onto it) and its rating (sidecar first).
+/// None (refuse) when anything can't be read: the sidecar or its folder, the picture, the marks,
+/// or a sidecar that names a rating the reader can't parse (whatever edits it also holds).
 fn own(a: &App, l: &Look) -> Option<(Vec<String>, i32)> {
+    if l.disk.is_err() || l.file.is_none() {
+        return None;
+    }
+    if let Some(b) = l.bytes() {
+        let props = super::sidecar::simple_values(b).ok()?;
+        let named = props.iter().any(|p| p.0 == super::XMP && p.1 == "Rating");
+        if !named && String::from_utf8_lossy(b).contains("Rating") {
+            return None;
+        }
+    }
     let (mut names, file_rating) = marks_of(a, &l.path)?;
     for n in super::keep_people(l.bytes()) {
         if !names.contains(&n) {
             names.push(n);
         }
     }
-    let side = l.bytes().and_then(|b| super::sidecar::simple_value(b, super::XMP, "Rating")).and_then(|v| v.trim().parse::<f32>().ok());
+    let side = match l.bytes().and_then(|b| super::sidecar::simple_value(b, super::XMP, "Rating")) {
+        Some(v) => Some(v.trim().parse::<f32>().ok()?),
+        None => None,
+    };
     Some((names, side.map_or(file_rating, |r| r as i32)))
+}
+
+/// `who`'s albums; None when the file can't be read (never "no albums", card 177).
+fn albums_of(a: &App, who: &str) -> Option<Vec<Value>> {
+    let m = a.store.try_load_json(&super::super::albums::path_for(&a.store, who)).ok()?;
+    match m.get("albums") {
+        None => Some(Vec::new()),
+        Some(Value::Array(v)) => Some(v.clone()),
+        Some(_) => None,
+    }
+}
+
+/// My starred items; None when my settings can't be read.
+fn stars_of(a: &App, u: &auth::User) -> Option<Vec<String>> {
+    let p = crate::spaces::try_prefs_strict(&a.store, &u.username).ok()?;
+    match p.get("starred") {
+        None => Some(Vec::new()),
+        Some(Value::Array(v)) => v.iter().map(|x| x.as_str().map(str::to_string)).collect(),
+        Some(_) => None,
+    }
 }
 
 fn mine_ok(l: &Look, protect: &super::super::dups_keep::Protect) -> bool {
@@ -205,7 +244,10 @@ pub fn run(
     let binned: HashSet<String> = ids.iter().map(|(f, _)| f.id.clone()).collect();
     let target_for = |id: &str| targets.iter().find(|t| t.from.iter().any(|x| x == id)).map(|t| t.id.clone());
     // Stars and albums: mine only (S5b).
-    let starred: Vec<String> = me.map(|u| crate::spaces::starred(&a.store, u)).unwrap_or_default();
+    let starred: Vec<String> = match me {
+        Some(u) => stars_of(a, u).ok_or_else(fail)?,
+        None => Vec::new(),
+    };
     let mut stars: Vec<String> = Vec::new();
     for id in binned.iter().filter(|id| starred.contains(&format!("f:{id}"))) {
         let Some(t) = target_for(id.as_str()) else { continue };
@@ -214,7 +256,7 @@ pub fn run(
             stars.push(item);
         }
     }
-    let mut albums = super::super::albums::load_for(a, &who);
+    let mut albums = albums_of(a, &who).ok_or_else(fail)?;
     let mut album_rows: Vec<(String, String)> = Vec::new();
     for al in albums.iter_mut() {
         let files = super::super::albums::files_of(al);
@@ -341,7 +383,11 @@ fn drop_record(a: &App, who: &str, keep_id: &str) -> Option<Value> {
 fn other_albums(a: &App, who: &str, binned: &HashSet<String>) -> String {
     let mut out = Vec::new();
     for u in auth::users(&a.store).into_iter().filter(|u| u.username != who) {
-        let ids: HashSet<String> = super::super::albums::load_for(a, &u.username).iter().flat_map(super::super::albums::files_of).collect();
+        let Some(theirs) = albums_of(a, &u.username) else {
+            out.push(format!("{}'s albums couldn't be checked.", u.username));
+            continue;
+        };
+        let ids: HashSet<String> = theirs.iter().flat_map(super::super::albums::files_of).collect();
         let k = binned.iter().filter(|b| ids.contains(*b)).count();
         if k == 1 {
             out.push(format!("1 copy was in {}'s album.", u.username));
@@ -391,7 +437,9 @@ pub fn undo(a: &App, me: Option<&auth::User>, v: &Value) -> Done {
         }
         let rows: Vec<(String, String)> = serde_json::from_value(rec["albums"].clone()).unwrap_or_default();
         if !rows.is_empty() {
-            let mut albums = super::super::albums::load_for(a, &who);
+            let Some(mut albums) = albums_of(a, &who) else {
+                return Ok((json!({"unbinned": back, "not_unbinned": not_back, "say": UNDO_LEFT}), None));
+            };
             let mut changed = false;
             for al in albums.iter_mut() {
                 let aid = al["id"].as_str().unwrap_or_default().to_string();
@@ -406,6 +454,6 @@ pub fn undo(a: &App, me: Option<&auth::User>, v: &Value) -> Done {
             }
         }
     }
-    let say = if left { "The copies are back. A kept copy changed since, so some details added to it were left." } else { "" };
+    let say = if left { UNDO_LEFT } else { "" };
     Ok((json!({"unbinned": back, "not_unbinned": not_back, "say": say}), None))
 }

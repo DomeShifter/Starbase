@@ -251,3 +251,17 @@ async fn v3_keep_album_save_fails_then_everything_rolls_back() {
     let p = crate::spaces::prefs_for_display(&app.store, "ada");
     assert!(!p["starred"].to_string().contains(&format!("f:{}", id("a.jpg"))), "the star is put back");
 }
+
+/// Card 177 tri-state: the kept copy's sidecar can't be read as XMP, so what it already has is
+/// unknown: Keep refuses and bins nothing (never "moves nothing and bins").
+#[tokio::test]
+async fn v3_keep_unreadable_kept_sidecar_refuses() {
+    let (app, th, ids) = four("lk-v3-moves-unread", &["ada"], "ada/T").await;
+    tag(&app, &th, "ada/T/b.jpg", &["Ann"]);
+    std::fs::write(app.store.full("ada/T/a.jpg.xmp"), b"not xmp at all").unwrap();
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&ids["ada/T/b.jpg"]], &[])).await;
+    assert_eq!(r.status, 409, "{}", r.json);
+    assert!(app.store.full("ada/T/b.jpg").is_file(), "nothing binned");
+    assert_eq!(side_of(&app, "ada/T/a.jpg").as_deref(), Some(&b"not xmp at all"[..]), "nothing written");
+}
