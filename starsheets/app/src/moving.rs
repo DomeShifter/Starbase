@@ -46,6 +46,7 @@ impl Watch {
 
     /// Takes in the first sharing reply and, for a drive's file, the drives list (the tests call
     /// it with real replies; the browser fetches the list after the first reply).
+    #[cfg(test)]
     pub fn learn(&mut self, sharing: &serde_json::Value, drives: Option<&serde_json::Value>) {
         *self.reason.borrow_mut() = drive_of(sharing).map(|_| starbase_design::drive_reason::reason(sharing, drives));
     }
