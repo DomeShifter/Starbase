@@ -1737,8 +1737,13 @@ impl Store {
 
     /// Brings the file ids in line with a walk's `files`: new files get ids, gone ones drop
     /// (ids inside extra folders stay: those are never walked). Saves when anything changed.
-    fn reconcile_files(&self, index: &mut Index, files: &[String], why: &str) -> io::Result<bool> {
-        let changed = reconcile(index, files, |_| true);
+    /// `complete` = the walk read every folder and entry ([`Self::walk_checked`]). After a walk
+    /// that could not (a NAS hiccup), nothing is dropped, only added: the next walk retries.
+    /// After a full walk a path drops unless checking it now fails with an error other than
+    /// "not found" (then it stays too).
+    fn reconcile_files(&self, index: &mut Index, files: &[String], complete: bool, why: &str) -> io::Result<bool> {
+        let present: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+        let changed = reconcile(index, files, |p| present.contains(p) || (complete && self.surely_gone(p)));
         if changed {
             self.save_index(index)?;
         }
@@ -1748,8 +1753,9 @@ impl Store {
         Ok(changed)
     }
 
-    fn reconcile_folders(&self, ids: &mut Index, folders: &[String], why: &str) -> io::Result<bool> {
-        let changed = reconcile(ids, folders, |_| true);
+    fn reconcile_folders(&self, ids: &mut Index, folders: &[String], complete: bool, why: &str) -> io::Result<bool> {
+        let present: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
+        let changed = reconcile(ids, folders, |p| present.contains(p) || (complete && self.surely_gone(p)));
         if changed {
             self.save_folders(ids)?;
         }
@@ -1763,19 +1769,29 @@ impl Store {
     /// WITHOUT the store lock (it is slow on a network share); this part runs under the lock and
     /// only applies differences that are still true now, each checked again on disk, so a walk
     /// that raced a move or an upload never undoes it. Returns whether anything changed.
-    pub fn rewalk_merge(&self, files: &[String], folders: &[String]) -> io::Result<bool> {
+    /// `complete` as in [`Self::reconcile_files`]: after a partial walk nothing drops. Each
+    /// difference is checked again on disk; a check that fails with anything but "not found"
+    /// leaves that path as it is (only a real "not found" counts as gone).
+    pub fn rewalk_merge(&self, files: &[String], folders: &[String], complete: bool) -> io::Result<bool> {
         let mut index = self.load_index();
         let walked: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-        let file_now = |p: &str| fs::symlink_metadata(self.full(p)).is_ok_and(|m| m.is_file());
-        let mut changed = reconcile(&mut index, files, |p| file_now(p) == walked.contains(p));
+        let now_is = |p: &str, dir: bool| match self.lstat(p) {
+            Ok(m) => Some(if dir { m.is_dir() } else { m.is_file() }),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+            Err(_) => None,
+        };
+        let still = |p: &str, walked: &BTreeSet<&str>, dir: bool| {
+            let found = walked.contains(p);
+            (found || complete) && now_is(p, dir) == Some(found)
+        };
+        let mut changed = reconcile(&mut index, files, |p| still(p, &walked, false));
         if changed {
             self.save_index(&index)?;
         }
         {
             let mut ids = self.load_folders();
-            let dir_now = |p: &str| fs::symlink_metadata(self.full(p)).is_ok_and(|m| m.is_dir());
             let walked: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
-            let c = reconcile(&mut ids, folders, |p| dir_now(p) == walked.contains(p));
+            let c = reconcile(&mut ids, folders, |p| still(p, &walked, true));
             if c {
                 self.save_folders(&ids)?;
             }
@@ -1807,8 +1823,8 @@ impl Store {
     /// Folder ids ({id: path}), in line with the folder tree, as `synced_index` does for files.
     pub fn synced_folders(&self) -> io::Result<Index> {
         let mut ids = self.load_folders();
-        let (_, folders) = self.walk();
-        self.reconcile_folders(&mut ids, &folders, "synced_folders")?;
+        let (_, folders, complete) = self.walk_checked();
+        self.reconcile_folders(&mut ids, &folders, complete, "synced_folders")?;
         Ok(ids)
     }
 
@@ -1849,16 +1865,54 @@ impl Store {
     /// Spreadsheet files and folders as paths relative to the store, skipping hidden ones.
     /// Same order as Python's os.walk with sorted folders.
     pub fn walk(&self) -> (Vec<String>, Vec<String>) {
-        let (mut files, mut folders) = (Vec::new(), Vec::new());
-        let t = std::time::Instant::now();
-        self.walk_dir("", &mut files, &mut folders);
-        if snap::timing() {
-            eprintln!("walk files={} folders={} ms={}", files.len(), folders.len(), t.elapsed().as_millis());
-        }
+        let (files, folders, _) = self.walk_checked();
         (files, folders)
     }
 
-    fn walk_dir(&self, here: &str, files: &mut Vec<String>, folders: &mut Vec<String>) {
+    /// [`Self::walk`], plus whether it read every folder and entry (data review S3: a folder the
+    /// NAS fails to list for a moment must not look emptied). On a failure one warning line is
+    /// logged (at most once a minute) and callers keep the ids they cannot see.
+    pub fn walk_checked(&self) -> (Vec<String>, Vec<String>, bool) {
+        let (mut files, mut folders, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+        let t = std::time::Instant::now();
+        self.walk_dir("", &mut files, &mut folders, &mut failed);
+        if snap::timing() {
+            eprintln!("walk files={} folders={} ms={}", files.len(), folders.len(), t.elapsed().as_millis());
+        }
+        if let Some(first) = failed.first() {
+            use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+            static LAST_WARN: AtomicU64 = AtomicU64::new(0);
+            let secs = now() as u64;
+            let last = LAST_WARN.load(Relaxed);
+            if secs >= last + 60 && LAST_WARN.compare_exchange(last, secs, Relaxed, Relaxed).is_ok() {
+                eprintln!("walk: {} place(s) could not be read, their ids are kept until a full walk; first: {first}", failed.len());
+            }
+        }
+        let complete = failed.is_empty();
+        (files, folders, complete)
+    }
+
+    /// `symlink_metadata` of a store path (with a test seam, as walk_dir's `read_dir`).
+    fn lstat(&self, rel: &str) -> io::Result<fs::Metadata> {
+        #[cfg(test)]
+        if tests::STAT_FAILS.with(|f| f.borrow().iter().any(|d| d == rel)) {
+            return Err(io::Error::other("injected: entry unreadable (NAS hiccup)"));
+        }
+        fs::symlink_metadata(self.full(rel))
+    }
+
+    /// For a path a full walk did not list: true when checking it now says "not found", or finds
+    /// it (it is something the walk skips: hidden, a link). Any other error (EIO, EACCES, a stale
+    /// handle) = not sure = false, so its id stays.
+    fn surely_gone(&self, rel: &str) -> bool {
+        match self.lstat(rel) {
+            Err(e) => e.kind() == io::ErrorKind::NotFound,
+            Ok(_) => true,
+        }
+    }
+
+    /// Adds what it could not read to `failed` ("<path>: <error>") instead of skipping it quietly.
+    fn walk_dir(&self, here: &str, files: &mut Vec<String>, folders: &mut Vec<String>, failed: &mut Vec<String>) {
         let rd = fs::read_dir(self.full(here));
         #[cfg(test)]
         let rd = if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == here)) {
@@ -1866,9 +1920,22 @@ impl Store {
         } else {
             rd
         };
-        let Ok(rd) = rd else { return };
+        let rd = match rd {
+            Ok(rd) => rd,
+            Err(e) => {
+                failed.push(format!("{}: {e}", if here.is_empty() { "(top)" } else { here }));
+                return;
+            }
+        };
         let mut dirs = Vec::new();
-        for e in rd.flatten() {
+        for e in rd {
+            let e = match e {
+                Ok(e) => e,
+                Err(err) => {
+                    failed.push(format!("{here}/(an entry): {err}"));
+                    continue;
+                }
+            };
             let name = e.file_name().to_string_lossy().into_owned();
             if name.starts_with('.') {
                 continue;
@@ -1876,7 +1943,15 @@ impl Store {
             // Symbolic links are never followed, to files or folders: one made over a file share
             // could lead to StarSheets' own data (.starsheets: sign-ins, passwords) or into
             // someone else's folder, past the sharing checks of the folder it sits in.
-            let Ok(meta) = fs::symlink_metadata(e.path()) else { continue };
+            let meta = match self.lstat(&join(here, &name)) {
+                Ok(m) => m,
+                // Gone since the folder was listed: really gone.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    failed.push(format!("{}: {err}", join(here, &name)));
+                    continue;
+                }
+            };
             if meta.is_dir() {
                 // An account's extra folders (bind mounts, often a NAS share with tens of
                 // thousands of files) are never walked: they're listed one folder at a time
@@ -1892,7 +1967,7 @@ impl Store {
         dirs.sort();
         folders.extend(dirs.iter().map(|d| join(here, d)));
         for d in dirs {
-            self.walk_dir(&join(here, &d), files, folders);
+            self.walk_dir(&join(here, &d), files, folders, failed);
         }
     }
 
@@ -2142,8 +2217,8 @@ impl Store {
     /// The index ({id: path}), in line with the folder tree: new files get ids, gone ones drop.
     pub fn synced_index(&self) -> io::Result<Index> {
         let mut index = self.load_index();
-        let (files, _) = self.walk();
-        self.reconcile_files(&mut index, &files, "synced_index")?;
+        let (files, _, complete) = self.walk_checked();
+        self.reconcile_files(&mut index, &files, complete, "synced_index")?;
         Ok(index)
     }
 
@@ -2671,7 +2746,7 @@ impl Store {
             return Err(Bad::new(400, "whose storage?"));
         }
         let (mut files, mut folders) = (Vec::new(), Vec::new());
-        self.walk_dir(&space, &mut files, &mut folders);
+        self.walk_dir(&space, &mut files, &mut folders, &mut Vec::new());
         let used: u64 = files.iter().filter_map(|f| fs::symlink_metadata(self.full(f)).ok()).map(|m| m.len()).sum();
         // Unfinished uploads (card 193 Q6, not decided): left out unless the flag says otherwise.
         let used = used + if uploads::PARTS_COUNT_IN_STORAGE { self.open_upload_bytes(&space) } else { 0 };
@@ -2683,11 +2758,11 @@ impl Store {
     /// (one walk for the list, not three). Step 2, [`Store::list_rows`], reads each file's size and
     /// date and needs no lock, so a big library's list never holds up a save or a new folder.
     pub fn list_snapshot(&self, index: &mut Index) -> R<ListSnap> {
-        let (mut files, mut folders) = self.walk();
-        self.reconcile_files(index, &files, "list")?;
+        let (mut files, mut folders, complete) = self.walk_checked();
+        self.reconcile_files(index, &files, complete, "list")?;
         let folder_ids = if self.spaces {
             let mut ids = self.load_folders();
-            self.reconcile_folders(&mut ids, &folders, "list")?;
+            self.reconcile_folders(&mut ids, &folders, complete, "list")?;
             Some(ids)
         } else {
             None
@@ -4701,6 +4776,8 @@ mod tests {
     thread_local! {
         /// Folders whose `read_dir` fails in this test thread (walk_dir's test seam).
         pub(super) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
+        pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// Data review S3 (investigation, fails on main): one folder that can't be read for a moment
@@ -4735,6 +4812,130 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// Work/a.xlsx, Work/Deep/b.xlsx, Other/c.xlsx with ids (and folder ids) from one full walk.
+    fn walkfail_store() -> (PathBuf, Store, Index, Index) {
+        let dir = std::env::temp_dir().join(format!("starsheets-walkfail-{}", random_hex(6)));
+        fs::create_dir_all(dir.join("Work/Deep")).unwrap();
+        fs::create_dir_all(dir.join("Other")).unwrap();
+        fs::write(dir.join("Work/a.xlsx"), b"a").unwrap();
+        fs::write(dir.join("Work/Deep/b.xlsx"), b"b").unwrap();
+        fs::write(dir.join("Other/c.xlsx"), b"c").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let files = store.synced_index().unwrap();
+        let folders = store.synced_folders().unwrap();
+        (dir, store, files, folders)
+    }
+
+    fn id_at(ix: &Index, p: &str) -> Option<String> {
+        ix.iter().find(|(_, v)| *v == p).map(|(k, _)| k.clone())
+    }
+
+    /// No regression: a folder deleted for real (outside Starbase) still loses its ids, files
+    /// and folders, on the next full walk; nothing else does.
+    #[test]
+    fn a_truly_deleted_folder_still_drops_its_ids() {
+        let (dir, store, files, folders) = walkfail_store();
+        let a = id_at(&files, "Work/a.xlsx").unwrap();
+        let c = id_at(&files, "Other/c.xlsx").unwrap();
+        let deep = id_at(&folders, "Work/Deep").unwrap();
+        fs::remove_dir_all(dir.join("Work")).unwrap();
+        assert_eq!(store.path_of(&a).unwrap(), None, "a deleted file is not served");
+        let saved = store.load_index();
+        assert!(!saved.contains_key(&a), "deleted file's id dropped");
+        assert!(id_at(&saved, "Work/Deep/b.xlsx").is_none(), "deleted file's id dropped (deep)");
+        assert_eq!(saved.get(&c).map(String::as_str), Some("Other/c.xlsx"), "the rest keeps its ids");
+        assert!(!store.synced_folders().unwrap().contains_key(&deep), "deleted folder's id dropped");
+        // The background walk agrees, and drops a hand-deleted file too.
+        fs::remove_file(dir.join("Other/c.xlsx")).unwrap();
+        let (f, d, complete) = store.walk_checked();
+        assert!(complete);
+        assert!(store.rewalk_merge(&f, &d, complete).unwrap());
+        assert!(!store.load_index().contains_key(&c), "background walk drops a deleted file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Data review S3 through the HTTP route (rule 13h): the full Drive list made while "Work"
+    /// can't be read keeps Work's file and folder ids; once it can, the list shows the SAME ids
+    /// (so stars "f:<id>", shares, links and comments, all keyed by id, stay with the files).
+    #[test]
+    fn unreadable_then_readable_folder_keeps_the_same_ids_through_the_list() {
+        let (dir, store, files, folders) = walkfail_store();
+        let a = id_at(&files, "Work/a.xlsx").unwrap();
+        let b = id_at(&files, "Work/Deep/b.xlsx").unwrap();
+        let deep = id_at(&folders, "Work/Deep").unwrap();
+        READ_DIR_FAILS.with(|f| f.borrow_mut().push("Work".into()));
+        let (code, _) = call(&store, "GET", "files");
+        let folders_now = store.synced_folders().unwrap();
+        READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
+        assert_eq!(code, 200);
+        let saved = store.load_index();
+        assert_eq!(saved.get(&a).map(String::as_str), Some("Work/a.xlsx"), "kept while unreadable");
+        assert_eq!(saved.get(&b).map(String::as_str), Some("Work/Deep/b.xlsx"), "kept while unreadable (deep)");
+        assert_eq!(folders_now.get(&deep).map(String::as_str), Some("Work/Deep"), "folder id kept while unreadable");
+        let (code, v) = call(&store, "GET", "files");
+        assert_eq!(code, 200);
+        let row_id =
+            |name: &str| v["files"].as_array().unwrap().iter().find(|f| f["name"] == name).and_then(|f| f["id"].as_str()).map(str::to_string);
+        assert_eq!(row_id("a.xlsx"), Some(a), "same id in the list once Work reads again");
+        assert_eq!(row_id("b.xlsx"), Some(b), "same id (deep) once Work reads again");
+        assert_eq!(id_at(&store.synced_folders().unwrap(), "Work/Deep"), Some(deep), "same folder id");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// One file whose stat fails (not "not found") during a walk keeps its id; a partial walk
+    /// still gives NEW files their ids (add-only), so one bad folder never blocks new files.
+    #[test]
+    fn a_file_that_cannot_be_checked_keeps_its_id_and_new_files_still_get_ids() {
+        let (dir, store, files, _) = walkfail_store();
+        let c = id_at(&files, "Other/c.xlsx").unwrap();
+        fs::write(dir.join("Other/new.xlsx"), b"n").unwrap();
+        STAT_FAILS.with(|f| f.borrow_mut().push("Other/c.xlsx".into()));
+        let (_, _, complete) = store.walk_checked();
+        let after = store.synced_index().unwrap();
+        STAT_FAILS.with(|f| f.borrow_mut().clear());
+        assert!(!complete, "a stat error makes the walk partial");
+        assert_eq!(after.get(&c).map(String::as_str), Some("Other/c.xlsx"), "unreadable file keeps its id");
+        assert!(id_at(&store.load_index(), "Other/new.xlsx").is_some(), "new file got an id (saved)");
+        assert_eq!(id_at(&store.synced_index().unwrap(), "Other/c.xlsx"), Some(c), "same id once readable");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The background walk: only a real "not found" counts as gone. A recheck that fails with
+    /// another error keeps the id even after a full walk; a partial walk drops nothing, even a
+    /// file that is really gone (the next full walk does that).
+    #[test]
+    fn background_walk_drops_only_on_a_real_not_found() {
+        let (dir, store, files, folders) = walkfail_store();
+        let a = id_at(&files, "Work/a.xlsx").unwrap();
+        let c = id_at(&files, "Other/c.xlsx").unwrap();
+        let deep = id_at(&folders, "Work/Deep").unwrap();
+        // A walk result that misses Work/a.xlsx and Work/Deep (as if the NAS hid them) but
+        // claims to be complete: the recheck errors (not "not found"), so both stay.
+        let (f, d, _) = store.walk_checked();
+        let f: Vec<String> = f.into_iter().filter(|p| p != "Work/a.xlsx").collect();
+        let d: Vec<String> = d.into_iter().filter(|p| !p.starts_with("Work/Deep")).collect();
+        STAT_FAILS.with(|s| s.borrow_mut().extend(["Work/a.xlsx".to_string(), "Work/Deep".to_string()]));
+        let changed = store.rewalk_merge(&f, &d, true).unwrap();
+        STAT_FAILS.with(|s| s.borrow_mut().clear());
+        assert!(!changed, "nothing applied on an unsure recheck");
+        assert_eq!(store.load_index().get(&a).map(String::as_str), Some("Work/a.xlsx"));
+        assert_eq!(store.load_folders().get(&deep).map(String::as_str), Some("Work/Deep"));
+        // A partial walk: c is really deleted, but nothing drops until a full walk.
+        fs::remove_file(dir.join("Other/c.xlsx")).unwrap();
+        READ_DIR_FAILS.with(|s| s.borrow_mut().push("Work".into()));
+        let (f, d, complete) = store.walk_checked();
+        assert!(!complete);
+        store.rewalk_merge(&f, &d, complete).unwrap();
+        READ_DIR_FAILS.with(|s| s.borrow_mut().clear());
+        let saved = store.load_index();
+        assert!(saved.contains_key(&a) && saved.contains_key(&c), "partial walk drops nothing");
+        let (f, d, complete) = store.walk_checked();
+        assert!(complete && store.rewalk_merge(&f, &d, complete).unwrap());
+        assert!(!store.load_index().contains_key(&c), "full walk drops the deleted file");
+        assert!(store.load_index().contains_key(&a), "and keeps the rest");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     /// Card 187: files put in or taken out by hand are found by the background walk, which never
     /// undoes a change made while it was walking; ids kept in memory follow a hand-restored
     /// index.json.
@@ -4746,19 +4947,19 @@ mod tests {
         fs::write(dir.join("B/new.xlsx"), b"n").unwrap();
         assert!(!store.index().values().any(|p| p == "B/new.xlsx"));
         let (files, folders) = store.walk();
-        assert!(store.rewalk_merge(&files, &folders).unwrap());
+        assert!(store.rewalk_merge(&files, &folders, true).unwrap());
         assert!(store.index().values().any(|p| p == "B/new.xlsx"), "outside-added file has an id");
         // Deleted by hand: the id is refused at once (safe_file), dropped by the next walk.
         let new_id = store.index().iter().find(|(_, p)| *p == "B/new.xlsx").unwrap().0.clone();
         fs::remove_file(dir.join("B/new.xlsx")).unwrap();
         assert_eq!(store.path_of(&new_id).unwrap(), None, "outside-deleted file is not served");
         let (files, folders) = store.walk();
-        store.rewalk_merge(&files, &folders).unwrap();
+        store.rewalk_merge(&files, &folders, true).unwrap();
         assert!(!store.index().contains_key(&new_id));
         // A walk that raced a move: the moved file keeps its id, the old path gets none.
         let (files, folders) = store.walk();
         assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
-        assert!(!store.rewalk_merge(&files, &folders).unwrap(), "nothing stale applied");
+        assert!(!store.rewalk_merge(&files, &folders, true).unwrap(), "nothing stale applied");
         assert_eq!(store.index().get(&id).map(String::as_str), Some("B/a.xlsx"));
         assert_eq!(store.index().len(), 1);
         // index.json written by something else (a restore): the memory copy is not trusted.
@@ -4786,7 +4987,7 @@ mod tests {
         fs::write(dir.join("A/elsewhere.xlsx"), b"e").unwrap();
         assert!(!store.index().values().any(|p| p == "A/elsewhere.xlsx"), "no walk per request");
         let (files, folders) = store.walk();
-        assert!(store.rewalk_merge(&files, &folders).unwrap());
+        assert!(store.rewalk_merge(&files, &folders, true).unwrap());
         assert!(store.index().values().any(|p| p == "A/elsewhere.xlsx"), "known after one walk");
         let _ = fs::remove_dir_all(&dir);
     }
