@@ -298,7 +298,8 @@ async fn keep_and_undo_through_the_route() {
     let pu = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &body).await;
     assert_eq!((pu.status, pu.json["all"].as_array().map(Vec::len), pu.json["unread"].as_u64()), (200, Some(2), Some(1)), "{}", pu.json);
     let raw = pu.json.to_string();
-    assert!(!raw.contains("Canon") && !raw.contains("EOS R5") && !raw.contains("ann/Phone") && !raw.contains(phone.as_str()), "leak: {raw}");
+    // ann/Old is shared with bob (View), so its "Canon EOS R6 2" may show; only Phone's own details may not.
+    assert!(!raw.contains("EOS R5") && !raw.contains("London") && !raw.contains("ann/Phone") && !raw.contains(phone.as_str()), "leak: {raw}");
     super::dups_keep_tests::saved_pairs(&app, "ann/Trip/a.jpg", &["ann/Old/a.jpg", "ann/Phone/a.jpg"]).await;
     // Card 319 2b-a2: Look-alikes groups are stars around the best copy (lookalike_route::stars), so
     // every two of the three are paired, as the checker pairs three copies of one picture. With only
