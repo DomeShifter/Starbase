@@ -358,9 +358,11 @@ fn every_body_id_read_is_counted() {
         ("photos/albums.rs", 10),
         ("photos/dups_keep.rs", 6),
         ("photos/export.rs", 2),
-        // 4: card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
+        // 5: card 319 S1b writes the stamp-checked subset back into `others`; it only narrows the
         // caller's own list, and keep_with still judges each id via look() + Protect::not_mine.
-        ("photos/keep_merge.rs", 4),
+        // Card 319 S0 reads `others`+`also` in preview_now to describe every copy; each id goes through
+        // look() (unreadable ones are only counted, never described; keep_merge_tests proves it with bob).
+        ("photos/keep_merge.rs", 5),
         ("photos/library.rs", 2),
         ("photos/locked.rs", 1),
         // 2: card 319 S1b verify_keep reads keep/others only to match them against the caller's own
