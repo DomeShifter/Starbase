@@ -24,6 +24,11 @@ pub struct Watch {
     /// Card 303 8c: once `api/drives` has answered for a drive's file, the read-only text naming
     /// the drive. Empty until then: plain "View only".
     reason: Rc<RefCell<Option<String>>>,
+    /// Card 303: what the server last said this person may do (None: not yet told).
+    last_can_edit: Option<bool>,
+    /// Set when the person was demoted while the file is open: the next tick reads the file's
+    /// sharing reply and the drives list again, so the reason names the drive.
+    reread: bool,
 }
 
 /// The id of the drive a file is in, from its sharing reply (None: not in a drive).
@@ -51,6 +56,21 @@ impl Watch {
         *self.reason.borrow_mut() = drive_of(sharing).map(|_| starbase_design::drive_reason::reason(sharing, drives));
     }
 
+    /// Card 303: say what the server's Welcome allows this person. Going from editing to view only
+    /// asks for a fresh read of the reason (the first read, as an Editor, has none); going back to
+    /// editing clears it. Returns whether a re-read is wanted now.
+    pub fn access(&mut self, can_edit: bool) -> bool {
+        let demoted = self.last_can_edit == Some(true) && !can_edit;
+        self.last_can_edit = Some(can_edit);
+        if can_edit {
+            *self.reason.borrow_mut() = None;
+            self.reread = false;
+        } else if demoted {
+            self.reread = true;
+        }
+        self.reread
+    }
+
     /// Whether the file's folder is being moved now.
     pub fn on(&self) -> bool {
         self.moving
@@ -64,9 +84,10 @@ impl Watch {
             self.moving = answer.unwrap_or(self.moving);
         }
         let now = ctx.input(|i| i.time);
-        if !self.inflight && !id.is_empty() && (!self.started || (self.moving && now - self.asked_at >= ASK_EVERY_S)) {
-            let first = !self.started;
+        if !self.inflight && !id.is_empty() && (!self.started || self.reread || (self.moving && now - self.asked_at >= ASK_EVERY_S)) {
+            let first = !self.started || self.reread;
             self.started = true;
+            self.reread = false;
             self.asked_at = now;
             self.inflight = true;
             let (inbox, ctx, url, reason) = (self.inbox.clone(), ctx.clone(), format!("api/files/{}/sharing", enc(id)), self.reason.clone());
