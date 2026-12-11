@@ -264,3 +264,25 @@ async fn an_edit_taken_before_a_demote_is_saved() {
     let saved = || std::fs::read_to_string(&disk).is_ok_and(|s| s.contains("kept"));
     assert!(wait_for(saved), "the edit is in the file: {:?}", std::fs::read_to_string(&disk));
 }
+
+// (12, card 177 follow-up, r4 SHOULD 4 / rule 13h) The held id's public link through the HTTP
+// route: its folder lists empty (a dataset not mounted), a different file is made at the path,
+// the old link answers "not found" and never serves the new file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_held_ids_public_link_serves_nothing_over_http() {
+    let (app, ip, ann, _, _) = team().await;
+    assert!(send(&app, &ip, "POST", "/api/folders?path=ann&name=Solo", &ann, &[], vec![]).await.status < 300);
+    let file = upload(&app, &ip, &ann, "ann/Solo", "Only.csv").await;
+    let g = post(&app, &ip, &format!("/api/files/{file}/sharing"), &ann, json!({"public": {"on": true}})).await;
+    assert_eq!(g.status, 200, "{:?}", g.json);
+    let t = g.json["public"]["token"].as_str().unwrap().to_string();
+    assert_eq!(send(&app, &ip, "GET", &format!("/api/public/{t}/download"), "", &[], vec![]).await.status, 200, "works first");
+    std::fs::remove_file(app.store.full("ann/Solo/Only.csv")).unwrap();
+    store::tests::CLOCK.with(|c| c.set(Some(store::now() - 10.0)));
+    let _ = app.store.synced_index().unwrap();
+    store::tests::CLOCK.with(|c| c.set(None));
+    std::fs::write(app.store.full("ann/Solo/Only.csv"), b"someone else's file").unwrap();
+    let r = send(&app, &ip, "GET", &format!("/api/public/{t}/download"), "", &[], vec![]).await;
+    assert_eq!(r.status, 404, "the held id's link is dead");
+    assert!(!String::from_utf8_lossy(&r.bytes).contains("someone else"), "the new file is never served");
+}
