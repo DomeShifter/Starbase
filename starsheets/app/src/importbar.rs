@@ -226,7 +226,7 @@ pub fn bar(ui: &mut Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let asking_now = !pending.is_empty() && has_file;
                     if asking_now {
-                        let b = ui.add(house::secondary_in("Allow", theme::look().accent)).on_hover_text(
+                        let b = ui.add(house::secondary_in("Allow", theme::look().accent).exact_height(24.0)).on_hover_text(
                             "Let this spreadsheet read those files (remembered for this file, for everyone who opens it)",
                         );
                         house::target(ui.ctx(), "imports:allow", b.rect);
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn the_allow_button_is_inside_the_bar_and_clicking_it_allows() {
         use egui_kittest::kittest::Queryable;
-        for width in [1280.0, 700.0, 420.0] {
+        for width in [420.0, 700.0, 1280.0] {
             reset(Some("dest"));
             STATE.with_borrow_mut(|s| {
                 s.summary.need = vec![
