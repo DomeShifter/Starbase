@@ -56,6 +56,8 @@ mod kanbanbin;
 mod linkpreview;
 mod listcache;
 mod live;
+#[cfg(test)]
+mod live_drives_tests;
 mod log;
 mod members;
 mod mounts;
@@ -3265,10 +3267,17 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             (Some(u), true) => u.username.clone(),
             _ => String::new(),
         };
+        let changes = m != "GET";
         let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
-        return blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &q, &body))
+        let resp = blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &q, &body))
             .await
             .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
+        // Card 303 8a (G1): members changed, someone left or the drive went: open live files check
+        // at once who may still edit (a demoted Editor gets the view-only file, a removed one goes).
+        if changes && resp.status().is_success() {
+            app.rooms.recheck_access();
+        }
+        return resp;
     }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
