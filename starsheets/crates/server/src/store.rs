@@ -134,6 +134,24 @@ const MISSING_HOLD_SECS: f64 = 7.0 * 24.0 * 3600.0;
 /// follow-up): held until a file appears at its path (then a new id) or it is surely gone.
 const MISSING_UNKNOWN: &str = "unknown";
 
+/// The last missing.json this server read whole or wrote whole, per file (card 177 review r1
+/// MUST 1): an I/O error never acts on its read; the held ids stay what they were.
+static MISSING_LAST_GOOD: std::sync::Mutex<BTreeMap<PathBuf, Map<String, Value>>> = std::sync::Mutex::new(BTreeMap::new());
+
+fn remember_missing(path: &Path, m: &Map<String, Value>) {
+    MISSING_LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), m.clone());
+}
+
+fn last_good_missing(path: &Path) -> Option<Map<String, Value>> {
+    MISSING_LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()).get(path).cloned()
+}
+
+/// Tests: a server that just started (no missing.json read yet).
+#[cfg(test)]
+fn forget_missing(path: &Path) {
+    MISSING_LAST_GOOD.lock().unwrap_or_else(|e| e.into_inner()).remove(path);
+}
+
 /// A map file read strictly (card 177 follow-up): damaged is never "empty".
 enum Strict {
     Absent,
@@ -1807,7 +1825,9 @@ impl Store {
         let data = Value::Object(since.clone());
         // A whole write (not "unrelated"): which ids are held decides what shares reach.
         self.save_json(&self.missing_bak_path(), &data)?;
-        self.save_json(&self.missing_path(), &data)
+        self.save_json(&self.missing_path(), &data)?;
+        remember_missing(&self.missing_path(), since);
+        Ok(())
     }
 
     /// missing.json read FAIL-CLOSED (card 177 follow-up): a file that cannot be read never
@@ -1819,14 +1839,24 @@ impl Store {
     ///   missing-since ([`MISSING_UNKNOWN`]): it never re-attaches and never expires by time.
     ///   Without a readable `.bak` the ids cannot all be known, so every id in the maps whose
     ///   path has no file now is held the same way. The repaired record is written back.
-    /// - Unreadable (an I/O error, e.g. the NAS share blinked): left as it is; the same
-    ///   fallback is used for this read only, and no one may write the record (`false`).
+    /// - Unreadable (an I/O error on the file OR its `.bak`, e.g. the NAS share blinked; both
+    ///   sit in one folder): NOT damage, and nothing acts on that read (review r1 MUST 1). The
+    ///   last good record this server holds in memory stays held (plus any key a readable copy
+    ///   names); nothing is kept aside, repaired or written, no walk drops or re-attaches ids
+    ///   (`false`), and one line is logged. Just after start (nothing in memory) every id
+    ///   whose file is not there is held until a later good read.
     fn load_missing(&self) -> (Map<String, Value>, bool) {
         let path = self.missing_path();
         let bak = self.missing_bak_path();
         match read_strict(&path) {
-            Strict::Good(m) => return (m, true),
-            Strict::Absent if !bak.exists() => return (Map::new(), true),
+            Strict::Good(m) => {
+                remember_missing(&path, &m);
+                return (m, true);
+            }
+            Strict::Absent if !bak.exists() => {
+                remember_missing(&path, &Map::new());
+                return (Map::new(), true);
+            }
             _ => {}
         }
         static REPAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1835,9 +1865,18 @@ impl Store {
         let main = read_strict(&path);
         let copy = read_strict(&bak);
         match &main {
-            Strict::Good(m) => return (m.clone(), true),
-            Strict::Absent if matches!(copy, Strict::Absent) => return (Map::new(), true),
+            Strict::Good(m) => {
+                remember_missing(&path, m);
+                return (m.clone(), true);
+            }
+            Strict::Absent if matches!(copy, Strict::Absent) => {
+                remember_missing(&path, &Map::new());
+                return (Map::new(), true);
+            }
             _ => {}
+        }
+        if let Some(e) = [&main, &copy].into_iter().find_map(|r| if let Strict::Failed(e) = r { Some(e) } else { None }) {
+            return (self.missing_unreadable(&path, &main, &copy, e), false);
         }
         let mut keys = Map::new();
         let mut hold = |k: String| {
@@ -1863,11 +1902,6 @@ impl Store {
             }
         }
         let how = if known { "the ids its .bak copy names" } else { "every id whose file is not there (no readable .bak)" };
-        if let Strict::Failed(e) = &main {
-            eprintln!("Could not read {} ({e}): until it reads again, {} stay hidden.", path.display(), how);
-            READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
-            return (keys, false);
-        }
         let aside = if matches!(main, Strict::Damaged(_)) {
             let mut aside = beside(&path, &format!(".corrupt-{}", clock() as u64));
             while aside.exists() {
@@ -1893,6 +1927,42 @@ impl Store {
                 (keys, false)
             }
         }
+    }
+
+    /// [`Self::load_missing`] after an I/O error on missing.json or its `.bak`: the held ids
+    /// without acting on the read. Never written; the caller may not write the record.
+    fn missing_unreadable(&self, path: &Path, main: &Strict, copy: &Strict, e: &io::Error) -> Map<String, Value> {
+        READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
+        let mut keys = last_good_missing(path);
+        let from = if keys.is_some() { "the last good record in memory" } else { "every id whose file is not there (just started)" };
+        let mut out = keys.take().unwrap_or_default();
+        // More hidden only: keys a readable copy (or whole keys in damaged bytes) still names.
+        if let Strict::Good(m) = main {
+            for k in m.keys() {
+                out.entry(k.clone()).or_insert(json!(MISSING_UNKNOWN));
+            }
+        }
+        if let Strict::Good(m) = copy {
+            for k in m.keys() {
+                out.entry(k.clone()).or_insert(json!(MISSING_UNKNOWN));
+            }
+        }
+        if let Strict::Damaged(b) = main {
+            for k in salvage_keys(b) {
+                out.entry(k).or_insert(json!(MISSING_UNKNOWN));
+            }
+        }
+        if last_good_missing(path).is_none() {
+            for (kind, ids) in [('f', self.raw_index()), ('d', self.raw_folders())] {
+                for (id, p) in ids.iter() {
+                    if self.surely_gone(p, kind == 'd') {
+                        out.entry(format!("{kind}:{id}")).or_insert(json!(MISSING_UNKNOWN));
+                    }
+                }
+            }
+        }
+        eprintln!("Could not read {} or its .bak ({e}): not acted on; held from {from}, walks skipped until it reads again.", path.display());
+        out
     }
 
     /// `raw` without the held ids of `kind`: what everyone outside the walk sees, so a held id
@@ -5467,6 +5537,75 @@ mod tests {
         fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
         reaches_nothing(&store, &a, &token);
         damaged_record_kept_and_never_reattached(&dir, &store, &a, &token, b"{ this is not json");
+    }
+
+    /// Makes missing.json and its .bak unreadable by an I/O error (a directory in their place:
+    /// "Is a directory", as a NAS blip gives for both files in one folder). Returns the bytes.
+    fn break_missing_reads(store: &Store) -> (Vec<u8>, Vec<u8>) {
+        let (main, bak) = (store.missing_path(), store.missing_bak_path());
+        let saved = (fs::read(&main).unwrap_or_default(), fs::read(&bak).unwrap_or_default());
+        for f in [&main, &bak] {
+            let _ = fs::remove_file(f);
+            fs::create_dir_all(f).unwrap();
+        }
+        saved
+    }
+
+    fn mend_missing_reads(store: &Store, saved: &(Vec<u8>, Vec<u8>)) {
+        for (f, b) in [(store.missing_path(), &saved.0), (store.missing_bak_path(), &saved.1)] {
+            fs::remove_dir_all(&f).unwrap();
+            fs::write(&f, b).unwrap();
+        }
+    }
+
+    /// Review r1 MUST 1: missing.json AND its .bak fail to read (I/O, not damage) while a NEW
+    /// file sits at a held path: the last good record in memory keeps the id held, nothing is
+    /// kept aside or written, no walk runs on that read; once it reads, the file gets a new id.
+    #[test]
+    fn an_unreadable_missing_list_and_bak_never_unhide_a_held_id() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        let saved = break_missing_reads(&store);
+        reaches_nothing(&store, &a, &token);
+        assert!(store.held('f', &a), "still held while both files fail to read");
+        assert!(store.synced_index().is_err(), "no walk acts on an unreadable record");
+        assert!(store.missing_path().is_dir() && store.missing_bak_path().is_dir(), "nothing written over them");
+        reaches_nothing(&store, &a, &token);
+        mend_missing_reads(&store, &saved);
+        let new = id_at(&store.synced_index().unwrap(), "Solo/a.txt");
+        assert!(new.is_some() && new.as_deref() != Some(a.as_str()), "new file, new id: {new:?}");
+        reaches_nothing(&store, &a, &token);
+        assert!(
+            !fs::read_dir(store.meta()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().contains(".corrupt-")),
+            "an I/O error is not damage"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r1 MUST 1, just after start (no record in memory) with missing.json damaged and
+    /// its .bak unreadable by I/O: every id whose file is not there is held, nothing is kept
+    /// aside or rewritten, a file that is there stays reachable; after a good read the file
+    /// made at the held path gets a new id.
+    #[test]
+    fn at_start_with_no_readable_missing_list_an_id_with_no_file_is_held() {
+        let (dir, store, a, token) = held_solo();
+        let saved = break_missing_reads(&store);
+        fs::remove_dir_all(store.missing_path()).unwrap();
+        fs::write(store.missing_path(), b"{ this is not json").unwrap();
+        forget_missing(&store.missing_path());
+        reaches_nothing(&store, &a, &token);
+        assert!(!store.held('f', &id_at(&store.load_index(), "Top.txt").unwrap()), "a file that is there stays reachable");
+        assert!(store.synced_index().is_err(), "no walk acts on an unreadable record");
+        assert_eq!(fs::read(store.missing_path()).ok().as_deref(), Some(&b"{ this is not json"[..]), "not kept aside or rewritten on an I/O error");
+        assert!(store.missing_bak_path().is_dir(), ".bak not written over");
+        fs::remove_file(store.missing_path()).unwrap();
+        fs::create_dir_all(store.missing_path()).unwrap();
+        mend_missing_reads(&store, &saved);
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        let new = id_at(&store.synced_index().unwrap(), "Solo/a.txt");
+        assert!(new.is_some() && new.as_deref() != Some(a.as_str()), "new file, new id: {new:?}");
+        reaches_nothing(&store, &a, &token);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// The old id reaches nothing: its public link answers "File not found", no share or open
