@@ -560,3 +560,91 @@ fn saved_needs_the_same_framing() {
     assert!(!same_framing((1600, 1200), (1600, 1190), 0), "a shape 0.8% off");
     assert!(!same_framing((0, 0), (1600, 1200), 0) && !same_framing((1600, 1200), (1600, 1200), 2));
 }
+
+/// The largest gap between two pictures' channel means (of 255), measured the way the close check
+/// does: both 1024 thumbnails brought to the working size.
+fn mean_gap(a: &RgbImage, b: &RgbImage) -> f32 {
+    let (ta, tb) = (thumb(a, 1024), thumb(b, 1024));
+    let (w, h) = (WORK, WORK * ta.height() / ta.width().max(1));
+    let tri = imageops::FilterType::Triangle;
+    let (sa, sb) = (colour_stats(&imageops::resize(&ta, w, h, tri)), colour_stats(&imageops::resize(&tb, w, h, tri)));
+    (0..3).map(|i| (sa[i] - sb[i]).abs()).fold(0.0, f32::max)
+}
+
+/// `amount` added to the red channel (of 255).
+fn redder(img: &RgbImage, amount: u8) -> RgbImage {
+    RgbImage::from_fn(img.width(), img.height(), |x, y| {
+        let [r, g, b] = img.get_pixel(x, y).0;
+        Rgb([r.saturating_add(amount), g, b])
+    })
+}
+
+/// Card 319 v3 S1 (M1): JPEG re-saves at quality 60-95 and resizes move a mean by under 3/255
+/// and read "saved"; an 8/255 shift reads "colours" (threshold 6/255, was 12).
+#[test]
+fn resaves_stay_saved_and_a_small_colour_shift_is_colours() {
+    let mut worst = 0f32;
+    for seed in [3u64, 11, 19] {
+        let o = original(seed);
+        let (w, h) = o.dimensions();
+        let label = |c: &RgbImage| -> &'static str {
+            match same_frame(&thumb(&o, 1024), &thumb(c, 1024), 0, false) {
+                Verdict::Same { colours, shift_pct, .. } => super::lookalike_ai::crop_reason(
+                    0,
+                    colours,
+                    false,
+                    shift_pct,
+                    ((u64::from(w), u64::from(h)), (u64::from(c.width()), u64::from(c.height()))),
+                ),
+                Verdict::Different(..) => "different",
+            }
+        };
+        let mut copies: Vec<(String, RgbImage)> = [60u8, 70, 80, 90, 95].iter().map(|&q| (format!("quality {q}"), jpeg(&o, q))).collect();
+        copies.push(("resize 90%".into(), scaled(&o, 0.9)));
+        copies.push(("resize 95% + quality 75".into(), jpeg(&scaled(&o, 0.95), 75)));
+        for (name, c) in &copies {
+            let gap = mean_gap(&o, c);
+            worst = worst.max(gap);
+            assert!(gap < 3.0, "scene {seed} {name}: mean moved {gap:.2}/255");
+            assert_eq!(label(c), "saved", "scene {seed} {name}");
+        }
+        let shifted = redder(&o, 8);
+        assert!(mean_gap(&o, &shifted) > 6.0, "scene {seed}: the shift really moved the mean");
+        assert_eq!(label(&shifted), "colours", "scene {seed}: an 8/255 colour shift");
+        assert_eq!(label(&jpeg(&shifted, 85)), "colours", "scene {seed}: an 8/255 shift, saved again");
+    }
+    eprintln!("re-saves and resizes: largest mean move {worst:.2}/255");
+}
+
+/// Card 319 v3 S1: a "saved" label judged under the old 12/255 threshold (check version 3) is not
+/// final any more: no reader takes it as a same-look pair, and the checker picks it up again.
+#[test]
+fn a_saved_label_from_the_old_threshold_is_judged_again() {
+    const BEFORE_6_255: i64 = 3;
+    assert!(CHECK_VERSION > BEFORE_6_255, "the threshold change bumps the check version");
+    let dir = std::env::temp_dir().join(format!("lookalike-s1-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let ix = Index::open(&dir.join("index.db")).unwrap();
+    let (a, b) = (format!("{:064x}", 1), format!("{:064x}", 2));
+    for (n, k) in [&a, &b].iter().enumerate() {
+        add_photo(&ix, n, k);
+        ix.conn()
+            .execute(
+                "INSERT INTO lookalike_hash(thumb, phash, dhash, w, h, flat, version) VALUES(?1, 0, 0, 1600, 1200, 0, ?2)",
+                rusqlite::params![k, HASH_VERSION],
+            )
+            .unwrap();
+    }
+    ix.conn()
+        .execute(
+            "INSERT INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, ?3, ?4, 'saved', 0)",
+            rusqlite::params![a, b, BEFORE_6_255, SAME],
+        )
+        .unwrap();
+    let count =
+        |cond: String| -> i64 { ix.conn().query_row(&format!("SELECT COUNT(*) FROM lookalike_pair WHERE {cond}"), [], |r| r.get(0)).unwrap() };
+    assert_eq!(count(final_sql(SAME)), 0, "an old 'saved' label never makes a same-look pair");
+    assert_eq!(count(not_final_sql()), 1, "it counts as waiting");
+    assert_eq!(pending(&ix, 10).unwrap().len(), 1, "the close check judges it again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
