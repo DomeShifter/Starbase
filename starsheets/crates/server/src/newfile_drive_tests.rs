@@ -35,7 +35,7 @@ async fn setup() -> (crate::Shared, String, String, String, String, String) {
 }
 
 async fn new_in(app: &crate::Shared, ip: &str, who: &str, kind: &str, drive: &str, token: &str) -> String {
-    let g = send(app, ip, "POST", &format!("/api/new?kind={kind}&token={token}&folder=%2B{drive}"), who, &[], vec![]).await;
+    let g = send(app, ip, "POST", &format!("/api/new?kind={kind}&name=Plan%20{token}&token={token}&folder=%2B{drive}"), who, &[], vec![]).await;
     assert_eq!(g.status, 201, "new {kind}: {}", g.json);
     g.json["id"].as_str().unwrap().to_string()
 }
