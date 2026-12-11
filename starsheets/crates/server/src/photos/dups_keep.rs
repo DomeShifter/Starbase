@@ -243,7 +243,7 @@ pub(super) struct Protect {
 impl Protect {
     pub(super) fn load(a: &App, me: Option<&auth::User>) -> Protect {
         let who = me.map(|u| u.username.clone()).unwrap_or_default();
-        let albums = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
+        let albums = super::albums::load_for(a, album_key(me)).iter().flat_map(super::albums::files_of).collect();
         let stars = me.map(|u| crate::spaces::starred(&a.store, u).into_iter().collect()).unwrap_or_default();
         Protect { albums, stars, me: who }
     }
@@ -251,7 +251,7 @@ impl Protect {
     /// file that can't be read is Err, never "no stars / no albums", so the caller refuses.
     pub(super) fn try_load(a: &App, me: Option<&auth::User>) -> std::io::Result<Protect> {
         let who = me.map(|u| u.username.clone()).unwrap_or_default();
-        let albums = super::albums::try_load_for(a, &who)?.iter().flat_map(super::albums::files_of).collect();
+        let albums = super::albums::try_load_for(a, album_key(me))?.iter().flat_map(super::albums::files_of).collect();
         let stars = match me {
             Some(u) => crate::spaces::try_starred(&a.store, u)?.into_iter().collect(),
             None => HashSet::new(),
@@ -272,6 +272,12 @@ impl Protect {
             None
         }
     }
+}
+
+/// Whose albums file to read: the albums writer's own key ("local" with sign-in off; S4 round-2
+/// review: reading "" missed every album).
+pub(super) fn album_key(me: Option<&auth::User>) -> &str {
+    me.map_or("local", |u| u.username.as_str())
 }
 
 /// "belongs to <name>" when `path` is not in `me`'s own space (None: mine). The one ownership

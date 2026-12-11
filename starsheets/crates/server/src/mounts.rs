@@ -1215,10 +1215,31 @@ impl Drop for Refreshing<'_> {
     }
 }
 
+/// Tests (card 319 r6): server folders whose settings-file stamp is held at its value when held.
+/// A test about something else (card 303's kept views take in new ids) then isn't rebuilt by the
+/// [`STAMP_EVERY`] stat round seeing its own new file in index.json when the full suite makes the
+/// box slow (it failed 2 of 2 full runs with card 319's extra tests, passed alone).
+#[cfg(test)]
+static HELD_STAMPS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn hold_files_stamp(store: &Store, hold: bool) {
+    let stamp = hold.then(|| stat_files(store));
+    let mut held = HELD_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match stamp {
+        Some(s) => held.insert(store.root.clone(), s),
+        None => held.remove(&store.root),
+    };
+}
+
 /// The settings files' stamp, stat'ed again at most once per [`STAMP_EVERY`] per server folder.
 /// The lock is held only to read or store the stamp, never across the stats (no request waits on
 /// the NAS behind another), and only one request at a time refreshes it; the rest use the last.
 fn files_stamp(store: &Store) -> u64 {
+    #[cfg(test)]
+    if let Some(s) = HELD_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root) {
+        return *s;
+    }
     {
         let mut stamps = FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(s) = stamps.get_mut(&store.root) {
