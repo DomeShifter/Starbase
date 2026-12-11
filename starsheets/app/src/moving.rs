@@ -21,9 +21,8 @@ pub struct Watch {
     asked_at: f64,
     inflight: bool,
     inbox: Rc<RefCell<Option<Option<bool>>>>,
-    /// Card 303 8c: the drive the file is in (from the first sharing reply) and, once
-    /// `api/drives` has answered, the read-only text naming it. Empty until then: plain "View only".
-    drive: Option<String>,
+    /// Card 303 8c: once `api/drives` has answered for a drive's file, the read-only text naming
+    /// the drive. Empty until then: plain "View only".
     reason: Rc<RefCell<Option<String>>>,
 }
 
@@ -48,8 +47,7 @@ impl Watch {
     /// Takes in the first sharing reply and, for a drive's file, the drives list (the tests call
     /// it with real replies; the browser fetches the list after the first reply).
     pub fn learn(&mut self, sharing: &serde_json::Value, drives: Option<&serde_json::Value>) {
-        self.drive = drive_of(sharing);
-        *self.reason.borrow_mut() = self.drive.as_ref().map(|_| starbase_design::drive_reason::reason(sharing, drives));
+        *self.reason.borrow_mut() = drive_of(sharing).map(|_| starbase_design::drive_reason::reason(sharing, drives));
     }
 
     /// Whether the file's folder is being moved now.
