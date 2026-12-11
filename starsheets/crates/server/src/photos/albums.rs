@@ -100,6 +100,16 @@ pub(crate) fn load_for(a: &App, who: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+/// [`load_for`] for a check that must not guess (card 319 v3 S4, review r885 M1, card 177
+/// tri-state): Ok(albums), Ok(empty) only when the file is missing, Err for a read error or damage.
+pub(crate) fn try_load_for(a: &App, who: &str) -> std::io::Result<Vec<Value>> {
+    match crate::spaces::try_json_strict(&a.store, &path_for(&a.store, who))?.remove("albums") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(v)) => Ok(v),
+        Some(_) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "the albums file is damaged")),
+    }
+}
+
 pub(crate) fn save_for(a: &App, who: &str, albums: Vec<Value>) -> Result<(), Response<Body>> {
     let mut m = Map::new();
     m.insert("albums".into(), Value::Array(albums));
