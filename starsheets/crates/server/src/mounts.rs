@@ -1110,6 +1110,27 @@ fn mount_table() -> MountTable {
     table
 }
 
+/// Card 312 S2: a stamp of what is mounted right now, for kept permission views
+/// (`sharing::Access::cached`): [`choices`] reads the mount table, which no saved setting moves.
+/// Reading the table costs microseconds; building a view costs a walk of every id.
+pub(crate) fn table_stamp(store: &Store) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
+    #[cfg(test)]
+    {
+        // Only this test's own fake mounts: another test's never moves this one's stamp.
+        let root = fs::canonicalize(&store.root).unwrap_or_else(|_| store.root.clone());
+        let fakes = FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut mine: Vec<_> = fakes.keys().filter(|k| k.starts_with(&root)).collect();
+        mine.sort();
+        mine.hash(&mut h);
+    }
+    #[cfg(not(test))]
+    let _ = store;
+    h.finish()
+}
+
 /// Mounts that tests in other modules pretend exist. Keyed by full path, so parallel tests
 /// with their own temporary stores never see each other's entries.
 #[cfg(test)]
