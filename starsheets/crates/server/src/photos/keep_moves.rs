@@ -30,7 +30,7 @@ const UNDO_LEFT: &str = "The copies are back. A kept copy changed since, so some
 /// Review r887 L3: a copy that didn't come back keeps the details on the kept copy.
 const UNDO_NOT_ALL: &str = "Some copies couldn't come back, so the details added to the kept copy were left.";
 
-/// Review r887 M1: a binned copy's typed text that can't reach the kept copy refuses the Keep.
+/// Review r887 M1: a binned copy's labels that can't reach the kept copy refuse the Keep.
 fn clash(path: &str, why: &str) -> Response<Body> {
     let name = path.rsplit('/').next().unwrap_or(path);
     send_json(&json!({"error": format!("Nothing was binned: {name} {why}.")}), 409)
@@ -223,22 +223,15 @@ pub fn run(
                 p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
             }
         }
-        // Review r887 M1: typed text (title, caption, subject, copyright, artist, licence) fills
-        // what the kept copy lacks; two different texts refuse the Keep (nothing binned).
+        // Typed text (title, caption, subject, copyright, artist, licence) fills what the kept copy
+        // lacks. James 2026-12-11: when both have different text, the kept copy's text wins and
+        // the other text goes to the Bin with its copy (no refusal).
         for field in TEXTS {
-            for ((d, _, _), path) in from.iter().zip(&paths) {
-                let Some(v) = text(field, &d.d).map(str::trim).filter(|v| !v.is_empty()) else { continue };
-                match text(field, &p.new).map(str::trim).filter(|k| !k.is_empty()) {
-                    None => {
-                        take(field, &mut p.new, &d.d);
-                        p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
-                    }
-                    Some(k) if k == v => {}
-                    Some(_) => {
-                        let what = super::say(&[Added { field, from: String::new(), replaced: false, count: 1 }]);
-                        let what = what.trim_start_matches("Added ");
-                        return Err(clash(path, &format!("has a different {what} from the kept copy; make them the same or clear one first")));
-                    }
+            for (d, _, _) in &from {
+                let empty = |v: Option<&str>| v.map(str::trim).is_none_or(str::is_empty);
+                if !empty(text(field, &d.d)) && empty(text(field, &p.new)) {
+                    take(field, &mut p.new, &d.d);
+                    p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
                 }
             }
         }

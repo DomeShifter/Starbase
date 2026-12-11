@@ -757,6 +757,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     path: f.path.clone(),
                     size: f.size,
                     mtime_ns: f.mtime_ns,
+                    side: super::lookalike_keep::side_of(&store.store, &f.path),
                     bucket: fb.id(),
                     moment: *is_moment,
                     check,

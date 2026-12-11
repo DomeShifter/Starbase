@@ -1157,11 +1157,14 @@ fn thumb_at(ix: &super::index::Index, path: &str) -> Option<String> {
 }
 
 /// Card 319 v3 S4: Keep with the v3 body. Under the person's Keep lock: the check
-/// (`lookalike_keep::verify_v3`: newest answer, ids, `may_bin_v3`, rule 7, every file and mark
-/// unchanged), then each file as the old Keep checks it (view-only 403, sidecar unreadable,
-/// second name), then the moves onto the kept copies (`keep_moves.rs`, S5a + S5b: all or
-/// nothing), then the bins. Stars, albums, ratings and edits don't protect a copy here (spec
-/// rule 4): they move. A bin that fails leaves that file (`not_binned`).
+/// (`lookalike_keep::verify_v3`: newest answer, ids, `may_bin_v3`, rule 7, every file, its
+/// sidecar and every mark unchanged), then each file as the old Keep checks it (view-only 403,
+/// sidecar unreadable, second name), then the moves onto the kept copies (`keep_moves.rs`, S5a +
+/// S5b: all or nothing), then the bins. Stars, albums and ratings don't protect a copy here (spec
+/// rule 4): they move. Edits don't move: a copy edited in Starbase is its own version (rule 2,
+/// Keep by default), and one edited since the page loaded refuses the group (r887b M2), so edits
+/// are binned only on a copy ticked with them showing; they go to the Bin in its sidecar and come
+/// back on Undo. A bin that fails leaves that file (`not_binned`).
 fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
     use super::lookalike_keep as lk;
     let who = me.map(|u| u.username.clone()).unwrap_or_default();
@@ -1205,7 +1208,8 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         })?;
         serde_json::from_value(r).ok()
     };
-    let env = lk::V3Env { now: &now, mine: &mine, moment_pair: &moment_pair, marks: &marks };
+    let side = |p: &str| lk::side_of(&a.store, p);
+    let env = lk::V3Env { now: &now, side: &side, mine: &mine, moment_pair: &moment_pair, marks: &marks };
     let lk::V3Ok { group: g, bin, mut skipped } = lk::verify_v3(&user, v, &env)?;
     let gone: HashSet<&str> = bin.iter().map(|f| f.id.as_str()).collect();
     let kept_files: HashSet<(u64, u64)> = {
