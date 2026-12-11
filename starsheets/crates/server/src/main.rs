@@ -1749,7 +1749,7 @@ async fn gate(
                 // Card 303 8b: the server owner holds Owner on an id the index does not list for
                 // them (a drive they are not in, or no file at all). Refuse it like a missing
                 // file, so they cannot share, mark or read members' files or learn that one exists.
-                if path.is_empty() {
+                if path.is_empty() && role > Role::None {
                     return Err(error(404, "no such file"));
                 }
                 match (sub, m.as_str()) {
