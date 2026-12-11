@@ -531,7 +531,10 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
 /// `me`'s starred files (`f:<file id>`), to mark pictures in a listing with [`mark_stars`].
 pub(super) async fn stars_of(app: &Shared, me: Option<&auth::User>) -> HashSet<String> {
     let Some(me) = me.cloned() else { return HashSet::new() };
-    blocking(app, move |a| crate::spaces::starred(&a.store, &me).into_iter().collect()).await.unwrap_or_default()
+    // Card 312 S2b: one read of my settings file, WITHOUT the store lock (every Photos list, event
+    // and place page asks for it first; it used to wait behind any long holder).
+    let a = app.clone();
+    off(move || crate::spaces::starred(&a.store, &me).into_iter().collect()).await.unwrap_or_default()
 }
 
 /// Sets each listed picture's `starred`. Photos reads the star from here: a picture in a subfolder,

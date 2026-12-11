@@ -56,3 +56,21 @@ fn route_label_keeps_two_segments_and_no_file_names() {
     assert_eq!(route_label("GET", "/api/files/secret/plan.xlsx"), "GET /api/files");
     assert_eq!(route_label("GET", "/healthz"), "GET /healthz/");
 }
+
+/// Card 312 S2b: a Photos route keeps its route word (never a file id), and a background hold
+/// names the line that took the lock.
+#[test]
+fn photos_routes_keep_their_word_and_a_job_line_names_its_code() {
+    assert_eq!(route_label("GET", "/api/photos/people/p12/faces"), "GET /api/photos/people");
+    assert_eq!(route_label("POST", "/api/photos/albums/a1/add"), "POST /api/photos/albums");
+    assert_eq!(route_label("GET", "/api/photos/thumb/f9/256"), "GET /api/photos/thumb");
+    assert_eq!(route_label("GET", "/api/photos/secretname"), "GET /api/photos", "an unknown word is left out");
+    assert_eq!(route_label("GET", "/api/files/secret/plan.xlsx"), "GET /api/files");
+    static JOB: TimedMutex = TimedMutex::new();
+    {
+        let _g = JOB.lock().unwrap();
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    let lines = TEST_LINES.lock().unwrap().clone();
+    assert!(lines.iter().any(|l| l.starts_with("lock job=") && l.contains(" at=lockstat_tests.rs:")), "{lines:?}");
+}

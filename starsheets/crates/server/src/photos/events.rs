@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use super::albums::{Seen, cover, place_name, rows_of, seen};
 use super::routes::{mark_stars, photo_json, stars_of};
-use crate::{Shared, auth, blocking, error, send_json, sharing};
+use crate::{Shared, auth, error, send_json, sharing};
 
 pub const GAP_SECS: i64 = 6 * 3600;
 pub const FAR_KM: f64 = 50.0;
@@ -106,8 +106,12 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
         return error(401, "Sign in first.");
     }
     let stars = stars_of(app, me.as_ref()).await;
-    let mine = blocking(app, move |a| {
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+    // Card 312 S2b: which pictures I may see is read from the kept view, and each picture's
+    // check (a look at the folder share) runs WITHOUT the store lock: nothing here is written.
+    let a = app.clone();
+    let mine = crate::lockstat::spawn_blocking(move || {
+        let a = &*a;
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // My library only (card 292): not what others shared with me, nor folders on only for a share.
         let share_only = super::service(&a.store).map(|s| s.share_only());
         acc.file_paths
