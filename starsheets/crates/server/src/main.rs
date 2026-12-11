@@ -371,15 +371,24 @@ fn rewalk_in_background(app: Shared) {
     });
 }
 
-/// Runs account work (Argon2 is slow) off the async threads, under the store lock.
-async fn blocking<T: Send + 'static>(app: &Shared, f: impl FnOnce(&App) -> T + Send + 'static) -> Option<T> {
+/// Runs account work (Argon2 is slow) off the async threads, under the store lock. The caller's
+/// file:line goes with the take, so the lock log names who held it (card 312 S2b). Nothing runs
+/// until the answer is awaited, as with the `async fn` this was.
+#[track_caller]
+fn blocking<T: Send + 'static, F: FnOnce(&App) -> T + Send + 'static>(
+    app: &Shared,
+    f: F,
+) -> impl std::future::Future<Output = Option<T>> + use<T, F> {
     let app = app.clone();
-    crate::lockstat::spawn_blocking(move || {
-        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-        f(&app)
-    })
-    .await
-    .ok()
+    let at = std::panic::Location::caller();
+    async move {
+        crate::lockstat::spawn_blocking(move || {
+            let _g = app.lock.lock_at(at).unwrap_or_else(|e| e.into_inner());
+            f(&app)
+        })
+        .await
+        .ok()
+    }
 }
 
 /// Runs password hashing or checking (Argon2: slow on purpose) off the async threads and NOT

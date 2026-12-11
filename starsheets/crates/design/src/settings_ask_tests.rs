@@ -305,3 +305,48 @@ fn two_tabs_keep_to_their_own_person() {
     let _ = follow_with(Some(&json!("light")), "ada");
     assert_eq!(load(), Scheme::System, "a stale tab leaves Bob's look alone");
 }
+
+/// Prod check of card 325 (11 Dec): the question never stacks above another dialog or covers its
+/// buttons. With another dialog open it waits (not drawn, so the other dialog's button takes a real
+/// click); with a file open (`free` false) it waits; with neither it shows.
+#[cfg(feature = "egui")]
+#[test]
+fn the_question_waits_while_another_dialog_is_open_or_a_file_is_open() {
+    use egui_kittest::kittest::Queryable;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    const TITLE: &str = "Which settings do you want to use?";
+    let d = vec![Diff { name: "scheme", label: "Colour scheme", here: json!("dark"), account: json!("light") }];
+    let (other, free, ok) = (Rc::new(Cell::new(true)), Rc::new(Cell::new(true)), Rc::new(Cell::new(false)));
+    let (o, f, k) = (other.clone(), free.clone(), ok.clone());
+    let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 600.0)).with_accessibility_check(false).build_ui(move |ui| {
+        let ctx = ui.ctx().clone();
+        // Drawn first, as the Drive shell does, then the page and any other dialog.
+        let _ = show(&ctx, &crate::ui::Look::LIGHT, &d, f.get());
+        ui.label("Drive");
+        if o.get() {
+            egui::Modal::new(egui::Id::new("another dialog")).show(&ctx, |ui| {
+                ui.label("Another dialog");
+                if ui.button("OK").clicked() {
+                    k.set(true);
+                }
+            });
+        }
+    });
+    h.run_steps(4);
+    assert!(h.query_by_label(TITLE).is_none(), "another dialog is open: the question waits");
+    let at = h.get_by_label("OK").rect().center();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(ok.get(), "a real click on the other dialog's button reaches it");
+    other.set(false);
+    free.set(false);
+    h.run_steps(4);
+    assert!(h.query_by_label(TITLE).is_none(), "a file is open: the question waits");
+    free.set(true);
+    h.run_steps(4);
+    h.get_by_label(TITLE);
+}

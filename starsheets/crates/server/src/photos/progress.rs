@@ -23,7 +23,7 @@ use axum::http::Response;
 use serde_json::{Value, json};
 
 use super::{faces, ml::Purpose, service, tags};
-use crate::{App, Shared, auth, blocking, error, send_json};
+use crate::{App, Shared, auth, error, send_json};
 
 /// A gap between two finished pictures longer than this was not working time.
 const IDLE_GAP: f64 = 60.0;
@@ -237,8 +237,12 @@ pub async fn route(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     if app.auth && me.is_none() {
         return error(401, "Sign in first.");
     }
-    match blocking(app, move |a| match service(&a.store) {
-        Some(s) => s.background(a, &me),
+    // Card 312 S2b: counts read from the faces index (its own lock) and the person's folder
+    // settings, nothing written: WITHOUT the store lock, so a cold count (after a restart) no
+    // longer holds everyone's files up.
+    let a = app.clone();
+    match super::routes::off(move || match service(&a.store) {
+        Some(s) => s.background(&a, &me),
         None => json!({"phase": null}),
     })
     .await
