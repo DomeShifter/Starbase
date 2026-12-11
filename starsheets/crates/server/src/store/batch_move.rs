@@ -55,7 +55,11 @@ impl Store {
             }
             let item = &moves[fid.as_str()];
             let r = (|| -> R<Option<(String, String)>> {
-                let path = index.get(fid).filter(|p| self.full(p).is_file()).cloned().ok_or_else(|| Bad::new(404, "It is no longer there."))?;
+                let path = index
+                    .get(fid)
+                    .filter(|p| !self.held('f', fid) && self.full(p).is_file())
+                    .cloned()
+                    .ok_or_else(|| Bad::new(404, "It is no longer there."))?;
                 let q: HashMap<String, String> = item["from"].as_str().map(|f| ("from".to_string(), f.to_string())).into_iter().collect();
                 still_at(&path, &q)?;
                 let folder = rel(item["folder"].as_str())?;

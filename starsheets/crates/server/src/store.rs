@@ -1702,7 +1702,7 @@ impl Store {
     }
 
     pub(crate) fn load_index(&self) -> Index {
-        (*self.index()).clone()
+        (*self.raw_index()).clone()
     }
 
     /// Tests: where the saved index puts `id`, without the re-listing [`Self::path_of`] falls
@@ -1712,42 +1712,113 @@ impl Store {
         self.load_index().get(id).cloned()
     }
 
+    /// Every write of the file ids goes through here: a held id at a path another id now has
+    /// (an upload, a new file, a move, copy or restore into it) is dropped first (card 177 r3).
     fn save_index(&self, index: &Index) -> io::Result<()> {
         let path = self.index_path();
-        self.save_json(&path, &json!(index))?;
-        snap::put(&path, index.clone());
+        let index = self.drop_held_clashes(index, 'f');
+        self.save_json(&path, &json!(&*index))?;
+        snap::put(&path, index.into_owned());
         Ok(())
     }
 
+    /// Card 177 (data review r3 must 1): `ids` without the held ids (`kind` 'f'/'d') whose path
+    /// another, live id now has, so one path never has two ids. Their missing.json keys stay
+    /// until the next full walk clears them ([`Self::held_missing`]): a caller that saves an
+    /// older copy again only brings back an id that is still held, so it still never resolves.
+    fn drop_held_clashes<'a>(&self, ids: &'a Index, kind: char) -> std::borrow::Cow<'a, Index> {
+        let held = self.held_keys();
+        let is_held = |id: &str| held.contains_key(&format!("{kind}:{id}"));
+        if !ids.keys().any(|id| is_held(id)) {
+            return std::borrow::Cow::Borrowed(ids);
+        }
+        let live: BTreeSet<&str> = ids.iter().filter(|(id, _)| !is_held(id)).map(|(_, p)| p.as_str()).collect();
+        if !ids.iter().any(|(id, p)| is_held(id) && live.contains(p.as_str())) {
+            return std::borrow::Cow::Borrowed(ids);
+        }
+        std::borrow::Cow::Owned(
+            ids.iter().filter(|(id, p)| !(is_held(id) && live.contains(p.as_str()))).map(|(k, v)| (k.clone(), v.clone())).collect(),
+        )
+    }
+
+    /// Whether id `id` (`kind` 'f' file, 'd' folder) is held ([`Self::held_missing`]): it
+    /// never resolves, even where a write path reads the saved map with held ids in it.
+    pub(crate) fn held(&self, kind: char, id: &str) -> bool {
+        self.held_keys().contains_key(&format!("{kind}:{id}"))
+    }
+
+    /// The held ids ([`Self::held_missing`]) as their missing.json keys ("f:<id>"/"d:<id>"),
+    /// from memory: one `stat` while nothing is held.
+    fn held_keys(&self) -> std::sync::Arc<Index> {
+        let path = self.missing_path();
+        snap::get(&path, || self.load_json(&path).into_iter().map(|(k, v)| (k, v.to_string())).collect())
+    }
+
+    /// `raw` without the held ids of `kind`: what everyone outside the walk sees, so a held id
+    /// never resolves (no share, link, star or open reaches it) and costs no walk.
+    fn without_held(&self, raw: std::sync::Arc<Index>, kind: char) -> std::sync::Arc<Index> {
+        let held = self.held_keys();
+        let is_held = |id: &str| held.contains_key(&format!("{kind}:{id}"));
+        if !raw.keys().any(|id| is_held(id)) {
+            return raw;
+        }
+        std::sync::Arc::new(raw.iter().filter(|(id, _)| !is_held(id)).map(|(k, v)| (k.clone(), v.clone())).collect())
+    }
+
     fn load_folders(&self) -> Index {
-        (*self.folder_index()).clone()
+        (*self.raw_folders()).clone()
     }
 
     /// A new file's id (an upload, card 276): one journal line, the whole list only now and then.
     fn add_index_entry(&self, index: &Index, id: &str, path: &str) -> io::Result<()> {
-        if self.append_json(&self.index_path(), id, &json!(path))? {
+        let held = self.held_keys();
+        let clash = !held.is_empty() && index.iter().any(|(i, p)| p == path && held.contains_key(&format!("f:{i}")));
+        if self.append_json(&self.index_path(), id, &json!(path))? || clash {
             self.save_index(index)?;
         }
         Ok(())
     }
 
+    /// Like [`Self::save_index`]; a folder made again at a held folder's path also drops the
+    /// held ids below it (files and folders).
     fn save_folders(&self, folders: &Index) -> io::Result<()> {
         let path = self.folders_path();
-        self.save_json(&path, &json!(folders))?;
-        snap::put(&path, folders.clone());
+        let kept = self.drop_held_clashes(folders, 'd');
+        let remade: Vec<String> = folders.iter().filter(|(id, _)| !kept.contains_key(*id)).map(|(_, p)| format!("{p}/")).collect();
+        let held = self.held_keys();
+        let below = |kind: char, id: &str, p: &str| held.contains_key(&format!("{kind}:{id}")) && remade.iter().any(|r| p.starts_with(r.as_str()));
+        let kept: Index = kept.iter().filter(|(id, p)| !below('d', id, p)).map(|(k, v)| (k.clone(), v.clone())).collect();
+        self.save_json(&path, &json!(&kept))?;
+        snap::put(&path, kept);
+        if !remade.is_empty() {
+            let index = self.load_index();
+            if index.iter().any(|(id, p)| below('f', id, p)) {
+                self.save_index(&index.into_iter().filter(|(id, p)| !below('f', id, p)).collect())?;
+            }
+        }
         Ok(())
     }
 
     /// The file ids ({id: path}) as last saved, from memory (card 187): no walk. Files put in
     /// by hand since the last walk have no id yet; gone ones still do (every open checks the
     /// file with `safe_file`). [`Self::synced_index`] walks and brings it in line.
+    /// Held ids ([`Self::held_missing`]) are left out: they never resolve.
     pub fn index(&self) -> std::sync::Arc<Index> {
+        self.without_held(self.raw_index(), 'f')
+    }
+
+    /// The folder ids as last saved, from memory, like [`Self::index`] (held ones left out).
+    pub fn folder_index(&self) -> std::sync::Arc<Index> {
+        self.without_held(self.raw_folders(), 'd')
+    }
+
+    /// Every saved file id, held ones too: only for the walk and writes of the map.
+    fn raw_index(&self) -> std::sync::Arc<Index> {
         let path = self.index_path();
         snap::get(&path, || self.read_ids(&path))
     }
 
-    /// The folder ids as last saved, from memory, like [`Self::index`].
-    pub fn folder_index(&self) -> std::sync::Arc<Index> {
+    fn raw_folders(&self) -> std::sync::Arc<Index> {
         let path = self.folders_path();
         snap::get(&path, || self.read_ids(&path))
     }
@@ -1760,8 +1831,10 @@ impl Store {
     /// "not found" (then it stays too).
     fn reconcile_files(&self, index: &mut Index, files: &[String], complete: bool, why: &str) -> io::Result<bool> {
         let present: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-        let held = if complete { self.held_missing(index, &present, 'f')? } else { BTreeSet::new() };
-        let changed = reconcile(index, files, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, false)));
+        let (held, reborn) = if complete { self.held_missing(index, &present, 'f')? } else { Default::default() };
+        index.retain(|id, _| !reborn.contains(id));
+        let changed =
+            !reborn.is_empty() | reconcile(index, files, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, false)));
         if changed {
             self.save_index(index)?;
         }
@@ -1773,8 +1846,10 @@ impl Store {
 
     fn reconcile_folders(&self, ids: &mut Index, folders: &[String], complete: bool, why: &str) -> io::Result<bool> {
         let present: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
-        let held = if complete { self.held_missing(ids, &present, 'd')? } else { BTreeSet::new() };
-        let changed = reconcile(ids, folders, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, true)));
+        let (held, reborn) = if complete { self.held_missing(ids, &present, 'd')? } else { Default::default() };
+        ids.retain(|id, _| !reborn.contains(id));
+        let changed =
+            !reborn.is_empty() | reconcile(ids, folders, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, true)));
         if changed {
             self.save_folders(ids)?;
         }
@@ -1803,16 +1878,18 @@ impl Store {
             let found = walked.contains(p);
             (found || (complete && !held.contains(p))) && now_is(p, dir) == Some(found)
         };
-        let held = if complete { self.held_missing(&index, &walked, 'f')? } else { BTreeSet::new() };
-        let mut changed = reconcile(&mut index, files, |p| still(p, &walked, &held, false));
+        let (held, reborn) = if complete { self.held_missing(&index, &walked, 'f')? } else { Default::default() };
+        index.retain(|id, _| !reborn.contains(id));
+        let mut changed = !reborn.is_empty() | reconcile(&mut index, files, |p| still(p, &walked, &held, false));
         if changed {
             self.save_index(&index)?;
         }
         {
             let mut ids = self.load_folders();
             let walked: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
-            let held = if complete { self.held_missing(&ids, &walked, 'd')? } else { BTreeSet::new() };
-            let c = reconcile(&mut ids, folders, |p| still(p, &walked, &held, true));
+            let (held, reborn) = if complete { self.held_missing(&ids, &walked, 'd')? } else { Default::default() };
+            ids.retain(|id, _| !reborn.contains(id));
+            let c = !reborn.is_empty() | reconcile(&mut ids, folders, |p| still(p, &walked, &held, true));
             if c {
                 self.save_folders(&ids)?;
             }
@@ -1947,17 +2024,24 @@ impl Store {
     /// stars, shares and links). Held items are not on disk, so no listing, search or Recent
     /// shows them (all of those check the disk). After the hold, or when the folder still lists
     /// something or is itself gone, they drop as before. `kind`: 'f' file ids, 'd' folder ids.
-    /// Returns the held paths. Cost: one `lstat` per ancestor + one listing per empty folder,
-    /// only for ids a full walk did not find.
-    fn held_missing(&self, ids: &Index, present: &BTreeSet<&str>, kind: char) -> io::Result<BTreeSet<String>> {
+    /// Returns the held paths, and the "reborn" ids (review r3 must 1(b)): a held id whose
+    /// path is back but whose item changed (ctime, else mtime) after it went missing is a NEW
+    /// item made there (a remounted dataset's files were not changed meanwhile): the caller
+    /// drops that id, so the path gets a fresh one and none of the old shares, links or stars.
+    /// Cost: one `lstat` per ancestor + one listing per empty folder, only for ids a full walk
+    /// did not find, and one `lstat` per held id that is back.
+    fn held_missing(&self, ids: &Index, present: &BTreeSet<&str>, kind: char) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
         let mut since = self.load_json(&self.missing_path());
         let before = since.clone();
-        let (t, mut empty, mut held) = (clock(), BTreeMap::<String, bool>::new(), BTreeSet::new());
+        let (t, mut empty, mut held, mut reborn) = (clock(), BTreeMap::<String, bool>::new(), BTreeSet::new(), BTreeSet::new());
         since.retain(|k, _| !k.strip_prefix(&format!("{kind}:")).is_some_and(|id| !ids.contains_key(id)));
         for (id, path) in ids {
             let key = format!("{kind}:{id}");
             if present.contains(path.as_str()) || crate::mounts::private_path(path) || !self.under_empty_folder(path, &mut empty) {
-                since.remove(&key);
+                let at = since.remove(&key).and_then(|v| v.as_f64());
+                if present.contains(path.as_str()) && at.is_some_and(|at| self.changed_after(path, at)) {
+                    reborn.insert(id.clone());
+                }
                 continue;
             }
             let at = since.entry(key.clone()).or_insert(json!(t)).as_f64().unwrap_or(t);
@@ -1968,9 +2052,23 @@ impl Store {
             }
         }
         if since != before {
-            self.save_json_unrelated(&self.missing_path(), &Value::Object(since))?;
+            // A whole write (not "unrelated"): which ids are held decides what shares reach.
+            self.save_json(&self.missing_path(), &Value::Object(since))?;
         }
-        Ok(held)
+        Ok((held, reborn))
+    }
+
+    /// Whether `rel` was changed (ctime: copy tools cannot set it back; else mtime) after `at`.
+    fn changed_after(&self, rel: &str, at: f64) -> bool {
+        let Ok(m) = self.lstat(rel) else { return false };
+        #[cfg(unix)]
+        let t = {
+            use std::os::unix::fs::MetadataExt;
+            m.ctime() as f64 + m.ctime_nsec() as f64 / 1e9
+        };
+        #[cfg(not(unix))]
+        let t = mtime(&m).0 as f64;
+        t > at
     }
 
     /// Whether the nearest folder above `rel` that still exists (below the top) lists nothing
@@ -2291,12 +2389,17 @@ impl Store {
     /// StarSheets) is the whole folder tree listed again ([`Self::synced_index`]). Listing a big
     /// tree over a network share every few seconds for each open file held up everyone else.
     pub fn path_of(&self, id: &str) -> io::Result<Option<String>> {
+        // A held id never resolves, and costs no walk (card 177 r3).
+        if self.held('f', id) {
+            return Ok(None);
+        }
         if let Some(path) = self.load_index().get(id)
             && self.safe_file(path).is_some()
         {
             return Ok(Some(path.clone()));
         }
-        Ok(self.synced_index()?.get(id).filter(|p| self.safe_file(p).is_some()).cloned())
+        let found = self.synced_index()?.get(id).filter(|p| self.safe_file(p).is_some()).cloned();
+        Ok(found.filter(|_| !self.held('f', id)))
     }
 
     /// The index ({id: path}), in line with the folder tree: new files get ids, gone ones drop.
@@ -2856,7 +2959,8 @@ impl Store {
             files.retain(|path| !crate::mounts::private_path(path));
             folders.retain(|path| !crate::mounts::private_path(path));
         }
-        let by_path: HashMap<String, String> = index.iter().map(|(k, v)| (v.clone(), k.clone())).collect();
+        let by_path: HashMap<String, String> = index.iter().filter(|(k, _)| !self.held('f', k)).map(|(k, v)| (v.clone(), k.clone())).collect();
+        let folder_ids = folder_ids.map(|ids| ids.into_iter().filter(|(k, _)| !self.held('d', k)).collect());
         Ok(ListSnap { files, folders, ids: by_path, folder_ids })
     }
 
@@ -2952,7 +3056,7 @@ impl Store {
             return Err(Bad::new(404, "not found"));
         }
         let fid = p[1].as_str();
-        let path = index.get(fid).cloned().ok_or_else(|| Bad::new(404, "no such file"))?;
+        let path = index.get(fid).filter(|_| !self.held('f', fid)).cloned().ok_or_else(|| Bad::new(404, "no such file"))?;
         let fpath = self.safe_file(&path).ok_or_else(|| Bad::new(404, "no such file"))?;
         let rest: Vec<&str> = p[2..].iter().map(String::as_str).collect();
         if method != "GET" {
@@ -3211,7 +3315,8 @@ impl Store {
             let made = self.claim_folder(&parent, qs(q, "name"))?;
             // Card 187: no walk per request, so the new folder gets its id now (write-through).
             let mut ids = self.load_folders();
-            if !ids.values().any(|p| *p == made) {
+            // A held id at that path is not this new folder's (card 177 r3): it gets its own.
+            if !ids.iter().any(|(id, p)| *p == made && !self.held('d', id)) {
                 ids.insert(random_hex(8), made.clone());
                 self.save_folders(&ids)?;
             }
@@ -5070,6 +5175,9 @@ mod tests {
         let b = id_at(&files, "Work/Deep/b.xlsx").unwrap();
         let deep = id_at(&folders, "Work/Deep").unwrap();
         let away = unmount_work(&dir);
+        // Seen missing "an hour from now": the test's rename back (its remount) then sets a
+        // ctime before missing-since, as a real remount (which changes no file) would.
+        CLOCK.with(|c| c.set(Some(now() + 3600.0)));
         let (f, d, complete) = store.walk_checked();
         let ix = store.synced_index().unwrap();
         let (code, v) = call(&store, "GET", "files");
@@ -5078,6 +5186,7 @@ mod tests {
         let a_at = store.path_of(&a).unwrap();
         let (saved, saved_folders) = (store.load_index(), store.load_folders());
         let names: Vec<String> = v["files"].as_array().unwrap().iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect();
+        CLOCK.with(|c| c.set(None));
         remount_work(&dir, &away);
         assert!(complete, "the rest of the share lists fine: a full walk");
         assert_eq!(code, 200);
@@ -5095,6 +5204,101 @@ mod tests {
         assert!(store.load_json(&store.missing_path()).is_empty(), "missing-since records cleared once back");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&away);
+    }
+
+    /// Solo/a.txt (Solo's only file) and Top.txt with ids and a public link on a.txt; a.txt is
+    /// then deleted outside and a full walk holds its id (seen missing 10 s ago).
+    fn held_solo() -> (PathBuf, Store, String, String) {
+        let dir = std::env::temp_dir().join(format!("starsheets-held-{}", random_hex(6)));
+        fs::create_dir_all(dir.join("Solo")).unwrap();
+        fs::write(dir.join("Solo/a.txt"), b"old").unwrap();
+        fs::write(dir.join("Top.txt"), b"t").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let a = id_at(&store.synced_index().unwrap(), "Solo/a.txt").unwrap();
+        crate::publiclink::update(&store, &a, &json!({"public": {"on": true}})).unwrap();
+        let token = crate::publiclink::describe(&store, &a)["token"].as_str().unwrap().to_string();
+        assert_eq!(crate::publiclink::serve(&store, &token, "download", "").code, 200, "the link works first");
+        fs::remove_file(dir.join("Solo/a.txt")).unwrap();
+        CLOCK.with(|c| c.set(Some(now() - 10.0)));
+        let ix = store.synced_index().unwrap();
+        CLOCK.with(|c| c.set(None));
+        assert!(ix.contains_key(&a), "held: Solo lists empty");
+        (dir, store, a, token)
+    }
+
+    /// The old id reaches nothing: its public link answers "File not found", no share or open
+    /// finds a file for it.
+    fn reaches_nothing(store: &Store, a: &str, token: &str) {
+        let r = crate::publiclink::serve(store, token, "download", "");
+        assert_eq!(r.code, 404, "old public link");
+        assert!(String::from_utf8_lossy(&r.body).contains("File not found"), "old link page");
+        assert_eq!(crate::sharing::Access::path_for(store, false, None, a), None, "old id opens nothing");
+        assert!(!crate::sharing::Access::new(store, false, None).file_paths.contains_key(a), "old shares name no file");
+        assert!(!store.index().contains_key(a), "old id not in the map anyone reads");
+    }
+
+    /// Review r3 must 1: a DIFFERENT file made outside at a held path gets a new id; the held
+    /// id never resolves (no walk for it either), so the old link and shares reach nothing.
+    #[test]
+    fn a_different_file_made_outside_at_a_held_path_gets_a_new_id() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        fs::write(dir.join("Later.txt"), b"a walk would give this an id").unwrap();
+        let before_walk = store.path_of(&a).unwrap();
+        reaches_nothing(&store, &a, &token);
+        let walked = id_at(&store.load_index(), "Later.txt");
+        let ix = store.synced_index().unwrap();
+        let new = id_at(&ix, "Solo/a.txt");
+        assert_eq!(before_walk, None, "a held id never resolves, even with a file back at its path");
+        assert_eq!(walked, None, "the old link and path_of ran no walk");
+        assert!(new.is_some() && new.as_deref() != Some(a.as_str()), "new file, new id: {new:?}");
+        assert!(!ix.contains_key(&a), "old id dropped");
+        reaches_nothing(&store, &a, &token);
+        assert!(store.load_json(&store.missing_path()).is_empty(), "missing-since cleared");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Same through POST files: the upload gets a new id and the held one is dropped at once.
+    #[test]
+    fn an_upload_at_a_held_path_gets_a_new_id() {
+        let (dir, store, a, token) = held_solo();
+        let (code, v) = post_file(&store, "Solo", "a.txt", b"new upload");
+        let new = v["id"].as_str().unwrap_or_default().to_string();
+        let saved = store.load_index();
+        assert!(code < 300, "{code} {v}");
+        assert!(!new.is_empty() && new != a, "upload gets its own id: {v}");
+        assert_eq!(saved.get(&new).map(String::as_str), Some("Solo/a.txt"));
+        assert!(!saved.contains_key(&a), "held id at that path dropped by the write");
+        reaches_nothing(&store, &a, &token);
+        assert_eq!(id_at(&store.synced_index().unwrap(), "Solo/a.txt"), Some(new), "the next walk keeps the upload's id");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Same through the new-folder route: a folder made at a held folder's path gets a new id;
+    /// the held folder id and the held ids below it are dropped.
+    #[test]
+    fn a_new_folder_at_a_held_folder_path_gets_a_new_id() {
+        let dir = std::env::temp_dir().join(format!("starsheets-heldf-{}", random_hex(6)));
+        fs::create_dir_all(dir.join("Box/Sub")).unwrap();
+        fs::write(dir.join("Box/Sub/b.txt"), b"b").unwrap();
+        fs::write(dir.join("Top.txt"), b"t").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let b = id_at(&store.synced_index().unwrap(), "Box/Sub/b.txt").unwrap();
+        let sub = id_at(&store.synced_folders().unwrap(), "Box/Sub").unwrap();
+        fs::remove_dir_all(dir.join("Box/Sub")).unwrap();
+        CLOCK.with(|c| c.set(Some(now() - 10.0)));
+        let held = store.synced_index().unwrap().contains_key(&b) && store.synced_folders().unwrap().contains_key(&sub);
+        CLOCK.with(|c| c.set(None));
+        let hidden = !store.folder_index().contains_key(&sub);
+        let (code, v) = call(&store, "POST", "folders?path=Box&name=Sub");
+        let (fo, ix) = (store.load_folders(), store.load_index());
+        let new = id_at(&fo, "Box/Sub");
+        assert!(held && hidden, "held and hidden while Box lists empty");
+        assert_eq!((code, v["path"].as_str()), (201, Some("Box/Sub")));
+        assert!(new.is_some() && new.as_deref() != Some(sub.as_str()), "new folder, new id: {new:?}");
+        assert!(!fo.contains_key(&sub), "held folder id dropped");
+        assert!(!ix.contains_key(&b), "held file id below it dropped");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// After 7 days missing, ids under a folder that still lists empty drop as before.

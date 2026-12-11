@@ -713,7 +713,7 @@ impl Store {
     /// Gives the placed file its id (one journal line; the same id again if a crash came after
     /// that line), then removes the upload.
     fn register_upload(&self, u: &Upload, path: String, index: &mut Index) -> R<Reply> {
-        let fid = match index.iter().find(|(_, p)| **p == path) {
+        let fid = match index.iter().find(|(id, p)| **p == path && !self.held('f', id)) {
             Some((id, _)) => id.clone(),
             None => {
                 let fid = random_hex(8);
