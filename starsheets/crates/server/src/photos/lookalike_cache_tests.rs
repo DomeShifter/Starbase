@@ -125,10 +125,13 @@ async fn review_unshare_never_serves_the_old_answer() {
     let _ = app.store.synced_folders();
     let ok = |r: super::http::Got| assert_eq!(r.status, 200, "{}", r.json);
     ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "view"}}).to_string()).await);
+    // Which of Ben's pictures join Cy's groups depends on what the close check pairs (b.jpg has
+    // landed with c.jpg/d.jpg alone): any of them shows the share counted.
+    let bens = |j: &Value| names(j, true).into_iter().filter(|n| n == "a.jpg" || n == "b.jpg").collect::<Vec<_>>();
     let t = Instant::now();
     loop {
         let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
-        if j["refreshing"] == json!(false) && names(&j, true).contains(&"a.jpg".to_string()) {
+        if j["refreshing"] == json!(false) && !bens(&j).is_empty() {
             break;
         }
         assert!(t.elapsed() < Duration::from_secs(30), "shared pictures never showed for cy: {j}");
@@ -138,5 +141,5 @@ async fn review_unshare_never_serves_the_old_answer() {
     ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "remove"}}).to_string()).await);
     let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
     eprintln!("REVIEW after unshare refreshing={} names={:?}", j["refreshing"], names(&j, true));
-    assert!(!names(&j, true).contains(&"a.jpg".to_string()), "cy still sees Ben's pictures after the unshare: {j}");
+    assert!(bens(&j).is_empty(), "cy still sees Ben's pictures after the unshare: {j}");
 }
