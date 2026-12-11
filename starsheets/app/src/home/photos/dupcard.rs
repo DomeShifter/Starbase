@@ -481,7 +481,11 @@ impl PhotoMode {
             // Card 319 (design v2 B12): the tick says how many files it bins.
             let moment = !exact && self.dups.look.groups.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
             let word = if moment { "photo" } else { "copy" };
-            let label = if rich { format!("Bin this {word} ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p))) } else { "Bin this copy".into() };
+            let label = if rich {
+                format!("Bin this {word} ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p)))
+            } else {
+                "Bin this copy".into()
+            };
             let r = ui.checkbox(&mut on, RichText::new(label.clone()).size(house::NOTE));
             let now = on;
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("{label}: {whose}")));

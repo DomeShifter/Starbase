@@ -734,7 +734,7 @@ mod tests {
             ("changed", "stay", false, false, true, false),
             ("changed", "bin", false, false, true, true), // never sent by the server; bucket decides
             ("moment", "keep", false, false, true, true),
-            ("moment", "stay", false, false, true, true), // verify_keep: moment + named in chosen
+            ("moment", "stay", false, false, true, true),     // verify_keep: moment + named in chosen
             ("saved_again", "keep", false, true, true, true), // the old best after Make this the best copy
             ("saved_again", "keep", false, false, true, false),
             ("saved_again", "bin", false, false, false, false), // not mine to bin
@@ -743,7 +743,11 @@ mod tests {
             ("", "", false, false, false, false),
         ];
         for (kind, bucket, best, sb, can, want) in table {
-            assert_eq!(binnable(&mk(kind, bucket, best, sb, can)), want, "kind {kind:?} bucket {bucket:?} best {best} server_best {sb} can_bin {can}");
+            assert_eq!(
+                binnable(&mk(kind, bucket, best, sb, can)),
+                want,
+                "kind {kind:?} bucket {bucket:?} best {best} server_best {sb} can_bin {can}"
+            );
         }
     }
 
