@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Card 142 step 5b real-browser check: compact mode follows the person's account; a Drive view choice clicked while
-the settings are still loading survives.
-Real server, real browser, real clicks on house targets ("toolbar:compact" in Sheets, "List" in Drive); two browser
+"""Card 142 step 5b real-browser check: compact mode follows the person's account.
+Real server, real browser, real clicks on the house target "toolbar:compact" in Sheets; two browser
 profiles (contexts) for the same person stand for two computers. State is read from the app's test state
 (compact, home.list, settings, settings_ask) and the server's /api/me/settings, never from page text.
   (a) menus hidden in a sheet on computer A: the account holds compact=true
@@ -9,8 +8,8 @@ profiles (contexts) for the same person stand for two computers. State is read f
       show on A after a reload
   (c) a person asked in step 5 (marker lists the six rows, not compact) whose computer has menus hidden (old key,
       account never chose): asked about compact only; a person with the same marker and nothing stored: never asked
-  (d) review 896 LOW: menus hidden in a sheet while the one-time question waits (file open, so it is not drawn):
-      not asked about, and after "Use my account's" on the Drive home the account holds compact=true
+  (d) early clicks (review 896 LOW): proven by the kittest
+      s5b_view_clicks_while_loading_and_while_the_question_waits_survive_by_label (settings_view_tests.rs), not here
 Run: SBK_BROWSER=chromium|firefox SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card142-s5b-compact-input.py
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, secrets, sys, time
@@ -121,36 +120,10 @@ with session(browser=b, verify_theme=False) as s:
     check(sval(cC, "compact") is None, "(c) Use my account's: nothing sent", server(cC))
     cC2 = new_ctx(s, u2, {f"starbase.settings.asked.{u2}": SLICE5}); pC2 = open_page(s, cC2, u2)
     check(wait(lambda: ask(pC2).get("settled") == u2, 30) is True and ask(pC2).get("asking") == [], "(c) nothing stored here: never asked", ask(pC2))
-    # ---- (d) review 896 LOW: a choice made while the one-time question waits (a file is open, so the question is not
-    #      drawn and the engine holds) survives the answer and goes to the account
-    u3 = person(s, "d")
-    if not check(u3 is not None, "setup: a fresh person for (d)"): sys.exit(3)
-    cD0 = new_ctx(s, u3)
-    if not check(put(cD0, {"drive.view": "grid", "scheme": "dark"}) and wait(lambda: sval(cD0, "drive.view") == "grid", 20) is True, "(d) setup: the account holds grid"): sys.exit(3)
-    r = cD0.request.post(BASE + f"/api/new?kind=sheet&name={quote(s.unique('c142s5b-d-' + b))}&token=s5b{secrets.token_hex(4)}")
-    sid2 = (r.json() or {}).get("id") if r.ok else None
-    if not check(bool(sid2), "setup: a sheet for (d)", r.status): sys.exit(3)
-    cD = new_ctx(s, u3, {"starsheets_home_list": "1"}); pD = open_page(s, cD, u3, f"/?file={sid2}&test")
-    if not check(wait(lambda: (ask(pD).get("asking") or []) == ["drive.view"], 60) is True, "(d) setup: the question waits (asking drive.view)", ask(pD)): sys.exit(3)
-    wait_target(pD, "toolbar:compact", 30); click_target(pD, "toolbar:compact")
-    check(wait(lambda: compact(pD) is True, 10) is True, "(d) the click hides the menus while the question waits", compact(pD))
-    time.sleep(3)
-    check(sval(cD, "compact") is None, "(d) nothing sent while the question waits", server(cD))
-    snap(s, pD, f"c142s5b-{b}-d-waiting")
-    # back to Drive in-page (a reload would lose the early choice): logo box from bar_boxes, then the switcher's Drive item
-    lb = wait(lambda: (state(pD).get("bar_boxes") or {}).get("logo"), 20)
-    if not check(bool(lb), "setup: the sheet's top bar reports the logo box", state(pD).get("bar_boxes")): sys.exit(3)
-    pD.mouse.click(lb[0] + lb[2] / 2, lb[1] + lb[3] / 2); time.sleep(1)
-    click_target(pD, "Drive")
-    check(wait(lambda: "settings_ask:use_account" in ((state(pD).get("targets") or {})), 30) is not None, "(d) on the Drive home the question shows", ask(pD))
-    check((ask(pD).get("asking") or []) == ["drive.view"], "(d) the choice made while waiting is not asked about", ask(pD))
-    click_target(pD, "settings_ask:use_account")
-    check(wait(lambda: ask(pD).get("settled") == u3, 20) is True, "(d) settled after the answer", ask(pD))
-    check(wait(lambda: sval(cD, "compact") is True, 20) is True, "(d) the account holds compact=true (the click wins)", server(cD))
-    check(sval(cD, "drive.view") == "grid" and lst(pD) is False, "(d) Use my account's: Drive shows the account's Grid", [server(cD), lst(pD)])
-    pD.goto(BASE + f"/?file={sid2}&test"); wait(lambda: eng(pD).get("owner") == u3, 60)
-    check(wait(lambda: compact(pD) is True, 30) is True, "(d) the sheet opens with the menus hidden after a reload", compact(pD))
-    snap(s, pD, f"c142s5b-{b}-d-after")
-    for c in (cA, cB, cC0, cC, cC2, cD0, cD): c.close()
+    # (d) review 896 LOW (an early click survives the load window and the waiting question) is proven by the kittest
+    # s5b_view_clicks_while_loading_and_while_the_question_waits_survive_by_label in
+    # starsheets/crates/design/src/settings_view_tests.rs: compact mode hides the title row, so a script cannot get
+    # back to Drive in-page without a reload (which would lose the early click); helper rule 6.
+    for c in (cA, cB, cC0, cC, cC2): c.close()
 print("SUMMARY", "FAIL %d" % len(FAILS), flush=True)
 sys.exit(1 if FAILS else 0)

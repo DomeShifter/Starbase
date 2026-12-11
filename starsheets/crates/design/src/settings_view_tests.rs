@@ -349,3 +349,144 @@ fn s5b_an_early_click_is_never_another_persons() {
     assert_eq!(read_with(&l, false, "starsheets_home_list", None), Some(Some("0".into())));
     assert!(l.save_due(u64::MAX / 2, true).is_none(), "nothing sent");
 }
+
+/// Card 142 slice 5b (d), review of #896 LOW, driven through the real widgets by label: Drive's
+/// view pill clicked while the settings load, then again while the one-time question waits (a
+/// file open, so it is not drawn), then the question answered with its own buttons. The last early
+/// click wins: never cleared or overwritten by the account's value, never asked about. The glue
+/// mirrors `read`/`write`/`with_engine` and `settings_ask::web::hold`/`ui`, whose engine copy lives
+/// only in the browser build (wasm32); the browser kit could not get back to Drive in compact mode.
+#[cfg(feature = "egui")]
+#[test]
+fn s5b_view_clicks_while_loading_and_while_the_question_waits_survive_by_label() {
+    use crate::settings_ask::{Answer, Diff, show};
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    const KEY: &str = "starsheets_home_list";
+    #[derive(Default)]
+    struct Page {
+        engine: Option<Local>,
+        settled: bool,
+        ask: Option<Vec<Diff>>,
+        early: Early,
+        here: Map<String, Value>,
+        free: bool,
+        now: u64,
+    }
+    impl Page {
+        /// `settings_ask::web::hold` for this page's copy.
+        fn hold(&mut self) -> bool {
+            let Some(l) = self.engine.as_ref() else { return true };
+            if self.settled {
+                return false;
+            }
+            if self.ask.is_some() {
+                return true;
+            }
+            let mut here = self.here.clone();
+            self.early.keep_out(&mut here);
+            match plan_rows(l, &[], &here) {
+                Step::Ask(d) => {
+                    self.ask = Some(d);
+                    true
+                }
+                Step::Wait => true,
+                _ => {
+                    self.settled = true;
+                    false
+                }
+            }
+        }
+        /// `with_engine`: early choices first, then `f`.
+        fn engine<R>(&mut self, f: impl FnOnce(&mut Local, bool) -> R) -> Option<R> {
+            let held = self.hold();
+            self.now += 1;
+            let now = self.now;
+            let l = self.engine.as_mut()?;
+            self.early.flush(l, held, now);
+            Some(f(l, held))
+        }
+        /// Drive's view as `WebStore::setting` reads it (`read`, else this browser's key).
+        fn list(&mut self) -> bool {
+            let local = self.here.get("drive.view").map(|v| if v == "list" { "1" } else { "0" }.to_string());
+            let word = self.engine(|l, held| read_with(l, held, KEY, local.as_deref())).flatten().unwrap_or(local);
+            word.as_deref() == Some("1")
+        }
+        /// `WebStore::set_setting` → `write`, else kept here and noted early.
+        fn click(&mut self, word: &str) {
+            let now = self.now + 1;
+            if self.engine(|l, held| write_with(l, held, KEY, word, now)).flatten().is_none() {
+                self.early.note("drive.view", choice(KEY, word).unwrap(), "");
+                self.here.insert("drive.view".into(), json!(if word == "1" { "list" } else { "grid" }));
+            }
+        }
+    }
+    for answer in [Answer::UseAccount, Answer::KeepHere] {
+        // This computer had Grid and Dark; nothing is read yet (the page is loading).
+        let page =
+            Rc::new(RefCell::new(Page { here: json!({"drive.view": "grid", "scheme": "dark"}).as_object().unwrap().clone(), ..Default::default() }));
+        let p = page.clone();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 600.0)).with_accessibility_check(false).build_ui(move |ui| {
+            let mut pg = p.borrow_mut();
+            let list = pg.list();
+            let (picked, _) = crate::ui::section_head::view_pill(ui, &crate::ui::Look::LIGHT, [None, None, None], if list { 0 } else { 1 }, true);
+            if let Some(i) = picked {
+                pg.click(if i == 0 { "1" } else { "0" });
+            }
+            let ctx = ui.ctx().clone();
+            let free = pg.free;
+            let diffs = pg.ask.clone();
+            if let Some(d) = diffs
+                && let Some((Some(a), _)) = show(&ctx, &crate::ui::Look::LIGHT, &d, free)
+            {
+                let now = pg.now + 1;
+                let to_here = crate::settings_ask::apply(pg.engine.as_mut().unwrap(), "ann", a, &d, now).unwrap();
+                for (k, v) in to_here {
+                    pg.here.insert(k, v);
+                }
+                pg.ask = None;
+                pg.settled = true;
+            }
+        });
+        h.run();
+        h.get_by_label("Grid settings");
+        // (1) While the settings load: List clicked.
+        h.get_by_label("List").click();
+        h.run();
+        h.get_by_label("List settings");
+        assert!(page.borrow().engine.is_none(), "still loading");
+        // The account answers with older choices of its own: Grid, light. The question waits (a
+        // file is open, so it is not drawn) about the colour scheme only.
+        page.borrow_mut().engine = Some(read("ann", json!({"drive.view": {"v": "grid", "t": 5}, "scheme": {"v": "light", "t": 5}})));
+        h.run();
+        let asked: Vec<&str> = page.borrow().ask.as_ref().expect("the question waits").iter().map(|d| d.name).collect();
+        assert_eq!(asked, vec!["scheme"], "{answer:?}: the view clicked early is not asked about");
+        h.get_by_label("List settings");
+        assert!(h.query_by_label("Use my account's").is_none(), "not drawn while a file is open");
+        // (2) While the question waits: Grid, then List again: the last click wins.
+        h.get_by_label("Grid").click();
+        h.run();
+        h.get_by_label("Grid settings");
+        h.get_by_label("List").click();
+        h.run();
+        h.get_by_label("List settings");
+        assert!(page.borrow().engine.as_ref().unwrap().get("drive.view") == Some(json!("grid")), "nothing chosen while it waits");
+        // (3) Back on the Drive home the question shows; answered with its own button.
+        page.borrow_mut().free = true;
+        h.run();
+        h.get_by_label(match answer {
+            Answer::UseAccount => "Use my account's",
+            Answer::KeepHere => "Keep the ones here",
+        })
+        .click();
+        h.run();
+        h.run();
+        assert!(page.borrow().settled, "{answer:?}: answered");
+        h.get_by_label("List settings");
+        let mut pg = page.borrow_mut();
+        let l = pg.engine.as_mut().unwrap();
+        assert_eq!(l.get("drive.view"), Some(json!("list")), "{answer:?}: the early click is chosen on the account, never overwritten");
+        assert_eq!(sent(l)["drive.view"]["v"], json!("list"), "{answer:?}: and sent");
+    }
+}
