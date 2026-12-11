@@ -87,6 +87,7 @@ pub fn save_word(kind: SaveKind, secs_since_saved: f64) -> Option<&'static str> 
         SaveKind::Offline => Some("Offline"),
         SaveKind::Problem => Some("Not saved"),
         SaveKind::ViewOnly => Some("View only"),
+        SaveKind::Opening => Some("Opening…"),
     }
 }
 
@@ -167,7 +168,7 @@ pub fn right_cluster(ui: &mut Ui, look: &Look, bar: &Right, account: impl FnOnce
             SaveKind::Unsaved | SaveKind::Saving => pal.ochre,
             SaveKind::Saved => pal.green,
             SaveKind::Problem => pal.red,
-            SaveKind::Offline | SaveKind::ViewOnly => pal.grey,
+            SaveKind::Offline | SaveKind::ViewOnly | SaveKind::Opening => pal.grey,
         };
         let w = ui.add(egui::Label::new(RichText::new(word).size(12.0).color(colour)).selectable(false));
         out.targets.push(("bar:save-word", w.rect));
@@ -466,6 +467,7 @@ mod tests {
             (SaveKind::Offline, 99.0, Some("Offline")),
             (SaveKind::Problem, 99.0, Some("Not saved")),
             (SaveKind::ViewOnly, 99.0, Some("View only")),
+            (SaveKind::Opening, 0.0, Some("Opening…")),
         ];
         for (kind, secs, want) in rows {
             assert_eq!(save_word(kind, secs), want, "{kind:?} after {secs}s");
