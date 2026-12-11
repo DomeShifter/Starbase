@@ -1053,7 +1053,7 @@ fn keep_checked(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect
 /// a rating, people tags or a date, place or camera that its kept copy lacks is refused whole.
 pub const NOT_READY: &str = "Some copies have details, tags, stars or albums that can't be moved to the kept copy yet. Nothing was binned.";
 /// Review r885 M1: the person's stars or albums couldn't be read, so nothing is binned.
-pub const NOT_READ: &str = "Couldn't check your stars and albums just now, so nothing was binned. Try again.";
+pub const MARKS_UNREAD: &str = "Couldn't check your stars and albums just now, so nothing was binned. Try again.";
 
 /// What one file has recorded: date/place/camera (index), people names and rating (its marks).
 /// None: it couldn't be read (the caller fails closed).
@@ -1091,7 +1091,7 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
     // Review r885 M1 (card 177 tri-state): stars and albums from the strict readers; a list that
     // can't be read refuses the whole Keep, never reads as "none" (which would bin a starred copy).
     let Ok(protect) = super::dups_keep::Protect::try_load(a, me) else {
-        return Err(error(409, NOT_READ));
+        return Err(error(409, MARKS_UNREAD));
     };
     let svc = service(&a.store);
     let db = |f: &dyn Fn(&super::index::Index) -> Option<Value>| svc.as_ref().and_then(|s| s.with_db(|ix| f(ix)));
