@@ -39,7 +39,15 @@ impl PhotoMode {
                     g.preview = None;
                     continue;
                 }
-                let body: Json = serde_json::from_str(&sig).unwrap_or_default();
+                let mut body: Json = serde_json::from_str(&sig).unwrap_or_default();
+                // Card 319 S0: name the copies left unticked too, so the details line reads every copy.
+                if !exact {
+                    let also: Vec<&str> =
+                        g.pics.iter().filter(|p| !p.best && !(p.ticked && super::lookalikes::binnable(p))).map(|p| p.pic.id.as_str()).collect();
+                    if !also.is_empty() {
+                        body["also"] = serde_json::json!(also);
+                    }
+                }
                 post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/preview", body, move |v| Got::DupPreview(key, sig, v));
             }
         }
