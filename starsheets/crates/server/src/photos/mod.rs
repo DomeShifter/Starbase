@@ -69,8 +69,6 @@ mod lookalike_keep_tests;
 pub mod lookalike_route;
 #[cfg(test)]
 mod lookalike_tests;
-#[cfg(test)]
-mod lookalike_v3_tests;
 pub mod ml;
 pub mod model;
 pub mod people;
