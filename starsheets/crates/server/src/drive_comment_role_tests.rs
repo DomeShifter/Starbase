@@ -140,7 +140,7 @@ async fn a_non_member_gets_the_same_answer_as_for_a_file_that_is_not_there() {
     let attempts: [(&str, &str, Vec<u8>); 4] = [
         ("GET", "", vec![]),
         ("PUT", "", docx("Nope")),
-        ("POST", "/mentions", serde_json::to_vec(&json!({"users": ["ann"]})).unwrap()),
+        ("POST", "/mentions", serde_json::to_vec(&json!({"users": ["bob"]})).unwrap()),
         ("GET", "/sharing", vec![]),
     ];
     for (name, who) in [("dee", &dee), ("boss", &boss)] {
