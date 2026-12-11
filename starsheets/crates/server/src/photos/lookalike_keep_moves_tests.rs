@@ -330,22 +330,20 @@ fn info_side(app: &Shared, path: &str, info: &sidecar::Info) {
     std::fs::write(app.store.full(&format!("{path}.xmp")), b).unwrap();
 }
 
-/// Review r887 M1 (lead's rule): two different typed titles refuse the Keep with the copy's name;
-/// nothing binned, the kept copy's sidecar untouched.
+/// James 2026-12-11 (887 r2 M1): two different typed titles do not refuse the Keep: the kept
+/// copy keeps its own title and the other title goes to the Bin with its copy.
 #[tokio::test]
-async fn r887_different_titles_refuse_and_bin_nothing() {
+async fn r887_different_titles_keep_the_kept_copys_text() {
     let (app, _th, ids) = four("lk-v3-r887-clash", &["ada"], "ada/T").await;
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
     info_side(&app, "ada/T/a.jpg", &sidecar::Info { title: "Kept title".into(), ..sidecar::Info::default() });
-    info_side(&app, "ada/T/b.jpg", &sidecar::Info { title: "Other title".into(), ..sidecar::Info::default() });
-    let before = side_of(&app, "ada/T/a.jpg");
+    info_side(&app, "ada/T/b.jpg", &sidecar::Info { title: "Other title".into(), caption: "Cap".into(), ..sidecar::Info::default() });
     let (g, _) = group(&app, "ada", "a.jpg").await;
     let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
-    assert_eq!(r.status, 409, "{}", r.json);
-    let msg = r.json["error"].as_str().unwrap_or_default();
-    assert!(msg.contains("b.jpg") && msg.contains("title"), "{msg}");
-    assert!(app.store.full("ada/T/b.jpg").is_file());
-    assert_eq!(side_of(&app, "ada/T/a.jpg"), before);
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert_eq!(binned(&r.json), vec![id("b.jpg")], "{}", r.json);
+    let got = side_of(&app, "ada/T/a.jpg").map(|s| sidecar::read_info(&s)).unwrap_or_default();
+    assert_eq!((got.title.as_str(), got.caption.as_str()), ("Kept title", "Cap"), "{}", r.json);
 }
 
 /// Sweep (review r887): subject, copyright, artist and licence typed on a binned copy move like a
@@ -381,4 +379,23 @@ async fn r887_info_text_moves_and_undo_says_when_left() {
     // The same Undo again: its record is gone, so it says some details were left (never silent).
     let again = send(&app, "POST", UNDO, Some("ada"), &[], &json!({"keep_id": r.json["keep_id"], "binned": []}).to_string()).await;
     assert_ne!(again.json["say"].as_str().unwrap_or_default(), "", "{}", again.json);
+}
+
+/// Review r887b M2: a re-save edited in Starbase since the page loaded (Bin by default, not chosen)
+/// is not binned with its edits: rule 2 makes an edited copy its own version (Keep). The group is
+/// refused ("changed since you looked"), nothing in it binned, and the app asks again.
+#[tokio::test]
+async fn r887b_copy_edited_since_the_page_loaded_is_not_binned_unchosen() {
+    let (app, _th, ids) = four("lk-v3-r887b-edit", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    assert_eq!(p["b.jpg"]["v3"]["default"], json!("bin"), "{g}");
+    let e: super::model::Edits = serde_json::from_str(r#"{"saturation": -40}"#).unwrap();
+    let geo = super::sidecar::Geo { width: 72, height: 54, orientation: 1 };
+    let super::sidecar::Merged::Write(x) = super::sidecar::merge(None, Some(&e), &geo).unwrap() else { panic!() };
+    std::fs::write(app.store.full("ada/T/b.jpg.xmp"), x).unwrap();
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg"), &id("c.jpg")], &[])).await;
+    assert!(app.store.full("ada/T/b.jpg").is_file(), "edited b binned unchosen: {} {}", r.status, r.json);
+    assert!(app.store.full("ada/T/c.jpg").is_file(), "the group was not refused whole: {} {}", r.status, r.json);
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
 }
