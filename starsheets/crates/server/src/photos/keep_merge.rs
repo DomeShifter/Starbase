@@ -1171,12 +1171,12 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
     let mut not_ready = Vec::new();
     for (f, rated) in &ids {
         let Some(col) = g.v3.iter().find(|c| c.files.contains(&f.id)) else { return Err(error(409, lk::CHANGED)) };
-        let best = g.v3.iter().find(|c| c.id == col.version_best).map(|c| kept_mine(c)).unwrap_or_default();
+        let best = g.v3.iter().find(|c| c.id == col.version_best).map(&kept_mine).unwrap_or_default();
         let targets: Vec<Vec<&str>> = if !best.is_empty() {
             vec![best]
         } else {
-            let same: Vec<Vec<&str>> = g.v3.iter().filter(|c| c.version == col.version).map(|c| kept_mine(c)).filter(|t| !t.is_empty()).collect();
-            if same.is_empty() { g.v3.iter().map(|c| kept_mine(c)).filter(|t| !t.is_empty()).collect() } else { same }
+            let same: Vec<Vec<&str>> = g.v3.iter().filter(|c| c.version == col.version).map(&kept_mine).filter(|t| !t.is_empty()).collect();
+            if same.is_empty() { g.v3.iter().map(&kept_mine).filter(|t| !t.is_empty()).collect() } else { same }
         };
         let own = svc.as_ref().and_then(|s| s.with_db(|ix| has_of(ix, &f.path)));
         let blocked = match own {
