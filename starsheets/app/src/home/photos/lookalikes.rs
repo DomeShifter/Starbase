@@ -13,6 +13,9 @@ use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
+/// The link on every non-best tile (the browser check reads it from the test state).
+pub(in crate::home) const BEST_LINK: &str = "Make this the best copy";
+
 /// One picture in a look-alike group.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct LPic {
@@ -287,10 +290,12 @@ impl LGroup {
     /// "Make this the best copy" the same buckets worked out here. `None` without server counts.
     pub fn tally(&self) -> Option<(u64, u64, u64)> {
         let c = self.counts.as_ref()?;
-        if self.as_sent() {
-            return Some((c.keep, c.bin, c.stay));
-        }
+        // Bin is always what Keep will send (the ticked files), so the header, the Keep button and
+        // the request can never disagree; only Stay may come from the server's answer.
         let bin = self.bin_ids().len() as u64;
+        if self.as_sent() {
+            return Some((c.files.saturating_sub(bin + c.stay), bin, c.stay));
+        }
         let stay: u64 = self
             .pics
             .iter()
@@ -578,7 +583,7 @@ impl Looks {
                 "tally": g.tally(), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
                     "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len(),
-                    "verdict": verdict(p).map(|v| v.1), "stays": stays_line(p), "tickable": binnable(p),
+                    "verdict": verdict(p).map(|v| v.1), "best_link": (!p.best).then_some(BEST_LINK), "stays": stays_line(p), "tickable": binnable(p),
                     "pill": starbase_design::ui::photo_stack::pill_text(if rich { p.files_total } else { 1 })})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
@@ -707,6 +712,46 @@ mod tests {
 
     fn pic(id: &str, best: bool, ticked: bool, can_bin: bool) -> LPic {
         LPic { pic: Pic { id: id.into(), size: 100, ..Pic::default() }, best, ticked, can_bin, all_size: 100, ..LPic::default() }
+    }
+
+    /// Card 319 (data review r2 S1): `binnable` against every (kind, bucket) the server can send,
+    /// written from verify_keep's branches. Only "saved" pairs may be ticked (James, 10 Dec); a
+    /// burst frame ("moment") has a tick but the server never ticks it for the person.
+    #[test]
+    fn binnable_matches_what_the_server_keeps_every_reason() {
+        let mk = |kind: &str, bucket: &str, best: bool, server_best: bool, can_bin: bool| LPic {
+            kind: kind.into(),
+            bucket: bucket.into(),
+            best,
+            server_best,
+            can_bin,
+            ..LPic::default()
+        };
+        // (kind, bucket, best, server_best, can_bin, tickable)
+        let table = [
+            ("best", "keep", true, true, true, false),
+            ("saved_again", "bin", false, false, true, true),
+            ("same_picture", "bin", false, false, true, true),
+            ("saved_again", "stay", false, false, true, false),
+            ("same_picture", "stay", false, false, true, false),
+            ("changed", "stay", false, false, true, false),
+            ("changed", "bin", false, false, true, true), // never sent by the server; bucket decides
+            ("moment", "keep", false, false, true, true),
+            ("moment", "stay", false, false, true, true),     // verify_keep: moment + named in chosen
+            ("saved_again", "keep", false, true, true, true), // the old best after Make this the best copy
+            ("saved_again", "keep", false, false, true, false),
+            ("saved_again", "bin", false, false, false, false), // not mine to bin
+            ("moment", "keep", false, false, false, false),
+            ("", "", false, false, true, true), // older server / Exact copies: ownership only
+            ("", "", false, false, false, false),
+        ];
+        for (kind, bucket, best, sb, can, want) in table {
+            assert_eq!(
+                binnable(&mk(kind, bucket, best, sb, can)),
+                want,
+                "kind {kind:?} bucket {bucket:?} best {best} server_best {sb} can_bin {can}"
+            );
+        }
     }
 
     #[test]
