@@ -119,7 +119,11 @@ pub async fn route(app: &Shared, m: &str, p: &[String], q: &HashMap<String, Stri
         ("people", "GET", 2) => {
             let qwant = q.get("questions").and_then(|n| n.parse::<usize>().ok()).unwrap_or(QUESTIONS_PAGE).clamp(QUESTIONS_PAGE, MAX_GROUPS_ASKED);
             let want = q.get("groups").and_then(|n| n.parse::<usize>().ok()).unwrap_or(GROUPS_PAGE).clamp(GROUPS_PAGE, MAX_GROUPS_ASKED);
-            blocking(app, move |a| list(a, me, owner, want, qwant)).await
+            // Card 312 S2b: a read only (the faces index has its own lock; who may see what is the
+            // kept view, `visible`), so it runs WITHOUT the store lock: Photos opening no longer
+            // holds everyone's files up while every picture is checked.
+            let a = app.clone();
+            super::routes::off(move || list(&a, me, owner, want, qwant)).await
         }
         ("people", "GET", 3) => {
             let id = p[2].clone();
@@ -245,7 +249,10 @@ fn toggle(a: &App, owner: bool, b: &Value) -> Answer {
 pub(super) fn visible(a: &App, s: &super::Photos, me: &Option<auth::User>) -> Vis {
     // Read before the sharing snapshot, so a change made meanwhile throws this answer away.
     let at_start = crate::listcache::vis_start();
-    let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+    // Card 312 S2b: the kept view (built again the moment a share, account, id or settings file
+    // changes), not a fresh build per call: each people request (a Hide of many groups sends one
+    // per group) no longer builds the whole view again under the store lock.
+    let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
     let by_path: HashMap<&str, &str> = acc.file_paths.iter().map(|(id, p)| (p.as_str(), id.as_str())).collect();
     // Each picture's check is remembered per account until something changes who may see what
     // (card 257, vis_cache.rs); the count is read before anything is checked.
