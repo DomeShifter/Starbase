@@ -3337,7 +3337,16 @@ impl Store {
     /// way, walk under the lock. A stale walk is never applied.
     pub fn list_snapshot_unlocked(&self, lock: &std::sync::Mutex<()>) -> R<ListSnap> {
         for _ in 0..2 {
-            let before = self.ids_gen();
+            // Read UNDER the lock (review r1): a writer bumps the count at the start of its hold
+            // and may change the disk after it (a big move: index first, then the move-aside), so
+            // a count read mid-hold could match at apply time while the walk saw the old place.
+            // Under the lock no hold is half done; every hold that overlaps the walk ends before
+            // the apply below can take the lock, and each bumps inside it, so the count moves.
+            // Waits only for the current holder, never for a walk.
+            let before = {
+                let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+                self.ids_gen()
+            };
             let (files, folders, complete) = self.walk_checked();
             let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
             if self.ids_gen() != before {
@@ -3353,7 +3362,8 @@ impl Store {
     }
 
     /// The writes to the id maps (file ids, folder ids, held ids) made so far in this store
-    /// folder (card 312 S1). Read and compared under the store lock, where every such write is.
+    /// folder (card 312 S1). Read and compared under the store lock, where every such write is
+    /// (the bump may come before the hold's disk change; reading it under the lock covers that).
     pub(crate) fn ids_gen(&self) -> u64 {
         IDS_GEN.lock().unwrap_or_else(|e| e.into_inner()).get(&self.root).copied().unwrap_or(0)
     }
