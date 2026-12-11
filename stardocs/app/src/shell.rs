@@ -1267,7 +1267,7 @@ impl Shell {
         use starbase_savestate::{SaveInfo, SaveKind};
         let local = link.saved_text().contains("this computer");
         let (kind, detail) = match link.saved() {
-            _ if link.view_only() => (SaveKind::ViewOnly, String::new()),
+            _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
             Saved::Offline => (SaveKind::Offline, starbase_design::save::OFFLINE_STATUS.to_string()),
@@ -1304,6 +1304,8 @@ impl Shell {
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
+            // The line the save icon's hover card gives for a read-only file in a shared drive.
+            "viewReason": link.and_then(Link::view_reason),
             "commentOnly": link.is_some_and(Link::comment_only),
             "mode": match Mode::of(app) {
                 _ if link.is_some_and(Link::view_only) => "viewing",
@@ -2298,6 +2300,13 @@ impl Shell {
         let me = link.and_then(Link::me);
         #[cfg(not(target_arch = "wasm32"))]
         let me: Option<(String, String, String)> = None;
+        // Card 310: the folder icon, once the server has said where the file is (or, on this
+        // computer, the file's folder).
+        if let Some(l) = link {
+            l.place_sync(ui.ctx(), "docs");
+        }
+        let place_info = starbase_design::ui::place_move::place();
+        let place = place_info.as_ref().map(|p| starbase_design::header::Place { crumbs: &p.crumbs, text: &p.text, can_move: p.can_move });
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: crate::theme::is_dark(),
@@ -2310,7 +2319,7 @@ impl Shell {
                 let (has_password, owner) = starbase_design::account::remembered();
                 starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
             }),
-            place: None,
+            place,
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let (out, rect) = starbase_design::header::place(ui, |ui| {
@@ -2359,6 +2368,11 @@ impl Shell {
             }
         }
         target(ui.ctx(), "chrome:title-menus", rect);
+        if out.place {
+            starbase_design::ui::place_move::click();
+        }
+        let tint = |n: &str, c: egui::Color32| icons::icon(n).map(|i| i.tint(c));
+        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved, look, &tint, &target);
         self.bar = Some((info.kind.word(), ""));
         self.header = Some((out.chip.clone(), out.menus_shown, MENUS.len(), out.gap));
         if out.comments {

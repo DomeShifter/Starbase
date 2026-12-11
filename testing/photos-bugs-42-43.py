@@ -44,7 +44,7 @@ def stale(testn):
     """Row 43: Photos open, a picture vanishes on the server, then the viewer / editor / copy touch it.
     The error line (Drive's `error`, Photos' `photos.error`, the editor's) must never read 'no such file'."""
     fails = 0
-    base = f"http://192.168.178.100:{3100 + testn}/"
+    base = (os.environ.get("SBK_BASE") or sys.exit("SBK_BASE is not set: run through starbase-browser-kit")).rstrip("/") + "/"
     for br in ("chromium", "firefox"):
         try:
             with Session(br, testn=testn, outdir="shots") as s:

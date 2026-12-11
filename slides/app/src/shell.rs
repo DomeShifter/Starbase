@@ -30,6 +30,9 @@ pub enum Saved {
 /// the browser), or a file on this computer or a connected server (`localfile::Link`, the
 /// desktop program, which also has Open, Open recent and Connect).
 pub trait Drive {
+    /// Card 310: the folder icon follows the open file (its place on the server, or its folder on
+    /// this computer); a move the server made comes back to the file code here.
+    fn follow_place(&self, _ctx: &egui::Context) {}
     /// The file's name on the server ("Plan.pptx"); empty until it is known.
     fn name(&self) -> String;
     fn saved(&self) -> Saved;
@@ -37,6 +40,10 @@ pub trait Drive {
     fn notice(&self) -> Option<String>;
     /// The signed-in person may only look at this presentation.
     fn view_only(&self) -> bool;
+    /// Card 303: why it is read-only, inside a shared drive ("You are a Viewer in Team").
+    fn view_reason(&self) -> Option<String> {
+        None
+    }
     /// Card 177 B4: this presentation's folder is being moved: the band shows under the toolbar and
     /// `view_only` is true until the move ends.
     fn moving(&self) -> bool {
@@ -602,6 +609,13 @@ impl Shell {
         let share = drive.filter(|d| !d.desktop()).map(|d| share_state(viewer, d.can_change(), d.file_id().is_some()));
         // Your avatar (the header draws it, card "One shared app header").
         let me = drive.and_then(|d| d.me());
+        // Card 310: the folder icon, once the server has said where the file is (or, on this
+        // computer, the file's folder).
+        if let Some(d) = drive {
+            d.follow_place(ui.ctx());
+        }
+        let place_info = starbase_design::ui::place_move::place();
+        let place = place_info.as_ref().map(|p| starbase_design::header::Place { crumbs: &p.crumbs, text: &p.text, can_move: p.can_move });
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: pal.dark,
@@ -614,7 +628,7 @@ impl Shell {
                 let (has_password, owner) = starbase_design::account::remembered();
                 starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
             }),
-            place: None,
+            place,
         };
         let titles: Vec<&str> = MENUS.iter().map(|(t, _)| *t).collect();
         let mut slideshow = false;
@@ -671,6 +685,11 @@ impl Shell {
         if let (Some(slug), Some(d)) = (out.switch, drive) {
             go_app(d, slug);
         }
+        if out.place {
+            starbase_design::ui::place_move::click();
+        }
+        let tint = |n: &str, c: egui::Color32| crate::icons::icon(n, c);
+        starbase_design::ui::place_move::ui_with_bar(ui.ctx(), info.kind == starbase_savestate::SaveKind::Saved, look, &tint, &target);
         for (name, rect) in &out.targets {
             target(ui.ctx(), name, *rect);
         }
@@ -1239,6 +1258,9 @@ impl Shell {
             }),
             "serverName": drive.map(|d| d.name()),
             "viewOnly": drive.is_some_and(|d| d.view_only()),
+            // Card 303: the drive reason and the title row's line (the not-saved line included).
+            "viewReason": drive.and_then(|d| d.view_reason()),
+            "notice": drive.and_then(|d| d.notice()),
             "picking": drive.is_some_and(|d| d.picking()),
             "saveIcon": drive.map(|d| save_info(app, d).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
@@ -1257,7 +1279,7 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
     use starbase_savestate::{SaveInfo, SaveKind};
     let dirty = app.session.documents().iter().any(|doc| doc.is_dirty());
     let (kind, detail) = match d.saved() {
-        _ if d.view_only() => (SaveKind::ViewOnly, String::new()),
+        _ if d.view_only() => (SaveKind::ViewOnly, d.view_reason().unwrap_or_default()),
         Saved::Failed(why) => (SaveKind::Problem, why),
         Saved::Saving => (SaveKind::Saving, String::new()),
         _ if dirty => (SaveKind::Unsaved, String::new()),

@@ -121,8 +121,10 @@ impl TestHook {
         loop {
             let Some((n, request)) = self.queue.borrow_mut().pop_front() else { break };
             let answer = match request {
-                Request::Run(id, params) => shell.command(app, drive, &id, params),
-                Request::State => Ok(snapshot(app, shell, drive, ctx)),
+                Request::Run(id, params) => {
+                    starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| shell.command(app, drive, &id, params))
+                }
+                Request::State => Ok(with_settings(snapshot(app, shell, drive, ctx))),
             };
             let answer = match answer {
                 Ok(v) => json!({ "ok": v }),
@@ -147,6 +149,12 @@ impl TestHook {
 /// The window and presentation as JSON: what our window shows, the open presentations (title,
 /// file name, unsaved changes), the slide count and current slide, the view, the drawing tool,
 /// the formatting at the selection, a slideshow if one runs, and the theme.
+/// Adds the shared settings engine's state (card 142) to a snapshot.
+fn with_settings(mut v: Value) -> Value {
+    starbase_design::settings_sync::test_state(&mut v);
+    v
+}
+
 fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &egui::Context) -> Value {
     let docs: Vec<Value> = app.session.documents().iter().map(|d| json!({"title": d.title(), "dirty": d.is_dirty(), "path": d.path})).collect();
     let (slides, current) = app.session.active().map(|d| (d.doc.slides.len(), d.selection.slide)).unwrap_or((0, 0));
@@ -154,6 +162,8 @@ fn snapshot(app: &mut SlideApp, shell: &Shell, drive: Option<&dyn Drive>, ctx: &
     json!({
         "shell": shell.state(app, drive),
         "targets": crate::shell::targets(ctx),
+        // Card 310: the folder icon by the title (place, Move dialog, Undo).
+        "place": starbase_design::ui::place_move::test_state(),
         // Card 216: where the shared top bar drew the logo, search box and account picture.
         "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "documents": docs,

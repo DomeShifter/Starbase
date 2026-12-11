@@ -142,6 +142,9 @@ pub(super) struct Waiting {
     note: bool,
     /// The naming of a folder just made: it becomes part of that New folder's undo.
     naming: bool,
+    /// How many requests the action had, and the items the server refused: (name, why).
+    total: usize,
+    stayed: Vec<(String, String)>,
 }
 
 /// When a note said at `now` hides: the shared message bar's own timer (4 s, 8 s with a button).
@@ -167,6 +170,8 @@ pub(super) struct Undo {
     /// Card 271: Undo was asked while the last change was still being answered; it runs once
     /// that is done (never dropped silently).
     pub(super) queued: bool,
+    /// Every item of the last action was refused: what to tell the person (taken by the host).
+    pub(super) all_stayed: Option<String>,
 }
 
 /// What an Undo request can do right now.
@@ -182,7 +187,7 @@ impl Undo {
     /// Starts an action of `count` requests; each answer comes back as `Reply::Did(group, …)`.
     pub(super) fn start(&mut self, label: String, count: usize, note: bool) -> u64 {
         self.next += 1;
-        self.waiting.insert(self.next, Waiting { label, left: count, steps: Vec::new(), note, naming: false });
+        self.waiting.insert(self.next, Waiting { label, left: count, steps: Vec::new(), note, naming: false, total: count, stayed: Vec::new() });
         self.next
     }
 
@@ -192,6 +197,18 @@ impl Undo {
             w.naming = true;
         }
         g
+    }
+
+    /// The server refused item `name` of action `group` (`why` is its own words): it stayed where it was.
+    pub(super) fn stayed(&mut self, group: u64, name: &str, why: &str) {
+        if let Some(w) = self.waiting.get_mut(&group) {
+            w.stayed.push((name.to_string(), why.to_string()));
+        }
+    }
+
+    /// Whether `group` has more than one request (its refusals are summed up at the end, not one by one).
+    pub(super) fn is_many(&self, group: u64) -> bool {
+        self.waiting.get(&group).is_some_and(|w| w.total > 1)
     }
 
     /// One request of action `group` answered (`step`: what it did, None if it failed or did nothing).
@@ -214,7 +231,18 @@ impl Undo {
             }
             return;
         }
+        let summary = (!w.stayed.is_empty() && w.total > 1).then(|| {
+            let list: Vec<String> = w.stayed.iter().map(|(n, why)| format!("{n} ({})", why.trim_end_matches('.'))).collect();
+            format!(
+                "Moved {} of {}. Stayed where {}: {}",
+                w.total - w.stayed.len(),
+                w.total,
+                if w.stayed.len() == 1 { "it was" } else { "they were" },
+                list.join("; ")
+            )
+        });
         if w.steps.is_empty() {
+            self.all_stayed = summary;
             return;
         }
         let serial = group;
@@ -223,7 +251,7 @@ impl Undo {
             self.done.remove(0);
         }
         if w.note {
-            self.note = Some(Note { text: w.label, serial: Some(serial), until: bar_until(now, true) });
+            self.note = Some(Note { text: summary.unwrap_or(w.label), serial: Some(serial), until: bar_until(now, true) });
         }
     }
 
@@ -285,6 +313,44 @@ impl Home {
     pub(super) fn undo(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let Ask::Take(action) = self.undo.ask(now) else { return };
+        // Undo of a move OUT of a drive moves it back IN: the same warning and the server's own
+        // list of who loses access come first (card 303 D8); unreadable = Undo does nothing.
+        if let Some((drive, froms)) = self.undo_into_drive(&action) {
+            let to = format!("+{drive}");
+            return self.ask_drive(ctx, vec![Item::Folder(froms[0].clone())], Vec::new(), &to, drive, froms, Some(action));
+        }
+        self.run_undo(ctx, action)
+    }
+
+    /// The drive an Undo puts things back into, and where they are now (None: not a move back in).
+    fn undo_into_drive(&self, action: &Action) -> Option<(String, Vec<String>)> {
+        let mut drive: Option<String> = None;
+        let mut froms = Vec::new();
+        for step in &action.steps {
+            let (now, was) = match step {
+                Step::File { now, was, .. } | Step::Folder { now, was, .. } => (now.clone(), was.clone()),
+                Step::BatchMove { items } => {
+                    for it in items {
+                        let (f, from) = (it["folder"].as_str().unwrap_or(""), it["from"].as_str().unwrap_or(""));
+                        if let Some(d) = super::drives::drive_id_of(f).filter(|d| super::drives::drive_id_of(from) != Some(*d)) {
+                            drive = Some(d.to_string());
+                            froms.push(from.to_string());
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(d) = super::drives::drive_id_of(&was).filter(|d| super::drives::drive_id_of(&now) != Some(*d)) {
+                drive = Some(d.to_string());
+                froms.push(now);
+            }
+        }
+        drive.map(|d| (d, froms))
+    }
+
+    /// The undo itself, after any question has been answered.
+    pub(super) fn run_undo(&mut self, ctx: &egui::Context, action: Action) {
         // A big Bin (card 189): one restore job, followed on the job bar.
         if let [Step::Batch { items }] = action.steps.as_slice() {
             return self.restore_as_job(ctx, items.clone());
@@ -371,6 +437,7 @@ impl Home {
         let Some(note) = &self.undo.note else { return };
         let can_undo = note.serial.is_some() && self.undo.done.last().map(|a| a.serial) == note.serial;
         let mut msg = Some(starbase_design::ui::Message {
+            second: None,
             text: note.text.clone(),
             action: can_undo.then(|| "Undo".to_string()),
             owner: "drive".into(),

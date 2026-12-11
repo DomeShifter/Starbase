@@ -352,15 +352,8 @@ impl Live {
             .collect();
         OTHERS.with(|o| *o.borrow_mut() = others);
         let unsaved = !self.pending.is_empty() || self.held.is_some();
-        let (state, text) = if self.joined && !self.can_edit {
-            (SaveState::ViewOnly, "View only")
-        } else if !self.open || !self.joined {
-            if !unsaved { (SaveState::Connecting, "Connecting…") } else { (SaveState::Offline, "Offline: changes will sync") }
-        } else if unsaved || self.server_dirty {
-            (SaveState::Saving, "Saving…")
-        } else {
-            (SaveState::Saved, "Saved")
-        };
+        let (state, text) =
+            crate::liveline::save_line(self.joined, self.can_edit, self.open, unsaved || self.server_dirty, unsaved, self.moving.reason());
         let status = LiveStatus { doc, status: SaveStatus::new(state, text), unsaved, saved_at: self.saved_at, last_edit: self.last_edit.clone() };
         STATUS.with(|s| *s.borrow_mut() = Some(status));
         // Once connected the edits have been sent (Welcome sends everything pending).
@@ -439,6 +432,7 @@ impl Live {
                 self.last_edit = last_edit;
                 // A viewer's tab can't change the file (GridCraft refuses edits, patch 0042).
                 self.can_edit = can_edit;
+                self.moving.access(can_edit);
                 app.session.read_only = crate::moving::read_only(can_edit, self.moving.on());
                 match wb {
                     Ok(wb) => {

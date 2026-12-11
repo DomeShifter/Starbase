@@ -692,6 +692,8 @@ pub use fonts::DEFAULT_FONT;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+/// Card 319: may Keep bin a Look-alikes copy; the server's Keep check and the app's tick box.
+pub mod lookalike_rule;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;
@@ -719,10 +721,20 @@ mod blocks_check;
 pub mod browser;
 pub mod browser_keys;
 pub mod drive;
+#[cfg(any(feature = "settings", feature = "history-client"))]
+pub mod drive_reason;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod reconnect;
+/// Card 303: when an open Docs or Slides file asks for its role again; no egui.
+pub mod role_watch;
 pub mod save;
 pub mod scheme;
+/// Settings that follow your account (card 142): the fixed list, limits and merge; no egui.
+#[cfg(feature = "settings")]
+pub mod settings;
+/// The browser's copy of those settings, kept in step with the account (card 142 slice 2).
+#[cfg(feature = "settings")]
+pub mod settings_sync;
 pub mod thumb;
 /// Which rows of a long list or grid are on screen (card 191).
 pub mod virt;

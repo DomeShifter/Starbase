@@ -42,6 +42,7 @@ pub mod pages;
 pub use pages::*;
 pub mod chip;
 pub mod new_button;
+pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
 pub mod inline_message;
@@ -53,6 +54,7 @@ pub use job_bar::{
 };
 #[cfg(test)]
 mod dialog_fill_tests;
+pub mod drive_move;
 pub mod editor_new;
 pub mod folder_browse;
 pub mod move_file;
@@ -62,6 +64,8 @@ pub mod new_dialog;
 #[cfg(test)]
 mod new_dialog_tests;
 pub mod people_picker;
+#[cfg(feature = "history-client")]
+pub mod place_move;
 #[cfg(test)]
 mod shared_parts_f_tests;
 pub mod shortcuts;
@@ -1797,6 +1801,20 @@ pub fn dialog_footer_rich(
 
 /// A small rounded label ("New", "Selected (12)"): accent-tinted when `on`, outlined otherwise.
 /// Clickable (the caller decides whether a click means anything).
+/// A chip outlined and written in one colour (card 319: amber "Why the others lost" reasons).
+pub fn tone_chip(label: &str, ink: Color32) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(label.to_string()).size(text::NOTE).color(ink))
+        .fill(Color32::TRANSPARENT)
+        .stroke(egui::Stroke::new(1.0, ink))
+        .corner_radius(CornerRadius::same(12))
+        .min_size(vec2(0.0, 22.0))
+}
+
+/// The "kept" green (card 319): green means only kept; GREEN / GREEN_ON_DARK of the palette.
+pub fn kept_colour(dark: bool) -> Color32 {
+    if dark { Color32::from_rgb(0x6D, 0xD5, 0x8C) } else { Color32::from_rgb(0x14, 0x6C, 0x2E) }
+}
+
 pub fn chip(look: &Look, label: &str, on: bool) -> egui::Button<'static> {
     let (fill, ink) = if on { (look.selected, look.accent) } else { (Color32::TRANSPARENT, look.text) };
     egui::Button::new(RichText::new(label.to_string()).size(text::NOTE).color(ink))

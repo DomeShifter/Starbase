@@ -29,6 +29,12 @@ mod audioface;
 mod batch;
 mod bigmove;
 mod bin;
+mod drive_move;
+#[cfg(test)]
+mod drive_move_tests;
+mod drives;
+#[cfg(test)]
+mod drives_tests;
 mod filepreview;
 mod filters;
 mod folder_upload;
@@ -180,10 +186,31 @@ enum View {
     /// I can open ("sheet", "doc", "slides", as in the Type chip), newest first, with a New button.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     Kind(&'static str),
+    /// Card 303: the Shared drives page (every drive I'm in).
+    Drives,
+    /// Card 303: a folder in a shared drive: (drive id, path `+<id>/…`).
+    Drive(String, String),
+    /// Card 303: a shared drive's own Bin.
+    DriveBin(String),
 }
 
 enum Reply {
     Listed(Json),
+    /// `api/drives` (card 303); None = no shared drives on this server.
+    Drives(Option<Vec<drives::DriveInfo>>, Vec<(String, String, String)>),
+    /// A move into a drive: the drive's members (`GET api/drives/<id>`) or one item's sharing
+    /// (index), or None when the server could not say.
+    DriveMoveMembers(u64, Result<Json, Option<String>>),
+    DriveMoveShare(u64, usize, Result<Json, Option<String>>),
+    /// A new shared drive was made (its id) or refused (why).
+    DriveMade(Result<String, String>),
+    /// A drive's members (`api/drives/<id>`), the accounts (`api/users`), and the server's answer to
+    /// a member save, Leave or Delete: (what, status, body).
+    DriveDetail(String, Json),
+    DriveUsers(Json),
+    /// A page of a drive's Activity: (drive id, an older page, status, body).
+    DriveActivity(String, bool, u16, Json),
+    DriveAnswer(drives::Step, u16, Json),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
     Bin(Vec<BinRow>),
@@ -214,6 +241,8 @@ enum Reply {
     Versions(String, Json),
     /// One request of an undoable action answered: what it did (None: nothing), or why not.
     Did(u64, Result<Option<undo::Step>, String>),
+    /// One item of a move answered: (group, its name, result); a refusal is kept to say which stayed.
+    DidMove(u64, String, Result<Option<undo::Step>, String>),
     /// A many-file job answer (batch.rs).
     Batch(batch::BatchAsk, Result<Json, String>),
     /// A big move between server folders (bigmove.rs): its status, or the answer that started it.
@@ -294,6 +323,17 @@ pub struct Home {
     shared_folders: Vec<String>,
     /// What each folder in `shared_folders` was given to me as ("view", "edit"), from the share.
     shared_roles: HashMap<String, String>,
+    /// Shared drives I'm in (card 303); None until `api/drives` answers, or none on this server.
+    drives: Option<Vec<drives::DriveInfo>>,
+    /// The "New shared drive" dialog's name while it is open.
+    new_drive: Option<String>,
+    new_drive_err: Option<String>,
+    /// The Members window of the shown drive (card 303 S5).
+    drive_members: Option<drives::DriveMembers>,
+    /// Card 303 7b-B: a drive's Activity window.
+    drive_activity: Option<drives::DriveActivity>,
+    /// A Leave / Delete drive question (card 303 S5).
+    drive_ask: Option<drives::DriveAsk>,
     shared_files: Vec<String>,
     people: HashMap<String, Person>,
     /// What the folder title block showed last frame (test hook `tree.head` / `photos.head`).
@@ -382,11 +422,22 @@ pub struct Home {
     dragging: Option<Vec<Item>>,
     /// The bin's "Delete forever?" dialog: `Some(None)` = empty the whole bin, `Some(Some(name))` = one item.
     confirm_purge: Option<Option<String>>,
+    /// The bin query (`bin_query()`) the open "Delete forever?" dialog was opened for: Yes uses it,
+    /// and the dialog closes if the shown page is no longer that bin.
+    purge_bin: String,
     /// Which empty page was drawn in the last frame ("folder", "recent", "starred", "search", "bin", ...), for the test hook.
     empty_kind: Option<&'static str>,
     /// "Sharing" view: the row whose "Stop sharing" was clicked once (the next click does it).
     confirm_stop: Option<Item>,
     pending_move: Option<PendingMove>,
+    /// A move into a shared drive waiting for the warning to be answered (card 303 slice 6).
+    drive_move: Option<drive_move::DriveMove>,
+    drive_move_seq: u64,
+    /// The "added you" notice on show (drive id, name), and the drives already told this visit.
+    drive_notice: Option<(String, String)>,
+    drive_notice_seen: std::collections::HashSet<String>,
+    /// More "added you" notices waiting to be shown, one after another.
+    drive_notice_queue: std::collections::VecDeque<(String, String, String)>,
     /// Move to…: the folder picker, open for these items.
     move_to: Option<MoveTo>,
     /// The shared New popup (card 293), open from New, a home pill or `?new=`.
@@ -445,52 +496,6 @@ const RELIST_MS: f64 = 10_000.0;
 /// Whether a path is inside someone's extra folders (`<account>/starbase-mounts/…`).
 fn in_extra(path: &str) -> bool {
     path.split('/').nth(1) == Some("starbase-mounts")
-}
-
-/// Card 310 slice 4: the Move picker's folder rows and top places from a `GET api/files` reply,
-/// for an editor, which has no Drive screen to ask (same rules as Drive's `move_places`).
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn move_source(v: &Json) -> (Vec<starbase_design::ui::move_file::MoveFolder>, Vec<(String, String)>) {
-    let (_, folders) = parse_rows(v);
-    let s = |x: &Json, k: &str| x[k].as_str().unwrap_or("").to_string();
-    let accounts = v.get("space").is_some();
-    let space = s(v, "space");
-    let mine = match v.get("my_files_library") {
-        Some(p) => p.as_str().map(str::to_string),
-        None => Some(space.clone()),
-    };
-    let name_of_user = |u: &str| {
-        v["people"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|p| p["username"].as_str() == Some(u))
-            .and_then(|p| p["name"].as_str())
-            .unwrap_or(u)
-            .to_string()
-    };
-    let owner_of = |path: &str| {
-        folders
-            .iter()
-            .filter(|f| !f.owner.is_empty() && under(path, &f.path))
-            .max_by_key(|f| f.path.len())
-            .map_or_else(|| space_of(path).to_string(), |f| f.owner.clone())
-    };
-    let shared = v["shared"]["folders"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|x| x.as_str())
-        .filter(|t| folders.iter().find(|f| f.path == *t).is_some_and(|f| may_edit(&f.role)))
-        .map(|t| (t.to_string(), format!("{} (shared by {})", name_of(t), name_of_user(&owner_of(t)))))
-        .collect::<Vec<_>>();
-    let admin = v["admin"].as_bool().unwrap_or(!accounts);
-    let everyone = folders
-        .iter()
-        .filter(|f| accounts && admin && !f.path.contains('/') && f.path != space && !f.path.is_empty())
-        .map(|f| (f.path.clone(), format!("{}'s files", name_of_user(&f.path))))
-        .collect::<Vec<_>>();
-    (actions::move_rows(&folders), actions::places_from(mine.as_deref(), shared.into_iter(), everyone.into_iter()))
 }
 
 /// The file and folder rows of a files listing (the whole Drive, or one extra folder).
@@ -802,9 +807,10 @@ impl Home {
         }
         self.loading = true;
         call(&self.store, &self.inbox, ctx, Method::Get, "api/files".into(), None, |b| Reply::Listed(serde_json::from_slice(&b).unwrap_or_default()));
-        if self.view == Some(View::Bin) {
+        if self.bin_view() {
             self.load_bin(ctx);
         }
+        self.load_drives(ctx);
         self.load_storage(ctx);
     }
 
@@ -981,7 +987,9 @@ impl Home {
     }
 
     fn load_bin(&mut self, ctx: &egui::Context) {
-        call(&self.store, &self.inbox, ctx, Method::Get, "api/bin".into(), None, |b| {
+        let q = self.bin_query();
+        let url = if q.is_empty() { "api/bin".to_string() } else { format!("api/bin?{q}") };
+        call(&self.store, &self.inbox, ctx, Method::Get, url, None, |b| {
             let v: Json = serde_json::from_slice(&b).unwrap_or_default();
             Reply::Bin(
                 v.as_array()
@@ -1317,6 +1325,7 @@ impl Home {
             self.back.push(old);
         }
         self.forward.clear();
+        self.confirm_purge = None;
         self.view = Some(v);
         self.selected.clear();
         self.search.clear();
@@ -1365,6 +1374,9 @@ impl Home {
             View::Shared(Some(p)) if self.shared_folders.contains(&p) => Some(View::Shared(None)),
             View::Shared(Some(p)) => Some(View::Shared(Some(parent_of(&p).to_string()))),
             View::Everyone(p) if !p.is_empty() => Some(View::Everyone(parent_of(&p).to_string())),
+            View::Drive(_, p) if !p.contains('/') => Some(View::Drives),
+            View::Drive(id, p) => Some(View::Drive(id, parent_of(&p).to_string())),
+            View::DriveBin(id) => Some(View::Drive(id.clone(), format!("+{id}"))),
             _ => None,
         }
     }
@@ -1511,7 +1523,7 @@ impl Home {
     /// folder missing from the list takes the role of the nearest listed folder above it.
     pub(super) fn view_only_here(&self) -> bool {
         let path = match self.view.as_ref() {
-            Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) => p,
+            Some(View::Mine(p)) | Some(View::Shared(Some(p))) | Some(View::Everyone(p)) | Some(View::Drive(_, p)) => p,
             _ => return false,
         };
         let folders: Vec<(&str, &str)> = self.folders.iter().map(|f| (f.path.as_str(), f.role.as_str())).collect();
@@ -1529,7 +1541,7 @@ impl Home {
     /// Include subfolders is on for the open folder (and it has subfolders to include).
     pub(super) fn subfolders_on(&self) -> bool {
         match self.view.as_ref() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) => {
                 self.scope() == crate::foldertree::Scope::WithSubfolders && self.has_subfolders(p)
             }
             _ => false,
@@ -1591,6 +1603,7 @@ impl Home {
     /// The shown folder is one I can only look at (shared with me as a viewer).
     pub(super) fn view_only(&self) -> bool {
         matches!(self.view.as_ref(), Some(View::Shared(Some(p))) if self.folder(p).is_some_and(|f| !may_edit(&f.role)))
+            || self.shown_drive().is_some_and(|d| !d.editor_or_more())
     }
 
     /// The folder new things go into from here (None: nowhere here, e.g. Recent).
@@ -1599,6 +1612,7 @@ impl Home {
             // Card 116: a server folder given as "Can view" takes nothing new.
             View::Mine(p) => (!self.view_only_here()).then(|| p.clone()),
             View::Shared(Some(p)) => self.folder(p).filter(|f| may_edit(&f.role)).map(|_| p.clone()),
+            View::Drive(id, p) => self.drive_info(id).filter(|d| d.editor_or_more()).map(|_| p.clone()),
             View::Everyone(p) if !p.is_empty() && !self.view_only_here() => Some(p.clone()),
             _ => None,
         }
@@ -1679,10 +1693,10 @@ impl Home {
             return (folders, files);
         }
         let (folders, files): (Vec<FolderRow>, Vec<FileRow>) = match self.view.clone() {
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) if self.scope_all => {
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) if self.scope_all => {
                 (Vec::new(), drive_files().filter(|f| in_scope(&f.folder, &p)).cloned().collect())
             }
-            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p)) => (
+            Some(View::Mine(p) | View::Shared(Some(p)) | View::Everyone(p) | View::Drive(_, p)) => (
                 drive_folders().filter(|f| parent_of(&f.path) == p && !f.path.is_empty() && f.path != p).cloned().collect(),
                 drive_files().filter(|f| f.folder == p).cloned().collect(),
             ),
@@ -1709,7 +1723,7 @@ impl Home {
                 files.truncate(200);
                 return (Vec::new(), files);
             }
-            Some(View::Bin) | None => (Vec::new(), Vec::new()),
+            Some(View::Bin | View::Drives | View::DriveBin(_)) | None => (Vec::new(), Vec::new()),
         };
         self.sorted(folders, files)
     }
@@ -1904,6 +1918,18 @@ impl Home {
                     walk(&mut parts, &top, if label == "me" { "My files".into() } else { label }, &p, &View::Everyone);
                 }
             }
+            Some(View::Drives) => parts.push(("Shared drives".into(), Some(View::Drives))),
+            Some(View::Drive(id, p)) => {
+                parts.push(("Shared drives".into(), Some(View::Drives)));
+                let name = self.drive_info(&id).map_or_else(|| "Shared drive".to_string(), |d| d.name.clone());
+                walk(&mut parts, &format!("+{id}"), name, &p, &|x| View::Drive(id.clone(), x));
+            }
+            Some(View::DriveBin(id)) => {
+                parts.push(("Shared drives".into(), Some(View::Drives)));
+                let name = self.drive_info(&id).map_or_else(|| "Shared drive".to_string(), |d| d.name.clone());
+                parts.push((name, Some(View::Drive(id.clone(), format!("+{id}")))));
+                parts.push(("Bin".into(), None));
+            }
             Some(View::Sharing) => parts.push(("Sharing".into(), None)),
             Some(View::Recent) => parts.push(("Recent".into(), None)),
             Some(View::Starred) => parts.push(("Starred".into(), None)),
@@ -1986,6 +2012,8 @@ impl Home {
                 Reply::Listed(v) => {
                     self.take_list(v);
                     if self.accounts {
+                        // The first refresh() asked before `accounts` was known and load_drives skipped it.
+                        self.load_drives(ctx);
                         call(&self.store, &self.inbox, ctx, Method::Get, "api/library-paths".into(), None, |b| {
                             Reply::PhotoPaths(serde_json::from_slice(&b).unwrap_or_default())
                         });
@@ -1995,6 +2023,26 @@ impl Home {
                     self.open_pending_board(ctx);
                     #[cfg(target_arch = "wasm32")]
                     self.notes_listed(ctx);
+                }
+                Reply::Drives(d, n) => {
+                    self.drives = d;
+                    self.drive_notice_arrived(ctx, n);
+                }
+                Reply::DriveMoveMembers(seq, v) => self.drive_move_answer(seq, v.map(|v| (None, v))),
+                Reply::DriveMoveShare(seq, i, v) => self.drive_move_answer(seq, v.map(|v| (Some(i), v))),
+                Reply::DriveMade(Ok(id)) => {
+                    self.load_drives(ctx);
+                    if !id.is_empty() {
+                        self.navigate(View::Drive(id.clone(), format!("+{id}")));
+                    }
+                }
+                Reply::DriveDetail(id, v) => self.take_drive_detail(&id, v),
+                Reply::DriveUsers(v) => self.take_drive_users(v),
+                Reply::DriveActivity(id, older, status, v) => self.take_drive_activity(&id, older, status, &v),
+                Reply::DriveAnswer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
+                Reply::DriveMade(Err(e)) => {
+                    self.new_drive = Some(String::new());
+                    self.new_drive_err = Some(e);
                 }
                 Reply::Bin(b) => {
                     self.bin = b;
@@ -2083,22 +2131,13 @@ impl Home {
                         *a = Some(v);
                     }
                 }
-                Reply::Did(group, r) => {
-                    let now = ctx.input(|i| i.time);
-                    let step = match r {
-                        Ok(step) => step,
-                        Err(e) => {
-                            if !e.is_empty() {
-                                self.error = Some(e);
-                            }
-                            None
-                        }
-                    };
-                    self.undo.answered(group, step, now);
-                    if !self.undo.waiting.contains_key(&group) {
-                        self.refresh(ctx);
-                        self.reload_access(ctx);
+                Reply::Did(group, r) => self.did(ctx, group, r, false),
+                Reply::DidMove(group, name, r) => {
+                    if let Err(e) = &r {
+                        self.undo.stayed(group, &name, e);
                     }
+                    let many = self.undo.is_many(group);
+                    self.did(ctx, group, r, many);
                 }
                 Reply::Batch(ask, r) => self.batch_reply(ctx, ask, r),
                 Reply::Big(ask, r) => self.big_reply(ctx, ask, r),
@@ -2320,6 +2359,10 @@ impl Home {
         crate::prefetch::tick(&ctx, self.loading, ui.input(|i| i.time));
         self.commands_ui(&ctx);
         self.new_popup_ui(&ctx);
+        self.new_drive_ui(&ctx);
+        self.drive_members_ui(&ctx);
+        self.drive_activity_ui(&ctx);
+        self.drive_ask_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
         egui::Panel::top("home_top")
@@ -2363,6 +2406,8 @@ impl Home {
         self.move_to_ui(&ctx);
         self.panel_ui(&ctx, panel_area, sheet);
         self.pending_move_ui(&ctx);
+        self.drive_move_ui(&ctx);
+        self.drive_notice_ui(&ctx);
         self.note_ui(&ctx);
         // Card 271: an Undo asked while the last change was still out runs now it's done.
         if self.undo.due() {
@@ -2477,13 +2522,14 @@ impl Home {
     #[cfg(target_arch = "wasm32")]
     fn switch_workspace_url(&mut self, ctx: &egui::Context, next: header::Workspace, push: bool) {
         use header::Workspace;
-        appurl::write(next.slug(), push);
+        // Photos without a reachable library cannot open: write no address for a page not shown.
         let root = if next == Workspace::Photos {
             let Some(root) = self.photos_root() else { return };
             Some(root.to_string())
         } else {
             None
         };
+        appurl::write(next.slug(), push);
         self.search.clear();
         self.photos.set_on(&self.store, root.is_some());
         if let Some(root) = root {
@@ -2508,37 +2554,36 @@ impl Home {
         {
             self.navigate(View::Mine(root));
         }
+        // Each app starts its own Back/Forward through folders: going back to the app before is the
+        // browser's entry (one per switch). Left over, index.html saw "not at the top" and pushed a
+        // second entry for the same switch, and its Back then went to a folder view of the old app.
+        self.back.clear();
+        self.forward.clear();
+        // Said at once, not next frame: index.html's 300 ms timer must not push a guard in between.
+        if let Some(w) = web_sys::window() {
+            let _ = js_sys::Reflect::set(&w, &"__ssAtTop".into(), &true.into());
+        }
         ctx.request_repaint();
     }
 
-    /// The app now showing (card 295).
-    #[cfg(target_arch = "wasm32")]
-    fn current_workspace(&self) -> header::Workspace {
-        use header::Workspace;
-        if self.kanban.is_some() {
-            Workspace::Kanban
-        } else if self.notes.is_some() {
-            Workspace::Notes
-        } else if self.photos.on {
-            Workspace::Photos
-        } else if let Some(View::Kind(kind)) = self.view {
-            Workspace::of_kind(kind).unwrap_or(Workspace::Drive)
-        } else {
-            Workspace::Drive
-        }
-    }
-
-    /// Back/Forward: show the app the address now names (card 295).
+    /// Back/Forward: show the app the address now names (card 295). Compared with the app whose
+    /// address was written last, not with the page's view: a folder opened inside an app is still
+    /// that app, and Back through its folders (index.html's guard) must not switch app.
     #[cfg(target_arch = "wasm32")]
     fn follow_app_history(&mut self, ctx: &egui::Context) {
         if !appurl::take_popped() || self.view.is_none() {
             return;
         }
-        let slug = appurl::app_for_query(&appurl::current_search()).unwrap_or_else(|| "drive".into());
-        if let Some(next) = header::Workspace::of_slug(&slug)
-            && next != self.current_workspace()
-        {
+        let shown = appurl::shown();
+        let Some(slug) = appurl::app_after_pop(&shown, &appurl::current_search()) else { return };
+        if let Some(next) = header::Workspace::of_slug(&slug) {
             self.switch_workspace_url(ctx, next, false);
+        }
+        // The app could not open (Photos with its library unavailable): the address goes back to the
+        // app still on screen, so it never names a page that is not shown.
+        if appurl::shown() != slug {
+            let on_screen = if shown.is_empty() { "drive" } else { shown.as_str() };
+            appurl::write(on_screen, false);
         }
     }
 

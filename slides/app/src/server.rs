@@ -136,7 +136,15 @@ struct State {
     view_only: bool,
     /// Card 177 B4: the folder is being moved (read-only, band shown); asked again every 10 s only meanwhile.
     moving: bool,
-    moving_asked: f64,
+    /// Card 303: the role is asked again every 10 s while the tab is shown, and at once when a
+    /// save is refused, so a demotion or removal turns the open presentation read-only.
+    watch: starbase_design::role_watch::RoleWatch,
+    /// Inside a shared drive, why it is read-only ("You are a Viewer in Team").
+    view_reason: Option<String>,
+    /// Typing on screen the server never kept (the role changed first): said until the page is
+    /// left; `lost_checked`: looked for once, when it turned read-only.
+    lost: Option<String>,
+    lost_checked: bool,
     /// The server says this person may only comment (or view): Share is greyed for them.
     cannot_change: bool,
     /// Files read from the server, waiting to open in the app on the next frame.
@@ -221,13 +229,39 @@ impl Link {
     fn ask_role(&self, id: &str) {
         let link = self.clone();
         let url = api(&format!("api/files/{id}/sharing"));
+        link.state.borrow_mut().watch.begin();
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
+            let got = fetch("GET", &url, None, None).await;
+            let ok = matches!(got, Ok((200 | 403 | 404, ..)));
+            link.state.borrow_mut().watch.answered(now(), ok);
+            // Card 303: taken away from this presentation while it is open: read-only, and said so.
+            // The view_only read is its own statement: a borrow inside an `if let` chain lives
+            // through the block, and the borrow_mut below would panic (frozen app).
+            let was_view_only = link.state.borrow().view_only;
+            if let Ok((code @ (403 | 404), _, body)) = &got
+                && !was_view_only
+            {
+                link.state.borrow_mut().view_only = true;
+                link.fail(&format!("You can't open this presentation any more ({})", reason(*code, body)));
+                link.ctx.request_repaint();
+            }
+            if let Ok((200, _, body)) = got {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let you = v["you"].as_str().unwrap_or("view");
                 link.state.borrow_mut().moving = v["moving"].as_bool().unwrap_or(false);
-                if !starbase_design::Role::or_viewer(Some(you)).can_edit() {
+                let was = link.state.borrow().view_only;
+                if !was && !starbase_design::Role::or_viewer(Some(you)).can_edit() {
                     link.state.borrow_mut().view_only = true;
+                    // In a shared drive, say which one, as Docs and Sheets do (a failed read keeps
+                    // plain "View only").
+                    if starbase_design::drive_reason::drive_id(&v).is_some() {
+                        let drives = match fetch("GET", &api("api/drives"), None, None).await {
+                            Ok((200, _, b)) => serde_json::from_slice::<serde_json::Value>(&b).ok(),
+                            _ => None,
+                        };
+                        let text = starbase_design::drive_reason::reason(&v, drives.as_ref());
+                        link.state.borrow_mut().view_reason = starbase_design::drive_reason::why_line(&text);
+                    }
                 }
                 link.state.borrow_mut().cannot_change = !starbase_design::share_rule::can_share(you);
                 link.ctx.request_repaint();
@@ -340,6 +374,29 @@ impl Link {
         self.state.borrow().id.clone()
     }
 
+    /// Card 310: the folder icon follows the open file (the shared driver sends its own calls on
+    /// the web); a move the server made comes back here, so the next save is a PUT to the same id
+    /// with the new version, never a copy.
+    pub fn place_sync(&self, _ctx: &egui::Context, app: &str) {
+        use starbase_design::ui::place_move as pm;
+        let (file, me) = {
+            let s = self.state.borrow();
+            let me = s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+            (s.id.clone().map(|id| (id, s.name.clone(), s.folder.clone())), me)
+        };
+        pm::sync(app, &me, file.as_ref().map(|(i, n, f)| (i.as_str(), n.as_str(), f.as_str())));
+        if let Some(m) = pm::take_moved() {
+            let mut s = self.state.borrow_mut();
+            s.folder = m.folder;
+            if !m.name.is_empty() {
+                s.name = m.name;
+            }
+            if let Some(v) = m.version.filter(|v| !v.is_empty()) {
+                s.version = v;
+            }
+        }
+    }
+
     /// Every frame, before DeckCraft's: open what the server sent, sign comments with the
     /// signed-in person's name, show news.
     pub fn before(&self, app: &mut SlideApp) {
@@ -383,18 +440,20 @@ impl Link {
     /// left alone for a moment, and failed saves tried again.
     pub fn tick(&self, app: &mut SlideApp, ctx: &egui::Context) {
         let t = now();
+        // Card 177 B4 (a folder move) and card 303 (a role change): the role is asked again every
+        // 10 s while the tab is shown, and at once after a refused save.
         let ask = {
             let mut s = self.state.borrow_mut();
-            let ask = s.moving && t - s.moving_asked >= 10_000.0;
-            if ask {
-                s.moving_asked = t;
-            }
-            if s.moving {
-                ctx.request_repaint_after(std::time::Duration::from_secs(10));
+            let hidden = web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden());
+            let ask = s.id.is_some() && s.watch.due(t, hidden);
+            if let Some(ms) = s.watch.wait(t) {
+                ctx.request_repaint_after(std::time::Duration::from_millis(ms as u64 + 50));
             }
             ask
         };
-        if ask && let Some(id) = self.state.borrow().id.clone() {
+        // `self.id()`, not `self.state.borrow()` in the chain: that borrow would last through the
+        // block, and ask_role's borrow_mut would panic and freeze the app 10 s after opening.
+        if ask && let Some(id) = self.id() {
             self.ask_role(&id);
         }
         let again = {
@@ -414,6 +473,13 @@ impl Link {
         let dirty = app.session.documents().iter().any(|d| d.is_dirty());
         {
             let mut s = self.state.borrow_mut();
+            // Card 303: turned read-only with typing on screen the server never kept: said once.
+            if s.view_only && !s.lost_checked {
+                s.lost_checked = true;
+                if dirty || matches!(s.saved, Saved::Failed(_)) {
+                    s.lost = Some(starbase_design::role_watch::NOT_SAVED.to_string());
+                }
+            }
             s.dirty = dirty && !s.view_only;
         }
         self.maybe_thumb(app, ctx, t);
@@ -523,8 +589,12 @@ impl Link {
                 }
             }
             Ok((401, ..)) => "Not saved: you're signed out. Sign in on the home screen in another tab".to_string(),
+            // Card 303: the role may have changed: it is asked at once, and a demotion or removal
+            // turns the presentation read-only.
             Ok((403, _, body)) => {
                 self.fail(&format!("Not saved ({}).", reason(403, &body)));
+                self.state.borrow_mut().watch.now();
+                self.ctx.request_repaint();
                 return Ok(());
             }
             Ok((code, _, body)) => format!("Not saved ({})", reason(code, &body)),
@@ -567,6 +637,9 @@ impl Link {
 }
 
 impl crate::shell::Drive for Link {
+    fn follow_place(&self, ctx: &egui::Context) {
+        self.place_sync(ctx, "slides");
+    }
     fn file_id(&self) -> Option<String> {
         self.id()
     }
@@ -629,6 +702,9 @@ impl crate::shell::Drive for Link {
 
     fn notice(&self) -> Option<String> {
         let s = self.state.borrow();
+        if let Some(lost) = &s.lost {
+            return Some(lost.clone());
+        }
         s.notice.as_ref().filter(|(_, at)| now() - at < NOTICE_MS).map(|(m, _)| m.clone())
     }
 
@@ -640,6 +716,10 @@ impl crate::shell::Drive for Link {
 
     fn moving(&self) -> bool {
         self.state.borrow().moving
+    }
+
+    fn view_reason(&self) -> Option<String> {
+        self.state.borrow().view_reason.clone()
     }
 
     fn can_change(&self) -> bool {
@@ -819,6 +899,8 @@ pub(crate) async fn fetch(method: &str, url: &str, if_match: Option<&str>, body:
 /// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
 /// provider's sign-out page or the sign-in form (card 155).
 pub(crate) fn sign_out() {
+    // This browser's copy of the account's settings goes first (card 142): a shared computer.
+    starbase_design::settings_sync::forget();
     wasm_bindgen_futures::spawn_local(async {
         let url = match fetch("POST", &api("api/logout"), None, None).await {
             Ok((_, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string)),

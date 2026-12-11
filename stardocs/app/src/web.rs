@@ -364,6 +364,10 @@ impl eframe::App for WebShell {
     /// then writes changed preferences to browser storage immediately, because a reload or closed
     /// tab never runs the exit path.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Settings that follow the account (card 142): send due saves, catch up on focus.
+        starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
+        // The colour scheme follows the account: a change refreshes the shared dark flag.
+        let _ = starbase_design::scheme::follow_account();
         let msgs = std::mem::take(&mut *self.messages.borrow_mut());
         for msg in msgs {
             self.app.status(msg);

@@ -28,11 +28,20 @@ mod compress;
 mod contentsearch;
 mod devices;
 mod docx_comments;
+mod drive_activity;
+#[cfg(test)]
+mod drive_activity_tests;
+#[cfg(test)]
+mod drive_comment_role_tests;
 mod drives;
 #[cfg(test)]
 mod drives_bin_tests;
 #[cfg(test)]
 mod drives_moves_tests;
+#[cfg(test)]
+mod drives_preview_tests;
+#[cfg(test)]
+mod drives_recent_tests;
 #[cfg(test)]
 mod drives_sweep_tests;
 #[cfg(test)]
@@ -47,6 +56,8 @@ mod kanbanbin;
 mod linkpreview;
 mod listcache;
 mod live;
+#[cfg(test)]
+mod live_drives_tests;
 mod log;
 mod members;
 mod mounts;
@@ -346,9 +357,9 @@ fn rewalk_in_background(app: Shared) {
         }
         loop {
             std::thread::sleep(std::time::Duration::from_secs(secs));
-            let (files, folders) = app.store.walk();
+            let (files, folders, complete) = app.store.walk_checked();
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            match app.store.rewalk_merge(&files, &folders) {
+            match app.store.rewalk_merge(&files, &folders, complete) {
                 Ok(true) => listcache::changed(),
                 Ok(false) => {}
                 Err(e) => eprintln!("background walk: {e}"),
@@ -690,7 +701,7 @@ async fn accounts(
             let only = app.oidc.as_ref().is_some_and(|o| o.cfg.only);
             let signup = on && !setup && s.on && !only;
             send_json(
-                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "sso": sso }),
+                &json!({ "location": app.location, "auth": on, "signed_in": !on || me.is_some(), "setup": setup, "signup": signup, "signup_code": signup && !s.code.is_empty(), "user": me.as_ref().map(|u| u.json()), "two_step": me.as_ref().is_some_and(|u| twostep::is_on(&app.store, &u.username)), "appearance": me.as_ref().and_then(|u| spaces::appearance(&app.store, u)), "settings": me.as_ref().and_then(|u| spaces::settings(&app.store, u).ok()), "sso": sso }),
                 200,
             )
         }
@@ -991,6 +1002,39 @@ async fn accounts(
         }
         (["oidc", ..], _) => sso(app, &path, m, q, headers, &json, ask).await,
         (["devices", ..], _) => device_api(app, &path, m, q, headers, &json, ask).await,
+        // Settings that follow the account (card 142 slice 1). Only the signed-in person's own:
+        // no route names anyone else, and the server owner has no way to read others'.
+        (["me", "settings"], "GET") => {
+            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
+            match blocking(app, move |app| spaces::settings(&app.store, &me)).await {
+                Some(Ok(all)) => send_json(&json!({ "settings": all, "now": spaces::now_millis() }), 200),
+                Some(Err(why)) => error(503, why.message()),
+                None => error(500, "server error"),
+            }
+        }
+        (["me", "settings"], "POST") => {
+            let Some(me) = me else { return Some(please_sign_in(app, headers)) };
+            if body.len() > starbase_design::settings::MAX_POST_BYTES {
+                return Some(error(413, "Too many settings in one save."));
+            }
+            // The one place that stops a tab left open from saving one person's choices into
+            // another person's account: a save stamped for someone else writes nothing.
+            if let Some(owner) = json.get("for").and_then(Value::as_str)
+                && owner != me.username
+            {
+                return Some(error(409, "signed in as someone else"));
+            }
+            let Some(changes) = json.get("changes").cloned() else {
+                return Some(error(400, "Send {\"changes\": {\"name\": {\"v\": value}}}."));
+            };
+            let now = spaces::now_millis();
+            match blocking(app, move |app| spaces::change_settings(&app.store, &me, &changes, now)).await {
+                Some(Ok(all)) => send_json(&json!({ "settings": all, "now": now }), 200),
+                Some(Err(why @ spaces::SettingsError::Refused(_))) => error(400, why.message()),
+                Some(Err(why)) => error(503, why.message()),
+                None => error(500, "server error"),
+            }
+        }
         (["me", "appearance"], "POST") => {
             let Some(me) = me else { return Some(please_sign_in(app, headers)) };
             let word = json.get("scheme").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1703,6 +1747,12 @@ async fn gate(
                         }
                         _ => {}
                     }
+                }
+                // Card 303 8b: the server owner holds Owner on an id the index does not list for
+                // them (a drive they are not in, or no file at all). Refuse it like a missing
+                // file, so they cannot share, mark or read members' files or learn that one exists.
+                if path.is_empty() && role > Role::None {
+                    return Err(error(404, "no such file"));
                 }
                 match (sub, m.as_str()) {
                     ([], "GET") => {
@@ -3217,10 +3267,17 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
             (Some(u), true) => u.username.clone(),
             _ => String::new(),
         };
-        let (m, p, body) = (m.clone(), p.clone(), body.clone());
-        return blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &body))
+        let changes = m != "GET";
+        let (m, p, q, body) = (m.clone(), p.clone(), q.clone(), body.clone());
+        let resp = blocking(&app, move |a| drives::route(&a.store, &who, &m, &p, &q, &body))
             .await
             .unwrap_or_else(|| error(500, "Something went wrong. Please try again."));
+        // Card 303 8a (G1): members changed, someone left or the drive went: open live files check
+        // at once who may still edit (a demoted Editor gets the view-only file, a removed one goes).
+        if changes && resp.status().is_success() {
+            app.rooms.recheck_access();
+        }
+        return resp;
     }
     // A second grammar pass by LanguageTool, when one is set up (grammar.rs).
     if let Some(resp) = grammar::route(&m, &p, app.auth, me.as_ref(), ask.ip, &body).await {
@@ -4014,6 +4071,64 @@ mod tests {
         let ann2 = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
         assert_eq!(send(&app, &ip, "GET", "/api/info", &ann2, &[], vec![]).await.json["appearance"], "dark");
         assert_eq!(send(&app, &ip, "GET", "/api/info", &bob, &[], vec![]).await.json["appearance"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn settings_follow_the_account_and_only_the_persons_own() {
+        let (app, ip, boss) = owned().await;
+        for (u, pw) in [("ann", "annpassword"), ("bob", "bobpassword")] {
+            assert_eq!(post(&app, &ip, "/api/users", &boss, json!({"username": u, "name": u, "password": pw})).await.status, 200);
+        }
+        let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        let bob = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "bob", "password": "bobpassword"})).await);
+        let get = |c: String| {
+            let (app, ip) = (app.clone(), ip.clone());
+            async move { send(&app, &ip, "GET", "/api/me/settings", &c, &[], vec![]).await }
+        };
+        assert_eq!(get(ann.clone()).await.json["settings"], json!({}), "nothing chosen yet");
+        let r = post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"drive.view": {"v": "grid"}, "compact": {"v": true}}})).await;
+        assert_eq!(r.status, 200, "{:?}", r.json);
+        assert_eq!(r.json["settings"]["drive.view"]["v"], "grid");
+        // A second browser for Ann sees them, at once and in /api/info for the first paint.
+        let ann2 = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword"})).await);
+        assert_eq!(get(ann2.clone()).await.json["settings"]["compact"]["v"], true);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann2, &[], vec![]).await.json["settings"]["drive.view"]["v"], "grid");
+        // Nobody else does: not Bob, and not the server owner (no route names another person).
+        assert_eq!(get(bob.clone()).await.json["settings"], json!({}));
+        assert_eq!(get(boss.clone()).await.json["settings"], json!({}));
+        let r = post(&app, &ip, "/api/me/settings?username=ann", &bob, json!({"username": "ann", "changes": {"compact": {"v": false}}})).await;
+        assert_eq!(r.status, 200);
+        assert_eq!(get(ann.clone()).await.json["settings"]["compact"]["v"], true, "Bob's save must not reach Ann's settings");
+        assert_eq!(get(bob.clone()).await.json["settings"]["compact"]["v"], false);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &bob, &[], vec![]).await.json["settings"]["drive.view"], Value::Null);
+        // A save stamped for someone else (a tab left open across a sign-out) writes nothing.
+        let r = post(&app, &ip, "/api/me/settings", &bob, json!({"for": "ann", "changes": {"compact": {"v": true}}})).await;
+        assert_eq!(r.status, 409, "{:?}", r.json);
+        assert_eq!(r.json["error"], "signed in as someone else");
+        assert_eq!(get(bob.clone()).await.json["settings"]["compact"]["v"], false, "Bob's settings untouched");
+        assert_eq!(post(&app, &ip, "/api/me/settings", &bob, json!({"for": "bob", "changes": {"compact": {"v": true}}})).await.status, 200);
+        assert_eq!(get(bob.clone()).await.json["settings"]["compact"]["v"], true);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &bob, json!({"for": "bob", "changes": {"compact": {"v": false}}})).await.status, 200);
+        // Signed out, refused names and values, and too much at once.
+        assert_eq!(get(String::new()).await.status / 100, 4, "signed out refused");
+        assert_eq!(post(&app, &ip, "/api/me/settings", "", json!({"changes": {"compact": {"v": true}}})).await.status / 100, 4);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"bank": {"v": "x"}}})).await.status, 400);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"scheme": {"v": "purple"}}})).await.status, 400);
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"scheme": "dark"})).await.status, 400, "no changes object");
+        let big = json!({"changes": {"author_name": {"v": "x".repeat(9000)}}});
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, big).await.status, 413);
+        // The colour scheme route saves the same setting.
+        assert_eq!(post(&app, &ip, "/api/me/appearance", &ann, json!({"scheme": "dark"})).await.status, 200);
+        assert_eq!(get(ann.clone()).await.json["settings"]["scheme"]["v"], "dark");
+        // A damaged settings area: GET says so (never an empty answer) and a save is refused.
+        let path = app.store.meta().join("people").join("ann.json");
+        let mut p: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        p["settings"] = json!("junk");
+        std::fs::write(&path, p.to_string()).unwrap();
+        assert_eq!(get(ann.clone()).await.status, 503);
+        assert_eq!(send(&app, &ip, "GET", "/api/info", &ann, &[], vec![]).await.json["settings"], Value::Null, "unknown, not empty");
+        assert_eq!(post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"compact": {"v": true}}})).await.status, 503);
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap()["settings"], "junk", "left untouched");
     }
 
     #[tokio::test]

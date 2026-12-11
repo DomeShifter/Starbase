@@ -85,6 +85,7 @@ impl Home {
         if self.renaming.is_some()
             || ctx.memory(|m| m.focused()).is_some()
             || self.pending_move.is_some()
+            || self.drive_move.as_ref().is_some_and(|d| d.ready())
             || self.move_to.is_some()
             || self.details.is_some()
         {

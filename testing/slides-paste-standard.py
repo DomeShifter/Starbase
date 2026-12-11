@@ -76,7 +76,7 @@ def right_click_paste(s):
 
 def run(br, testn, out):
     with Session(br, testn=testn, outdir=out) as s:
-        s.base = f"http://192.168.178.100:{3100 + testn}"  # plain http: the prompt is for it
+        s.base = os.environ.get("SBK_BASE") or sys.exit("SBK_BASE is not set: run through starbase-browser-kit")  # plain http: the prompt is for it
         s.sign_in("ada")
         s.open("slides")
         if br == "chromium":

@@ -82,6 +82,18 @@ pub trait Store {
     fn saved_text(&self) -> &'static str {
         Link::SAVED
     }
+    /// Card 310: a file on a Starbase server (id, name, folder) for the folder icon; `None` for a
+    /// file on this computer.
+    fn server_place(&self) -> Option<(String, String, String)> {
+        None
+    }
+    /// Card 310: one plain call to the connected server (the folder icon's place, list and move).
+    fn server_call(&self, _method: &str, _path: &str) -> Option<starbase_design::ui::place_move::Answer> {
+        None
+    }
+    /// Card 310: the server moved the file: its new folder, name and version, so the next save is a
+    /// plain save of the same file (never a copy).
+    fn moved(&mut self, _m: &starbase_design::ui::place_move::Moved) {}
 }
 
 /// Where File › Make a copy put the copy.
@@ -425,6 +437,11 @@ impl Link {
         }
     }
 
+    /// No shared drive in local mode, so no reason to give.
+    pub fn view_reason(&self) -> Option<String> {
+        None
+    }
+
     /// Never view-only in local mode (a read-only file fails to save, and says so).
     pub fn view_only(&self) -> bool {
         false
@@ -560,6 +577,29 @@ impl Link {
     /// Where the file is, once it exists.
     pub fn location(&self) -> Option<PathBuf> {
         self.state.borrow().store.location()
+    }
+
+    /// Card 310: the folder icon follows the open file: a server file's place (with its calls
+    /// sent through the connected server), or a computer file's folder.
+    pub fn place_sync(&self, ctx: &egui::Context, app: &str) {
+        use starbase_design::ui::place_move as pm;
+        let place = self.state.borrow().store.server_place();
+        match place {
+            Some((id, name, folder)) => {
+                pm::sync(app, "", Some((&id, &name, &folder)));
+                pm::pump_with(ctx, &|m, p| self.state.borrow().store.server_call(m, p).unwrap_or_else(|| Err("not connected".into())));
+            }
+            None => match self.location() {
+                Some(path) => pm::sync_local(Some(&path)),
+                None => {
+                    pm::sync_local(None);
+                    pm::sync(app, "", None);
+                }
+            },
+        }
+        if let Some(m) = pm::take_moved() {
+            self.state.borrow_mut().store.moved(&m);
+        }
     }
 
     pub fn name(&self) -> String {

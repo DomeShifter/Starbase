@@ -13,6 +13,9 @@ use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
+/// The link on every non-best tile (the browser check reads it from the test state).
+pub(in crate::home) const BEST_LINK: &str = "Make this the best copy";
+
 /// One picture in a look-alike group.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct LPic {
@@ -29,6 +32,228 @@ pub(in crate::home) struct LPic {
     pub folder: String,
     pub w: u64,
     pub h: u64,
+    /// Card 319: what the server decided for this version (ticked, best) and its own words.
+    pub server_ticked: bool,
+    pub server_best: bool,
+    /// `version.bucket` (keep | bin | stay), `version.why.key` and `version.stay` as sent.
+    pub bucket: String,
+    pub why: String,
+    /// `version.why.checks` (the checks the best copy won) and `version.why.args` (e.g. both
+    /// picture sizes) for the Why kept / Why binned sentences; `version.kind` and its `change`.
+    pub why_checks: Vec<u64>,
+    pub why_args: Json,
+    pub kind: String,
+    pub change: Option<String>,
+    /// The checks this version lost at (`cells[].outcome == "lost"`): those facts show in amber.
+    pub lost_checks: Vec<u64>,
+    pub stay: Option<String>,
+    /// Every file of this version the server counted (`version.files_total`) and the first 200.
+    pub files_total: u64,
+    pub files: Vec<LFile>,
+}
+
+/// One file of a version (`version.files[]`): the stacks and the where-list read these (2b).
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)] // id, size and bucket: read by the where-list dialog (slice 2b-b2)
+pub(in crate::home) struct LFile {
+    pub id: String,
+    pub name: String,
+    pub folder: String,
+    pub size: u64,
+    pub bucket: String,
+}
+
+/// Card 319: the server's own tally for a group, `None` from a server that does not send it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(in crate::home) struct Counts {
+    pub versions: u64,
+    pub files: u64,
+    pub keep: u64,
+    pub bin: u64,
+    pub stay: u64,
+    pub folders: u64,
+    /// `lost_counts`, the biggest first (same count: by key).
+    pub lost: Vec<(String, u64)>,
+    /// `kind_id`: moment | edited | copies.
+    pub kind: String,
+}
+
+/// The losing side's reason words (design v2 B5), one phrase per server key.
+pub(in crate::home) fn lost_words(key: &str) -> &'static str {
+    match key {
+        "lost.not_yours" => "Not yours",
+        "lost.smaller_picture" => "Smaller picture",
+        "lost.lower_quality" => "Lower-quality save",
+        "lost.not_camera_original" => "Not the camera original",
+        "lost.no_people_tags" => "No people tags",
+        "lost.no_place" => "No place",
+        "lost.no_camera_notes" => "No camera notes",
+        "lost.unsorted_folder" => "In an unsorted folder",
+        "lost.smaller_file" => "Smaller file",
+        "lost.newer_file" => "Newer file",
+        "lost.no_difference" => "No difference",
+        "close_call" => "Close call",
+        _ => "Other reason",
+    }
+}
+
+/// "1 file" / "5 files".
+pub(in crate::home) fn files_word(n: u64) -> String {
+    format!("{} {}", starbase_design::ui::thousands(n), if n == 1 { "file" } else { "files" })
+}
+
+/// Card 319: may this version be binned by Keep? Mine to bin (`can_bin`), never the page's best,
+/// and then the ONE rule the server's Keep check also uses (`starbase_design::lookalike_rule`,
+/// data reviews 2b-a1/2b-a2): never a stay copy; a moment photo once ticked (named in `chosen`);
+/// the server's best only after another copy was made the best. No bucket (an older server,
+/// Exact copies): ownership only. The tick box, the verdict, `bin_ids()` and the header tally all
+/// ask this.
+pub(in crate::home) fn binnable(p: &LPic) -> bool {
+    use starbase_design::lookalike_rule::{Copy, may_bin};
+    if p.best || !p.can_bin {
+        return false;
+    }
+    // Ticking a moment photo names it in `chosen`; the old best may go once it is not the best.
+    may_bin(Copy { bucket: &p.bucket, moment: p.kind == "moment", chosen: true, new_best: p.server_best }).is_ok()
+}
+
+/// The files Keep sends for one ticked version: the picture and my own exact copies of it. The
+/// one list `bin_ids()`, the tile's "Bin · N" and its tick count (data review r1 M1).
+pub(in crate::home) fn version_bin_ids(p: &LPic) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned())
+}
+
+/// How many files Keep bins for this version when it is ticked.
+pub(in crate::home) fn bin_files(p: &LPic) -> u64 {
+    version_bin_ids(p).count() as u64
+}
+
+/// Files of a binned version the server leaves (other people's or shared: lookalike_route.rs puts
+/// them in bucket stay, "theirs" / "shared").
+pub(in crate::home) fn stays_anyway(p: &LPic) -> u64 {
+    p.files_total.saturating_sub(bin_files(p))
+}
+
+/// Card 319 (design v2 C/D): the tile's verdict, from what will happen to its files NOW (the
+/// tick may differ from the server's). `None` when the server sent no bucket (an older server):
+/// the tile then shows no verdict rather than a guess. "Bin" counts only what Keep sends.
+pub(in crate::home) fn verdict(p: &LPic) -> Option<(&'static str, String)> {
+    if p.bucket.is_empty() {
+        return None;
+    }
+    let all = files_word(p.files_total.max(bin_files(p)));
+    Some(if p.best {
+        ("keep", format!("Keep · {all}"))
+    } else if binnable(p) && p.ticked {
+        ("bin", format!("Bin · {}", files_word(bin_files(p))))
+    } else if p.stay.is_some() || !binnable(p) {
+        ("stay", format!("Stays · {all}"))
+    } else {
+        ("keep", format!("Keep · {all}"))
+    })
+}
+
+/// The line under a "Bin" verdict for the files the server keeps anyway: "Stays · 1 file (not yours)".
+pub(in crate::home) fn stays_line(p: &LPic) -> Option<String> {
+    let n = stays_anyway(p);
+    (n > 0 && matches!(verdict(p), Some(("bin", _)))).then(|| format!("Stays · {} (not yours)", files_word(n)))
+}
+
+/// The dim line under the verdict: what this version is ("Same picture", "Saved again").
+pub(in crate::home) fn kind_line(p: &LPic, versions: usize) -> String {
+    match p.kind.as_str() {
+        _ if p.best => format!("Best of {versions} versions"),
+        "same_picture" => "Same picture".into(),
+        "saved_again" => "Saved again".into(),
+        "changed" => p.change.as_ref().map_or("Changed".into(), |c| format!("Changed: {c}")),
+        _ => String::new(),
+    }
+}
+
+fn won_words(check: u64) -> Option<&'static str> {
+    Some(match check {
+        1 => "it is your own copy",
+        2 => "it is the biggest picture",
+        3 => "it is the higher-quality save",
+        4 => "it is the file straight from the camera",
+        5 => "it has the people tags",
+        6 => "it has the place",
+        7 => "it keeps the camera notes",
+        8 => "it is in a sorted folder",
+        9 => "it is the bigger file",
+        10 => "it is the oldest file",
+        _ => return None,
+    })
+}
+
+fn lost_detail(p: &LPic) -> Option<String> {
+    let px = |v: &Json| Some(format!("{} × {}", v[0].as_u64()?, v[1].as_u64()?));
+    Some(match p.why.as_str() {
+        "lost.smaller_picture" => format!("It is {}; the best copy is {}.", px(&p.why_args["mine"])?, px(&p.why_args["best"])?),
+        "lost.lower_quality" => "It was saved again at a lower quality, so some detail is lost.".into(),
+        "lost.not_camera_original" => "Another program saved it again, so some quality may be lost.".into(),
+        "lost.no_people_tags" => "The best copy has the people tags.".into(),
+        "lost.no_place" => "The best copy has the place.".into(),
+        "lost.no_camera_notes" => "The best copy keeps the camera notes.".into(),
+        "lost.unsorted_folder" => "The best copy is in a sorted folder.".into(),
+        "lost.smaller_file" => "The best copy's file is bigger by 2% or more.".into(),
+        "lost.newer_file" => "The best copy was saved first.".into(),
+        "lost.not_yours" => "The best copy is your own.".into(),
+        "lost.no_difference" => "Nothing tells it apart from the best copy, which was found first.".into(),
+        _ => return None,
+    })
+}
+
+/// "Why kept: …" / "Why binned: …" / why it stays, as (label, sentence). Only while the tile is
+/// as the server decided it: after an untick it says so; anything the server did not explain
+/// (unknown key, missing sizes) shows the server's own reason line or nothing, never a guess.
+pub(in crate::home) fn why_sentence(p: &LPic) -> Option<(&'static str, String)> {
+    let (bucket, _) = verdict(p)?;
+    if p.best != p.server_best {
+        return None; // "Make this the best copy": the new words come with slice 2b-b2
+    }
+    if !p.best && p.ticked != p.server_ticked {
+        return (!p.ticked).then(|| ("Why kept:", "you unticked Bin this copy.".to_string()));
+    }
+    match bucket {
+        "keep" if p.why == "kept.no_difference" => Some(("Why kept:", "nothing tells the copies apart, so the one found first is kept.".into())),
+        "keep" => {
+            let w: Vec<&str> = p.why_checks.iter().filter_map(|c| won_words(*c)).collect();
+            let s = match w.as_slice() {
+                [] => return None,
+                [one] => (*one).to_string(),
+                [first @ .., last] => format!("{}, and {last}", first.join(", ")),
+            };
+            Some(("Why kept:", format!("{s}.")))
+        }
+        "bin" => {
+            let mut s = match lost_detail(p) {
+                Some(d) if p.why.starts_with("lost.") => format!("{}. {d}", lost_words(&p.why)),
+                _ if !p.reason.is_empty() => p.reason.clone(),
+                _ => return None,
+            };
+            if p.kind == "same_picture" {
+                s.push_str(" Same picture, only the details saved in the file differ. Nothing in the picture is lost.");
+            }
+            Some(("Why binned:", s))
+        }
+        _ => p.why_not.clone().map(|w| ("Why it stays:", w)),
+    }
+}
+
+/// "3 files in 3 folders", from the files the server listed; `None` for a single file, and the
+/// folders are left out when the server listed fewer files than it counted.
+pub(in crate::home) fn files_in_folders(p: &LPic) -> Option<String> {
+    if p.files_total < 2 {
+        return None;
+    }
+    let n = files_word(p.files_total);
+    if p.files.len() as u64 != p.files_total {
+        return Some(n);
+    }
+    let folders: std::collections::BTreeSet<&str> = p.files.iter().map(|f| f.folder.as_str()).collect();
+    let k = folders.len();
+    Some(format!("{n} in {k} {}", if k == 1 { "folder" } else { "folders" }))
 }
 
 #[derive(Clone, Debug, Default)]
@@ -43,9 +268,43 @@ pub(in crate::home) struct LGroup {
     pub preview_for: String,
     /// The person's own choices in Compare details: field -> the copy whose value goes in.
     pub choose: std::collections::BTreeMap<String, String>,
+    /// Card 319: the server's tally and the stamp Keep must send back (`lookalike: {key, stamp}`).
+    pub counts: Option<Counts>,
+    pub stamp: String,
 }
 
 impl LGroup {
+    /// Nothing changed since the server's answer: its own tally still holds.
+    pub fn as_sent(&self) -> bool {
+        self.pics.iter().all(|p| p.ticked == p.server_ticked && p.best == p.server_best)
+    }
+    /// Keep + Bin + Stay (files): the server's numbers while nothing changed; after a tick or
+    /// "Make this the best copy" the same buckets worked out here. `None` without server counts.
+    pub fn tally(&self) -> Option<(u64, u64, u64)> {
+        let c = self.counts.as_ref()?;
+        // Bin is always what Keep will send (the ticked files), so the header, the Keep button and
+        // the request can never disagree; only Stay may come from the server's answer.
+        let bin = self.bin_ids().len() as u64;
+        if self.as_sent() {
+            return Some((c.files.saturating_sub(bin + c.stay), bin, c.stay));
+        }
+        let stay: u64 = self
+            .pics
+            .iter()
+            .filter(|p| !p.best)
+            .map(|p| {
+                if p.ticked && binnable(p) {
+                    // A ticked version's files I may not bin stay (theirs or shared).
+                    stays_anyway(p)
+                } else if p.stay.is_some() || !binnable(p) {
+                    p.files_total
+                } else {
+                    0
+                }
+            })
+            .sum();
+        Some((c.files.saturating_sub(bin + stay), bin, stay))
+    }
     /// An Exact copies group in the same shape: the first copy is kept, every other copy I may
     /// bin is ticked (card 288: both tabs use the Keep details screens in keepui.rs).
     pub fn from_exact(g: &super::dups::Group) -> LGroup {
@@ -79,15 +338,19 @@ impl LGroup {
     pub fn keep_body(&self, etag: &str) -> Option<Json> {
         let keep = self.best_id()?;
         let bins = self.bin_ids();
+        // Card 319: a look-alike Keep always carries the page's stamp, so the server bins only what
+        // this page showed (else 409, nothing binned); never a look-alike Keep without one.
+        let look = self.kind != "exact";
+        if look && self.stamp.is_empty() {
+            return None;
+        }
         let mut body = (!bins.is_empty()).then(|| kd::keep_body(&keep, &bins, etag, &self.choose))?;
+        if look {
+            body["lookalike"] = serde_json::json!({"key": self.key, "stamp": self.stamp});
+        }
         // Ticked by the person although the server left it (e.g. taken a moment apart, card 320):
         // the server bins such a picture only when it is named here.
-        let chosen: Vec<String> = self
-            .pics
-            .iter()
-            .filter(|p| p.ticked && !p.best && p.can_bin && p.why_not.is_some())
-            .flat_map(|p| std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()))
-            .collect();
+        let chosen: Vec<String> = self.pics.iter().filter(|p| p.ticked && binnable(p) && p.why_not.is_some()).flat_map(version_bin_ids).collect();
         if !chosen.is_empty() {
             body["chosen"] = serde_json::json!(chosen);
         }
@@ -95,11 +358,37 @@ impl LGroup {
     }
     /// Files "Keep best, bin N" moves to the bin: ticked pictures and their exact copies.
     pub fn bin_ids(&self) -> Vec<String> {
-        self.pics
-            .iter()
-            .filter(|p| p.ticked && !p.best && p.can_bin)
-            .flat_map(|p| std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()))
-            .collect()
+        self.pics.iter().filter(|p| p.ticked && binnable(p)).flat_map(version_bin_ids).collect()
+    }
+    /// Which versions get a tile: the first `fit` (one row), always with the best copy; all of
+    /// them when `all`. Indexes into `pics`, in order. Only the tiles change: Keep, the header
+    /// and `tally` still read every version.
+    pub fn shown(&self, fit: usize, all: bool) -> Vec<usize> {
+        let n = self.pics.len();
+        if all || n <= fit.max(1) {
+            return (0..n).collect();
+        }
+        let mut v: Vec<usize> = (0..fit.max(1)).collect();
+        if let Some(b) = self.pics.iter().position(|p| p.best).filter(|b| !v.contains(b)) {
+            *v.last_mut().expect("fit >= 1") = b;
+        }
+        v
+    }
+    /// "Showing 3 of 30 versions · the other 27: Smaller picture · 23, ..." for the versions
+    /// with no tile; the reasons are theirs (`why`), the biggest first. `None` when all show.
+    pub fn others_line(&self, shown: &[usize]) -> Option<String> {
+        let rest: Vec<&LPic> = self.pics.iter().enumerate().filter(|(i, _)| !shown.contains(i)).map(|(_, p)| p).collect();
+        if rest.is_empty() {
+            return None;
+        }
+        let mut by: std::collections::BTreeMap<&'static str, u64> = Default::default();
+        for p in &rest {
+            *by.entry(lost_words(&p.why)).or_default() += 1;
+        }
+        let mut by: Vec<(&str, u64)> = by.into_iter().collect();
+        by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let list: Vec<String> = by.iter().map(|(w, n)| format!("{w} · {n}")).collect();
+        Some(format!("Showing {} of {} versions · the other {}: {}", shown.len(), self.pics.len(), rest.len(), list.join(", ")))
     }
     /// The group chip: "frees X", or why not when no copy may be binned (card 288).
     pub fn free_chip(&self) -> String {
@@ -111,7 +400,7 @@ impl LGroup {
         }
     }
     pub fn free(&self) -> u64 {
-        self.pics.iter().filter(|p| p.ticked && !p.best && p.can_bin).map(|p| p.all_size).sum()
+        self.pics.iter().filter(|p| p.ticked && binnable(p)).map(|p| p.all_size).sum()
     }
     /// "Make best copy": the badge moves; the old best copy is ticked if it may be binned.
     pub fn make_best(&mut self, i: usize) {
@@ -124,7 +413,7 @@ impl LGroup {
                 p.ticked = false;
             } else if p.best {
                 p.best = false;
-                p.ticked = p.can_bin && p.why_not.is_none();
+                p.ticked = binnable(p) && p.why_not.is_none();
             }
         }
     }
@@ -153,6 +442,11 @@ pub(in crate::home) struct Looks {
     pub kept: Option<(String, Option<Json>, f64)>,
     /// Compare details was opened from the Exact copies tab (its groups are `Dups::exact`).
     pub compare_exact: bool,
+    /// Groups (by key) whose "Show all N versions" was clicked (card 319 scene E).
+    pub all_shown: std::collections::BTreeSet<String>,
+    /// The words last painted per group (browser test state only): "show:G" button, "others:G" line, "shown:G" tile count.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub painted: std::collections::BTreeMap<String, String>,
 }
 
 fn parse(g: &Json) -> LGroup {
@@ -165,6 +459,8 @@ fn parse(g: &Json) -> LGroup {
         preview: None,
         preview_for: String::new(),
         choose: Default::default(),
+        counts: parse_counts(g),
+        stamp: g["stamp"].as_str().unwrap_or("").into(),
         pics: pics
             .into_iter()
             .zip(raw)
@@ -180,9 +476,58 @@ fn parse(g: &Json) -> LGroup {
                 folder: j["where"].as_str().unwrap_or("").into(),
                 w: j["pixels"][0].as_u64().unwrap_or(0),
                 h: j["pixels"][1].as_u64().unwrap_or(0),
+                server_ticked: j["ticked"].as_bool().unwrap_or(false),
+                server_best: j["best"].as_bool().unwrap_or(false),
+                bucket: j["version"]["bucket"].as_str().unwrap_or("").into(),
+                why: j["version"]["why"]["key"].as_str().unwrap_or("").into(),
+                why_checks: j["version"]["why"]["checks"].as_array().into_iter().flatten().filter_map(Json::as_u64).collect(),
+                why_args: j["version"]["why"]["args"].clone(),
+                kind: j["version"]["kind"].as_str().unwrap_or("").into(),
+                change: j["version"]["change"].as_str().map(str::to_string),
+                lost_checks: j["version"]["cells"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter(|c| c["outcome"] == "lost")
+                    .filter_map(|c| c["check"].as_u64())
+                    .collect(),
+                stay: j["version"]["stay"].as_str().map(str::to_string),
+                files_total: j["version"]["files_total"].as_u64().unwrap_or(1),
+                files: j["version"]["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|f| LFile {
+                        id: f["id"].as_str().unwrap_or("").into(),
+                        name: f["name"].as_str().unwrap_or("").into(),
+                        folder: f["folder"].as_str().unwrap_or("").into(),
+                        size: f["size"].as_u64().unwrap_or(0),
+                        bucket: f["bucket"].as_str().unwrap_or("").into(),
+                    })
+                    .collect(),
             })
             .collect(),
     }
+}
+
+/// The group's tally, only when the server sent all of it and it adds up (else `None`: the
+/// header then shows no tally rather than a guess).
+fn parse_counts(g: &Json) -> Option<Counts> {
+    let n = |k: &str| g[k].as_u64();
+    let mut lost: Vec<(String, u64)> =
+        g["lost_counts"].as_object()?.iter().filter_map(|(k, v)| Some((k.clone(), v.as_u64()?))).filter(|(_, v)| *v > 0).collect();
+    lost.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let c = Counts {
+        versions: n("versions_n")?,
+        files: n("files_n")?,
+        keep: n("keep_n")?,
+        bin: n("bin_n")?,
+        stay: n("stay_n")?,
+        folders: n("folders_n").unwrap_or(0),
+        lost,
+        kind: g["kind_id"].as_str().unwrap_or("").into(),
+    };
+    (c.keep + c.bin + c.stay == c.files).then_some(c)
 }
 
 impl Looks {
@@ -259,12 +604,17 @@ impl Looks {
     #[cfg(target_arch = "wasm32")]
     pub fn test_state(&self) -> Json {
         let g = |g: &LGroup| {
-            json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(),
+            // The tile's painted words (verdict line, stack pill), from the same calls dupcard draws them with.
+            let rich = g.pics.iter().any(|p| verdict(p).is_some());
+            json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(), "stamp": g.stamp,
+                "tally": g.tally(), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
-                    "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len()})).collect::<Vec<_>>(),
+                    "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len(),
+                    "verdict": verdict(p).map(|v| v.1), "best_link": (!p.best).then_some(BEST_LINK), "stays": stays_line(p), "tickable": binnable(p),
+                    "pill": starbase_design::ui::photo_stack::pill_text(if rich { p.files_total } else { 1 })})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
-        json!({"loaded": self.loaded, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
+        json!({"loaded": self.loaded, "all_shown": self.all_shown, "painted": self.painted, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
             "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
             "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
@@ -362,6 +712,7 @@ impl PhotoMode {
     fn looks_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((pairs, until)) = self.dups.look.undo.clone() else { return };
         let mut msg = Some(starbase_design::ui::Message {
+            second: None,
             text: "Marked as not duplicates".into(),
             action: Some("Undo".into()),
             owner: "photos-looks".into(),
@@ -388,6 +739,46 @@ mod tests {
 
     fn pic(id: &str, best: bool, ticked: bool, can_bin: bool) -> LPic {
         LPic { pic: Pic { id: id.into(), size: 100, ..Pic::default() }, best, ticked, can_bin, all_size: 100, ..LPic::default() }
+    }
+
+    /// Card 319 (data review r2 S1): `binnable` against every (kind, bucket) the server can send,
+    /// written from verify_keep's branches. Only "saved" pairs may be ticked (James, 10 Dec); a
+    /// burst frame ("moment") has a tick but the server never ticks it for the person.
+    #[test]
+    fn binnable_matches_what_the_server_keeps_every_reason() {
+        let mk = |kind: &str, bucket: &str, best: bool, server_best: bool, can_bin: bool| LPic {
+            kind: kind.into(),
+            bucket: bucket.into(),
+            best,
+            server_best,
+            can_bin,
+            ..LPic::default()
+        };
+        // (kind, bucket, best, server_best, can_bin, tickable)
+        let table = [
+            ("best", "keep", true, true, true, false),
+            ("saved_again", "bin", false, false, true, true),
+            ("same_picture", "bin", false, false, true, true),
+            ("saved_again", "stay", false, false, true, false),
+            ("same_picture", "stay", false, false, true, false),
+            ("changed", "stay", false, false, true, false),
+            ("changed", "bin", false, false, true, true), // never sent by the server; bucket decides
+            ("moment", "keep", false, false, true, true),
+            ("moment", "stay", false, false, true, false), // stay before the moment check, as verify_keep
+            ("saved_again", "keep", false, true, true, true), // the old best after Make this the best copy
+            ("saved_again", "keep", false, false, true, false),
+            ("saved_again", "bin", false, false, false, false), // not mine to bin
+            ("moment", "keep", false, false, false, false),
+            ("", "", false, false, true, true), // older server / Exact copies: ownership only
+            ("", "", false, false, false, false),
+        ];
+        for (kind, bucket, best, sb, can, want) in table {
+            assert_eq!(
+                binnable(&mk(kind, bucket, best, sb, can)),
+                want,
+                "kind {kind:?} bucket {bucket:?} best {best} server_best {sb} can_bin {can}"
+            );
+        }
     }
 
     #[test]

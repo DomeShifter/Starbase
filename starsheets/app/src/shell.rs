@@ -1314,7 +1314,11 @@ pub fn save_info(ctx: &egui::Context, dirty: bool) -> starbase_savestate::SaveIn
         Some(s) => match s.state {
             SaveState::Saved => (SaveKind::Saved, get("starsheets_last_edit")),
             SaveState::Saving => (SaveKind::Saving, String::new()),
-            SaveState::ViewOnly => (SaveKind::ViewOnly, get("starsheets_last_edit")),
+            // Inside a shared drive the line says why ("View only: you are a Viewer in Team").
+            SaveState::ViewOnly => match starbase_design::drive_reason::why_line(&s.text) {
+                Some(why) => (SaveKind::ViewOnly, why),
+                None => (SaveKind::ViewOnly, get("starsheets_last_edit")),
+            },
             // Nothing waiting to be sent: the file on the server is up to date while the live
             // link (re)connects, so the chip says Saved (as Docs does), not Offline.
             SaveState::Connecting => (SaveKind::Saved, get("starsheets_last_edit")),

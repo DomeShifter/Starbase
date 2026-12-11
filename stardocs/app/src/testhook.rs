@@ -142,8 +142,10 @@ impl TestHook {
             // Take one at a time: a command may not hold the queue while the page adds to it.
             let Some((n, request)) = self.queue.borrow_mut().pop_front() else { break };
             let answer = match request {
-                Request::Run(id, params) => run(app, shell, link, &id, params),
-                Request::State => Ok(snapshot(app, shell, link, &self.ctx)),
+                Request::Run(id, params) => {
+                    starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| run(app, shell, link, &id, params))
+                }
+                Request::State => Ok(with_settings(snapshot(app, shell, link, &self.ctx))),
                 Request::Type(text) => app.run("text.insert", json!({ "text": text })),
                 Request::Key(name) => match key_command(&name) {
                     Some(id) => app.run(id, json!({})),
@@ -193,6 +195,12 @@ fn stardocs_command(shell: &mut Shell, app: &mut WordApp, link: Option<&Link>, i
 
 /// The app and document as JSON: what the window shows, the formatting and view at the caret,
 /// the word count, the plain text (first 100 KB), unsaved changes and the status line.
+/// Adds the shared settings engine's state (card 142) to a snapshot.
+fn with_settings(mut v: Value) -> Value {
+    starbase_design::settings_sync::test_state(&mut v);
+    v
+}
+
 fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egui::Context) -> Value {
     let shell_state = shell.test_state(app, link);
     let mut engine = |id: &str| app.session.run(id, &json!({})).unwrap_or_else(|e| json!({ "err": e.to_string() }));
@@ -222,6 +230,8 @@ fn snapshot(app: &mut WordApp, shell: &mut Shell, link: Option<&Link>, ctx: &egu
     json!({
         "shell": shell_state,
         "targets": crate::shell::targets(ctx),
+        // Card 310: the folder icon by the title (place, Move dialog, Undo).
+        "place": starbase_design::ui::place_move::test_state(),
         // Card 216: where the shared top bar drew the logo, search box and account picture.
         "bar_boxes": starbase_design::topbar::bar_boxes(ctx).into_iter().collect::<std::collections::BTreeMap<_, _>>(),
         "pages": pages,

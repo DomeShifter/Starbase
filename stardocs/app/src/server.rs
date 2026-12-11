@@ -143,11 +143,17 @@ struct State {
     /// The signed-in person may only view this document: nothing is saved, and the editor is put
     /// in read-only mode once (`view_applied`).
     view_only: bool,
+    /// Inside a shared drive, why this document is read-only ("You are a Viewer in Team").
+    view_reason: Option<String>,
     view_applied: bool,
     /// Card 177 B4: the folder this document is in is being moved: read-only until it ends.
     moving: bool,
     moving_applied: bool,
-    moving_asked: f64,
+    /// Card 303: the role is asked again every 10 s while the tab is shown, and at once when a
+    /// save is refused, so a demotion or removal turns the open document read-only.
+    watch: starbase_design::role_watch::RoleWatch,
+    /// Typing on screen the server never kept (the role changed first): said until the page is left.
+    lost: Option<String>,
     /// The signed-in person may comment on this document but not change it (a commenter): the
     /// editor is kept in WordCraft's Commenting state (`view.commenting`, fork change StarDocs
     /// 0010), and the server keeps a save only if its text is unchanged.
@@ -267,21 +273,51 @@ impl Link {
     fn ask_role(&self, id: &str) {
         let link = self.clone();
         let url = api(&format!("api/files/{id}/sharing"));
+        link.state.borrow_mut().watch.begin();
         wasm_bindgen_futures::spawn_local(async move {
-            if let Ok((200, _, body)) = fetch("GET", &url, None, None).await {
+            let got = fetch("GET", &url, None, None).await;
+            let ok = matches!(got, Ok((200 | 403 | 404, ..)));
+            let first = link.state.borrow_mut().watch.answered(now(), ok);
+            // Card 303: taken away from this document while it is open: read-only, and said so.
+            if let Ok((code @ (403 | 404), _, body)) = &got
+                && !link.view_only()
+            {
+                link.state.borrow_mut().view_only = true;
+                link.fail(&format!("You can't open this document any more ({})", reason(*code, body)));
+                link.ctx.request_repaint();
+            }
+            if let Ok((200, _, body)) = got {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 // A missing role word keeps the document editable (the server checks saves).
                 link.state.borrow_mut().moving = v["moving"].as_bool().unwrap_or(false);
-                let role = v["you"].as_str().map_or(starbase_design::Role::Owner, starbase_design::Role::of_item);
+                // An unknown role word is a viewer, never more (card 303 8c).
+                let role = starbase_design::drive_reason::role_of(&v);
                 match role {
-                    starbase_design::Role::Viewer => link.state.borrow_mut().view_only = true,
+                    // Already read-only: a repeat ask changes nothing (and asks for no drive names).
+                    starbase_design::Role::Viewer if link.view_only() => {}
+                    starbase_design::Role::Viewer => {
+                        link.state.borrow_mut().view_only = true;
+                        // In a shared drive, say which one (a failed read keeps plain "View only").
+                        if starbase_design::drive_reason::drive_id(&v).is_some() {
+                            let drives = match fetch("GET", &api("api/drives"), None, None).await {
+                                Ok((200, _, b)) => serde_json::from_slice::<serde_json::Value>(&b).ok(),
+                                _ => None,
+                            };
+                            let text = starbase_design::drive_reason::reason(&v, drives.as_ref());
+                            link.state.borrow_mut().view_reason = starbase_design::drive_reason::why_line(&text);
+                            link.ctx.request_repaint();
+                        }
+                    }
                     starbase_design::Role::Commenter => link.state.borrow_mut().comment_only = true,
                     _ => {}
                 }
-                if !role.can_edit() {
+                if !role.can_edit() || !first {
                     link.ctx.request_repaint();
                     return;
                 }
+            }
+            if !first {
+                return;
             }
             // A document without a preview picture (made elsewhere, or never pictured) gets one now.
             let thumb = api(&format!("api/files/{}/thumb", link.id().unwrap_or_default()));
@@ -292,6 +328,11 @@ impl Link {
                 link.ctx.request_repaint();
             }
         });
+    }
+
+    /// Why this document is read-only, when it is in a shared drive.
+    pub fn view_reason(&self) -> Option<String> {
+        self.state.borrow().view_reason.clone()
     }
 
     /// Whether the signed-in person may only view this document.
@@ -570,6 +611,29 @@ impl Link {
         self.state.borrow().id.clone()
     }
 
+    /// Card 310: the folder icon follows the open file (the shared driver sends its own calls on
+    /// the web); a move the server made comes back here, so the next save is a PUT to the same id
+    /// with the new version, never a copy.
+    pub fn place_sync(&self, _ctx: &egui::Context, app: &str) {
+        use starbase_design::ui::place_move as pm;
+        let (file, me) = {
+            let s = self.state.borrow();
+            let me = s.me.as_ref().map(|m| m.1.clone()).unwrap_or_default();
+            (s.id.clone().map(|id| (id, s.name.clone(), s.folder.clone())), me)
+        };
+        pm::sync(app, &me, file.as_ref().map(|(i, n, f)| (i.as_str(), n.as_str(), f.as_str())));
+        if let Some(m) = pm::take_moved() {
+            let mut s = self.state.borrow_mut();
+            s.folder = m.folder;
+            if !m.name.is_empty() {
+                s.name = m.name;
+            }
+            if let Some(v) = m.version.filter(|v| !v.is_empty()) {
+                s.version = v;
+            }
+        }
+    }
+
     /// Saves now, without waiting for the quiet moment (Share on a document not saved yet).
     pub fn save_now(&self, app: &mut WordApp) {
         let busy = {
@@ -590,6 +654,9 @@ impl Link {
     /// A message from the last little while (about 20 s) for the title row.
     pub fn notice(&self) -> Option<String> {
         let s = self.state.borrow();
+        if let Some(lost) = &s.lost {
+            return Some(lost.clone());
+        }
         s.notice.as_ref().filter(|(_, at)| now() - at < NOTICE_MS).map(|(m, _)| m.clone())
     }
 
@@ -659,20 +726,21 @@ impl Link {
             self.state.borrow_mut().dirty_since = None;
             return;
         }
-        // Card 177 B4: the folder is being moved: read-only (typing refused) until it ends; asked
-        // again every 10 s only while it is moving (no polling otherwise).
-        let (moving, moving_was, ask) = {
+        // Card 177 B4: the folder is being moved: read-only (typing refused) until it ends. Card
+        // 303: the role is asked again every 10 s while the tab is shown (a move's end included).
+        let (moving, moving_was, ask, wait) = {
             let mut s = self.state.borrow_mut();
             let was = s.moving_applied;
             s.moving_applied = s.moving;
-            let ask = s.moving && t - s.moving_asked >= 10_000.0;
-            if ask {
-                s.moving_asked = t;
-            }
-            (s.moving, was, ask)
+            let hidden = web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden());
+            let ask = s.id.is_some() && s.watch.due(t, hidden);
+            (s.moving, was, ask, s.watch.wait(t))
         };
         if ask && let Some(id) = self.id() {
             self.ask_role(&id);
+        }
+        if let Some(ms) = wait {
+            ctx.request_repaint_after(std::time::Duration::from_millis(ms as u64 + 50));
         }
         if moving {
             if !app.session.view.viewing {
@@ -690,6 +758,10 @@ impl Link {
             let apply = s.view_only && !s.view_applied;
             if apply {
                 s.view_applied = true;
+                // Card 303: the role changed with typing on screen the server never kept.
+                if app.session.dirty || matches!(s.saved, Saved::Failed(_)) {
+                    s.lost = Some(starbase_design::role_watch::NOT_SAVED.to_string());
+                }
             }
             s.view_only.then_some(apply)
         };
@@ -1090,8 +1162,12 @@ impl Link {
                 return Err((bytes, Reply::SignedOut));
             }
             // Not allowed: trying again can't help, so it isn't retried.
+            // Card 303: the role may have changed: it is asked at once, and a demotion or removal
+            // turns the document read-only.
             Ok((403, _, body)) => {
                 self.fail(&format!("Not saved ({}).", reason(403, &body)));
+                self.state.borrow_mut().watch.now();
+                self.ctx.request_repaint();
                 return Ok(());
             }
             Ok((code, _, body)) => match starbase_design::save::classify(Ok(code), &reason(code, &body)) {
@@ -1333,6 +1409,8 @@ async fn fetch_with(
 /// Account menu › Sign out, in place: the same server call as Drive (`POST api/logout`), then the
 /// provider's sign-out page or the sign-in form (card 155).
 pub(crate) fn sign_out() {
+    // This browser's copy of the account's settings goes first (card 142): a shared computer.
+    starbase_design::settings_sync::forget();
     wasm_bindgen_futures::spawn_local(async {
         let url = match fetch("POST", &api("api/logout"), None, None).await {
             Ok((_, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().and_then(|v| v["logout_url"].as_str().map(str::to_string)),

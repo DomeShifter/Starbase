@@ -32,9 +32,22 @@ const HEAD_ROWS: f32 = 3.0;
 /// The dim line in place of the details box when Keep adds nothing and nothing differs (Look-alikes).
 pub(super) const SAME: &str = kd::SAME_TEXT;
 
-/// A tile's height with `rows` date / place / camera lines (only the rows some copy has, kd::rows).
-fn tile_h(rows: usize) -> f32 {
-    PIC_H + house::XS + 2.0 + (HEAD_ROWS + rows as f32 + WHY_ROWS as f32) * LINE + house::XS + ROW_H + LINK_H
+/// Card 319: the verdict, kind line, up to WHY_LONG lines of Why kept / Why binned and the
+/// "N files in N folders" line, in place of the WHY_ROWS reason lines.
+const WHY_LONG: usize = 5;
+/// Verdict, "Stays · N (not yours)", kind, folders + the why lines.
+const VERDICT_ROWS: usize = 4 + WHY_LONG;
+use starbase_design::ui::photo_stack::PAD;
+
+/// A tile's height with `rows` date / place / camera lines (only the rows some copy has, kd::rows);
+/// `rich` when the server sent verdicts (card 319).
+fn tile_h(rows: usize, rich: bool) -> f32 {
+    let why = if rich { VERDICT_ROWS } else { WHY_ROWS };
+    PIC_H + 2.0 * PAD + house::XS + 2.0 + (HEAD_ROWS + rows as f32 + why as f32) * LINE + house::XS + ROW_H + LINK_H
+}
+
+fn rich(g: &LGroup) -> bool {
+    g.pics.iter().any(|p| super::lookalikes::verdict(p).is_some())
 }
 
 /// What a click on a card or tile asks for (group index, picture index).
@@ -62,7 +75,11 @@ pub(super) fn page_line(n: usize, free: u64) -> String {
 /// A group's title: the server's kind on Look-alikes; where the copies are on Exact copies.
 pub(super) fn title(g: &LGroup, exact: bool) -> String {
     if !exact {
-        return g.kind.clone();
+        // Card 319 (design v2 B16): the neutral title when the copies differ.
+        return match g.counts.as_ref().map(|c| c.kind.as_str()) {
+            Some("copies") => "Look-alike copies".into(),
+            _ => g.kind.clone(),
+        };
     }
     let folders: std::collections::BTreeSet<&str> = g.pics.iter().map(|p| p.folder.as_str()).collect();
     if folders.len() <= 1 {
@@ -70,6 +87,67 @@ pub(super) fn title(g: &LGroup, exact: bool) -> String {
     } else {
         format!("Same picture in {} folders", folders.len())
     }
+}
+
+/// "3 versions" ("photos" when they were taken a moment apart: different photos, card 320).
+fn versions_chip(c: &super::lookalikes::Counts) -> String {
+    let unit = if c.kind == "moment" { ("photo", "photos") } else { ("version", "versions") };
+    format!("{} {}", starbase_design::ui::thousands(c.versions), if c.versions == 1 { unit.0 } else { unit.1 })
+}
+
+/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before. `bn`
+/// is what Keep sends (`bin_ids`), and the header's Bin count is the same number.
+fn keep_label(g: &LGroup, bn: usize) -> String {
+    if g.counts.is_some() { format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)) } else { format!("Keep best, bin {bn}") }
+}
+
+/// Card 319 header rows under the title: "Keep 1 file + Bin 5 files = 6 files" (and "Goes to the
+/// Bin. You can restore it." at the right), then "Why the others lost:" with one chip per reason.
+fn tally_rows(ui: &mut Ui, ctx: &egui::Context, gi: usize, g: &LGroup) {
+    let (Some(c), Some((keep, bin, stay))) = (g.counts.as_ref(), g.tally()) else { return };
+    let dark = ui.visuals().dark_mode;
+    let dim = |t: &str| RichText::new(t.to_string()).size(house::NOTE).color(theme::text_dim());
+    let fw = super::lookalikes::files_word;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = house::XS;
+        let r = ui.label(RichText::new(format!("Keep {}", fw(keep))).size(house::NOTE).color(starbase_design::ui::kept_colour(dark)));
+        let mut rect = r.rect;
+        let mut parts = vec![dim("+"), dim(&format!("Bin {}", fw(bin)))];
+        if stay > 0 {
+            parts.extend([dim("+"), dim(&format!("Stay {}", fw(stay)))]);
+        }
+        parts.push(dim(&format!("= {}", fw(c.files))));
+        for t in parts {
+            rect = rect.union(ui.label(t).rect);
+        }
+        house::target(ctx, &format!("look:tally:{gi}"), rect);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let r = ui.label(dim("Goes to the Bin. You can restore it."));
+            house::target(ctx, &format!("look:bin-note:{gi}"), r.rect);
+        });
+    });
+    // Why the others lost: the server's reasons while its best copy stands; after "Make this the
+    // best copy" those reasons no longer hold, so the line says what changed instead.
+    let moved = g.pics.iter().any(|p| p.best != p.server_best);
+    if c.lost.is_empty() && !moved {
+        return;
+    }
+    ui.add_space(house::XS);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = house::S;
+        ui.label(dim("Why the others lost:"));
+        let amber = starbase_design::ui::warning_colour(dark);
+        if moved {
+            let r = ui.add(starbase_design::ui::tone_chip("You chose another copy", amber));
+            house::target(ctx, &format!("look:lost:{gi}:chosen"), r.rect);
+            return;
+        }
+        for (key, n) in &c.lost {
+            let unit = if *n == 1 { "version" } else { "versions" };
+            let r = ui.add(starbase_design::ui::tone_chip(&format!("{} · {n} {unit}", super::lookalikes::lost_words(key)), amber));
+            house::target(ctx, &format!("look:lost:{gi}:{key}"), r.rect);
+        }
+    });
 }
 
 /// The tab's link at the right of the title, if it has one.
@@ -118,7 +196,7 @@ fn estimate(width: f32, g: &LGroup) -> f32 {
     let (per_row, _) = starbase_design::ui::card_row((width - 2.0 * house::L).max(TILE_W), house::L, TILE_W, g.pics.len());
     let lines = g.pics.len().div_ceil(per_row.max(1)) as f32;
     let boxh = if g.preview.is_some() { 48.0 + house::S } else { 0.0 };
-    2.0 * house::L + house::BUTTON_HEIGHT + house::S + boxh + lines * tile_h(rows) + (lines - 1.0).max(0.0) * house::L
+    2.0 * house::L + house::BUTTON_HEIGHT + house::S + boxh + lines * tile_h(rows, rich(g)) + (lines - 1.0).max(0.0) * house::L
 }
 
 impl PhotoMode {
@@ -129,7 +207,8 @@ impl PhotoMode {
         let mut act = None;
         let clip = ui.clip_rect();
         for (gi, g) in groups.iter().enumerate() {
-            let hid = egui::Id::unique(("dupcard-h", exact, g.key.as_str(), g.pics.len(), g.preview.is_some()));
+            let hid =
+                egui::Id::unique(("dupcard-h", exact, g.key.as_str(), g.pics.len(), g.preview.is_some(), self.dups.look.all_shown.contains(&g.key)));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or_else(|| estimate(ui.available_width(), g));
             let top = ui.cursor().top();
             if top > clip.bottom() || top + h < clip.top() {
@@ -163,7 +242,7 @@ impl PhotoMode {
                     let r = if bn == 0 {
                         ui.add_enabled(false, house::primary_off("Nothing to bin"))
                     } else {
-                        ui.add(house::primary(&format!("Keep best, bin {bn}")))
+                        ui.add(house::primary(&keep_label(g, bn)))
                     };
                     house::target(&ctx, &format!("{pre}:keep:{gi}"), r.rect);
                     if r.clicked() {
@@ -187,7 +266,18 @@ impl PhotoMode {
             let mut below = false;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(title(g, exact)).size(house::BODY).strong().color(theme::text()));
-                let _ = ui.add(starbase_design::ui::chip(look, &format!("{} copies", g.pics.len()), false));
+                // Card 319: versions and files are counted apart ("3 versions", "6 files").
+                match g.counts.as_ref().filter(|_| !exact) {
+                    Some(c) => {
+                        let r = ui.add(starbase_design::ui::chip(look, &versions_chip(c), false));
+                        house::target(&ctx, &format!("{pre}:versions:{gi}"), r.rect);
+                        let r = ui.add(starbase_design::ui::chip(look, &super::lookalikes::files_word(c.files), false));
+                        house::target(&ctx, &format!("{pre}:files:{gi}"), r.rect);
+                    }
+                    None => {
+                        let _ = ui.add(starbase_design::ui::chip(look, &format!("{} copies", g.pics.len()), false));
+                    }
+                }
                 let r = ui.add(starbase_design::ui::chip(look, &g.free_chip(), false));
                 house::target(&ctx, &format!("{pre}:free:{gi}"), r.rect);
                 if ui.available_width() >= need + house::L {
@@ -204,6 +294,9 @@ impl PhotoMode {
                     act = act.take().or(a);
                     ui.data_mut(|d| d.insert_temp(wid, w));
                 });
+            }
+            if !exact {
+                tally_rows(ui, &ctx, gi, g);
             }
             // The box only when Keep adds something or the copies differ. Nothing to say: Exact
             // copies show nothing (the files are the same); Look-alikes one dim line, as the
@@ -234,19 +327,54 @@ impl PhotoMode {
             // Tiles wrap onto new rows (shared card_row: how many fit), every tile the same fixed
             // rows under the picture so the lines sit on one baseline across a row.
             let gap = house::L;
-            let rows = kd::rows(g.preview.as_ref()).len();
+            let rows = (kd::rows(g.preview.as_ref()).len(), rich(g), g.pics.len());
             let (per_row, _) = starbase_design::ui::card_row(ui.available_width(), gap, TILE_W, g.pics.len());
-            for (ri, row) in g.pics.chunks(per_row.max(1)).enumerate() {
+            // Look-alikes: one row of tiles that fit, then "Show all N versions" (card 319 scene E).
+            let all = exact || g.counts.is_none() || self.dups.look.all_shown.contains(&g.key);
+            let order = g.shown(per_row, all);
+            #[cfg(target_arch = "wasm32")]
+            if !exact {
+                let l = &mut self.dups.look.painted;
+                l.insert(format!("shown:{gi}"), order.len().to_string());
+                l.insert(format!("keep:{gi}"), keep_label(g, g.bin_ids().len()));
+                l.remove(&format!("show:{gi}"));
+                l.remove(&format!("others:{gi}"));
+            }
+            for (ri, row) in order.chunks(per_row.max(1)).enumerate() {
                 if ri > 0 {
                     ui.add_space((gap - ui.spacing().item_spacing.y).max(0.0));
                 }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = vec2(gap, gap);
-                    for (k, p) in row.iter().enumerate() {
-                        let pi = ri * per_row.max(1) + k;
-                        if let Some(a) = self.dup_tile(ui, store, exact, (gi, pi, rows), p) {
+                    for &pi in row {
+                        if let Some(a) = self.dup_tile(ui, store, exact, (gi, pi, rows), &g.pics[pi]) {
                             act = Some(a);
                         }
+                    }
+                });
+            }
+            if !exact && g.counts.is_some() && g.pics.len() > per_row {
+                ui.add_space(house::S);
+                ui.horizontal(|ui| {
+                    let label = if all { "Show fewer versions".to_string() } else { format!("Show all {} versions", g.pics.len()) };
+                    let r = ui.add(starbase_design::ui::secondary_button(look, &label));
+                    house::target(&ctx, &format!("{pre}:show-all:{gi}"), r.rect);
+                    #[cfg(target_arch = "wasm32")]
+                    self.dups.look.painted.insert(format!("show:{gi}"), label.clone());
+                    if r.clicked() {
+                        if all {
+                            self.dups.look.all_shown.remove(&g.key);
+                        } else {
+                            self.dups.look.all_shown.insert(g.key.clone());
+                        }
+                    }
+                    if let Some(t) = g.others_line(&order).filter(|_| !all) {
+                        #[cfg(target_arch = "wasm32")]
+                        let t_line = t.clone();
+                        let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
+                        house::target(&ctx, &format!("{pre}:others:{gi}"), r.rect);
+                        #[cfg(target_arch = "wasm32")]
+                        self.dups.look.painted.insert(format!("others:{gi}"), t_line);
                     }
                 });
             }
@@ -258,13 +386,22 @@ impl PhotoMode {
     /// One tile: the picture (Best copy badge on it; a click opens the viewer), then fixed rows:
     /// name, folder end, size, date / place / camera, reason, then "Will be kept" on the best copy
     /// or the tick (or why not) and "Make best copy" on the others.
-    fn dup_tile(&mut self, ui: &mut Ui, store: &Backend, exact: bool, (gi, pi, rows): (usize, usize, usize), p: &LPic) -> Option<Act> {
+    fn dup_tile(
+        &mut self,
+        ui: &mut Ui,
+        store: &Backend,
+        exact: bool,
+        (gi, pi, (rows, rich, versions)): (usize, usize, (usize, bool, usize)),
+        p: &LPic,
+    ) -> Option<Act> {
         let ctx = ui.ctx().clone();
         let pre = if exact { "dups" } else { "look" };
         let look = theme::look();
         let mut act = None;
-        let (tile, _) = ui.allocate_exact_size(vec2(TILE_W, tile_h(rows)), Sense::hover());
-        let rect = egui::Rect::from_min_size(tile.min, vec2(TILE_W, PIC_H));
+        let (tile, _) = ui.allocate_exact_size(vec2(TILE_W, tile_h(rows, rich)), Sense::hover());
+        // Room around the picture for a stack's turned copies (card 319, design v2 B1).
+        let rect = egui::Rect::from_min_size(tile.min + vec2(PAD, PAD), vec2(TILE_W - 2.0 * PAD, PIC_H));
+        let files = if rich { p.files_total } else { 1 };
         // Screen readers hear which copy a control is for: "IMG_1.jpg in Lake trip".
         let name = p.pic.name.clone();
         let whose = match p.folder.rsplit('/').next().filter(|f| !f.is_empty()) {
@@ -276,12 +413,16 @@ impl PhotoMode {
         house::target(&ctx, &format!("{pre}:pic:{gi}:{pi}"), rect);
         let painter = ui.painter_at(tile);
         // Dark placeholder in both tabs (Photos is always dark; Exact copies' light grey broke it).
+        starbase_design::ui::photo_stack::paint_back(&painter, rect, files);
         painter.rect_filled(rect, 8, theme::menu_hover());
         self.want_id(&ctx, store, &p.pic.id, p.pic.v.as_deref(), SMALL);
         let frame = self.frame;
         if let Some(t) = self.tex.get(&(p.pic.id.clone(), SMALL), frame) {
             let [tw, th] = t.size();
-            painter.image(t.id(), rect, cover_uv(tw as f32 * PIC_H / TILE_W, th as f32), Color32::WHITE);
+            painter.image(t.id(), rect, cover_uv(tw as f32 * PIC_H / rect.width(), th as f32), Color32::WHITE);
+        }
+        if let Some(r) = starbase_design::ui::photo_stack::paint_front(ui, &painter, rect, files) {
+            house::target(&ctx, &format!("{pre}:stack:{gi}:{pi}"), r);
         }
         if resp.clicked() {
             act = Some(Act::Open(gi, pi));
@@ -294,15 +435,39 @@ impl PhotoMode {
         }
         let id = |what: &str| egui::Id::unique((pre, what, gi, pi));
         let x = tile.left();
-        let y0 = rect.bottom() + house::XS + 2.0;
+        let y0 = rect.bottom() + PAD + house::XS + 2.0;
         let r = line(ui, &painter, id("name"), egui::pos2(x, y0), &name_line(&name), theme::text(), Some(&name));
         house::target(&ctx, &format!("{pre}:name:{gi}:{pi}"), r);
         // The END of the folder path (the part that differs between copies); full path on hover.
         let r = line(ui, &painter, id("where"), egui::pos2(x, y0 + LINE), &where_line(&p.folder), theme::text_dim(), Some(&p.folder));
         house::target(&ctx, &format!("{pre}:where:{gi}:{pi}"), r);
         // Pixels and size only: the date has its own row below (it was shown twice on Exact copies).
-        let size = if p.w > 0 && p.h > 0 { format!("{} × {} · {}", p.w, p.h, human(p.pic.size)) } else { human(p.pic.size) };
-        line(ui, &painter, id("size"), egui::pos2(x, y0 + 2.0 * LINE), &size, theme::text(), None);
+        // Card 319: a value this version lost at (picture size, check 2; file size, check 9) in amber.
+        let amber = starbase_design::ui::warning_colour(true);
+        let weak = |c: u64| if p.lost_checks.contains(&c) { amber } else { theme::text() };
+        let mut parts = vec![(human(p.pic.size), weak(9))];
+        if p.w > 0 && p.h > 0 {
+            parts.insert(0, (format!("{} × {}", p.w, p.h), weak(2)));
+        }
+        let size = parts.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(" · ");
+        let mut job = egui::text::LayoutJob::default();
+        for (k, (t, c)) in parts.iter().enumerate() {
+            let sep = if k > 0 { " · " } else { "" };
+            job.append(
+                &format!("{sep}{t}"),
+                0.0,
+                egui::TextFormat { font_id: egui::FontId::proportional(house::NOTE), color: *c, ..Default::default() },
+            );
+        }
+        let at = egui::pos2(x, y0 + 2.0 * LINE);
+        let galley = painter.layout_job(job);
+        let r = egui::Rect::from_min_size(at, galley.size());
+        painter.galley(at, galley, theme::text());
+        if parts.iter().any(|x| x.1 == amber) && amber != theme::text() {
+            painter.circle_filled(egui::pos2(r.right() + 7.0, r.center().y), 3.5, amber);
+        }
+        ui.interact(r, id("size"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &size));
+        house::target(&ctx, &format!("{pre}:size:{gi}:{pi}"), r);
         self.detail_lines(ui, &painter, (exact, gi, pi), p, (x, y0 + HEAD_ROWS * LINE));
         let y0 = y0 + rows as f32 * LINE;
         let mut why = if exact && !p.best && p.reason.is_empty() { "Same file".to_string() } else { p.reason.clone() };
@@ -310,7 +475,10 @@ impl PhotoMode {
             why = format!("{why} · +{} exact {}", p.copies.len(), if p.copies.len() == 1 { "copy" } else { "copies" });
         }
         let font = egui::FontId::proportional(house::NOTE);
-        if !why.is_empty() {
+        let why_rows = if rich { VERDICT_ROWS } else { WHY_ROWS };
+        if rich {
+            self.verdict_lines(ui, &painter, (pre, gi, pi, versions), p, egui::pos2(x, y0 + HEAD_ROWS * LINE));
+        } else if !why.is_empty() {
             // Up to WHY_ROWS lines inside the tile; anything longer ends in "…" (verify 2026-12-03).
             let mut job = egui::text::LayoutJob::simple(why.clone(), font.clone(), theme::text_dim(), TILE_W);
             job.wrap.max_rows = WHY_ROWS;
@@ -320,13 +488,16 @@ impl PhotoMode {
             painter.galley(why_rect.min, galley, theme::text_dim());
             ui.interact(why_rect, id("why"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &why));
         }
-        let tick_row = egui::Rect::from_min_size(egui::pos2(x, y0 + (HEAD_ROWS + WHY_ROWS as f32) * LINE + house::XS), vec2(TILE_W, ROW_H));
+        let tick_row = egui::Rect::from_min_size(egui::pos2(x, y0 + (HEAD_ROWS + why_rows as f32) * LINE + house::XS), vec2(TILE_W, ROW_H));
         let link_row = egui::Rect::from_min_size(tick_row.left_bottom(), vec2(TILE_W, LINK_H));
         let one_line = |text: &str| {
             let mut job = egui::text::LayoutJob::simple(text.to_string(), font.clone(), theme::text_dim(), TILE_W);
             job.wrap.max_rows = 1;
             painter.layout_job(job)
         };
+        if p.best && rich {
+            return act; // the verdict says "Keep · 1 file"
+        }
         if p.best {
             let galley = one_line("Will be kept");
             let at = egui::Rect::from_min_size(egui::pos2(x, tick_row.top() + (22.0 - galley.size().y) / 2.0), galley.size());
@@ -337,13 +508,23 @@ impl PhotoMode {
         // Rows are child Uis (new_child), never scope_builder/put: those move the tile row's cursor
         // back, so the next tile was drawn over this one (verify 2026-12-02).
         let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
-        if p.can_bin {
+        // Card 319 (data review r1 M2): a tick box only where Keep would really bin the copy, the
+        // same rule as the server's verify_keep (lookalikes::binnable); a changed copy has none.
+        if super::lookalikes::binnable(p) {
             let ui = &mut ui.new_child(left(egui::Rect::from_min_size(tick_row.min, vec2(TILE_W, 22.0))));
             let mut on = p.ticked;
             // Always the same words (card 259); a copy left unticked on purpose says why under the box.
-            let r = ui.checkbox(&mut on, RichText::new("Bin this copy").size(house::NOTE));
+            // Card 319 (design v2 B12): the tick says how many files it bins.
+            let moment = !exact && self.dups.look.groups.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
+            let word = if moment { "photo" } else { "copy" };
+            let label = if rich {
+                format!("Bin this {word} ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p)))
+            } else {
+                "Bin this copy".into()
+            };
+            let r = ui.checkbox(&mut on, RichText::new(label.clone()).size(house::NOTE));
             let now = on;
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("Bin this copy: {whose}")));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("{label}: {whose}")));
             house::target(&ctx, &format!("{pre}:tick:{gi}:{pi}"), r.rect);
             if r.changed() {
                 act = Some(Act::Tick(gi, pi, on));
@@ -365,8 +546,8 @@ impl PhotoMode {
             painter.galley(at.min, galley, theme::text_dim());
         }
         let ui = &mut ui.new_child(left(link_row));
-        let r = ui.add(house::link("Make best copy"));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Make best copy: {whose}")));
+        let r = ui.add(house::link(super::lookalikes::BEST_LINK)).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {whose}", super::lookalikes::BEST_LINK)));
         house::target(&ctx, &format!("{pre}:best:{gi}:{pi}"), r.rect);
         if r.clicked() {
             act = Some(Act::Best(gi, pi));
@@ -375,6 +556,55 @@ impl PhotoMode {
     }
 
     /// The card and tile actions both tabs share. Returns the tab's own action (Secondary).
+    /// Card 319 (design v2 C/D): "Keep · 1 file" (green) / "Bin · 3 files" / "Stays · 1 file",
+    /// what the version is, the Why kept / Why binned sentence and "3 files in 3 folders" (every
+    /// file's folder on hover).
+    fn verdict_lines(&self, ui: &Ui, painter: &egui::Painter, (pre, gi, pi, versions): (&str, usize, usize, usize), p: &LPic, at: egui::Pos2) {
+        use super::lookalikes as la;
+        let ctx = ui.ctx().clone();
+        let Some((bucket, text)) = la::verdict(p) else { return };
+        let id = |what: &str| egui::Id::unique((pre, what, gi, pi));
+        let colour = if bucket == "keep" { starbase_design::ui::kept_colour(true) } else { theme::text() };
+        let font = egui::FontId::proportional(house::BODY);
+        let r = painter.text(at, egui::Align2::LEFT_TOP, &text, font, colour);
+        ui.interact(r, id("verdict"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+        house::target(&ctx, &format!("{pre}:verdict:{gi}:{pi}"), r);
+        let mut y = at.y + LINE;
+        // Files of a binned version the server keeps (other people's or shared): their own line.
+        if let Some(t) = la::stays_line(p) {
+            let r = line(ui, painter, id("stays"), egui::pos2(at.x, y), &t, theme::text_dim(), None);
+            house::target(&ctx, &format!("{pre}:stays:{gi}:{pi}"), r);
+        }
+        y += LINE;
+        let kind = la::kind_line(p, versions);
+        if !kind.is_empty() {
+            line(ui, painter, id("kind"), egui::pos2(at.x, y), &kind, theme::text_dim(), None);
+        }
+        y += LINE;
+        if let Some((label, s)) = la::why_sentence(p) {
+            let mut job = egui::text::LayoutJob::default();
+            let f = egui::FontId::proportional(house::NOTE);
+            job.append(&format!("{label} "), 0.0, egui::TextFormat { font_id: f.clone(), color: theme::text(), ..Default::default() });
+            job.append(&s, 0.0, egui::TextFormat { font_id: f, color: theme::text_dim(), ..Default::default() });
+            job.wrap.max_width = TILE_W;
+            job.wrap.max_rows = WHY_LONG;
+            let galley = painter.layout_job(job);
+            let r = egui::Rect::from_min_size(egui::pos2(at.x, y), galley.size());
+            painter.galley(r.min, galley, theme::text());
+            let full = format!("{label} {s}");
+            ui.interact(r, id("why"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &full));
+            house::target(&ctx, &format!("{pre}:why:{gi}:{pi}"), r);
+        }
+        y += WHY_LONG as f32 * LINE;
+        if let Some(t) = la::files_in_folders(p) {
+            let mut folders: Vec<&str> = p.files.iter().map(|f| f.folder.as_str()).collect();
+            folders.dedup();
+            let hover = folders.join("\n");
+            let r = line(ui, painter, id("folders"), egui::pos2(at.x, y), &t, theme::look().accent, Some(&hover));
+            house::target(&ctx, &format!("{pre}:folders:{gi}:{pi}"), r);
+        }
+    }
+
     pub(super) fn dup_act(&mut self, ctx: &egui::Context, store: &Backend, exact: bool, act: Act) -> Option<Act> {
         let list = if exact { &mut self.dups.exact } else { &mut self.dups.look.groups };
         match act {

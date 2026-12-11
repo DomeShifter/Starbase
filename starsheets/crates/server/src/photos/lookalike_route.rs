@@ -11,7 +11,6 @@
 //! - `POST /api/photos/lookalikes/dismiss` / `undismiss` `{"pairs": [[a, b], ...]}`: "Not
 //!   duplicates" and its Undo, per person, keyed by thumbnail key (survives moves and renames).
 
-use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use axum::body::Body;
@@ -19,6 +18,7 @@ use axum::http::Response;
 use rusqlite::params;
 use serde_json::{Value, json};
 
+use super::best_copy::{self as bc, Bucket, Guard, Version, VersionIn, ranked};
 use super::index::{Index, Row};
 use super::lookalike::{self, SAME, TIER_IDENTICAL};
 use super::routes::{off, photo_json, stars_of, tag};
@@ -62,7 +62,7 @@ fn root(up: &mut [usize], mut i: usize) -> usize {
 /// identical set stands as one picture (its best copy) in [`stars`]; then every set joins its
 /// group whole, and the group's best copy is on top. 50 identical copies are one group. With no
 /// `same` links this is [`stars`] exactly.
-pub fn stars_with_sets(ranks: &[Rank], edges: &[(usize, usize)], same: &[(usize, usize)]) -> Vec<(usize, Vec<usize>)> {
+pub fn stars_with_sets(ranks: &[Version], edges: &[(usize, usize)], same: &[(usize, usize)]) -> Vec<(usize, Vec<usize>)> {
     let n = ranks.len();
     let mut up: Vec<usize> = (0..n).collect();
     for &(a, b) in same.iter().filter(|&&(a, b)| a < n && b < n) {
@@ -81,18 +81,18 @@ pub fn stars_with_sets(ranks: &[Rank], edges: &[(usize, usize)], same: &[(usize,
         node[i] = node[r];
         sets[node[i]].push(i);
     }
-    let best_of = |m: &[usize]| *m.iter().max_by(|&&x, &&y| better(&ranks[x], &ranks[y]).then(y.cmp(&x))).unwrap_or(&m[0]);
+    let best_of = |m: &[usize]| ranked(ranks, m)[0];
     let bests: Vec<usize> = sets.iter().map(|m| best_of(m)).collect();
-    let node_ranks: Vec<Rank> = bests.iter().map(|&b| ranks[b].clone()).collect();
+    let node_ranks: Vec<Version> = bests.iter().map(|&b| ranks[b].clone()).collect();
     let node_edges: Vec<(usize, usize)> =
         edges.iter().filter(|&&(a, b)| a < n && b < n && node[a] != node[b]).map(|&(a, b)| (node[a], node[b])).collect();
     let mut grouped = vec![false; sets.len()];
     let mut out = Vec::new();
     let mut emit = |centre: usize, others: &[usize], grouped: &mut Vec<bool>| {
         let best = bests[centre];
-        let mut members: Vec<usize> =
+        let members: Vec<usize> =
             std::iter::once(centre).chain(others.iter().copied()).flat_map(|s| sets[s].iter().copied()).filter(|&u| u != best).collect();
-        members.sort_by(|&x, &y| better(&ranks[y], &ranks[x]).then(x.cmp(&y)));
+        let members = ranked(ranks, &members);
         for &s in std::iter::once(&centre).chain(others) {
             grouped[s] = true;
         }
@@ -116,6 +116,13 @@ pub fn stars_with_sets(ranks: &[Rank], edges: &[(usize, usize)], same: &[(usize,
 pub fn dismissed(ix: &Index, user: &str) -> rusqlite::Result<HashSet<(String, String)>> {
     let mut s = ix.conn().prepare("SELECT a, b FROM lookalike_dismissed WHERE user = ?1")?;
     s.query_map([user], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
+}
+
+/// True only when a final pair "saved" again joins these two thumbnails directly (or they are the
+/// same picture: the same content and edits). No pair, a missing thumbnail or any other label: false.
+fn saved_direct(direct: &HashMap<(String, String), (String, i64)>, a: Option<&str>, b: Option<&str>) -> bool {
+    let (Some(a), Some(b)) = (a, b) else { return false };
+    a == b || direct.get(&sorted(a, b)).is_some_and(|(r, c)| bc::tickable(r, *c))
 }
 
 fn sorted(a: &str, b: &str) -> (String, String) {
@@ -147,68 +154,10 @@ pub fn sweep(ix: &Index) -> rusqlite::Result<()> {
 }
 
 /// What the best-copy rule looks at (spec §5).
-#[derive(Clone, Debug, Default)]
-pub struct Rank {
-    /// In the caller's own space: my own copy always beats another person's (card 302 data review 5).
-    pub mine: bool,
-    pub pixels: u64,
-    pub camera: bool,
-    pub place: bool,
-    pub size: u64,
-    pub taken: Option<String>,
-    pub mtime: i64,
-}
-
-/// `Greater` when `a` is the better copy to keep: my own copy first (never bin mine for a copy I
-/// don't own), then most pixels, then camera details and a taken
-/// date, then a place, then the bigger file, then the oldest taken date, then the oldest file.
-pub fn better(a: &Rank, b: &Rank) -> Ordering {
-    a.mine
-        .cmp(&b.mine)
-        .then(a.pixels.cmp(&b.pixels))
-        .then((a.camera && a.taken.is_some()).cmp(&(b.camera && b.taken.is_some())))
-        .then(a.place.cmp(&b.place))
-        .then(a.size.cmp(&b.size))
-        .then_with(|| match (&a.taken, &b.taken) {
-            (Some(x), Some(y)) => y.cmp(x),
-            _ => Ordering::Equal,
-        })
-        .then(b.mtime.cmp(&a.mtime))
-}
-
-/// The line under the best copy: why it was chosen (spec §5), next to its "Best copy" badge
-/// (card 204). Leads with what beat the strongest other copy, then what else it has, e.g.
-/// "Biggest · has place and date".
-pub fn best_reason(best: &Rank, others: &[&Rank]) -> String {
-    let next = others.iter().copied().max_by(|a, b| better(a, b));
-    let lead = match next {
-        None => "Only copy",
-        Some(n) if best.mine && !n.mine => "Your own copy",
-        Some(n) if best.pixels > n.pixels => "Biggest",
-        Some(n) if (best.camera && best.taken.is_some()) && !(n.camera && n.taken.is_some()) => "Has camera details",
-        Some(n) if best.place && !n.place => "Has place",
-        Some(n) if best.size > n.size => "Biggest file",
-        Some(n) if best.taken != n.taken || best.mtime != n.mtime => "Oldest",
-        Some(_) => "Same as the others",
-    };
-    let mut has = Vec::new();
-    if best.place && lead != "Has place" {
-        has.push("place");
-    }
-    if best.taken.is_some() && lead != "Has camera details" {
-        has.push("date");
-    }
-    match has.as_slice() {
-        [] => lead.to_string(),
-        [one] => format!("{lead} · has {one}"),
-        _ => format!("{lead} · has {}", has.join(" and ")),
-    }
-}
-
 /// Star groups from confirmed edges between pictures `0..ranks.len()`: in each connected part
 /// the best copy is the centre and only pictures confirmed directly against it join; the rest
 /// form further groups. Returns (best, members best-first order of rank).
-pub fn stars(ranks: &[Rank], edges: &[(usize, usize)]) -> Vec<(usize, Vec<usize>)> {
+pub fn stars(ranks: &[Version], edges: &[(usize, usize)]) -> Vec<(usize, Vec<usize>)> {
     let mut adj: Vec<HashSet<usize>> = vec![HashSet::new(); ranks.len()];
     for &(a, b) in edges {
         if a != b && a < ranks.len() && b < ranks.len() {
@@ -229,9 +178,11 @@ pub fn stars(ranks: &[Rank], edges: &[(usize, usize)]) -> Vec<(usize, Vec<usize>
                 }
             }
         }
-        let best = *part.iter().max_by(|&&x, &&y| better(&ranks[x], &ranks[y]).then(y.cmp(&x))).unwrap_or(&start);
+        part.sort_unstable();
+        let best = ranked(ranks, &part).first().copied().unwrap_or(start);
         let mut members: Vec<usize> = adj[best].iter().copied().filter(|&j| left[j]).collect();
-        members.sort_by(|&x, &y| better(&ranks[y], &ranks[x]).then(x.cmp(&y)));
+        members.sort_unstable();
+        let members = ranked(ranks, &members);
         left[best] = false;
         for &m in &members {
             left[m] = false;
@@ -268,6 +219,36 @@ pub const CHECK_FAILED: &str = "Couldn't check these photos just now; nothing wa
 /// True for reasons that mean someone changed the picture (the group is "Edited or cropped").
 pub fn edited(reason: &str) -> bool {
     matches!(reason, "colours" | "cropped" | "cropped bw" | "cropped colours")
+}
+
+/// An edit against its camera original is never binned (owner, 10 Dec, Q1).
+pub const EDIT_STAYS: &str = "Your edit, kept";
+/// The checks went round in a circle and it is better on one: it stays (owner, Q2).
+pub const CLOSE_CALL: &str = "Left: close call, it is better on one check";
+/// A cropped, recoloured, turned or much smaller copy: never ticked (James, 10 Dec).
+pub const CHANGED_STAYS: &str = "Left: a changed copy, not just saved again";
+/// Its details are not read yet: never ticked until they are (card 319 S1b).
+pub const READING: &str = "Left: still reading its details";
+
+/// The key of [`why_not`]'s answer (spec §2 `stay`), same order.
+pub fn stay_key(can_bin: bool, in_album: bool, starred: bool, held: Option<&str>, edits: bool, theirs: bool) -> Option<&'static str> {
+    if theirs {
+        Some("theirs")
+    } else if !can_bin {
+        Some("shared")
+    } else if in_album {
+        Some("album")
+    } else if starred {
+        Some("starred")
+    } else if edits {
+        Some("edited")
+    } else if held == Some(super::dups_keep::UNCHECKED) {
+        Some("unchecked")
+    } else if held.is_some() {
+        Some("rated")
+    } else {
+        None
+    }
 }
 
 /// Why a copy is not ticked for the Bin (None: ticked).
@@ -369,20 +350,31 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let (ids, bin) = (&lib.ids, &lib.bin);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
+    let snap_owner = super::lookalike_keep::owner(&app.store.root, &user);
     let store = app.clone();
     let a = app.clone();
-    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool);
+    type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>);
     let got: Option<Got> = off(move || {
         let svc = service(&a.store)?;
         let rows = super::routes::library_rows(&svc);
-        let (pairs, gone, checked, ai) = svc.with_db(|ix| {
-            (confirmed(ix).unwrap_or_default(), dismissed(ix, &user).unwrap_or_default(), checked(ix).unwrap_or_default(), super::tags::on(ix))
+        let (pairs, gone, checked, ai, marks) = svc.with_db(|ix| {
+            (
+                confirmed(ix).unwrap_or_default(),
+                dismissed(ix, &user).unwrap_or_default(),
+                checked(ix).unwrap_or_default(),
+                super::tags::on(ix),
+                bc::load_marks(ix).unwrap_or_default(),
+            )
         });
-        Some((rows, pairs, gone, checked, ai))
+        Some((rows, pairs, gone, checked, ai, marks))
     })
     .await
     .flatten();
-    let Some((rows, pairs, gone, (hashed, waiting), ai)) = got else { return error(503, super::NOT_SET_UP) };
+    let Some((rows, pairs, gone, (hashed, waiting), ai, marks)) = got else { return error(503, super::NOT_SET_UP) };
+    // Each final pair by its two thumbnails, for the tick: only a pair "saved" again DIRECTLY
+    // with the best copy proves a copy may be ticked, never a link through a third picture
+    // (card 319 review round 2: Keep re-checks the same way, so the page never ticks what Keep refuses).
+    let direct: HashMap<(String, String), (String, i64)> = pairs.iter().map(|(a, b, r, c, _)| (sorted(a, b), (r.clone(), *c))).collect();
     if !lib.has_root && !rows.iter().any(|r| ids.contains_key(&r.path)) {
         return send_json(&json!({ "enabled": false, "groups": [], "hidden": [], "total": 0, "offset": offset }), 200);
     }
@@ -493,21 +485,22 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         }
         if gone.contains(&sorted(&ta, &tb)) { hidden.push(k) } else { shown.push(k) }
     }
-    let ranks: Vec<Rank> = units
+    let ranks: Vec<Version> = units
         .iter()
         .map(|u| {
             let r = &u.rows[0];
-            Rank {
-                mine: super::dups_keep::theirs(&who, &r.path).is_none(),
-                pixels: r.meta.width as u64 * r.meta.height as u64,
-                camera: r.meta.make.is_some() || r.meta.model.is_some(),
-                place: r.meta.lat.is_some(),
-                size: r.size,
-                taken: r.meta.taken.clone(),
-                mtime: r.mtime_ns,
-            }
+            let theirs = super::dups_keep::theirs(&who, &r.path);
+            let vin = VersionIn {
+                files: u.rows.iter().map(|f| (f.path.as_str(), f.size, f.mtime_ns)).collect(),
+                mine: theirs.is_none(),
+                owner: theirs,
+                pixels: (r.meta.width, r.meta.height),
+                place: r.meta.lat.zip(r.meta.lon),
+            };
+            bc::version_of(&vin, r.thumb_key().and_then(|t| marks.get(t)))
         })
         .collect();
+    let snaps = std::cell::RefCell::new(HashMap::<String, super::lookalike_keep::GroupSnap>::new());
     // A member's reason: its own pair with the best copy, else its set's, else its identical link.
     let reason_of = |u: usize, best: usize| -> (String, i64) {
         let w = |a: usize, b: usize| why.get(&(a.min(b), a.max(b))).cloned();
@@ -515,61 +508,132 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         w(u, best).or_else(|| w(l, best)).or_else(|| w(u, l)).or_else(|| why.get(&(l, l)).cloned()).unwrap_or_default()
     };
     let group = |best: usize, members: &[usize], links: &[(usize, usize)]| -> Value {
-        let mut free = 0u64;
-        let mut bin_n = 0usize;
         let mut kind_edited = false;
         let inside: HashSet<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
         // A picture with a "moment" link to another in this group is a separate photo: never
         // ticked, never in bin_n or free (card 320). The one place that decides it.
         let moment = |u: usize| moment_links.iter().any(|&(a, b)| (a == u || b == u) && inside.contains(&a) && inside.contains(&b));
-        let (mut copies_n, mut moments_n) = (0usize, 0usize);
-        let mut pics = Vec::new();
-        for &u in std::iter::once(&best).chain(members) {
+        let us: Vec<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
+        // Facts per version (today's guards), then the ONE ranking and the ONE decision.
+        let mut guards = Vec::with_capacity(us.len());
+        let mut facts = Vec::with_capacity(us.len());
+        for &u in &us {
             let r = &units[u].rows[0];
             let id = ids[&r.path].clone();
             // Only my own copies are binned: my own space (data review 7 Dec + 4).
-            let theirs_of = |path: &str, _id: &str| super::dups_keep::theirs(&who, path);
-            let theirs = theirs_of(&r.path, &id);
+            let theirs = super::dups_keep::theirs(&who, &r.path);
             let can_bin = bin.contains(&id) && theirs.is_none();
             let (reason, crop) = if u == best { (String::new(), 0) } else { reason_of(u, best) };
             kind_edited |= edited(&reason);
             let is_moment = moment(u);
-            if u != best {
-                if is_moment { moments_n += 1 } else { copies_n += 1 }
-            }
-            let wn = if is_moment {
-                // Also on the best copy: "Make best copy" on another must not tick it (lookalikes.rs make_best).
-                Some(MOMENT_STAYS.to_string())
-            } else if u == best {
-                None
+            let (wn, key) = if is_moment || u == best {
+                (None, None)
             } else {
-                why_not(
-                    can_bin,
-                    units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| albums.contains(i))),
-                    units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| stars_on.contains(&format!("f:{i}")))),
-                    // Read only for a copy of mine that would otherwise be ticked (one sidecar read each).
-                    if can_bin {
-                        units[u]
-                            .rows
-                            .iter()
-                            .filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path))
-                            .min_by_key(|h| *h != super::dups_keep::UNCHECKED)
-                    } else {
-                        None
-                    },
-                    units[u].rows.iter().any(|r| r.edits.is_some()),
-                    theirs.as_deref(),
+                let in_album = units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| albums.contains(i)));
+                let starred = units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| stars_on.contains(&format!("f:{i}"))));
+                // Read only for a copy of mine that would otherwise be ticked (one sidecar read each).
+                let held = if can_bin {
+                    units[u]
+                        .rows
+                        .iter()
+                        .filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path))
+                        .min_by_key(|h| *h != super::dups_keep::UNCHECKED)
+                } else {
+                    None
+                };
+                let edits = units[u].rows.iter().any(|r| r.edits.is_some());
+                (
+                    why_not(can_bin, in_album, starred, held, edits, theirs.as_deref()),
+                    stay_key(can_bin, in_album, starred, held, edits, theirs.is_some()),
                 )
             };
-            let ticked = u != best && wn.is_none();
-            let mine_copies = units[u].rows[1..].iter().filter(|c| ids.get(&c.path).is_some_and(|i| theirs_of(&c.path, i).is_none()));
+            // Only a pair "saved" again may be ticked (James, 10 Dec); the best copy has no pair.
+            let changed = u != best && !saved_direct(&direct, units[u].rows[0].thumb_key(), units[best].rows[0].thumb_key());
+            guards.push(Guard { stay: key, moment: is_moment, changed });
+            facts.push((id, theirs, can_bin, reason, crop, is_moment, wn));
+        }
+        let vs: Vec<Version> = us.iter().map(|&u| ranks[u].clone()).collect();
+        let rk = bc::rank(&vs, Some(0));
+        let decided = bc::decide(&rk, &vs, &guards);
+        let (mut free, mut bin_n, mut keep_n, mut stay_n, mut files_n) = (0u64, 0usize, 0usize, 0usize, 0usize);
+        let (mut copies_n, mut moments_n) = (0usize, 0usize);
+        let mut lost_counts: HashMap<&str, usize> = HashMap::new();
+        let mut folders: std::collections::BTreeMap<String, [u64; 5]> = Default::default();
+        let mut snap_files = Vec::new();
+        let mut pics = Vec::new();
+        for (k, &u) in us.iter().enumerate() {
+            let r = &units[u].rows[0];
+            let (id, _theirs, can_bin, reason, crop, is_moment, wn) = &facts[k];
+            let (bucket, stay) = decided[k];
+            let p = &rk.per[k];
+            if u != best {
+                if *is_moment {
+                    moments_n += 1
+                } else {
+                    copies_n += 1
+                }
+                if !*is_moment {
+                    *lost_counts.entry(bc::why_key(&rk, k, false)).or_default() += 1;
+                }
+            }
+            let wn = wn.clone().or_else(|| match stay {
+                _ if *is_moment => Some(MOMENT_STAYS.to_string()),
+                Some("edit") => Some(EDIT_STAYS.to_string()),
+                Some("close_call") => Some(CLOSE_CALL.to_string()),
+                Some("changed") => Some(CHANGED_STAYS.to_string()),
+                Some("reading") => Some(READING.to_string()),
+                _ => None,
+            });
+            let ticked = bucket == Bucket::Bin;
+            let mine_copies = units[u].rows[1..]
+                .iter()
+                .filter(|c| ids.get(&c.path).is_some_and(|i| super::dups_keep::theirs(&who, &c.path).is_none() && !i.is_empty()));
             let copies: Vec<String> = mine_copies.clone().filter_map(|c| ids.get(&c.path).cloned()).filter(|i| bin.contains(i)).collect();
             let size: u64 = r.size + mine_copies.map(|c| c.size).sum::<u64>();
             if ticked {
                 free += size;
-                bin_n += 1 + copies.len();
             }
-            let mut j = photo_json(r, &id, can_bin);
+            // Every file of this version and its bucket (a ticked version's files I may not bin stay).
+            let mut files = Vec::new();
+            for (fi, f) in units[u].rows.iter().enumerate() {
+                let Some(fid) = ids.get(&f.path) else { continue };
+                let fb = match bucket {
+                    Bucket::Bin if fi == 0 || copies.contains(fid) => Bucket::Bin,
+                    Bucket::Bin => Bucket::Stay,
+                    b => b,
+                };
+                let fstay = match (bucket, fb) {
+                    (Bucket::Bin, Bucket::Stay) => Some(if super::dups_keep::theirs(&who, &f.path).is_some() { "theirs" } else { "shared" }),
+                    (_, Bucket::Stay) => stay,
+                    _ => None,
+                };
+                files_n += 1;
+                match fb {
+                    Bucket::Keep => keep_n += 1,
+                    Bucket::Bin => bin_n += 1,
+                    Bucket::Stay => stay_n += 1,
+                }
+                let shown = lib.shown.get(&f.folder).cloned().unwrap_or_default();
+                let e = folders.entry(shown.clone()).or_default();
+                e[0] += 1;
+                e[1] += f.size;
+                e[2 + fb as usize] += 1;
+                let check = p.lost.as_ref().and_then(|l| l.check).map(|c| c.id());
+                snap_files.push(super::lookalike_keep::FileSnap {
+                    id: fid.clone(),
+                    path: f.path.clone(),
+                    size: f.size,
+                    mtime_ns: f.mtime_ns,
+                    bucket: fb.id(),
+                    moment: *is_moment,
+                    check,
+                    why: wn.clone(),
+                });
+                if files.len() < 200 {
+                    files.push(json!({"id": fid, "name": f.name, "folder": shown, "size": f.size, "saved": bc::iso(f.mtime_ns.div_euclid(1_000_000_000)), "bucket": fb.id(), "stay": fstay}));
+                }
+            }
+            let mut j = photo_json(r, id, *can_bin);
             // The folder only as the Drive shows it to me: never another person's own path.
             let shown = lib.shown.get(&r.folder).cloned().unwrap_or_default();
             j["folder"] = json!(shown);
@@ -578,17 +642,50 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             j["ticked"] = json!(ticked);
             j["can_bin"] = json!(can_bin);
             j["why_not"] = json!(wn);
-            j["reason"] = json!(if u == best {
-                best_reason(&ranks[best], &members.iter().map(|&m| &ranks[m]).collect::<Vec<_>>())
-            } else {
-                label(&reason, crop)
-            });
-            j["edited"] = json!(edited(&reason));
+            j["reason"] = json!(if u == best { bc::reason_line(&rk) } else { label(reason, *crop) });
+            j["edited"] = json!(edited(reason));
             j["copies"] = json!(copies);
             j["copies_size"] = json!(size - r.size);
             j["pixels"] = json!([r.meta.width, r.meta.height]);
+            let vkind = if u == best {
+                "best"
+            } else if *is_moment {
+                "moment"
+            } else if vs[k].scan.is_some() && vs[k].scan == vs[0].scan {
+                "same_picture"
+            } else if matches!(reason.as_str(), "smaller" | "colours" | "turned") || reason.starts_with("cropped") {
+                "changed"
+            } else {
+                "saved_again"
+            };
+            let decided_by = match (&p.lost, *is_moment) {
+                (Some(bc::Lost { check: Some(c), mine, best }), false) => json!({"check": c.id(), "mine": mine, "best": best}),
+                _ => Value::Null,
+            };
+            let why = if u == best {
+                json!({"key": bc::why_key(&rk, k, false), "checks": rk.won.iter().map(|c| c.id()).collect::<Vec<_>>(), "only": rk.only.iter().map(|c| c.id()).collect::<Vec<_>>()})
+            } else {
+                json!({"key": bc::why_key(&rk, k, *is_moment), "args": decided_by, "better_on": p.close_call.map(|c| c.id())})
+            };
+            j["version"] = json!({
+                "kind": vkind, "change": if vkind == "changed" { json!(reason) } else { Value::Null }, "crop_pct": crop,
+                "decided_by": decided_by, "why": why, "stay": stay.map(|s| format!("stay.{s}")), "bucket": bucket.id(),
+                "cells": bc::cells_json(&p.cells), "files_total": units[u].rows.iter().filter(|f| ids.contains_key(&f.path)).count(), "files": files,
+            });
             pics.push(j);
         }
+        debug_assert_eq!(keep_n + bin_n + stay_n, files_n);
+        let gkey = units[best].rows[0].hash.as_deref().map(tag).unwrap_or("").to_string();
+        let snap = super::lookalike_keep::GroupSnap {
+            key: gkey.clone(),
+            best: facts[0].0.clone(),
+            versions: facts.iter().map(|f| f.0.clone()).collect(),
+            files: snap_files,
+        };
+        let stamp = super::lookalike_keep::stamp(&snap_owner, &snap);
+        snaps.borrow_mut().insert(stamp.clone(), snap);
+        let folders: Vec<Value> =
+            folders.into_iter().map(|(f, n)| json!({"folder": f, "files": n[0], "bytes": n[1], "keep": n[2], "bin": n[3], "stay": n[4]})).collect();
         // "Not duplicates" marks the group's own links (every pair of a group of 3000 identical
         // copies would be millions).
         let mut own: Vec<(usize, usize)> = links.iter().filter(|(a, b)| inside.contains(a) && inside.contains(b)).copied().collect();
@@ -602,12 +699,21 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 }
             }
         }
-        let key = units[best].rows[0].hash.as_deref().map(tag).unwrap_or("").to_string();
+        let kind_id = if moments_n > 0 && copies_n == 0 {
+            "moment"
+        } else if kind_edited {
+            "edited"
+        } else {
+            "copies"
+        };
         json!({
-            "key": key,
-            "kind": if moments_n > 0 && copies_n == 0 { MOMENT } else if kind_edited { "Edited or cropped copies" } else { "Smaller copies" },
+            "key": gkey,
+            "kind": match kind_id { "moment" => MOMENT, "edited" => "Edited or cropped copies", _ => "Smaller copies" },
+            "kind_id": kind_id,
             "moments": moments_n,
             "free": free, "bin_n": bin_n, "photos": pics, "pairs": pairs,
+            "versions_n": us.len(), "files_n": files_n, "keep_n": keep_n, "stay_n": stay_n, "folders_n": folders.len(),
+            "folders": folders, "lost_counts": lost_counts, "reading": rk.reading, "stamp": stamp,
         })
     };
     let all_shown: Vec<(usize, usize)> = shown.iter().chain(&shown_same).copied().collect();
@@ -615,6 +721,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let mut groups: Vec<Value> = stars_with_sets(&ranks, &shown, &shown_same).iter().map(|(b, m)| group(*b, m, &all_shown)).collect();
     groups.sort_by(|a, b| b["free"].as_u64().cmp(&a["free"].as_u64()).then(a["key"].as_str().cmp(&b["key"].as_str())));
     let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
+    super::lookalike_keep::remember(&snap_owner, snaps.take());
     let free: u64 = groups.iter().filter_map(|g| g["free"].as_u64()).sum();
     let total = groups.len();
     let groups: Vec<Value> = groups.into_iter().skip(offset).take(super::routes::PAGE).collect();
@@ -626,7 +733,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         &json!({
             "enabled": true, "ai_tags": if ai { "on" } else { "off" },
             "checking": { "done": done, "total": mine.len(), "waiting": waiting },
-            "free": free, "total": total, "offset": offset, "groups": groups, "hidden": hidden,
+            "free": free, "total": total, "offset": offset, "groups": groups, "hidden": hidden, "rule": bc::rule_json(),
         }),
         200,
     )

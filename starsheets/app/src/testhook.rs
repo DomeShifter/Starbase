@@ -157,8 +157,10 @@ impl TestHook {
             // Take one at a time: a command may not hold the queue while the page adds to it.
             let Some((n, request)) = self.queue.borrow_mut().pop_front() else { break };
             let answer = match request {
-                Request::Run(id, params) => run(ctx, &mut *p.app, &mut *p.home, &id, params),
-                Request::State => Ok(snapshot(ctx, &p)),
+                Request::Run(id, params) => {
+                    starbase_design::settings_sync::test_run(&id, &params).unwrap_or_else(|| run(ctx, &mut *p.app, &mut *p.home, &id, params))
+                }
+                Request::State => Ok(with_settings(snapshot(ctx, &p))),
                 Request::Type(text) => type_text(p.app, p.home.active, &text),
                 Request::Key(name) => key(p.app, p.home.active, &name),
             };
@@ -344,6 +346,12 @@ fn tooltip_count(ctx: &egui::Context) -> usize {
     ctx.memory(|m| m.areas().visible_layer_ids().into_iter().filter(|l| l.order == egui::Order::Tooltip).count())
 }
 
+/// Adds the shared settings engine's state (card 142) to a snapshot.
+fn with_settings(mut v: Value) -> Value {
+    starbase_design::settings_sync::test_state(&mut v);
+    v
+}
+
 fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
     let others: Vec<Value> = crate::live::others().iter().map(|o| json!({ "username": o.username, "name": o.name })).collect();
     if crate::house::gallery_shown() {
@@ -398,6 +406,9 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
                     "validation": validation,
                     // Sheets draws no "number stored as text" marker or warning button (fork 0109): always 0.
                     "numberTextMarkers": 0,
+                    // Row height and column width in px at 100% zoom (card 321: a row doubled although its text fit).
+                    "rowHeight": sheet.row_height(active.row),
+                    "colWidth": sheet.col_width(active.col),
                     "isText": matches!(sheet.value(active), gridcraft_engine::core::Value::Text(_)),
                 }),
                 json!({
