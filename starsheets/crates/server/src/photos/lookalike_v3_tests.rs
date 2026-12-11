@@ -44,7 +44,7 @@ fn the_stamp_covers_the_v3_defaults() {
         reason: reason.into(),
         hard: None,
     };
-    let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3 };
+    let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![] };
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![c("keep", "adds:date")])));
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![])));
 }

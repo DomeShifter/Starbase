@@ -519,6 +519,11 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         return error(401, "sign in first");
     }
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
+    // Card 319 v3 S4: the v3 Look-alikes body (`bin` + `chosen`, no `keep`); the old body below is unchanged.
+    if what == "keep" && v["bin"].is_array() && v["lookalike"].is_object() {
+        let done = blocking(app, move |a| keep_v3(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
+        return done.map_or_else(|r| r, |reply| send_json(&reply, 200));
+    }
     let Some(keep) = v["keep"].as_str().map(str::to_string) else { return error(400, "Say which copy to keep.") };
     let what = what.to_string();
     let done = blocking(app, move |a| {
@@ -1042,6 +1047,180 @@ fn keep_checked(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect
     reply["skipped"] = json!(skipped);
     reply["left_say"] = json!(left);
     Ok((reply, saved))
+}
+
+/// Card 319 v3 S4 (until S5b moves them): a v3 Keep whose binned copy carries a star, an album,
+/// a rating, people tags or a date, place or camera that its kept copy lacks is refused whole.
+pub const NOT_READY: &str = "Some copies have details, tags, stars or albums that can't be moved to the kept copy yet. Nothing was binned.";
+
+/// What one file has recorded: date/place/camera (index), people names and rating (its marks).
+/// None: it couldn't be read (the caller fails closed).
+fn has_of(ix: &super::index::Index, path: &str) -> Option<(starbase_design::lookalike_rule::Details, Vec<String>, i32)> {
+    use rusqlite::{OptionalExtension, params};
+    type Row = (bool, bool, bool, Option<String>);
+    let q = "SELECT taken IS NOT NULL, lat IS NOT NULL AND lon IS NOT NULL, make IS NOT NULL OR model IS NOT NULL, COALESCE(thumb, hash) FROM photos WHERE path = ?1";
+    let (date, place, camera, thumb): Row = ix.conn().query_row(q, params![path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).ok()?;
+    let q = "SELECT people, rating FROM lookalike_shot WHERE thumb = ?1";
+    let (people, rating): (Option<String>, Option<i32>) =
+        ix.conn().query_row(q, params![thumb?], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok()??;
+    let names: Vec<String> = match people {
+        Some(p) => serde_json::from_str(&p).ok()?,
+        None => Vec::new(),
+    };
+    Some((starbase_design::lookalike_rule::Details { date, place, camera }, names, rating.unwrap_or(0)))
+}
+
+fn thumb_at(ix: &super::index::Index, path: &str) -> Option<String> {
+    ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [path], |r| r.get(0)).ok().flatten()
+}
+
+/// Card 319 v3 S4: Keep with the v3 body. Under the person's Keep lock: the check
+/// (`lookalike_keep::verify_v3`: newest answer, ids, `may_bin_v3`, rule 7, every file and mark
+/// unchanged), then each file as the old Keep checks it (view-only 403, sidecar unreadable,
+/// second name), then the "not ready" refusal, then the bins. Nothing is written but the bins;
+/// stars, albums, ratings and edits don't protect a copy here (spec rule 4), they block the
+/// whole Keep until S5b moves them. A bin that fails leaves that file (`not_binned`).
+fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
+    use super::lookalike_keep as lk;
+    let who = me.map(|u| u.username.clone()).unwrap_or_default();
+    let user = lk::owner(&a.store.root, &who);
+    let lock = lk::keep_lock(&user);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let protect = super::dups_keep::Protect::load(a, me);
+    let svc = service(&a.store);
+    let db = |f: &dyn Fn(&super::index::Index) -> Option<Value>| svc.as_ref().and_then(|s| s.with_db(|ix| f(ix)));
+    let now = |p: &str| -> Option<(u64, i64)> {
+        if !std::fs::symlink_metadata(a.store.full(p)).is_ok_and(|m| m.is_file()) {
+            return None;
+        }
+        let q = "SELECT size, mtime_ns FROM photos WHERE path = ?1";
+        let r = db(&|ix| ix.conn().query_row(q, [p], |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, i64>(1)?]))).ok())?;
+        Some((r[0].as_u64()?, r[1].as_i64()?))
+    };
+    let mine = |p: &str| protect.not_mine(p).is_none();
+    let moment_pair = |p: &str, others: &[&str]| -> bool {
+        let sql = format!(
+            "SELECT 1 FROM lookalike_pair WHERE ((a = ?1 AND b = ?2) OR (a = ?2 AND b = ?1)) AND reason = 'moment' AND {}",
+            super::lookalike::final_sql(super::lookalike::SAME)
+        );
+        db(&|ix| {
+            let t = thumb_at(ix, p)?;
+            let hit = others.iter().filter_map(|o| thumb_at(ix, o)).any(|o| ix.conn().query_row(&sql, [&t, &o], |_| Ok(())).is_ok());
+            Some(json!(hit))
+        }) == Some(json!(true))
+    };
+    let marks = |paths: &[&str]| -> Option<Vec<(String, String)>> {
+        let r = db(&|ix| {
+            let thumbs: HashSet<String> = paths.iter().filter_map(|p| thumb_at(ix, p)).collect();
+            let mut m: Vec<(String, String)> =
+                super::lookalike_route::dismissed(ix, &who).ok()?.into_iter().filter(|(x, y)| thumbs.contains(x) && thumbs.contains(y)).collect();
+            m.sort();
+            serde_json::to_value(m).ok()
+        })?;
+        serde_json::from_value(r).ok()
+    };
+    let env = lk::V3Env { now: &now, mine: &mine, moment_pair: &moment_pair, marks: &marks };
+    let lk::V3Ok { group: g, bin, mut skipped } = lk::verify_v3(&user, v, &env)?;
+    let gone: HashSet<&str> = bin.iter().map(|f| f.id.as_str()).collect();
+    let kept_files: HashSet<(u64, u64)> = {
+        use std::os::unix::fs::MetadataExt;
+        g.files
+            .iter()
+            .filter(|f| !gone.contains(f.id.as_str()))
+            .filter_map(|f| std::fs::metadata(a.store.full(&f.path)).ok())
+            .map(|m| (m.dev(), m.ino()))
+            .collect()
+    };
+    let mut ids = Vec::new();
+    for f in &bin {
+        let o = look(a, me, &f.id)?;
+        if !o.may_edit || o.read_only.is_some() {
+            let name = store::base_of(&o.path);
+            return Err(error(
+                403,
+                &format!("You can only view {name} in {}, so it can't be binned. Nothing was changed.", store::parent_of(&o.path)),
+            ));
+        }
+        let held = match super::dups_keep::keep_reason(&o) {
+            Some(super::dups_keep::UNCHECKED) => Some(super::dups_keep::UNCHECKED),
+            _ => match file_id(o.file.as_ref()) {
+                None => Some("couldn't be opened, so it's kept"),
+                Some(fid) if kept_files.contains(&fid) => Some(super::dups_keep::SECOND_NAME),
+                Some(_) => None,
+            },
+        };
+        match held {
+            Some(why) => skipped.push(json!({"id": f.id, "why": why})),
+            None => ids.push((f.clone(), super::dups_keep::keep_reason(&o) == Some(super::dups_keep::RATED))),
+        }
+    }
+    let left = super::dups_keep::left_say(&skipped);
+    if ids.is_empty() {
+        let error = if skipped.is_empty() { "Nothing was binned.".to_string() } else { format!("Nothing was binned: {left}.") };
+        return Err(send_json(&json!({"error": error, "skipped": skipped, "left_say": left}), 409));
+    }
+    // Until S5b: refuse when a binned copy carries something its kept copy (rule 8's target)
+    // lacks. The target is its version's best when kept and mine, else EVERY kept copy of mine in
+    // its version, else every kept copy of mine in the group: each must have it (fails closed).
+    let going: HashSet<&str> = ids.iter().map(|(f, _)| f.id.as_str()).collect();
+    let kept_mine = |c: &lk::ColSnap| -> Vec<&str> {
+        c.files
+            .iter()
+            .filter(|id| !going.contains(id.as_str()))
+            .filter_map(|id| g.files.iter().find(|f| &f.id == id))
+            .filter(|f| mine(&f.path))
+            .map(|f| f.path.as_str())
+            .collect()
+    };
+    let col_has = |paths: &[&str]| -> Option<(starbase_design::lookalike_rule::Details, Vec<String>)> {
+        let mut d = starbase_design::lookalike_rule::Details::default();
+        let mut names = Vec::new();
+        for p in paths {
+            let (x, n, _) = svc.as_ref()?.with_db(|ix| has_of(ix, p))?;
+            d = starbase_design::lookalike_rule::Details { date: d.date || x.date, place: d.place || x.place, camera: d.camera || x.camera };
+            names.extend(n);
+        }
+        Some((d, names))
+    };
+    let mut not_ready = Vec::new();
+    for (f, rated) in &ids {
+        let Some(col) = g.v3.iter().find(|c| c.files.contains(&f.id)) else { return Err(error(409, lk::CHANGED)) };
+        let best = g.v3.iter().find(|c| c.id == col.version_best).map(|c| kept_mine(c)).unwrap_or_default();
+        let targets: Vec<Vec<&str>> = if !best.is_empty() {
+            vec![best]
+        } else {
+            let same: Vec<Vec<&str>> = g.v3.iter().filter(|c| c.version == col.version).map(|c| kept_mine(c)).filter(|t| !t.is_empty()).collect();
+            if same.is_empty() { g.v3.iter().map(|c| kept_mine(c)).filter(|t| !t.is_empty()).collect() } else { same }
+        };
+        let own = svc.as_ref().and_then(|s| s.with_db(|ix| has_of(ix, &f.path)));
+        let blocked = match own {
+            None => true,
+            Some((d, names, rating)) => {
+                *rated
+                    || rating != 0
+                    || protect.why(&f.id).is_some()
+                    || targets.is_empty()
+                    || targets.iter().any(|t| match col_has(t) {
+                        None => true,
+                        Some((td, tn)) => d.adds_to(td).any() || names.iter().any(|n| !tn.contains(n)),
+                    })
+            }
+        };
+        if blocked {
+            not_ready.push(f.id.clone());
+        }
+    }
+    if !not_ready.is_empty() {
+        return Err(send_json(&json!({"error": NOT_READY, "not_ready": not_ready, "skipped": skipped, "left_say": left}), 409));
+    }
+    let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
+    for (f, _) in &ids {
+        match bin_one(a, &f.id) {
+            Ok(b) => binned.push(b),
+            Err(why) => not_binned.push(json!({"id": f.id, "error": why})),
+        }
+    }
+    Ok(json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "added": [], "say": ""}))
 }
 
 /// The file's dev+inode (None: it couldn't be opened).

@@ -50,6 +50,9 @@ pub struct GroupSnap {
     pub files: Vec<FileSnap>,
     /// Card 319 v3 S3: each column's v3 answer (the stamp covers it).
     pub v3: Vec<ColSnap>,
+    /// Card 319 v3 S4: the person's "Not duplicates" marks between two of the group's thumbnails
+    /// when the answer was made (sorted); a v3 Keep refuses if they changed since.
+    pub marks: Vec<(String, String)>,
 }
 
 /// The stamp (v3): sha256 over the user, the best version, each file's id, size, mtime, bucket,
@@ -98,6 +101,20 @@ pub fn remember(user: &str, groups: HashMap<String, GroupSnap>) {
 fn find(user: &str, stamp: &str) -> Option<GroupSnap> {
     let s = snaps().lock().unwrap_or_else(|e| e.into_inner());
     s.get(user)?.iter().rev().find_map(|a| a.get(stamp).cloned())
+}
+
+/// The stamp the person's NEWEST answer gives group `key` (None: that answer has no such group).
+fn current(user: &str, key: &str) -> Option<String> {
+    let s = snaps().lock().unwrap_or_else(|e| e.into_inner());
+    s.get(user)?.back()?.iter().find(|(_, g)| g.key == key).map(|(st, _)| st.clone())
+}
+
+/// Card 319 v3 S4 (M3): one Keep at a time per person (`owner` string), held from the check to
+/// the last bin, so two tabs can't each keep the copy the other bins.
+pub fn keep_lock(user: &str) -> std::sync::Arc<Mutex<()>> {
+    static L: OnceLock<Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut m = L.get_or_init(Mutex::default).lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(user.to_string()).or_default().clone()
 }
 
 /// The `others` that may go and the ones dropped, or a 409 that bins nothing.
@@ -149,4 +166,86 @@ pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64
         }
     }
     Some(Ok((ok, skipped)))
+}
+
+pub const LAST_COPY: &str = "A group always keeps at least one copy. Nothing was binned.";
+pub const NOT_MINE: &str = "not in your own files, so it is kept";
+pub const KEPT_BY_DEFAULT: &str = "kept by default (not chosen to bin)";
+
+/// What the v3 check reads from the server now (never from the request).
+pub struct V3Env<'a> {
+    /// The file's (size, mtime_ns) from the index, None when it is gone from the index or disk.
+    pub now: &'a dyn Fn(&str) -> Option<(u64, i64)>,
+    /// The file at this path is in the caller's own space.
+    pub mine: &'a dyn Fn(&str) -> bool,
+    /// A direct, final `moment` pair joins the file at the first path to one at another path.
+    pub moment_pair: &'a dyn Fn(&str, &[&str]) -> bool,
+    /// The person's "Not duplicates" marks between these files' thumbnails (sorted; None: failed).
+    pub marks: &'a dyn Fn(&[&str]) -> Option<Vec<(String, String)>>,
+}
+
+/// A v3 Keep that passed the check: the files that may go, the rest of the group, and the ticked
+/// files that stay with why.
+pub struct V3Ok {
+    pub group: GroupSnap,
+    pub bin: Vec<FileSnap>,
+    pub skipped: Vec<Value>,
+}
+
+/// Card 319 v3 S4: the check of a v3 Keep (`{lookalike{key, stamp}, bin, chosen}`), run under
+/// the person's `keep_lock`. 409 (nothing binned) when the stamp is not the newest answer's for
+/// this group, a `bin` id is not in it, the files or the "Not duplicates" marks changed since,
+/// or none of the caller's own files would stay (rule 7). Each ticked file goes only as
+/// `may_bin_v3` says; another person's file always stays (rule 6).
+pub fn verify_v3(user: &str, v: &Value, e: &V3Env) -> Result<V3Ok, Response<Body>> {
+    let l = &v["lookalike"];
+    let (Some(key), Some(st)) = (l["key"].as_str(), l["stamp"].as_str()) else { return Err(changed()) };
+    let Some(g) = find(user, st).filter(|g| g.key == key && stamp(user, g) == st) else { return Err(changed()) };
+    if current(user, key).as_deref() != Some(st) {
+        return Err(changed());
+    }
+    let chosen: HashSet<&str> = v["chosen"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let mut want: Vec<&str> = v["bin"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    want.sort_unstable();
+    want.dedup();
+    let (mut ok, mut skipped) = (Vec::new(), Vec::new());
+    for id in want {
+        let Some(f) = g.files.iter().find(|f| f.id == id) else { return Err(changed()) };
+        let Some(col) = g.v3.iter().find(|c| c.files.iter().any(|x| x == id)) else { return Err(changed()) };
+        if !(e.mine)(&f.path) {
+            skipped.push(json!({"id": id, "why": NOT_MINE}));
+            continue;
+        }
+        let moment_pair = col.default == rule::Bucket::Moment.as_str() && {
+            let others: Vec<&str> = g.files.iter().filter(|o| o.path != f.path).map(|o| o.path.as_str()).collect();
+            (e.moment_pair)(&f.path, &others)
+        };
+        match rule::may_bin_v3(rule::Ask { bucket: col.default, chosen: chosen.contains(id), moment_pair }) {
+            Ok(()) => ok.push(f.clone()),
+            Err(h) => {
+                let why = match h {
+                    rule::Hold::Moment => super::lookalike_route::MOMENT_STAYS.to_string(),
+                    rule::Hold::DefaultKeep => KEPT_BY_DEFAULT.to_string(),
+                    rule::Hold::Hard | rule::Hold::Unknown => format!("kept: {}", col.hard.unwrap_or("unknown")),
+                };
+                skipped.push(json!({"id": id, "why": why}));
+            }
+        }
+    }
+    // Rule 7 (M2): from the server's own list, at least one of my files stays.
+    let gone: HashSet<&str> = ok.iter().map(|f| f.id.as_str()).collect();
+    let held: Vec<rule::Held> = g.files.iter().map(|f| rule::Held { id: &f.id, mine: (e.mine)(&f.path) }).collect();
+    if !gone.is_empty() && !rule::keeps_one(&held, &gone) {
+        return Err(send_json(&json!({"error": LAST_COPY, "skipped": skipped}), 409));
+    }
+    // Every file binned AND kept is still the one the page showed (M3: a file another tab binned
+    // is gone from the disk, so this tab's Keep stops here).
+    if g.files.iter().any(|f| (e.now)(&f.path) != Some((f.size, f.mtime_ns))) {
+        return Err(changed());
+    }
+    let paths: Vec<&str> = g.files.iter().map(|f| f.path.as_str()).collect();
+    if (e.marks)(&paths).as_ref() != Some(&g.marks) {
+        return Err(changed());
+    }
+    Ok(V3Ok { group: g, bin: ok, skipped })
 }
