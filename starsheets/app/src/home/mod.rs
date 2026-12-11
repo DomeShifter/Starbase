@@ -296,6 +296,9 @@ pub struct Home {
     #[cfg(target_arch = "wasm32")]
     pub active: bool,
     booted: bool,
+    /// What Drive's view choices were last read under (`settings_view::stamp`, card 142 S5).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    view_stamp: String,
     inbox: Rc<RefCell<Vec<Reply>>>,
     loading: bool,
     files: Vec<FileRow>,
@@ -1943,22 +1946,38 @@ impl Home {
 
     // ------------------------------------------------------------ each frame
 
+    /// Reads Drive's view choices (list/grid, sort, columns, cards, tree): at start, and again
+    /// whenever the account's change (signed in, another computer's choice, Reset; card 142 S5).
+    fn load_view(&mut self) {
+        self.list = self.store.setting("starsheets_home_list") == Some("1".into());
+        self.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
+        self.vo = viewopts::ViewOpts::load(&self.store);
+        let s = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3 && s.bytes().all(|b| b.is_ascii_digit()));
+        let b = s.as_deref().unwrap_or("000").as_bytes();
+        self.sort_by = (b[0] - b'0').min(2);
+        self.descending = b[1] == b'1';
+        self.mixed = b[2] == b'1';
+    }
+
     pub fn logic(&mut self, ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let stamp = starbase_design::settings_view::stamp();
+            if stamp != self.view_stamp {
+                self.view_stamp = stamp;
+                if self.booted {
+                    self.load_view();
+                    ctx.request_repaint();
+                }
+            }
+        }
         if !self.booted {
             self.booted = true;
             #[cfg(target_arch = "wasm32")]
             self.boot_board(ctx);
             #[cfg(target_arch = "wasm32")]
             self.boot_notes(ctx);
-            self.list = self.store.setting("starsheets_home_list") == Some("1".into());
-            self.scope_all = self.store.setting("tree_scope_drive") == Some("all".into());
-            self.vo = viewopts::ViewOpts::load(&self.store);
-            if let Some(s) = self.store.setting("starsheets_home_sort").filter(|s| s.len() == 3) {
-                let b = s.as_bytes();
-                self.sort_by = (b[0] - b'0').min(2);
-                self.descending = b[1] == b'1';
-                self.mixed = b[2] == b'1';
-            }
+            self.load_view();
             self.open_dir = self.store.start_dir();
             self.open_app = self.store.start_app();
             // Card 295: an old link naming only a board or notebook means that app too.
