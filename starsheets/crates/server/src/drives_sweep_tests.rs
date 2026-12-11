@@ -326,8 +326,13 @@ fn body_id_reads() -> Vec<(String, usize)> {
             let text = std::fs::read_to_string(&path).unwrap();
             // Up to the file's own inline test module (`#[cfg(test)] mod x;` lines are only declarations).
             let end = text
-                .match_indices("\n#[cfg(test)]\nmod ")
-                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .match_indices("\n#[cfg(test)]\n")
+                .find(|(i, m)| {
+                    text[i + m.len()..]
+                        .lines()
+                        .next()
+                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod ")) && l.trim_end().ends_with('{'))
+                })
                 .map_or(text.len(), |(i, _)| i);
             let n: usize = KEYS.iter().map(|k| text[..end].matches(k).count()).sum();
             if n > 0 {
@@ -502,8 +507,13 @@ fn raw_path_of_only_where_allowed() {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let end = text
-                .match_indices("\n#[cfg(test)]\nmod ")
-                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .match_indices("\n#[cfg(test)]\n")
+                .find(|(i, m)| {
+                    text[i + m.len()..]
+                        .lines()
+                        .next()
+                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod ")) && l.trim_end().ends_with('{'))
+                })
                 .map_or(text.len(), |(i, _)| i);
             let n = text[..end].matches(".path_of(").count();
             if n > 0 {

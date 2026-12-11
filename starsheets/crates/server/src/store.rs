@@ -4005,8 +4005,8 @@ pub struct ListSnap {
     folder_ids: Option<Index>,
 }
 
-#[cfg(test)]
 // pub(crate): live.rs tests reuse the walk-failure seam (card 177 follow-up).
+#[cfg(test)]
 pub(crate) mod tests {
     use super::*;
 
