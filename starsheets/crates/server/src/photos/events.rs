@@ -119,7 +119,7 @@ pub async fn events(app: &Shared, me: Option<auth::User>, which: Option<String>)
     .await
     .unwrap_or_default();
     let app = app.clone();
-    let got = tokio::task::spawn_blocking(move || {
+    let got = crate::lockstat::spawn_blocking(move || {
         let (rows, waiting) = rows_of(&app, mine);
         // Oldest first; pictures without a capture time can't be placed in time.
         let mut rows: Vec<_> = rows

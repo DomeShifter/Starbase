@@ -578,7 +578,8 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     // The index keeps the sidecar's stat and its date, place and camera (card 260 slice 1).
     if let Some((path, side)) = saved {
         let app2 = app.clone();
-        let _ = tokio::task::spawn_blocking(move || service(&app2.store).filter(|s| s.covers(&path)).and_then(|s| s.edits_saved(&path, &side))).await;
+        let _ =
+            crate::lockstat::spawn_blocking(move || service(&app2.store).filter(|s| s.covers(&path)).and_then(|s| s.edits_saved(&path, &side))).await;
     }
     send_json(&reply, 200)
 }

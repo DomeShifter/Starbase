@@ -198,7 +198,7 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
             let done = blocking(app, move |a| many(a, me.as_ref(), &groups, undo)).await;
             let Some((reply, saved)) = done else { return error(500, "server error") };
             let app2 = app.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let _ = crate::lockstat::spawn_blocking(move || {
                 if let Some(s) = service(&app2.store) {
                     for (path, side) in saved {
                         if s.covers(&path) {

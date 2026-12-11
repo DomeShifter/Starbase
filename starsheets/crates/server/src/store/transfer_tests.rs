@@ -95,7 +95,7 @@ fn call_if(store: &Store, method: &str, url: &str, body: &[u8], if_match: Option
 
 /// As main.rs calls the store: under the store lock.
 fn call(store: &Store, method: &str, url: &str) -> (u16, Value) {
-    let _g = lock(&LOCK);
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     call_body(store, method, url, b"")
 }
 
@@ -237,14 +237,14 @@ fn t17_move_answers_at_once_others_keep_working_ids_follow() {
     // under the lock).
     wait_copying(&store, &id);
     for _ in 0..5 {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(call_body(&store, "GET", "files", b"").0, 200);
         assert_eq!(call_body(&store, "POST", "files?folder=C&name=Other", b"x").0, 201);
     }
     assert_eq!(run.phase(), "copying", "the job was still mid-copy during those calls");
     // The copy goes on while the store lock is held elsewhere (here): it never takes it.
     {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let before = run.files_done.load(Relaxed);
         resume(&id);
         until_stalled(
@@ -292,7 +292,7 @@ fn t19_killed_mid_copy_rolls_back_at_restart() {
     wait_gone(&id);
     assert!(!hidden_left(&dir.join("B")).is_empty(), "a half copy is there before the restart");
     {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         store.recover_transfers();
     }
     assert!(hidden_left(&dir.join("B")).is_empty() && !dir.join("B/Big").exists(), "no half folder");
@@ -418,7 +418,7 @@ fn t23d_no_upload_in_pieces_into_a_moving_folder() {
     let (code, v) = call(&store, "POST", "files/uploads?folder=A/Big/sub&name=w.bin&size=4&key=w&who=ann");
     assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "start: {v}");
     let (code, v) = {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         call_body(&store, "PUT", &format!("files/uploads/{up}?offset=0&who=ann"), b"abcd")
     };
     assert_eq!((code, v["error"].as_str()), (409, Some(busy)), "piece: {v}");
@@ -528,7 +528,7 @@ fn killed_at(copy: bool, steps: usize, mid_step: bool) -> (PathBuf, Store, Strin
     set(&store, Knobs { hold: true, ..Default::default() });
     let (_, id) = begin(&store, &format!("folders/{}?path=A/Big&to=B", if copy { "copy" } else { "move" }));
     wait_gone(&id);
-    let _g = lock(&LOCK);
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..steps {
         assert!(matches!(store.transfer_step(&id), Ok(Step::More)));
     }
@@ -615,7 +615,7 @@ fn t32_saves_to_the_old_path_are_refused_and_history_moves_along() {
     let (dir, store) = fixture(60);
     let plan = id_of(&store, "A/Big/Plan.xlsx");
     for body in [b"v1".as_slice(), b"v2"] {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let v = store.version_of(&dir.join("A/Big/Plan.xlsx")).unwrap();
         assert_eq!(call_if(&store, "PUT", &format!("files/{plan}"), body, Some(&v)).0, 200);
     }
@@ -624,7 +624,7 @@ fn t32_saves_to_the_old_path_are_refused_and_history_moves_along() {
     set(&store, paused());
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(call_body(&store, "PUT", &format!("files/{plan}"), b"late").0, 409, "an editor open at the start saves nothing");
     }
     resume(&id);
@@ -761,7 +761,7 @@ pub(crate) fn move_killed_at(store: &Store, url: &str, (steps, mid, _): (usize, 
     set(store, Knobs { hold: true, ..Default::default() });
     let (_, id) = begin(store, url);
     wait_gone(&id);
-    let _g = lock(&LOCK);
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..steps {
         assert!(matches!(store.transfer_step(&id), Ok(Step::More)), "{}", store.load_transfers()[&id]);
     }
@@ -867,7 +867,7 @@ fn b3_a_waiting_move_starts_again_after_a_restart() {
         assert_eq!(wait(s, id)["state"], "done");
     }
     {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         s.recover_transfers();
     }
     let v = wait(s, &c);
@@ -886,7 +886,7 @@ fn b3_a_move_cut_off_mid_copy_is_not_started_again() {
     let (_, id) = begin(&store, "folders/move?path=A/Big&to=B");
     wait_gone(&id);
     {
-        let _g = lock(&LOCK);
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         store.recover_transfers();
     }
     let v = status(&store, &id);

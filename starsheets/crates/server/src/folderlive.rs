@@ -125,7 +125,7 @@ async fn connection(
                     let Some(list) = serde_json::from_str::<Value>(&t).ok().as_ref().and_then(parse_watch) else { continue };
                     watches = list;
                     let (a, u, w) = (app.clone(), user.clone(), watches.clone());
-                    let live = tokio::task::spawn_blocking(move || {
+                    let live = crate::lockstat::spawn_blocking(move || {
                         w.iter().filter(|(_, p)| can_see(&a.store, a.auth, u.as_ref(), p) && is_live(&a.store, p)).map(|(n, _)| *n).collect::<Vec<_>>()
                     })
                     .await
@@ -147,7 +147,7 @@ async fn connection(
                     continue;
                 }
                 let (a, u, w) = (app.clone(), user.clone(), watches.clone());
-                let hit = tokio::task::spawn_blocking(move || matches(&a, u.as_ref(), &w, changed.as_deref())).await.unwrap_or_default();
+                let hit = crate::lockstat::spawn_blocking(move || matches(&a, u.as_ref(), &w, changed.as_deref())).await.unwrap_or_default();
                 (!hit.is_empty()).then_some(("changed", hit))
             },
         };
