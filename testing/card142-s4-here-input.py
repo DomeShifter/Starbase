@@ -69,6 +69,9 @@ def put(ctx, word):
 def open_drive(s, ctx):
     p = ctx.new_page(); s.goto("/?test", page=p); return p
 
+def blind():
+    print("INVALID: setup failed:", FAILS[-1:] or "?", flush=True); sys.exit(3)
+
 def sc(p): return (state(p).get("account") or {}).get("scheme") or {}
 
 def open_settings(p):
@@ -84,12 +87,13 @@ b = os.environ.get("SBK_BROWSER") or "chromium"
 with session(browser=b, verify_theme=False) as s:
     BASE = s.base
     uA, uB, uC = person(s, "ha"), person(s, "hb"), person(s, "hc")
-    if not check(None not in (uA, uB, uC), "setup: three fresh people", [uA, uB, uC]): sys.exit(3)
-    cX = new_ctx(s, uA, "bobpassword1", "system")
-    if not check(put(cX, "light") and wait(lambda: sscheme(cX) == "light", 20) is True, "setup: A's account holds Light", server(cX)): sys.exit(3)
+    if not check(None not in (uA, uB, uC), "setup: three fresh people", [uA, uB, uC]): blind()
+    # No seeded local scheme: a fresh browser, so no one-time question holds the page.
+    cX = s.browser.new_context(viewport={"width": 1300, "height": 900}); _login(cX, s.base, uA, "bobpassword1")
+    if not check(put(cX, "light") and wait(lambda: sscheme(cX) == "light", 20) is True, "setup: A's account holds Light", server(cX)): blind()
     pX = open_drive(s, cX)
-    if not check(wait(lambda: eng(pX).get("owner") == uA, 60) is True, "setup: the engine knows A", eng(pX)): sys.exit(3)
-    if not check(wait(lambda: sc(pX).get("choice") == "light", 30) is True, "setup: A's page follows A's account (Light)", sc(pX)): sys.exit(3)
+    if not check(wait(lambda: eng(pX).get("owner") == uA, 60) is True, "setup: the engine knows A", eng(pX)): blind()
+    if not check(wait(lambda: sc(pX).get("choice") == "light", 30) is True, "setup: A's page follows A's account (Light)", sc(pX)): blind()
     open_settings(pX)
     click_target(pX, "appearance:here")
     check(wait(lambda: sc(pX).get("only_here") is True, 10) is True, "setup: A's switch is on", sc(pX))
@@ -100,19 +104,19 @@ with session(browser=b, verify_theme=False) as s:
     check(sscheme(cX) == "light", "control: A's account still holds Light (Dark is local only)", server(cX))
     snap(s, pX, f"c142s4h-{b}-a-switch-on")
     # (a) B, empty account
-    if not check(as_person(s, cX, pX, uB), "(a) setup: the engine knows B", eng(pX)): sys.exit(3)
+    if not check(as_person(s, cX, pX, uB), "(a) setup: the engine knows B", eng(pX)): blind()
     check(wait(lambda: sc(pX).get("only_here") is False and sc(pX).get("choice") == "system", 30) is True, "(a) B: switch off, Match system (not A's Dark)", sc(pX))
     time.sleep(2)
     check(sc(pX).get("choice") == "system" and local(pX) == "system" and sscheme(cX) is None, "(a) B stays on the default; nothing in B's account", [sc(pX), local(pX), server(cX)])
     snap(s, pX, f"c142s4h-{b}-b-defaults")
     # (b) C, saved Light
     _login(cX, s.base, uC, "bobpassword1")
-    if not check(put(cX, "light"), "(b) setup: C's account holds Light"): sys.exit(3)
+    if not check(put(cX, "light"), "(b) setup: C's account holds Light"): blind()
     pX.reload()
-    if not check(wait(lambda: eng(pX).get("owner") == uC, 60) is True, "(b) setup: the engine knows C", eng(pX)): sys.exit(3)
+    if not check(wait(lambda: eng(pX).get("owner") == uC, 60) is True, "(b) setup: the engine knows C", eng(pX)): blind()
     check(wait(lambda: sc(pX).get("only_here") is False and sc(pX).get("choice") == "light", 30) is True, "(b) C: switch off, C's own Light", sc(pX))
     # (c) A back
-    if not check(as_person(s, cX, pX, uA), "(c) setup: the engine knows A again", eng(pX)): sys.exit(3)
+    if not check(as_person(s, cX, pX, uA), "(c) setup: the engine knows A again", eng(pX)): blind()
     check(wait(lambda: sc(pX).get("only_here") is True and sc(pX).get("choice") == "dark", 30) is True, "(c) A back: A's switch on, A's local Dark", sc(pX))
     check(sscheme(cX) == "light", "(c) A's account still Light", server(cX))
     snap(s, pX, f"c142s4h-{b}-a-back")
