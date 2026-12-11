@@ -725,6 +725,8 @@ pub mod drive;
 pub mod drive_reason;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod reconnect;
+/// Card 303: when an open Docs or Slides file asks for its role again; no egui.
+pub mod role_watch;
 pub mod save;
 pub mod scheme;
 /// Settings that follow your account (card 142): the fixed list, limits and merge; no egui.
