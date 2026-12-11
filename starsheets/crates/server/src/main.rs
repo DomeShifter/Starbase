@@ -31,6 +31,8 @@ mod docx_comments;
 mod drive_activity;
 #[cfg(test)]
 mod drive_activity_tests;
+#[cfg(test)]
+mod drive_comment_role_tests;
 mod drives;
 #[cfg(test)]
 mod drives_bin_tests;
