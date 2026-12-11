@@ -41,7 +41,7 @@ def open_as(s, user, pw, path, hook):
 def saved_has(own, base, fid, word):
     # GET /api/files/{id} is the content the apps load (/raw is for photos/video only: 415 for xlsx/docx).
     r = own.request.get(base + f"/api/files/{fid}")
-    if r.status != 200: raise SystemExit(f"INVALID: script blind, GET file {r.status}")
+    if r.status != 200: raise SystemExit(f"FAIL: read error, GET file {r.status} (never counted as absent)")
     b = r.body()
     if word.encode() in b: return True
     try:  # xlsx/docx are zips: look in every part
@@ -72,10 +72,11 @@ def main():
             g = own.request.get(s.base + f"/api/files/{ids[kind]}/sharing")  # regression watch: right after creation
             check(g.status == 200, f"manager's first GET sharing on the new {kind} answers 200", (g.status, g.text()[:60]))
         paths = {"sheet": ("/?file=%s&test", "starsheets"), "doc": ("/docs/?file=%s&test", "stardocs")}
-        for who, role in (("bobk", "Viewer"), ("evek", "Editor")):
-            u, pw = users[who]
-            for kind in ("sheet", "doc"):
-                path, hook = paths[kind]; fid = ids[kind]; word = f"w{secrets.token_hex(4)}"
+        took = {}; words = {}
+        for kind in ("sheet", "doc"):
+            for who, role in (("evek", "Editor"), ("bobk", "Viewer")):
+                u, pw = users[who]
+                path, hook = paths[kind]; fid = ids[kind]; word = f"w{secrets.token_hex(4)}"; words[(kind, role)] = word
                 c, p = open_as(s, u, pw, path % fid, hook); time.sleep(4)
                 st = state(p, hook)
                 if kind == "sheet":
@@ -93,9 +94,14 @@ def main():
                 p.keyboard.type(word, delay=40); p.keyboard.press("Enter"); time.sleep(0.5)
                 p.screenshot(path=f"{s.shots}/c303s8c-{b}-{who}-{kind}.png"); print("shot", f"{s.shots}/c303s8c-{b}-{who}-{kind}.png", flush=True)
                 if role == "Viewer":
-                    time.sleep(5); check(not saved_has(own, s.base, fid, word), f"viewer typing in the {kind} is not saved on the server", word)
+                    # the Editor's word was proven saved through saved_has first; now wait longer than that save took
+                    time.sleep(max(10, 2 * took[kind] + 5))
+                    check(not saved_has(own, s.base, fid, word), f"viewer typing in the {kind} is not saved on the server (waited {max(10, 2 * took[kind] + 5):.0f}s)", word)
+                    check(saved_has(own, s.base, fid, words[(kind, "Editor")]), f"same read still sees the editor's word in the {kind}", words[(kind, "Editor")])
                 else:
-                    check(bool(wait(lambda: saved_has(own, s.base, fid, word), 30)), f"editor typing in the {kind} is saved on the server", word)
+                    t0 = time.time()
+                    ok = bool(wait(lambda: saved_has(own, s.base, fid, word), 30)); took[kind] = time.time() - t0
+                    check(ok, f"editor typing in the {kind} is saved on the server ({took[kind]:.1f}s)", word)
                 c.close()
     print("SBK result", "FAIL" if FAILS else "PASS", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
