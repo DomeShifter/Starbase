@@ -654,6 +654,8 @@ mod library_tests;
 mod locked_tests;
 #[path = "lookalike_route_tests.rs"]
 mod lookalike_route_tests;
+#[path = "lookalike_v3_tests.rs"]
+mod lookalike_v3_tests;
 #[path = "people_merge_tests.rs"]
 mod people_merge_tests;
 #[path = "people_page_tests.rs"]
