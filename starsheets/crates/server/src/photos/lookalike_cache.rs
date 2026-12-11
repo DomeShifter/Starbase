@@ -263,9 +263,11 @@ static ALLOWED: LazyLock<Mutex<HashMap<String, Seen>>> = LazyLock::new(Default::
 
 /// The ids of every picture `me` may open in Photos right now: their library (card 218) under
 /// card 187's kept Access view, which moves with every who-may-see-what change. Worked out once
-/// per kept view (a new view is a new `Arc`), so a page costs a cache look-up.
+/// per kept view (a new view is a new `Arc`), so a page costs a cache look-up. A read only, so
+/// WITHOUT the store lock, as card 312 S2b's People list.
 async fn allowed(app: &Shared, me: Option<auth::User>, owner: String) -> Option<Arc<HashSet<String>>> {
-    crate::blocking(app, move |a| {
+    let a = app.clone();
+    super::routes::off(move || {
         let acc = crate::sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         let mut all = ALLOWED.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((view, ids)) = all.get(&owner)
@@ -273,7 +275,7 @@ async fn allowed(app: &Shared, me: Option<auth::User>, owner: String) -> Option<
         {
             return ids.clone();
         }
-        let ids: Arc<HashSet<String>> = Arc::new(super::routes::library(a, &acc).ids.into_values().collect());
+        let ids: Arc<HashSet<String>> = Arc::new(super::routes::library(&a, &acc).ids.into_values().collect());
         if all.len() >= 4 * MAX_ENTRIES && !all.contains_key(&owner) {
             all.clear();
         }
@@ -323,7 +325,8 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
                 s.running = true;
                 s.computes += 1;
                 ours = Some((now, start(app, me.clone(), owner.clone(), now)));
-            } else if Instant::now() >= until
+            }
+            if Instant::now() >= until
                 && let Some((_, b)) = &s.kept
             {
                 break Some((b.clone(), true));
