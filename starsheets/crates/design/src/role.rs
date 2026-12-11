@@ -21,6 +21,25 @@ pub enum Role {
 }
 
 impl Role {
+    /// The role in a file's sharing reply (`you`). No word at all means the caller's own item
+    /// (owner); a word this build does not know is a viewer, never more (fail closed).
+    pub fn from_you(word: Option<&str>) -> Role {
+        match word {
+            None | Some("") => Role::Owner,
+            Some(w) => Role::parse(w).unwrap_or(Role::Viewer),
+        }
+    }
+
+    /// The name a shared drive gives this role (card 303): Manager, Editor or Viewer.
+    pub fn drive_label(self) -> &'static str {
+        match self {
+            Role::Owner => "Manager",
+            Role::Editor => "Editor",
+            Role::Commenter => "Commenter",
+            Role::Viewer => "Viewer",
+        }
+    }
+
     /// The server's word for a role, in either spelling (files say "view"/"edit"/"owner",
     /// albums say "viewer"/"editor"/"manager"). `None` for anything else.
     pub fn parse(word: &str) -> Option<Role> {
@@ -79,9 +98,37 @@ impl Role {
     }
 }
 
+/// The words that say a file is read-only for this person: "View only", and inside a shared
+/// drive why ("View only: you are a Viewer in Team"). A role that may edit gets no such text.
+pub fn view_only_text(role: Role, drive: Option<&str>) -> String {
+    match drive.filter(|d| !d.is_empty()) {
+        Some(d) if !role.can_edit() => format!("View only: you are a {} in {d}", role.drive_label()),
+        _ => "View only".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Role::{self, *};
+    use super::view_only_text;
+
+    #[test]
+    fn from_you_fails_closed() {
+        assert_eq!(Role::from_you(None), Owner);
+        assert_eq!(Role::from_you(Some("")), Owner);
+        assert_eq!(Role::from_you(Some("view")), Viewer);
+        assert_eq!(Role::from_you(Some("edit")), Editor);
+        assert_eq!(Role::from_you(Some("owner")), Owner);
+        assert_eq!(Role::from_you(Some("odd")), Viewer, "an unknown word is never more than a viewer");
+    }
+
+    #[test]
+    fn view_only_names_the_drive() {
+        assert_eq!(view_only_text(Viewer, Some("Team")), "View only: you are a Viewer in Team");
+        assert_eq!(view_only_text(Viewer, None), "View only");
+        assert_eq!(view_only_text(Viewer, Some("")), "View only");
+        assert_eq!(view_only_text(Editor, Some("Team")), "View only", "an editor is never told they are a viewer");
+    }
 
     const ALL: [Role; 4] = [Viewer, Commenter, Editor, Owner];
 
