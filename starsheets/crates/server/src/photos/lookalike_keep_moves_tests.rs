@@ -16,7 +16,7 @@ const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 
 fn ids_of(app: &Shared) -> HashMap<String, String> {
-    app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect()
+    app.store.synced_index().unwrap().into_iter().filter(|(_, p)| p.ends_with(".jpg")).map(|(id, p)| (p, id)).collect()
 }
 
 fn body(g: &Value, bin: &[&str], chosen: &[&str]) -> String {
@@ -60,9 +60,7 @@ async fn names_in_answer(app: &Shared, user: &str, name: &str) -> Vec<String> {
     let cells = p[name]["cells"].as_array().cloned().unwrap_or_default();
     let names = cells.iter().find_map(|c| c["value"]["names"].as_array().cloned()).unwrap_or_default();
     let got: Vec<String> = names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
-    if got.is_empty() {
-        eprintln!("names_in_answer {name}: {}", p.get(name).cloned().unwrap_or_default());
-    }
+    assert!(!got.is_empty(), "no names for {name} in the answer: {}", p.get(name).cloned().unwrap_or_default());
     got
 }
 
