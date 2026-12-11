@@ -2477,7 +2477,8 @@ mod tests {
     /// Card 327: a grid of four pictures with the viewer over it, drawn as Home draws them (the
     /// page first, the viewer on top). Picture 1 is opened by a real click on its tile.
     fn opened_by_click() -> egui_kittest::Harness<'static, (PhotoMode, Backend)> {
-        let mut pm = PhotoMode { drive_viewer: true, ..Default::default() };
+        let mut pm = PhotoMode::default();
+        pm.drive_viewer = true;
         pm.pics = (0..4)
             .map(|i| super::super::photos::Pic {
                 id: format!("p{i}"),
