@@ -207,7 +207,8 @@ impl PhotoMode {
         let mut act = None;
         let clip = ui.clip_rect();
         for (gi, g) in groups.iter().enumerate() {
-            let hid = egui::Id::unique(("dupcard-h", exact, g.key.as_str(), g.pics.len(), g.preview.is_some()));
+            let hid =
+                egui::Id::unique(("dupcard-h", exact, g.key.as_str(), g.pics.len(), g.preview.is_some(), self.dups.look.all_shown.contains(&g.key)));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or_else(|| estimate(ui.available_width(), g));
             let top = ui.cursor().top();
             if top > clip.bottom() || top + h < clip.top() {
@@ -328,17 +329,38 @@ impl PhotoMode {
             let gap = house::L;
             let rows = (kd::rows(g.preview.as_ref()).len(), rich(g), g.pics.len());
             let (per_row, _) = starbase_design::ui::card_row(ui.available_width(), gap, TILE_W, g.pics.len());
-            for (ri, row) in g.pics.chunks(per_row.max(1)).enumerate() {
+            // Look-alikes: one row of tiles that fit, then "Show all N versions" (card 319 scene E).
+            let all = exact || g.counts.is_none() || self.dups.look.all_shown.contains(&g.key);
+            let order = g.shown(per_row, all);
+            for (ri, row) in order.chunks(per_row.max(1)).enumerate() {
                 if ri > 0 {
                     ui.add_space((gap - ui.spacing().item_spacing.y).max(0.0));
                 }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = vec2(gap, gap);
-                    for (k, p) in row.iter().enumerate() {
-                        let pi = ri * per_row.max(1) + k;
-                        if let Some(a) = self.dup_tile(ui, store, exact, (gi, pi, rows), p) {
+                    for &pi in row {
+                        if let Some(a) = self.dup_tile(ui, store, exact, (gi, pi, rows), &g.pics[pi]) {
                             act = Some(a);
                         }
+                    }
+                });
+            }
+            if !exact && g.counts.is_some() && g.pics.len() > per_row {
+                ui.add_space(house::S);
+                ui.horizontal(|ui| {
+                    let label = if all { "Show fewer versions".to_string() } else { format!("Show all {} versions", g.pics.len()) };
+                    let r = ui.add(starbase_design::ui::secondary_button(look, &label));
+                    house::target(&ctx, &format!("{pre}:show-all:{gi}"), r.rect);
+                    if r.clicked() {
+                        if all {
+                            self.dups.look.all_shown.remove(&g.key);
+                        } else {
+                            self.dups.look.all_shown.insert(g.key.clone());
+                        }
+                    }
+                    if let Some(t) = g.others_line(&order).filter(|_| !all) {
+                        let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
+                        house::target(&ctx, &format!("{pre}:others:{gi}"), r.rect);
                     }
                 });
             }

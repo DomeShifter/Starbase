@@ -237,3 +237,46 @@ fn make_this_the_best_copy_swaps_the_best_and_the_counts_follow() {
     assert_eq!(body["others"].as_array().map(Vec::len), Some(4), "Keep sends the same 4: {body}");
     assert!(h.query_by_label("Make this the best copy: same.jpg in B").is_none(), "it is the best now");
 }
+
+/// Scene E: eight versions (the best + seven copies of the REAL second photo, 2 files each).
+fn eight() -> Json {
+    reply(|g| super::header_tests::shaped(g, &[1, 2, 2, 2, 2, 2, 2, 2], serde_json::json!({ "lost.no_difference": 7 })))
+}
+
+#[test]
+fn scene_e_big_group_shows_fitted_tiles_then_show_all() {
+    let mut h = page(&eight());
+    assert!(h.query_by_label("Show all 8 versions").is_some(), "button under the fitted tiles");
+    let shown = h.query_all_by_label_contains("Bin this copy").count();
+    assert!(shown >= 1 && shown < 7, "only the tiles that fit: {shown}");
+    let others = format!("Showing {} of 8 versions · the other {}: No difference · {}", shown + 1, 7 - shown, 7 - shown);
+    assert!(h.query_by_label(&others).is_some(), "the line names the reasons of the rest");
+    // The header still counts every version: 1 + 14 = 15 files, 14 binned.
+    assert!(h.query_by_label("Keep best, bin 14 files").is_some());
+    h.get_by_label("Show all 8 versions").click();
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_label_contains("Bin this copy").count(), 7, "every version has its tile");
+    assert!(h.query_by_label_contains("the other").is_none());
+    assert!(h.query_by_label("Keep best, bin 14 files").is_some(), "header count unchanged");
+    h.get_by_label("Show fewer versions").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Show all 8 versions").is_some());
+}
+
+#[test]
+fn a_hidden_version_is_still_binned_by_keep_and_the_best_copy_always_shows() {
+    let l = {
+        let mut l = super::super::lookalikes::Looks { asked: Some(super::ALL.into()), ..Default::default() };
+        l.take(super::ALL, &eight());
+        l
+    };
+    let g = &l.groups[0];
+    let shown = g.shown(3, false);
+    assert_eq!(shown, vec![0, 1, 2]);
+    assert_eq!(g.bin_ids().len(), 14, "hidden versions still counted by the ONE shared count");
+    assert!(g.others_line(&g.shown(8, false)).is_none(), "nothing hidden, no line");
+    // Best copy not among the first three: it takes the last place, never hidden.
+    let mut m = g.clone();
+    m.make_best(6);
+    assert!(m.shown(3, false).contains(&6));
+}

@@ -41,7 +41,7 @@ pub(super) fn counts(g: &mut Json, versions: u64, files: u64, keep: u64, bin: u6
 /// Re-shape scene A's group to `files_per_version` (the first is the best copy): the other
 /// versions are copies of the REAL second photo, each with its exact copies, and the server's
 /// counts follow (keep 1, bin the rest), so the reply stays one the server could send.
-fn shaped(g: &mut Json, files_per_version: &[usize], lost: Json) {
+pub(super) fn shaped(g: &mut Json, files_per_version: &[usize], lost: Json) {
     let tmpl = g["photos"][1].clone();
     let mut photos = vec![g["photos"][0].clone()];
     for (i, n) in files_per_version.iter().enumerate().skip(1) {
