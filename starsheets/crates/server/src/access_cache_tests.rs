@@ -5,6 +5,8 @@
 
 use serde_json::json;
 
+use std::time::{Duration, Instant};
+
 use super::{Access, builds_at};
 use crate::auth::User;
 use crate::tests::{Got, cookie_of, owned, post, send};
@@ -158,4 +160,102 @@ async fn kept_view_equals_a_fresh_build_after_every_access_change() {
     assert!(g.status >= 400, "bob was removed but still opens the sharing: {} {}", g.status, g.json);
     all_same(&app, "share removed");
     let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// Card 312 S2 review 2 (fail-first): the cache key stat'ed every settings file (on the NAS
+/// share in production) on EVERY request. Now 1000 requests make about one stat round a second.
+#[tokio::test]
+async fn key_stats_the_settings_files_at_most_once_a_second() {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    let file = upload(&app, &ip, &ann, "Mine.txt").await;
+    let url = format!("/api/files/{file}/sharing");
+    ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "warm");
+    let root = app.store.root.clone();
+    let before = crate::mounts::stat_rounds(&root);
+    let t0 = Instant::now();
+    for _ in 0..1000 {
+        ok(&send(&app, &ip, "GET", &url, &ann, &[], vec![]).await, "request");
+    }
+    let took = t0.elapsed();
+    let rounds = crate::mounts::stat_rounds(&root) - before;
+    let t1 = Instant::now();
+    for _ in 0..1000 {
+        let _ = crate::mounts::table_stamp(&app.store);
+    }
+    let per_key = t1.elapsed() / 1000;
+    eprintln!("card312 measure: 1000 requests in {took:?} made {rounds} stat rounds; key cost {per_key:?} per request");
+    let allowed = 2 + took.as_secs();
+    assert!(rounds <= allowed, "1000 requests in {took:?} made {rounds} stat rounds of the settings files (allowed {allowed}); key {per_key:?}");
+    assert!(per_key < Duration::from_millis(1), "the cache key costs {per_key:?} per request");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Review 2: Starbase's own writes move `access_gen` at once, so a share taken off through the
+/// API is refused on the very next request, with no wait for the once-a-second file stamp.
+#[tokio::test]
+async fn api_removal_is_denied_on_the_very_next_request() {
+    let (app, ip, boss) = owned().await;
+    let bob = account(&app, &ip, &boss, "bob").await;
+    let file = upload(&app, &ip, &boss, "Last.txt").await;
+    let open = format!("/api/files/{file}/sharing");
+    ok(&post(&app, &ip, &open, &boss, json!({"people": {"bob": "view"}})).await, "share");
+    ok(&send(&app, &ip, "GET", &open, &bob, &[], vec![]).await, "bob opens");
+    ok(&send(&app, &ip, "GET", &open, &bob, &[], vec![]).await, "bob again (kept view, stamp warm)");
+    ok(&post(&app, &ip, &open, &boss, json!({"people": {"bob": "remove"}})).await, "remove bob");
+    let g = send(&app, &ip, "GET", &open, &bob, &[], vec![]).await;
+    assert!(g.status >= 400, "bob was removed but his next request still opens it: {} {}", g.status, g.json);
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// Review 2: a grant taken back BY HAND (mounts.json edited, nothing in Starbase saved) rides
+/// the once-a-second file stamp: refused within 2 s.
+#[tokio::test]
+async fn hand_edit_is_denied_within_two_seconds() {
+    let (app, ip, boss) = owned().await;
+    let _ann = account(&app, &ip, &boss, "ann").await;
+    let linked = "ann/starbase-mounts/Media";
+    std::fs::create_dir_all(app.store.full(linked)).unwrap();
+    let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
+    let key = crate::mounts::account_key(&app.store, &me).unwrap();
+    let grants = app.store.meta().join("mounts.json");
+    app.store.save_json(&grants, &json!({ key: { "mm": linked } })).unwrap();
+    crate::mounts::fake_mount(&app.store, linked);
+    let warm = Access::cached(&app.store, true, Some(&me), false);
+    assert!(warm.private_roots.iter().any(|r| r == linked), "the grant counts while given: {:?}", warm.private_roots);
+    let _ = Access::cached(&app.store, true, Some(&me), false);
+    std::fs::write(&grants, b"{}").unwrap();
+    let t0 = Instant::now();
+    loop {
+        let kept = Access::cached(&app.store, true, Some(&me), false);
+        if kept.private_roots.is_empty() {
+            break;
+        }
+        assert!(t0.elapsed() < Duration::from_secs(2), "a grant removed by hand still counts after {:?}: {:?}", t0.elapsed(), kept.private_roots);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    eprintln!("card312 measure: hand edit noticed after {:?}", t0.elapsed());
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// Review 2: a settings file that can't be stat'ed (a NAS error) fails closed: the kept view is
+/// built again on every stamp refresh (about once a second), never kept granting.
+#[tokio::test]
+async fn stat_error_rebuilds_the_view_every_refresh() {
+    let (app, ip, boss) = owned().await;
+    let _ann = account(&app, &ip, &boss, "ann").await;
+    let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
+    let root = app.store.root.clone();
+    let _ = Access::cached(&app.store, true, Some(&me), false);
+    crate::mounts::fail_stats(&root, true);
+    let before = builds_at(&root);
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_millis(2600) {
+        let _ = Access::cached(&app.store, true, Some(&me), false);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    crate::mounts::fail_stats(&root, false);
+    let built = builds_at(&root) - before;
+    assert!(built >= 2, "with the settings files unreadable for 2.6 s the kept view was built {built} times (want one per refresh)");
+    let _ = std::fs::remove_dir_all(&root);
 }

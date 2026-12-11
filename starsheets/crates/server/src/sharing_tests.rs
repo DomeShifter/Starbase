@@ -344,11 +344,19 @@ async fn dates_survive_a_restart_and_only_people_with_access_read_them() {
 }
 
 /// Card 312 S2 review 1: the kept view (`Access::cached`, warmed as a request would) against a
-/// fresh build, in every field that decides access.
+/// fresh build, in every field that decides access. Review 2: a hand edit is noticed by the file
+/// stamp, re-read at most once a second, so the kept view may lag by up to ~1 s; it must match
+/// within 2 s.
 fn kept_is_fresh(store: &Store, user: &User, step: &str) {
-    let _ = Access::cached(store, true, Some(user), false);
-    let kept = Access::cached(store, true, Some(user), false);
     let fresh = Access::new(store, true, Some(user));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut kept = Access::cached(store, true, Some(user), false);
+    while std::time::Instant::now() < deadline
+        && (kept.private_roots != fresh.private_roots || kept.view_roots != fresh.view_roots || kept.file_paths != fresh.file_paths)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        kept = Access::cached(store, true, Some(user), false);
+    }
     assert_eq!(kept.private_roots, fresh.private_roots, "{step}: kept view's linked folders");
     assert_eq!(kept.view_roots, fresh.view_roots, "{step}: kept view's view-only folders");
     assert_eq!(kept.file_paths, fresh.file_paths, "{step}: kept view's files");

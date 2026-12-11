@@ -1128,6 +1128,10 @@ const ACCESS_FILES: &[&str] = &[
 /// Size, modified time (s, ns) and inode of a file, or why it could not be read.
 fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorKind> {
     use std::os::unix::fs::MetadataExt as _;
+    #[cfg(test)]
+    if FAIL_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|r| path.starts_with(r)) {
+        return Err(io::ErrorKind::Other);
+    }
     fs::metadata(path).map(|m| (m.len(), m.mtime(), m.mtime_nsec(), m.ino())).map_err(|e| e.kind())
 }
 
@@ -1141,6 +1145,8 @@ pub(crate) fn table_stamp(store: &Store) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
+    #[cfg(test)]
+    note_stat_round(&store.root);
     let meta = store.meta();
     for name in ACCESS_FILES {
         file_stamp(&meta.join(name)).hash(&mut h);
@@ -1159,6 +1165,34 @@ pub(crate) fn table_stamp(store: &Store) -> u64 {
         mine.hash(&mut h);
     }
     h.finish()
+}
+
+/// Tests (card 312 S2 review 2): how many times the settings files of one server folder were
+/// stat'ed (a "stat round": on a real server they sit on the NAS share, so each is a round trip).
+#[cfg(test)]
+static STAT_ROUNDS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn note_stat_round(root: &std::path::Path) {
+    *STAT_ROUNDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(root.to_path_buf()).or_insert(0) += 1;
+}
+
+/// Tests: server folders whose settings-file stats fail (a NAS read error), see [`file_stamp`].
+#[cfg(test)]
+static FAIL_STATS: std::sync::LazyLock<std::sync::Mutex<Vec<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn fail_stats(root: &std::path::Path, fail: bool) {
+    let mut roots = FAIL_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    roots.retain(|r| r != root);
+    if fail {
+        roots.push(root.to_path_buf());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn stat_rounds(root: &std::path::Path) -> u64 {
+    STAT_ROUNDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(root).copied().unwrap_or(0)
 }
 
 /// The shared drives' record files (`+<id>/.drive.json`), from a list read again only when the
