@@ -1710,6 +1710,13 @@ impl Store {
     fn add_index_entry(&self, index: &Index, id: &str, path: &str) -> io::Result<()> {
         if self.append_json(&self.index_path(), id, &json!(path))? {
             self.save_index(index)?;
+        } else {
+            // Card 303: a journal line changes the ids as much as a whole save does, so views
+            // built before it (`Access::cached`, keyed on this count) are dropped: without this
+            // a file made by `api/new` had no path for anyone whose view was cached, and the
+            // server owner got "no such file" (an `as_is` upload only escaped it because its
+            // "from outside" mark saves a setting, which moves the count).
+            crate::sharing::bump_access_gen(&self.root);
         }
         Ok(())
     }
