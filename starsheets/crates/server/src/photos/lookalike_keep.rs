@@ -172,6 +172,9 @@ pub const LAST_COPY: &str = "A group always keeps at least one copy. Nothing was
 pub const NOT_MINE: &str = "not in your own files, so it is kept";
 pub const KEPT_BY_DEFAULT: &str = "kept by default (not chosen to bin)";
 
+/// "Not duplicates" marks as sorted thumbnail pairs.
+pub type Marks = Vec<(String, String)>;
+
 /// What the v3 check reads from the server now (never from the request).
 pub struct V3Env<'a> {
     /// The file's (size, mtime_ns) from the index, None when it is gone from the index or disk.
@@ -181,7 +184,7 @@ pub struct V3Env<'a> {
     /// A direct, final `moment` pair joins the file at the first path to one at another path.
     pub moment_pair: &'a dyn Fn(&str, &[&str]) -> bool,
     /// The person's "Not duplicates" marks between these files' thumbnails (sorted; None: failed).
-    pub marks: &'a dyn Fn(&[&str]) -> Option<Vec<(String, String)>>,
+    pub marks: &'a dyn Fn(&[&str]) -> Option<Marks>,
 }
 
 /// A v3 Keep that passed the check: the files that may go, the rest of the group, and the ticked
