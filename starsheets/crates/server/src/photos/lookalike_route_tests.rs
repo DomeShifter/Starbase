@@ -148,7 +148,7 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, ?4)",
+                    &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, ?3, ?4)", super::lookalike::CHECK_VERSION),
                     rusqlite::params![ta, tb, why, cut],
                 )
                 .unwrap();
@@ -223,7 +223,10 @@ async fn lookalikes_route_groups_dismisses_and_undoes() {
             let (ta, tb) = ("0".repeat(64), thumbs[y].clone());
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, 3, 1, 'saved')",
+                    &format!(
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason) VALUES (?1, ?2, 0, 3, {}, 1, 'saved')",
+                        super::lookalike::CHECK_VERSION
+                    ),
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
@@ -291,7 +294,7 @@ async fn lookalikes_never_tick_or_count_someone_elses_copy() {
         let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
         ix.conn()
             .execute(
-                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'cropped', 30)",
+                &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, 'cropped', 30)", super::lookalike::CHECK_VERSION),
                 rusqlite::params![ta, tb],
             )
             .unwrap();
@@ -382,7 +385,7 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'smaller', 0)",
+                    &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, 'smaller', 0)", super::lookalike::CHECK_VERSION),
                     rusqlite::params![ta, tb],
                 )
                 .unwrap();
@@ -459,7 +462,7 @@ async fn rated_after_the_stamp_is_never_binned() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, 0)",
+                        &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, ?3, 0)", super::lookalike::CHECK_VERSION),
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -536,7 +539,7 @@ async fn moment_apart_is_never_ticked_or_binned() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, 0)",
+                        &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, ?3, 0)", super::lookalike::CHECK_VERSION),
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -639,7 +642,7 @@ async fn moment_hidden_behind_saved_pair_stays() {
                 let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
                 ix.conn()
                     .execute(
-                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 3, 3, 1, ?3, 0)",
+                        &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 3, {}, 1, ?3, 0)", super::lookalike::CHECK_VERSION),
                         rusqlite::params![ta, tb, why],
                     )
                     .unwrap();
@@ -741,7 +744,7 @@ async fn stale_version_pair_is_not_final() {
     let ai = super::lookalike::TIER_AI;
     // b-c judged now (a real copy group, b best); a (smallest) - b judged "saved" at an older version
     // (before the deploy): read as final, a would be ticked "Saved again".
-    set(&[("b.jpg", "c.jpg", 3, 3, "saved"), ("a.jpg", "b.jpg", ai, 2, "saved")]);
+    set(&[("b.jpg", "c.jpg", 3, super::lookalike::CHECK_VERSION, "saved"), ("a.jpg", "b.jpg", ai, 2, "saved")]);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
@@ -758,7 +761,7 @@ async fn stale_version_pair_is_not_final() {
     assert_eq!(k.status, 409, "Keep refuses to bin a picture whose pair is not re-judged yet: {}", k.json);
     assert!(app.store.full("ann/Burst/a.jpg").exists(), "never binned");
     // Re-judged at the current version as a moment: still never ticked.
-    set(&[("a.jpg", "b.jpg", ai, 3, "moment")]);
+    set(&[("a.jpg", "b.jpg", ai, super::lookalike::CHECK_VERSION, "moment")]);
     read_marks(&app);
     let g = get(&app, "/api/photos/lookalikes?folder=ann/Burst", Some("ann"), &[]).await;
     let groups = g.json["groups"].as_array().unwrap();
@@ -825,7 +828,7 @@ async fn changed_copies_are_never_ticked_or_binned() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, ?4)",
+                    &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, ?3, ?4)", super::lookalike::CHECK_VERSION),
                     rusqlite::params![ta, tb, why, cut],
                 )
                 .unwrap();
@@ -915,7 +918,7 @@ async fn only_a_direct_saved_pair_lets_keep_bin() {
             let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
             ix.conn()
                 .execute(
-                    "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, ?3, 3, ?4, ?5, 0)",
+                    &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, ?3, {}, ?4, ?5, 0)", super::lookalike::CHECK_VERSION),
                     rusqlite::params![ta, tb, tier, verdict, why],
                 )
                 .unwrap();
@@ -997,7 +1000,7 @@ pub(super) fn saved_pair(app: &Shared, x: &str, y: &str) {
     service(&app.store).unwrap().with_db(|ix| {
         ix.conn()
             .execute(
-                "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, 'saved', 0)",
+                &format!("INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, {}, 1, 'saved', 0)", super::lookalike::CHECK_VERSION),
                 rusqlite::params![a, b],
             )
             .unwrap();

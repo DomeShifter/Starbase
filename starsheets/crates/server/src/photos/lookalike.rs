@@ -40,7 +40,9 @@ pub const HASH_VERSION: i64 = 1;
 /// The close check's version: a higher one checks every pair again.
 /// 3 (card 319 review round 2): "saved" now needs the same framing (no zoom, the same shape),
 /// so every older "saved" label waits for a new check and its copy is kept meanwhile.
-pub const CHECK_VERSION: i64 = 3;
+/// 4 (card 319 v3 S1): "Colours changed" from a 6/255 mean shift (was 12), so every "saved"
+/// label judged under the old threshold is judged again; its copy is kept meanwhile.
+pub const CHECK_VERSION: i64 = 4;
 
 /// SQL condition (card 320 data review 2): the pair's verdict is FINAL, judged `verdict` at the
 /// current [`CHECK_VERSION`]. A pair judged under an older version is NOT final: it counts as
@@ -74,7 +76,9 @@ pub(super) const DETAIL: f32 = 6.0;
 /// Flat pictures need detail in at least this share of blocks (G4).
 pub(super) const FLAT_DETAIL_SHARE: f32 = 0.70;
 /// Mean colour (of 255) or saturation (of 1) further apart than this: "Colours changed".
-pub(super) const COLOUR_DIFF: f32 = 12.0;
+/// 6 (card 319 v3 S1, was 12): JPEG re-saves at quality 60-95 and resizes move a channel's mean
+/// by under 3 (measured in lookalike_tests), so a 6 shift is a real colour change.
+pub(super) const COLOUR_DIFF: f32 = 6.0;
 pub(super) const SAT_DIFF: f32 = 0.08;
 /// The close check's working size (longest side, pixels).
 pub(super) const WORK: u32 = 256;
