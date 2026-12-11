@@ -290,7 +290,9 @@ async fn keep_and_undo_through_the_route() {
     assert_eq!(pa.json["all"][0]["id"], k.as_str(), "{}", pa.json);
     assert_eq!(pa.json["all"][1]["d"]["taken"], "2019-07-14T18:30:05+01:00", "{}", pa.json);
     assert_eq!(pa.json["all"][2]["d"]["make"], "Canon", "the unticked copy's camera is reported: {}", pa.json);
-    assert!(pa.json["all"][0]["d"]["make"].is_null() && pa.json["all"][1]["d"]["make"].is_null(), "copies differ: {}", pa.json);
+    // The three copies' cameras differ (none / EOS R6 2 / EOS R5), so no "same on every copy" claim holds.
+    let models: Vec<&Value> = (0..3).map(|i| &pa.json["all"][i]["d"]["model"]).collect();
+    assert_eq!(models, [&Value::Null, &json!("EOS R6 2"), &json!("EOS R5")], "copies differ: {}", pa.json);
     // bob cannot read ann/Phone (no share): it is counted as unread and none of its details are sent.
     let body = json!({"keep": mine, "others": [old], "also": [phone]}).to_string();
     let pu = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &body).await;
