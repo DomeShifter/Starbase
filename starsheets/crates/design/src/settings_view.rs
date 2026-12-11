@@ -35,21 +35,68 @@ pub fn name_for(key: &str) -> Option<&'static str> {
 /// An old key's stored words as the account's value (`None` = not a choice: junk, or for the
 /// columns key, only widths). Every value is checked by the engine's own rules.
 pub fn to_account(key: &str, word: &str) -> Option<Value> {
-    let _ = (key, word);
-    None
+    let name = name_for(key)?;
+    let v = match key {
+        "starsheets_home_list" => Value::from(match word {
+            "1" => "list",
+            "0" => "grid",
+            _ => return None,
+        }),
+        "starsheets_home_cols" => {
+            let hidden: Vec<Value> = COLS
+                .iter()
+                .filter(|c| word.split(',').any(|p| p.strip_prefix('-').is_some_and(|p| p.split('=').next() == Some(**c))))
+                .map(|c| Value::from(*c))
+                .collect();
+            if hidden.is_empty() && widths_only(Some(word)) == word {
+                // Only widths (or nothing): no choice about which columns show.
+                return None;
+            }
+            Value::Array(hidden)
+        }
+        _ => Value::from(word),
+    };
+    crate::settings::check(name, &v).ok().map(|()| v)
 }
 
 /// What Drive reads for `key`: the account's value in the old key's words. `account` = the value
 /// in use (`None` = never chosen or reset: the default, read as nothing stored); `local` = what
 /// this browser holds under `key` (only its column widths are used).
 pub fn to_word(key: &str, account: Option<&Value>, local: Option<&str>) -> Option<String> {
-    let _ = (key, account);
-    local.map(str::to_string)
+    let account = account.filter(|v| name_for(key).is_some_and(|n| crate::settings::check(n, v).is_ok()));
+    match key {
+        "starsheets_home_cols" => {
+            let hidden = |c: &str| account.and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.as_str() == Some(c)));
+            let widths = widths_only(local);
+            let width =
+                |c: &str| widths.split(',').find(|p| p.split('=').next() == Some(c)).and_then(|p| p.split_once('=')).map(|(_, w)| w.to_string());
+            let parts: Vec<String> = COLS
+                .iter()
+                .filter_map(|c| {
+                    let w = width(c);
+                    (hidden(c) || w.is_some())
+                        .then(|| format!("{}{c}{}", if hidden(c) { "-" } else { "" }, w.map(|w| format!("={w}")).unwrap_or_default()))
+                })
+                .collect();
+            (!parts.is_empty()).then(|| parts.join(","))
+        }
+        "starsheets_home_list" => account?.as_str().map(|v| if v == "list" { "1" } else { "0" }.to_string()),
+        _ => account?.as_str().map(str::to_string),
+    }
 }
 
 /// The column widths part of the columns key ("key=width", comma separated, in column order).
 pub fn widths_only(local: Option<&str>) -> String {
-    local.unwrap_or("").to_string()
+    let parts: Vec<&str> = local
+        .unwrap_or("")
+        .split(',')
+        .filter_map(|p| {
+            let p = p.strip_prefix('-').unwrap_or(p);
+            let (k, w) = p.split_once('=')?;
+            (COLS.contains(&k) && w.parse::<f32>().is_ok_and(f32::is_finite)).then_some(p)
+        })
+        .collect();
+    parts.join(",")
 }
 
 /// Whether the engine answers for `l`'s owner now: someone is known to be signed in, their
@@ -62,30 +109,42 @@ fn follows(l: &Local, held: bool) -> bool {
 /// [`read`]'s work: `Some(answer)` when the engine answers `key` (see [`follows`]), `None` = read
 /// this browser's key as before.
 pub fn read_with(l: &Local, held: bool, key: &str, local: Option<&str>) -> Option<Option<String>> {
-    let _ = (l, held, key, local);
-    None
+    let name = name_for(key)?;
+    follows(l, held).then(|| to_word(key, l.get(name).as_ref(), local))
 }
 
 /// [`write`]'s work: `Some(local)` when the choice went to the account (`local` = what this
 /// browser keeps under `key` now: the widths for the columns key, else nothing), `None` = keep it
 /// in this browser as before (not answered by the engine, or refused).
 pub fn write_with(l: &mut Local, held: bool, key: &str, word: &str, now: u64) -> Option<Option<String>> {
-    let _ = (l, held, key, word, now);
-    None
+    let name = name_for(key)?;
+    if !follows(l, held) {
+        return None;
+    }
+    let v = if key == "starsheets_home_cols" {
+        // Every column shown is a choice too (the stored words then hold only widths).
+        Some(to_account(key, word).unwrap_or(Value::Array(Vec::new())))
+    } else {
+        to_account(key, word)
+    }?;
+    if l.get(name).as_ref() != Some(&v) {
+        l.set(name, v, now).ok()?;
+    }
+    Some((key == "starsheets_home_cols").then(|| widths_only(Some(word))))
 }
 
 /// This browser's own old choices (`{name: value}`) for the one-time question, read with `get`.
 pub fn here_with(get: impl Fn(&str) -> Option<String>) -> Map<String, Value> {
-    let _ = get;
-    Map::new()
+    KEYS.iter().filter_map(|(k, n)| Some((n.to_string(), to_account(k, &get(k)?)?))).collect()
 }
 
 /// What decides Drive's view now (whose account, held or not, the values in use): when it changes
 /// (signed in, the question answered, another computer's choice picked up, Reset, Undo), Drive
 /// reads its view choices again.
 pub fn stamp_with(l: Option<&Local>, held: bool) -> String {
-    let _ = (l, held);
-    String::new()
+    let Some(l) = l.filter(|l| follows(l, held)) else { return String::new() };
+    let values: Vec<Value> = KEYS.iter().map(|(_, n)| l.get(n).unwrap_or(Value::Null)).collect();
+    format!("{}\n{}", l.owner(), Value::Array(values))
 }
 
 /// Drive's read of an old key (see [`read_with`]).

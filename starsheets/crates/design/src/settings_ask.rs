@@ -34,8 +34,47 @@ fn scheme_words(v: &Value) -> String {
     crate::scheme::Scheme::parse(v.as_str()).unwrap_or_default().label().to_string()
 }
 
-/// The choices that follow the account so far (slice 5 adds Drive view and compact menus here).
-pub const ROWS: &[Row] = &[Row { name: "scheme", label: "Colour scheme", default: || Value::from("system"), words: scheme_words }];
+fn view_words(v: &Value) -> String {
+    if v.as_str() == Some("list") { "List" } else { "Grid" }.into()
+}
+
+const COL_WORDS: [(&str, &str); 4] = [("owner", "Owner"), ("modified", "Date modified"), ("type", "Type"), ("size", "Size")];
+
+fn sort_words(v: &Value) -> String {
+    let b = v.as_str().unwrap_or("000").as_bytes();
+    let by = ["Name", "Date modified", "Size"].get(usize::from(b.first().map_or(0, |d| d.saturating_sub(b'0')))).copied().unwrap_or("Name");
+    let order = if b.get(1) == Some(&b'1') { "reversed" } else { "in order" };
+    let folders = if b.get(2) == Some(&b'1') { ", folders mixed in" } else { "" };
+    format!("{by}, {order}{folders}")
+}
+
+fn columns_words(v: &Value) -> String {
+    let hidden: Vec<&str> =
+        COL_WORDS.iter().filter(|(k, _)| v.as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(k)))).map(|(_, w)| *w).collect();
+    if hidden.is_empty() { "All shown".into() } else { format!("Hidden: {}", hidden.join(", ")) }
+}
+
+fn cards_words(v: &Value) -> String {
+    let b = v.as_str().unwrap_or("111").as_bytes();
+    let on = |i: usize| if b.get(i) == Some(&b'0') { "off" } else { "on" };
+    let size = ["Compact", "Medium", "Large"].get(usize::from(b.get(2).map_or(1, |d| d.saturating_sub(b'0')))).copied().unwrap_or("Medium");
+    format!("{size}, pictures {}, dates {}", on(0), on(1))
+}
+
+fn tree_words(v: &Value) -> String {
+    if v.as_str() == Some("all") { "Include subfolders" } else { "This folder" }.into()
+}
+
+/// The choices that follow the account so far (slice 5: Drive's view choices; their old browser
+/// keys are in [`crate::settings_view::KEYS`]).
+pub const ROWS: &[Row] = &[
+    Row { name: "scheme", label: "Colour scheme", default: || Value::from("system"), words: scheme_words },
+    Row { name: "drive.view", label: "Drive: list or grid", default: || Value::from("grid"), words: view_words },
+    Row { name: "drive.sort", label: "Drive: sort", default: || Value::from("000"), words: sort_words },
+    Row { name: "drive.hidden_columns", label: "Drive: list columns", default: || Value::Array(Vec::new()), words: columns_words },
+    Row { name: "drive.grid", label: "Drive: grid cards", default: || Value::from("111"), words: cards_words },
+    Row { name: "drive.tree_scope", label: "Drive: folder tree", default: || Value::from("this"), words: tree_words },
+];
 
 /// The browser key that remembers `who` has been asked (or had nothing to be asked) here.
 pub fn asked_key(who: &str) -> String {
@@ -152,6 +191,9 @@ pub fn here() -> Map<String, Value> {
     if let Some(s) = scheme_here(new.as_deref(), old.as_deref(), from.as_deref(), kept) {
         m.insert("scheme".into(), Value::from(s.word()));
     }
+    // Drive's old view choices (slice 5): cleared once the question is settled, so only ever
+    // this computer's own from before.
+    m.extend(crate::settings_view::here());
     m
 }
 
@@ -308,6 +350,8 @@ mod web {
         if let Some(s) = storage() {
             let _ = s.set_item(&asked_key(owner), "1");
         }
+        // Offered (or ignored for an empty account) once: never anyone else's later.
+        crate::settings_view::clear_here();
         SETTLED.with(|x| *x.borrow_mut() = owner.to_string());
         ASK.with(|a| *a.borrow_mut() = None);
     }
