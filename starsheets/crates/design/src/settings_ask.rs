@@ -229,8 +229,22 @@ pub fn dialog(ctx: &egui::Context, look: &crate::ui::Look, diffs: &[Diff]) -> (O
 /// another dialog's buttons (prod check of card 325, 11 Dec).
 #[cfg(feature = "egui")]
 pub fn show(ctx: &egui::Context, look: &crate::ui::Look, diffs: &[Diff], free: bool) -> Option<(Option<Answer>, Vec<egui::Rect>)> {
-    let _ = free;
+    // The top dialog of the last frame: another one (not this question) means wait. Drawn first in
+    // the frame, the question is never above a dialog opened later either: that one is newer, so
+    // it is on top, and the question steps aside from the next frame.
+    let other = ctx.memory(|m| m.top_modal_layer()).is_some_and(|l| l.id != question_id());
+    if !free || other {
+        // Look again shortly: closing the other dialog may need no further input to repaint.
+        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        return None;
+    }
     Some(dialog(ctx, look, diffs))
+}
+
+/// The question's own dialog layer (as `crate::ui::question_dialog_with` names it).
+#[cfg(feature = "egui")]
+fn question_id() -> egui::Id {
+    egui::Id::unique(("starbase_question", "settings_ask"))
 }
 
 /// Call every frame right after `settings_sync::tick`. True = hold: do not take the account's
