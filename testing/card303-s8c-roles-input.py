@@ -39,8 +39,9 @@ def open_as(s, user, pw, path, hook):
     p = c.new_page(); s.goto(path, page=p); state(p, hook); return c, p
 
 def saved_has(own, base, fid, word):
-    r = own.request.get(base + f"/api/files/{fid}/raw")
-    if r.status != 200: return False
+    # GET /api/files/{id} is the content the apps load (/raw is for photos/video only: 415 for xlsx/docx).
+    r = own.request.get(base + f"/api/files/{fid}")
+    if r.status != 200: raise SystemExit(f"INVALID: script blind, GET file {r.status}")
     b = r.body()
     if word.encode() in b: return True
     try:  # xlsx/docx are zips: look in every part
