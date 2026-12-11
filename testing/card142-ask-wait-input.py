@@ -80,9 +80,13 @@ with session(browser=b, verify_theme=False) as s:
     if not check(r.status == 201, f"setup: source sheet ({r.status})"): sys.exit(3)
     src = r.json()["id"]
     s.goto(f"/?file={src}&test")
-    hook(p, "cell.set", cell="D1", input='=IMAGE("https://example.invalid/c142.png")')
-    # the edit must be pending first: "saved" alone can be the empty sheet before the edit lands
-    if not check(wait(lambda: state(p).get("dirty") is True, 20) is True, "setup: the edit is pending a save"): sys.exit(3)
+    # The file may still be loading when the hook first answers (as card325b's script, give it time), so the edit is
+    # sent again until it is pending; "saved" alone can be the empty sheet before the edit lands.
+    time.sleep(3); got = []
+    def edit():
+        got.append(hook(p, "cell.set", cell="D1", input='=IMAGE("https://example.invalid/c142.png")'))
+        return wait(lambda: state(p).get("dirty") is True, 4)
+    if not check(wait(edit, 40) is True, "setup: the edit is pending a save", got[-2:]): sys.exit(3)
     if not check(wait(lambda: state(p).get("saveIcon") == "saved", 60) is True, "setup: source saved"): sys.exit(3)
     r = p.request.post(f"{s.base}/api/files/{src}/copy")
     if not check(r.status in (200, 201), f"setup: copy made ({r.status})"): sys.exit(3)
