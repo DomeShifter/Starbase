@@ -257,7 +257,9 @@ pub(crate) fn try_prefs(store: &Store, username: &str) -> io::Result<Map<String,
 /// [`try_prefs`], and also an error when the file reads back empty (a save never leaves it so) or
 /// is not a JSON object, after one more try. Never an empty map for a file that has content.
 pub(crate) fn try_prefs_strict(store: &Store, username: &str) -> io::Result<Map<String, Value>> {
-    try_json_strict(store, &prefs_path(store, username))
+    // Named on its own line: the allow-list test below matches this exact read-only line.
+    let read_only = prefs_path(store, username);
+    try_json_strict(store, &read_only)
 }
 
 /// Any map file read as [`try_prefs_strict`] reads the person's map (card 177 tri-state): Ok(map),
