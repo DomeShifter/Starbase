@@ -920,6 +920,18 @@ fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Even
             }
         }
     }
+    // A press anywhere else (a photo's tile, a file, the viewer over the page) moves the keys on:
+    // the tree lets go of its focus row. It kept it for good after one click on a folder, and took
+    // Left/Right, Home/End and Enter every frame from what was clicked later (card 327: the photo
+    // viewer's arrows did nothing after a folder had been clicked in the side menu).
+    // The layer under the press: panels (no Area) are the background layer.
+    let area = ui.min_rect().intersect(ui.clip_rect());
+    let pressed_at = ui.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None });
+    if let Some(at) = pressed_at
+        && (!area.contains(at) || ui.ctx().layer_id_at(at).unwrap_or_else(egui::LayerId::background) != ui.layer_id())
+    {
+        tree.focus = None;
+    }
     // A text box has the keys (Find a folder, or a box drawn after the tree such as Drive's
     // rename box for a new folder): the tree's focus row must not take its Enter and arrows,
     // or Enter never reaches the box and the name is not saved (card 228).
