@@ -469,6 +469,12 @@ pub fn repair_note(store: &Store) -> Option<String> {
     running(store)?.repair_note()
 }
 
+/// Whether a Photos service is registered for this store root (test hook, card 185).
+#[cfg(test)]
+pub(crate) fn is_running(root: &Path) -> bool {
+    SERVICES.lock().unwrap_or_else(|e| e.into_inner()).contains_key(root)
+}
+
 /// `store`'s Photos if it already runs (never starts it).
 fn running(store: &Store) -> Option<Arc<Photos>> {
     SERVICES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned()
@@ -1748,6 +1754,12 @@ impl Photos {
         {
             *self.watching.lock().unwrap_or_else(|e| e.into_inner()) = format!("inotify, with rescans for some folders ({e})");
         }
+    }
+
+    /// The watcher state text (test hook, card 185).
+    #[cfg(test)]
+    pub(crate) fn watching_now(&self) -> String {
+        self.watching.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// What inotify reported since last time, as scan scopes.

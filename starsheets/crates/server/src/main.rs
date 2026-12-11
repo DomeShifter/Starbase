@@ -79,6 +79,8 @@ mod store;
 mod summary;
 mod thumbs;
 mod twostep;
+#[cfg(test)]
+mod watcher_leak_tests;
 mod words;
 mod zipdl;
 
