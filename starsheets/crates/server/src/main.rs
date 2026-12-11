@@ -3461,17 +3461,16 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 return Err(store::Bad::new(404, "no such folder"));
             }
         }
-        // The full list (card 273): only the walk holds the store lock; reading 46k files' sizes
-        // and dates does not, so a new folder or a save never waits for a big library's list.
+        // The full list (card 273): reading 46k files' sizes and dates needs no store lock, so a
+        // new folder or a save never waits for a big library's list.
         if m == "GET" && p.len() == 1 && p[0] == "files" && !q.contains_key("folder") {
             #[cfg(test)]
             if inject_fault {
                 return Err(store::Bad::new(500, "test: the build failed"));
             }
-            let snap = {
-                let _g = app2.lock.lock().unwrap_or_else(|e| e.into_inner());
-                app2.store.list_snapshot(&mut app2.store.load_index())
-            };
+            // Card 312 S1: not even the walk does now; it is applied under the lock only if no
+            // write to the ids came in meanwhile (Store::list_snapshot_unlocked).
+            let snap = app2.store.list_snapshot_unlocked(app2.lock);
             return snap.map(|s| Reply::Json(app2.store.list_rows(s), 200));
         }
         // The Bin page: its bins (server folders may be slow shares) are listed before the store
