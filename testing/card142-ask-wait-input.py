@@ -17,6 +17,7 @@ from starbase_ui import click_target
 FAILS = []
 def check(ok, what, d=""):
     print(("PASS " if ok else "FAIL ") + what, str(d)[:300], flush=True)
+    if not ok and what.startswith("setup:"): print("INVALID: " + what, str(d)[:300], flush=True)
     if not ok: FAILS.append(what)
     return ok
 
@@ -80,6 +81,8 @@ with session(browser=b, verify_theme=False) as s:
     src = r.json()["id"]
     s.goto(f"/?file={src}&test")
     hook(p, "cell.set", cell="D1", input='=IMAGE("https://example.invalid/c142.png")')
+    # the edit must be pending first: "saved" alone can be the empty sheet before the edit lands
+    if not check(wait(lambda: state(p).get("dirty") is True, 20) is True, "setup: the edit is pending a save"): sys.exit(3)
     if not check(wait(lambda: state(p).get("saveIcon") == "saved", 60) is True, "setup: source saved"): sys.exit(3)
     r = p.request.post(f"{s.base}/api/files/{src}/copy")
     if not check(r.status in (200, 201), f"setup: copy made ({r.status})"): sys.exit(3)
