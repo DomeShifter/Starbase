@@ -432,6 +432,7 @@ impl Live {
                 self.last_edit = last_edit;
                 // A viewer's tab can't change the file (GridCraft refuses edits, patch 0042).
                 self.can_edit = can_edit;
+                self.moving.access(can_edit);
                 app.session.read_only = crate::moving::read_only(can_edit, self.moving.on());
                 match wb {
                     Ok(wb) => {
