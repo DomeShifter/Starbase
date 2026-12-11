@@ -143,12 +143,12 @@ async fn a_non_member_gets_the_same_answer_as_for_a_file_that_is_not_there() {
         ("POST", "/mentions", serde_json::to_vec(&json!({"users": ["ann"]})).unwrap()),
         ("GET", "/sharing", vec![]),
     ];
-    for who in [&dee, &boss] {
+    for (name, who) in [("dee", &dee), ("boss", &boss)] {
         for (m, tail, body) in &attempts {
             let real = call(&app, &ip, m, &uri_of(&file, tail), who, &[], body.clone()).await;
             let none = call(&app, &ip, m, &uri_of(missing, tail), who, &[], body.clone()).await;
-            assert!(real.status == 403 || real.status == 404, "{m}{tail}: {} {}", real.status, real.json);
-            assert_eq!((real.status, &real.json), (none.status, &none.json), "{m}{tail}: a drive file and a missing one answer alike");
+            assert!(real.status == 403 || real.status == 404, "{name} {m}{tail}: {} {}", real.status, real.json);
+            assert_eq!((real.status, &real.json), (none.status, &none.json), "{name} {m}{tail}: a drive file and a missing one answer alike");
         }
     }
     let g = call(&app, &ip, "GET", &format!("/api/drives/{id}"), &dee, &[], vec![]).await;
