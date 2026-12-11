@@ -1382,6 +1382,10 @@ fn tab_chrome(ui: &mut Ui, rect: egui::Rect, r: egui::Response, on: bool, label:
 pub fn context_menu(resp: &egui::Response, add: impl FnOnce(&mut Ui)) -> Option<egui::InnerResponse<()>> {
     resp.context_menu(|ui| {
         nav_begin(ui.ctx());
+        // Card 323: a menu opened low in the window only had the room BELOW the click (egui gives the
+        // popup that much), so it was cut short and then moved up, hiding its last rows (Cut,
+        // Paste into folder) behind a scroll. Give it the whole window's height; egui moves it up to fit.
+        ui.set_max_height(menu_max_height(ui.ctx()));
         let out = egui::ScrollArea::vertical().max_height(menu_max_height(ui.ctx())).show(ui, add);
         nav_end(ui.ctx());
         // The part of the menu on screen, for the real-input checks (rows below it are wheel-scrolled in).
