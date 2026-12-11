@@ -81,6 +81,23 @@ pub fn asked_key(who: &str) -> String {
     format!("starbase.settings.asked.{who}")
 }
 
+/// The rows `who` was asked about here, from the stored marker (tests-first stub: any marker
+/// covers every row, the old behaviour).
+pub fn asked_rows(stored: Option<&str>) -> Vec<String> {
+    stored.map(|_| ROWS.iter().map(|r| r.name.to_string()).collect()).unwrap_or_default()
+}
+
+/// The marker to store once `before` and every row in [`ROWS`] have been asked about.
+pub fn asked_value(before: &[String]) -> String {
+    let _ = before;
+    "1".into()
+}
+
+/// [`plan`] for a person asked here before about the rows in `asked` (tests-first stub).
+pub fn plan_rows(l: &Local, asked: &[String], here: &Map<String, Value>) -> Step {
+    plan(l, !asked.is_empty(), here)
+}
+
 /// One row of the table: this computer's value and the account's.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diff {
@@ -322,7 +339,7 @@ pub fn test_state() -> Value {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{Answer, Diff, Step, apply, asked_key, here, plan};
+    use super::{Answer, Diff, Step, apply, asked_key, asked_rows, asked_value, here, plan_rows};
     use crate::scheme::{self, Scheme};
     use crate::settings_sync;
     use serde_json::{Map, Value, json};
@@ -346,12 +363,19 @@ mod web {
         }
     }
 
+    /// The rows `owner` was asked about on this computer (see [`asked_rows`]).
+    fn asked(owner: &str) -> Vec<String> {
+        asked_rows(storage().and_then(|s| s.get_item(&asked_key(owner)).ok().flatten()).as_deref())
+    }
+
     fn settle(owner: &str) {
+        let now = asked_value(&asked(owner));
         if let Some(s) = storage() {
-            let _ = s.set_item(&asked_key(owner), "1");
+            let _ = s.set_item(&asked_key(owner), &now);
         }
-        // Offered (or ignored for an empty account) once: never anyone else's later.
-        crate::settings_view::clear_here();
+        // Offered (or ignored for an empty account) once: never anyone else's later. Only the
+        // rows this person has now been asked about (review r1 M1).
+        crate::settings_view::clear_here(&asked_rows(Some(&now)));
         SETTLED.with(|x| *x.borrow_mut() = owner.to_string());
         ASK.with(|a| *a.borrow_mut() = None);
     }
@@ -364,9 +388,9 @@ mod web {
         if ASK.with(|a| a.borrow().as_ref().is_some_and(|(o, _)| *o == owner)) {
             return true;
         }
-        let asked = storage().and_then(|s| s.get_item(&asked_key(&owner)).ok().flatten()).is_some();
+        let asked = asked(&owner);
         let here = here();
-        match settings_sync::with_local(|l| plan(l, asked, &here)).unwrap_or(Step::Wait) {
+        match settings_sync::with_local(|l| plan_rows(l, &asked, &here)).unwrap_or(Step::Wait) {
             Step::Wait => true,
             Step::Settled => {
                 settle(&owner);

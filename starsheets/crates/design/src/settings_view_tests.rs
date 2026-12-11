@@ -2,7 +2,7 @@
 //! exactly like the server's answer (`{name: {"v", "t"}}`, spaces.rs settings area); a save is
 //! what `Local::save_due` sends (`{"for", "changes"}`), whose `changes` the server merges in.
 use super::*;
-use crate::settings_ask::{Step, plan};
+use crate::settings_ask::{ROWS, Step, asked_rows, asked_value, plan, plan_rows};
 use serde_json::json;
 
 /// `owner`'s copy after the server answered a read with `settings`.
@@ -144,7 +144,84 @@ fn old_choices_are_offered_once_in_the_question_and_then_cleared_keeping_widths(
     assert!(rows.contains(&("drive.tree_scope", "Include subfolders".into(), "This folder".into())), "{rows:?}");
     scheme::store("starsheets_home_list", "1");
     scheme::store("starsheets_home_cols", "-owner,size=80");
-    clear_here();
+    clear_here(&crate::settings_ask::asked_rows(Some(&crate::settings_ask::asked_value(&[]))));
     assert_eq!(scheme::stored("starsheets_home_list"), None, "never offered again, to anyone");
     assert_eq!(scheme::stored("starsheets_home_cols").as_deref(), Some("size=80"), "widths stay on this computer");
+}
+
+/// Review r1 M1: step 4 stored "1" for everyone it settled (asked about the colour scheme only).
+const STEP4_MARKER: &str = "1";
+
+/// This browser's old Drive keys, as a person who used Drive before slice 5 left them.
+fn store_old_drive_keys() {
+    crate::scheme::store("starsheets_home_list", "1");
+    crate::scheme::store("starsheets_home_sort", "110");
+    crate::scheme::store("starsheets_home_cols", "-owner,size=80");
+}
+
+fn drive_rows() -> Vec<&'static str> {
+    ROWS.iter().map(|r| r.name).filter(|n| n.starts_with("drive.")).collect()
+}
+
+#[test]
+fn a_person_asked_in_step_4_is_asked_about_the_drive_rows_and_nothing_is_cleared_first() {
+    use crate::scheme;
+    store_old_drive_keys();
+    let asked = asked_rows(Some(STEP4_MARKER));
+    assert_eq!(asked, vec!["scheme".to_string()], "step 4's marker covers the colour scheme only");
+    // Ann answered step 4 (her account has a scheme) and kept Drive choices in this browser.
+    let ann = read("ann", json!({"scheme": {"v": "light", "t": 5}}));
+    let mut here = crate::settings_view::here();
+    here.insert("scheme".into(), json!("dark"));
+    let step = plan_rows(&ann, &asked, &here);
+    let Step::Ask(d) = step else { panic!("the Drive rows are new to her: she is asked, got {step:?}") };
+    let names: Vec<&str> = d.iter().map(|d| d.name).collect();
+    assert!(!names.contains(&"scheme"), "never asked about the colour scheme again: {names:?}");
+    assert!(names.contains(&"drive.view") && names.contains(&"drive.sort") && names.contains(&"drive.hidden_columns"), "{names:?}");
+    // Nothing is cleared for rows she has not been asked about yet.
+    clear_here(&asked);
+    assert_eq!(scheme::stored("starsheets_home_list").as_deref(), Some("1"), "kept until she answers");
+    assert_eq!(scheme::stored("starsheets_home_cols").as_deref(), Some("-owner,size=80"));
+    // She answers: the marker now covers every row, and only then the old keys go.
+    let now = asked_value(&asked);
+    let after = asked_rows(Some(&now));
+    for n in ROWS.iter().map(|r| r.name) {
+        assert!(after.iter().any(|a| a == n), "{n} is covered once answered");
+    }
+    assert_eq!(plan_rows(&ann, &after, &here), Step::Settled, "asked once: never again");
+    clear_here(&after);
+    assert_eq!(scheme::stored("starsheets_home_list"), None, "cleared after the answer");
+    assert_eq!(scheme::stored("starsheets_home_cols").as_deref(), Some("size=80"), "widths stay");
+}
+
+#[test]
+fn a_person_with_nothing_stored_here_is_never_asked() {
+    let ann = read("ann", json!({"scheme": {"v": "light", "t": 5}, "drive.view": {"v": "list", "t": 5}}));
+    for marker in [None, Some(STEP4_MARKER)] {
+        assert_eq!(plan_rows(&ann, &asked_rows(marker), &Map::new()), Step::Settled, "marker {marker:?}: nothing to ask");
+    }
+    // The same choice here as on the account: nothing to ask either.
+    let mut here = Map::new();
+    here.insert("drive.view".into(), json!("list"));
+    assert_eq!(plan_rows(&ann, &asked_rows(Some(STEP4_MARKER)), &here), Step::Settled);
+}
+
+#[test]
+fn the_james_rules_still_hold_for_a_person_asked_in_step_4() {
+    // An empty account: defaults for the Drive rows only, nothing asked, nothing sent.
+    let mut bob = read("bob", json!({}));
+    let mut here = Map::new();
+    here.insert("scheme".into(), json!("dark"));
+    here.insert("drive.view".into(), json!("list"));
+    let Step::Defaults(m) = plan_rows(&bob, &asked_rows(Some(STEP4_MARKER)), &here) else { panic!("an empty account is never asked") };
+    assert_eq!(m.keys().map(String::as_str).collect::<Vec<_>>(), vec!["drive.view"], "only the rows not asked about yet");
+    assert_eq!(m["drive.view"], json!("grid"));
+    assert!(bob.save_due(u64::MAX / 2, true).is_none(), "nothing sent for Bob");
+    // A marker this version does not know is never read as "asked": asked again, nothing lost.
+    assert!(asked_rows(Some("junk")).is_empty());
+    assert!(asked_rows(Some("[1,2]")).is_empty());
+    // Every row known now is covered by the marker written now.
+    let all = asked_rows(Some(&asked_value(&[])));
+    assert_eq!(all.len(), ROWS.len());
+    assert!(drive_rows().iter().all(|n| all.iter().any(|a| a == n)));
 }

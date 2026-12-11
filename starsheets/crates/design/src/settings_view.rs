@@ -177,7 +177,8 @@ pub fn here() -> Map<String, Value> {
 /// Called once the one-time question is settled for someone: this browser's old choices have
 /// been offered (or ignored for an empty account), so they are cleared and never anyone else's.
 /// Column widths stay.
-pub fn clear_here() {
+pub fn clear_here(asked: &[String]) {
+    let _ = asked;
     for (key, _) in KEYS {
         let keep = if *key == "starsheets_home_cols" { widths_only(crate::scheme::stored(key).as_deref()) } else { String::new() };
         if keep.is_empty() {
