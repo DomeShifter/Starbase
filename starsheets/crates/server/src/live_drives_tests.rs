@@ -155,3 +155,72 @@ async fn non_members_join_as_for_a_missing_file() {
     let owner = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap().username;
     assert_eq!(join_role(&app, &owner, &file), join_role(&app, &owner, "madeup00"), "same as a missing file");
 }
+
+fn place_test(file: &str) -> (usize, usize, bool) {
+    live::PLACE_TEST.lock().unwrap().get(file).copied().unwrap_or_default()
+}
+
+/// Polls until `cond` holds (at most 20 s): rooms recheck on their own thread.
+fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
+    let end = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < end {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cond()
+}
+
+// (7, data review S1) Three people in the room: every recheck looks up the file's place ONCE,
+// not once per person (each look-up may walk the store when the path is gone).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recheck_finds_the_place_once_for_the_whole_room() {
+    let (app, _ip, _, _, file) = team().await;
+    let _a = open(&app, "ann", &file, "a1");
+    let _b = open(&app, "bob", &file, "b1");
+    let _c = open(&app, "cy", &file, "c1");
+    app.rooms.recheck_access();
+    assert!(wait_for(|| place_test(&file).0 >= 3), "the room rechecked");
+    let (rechecks, looks, _) = place_test(&file);
+    assert!(looks <= rechecks, "one look-up per recheck, not per person: {looks} look-ups for {rechecks} rechecks");
+}
+
+// (8, data review S2) Reading the file's place fails during a recheck (a NAS hiccup): the Editor
+// keeps editing, and the next recheck decides. A real removal still cuts off at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_error_in_a_recheck_keeps_the_editor() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut b = open(&app, "bob", &file, "b1");
+    live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
+    let before = place_test(&file).1;
+    app.rooms.recheck_access();
+    assert!(wait_for(|| place_test(&file).1 >= before + 2), "rechecks ran while the place could not be read");
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    let m = next(&mut b);
+    assert!(matches!(m, ToClient::Applied { .. }), "still editing after a read error, got {m:?}");
+    live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = false;
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "viewer"]])).await;
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A2", "input": "y"}));
+    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }), "a removal still cuts off");
+    assert!(ended(&mut b));
+}
+
+// (9, data review L4) An edit the room took just before the Editor was made a Viewer is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_edit_taken_before_a_demote_is_saved() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut b = open(&app, "bob", &file, "b1");
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "kept"}));
+    let m = next(&mut b);
+    assert!(matches!(m, ToClient::Applied { .. }), "taken, got {m:?}");
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"], ["cy", "viewer"]])).await;
+    match next(&mut b) {
+        ToClient::Welcome { can_edit, .. } => assert!(!can_edit),
+        m => panic!("expected the view-only file, got {m:?}"),
+    }
+    live::tests::leave(&app, &file, "b1");
+    let disk = app.store.full(&format!("+{id}/Plan.csv"));
+    let saved = || std::fs::read_to_string(&disk).is_ok_and(|s| s.contains("kept"));
+    assert!(wait_for(saved), "the edit is in the file: {:?}", std::fs::read_to_string(&disk));
+}

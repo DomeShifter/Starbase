@@ -261,11 +261,17 @@ impl Rooms {
 /// Fails closed: a place that can't be read, or a view that still disagrees with where the file
 /// is, gives no access rather than a role from the old place. Call under the store lock.
 pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file: &str) -> crate::sharing::Role {
+    match app.store.path_of(file) {
+        Ok(now) => live_role_at(app, user, file, now),
+        Err(_) => crate::sharing::Role::None,
+    }
+}
+
+/// [`live_role`] with the file's place already found (`now`, from `path_of` or [`recheck_place`]):
+/// a recheck finds it once for the whole room, not once per person (data review S1).
+/// Call under the store lock.
+fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, now: Option<String>) -> crate::sharing::Role {
     use crate::sharing::{Access, Role};
-    let now = match app.store.path_of(file) {
-        Ok(now) => now,
-        Err(_) => return Role::None,
-    };
     let a = Access::new(&app.store, app.auth, user);
     let Some(now) = now.filter(|_| app.auth && app.store.spaces) else { return a.file_role(file) };
     if a.in_drive(&now) {
@@ -274,6 +280,61 @@ pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file
     match a.file_paths.get(file) {
         Some(stored) if *stored != now => Role::None,
         _ => a.file_role(file),
+    }
+}
+
+/// Where an open file is, for a recheck (card 303 8a, data review S1/S2).
+enum Place {
+    /// Its path now (`None`: the id names no file any more).
+    At(Option<String>),
+    /// The place could not be read (a network-share hiccup): judge nobody on it this time.
+    Unreadable,
+}
+
+/// Test counters per file id: (rechecks with people in the room, places looked up), and whether
+/// reading the place fails (a stand-in for a NAS error, data review S2).
+#[cfg(test)]
+pub(crate) static PLACE_TEST: Mutex<std::collections::BTreeMap<String, (usize, usize, bool)>> = Mutex::new(std::collections::BTreeMap::new());
+
+/// Finds the open file's place ONCE for a whole recheck, and never walks the store while holding
+/// the store lock (every request waits on it; card 187 moved walks off it). Still at its indexed
+/// path: that path (one cheap check). Path gone: a walk made WITHOUT the lock, merged under it the
+/// way the background walk is (`rewalk_merge` drops an id only after a fresh check on disk). A read
+/// error other than "not there" gives `Unreadable`, and nobody is walked or cut off for it.
+fn recheck_place(app: &crate::App, file: &str) -> Place {
+    #[cfg(test)]
+    {
+        let mut t = PLACE_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let e = t.entry(file.to_string()).or_default();
+        e.1 += 1;
+        if e.2 {
+            return Place::Unreadable;
+        }
+    }
+    let stored = {
+        let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let stored = app.store.load_index().get(file).cloned();
+        match stored {
+            Some(p) if app.store.safe_file(&p).is_some() => return Place::At(Some(p)),
+            None => return Place::At(None),
+            Some(p) => p,
+        }
+    };
+    if let Err(e) = std::fs::symlink_metadata(app.store.full(&stored))
+        && !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
+    {
+        return Place::Unreadable;
+    }
+    let (files, folders) = app.store.walk();
+    let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+    match app.store.rewalk_merge(&files, &folders) {
+        Ok(changed) => {
+            if changed {
+                crate::listcache::changed();
+            }
+            Place::At(app.store.load_index().get(file).filter(|p| app.store.safe_file(p).is_some()).cloned())
+        }
+        Err(_) => Place::Unreadable,
     }
 }
 
@@ -1243,6 +1304,12 @@ impl Room {
         if self.clients.is_empty() {
             return;
         }
+        #[cfg(test)]
+        {
+            PLACE_TEST.lock().unwrap_or_else(|e| e.into_inner()).entry(self.file.clone()).or_default().0 += 1;
+        }
+        // Found once for everyone here, before the lock (data review S1).
+        let place = recheck_place(&self.app, &self.file);
         let roles: Vec<(String, crate::sharing::Role)> = {
             let _g = self.app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
@@ -1259,7 +1326,13 @@ impl Room {
                         if name.is_some() && now.is_none() {
                             return crate::sharing::Role::None;
                         }
-                        live_role(&self.app, now, &self.file)
+                        match &place {
+                            Place::At(at) => live_role_at(&self.app, now, &self.file, at.clone()),
+                            // The place can't be read (data review S2): everyone keeps what they
+                            // have; the next recheck decides. Joining still refuses on an error.
+                            Place::Unreadable if c.can_edit => crate::sharing::Role::Edit,
+                            Place::Unreadable => crate::sharing::Role::View,
+                        }
                     });
                     (k.clone(), role)
                 })
@@ -1729,6 +1802,11 @@ pub(crate) mod tests {
         }
         t.session.sync_log = Some(Vec::new());
         t
+    }
+
+    /// The tab `client` closes (as the socket ending does).
+    pub(crate) fn leave(app: &Shared, file: &str, client: &str) {
+        app.rooms.send(app, file, RoomMsg::Leave { client: client.into() });
     }
 
     /// Runs a command in the tab and sends what it logged, as the web app does.
