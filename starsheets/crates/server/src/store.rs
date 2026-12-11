@@ -1841,6 +1841,7 @@ impl Store {
             !reborn.is_empty() | reconcile(index, files, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, false)));
         if changed {
             self.save_index(index)?;
+            self.clear_gone_keys(index, 'f')?;
         }
         if snap::timing() {
             eprintln!("walk ids files={} saved={} why={why}", files.len(), if changed { "yes" } else { "no" });
@@ -1856,6 +1857,7 @@ impl Store {
             !reborn.is_empty() | reconcile(ids, folders, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, true)));
         if changed {
             self.save_folders(ids)?;
+            self.clear_gone_keys(ids, 'd')?;
         }
         if snap::timing() {
             eprintln!("walk ids folders={} saved={} why={why}", folders.len(), if changed { "yes" } else { "no" });
@@ -1887,6 +1889,7 @@ impl Store {
         let mut changed = !reborn.is_empty() | reconcile(&mut index, files, |p| still(p, &walked, &held, false));
         if changed {
             self.save_index(&index)?;
+            self.clear_gone_keys(&index, 'f')?;
         }
         {
             let mut ids = self.load_folders();
@@ -1896,6 +1899,7 @@ impl Store {
             let c = !reborn.is_empty() | reconcile(&mut ids, folders, |p| still(p, &walked, &held, true));
             if c {
                 self.save_folders(&ids)?;
+                self.clear_gone_keys(&ids, 'd')?;
             }
             changed |= c;
         }
@@ -2042,24 +2046,42 @@ impl Store {
         for (id, path) in ids {
             let key = format!("{kind}:{id}");
             if present.contains(path.as_str()) || crate::mounts::private_path(path) || !self.under_empty_folder(path, &mut empty) {
-                let at = since.remove(&key).and_then(|v| v.as_f64());
+                let at = since.get(&key).and_then(Value::as_f64);
                 if present.contains(path.as_str()) && at.is_some_and(|at| self.changed_after(path, at)) {
+                    // Review r4 must 1: the key stays until the saved map no longer has this id
+                    // ([`Self::clear_gone_keys`] after the save, else the `retain` above next
+                    // pass), so a failed map write or a crash never lets the old id resolve.
                     reborn.insert(id.clone());
+                } else {
+                    since.remove(&key);
                 }
                 continue;
             }
             let at = since.entry(key.clone()).or_insert(json!(t)).as_f64().unwrap_or(t);
             if t - at < MISSING_HOLD_SECS {
                 held.insert(path.clone());
-            } else {
-                since.remove(&key);
             }
+            // Expired: the key stays (the id stays hidden) until the saved map drops the id.
         }
         if since != before {
             // A whole write (not "unrelated"): which ids are held decides what shares reach.
             self.save_json(&self.missing_path(), &Value::Object(since))?;
         }
         Ok((held, reborn))
+    }
+
+    /// Review r4 must 1: after `ids` (`kind` 'f'/'d') was SAVED, drops the missing.json keys
+    /// of ids it no longer has (reborn or expired). Never before the save: the key keeps the
+    /// old id hidden while the saved map still has it. A crash in between leaves a key for an
+    /// id that exists nowhere (harmless; [`Self::held_missing`] clears it next pass).
+    fn clear_gone_keys(&self, ids: &Index, kind: char) -> io::Result<()> {
+        let mut since = self.load_json(&self.missing_path());
+        let n = since.len();
+        since.retain(|k, _| !k.strip_prefix(&format!("{kind}:")).is_some_and(|id| !ids.contains_key(id)));
+        if since.len() != n {
+            self.save_json(&self.missing_path(), &Value::Object(since))?;
+        }
+        Ok(())
     }
 
     /// Whether `rel` was changed (ctime: copy tools cannot set it back; else mtime) after `at`.
@@ -5259,6 +5281,30 @@ mod tests {
         assert!(!ix.contains_key(&a), "old id dropped");
         reaches_nothing(&store, &a, &token);
         assert!(store.load_json(&store.missing_path()).is_empty(), "missing-since cleared");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r4 must 1: a crash (or failed id-map write) right after the reborn decision,
+    /// before the map without the old id is saved: the old id still resolves to nothing, and
+    /// the retry gives the new file a fresh id and clears the missing-since key.
+    #[test]
+    fn a_failed_map_save_after_a_reborn_decision_never_reattaches_the_old_id() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        let saved = store.load_index();
+        let present: BTreeSet<&str> = saved.values().map(String::as_str).collect();
+        let (_, reborn) = store.held_missing(&saved, &present, 'f').unwrap();
+        assert!(reborn.contains(&a), "reborn decision made");
+        // The map save never happens (crash / NAS write error): the saved map still has `a`.
+        assert!(store.load_index().contains_key(&a), "saved map still names the old id");
+        assert_eq!(store.path_of(&a), None, "old id does not resolve between decision and save");
+        reaches_nothing(&store, &a, &token);
+        let ix = store.synced_index().unwrap();
+        let new = id_at(&ix, "Solo/a.txt");
+        assert!(new.is_some() && new.as_deref() != Some(a.as_str()), "retry: new file, new id: {new:?}");
+        assert!(!ix.contains_key(&a), "retry drops the old id");
+        reaches_nothing(&store, &a, &token);
+        assert!(store.load_json(&store.missing_path()).is_empty(), "key cleared once the map was saved");
         let _ = fs::remove_dir_all(&dir);
     }
 
