@@ -5220,7 +5220,7 @@ mod tests {
         assert_eq!(call(&store, "POST", &format!("files/{id}/move?folder=B")).0, 200);
         assert!(!store.rewalk_merge(&files, &folders, true).unwrap(), "nothing stale applied");
         assert_eq!(store.index().get(&id).map(String::as_str), Some("B/a.xlsx"));
-        assert_eq!(store.index().len(), 1);
+        assert_eq!(store.index().len(), 2, "a.xlsx and B/keep.txt");
         // index.json written by something else (a restore): the memory copy is not trusted.
         fs::write(store.index_path(), format!("{{\"{id}\": \"B/a.xlsx\", \"zz\": \"B/gone-but-restored.xlsx\"}}")).unwrap();
         assert_eq!(store.index().len(), 2);
