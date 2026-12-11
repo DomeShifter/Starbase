@@ -4006,7 +4006,8 @@ pub struct ListSnap {
 }
 
 #[cfg(test)]
-mod tests {
+// pub(crate): live.rs tests reuse the walk-failure seam (card 177 follow-up).
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -4996,7 +4997,7 @@ mod tests {
 
     thread_local! {
         /// Folders whose `read_dir` fails in this test thread (walk_dir's test seam).
-        pub(super) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
         pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
@@ -5310,6 +5311,50 @@ mod tests {
         assert!(!ix.contains_key(&a), "retry drops the old id");
         reaches_nothing(&store, &a, &token);
         assert!(store.load_json(&store.missing_path()).is_empty(), "key cleared once the map was saved");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Card 177 follow-up (r5 SHOULD 3, stale-key cleanup): a file missing for more than the
+    /// hold (7 days) drops with its missing-since key; one missing for less keeps both; a key
+    /// left for an id that exists nowhere (crash after the map save, before the clear) goes too.
+    #[test]
+    fn held_ids_older_than_seven_days_drop_with_their_keys_and_younger_ones_stay() {
+        let dir = std::env::temp_dir().join(format!("starsheets-heldage-{}", random_hex(6)));
+        for d in ["Old", "Young", "Pad"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        fs::write(dir.join("Old/a.txt"), b"a").unwrap();
+        fs::write(dir.join("Young/b.txt"), b"b").unwrap();
+        fs::write(dir.join("Pad/c.txt"), b"c").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let ix = store.synced_index().unwrap();
+        let (a, b, c) = (id_at(&ix, "Old/a.txt").unwrap(), id_at(&ix, "Young/b.txt").unwrap(), id_at(&ix, "Pad/c.txt").unwrap());
+        let walk_at = |ago: f64| {
+            CLOCK.with(|c| c.set(Some(now() - ago)));
+            let ix = store.synced_index().unwrap();
+            CLOCK.with(|c| c.set(None));
+            ix
+        };
+        let day = 24.0 * 3600.0;
+        fs::remove_file(dir.join("Old/a.txt")).unwrap();
+        let ix = walk_at(8.0 * day);
+        assert!(ix.contains_key(&a), "held when first seen missing");
+        fs::remove_file(dir.join("Young/b.txt")).unwrap();
+        let ix = walk_at(6.0 * day);
+        assert!(ix.contains_key(&a) && ix.contains_key(&b), "a is 2 days old, b just now: both held");
+        // A key for an id that exists nowhere, as a crash between the map save and the clear leaves.
+        let mut since = store.load_json(&store.missing_path());
+        since.insert("f:gone0000".into(), json!(now() - 20.0 * day));
+        store.save_json(&store.missing_path(), &Value::Object(since)).unwrap();
+        let ix = walk_at(0.0);
+        assert!(!ix.contains_key(&a), "a missing 8 days: dropped");
+        assert!(ix.contains_key(&b), "b missing 6 days: still held");
+        assert!(ix.contains_key(&c), "an id never missing is untouched");
+        let keys = store.load_json(&store.missing_path());
+        assert!(!keys.contains_key(&format!("f:{a}")), "a's key cleared with it: {keys:?}");
+        assert!(!keys.contains_key("f:gone0000"), "the stale key of an id nobody has is cleared: {keys:?}");
+        assert!(keys.contains_key(&format!("f:{b}")), "b's key stays: {keys:?}");
+        assert_eq!(store.path_of(&b).unwrap(), None, "b stays hidden while held");
         let _ = fs::remove_dir_all(&dir);
     }
 
