@@ -28,6 +28,11 @@ def state(p, hook):
     p.wait_for_function(f"window.{hook}", timeout=180_000)
     return json.loads(p.evaluate(f"async () => await {hook}.wait({hook}.state())")).get("ok") or {}
 
+
+def dstate(p, hook):
+    st = state(p, hook)
+    return st.get("shell") or st if hook == "stardocs" else st
+
 def open_as(s, user, pw, path, hook):
     c = s.browser.new_context(color_scheme="light", viewport={"width": 1300, "height": 900})
     c.add_init_script(_store_js(False)); _login(c, s.base, user, pw)
@@ -35,7 +40,14 @@ def open_as(s, user, pw, path, hook):
 
 def saved_has(own, base, fid, word):
     r = own.request.get(base + f"/api/files/{fid}/raw")
-    return r.status == 200 and word.encode() in r.body()
+    if r.status != 200: return False
+    b = r.body()
+    if word.encode() in b: return True
+    try:  # xlsx/docx are zips: look in every part
+        import io, zipfile
+        z = zipfile.ZipFile(io.BytesIO(b))
+        return any(word.encode() in z.read(n) for n in z.namelist())
+    except Exception: return False
 
 def main():
     b = __import__("os").environ.get("SBK_BROWSER") or "chromium"
@@ -72,10 +84,10 @@ def main():
                     p.mouse.click(300, 300); time.sleep(0.5)
                 else:
                     if role == "Viewer":
-                        why = wait(lambda: state(p, hook).get("viewReason"), 20)
-                        check(state(p, hook).get("viewOnly") is True and why == f"You are a Viewer in {D}", "viewer doc is view only and says why", (state(p, hook).get("viewOnly"), why))
+                        why = wait(lambda: dstate(p, hook).get("viewReason"), 20)
+                        check(dstate(p, hook).get("viewOnly") is True and why == f"You are a Viewer in {D}", "viewer doc is view only and says why", (dstate(p, hook).get("viewOnly"), why))
                     else:
-                        check(state(p, hook).get("viewOnly") is False and not state(p, hook).get("viewReason"), "editor doc is editable, no reason", (state(p, hook).get("viewOnly"), state(p, hook).get("viewReason")))
+                        check(dstate(p, hook).get("viewOnly") is False and not dstate(p, hook).get("viewReason"), "editor doc is editable, no reason", (dstate(p, hook).get("viewOnly"), dstate(p, hook).get("viewReason")))
                     p.mouse.click(650, 400); time.sleep(0.5)
                 p.keyboard.type(word, delay=40); p.keyboard.press("Enter"); time.sleep(0.5)
                 p.screenshot(path=f"{s.shots}/c303s8c-{b}-{who}-{kind}.png"); print("shot", f"{s.shots}/c303s8c-{b}-{who}-{kind}.png", flush=True)
