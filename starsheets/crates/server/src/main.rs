@@ -1627,7 +1627,10 @@ async fn gate(
         use sharing::{Item, Role};
         let store = &app.store;
         let _ = spaces::ensure_space(store, &me.username);
-        let a = sharing::Access::new(store, true, Some(&me));
+        // Card 312 S2: the kept view, not a new build per request (a walk of every id, 100-200 ms
+        // on a big library). It is keyed on the access count and the mount table, so a share,
+        // member, account or move saved before this request is already in it.
+        let a = sharing::Access::cached(store, true, Some(&me), false);
         let need = |have: Role, want: Role| -> Result<(), Response<Body>> {
             if have >= want {
                 Ok(())
