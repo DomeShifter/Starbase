@@ -5397,7 +5397,7 @@ pub(crate) mod tests {
 
     thread_local! {
         /// Folders whose `read_dir` fails in this test thread (walk_dir's test seam).
-        pub(super) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
         pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
