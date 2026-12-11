@@ -363,6 +363,11 @@ fn every_body_id_read_is_counted() {
         // Card 319 S0 reads `others`+`also` in preview_now to describe every copy; each id goes through
         // look() (unreadable ones are only counted, never described; keep_merge_tests proves it with bob).
         ("photos/keep_merge.rs", 5),
+        // 8: card 319 v3 S5 reads no request body here. 7 are `["id"]`/`["files"]` of the caller's
+        // OWN albums file (albums_of(who)) to add/remove the rows this Keep moved; the files added are
+        // kept copies already judged via look() + mine. 1 is a target `["id"]` from the server's own
+        // undo record, and each one goes through look() + mine_ok before anything is written.
+        ("photos/keep_moves.rs", 8),
         ("photos/library.rs", 2),
         ("photos/locked.rs", 1),
         // 2: card 319 S1b verify_keep reads keep/others only to match them against the caller's own
