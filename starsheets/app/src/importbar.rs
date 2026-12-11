@@ -374,7 +374,7 @@ mod tests {
                 ]
             });
             let mut h = bar_harness(width);
-            let allow_rect = house::target_rect(&h.ctx, "imports:allow").unwrap_or_else(|| panic!("Allow target missing at width {width}"));
+            let allow_rect = h.get_by_label("Allow").rect();
             let bar_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(width, 40.0));
             assert!(bar_rect.contains_rect(allow_rect), "Allow {allow_rect:?} inside the bar {bar_rect:?} at width {width}");
             assert!(allow_rect.width() >= 40.0, "a real button, not a sliver: {allow_rect:?}");
