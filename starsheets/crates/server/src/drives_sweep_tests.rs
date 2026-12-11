@@ -331,7 +331,7 @@ fn body_id_reads() -> Vec<(String, usize)> {
                     text[i + m.len()..]
                         .lines()
                         .next()
-                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod ")) && l.trim_end().ends_with('{'))
+                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod tests ")) && l.trim_end().ends_with('{'))
                 })
                 .map_or(text.len(), |(i, _)| i);
             let n: usize = KEYS.iter().map(|k| text[..end].matches(k).count()).sum();
@@ -512,7 +512,7 @@ fn raw_path_of_only_where_allowed() {
                     text[i + m.len()..]
                         .lines()
                         .next()
-                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod ")) && l.trim_end().ends_with('{'))
+                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod tests ")) && l.trim_end().ends_with('{'))
                 })
                 .map_or(text.len(), |(i, _)| i);
             let n = text[..end].matches(".path_of(").count();
