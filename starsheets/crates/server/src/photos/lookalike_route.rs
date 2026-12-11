@@ -757,7 +757,9 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                     path: f.path.clone(),
                     size: f.size,
                     mtime_ns: f.mtime_ns,
-                    side: super::lookalike_keep::side_of(&store.store, &f.path),
+                    // r887c M3: "edited" as the index said (what this page judged on), bytes now.
+                    side: super::lookalike_keep::read_side(&store.store, &f.path)
+                        .map(|d| super::lookalike_keep::side_print(f.edits.is_some(), d.as_ref().map(|d| d.bytes.as_slice()))),
                     bucket: fb.id(),
                     moment: *is_moment,
                     check,

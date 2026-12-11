@@ -1208,7 +1208,13 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         })?;
         serde_json::from_value(r).ok()
     };
-    let side = |p: &str| lk::side_of(&a.store, p);
+    // r887c M3/M4: each of this group's sidecars read and hashed now, under the Keep lock.
+    let side = |p: &str| -> Option<String> {
+        let s = svc.as_ref()?;
+        let d = lk::read_side(&a.store, p)?;
+        let bytes = d.as_ref().map(|d| d.bytes.as_slice());
+        Some(lk::side_print(bytes.is_some_and(|b| s.edited_in(p, b)), bytes))
+    };
     let env = lk::V3Env { now: &now, side: &side, mine: &mine, moment_pair: &moment_pair, marks: &marks };
     let lk::V3Ok { group: g, bin, mut skipped } = lk::verify_v3(&user, v, &env)?;
     let gone: HashSet<&str> = bin.iter().map(|f| f.id.as_str()).collect();
