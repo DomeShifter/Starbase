@@ -694,6 +694,8 @@ pub mod header;
 pub mod headerfit;
 /// Card 319: may Keep bin a Look-alikes copy; the server's Keep check and the app's tick box.
 pub mod lookalike_rule;
+/// Card 319 v3: Look-alikes versions (stars around each best copy), pure.
+pub mod lookalike_versions;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;
