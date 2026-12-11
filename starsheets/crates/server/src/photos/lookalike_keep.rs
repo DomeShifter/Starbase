@@ -53,6 +53,13 @@ fn snaps() -> &'static Mutex<Answers> {
     S.get_or_init(Mutex::default)
 }
 
+/// Whose answers these are: the person within this server's library. One server has one library,
+/// so this is the person; the route tests run many libraries in one process, and keyed by name
+/// alone one test's Look-alikes reloads pushed another test's stamp out (card 319 2b-a2).
+pub fn owner(root: &std::path::Path, user: &str) -> String {
+    format!("{}\n{user}", root.display())
+}
+
 /// Keeps one answer's groups (by stamp) for `user`; the last 2 answers per user are kept.
 pub fn remember(user: &str, groups: HashMap<String, GroupSnap>) {
     let mut s = snaps().lock().unwrap_or_else(|e| e.into_inner());
@@ -72,6 +79,10 @@ fn find(user: &str, stamp: &str) -> Option<GroupSnap> {
 pub type Verified = Result<(Vec<String>, Vec<Value>), Response<Body>>;
 
 pub const CHANGED: &str = "This group changed; it was looked at again.";
+
+/// A Keep with no stamp that is not an Exact-copies group (card 319 2b-a2): a page from before
+/// the stamp; it bins nothing and reloads.
+pub const RELOAD: &str = "This list changed. Reload Look-alikes and try again.";
 
 fn changed() -> Response<Body> {
     send_json(&json!({"error": CHANGED, "reload": true}), 409)
