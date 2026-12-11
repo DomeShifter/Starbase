@@ -1743,7 +1743,7 @@ impl Store {
     /// "not found" (then it stays too).
     fn reconcile_files(&self, index: &mut Index, files: &[String], complete: bool, why: &str) -> io::Result<bool> {
         let present: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-        let changed = reconcile(index, files, |p| present.contains(p) || (complete && self.surely_gone(p)));
+        let changed = reconcile(index, files, |p| present.contains(p) || (complete && self.surely_gone(p, false)));
         if changed {
             self.save_index(index)?;
         }
@@ -1755,7 +1755,7 @@ impl Store {
 
     fn reconcile_folders(&self, ids: &mut Index, folders: &[String], complete: bool, why: &str) -> io::Result<bool> {
         let present: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
-        let changed = reconcile(ids, folders, |p| present.contains(p) || (complete && self.surely_gone(p)));
+        let changed = reconcile(ids, folders, |p| present.contains(p) || (complete && self.surely_gone(p, true)));
         if changed {
             self.save_folders(ids)?;
         }
@@ -1888,7 +1888,11 @@ impl Store {
                 eprintln!("walk: {} place(s) could not be read, their ids are kept until a full walk; first: {first}", failed.len());
             }
         }
-        let complete = failed.is_empty();
+        // Nothing visible at all = the share or dataset is most likely not mounted (the mount
+        // point lists empty): a partial walk, so no id drops (data review r1 must 2). A store
+        // emptied for real keeps its stale ids until something is in it again; they serve
+        // nothing (every lookup checks the disk) and a fresh store has none to keep.
+        let complete = failed.is_empty() && !(files.is_empty() && folders.is_empty());
         (files, folders, complete)
     }
 
@@ -1901,13 +1905,16 @@ impl Store {
         fs::symlink_metadata(self.full(rel))
     }
 
-    /// For a path a full walk did not list: true when checking it now says "not found", or finds
-    /// it (it is something the walk skips: hidden, a link). Any other error (EIO, EACCES, a stale
+    /// For a path a full walk did not list (`dir`: a folder id, else a file id): true when
+    /// checking it now says "not found", or finds something the walk skips on purpose (a link,
+    /// the wrong kind, a hidden name), the same rule as [`Self::rewalk_merge`]. A path that
+    /// still stats as the right kind is NOT gone (data review r1 must 1: a NAS hiccup can list a
+    /// folder as empty while its files are there). Any other error (EIO, EACCES, a stale
     /// handle) = not sure = false, so its id stays.
-    fn surely_gone(&self, rel: &str) -> bool {
+    fn surely_gone(&self, rel: &str, dir: bool) -> bool {
         match self.lstat(rel) {
             Err(e) => e.kind() == io::ErrorKind::NotFound,
-            Ok(_) => true,
+            Ok(m) => m.file_type().is_symlink() || (if dir { !m.is_dir() } else { !m.is_file() }) || rel.split('/').any(|s| s.starts_with('.')),
         }
     }
 
@@ -1927,6 +1934,10 @@ impl Store {
                 return;
             }
         };
+        #[cfg(test)]
+        if tests::READ_DIR_EMPTY.with(|f| f.borrow().iter().any(|d| d == here)) {
+            return;
+        }
         let mut dirs = Vec::new();
         for e in rd {
             let e = match e {
@@ -4778,6 +4789,9 @@ mod tests {
         pub(super) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
         pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
+        /// hiccup can serve a folder as empty while its files still stat fine).
+        pub(super) static READ_DIR_EMPTY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// Data review S3 (investigation, fails on main): one folder that can't be read for a moment
@@ -4880,6 +4894,76 @@ mod tests {
         assert_eq!(row_id("b.xlsx"), Some(b), "same id (deep) once Work reads again");
         assert_eq!(id_at(&store.synced_folders().unwrap(), "Work/Deep"), Some(deep), "same folder id");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Data review r1 must 1: a folder the NAS lists as EMPTY (no error) while its files still
+    /// stat fine loses no ids, in the saved index, `path_of`, the Drive list and folder ids.
+    #[test]
+    fn folder_listed_empty_while_its_files_stat_keeps_ids() {
+        let (dir, store, files, folders) = walkfail_store();
+        let a = id_at(&files, "Work/a.xlsx").unwrap();
+        let b = id_at(&files, "Work/Deep/b.xlsx").unwrap();
+        let deep = id_at(&folders, "Work/Deep").unwrap();
+        READ_DIR_EMPTY.with(|f| f.borrow_mut().push("Work".into()));
+        let _ = store.path_of("no-such-id");
+        let ix = store.synced_index().unwrap();
+        let (code, _) = call(&store, "GET", "files");
+        let fo = store.synced_folders().unwrap();
+        let a_at = store.path_of(&a).unwrap();
+        READ_DIR_EMPTY.with(|f| f.borrow_mut().clear());
+        assert_eq!(code, 200);
+        assert_eq!(ix.get(&a).map(String::as_str), Some("Work/a.xlsx"), "listed-empty folder keeps file id");
+        assert_eq!(ix.get(&b).map(String::as_str), Some("Work/Deep/b.xlsx"), "keeps deep file id");
+        assert_eq!(store.load_index().get(&a).map(String::as_str), Some("Work/a.xlsx"), "saved index keeps it");
+        assert_eq!(fo.get(&deep).map(String::as_str), Some("Work/Deep"), "keeps folder id");
+        assert_eq!(a_at.as_deref(), Some("Work/a.xlsx"), "path_of still finds it");
+        assert_eq!(id_at(&store.synced_index().unwrap(), "Work/a.xlsx"), Some(a), "same id afterwards");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Data review r1 must 2: a top level that lists nothing (share or dataset not mounted:
+    /// every path then stats "not found") or a root that is missing drops no id; when the files
+    /// are back they have the same ids.
+    #[test]
+    fn empty_or_missing_root_keeps_every_id() {
+        let (dir, store, files, folders) = walkfail_store();
+        let a = id_at(&files, "Work/a.xlsx").unwrap();
+        let c = id_at(&files, "Other/c.xlsx").unwrap();
+        let deep = id_at(&folders, "Work/Deep").unwrap();
+        // Unmounted: only the hidden .starsheets is left at the top.
+        let away = dir.with_extension("away");
+        fs::create_dir_all(&away).unwrap();
+        fs::rename(dir.join("Work"), away.join("Work")).unwrap();
+        fs::rename(dir.join("Other"), away.join("Other")).unwrap();
+        let (_, _, complete) = store.walk_checked();
+        let _ = store.path_of("no-such-id");
+        let ix = store.synced_index().unwrap();
+        let (code, _) = call(&store, "GET", "files");
+        let fo = store.synced_folders().unwrap();
+        let (f, d, cm) = store.walk_checked();
+        store.rewalk_merge(&f, &d, cm).unwrap();
+        fs::rename(away.join("Work"), dir.join("Work")).unwrap();
+        fs::rename(away.join("Other"), dir.join("Other")).unwrap();
+        assert!(!complete, "an empty top level is a partial walk");
+        assert_eq!(code, 200);
+        assert!(ix.contains_key(&a) && ix.contains_key(&c), "empty root drops no file id");
+        assert!(fo.contains_key(&deep), "empty root drops no folder id");
+        let saved = store.load_index();
+        assert!(saved.contains_key(&a) && saved.contains_key(&c), "saved index keeps every id");
+        // Root missing altogether: nothing is written, nothing drops.
+        let gone = dir.with_extension("gone");
+        fs::rename(&dir, &gone).unwrap();
+        let _ = store.synced_index();
+        let _ = store.synced_folders();
+        let missing_root_recreated = dir.exists();
+        fs::rename(&gone, &dir).unwrap();
+        assert!(!missing_root_recreated, "a missing root is not recreated (no index written)");
+        let after = store.synced_index().unwrap();
+        assert_eq!(id_at(&after, "Work/a.xlsx"), Some(a), "same id once mounted again");
+        assert_eq!(id_at(&after, "Other/c.xlsx"), Some(c), "same id once mounted again");
+        assert_eq!(id_at(&store.synced_folders().unwrap(), "Work/Deep"), Some(deep), "same folder id");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&away);
     }
 
     /// One file whose stat fails (not "not found") during a walk keeps its id; a partial walk
