@@ -221,38 +221,45 @@ pub fn bar(ui: &mut Ui) {
         .show(ui, |ui| {
             Frame::NONE.fill(theme::look().selected).corner_radius(house::PANEL_RADIUS).inner_margin(Margin::symmetric(house::M as i8, house::XS as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_centered(|ui| {
-                    if let Some(img) = crate::icons::icon("link") {
-                        ui.add(img.fit_to_exact_size(egui::vec2(16.0, 16.0)));
-                    }
-                    if !pending.is_empty() && has_file {
-                        let names: Vec<String> = pending.iter().take(MAX_SHOWN).map(|s| short(s)).collect();
-                        let more = pending.len().saturating_sub(MAX_SHOWN);
-                        let what = if pending.len() == 1 {
-                            format!("A formula here wants to read another file ({})", names[0])
-                        } else if more > 0 {
-                            format!("Formulas here want to read {} other files ({} and {more} more)", pending.len(), names.join(", "))
-                        } else {
-                            format!("Formulas here want to read {} other files ({})", pending.len(), names.join(", "))
-                        };
-                        let l = ui.label(RichText::new(what).size(house::BODY).color(theme::text())).on_hover_text(
-                            "IMPORTRANGE shows another file's data here. It stays #REF! until someone who can edit this spreadsheet and can open that file allows it: everyone who can open this spreadsheet will then see that data.",
+                // Right to left: the Allow button is placed first, at the right edge, so a long text can
+                // never push it out of the bar; the text takes what is left and truncates (card 325).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let asking_now = !pending.is_empty() && has_file;
+                    if asking_now {
+                        let b = ui.add(house::secondary_in("Allow", house::look().accent)).on_hover_text(
+                            "Let this spreadsheet read those files (remembered for this file, for everyone who opens it)",
                         );
-                        house::target(ui.ctx(), "imports:text", l.rect);
-                        ui.label(RichText::new("·").size(house::BODY).color(theme::text_dim()));
-                        let b = ui.add(egui::Button::new(RichText::new("Allow").size(house::BODY).color(house::BLUE).strong()).frame(false));
                         house::target(ui.ctx(), "imports:allow", b.rect);
-                        if b.on_hover_text("Let this spreadsheet read those files (remembered for this file, for everyone who opens it)").clicked() {
+                        if b.clicked() {
                             allow(&ctx);
                         }
-                    } else if busy {
-                        let l = ui.label(RichText::new("Loading data from another file…").size(house::BODY).color(theme::text()));
-                        house::target(ui.ctx(), "imports:loading", l.rect);
                     }
-                    if let Some(msg) = &refused {
-                        let l = ui.label(RichText::new(msg).size(house::BODY).color(house::ERROR));
-                        house::target(ui.ctx(), "imports:refused", l.rect);
-                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some(img) = crate::icons::icon("link") {
+                            ui.add(img.fit_to_exact_size(egui::vec2(16.0, 16.0)));
+                        }
+                        if let Some(msg) = &refused {
+                            let l = ui.add(egui::Label::new(RichText::new(msg).size(house::BODY).color(house::ERROR)).truncate()).on_hover_text(msg);
+                            house::target(ui.ctx(), "imports:refused", l.rect);
+                        } else if asking_now {
+                            let names: Vec<String> = pending.iter().take(MAX_SHOWN).map(|s| short(s)).collect();
+                            let more = pending.len().saturating_sub(MAX_SHOWN);
+                            let what = if pending.len() == 1 {
+                                format!("A formula here wants to read another file ({})", names[0])
+                            } else if more > 0 {
+                                format!("Formulas here want to read {} other files ({} and {more} more)", pending.len(), names.join(", "))
+                            } else {
+                                format!("Formulas here want to read {} other files ({})", pending.len(), names.join(", "))
+                            };
+                            let l = ui.add(egui::Label::new(RichText::new(what).size(house::BODY).color(theme::text())).truncate()).on_hover_text(
+                                "IMPORTRANGE shows another file's data here. It stays #REF! until someone who can edit this spreadsheet and can open that file allows it: everyone who can open this spreadsheet will then see that data.",
+                            );
+                            house::target(ui.ctx(), "imports:text", l.rect);
+                        } else if busy {
+                            let l = ui.add(egui::Label::new(RichText::new("Loading data from another file…").size(house::BODY).color(theme::text())).truncate());
+                            house::target(ui.ctx(), "imports:loading", l.rect);
+                        }
+                    });
                 });
             });
         });
@@ -343,5 +350,37 @@ mod tests {
         assert_eq!(short("https://example.org/sheets/?file=abc123"), "abc123");
         assert_eq!(short("abc123"), "abc123");
         assert!(short(&"x".repeat(40)).ends_with('…'));
+    }
+
+    /// Card 325: the Allow button is a real button inside the bar, however narrow the window or long the
+    /// text, and pressing it sends the allow.
+    fn bar_harness(width: f32) -> egui_kittest::Harness<'static, ()> {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 120.0)).with_accessibility_check(false).build_ui(|ui| bar(ui));
+        h.run_steps(3);
+        h
+    }
+
+    #[test]
+    fn the_allow_button_is_inside_the_bar_and_clicking_it_allows() {
+        use egui_kittest::kittest::Queryable;
+        for width in [1280.0, 700.0, 420.0] {
+            reset(Some("dest"));
+            STATE.with_borrow_mut(|s| {
+                s.summary.need = vec![
+                    "a-very-long-file-identifier-1".into(),
+                    "a-very-long-file-identifier-2".into(),
+                    "a-very-long-file-identifier-3".into(),
+                    "four".into(),
+                ]
+            });
+            let mut h = bar_harness(width);
+            let allow_rect = house::target_rect(&h.ctx, "imports:allow").unwrap_or_else(|| panic!("Allow target missing at width {width}"));
+            let bar_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(width, 40.0));
+            assert!(bar_rect.contains_rect(allow_rect), "Allow {allow_rect:?} inside the bar {bar_rect:?} at width {width}");
+            assert!(allow_rect.width() >= 40.0, "a real button, not a sliver: {allow_rect:?}");
+            h.get_by_label("Allow").click();
+            h.run_steps(3);
+            assert_eq!(state()["asking"].as_array().map(|a| a.len()), Some(4), "the click sent the allow at width {width}");
+        }
     }
 }
