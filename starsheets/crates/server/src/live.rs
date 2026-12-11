@@ -328,9 +328,20 @@ fn recheck_place(app: &crate::App, file: &str) -> Place {
     {
         return Place::Unreadable(Some(stored));
     }
-    let (files, folders) = app.store.walk();
+    // Card 177 merge with #846: `walk_checked` says whether every folder was read, and that is
+    // passed on, so ids drop only after a complete walk (a hand move gives the file a new id, and
+    // the old id must drop for the old place's roles to end; live_drives_tests (5)). A partial
+    // walk drops nothing and proves nothing about where the file went: treated like an
+    // unreadable place (nobody gains, removal still wins), and the next recheck tries again.
+    let (files, folders, complete) = app.store.walk_checked();
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-    match app.store.rewalk_merge(&files, &folders) {
+    match app.store.rewalk_merge(&files, &folders, complete) {
+        Ok(changed) if !complete => {
+            if changed {
+                crate::listcache::changed();
+            }
+            Place::Unreadable(Some(stored))
+        }
         Ok(changed) => {
             if changed {
                 crate::listcache::changed();
