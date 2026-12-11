@@ -144,7 +144,7 @@ async fn kept_view_equals_a_fresh_build_after_every_access_change() {
     all_same(&app, "new upload");
 
     // An account removed.
-    ok(&send(&app, &ip, "DELETE", "/api/users", &boss, &[], serde_json::to_vec(&json!({"username": "eve"})).unwrap()).await, "remove eve");
+    ok(&send(&app, &ip, "DELETE", "/api/users?username=eve", &boss, &[], vec![]).await, "remove eve");
     all_same(&app, "account removed");
 
     // bob taken off a file: his very next request is refused (his kept view was warm).
