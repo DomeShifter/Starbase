@@ -104,11 +104,12 @@ async fn kept_view_equals_a_fresh_build_after_every_access_change() {
     ok(&post(&app, &ip, &format!("/api/files/{theirs}/sharing"), &ann, json!({"link": "view"})).await, "link");
     all_same(&app, "link on");
 
-    // A folder shared by name.
-    std::fs::create_dir_all(app.store.full("ann/Box")).unwrap();
-    std::fs::write(app.store.full("ann/Box/In.txt"), b"in").unwrap();
-    let _ = send(&app, &ip, "GET", "/api/files?folder=ann%2FBox", &ann, &[], vec![]).await;
-    all_same(&app, "folder found");
+    // A folder made, a file put in it, then the folder shared by name. Made through the API (as
+    // drives_moves_tests does): a bare disk directory has no folder id in a fresh build either.
+    ok(&send(&app, &ip, "POST", "/api/folders?path=ann&name=Box", &ann, &[], vec![]).await, "make folder");
+    all_same(&app, "folder made");
+    ok(&send(&app, &ip, "POST", "/api/files?name=In.txt&as_is=1&folder=ann%2FBox", &ann, &[], b"in".to_vec()).await, "upload into folder");
+    all_same(&app, "file put in folder");
     ok(&post(&app, &ip, "/api/folders/sharing?path=ann%2FBox", &ann, json!({"people": {"bob": "edit"}})).await, "folder share");
     all_same(&app, "folder shared");
 
