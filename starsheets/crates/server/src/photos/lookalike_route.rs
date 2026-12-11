@@ -488,9 +488,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     // Two pictures never link here when the person marked any of their thumbnail pairs "Not
     // duplicates" (that choice always wins: data review r878 round 1), nor when they are a RAW
     // and its own JPEG (one stack, never look-alikes: neither is a lesser copy to bin).
-    let marked_apart = |ua: usize, ub: usize| {
-        units[ua].thumbs.iter().any(|x| units[ub].thumbs.iter().any(|y| gone.contains(&sorted(x, y))))
-    };
+    let marked_apart = |ua: usize, ub: usize| units[ua].thumbs.iter().any(|x| units[ub].thumbs.iter().any(|y| gone.contains(&sorted(x, y))));
     let mut adj: HashMap<usize, Vec<(usize, lv::Pair)>> = HashMap::new();
     for (ta, tb, reason, crop, same) in &pairs {
         let (Some(&ua), Some(&ub)) = (by_thumb.get(ta), by_thumb.get(tb)) else { continue };
