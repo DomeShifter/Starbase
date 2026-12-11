@@ -332,6 +332,14 @@ impl PhotoMode {
             // Look-alikes: one row of tiles that fit, then "Show all N versions" (card 319 scene E).
             let all = exact || g.counts.is_none() || self.dups.look.all_shown.contains(&g.key);
             let order = g.shown(per_row, all);
+            #[cfg(target_arch = "wasm32")]
+            if !exact {
+                let l = &mut self.dups.look.painted;
+                l.insert(format!("shown:{gi}"), order.len().to_string());
+                l.insert(format!("keep:{gi}"), keep_label(g, g.bin_ids().len()));
+                l.remove(&format!("show:{gi}"));
+                l.remove(&format!("others:{gi}"));
+            }
             for (ri, row) in order.chunks(per_row.max(1)).enumerate() {
                 if ri > 0 {
                     ui.add_space((gap - ui.spacing().item_spacing.y).max(0.0));
@@ -351,6 +359,8 @@ impl PhotoMode {
                     let label = if all { "Show fewer versions".to_string() } else { format!("Show all {} versions", g.pics.len()) };
                     let r = ui.add(starbase_design::ui::secondary_button(look, &label));
                     house::target(&ctx, &format!("{pre}:show-all:{gi}"), r.rect);
+                    #[cfg(target_arch = "wasm32")]
+                    self.dups.look.painted.insert(format!("show:{gi}"), label.clone());
                     if r.clicked() {
                         if all {
                             self.dups.look.all_shown.remove(&g.key);
@@ -359,8 +369,12 @@ impl PhotoMode {
                         }
                     }
                     if let Some(t) = g.others_line(&order).filter(|_| !all) {
+                        #[cfg(target_arch = "wasm32")]
+                        let t_line = t.clone();
                         let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
                         house::target(&ctx, &format!("{pre}:others:{gi}"), r.rect);
+                        #[cfg(target_arch = "wasm32")]
+                        self.dups.look.painted.insert(format!("others:{gi}"), t_line);
                     }
                 });
             }
