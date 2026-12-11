@@ -24,7 +24,6 @@ pub const KEYS: &[(&str, &str)] = &[
 ];
 
 /// The list's columns in order (Drive's `viewopts::COLS`).
-#[allow(dead_code)] // tests-first stub only
 const COLS: [&str; 4] = ["owner", "modified", "type", "size"];
 
 /// The account setting behind an old key (`None` = a key that stays in the browser).
@@ -101,7 +100,6 @@ pub fn widths_only(local: Option<&str>) -> String {
 
 /// Whether the engine answers for `l`'s owner now: someone is known to be signed in, their
 /// account was read, and the one-time question is not waiting (`held`).
-#[allow(dead_code)] // tests-first stub only
 fn follows(l: &Local, held: bool) -> bool {
     !held && !l.owner().is_empty() && l.is_fresh()
 }
