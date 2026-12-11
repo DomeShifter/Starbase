@@ -9,8 +9,8 @@ profiles (contexts) for the same person stand for two computers. State is read f
       show on A after a reload
   (c) a person asked in step 5 (marker lists the six rows, not compact) whose computer has menus hidden (old key,
       account never chose): asked about compact only; a person with the same marker and nothing stored: never asked
-  (d) review 896 LOW: List clicked in Drive while the settings read is held back: once the read arrives (account
-      says Grid), Drive stays in List and the account holds list
+  (d) review 896 LOW: menus hidden in a sheet while the one-time question waits (file open, so it is not drawn):
+      not asked about, and after "Use my account's" on the Drive home the account holds compact=true
 Run: SBK_BROWSER=chromium|firefox SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card142-s5b-compact-input.py
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, secrets, sys, time
@@ -121,33 +121,31 @@ with session(browser=b, verify_theme=False) as s:
     check(sval(cC, "compact") is None, "(c) Use my account's: nothing sent", server(cC))
     cC2 = new_ctx(s, u2, {f"starbase.settings.asked.{u2}": SLICE5}); pC2 = open_page(s, cC2, u2)
     check(wait(lambda: ask(pC2).get("settled") == u2, 30) is True and ask(pC2).get("asking") == [], "(c) nothing stored here: never asked", ask(pC2))
-    # ---- (d) List clicked while the settings read is held back
+    # ---- (d) review 896 LOW: a choice made while the one-time question waits (a file is open, so the question is not
+    #      drawn and the engine holds) survives the answer and goes to the account
     u3 = person(s, "d")
     if not check(u3 is not None, "setup: a fresh person for (d)"): sys.exit(3)
     cD0 = new_ctx(s, u3)
     if not check(put(cD0, {"drive.view": "grid", "scheme": "dark"}) and wait(lambda: sval(cD0, "drive.view") == "grid", 20) is True, "(d) setup: the account holds grid"): sys.exit(3)
-    cD = new_ctx(s, u3)
-    held = []
-    def hold(route):
-        if route.request.method == "GET": held.append(route)
-        else: route.continue_()
-    cD.route("**/api/me/settings*", hold)
-    pD = cD.new_page(); s.goto("/?test", page=pD)
-    check(wait(lambda: len(held) > 0, 60) is True, "(d) setup: the settings read is held back", len(held))
-    check(wait(lambda: ask(pD).get("settled") != u3, 5) is True, "(d) setup: not settled while the read waits", ask(pD))
-    wait_target(pD, "List", 60); click_target(pD, "List")
-    check(wait(lambda: lst(pD) is True, 10) is True, "(d) the click shows List while loading", lst(pD))
-    snap(s, pD, f"c142s5b-{b}-d-loading-list")
-    cD.unroute("**/api/me/settings*")
-    for rt in held:
-        try: rt.continue_()
-        except Exception as e: print("INFO route", e, flush=True)
-    check(wait(lambda: ask(pD).get("settled") == u3, 60) is True, "(d) settled once the read arrives", ask(pD))
-    time.sleep(2)
-    check(lst(pD) is True, "(d) Drive stays in List (the account's Grid never overwrites the click)", lst(pD))
-    check(wait(lambda: sval(cD, "drive.view") == "list", 20) is True, "(d) the account holds list", server(cD))
-    pD.reload(); wait(lambda: eng(pD).get("owner") == u3, 60)
-    check(wait(lambda: lst(pD) is True, 30) is True, "(d) still List after a reload", lst(pD))
+    r = cD0.request.post(BASE + f"/api/new?kind=sheet&name={quote(s.unique('c142s5b-d-' + b))}&token=s5b{secrets.token_hex(4)}")
+    sid2 = (r.json() or {}).get("id") if r.ok else None
+    if not check(bool(sid2), "setup: a sheet for (d)", r.status): sys.exit(3)
+    cD = new_ctx(s, u3, {"starsheets_home_list": "1"}); pD = open_page(s, cD, u3, f"/?file={sid2}&test")
+    if not check(wait(lambda: (ask(pD).get("asking") or []) == ["drive.view"], 60) is True, "(d) setup: the question waits (asking drive.view)", ask(pD)): sys.exit(3)
+    wait_target(pD, "toolbar:compact", 30); click_target(pD, "toolbar:compact")
+    check(wait(lambda: compact(pD) is True, 10) is True, "(d) the click hides the menus while the question waits", compact(pD))
+    time.sleep(3)
+    check(sval(cD, "compact") is None, "(d) nothing sent while the question waits", server(cD))
+    snap(s, pD, f"c142s5b-{b}-d-waiting")
+    wait_target(pD, "bar:logo", 20); click_target(pD, "bar:logo")
+    check(wait(lambda: "settings_ask:use_account" in ((state(pD).get("targets") or {})), 30) is not None, "(d) on the Drive home the question shows", ask(pD))
+    check((ask(pD).get("asking") or []) == ["drive.view"], "(d) the choice made while waiting is not asked about", ask(pD))
+    click_target(pD, "settings_ask:use_account")
+    check(wait(lambda: ask(pD).get("settled") == u3, 20) is True, "(d) settled after the answer", ask(pD))
+    check(wait(lambda: sval(cD, "compact") is True, 20) is True, "(d) the account holds compact=true (the click wins)", server(cD))
+    check(sval(cD, "drive.view") == "grid" and lst(pD) is False, "(d) Use my account's: Drive shows the account's Grid", [server(cD), lst(pD)])
+    pD.goto(BASE + f"/?file={sid2}&test"); wait(lambda: eng(pD).get("owner") == u3, 60)
+    check(wait(lambda: compact(pD) is True, 30) is True, "(d) the sheet opens with the menus hidden after a reload", compact(pD))
     snap(s, pD, f"c142s5b-{b}-d-after")
     for c in (cA, cB, cC0, cC, cC2, cD0, cD): c.close()
 print("SUMMARY", "FAIL %d" % len(FAILS), flush=True)
