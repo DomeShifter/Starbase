@@ -2473,4 +2473,56 @@ mod tests {
         assert!(v.show && v.playing, "the slideshow starts");
         assert!(h.query_by_label("End slideshow (Esc)").is_some(), "its strip shows");
     }
+
+    /// Card 327: a grid of four pictures with the viewer over it, drawn as Home draws them (the
+    /// page first, the viewer on top). Picture 1 is opened by a real click on its tile.
+    fn opened_by_click() -> egui_kittest::Harness<'static, (PhotoMode, Backend)> {
+        let mut pm = PhotoMode { drive_viewer: true, ..Default::default() };
+        pm.pics = (0..4)
+            .map(|i| super::super::photos::Pic {
+                id: format!("p{i}"),
+                name: format!("IMG_{i}.jpg"),
+                media: "image/jpeg".into(),
+                width: 300,
+                height: 200,
+                ..Default::default()
+            })
+            .collect();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_ui_state(
+            |u, (pm, store): &mut (PhotoMode, Backend)| {
+                pm.grid(u, store);
+                ui(pm, &u.ctx().clone(), store);
+            },
+            (pm, Backend::default()),
+        );
+        h.run_steps(3);
+        let at = house::target_rect(&h.ctx, "photos:tile:1").expect("tile 1 is drawn").center();
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(2);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        assert_eq!(h.state().0.viewer.as_ref().map(|v| v.index()), Some(1), "the click opened picture 1 in the viewer");
+        h
+    }
+
+    /// Done when (card 327): a picture opened by clicking its tile, Right shows the next one and
+    /// Left the one before, going round at the ends (James: "the left and right arrow keys should
+    /// cycle through the images").
+    #[test]
+    fn kittest_card327_arrows_step_after_a_click_on_a_tile() {
+        let mut h = opened_by_click();
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+        assert_eq!(h.state().0.viewer.as_ref().map(|v| v.index()), Some(2), "Right shows the next picture");
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(2);
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(2);
+        assert_eq!(h.state().0.viewer.as_ref().map(|v| v.index()), Some(0), "Left twice goes back two");
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(2);
+        assert_eq!(h.state().0.viewer.as_ref().map(|v| v.index()), Some(3), "Left at the first goes round to the last");
+    }
 }
