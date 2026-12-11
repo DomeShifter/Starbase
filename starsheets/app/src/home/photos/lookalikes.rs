@@ -102,27 +102,19 @@ pub(in crate::home) fn files_word(n: u64) -> String {
     format!("{} {}", starbase_design::ui::thousands(n), if n == 1 { "file" } else { "files" })
 }
 
-/// Card 319: may this version be binned by Keep? The ONE client copy of the server's Keep-time
-/// rule, `verify_keep` in crates/server/src/photos/lookalike_keep.rs (data review r1 M2): change
-/// both together. The tick box, the verdict, `bin_ids()` and the header tally all ask this.
-/// - mine to bin (`can_bin`), never the best copy;
-/// - a moment photo: yes, once ticked it is named in `chosen`;
-/// - bucket `bin`: yes; bucket `keep` (only the server's best copy): only after another copy was
-///   made the best (`new_best` there);
-/// - bucket `stay` (edit, changed = cropped / colours / turned / smaller, close call, starred,
-///   in an album, still reading): never. Only "saved" pairs may be ticked (James, 10 Dec).
-/// - no bucket (an older server, Exact copies): ownership only, as before.
+/// Card 319: may this version be binned by Keep? Mine to bin (`can_bin`), never the page's best,
+/// and then the ONE rule the server's Keep check also uses (`starbase_design::lookalike_rule`,
+/// data reviews 2b-a1/2b-a2): never a stay copy; a moment photo once ticked (named in `chosen`);
+/// the server's best only after another copy was made the best. No bucket (an older server,
+/// Exact copies): ownership only. The tick box, the verdict, `bin_ids()` and the header tally all
+/// ask this.
 pub(in crate::home) fn binnable(p: &LPic) -> bool {
+    use starbase_design::lookalike_rule::{Copy, may_bin};
     if p.best || !p.can_bin {
         return false;
     }
-    match p.bucket.as_str() {
-        "" => true,
-        _ if p.kind == "moment" => true,
-        "bin" => true,
-        "keep" => p.server_best,
-        _ => false,
-    }
+    // Ticking a moment photo names it in `chosen`; the old best may go once it is not the best.
+    may_bin(Copy { bucket: &p.bucket, moment: p.kind == "moment", chosen: true, new_best: p.server_best }).is_ok()
 }
 
 /// The files Keep sends for one ticked version: the picture and my own exact copies of it. The
@@ -737,7 +729,7 @@ mod tests {
             ("changed", "stay", false, false, true, false),
             ("changed", "bin", false, false, true, true), // never sent by the server; bucket decides
             ("moment", "keep", false, false, true, true),
-            ("moment", "stay", false, false, true, true),     // verify_keep: moment + named in chosen
+            ("moment", "stay", false, false, true, false), // stay before the moment check, as verify_keep
             ("saved_again", "keep", false, true, true, true), // the old best after Make this the best copy
             ("saved_again", "keep", false, false, true, false),
             ("saved_again", "bin", false, false, false, false), // not mine to bin

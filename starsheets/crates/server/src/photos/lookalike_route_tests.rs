@@ -415,6 +415,83 @@ async fn lookalikes_rank_my_own_copy_first_and_leave_rated_copies() {
     assert_eq!(r["why_not"], "Left: has a rating", "{grp}");
 }
 
+/// Card 319 follow-up (data reviews 2b-a1/2b-a2): the page's stamp says b may go, then b is
+/// rated before Keep. The stamp only proves the picture is unchanged; keep_checked's own rating
+/// check (`keep_reason`, read at bin time) must still leave b.
+#[tokio::test]
+async fn rated_after_the_stamp_is_never_binned() {
+    let root = tmp("lookalikes-rated-after-stamp");
+    let s = Store { root: root.clone(), keep: 3, spaces: true };
+    auth::add(&s, "mo", "Ann", "annpassword").unwrap();
+    for (p, b) in [("mo/Burst/a.jpg", jpeg(&halves(80, 60))), ("mo/Burst/b.jpg", jpeg(&halves(60, 40))), ("mo/Burst/c.jpg", jpeg(&halves(40, 60)))] {
+        std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
+        std::fs::write(s.full(p), b).unwrap();
+    }
+    let app: Shared = Arc::new(crate::App {
+        store: s,
+        base: root.clone(),
+        lock: &crate::store::LOCK,
+        location: "here".into(),
+        auth: true,
+        site: None,
+        rooms: crate::live::Rooms::default(),
+        imports: Default::default(),
+        oidc: None,
+    });
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=mo/Burst", Some("mo"), &[], "").await.status, 200);
+    let t = Instant::now();
+    let thumbs: HashMap<String, String> = loop {
+        read_marks(&app);
+        let _ = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
+        let rows = service(&app.store).unwrap().rows("mo/Burst", true);
+        let m: HashMap<String, String> = rows.iter().filter_map(|r| Some((r.name.clone(), r.thumb_key()?.to_string()))).collect();
+        if m.len() == 3 {
+            break m;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let svc = service(&app.store).unwrap();
+    let set = |pairs: &[(&str, &str, &str)]| {
+        svc.with_db(|ix| {
+            for (x, y, why) in pairs {
+                let (ta, tb) = (thumbs[*x].clone(), thumbs[*y].clone());
+                let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+                ix.conn()
+                    .execute(
+                        "INSERT OR REPLACE INTO lookalike_pair(a, b, turn, tier, version, verdict, reason, crop_pct) VALUES (?1, ?2, 0, 1, 3, 1, ?3, 0)",
+                        rusqlite::params![ta, tb, why],
+                    )
+                    .unwrap();
+            }
+        })
+    };
+    set(&[("a.jpg", "b.jpg", "saved"), ("a.jpg", "c.jpg", "saved")]);
+    read_marks(&app);
+    let g = get(&app, "/api/photos/lookalikes?folder=mo/Burst", Some("mo"), &[]).await;
+    let g0 = g.json["groups"][0].clone();
+    let ph = g0["photos"].as_array().unwrap().clone();
+    let pic = |n: &str| ph.iter().find(|p| p["name"] == n).cloned().unwrap_or_else(|| panic!("{n} missing: {g0}"));
+    assert_eq!((pic("a.jpg")["best"].clone(), pic("b.jpg")["ticked"].clone()), (json!(true), json!(true)), "{g0}");
+    // Rated after the page was drawn: the picture's bytes and time are unchanged, only its sidecar.
+    std::fs::write(
+        app.store.full("mo/Burst/b.jpg.xmp"),
+        r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta>"#,
+    )
+    .unwrap();
+    let body = json!({"keep": pic("a.jpg")["id"], "others": [pic("b.jpg")["id"], pic("c.jpg")["id"]], "lookalike": stamp_of(&g0)}).to_string();
+    let k = send(&app, "POST", "/api/photos/duplicates/keep", Some("mo"), &[], &body).await;
+    assert_eq!(k.status, 200, "{}", k.json);
+    assert!(app.store.full("mo/Burst/b.jpg").exists(), "the rated copy was binned: {}", k.json);
+    assert!(!app.store.full("mo/Burst/c.jpg").exists(), "the unrated copy is binned: {}", k.json);
+    let skipped = k.json["skipped"].as_array().unwrap();
+    assert!(
+        skipped.iter().any(|x| x["id"] == pic("b.jpg")["id"] && x["why"].as_str().is_some_and(|w| w.contains(super::dups_keep::RATED))),
+        "b is skipped as rated: {}",
+        k.json
+    );
+}
+
 /// Card 320 (James, 10 Dec): a separate photo taken a moment apart stays in Look-alikes with its
 /// own label, is never ticked, never counted in bin_n or free, and Keep refuses to bin it unless
 /// the person chose it.
