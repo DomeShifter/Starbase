@@ -70,16 +70,25 @@ impl<T> Cache<T> {
 
     /// The copy of `path`, from memory when the file has not changed since; `read` loads it.
     pub(super) fn get(&self, path: &Path, read: impl FnOnce() -> T) -> Arc<T> {
+        self.get_if(path, || (read(), true))
+    }
+
+    /// [`Self::get`] where `read` also says whether its result may be kept (card 177 review
+    /// r3 MUST 2): a result built on a failed read is never kept, whatever another thread's
+    /// good read did to the "read failed" mark in the meantime.
+    pub(super) fn get_if(&self, path: &Path, read: impl FnOnce() -> (T, bool)) -> Arc<T> {
         let now = stamp(path);
         if let Some((s, v)) = self.lock().get(path)
             && Some(*s) == now
         {
             return v.clone();
         }
-        let v = Arc::new(read());
+        let (v, keep) = read();
+        let v = Arc::new(v);
         // The stamp read before the file was: a write racing the read leaves a stamp that no
         // longer matches, so the next call reads again rather than trusting a half-old copy.
         if let Some(s) = now
+            && keep
             && !super::read_failed(path)
         {
             self.lock().insert(path.to_path_buf(), (s, v.clone()));
@@ -119,6 +128,12 @@ impl<T> Cache<T> {
 /// The map saved at `path`, from memory when the file has not changed since; `read` loads it.
 pub(super) fn get(path: &Path, read: impl FnOnce() -> Index) -> Arc<Index> {
     MAPS.get(path, read)
+}
+
+/// [`get`] where `read` also says whether its map may be kept: `false` for a map built on a
+/// read that failed (never cached, so the next call reads the file again).
+pub(super) fn get_if(path: &Path, read: impl FnOnce() -> (Index, bool)) -> Arc<Index> {
+    MAPS.get_if(path, read)
 }
 
 /// The map saved at `path`, taken out of memory to change (no copy unless a reader holds it);
