@@ -357,9 +357,9 @@ fn rewalk_in_background(app: Shared) {
         }
         loop {
             std::thread::sleep(std::time::Duration::from_secs(secs));
-            let (files, folders) = app.store.walk();
+            let (files, folders, complete) = app.store.walk_checked();
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
-            match app.store.rewalk_merge(&files, &folders) {
+            match app.store.rewalk_merge(&files, &folders, complete) {
                 Ok(true) => listcache::changed(),
                 Ok(false) => {}
                 Err(e) => eprintln!("background walk: {e}"),

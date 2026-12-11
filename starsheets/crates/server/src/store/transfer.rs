@@ -714,7 +714,7 @@ impl Store {
                 if copy {
                     // The copy is a new file: its own new id (folders get theirs when listed).
                     let mut index = self.load_index();
-                    if rec["dir"].as_bool() != Some(true) && !index.values().any(|p| *p == target) {
+                    if rec["dir"].as_bool() != Some(true) && !index.iter().any(|(id, p)| *p == target && !self.held('f', id)) {
                         index.insert(random_hex(8), target);
                         self.save_index(&index)?;
                     }
