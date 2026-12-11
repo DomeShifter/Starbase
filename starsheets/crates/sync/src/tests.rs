@@ -890,3 +890,285 @@ fn imports_from_an_edited_section_are_checked() {
     assert!(!wb.imports.iter().any(|i| i.key.source.is_empty() || i.key.source == "bad"));
     assert_eq!(wb.host_data, None);
 }
+
+// ---------------------------------------------------------------- r897 differential (review only)
+
+/// Opens `bytes` twice: (a) the PR's partial recalculation, (b) the old full pass. Same fixed
+/// clock for both. Returns (partial, full).
+fn r897_open_both(bytes: &[u8]) -> (Session, Session) {
+    let open = || {
+        let mut s = Session::new();
+        s.execute("file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(bytes)})).unwrap();
+        s.active_mut().unwrap().calc.fixed_now = Some(46_000.5);
+        s
+    };
+    let mut p = open();
+    from_host_recalc(&mut p);
+    let mut f = open();
+    {
+        let d = f.active_mut().unwrap();
+        if from_host(Arc::make_mut(&mut d.wb)) {
+            let (wb, calc) = (&mut d.wb, &mut d.calc);
+            calc.recalc_all(Arc::make_mut(wb));
+        }
+    }
+    (p, f)
+}
+
+/// Every stored value, spill, spill range, circular list, CF look and DV verdict equal.
+fn r897_compare(tag: &str, p: &mut Session, f: &mut Session, dv_cells: &[(&str, &str)]) -> Vec<String> {
+    use gridcraft_engine::core::CellRef;
+    let mut bad = Vec::new();
+    let (pw, fw) = (wb(&*p), wb(&*f));
+    assert_eq!(pw.sheets.len(), fw.sheets.len());
+    let mut cf_p = gridcraft_engine::cf::CfCache::new();
+    let mut cf_f = gridcraft_engine::cf::CfCache::new();
+    for i in 0..pw.sheets.len() {
+        let (ps, fs) = (&pw.sheets[i], &fw.sheets[i]);
+        let pc: std::collections::BTreeMap<_, _> = ps.cells.iter().map(|(c, x)| (c, x.value.clone())).collect();
+        let fc: std::collections::BTreeMap<_, _> = fs.cells.iter().map(|(c, x)| (c, x.value.clone())).collect();
+        for (c, v) in &fc {
+            if pc.get(c) != Some(v) {
+                bad.push(format!("{tag} {}!{c:?} partial {:?} full {v:?}", ps.name, pc.get(c)));
+            }
+        }
+        for c in pc.keys() {
+            if !fc.contains_key(c) {
+                bad.push(format!("{tag} {}!{c:?} only in partial", ps.name));
+            }
+        }
+        if ps.spill != fs.spill {
+            bad.push(format!("{tag} {} spill partial {:?} full {:?}", ps.name, ps.spill, fs.spill));
+        }
+        if ps.spill_ranges != fs.spill_ranges {
+            bad.push(format!("{tag} {} spill_ranges partial {:?} full {:?}", ps.name, ps.spill_ranges, fs.spill_ranges));
+        }
+        for r in 0..30 {
+            for col in 0..12 {
+                let c = CellRef::new(r, col);
+                if ps.value(c) != fs.value(c) {
+                    bad.push(format!("{tag} {}!{c:?} shown partial {:?} full {:?}", ps.name, ps.value(c), fs.value(c)));
+                }
+                let (a, b) = (cf_p.look(&pw, i, c), cf_f.look(&fw, i, c));
+                if a != b {
+                    bad.push(format!("{tag} {}!{c:?} CF partial {a:?} full {b:?}", ps.name));
+                }
+            }
+        }
+    }
+    let mut pcirc = p.active().unwrap().calc.circular.clone();
+    let mut fcirc = f.active().unwrap().calc.circular.clone();
+    pcirc.sort();
+    fcirc.sort();
+    if pcirc != fcirc {
+        bad.push(format!("{tag} circular partial {pcirc:?} full {fcirc:?}"));
+    }
+    for (cell, input) in dv_cells {
+        let q = json!({"cell": cell, "input": input});
+        let a = p.execute("data.validate", q.clone()).map(|v| v.to_string()).unwrap_or_else(|e| e.to_string());
+        let b = f.execute("data.validate", q).map(|v| v.to_string()).unwrap_or_else(|e| e.to_string());
+        if a != b {
+            bad.push(format!("{tag} DV {cell} {input}: partial {a} full {b}"));
+        }
+    }
+    bad
+}
+
+fn r897_save(a: &Session, edit: impl FnOnce(&mut Workbook)) -> Vec<u8> {
+    let mut out = (*wb(a)).clone();
+    edit(&mut out);
+    into_host(&mut out);
+    gridcraft_engine::io::save_bytes(&out, "t.xlsx").unwrap()
+}
+
+fn r897_set(a: &mut Session, sheet: &str, cell: &str, input: &str) {
+    a.execute("cell.set", json!({"sheet": sheet, "cell": cell, "input": input})).unwrap_or_else(|e| panic!("{sheet}!{cell} {input}: {e}"));
+}
+
+/// The fixed scenario: every reference kind the review brief names, reading the imports.
+fn r897_fixed(a: &mut Session) {
+    a.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    a.execute("home.insertSheet", json!({"name": "Three"})).unwrap();
+    let s = |a: &mut Session, sh: &str, c: &str, i: &str| r897_set(a, sh, c, i);
+    s(a, "Sheet1", "B1", "=IMPORTRANGE(\"src\",\"A1:B2\")");
+    s(a, "Sheet1", "B5", "=IFERROR(IMPORTRANGE(\"src2\",\"A1:C1\"),\"none\")");
+    s(a, "Sheet1", "B8", "=IMPORTRANGE(\"bad\",\"A1\")");
+    s(a, "Sheet1", "E1", "=B1+C1*0+1");
+    s(a, "Sheet1", "E2", "=COUNTA(B1:C2)");
+    s(a, "Sheet1", "E3", "=SUM(B1#)");
+    s(a, "Sheet1", "E4", "=ROWS(B5#)+COLUMNS(B5#)");
+    s(a, "Sheet1", "E5", "=OFFSET(B1,1,1)+1");
+    s(a, "Sheet1", "E6", "=INDIRECT(\"C\"&1)*3");
+    s(a, "Sheet1", "E7", "=SEQUENCE(2,2)+B1");
+    s(a, "Sheet1", "E10", "=NOW()+B1");
+    s(a, "Sheet1", "E11", "=TODAY()+C2");
+    s(a, "Sheet1", "E12", "=IFERROR(B8,\"err\")");
+    s(a, "Sheet1", "E13", "=ISERROR(B8)");
+    s(a, "Sheet1", "E14", "=LET(x,B1,x*x)");
+    s(a, "Sheet1", "E15", "=SUM(Sheet1:Three!B1)");
+    s(a, "Sheet1", "E16", "=XLOOKUP(7,B1:B2,C1:C2,\"no\")");
+    s(a, "Sheet1", "E17", "=FILTER(B1:C2,B1:B2>5,\"none\")");
+    s(a, "Sheet1", "H1", "=1+1");
+    s(a, "Sheet1", "H2", "=RAND()*0+H1");
+    a.execute("formulas.defineName", json!({"name": "imp", "refersTo": "=Sheet1!$B$1:$C$2"})).unwrap();
+    a.execute("formulas.defineName", json!({"name": "one", "refersTo": "=Sheet1!$H$1"})).unwrap();
+    s(a, "Two", "A1", "=SUM(imp)");
+    s(a, "Two", "A2", "=Sheet1!E1*2");
+    s(a, "Two", "A3", "=A2+Sheet1!E3");
+    s(a, "Two", "A4", "=one*10");
+    s(a, "Two", "A5", "=INDEX(imp,2,1)");
+    s(a, "Two", "A6", "=Sheet1!E7#");
+    s(a, "Two", "C1", "=SUM(Sheet1!B:B)");
+    s(a, "Three", "B1", "=Two!A1+1");
+    s(a, "Three", "A1", "=MMULT(Sheet1!B1:C2,{1;1})");
+    // A CSE array formula reading the import.
+    let _ = a.execute("cell.set", json!({"sheet": "Three", "cell": "D1:E2", "input": "=Sheet1!B1:C2*2", "array": true}));
+    // Conditional format and data validation formulas reading the import.
+    a.execute(
+        "home.conditionalFormat",
+        json!({"range": "Sheet1!E1:E17", "rule": {"type": "expression", "formula": "=E1>Sheet1!$B$1", "preset": "lightRedFill"}}),
+    )
+    .unwrap();
+    a.execute(
+        "home.conditionalFormat",
+        json!({"range": "Sheet1!B1:C2", "rule": {"type": "colorScale", "colors": ["#63BE7B", "#FFEB84", "#F8696B"]}}),
+    )
+    .unwrap();
+    a.execute("data.validation", json!({"range": "Sheet1!J1:J5", "type": "custom", "formula1": "=J1<Sheet1!$B$1"})).unwrap();
+    a.execute("data.validation", json!({"range": "Sheet1!K1", "type": "list", "formula1": "=Sheet1!$B$1:$B$2"})).unwrap();
+    assert_eq!(set_import(a, "src", "A1:B2", &Ok(json!([[5, 3], [7, "t"]]))), Ok(true));
+    assert_eq!(set_import(a, "src2", "A1:C1", &Ok(json!([[1, 2, 3]]))), Ok(true));
+    let _ = set_import(a, "bad", "A1", &Err("notFound".into()));
+}
+
+const R897_DV: &[(&str, &str)] = &[("Sheet1!J1", "4"), ("Sheet1!J2", "6"), ("Sheet1!K1", "5"), ("Sheet1!K1", "8")];
+
+#[test]
+fn r897_partial_equals_full_fixed_scenarios() {
+    let mut all = Vec::new();
+    for (tag, mode) in [("auto", 0), ("manual", 1), ("iterative", 2)] {
+        let mut a = session();
+        r897_fixed(&mut a);
+        // Loops: one through an import, one that never reads one.
+        r897_set(&mut a, "Sheet1", "G1", "=B1+G2");
+        r897_set(&mut a, "Sheet1", "G2", "=G1*0.5");
+        r897_set(&mut a, "Sheet1", "G4", "=G5/2+1");
+        r897_set(&mut a, "Sheet1", "G5", "=G4");
+        let bytes = r897_save(&a, |w| match mode {
+            1 => w.calc.mode = gridcraft_engine::model::CalcMode::Manual,
+            2 => {
+                w.calc.iterative = true;
+                w.calc.max_iterations = 100;
+                w.calc.max_change = 0.000001;
+            }
+            _ => {}
+        });
+        let (mut p, mut f) = r897_open_both(&bytes);
+        all.extend(r897_compare(tag, &mut p, &mut f, R897_DV));
+    }
+    assert!(all.is_empty(), "{} mismatches:\n{}", all.len(), all.join("\n"));
+}
+
+/// A counter loop (never converges) is the one place a second full pass changes values: report.
+#[test]
+fn r897_iterative_counter_loop() {
+    let mut a = session();
+    r897_fixed(&mut a);
+    r897_set(&mut a, "Sheet1", "G7", "=G7+1");
+    r897_set(&mut a, "Sheet1", "G8", "=G8+B1");
+    let bytes = r897_save(&a, |w| {
+        w.calc.iterative = true;
+        w.calc.max_iterations = 10;
+    });
+    let (mut p, mut f) = r897_open_both(&bytes);
+    let bad = r897_compare("counter", &mut p, &mut f, &[]);
+    assert!(bad.is_empty(), "{} mismatches:\n{}", bad.len(), bad.join("\n"));
+}
+
+/// Spill conflicts with the import's spill area.
+#[test]
+fn r897_partial_equals_full_spill_conflicts() {
+    let mut all = Vec::new();
+    for v in 0..4 {
+        let mut a = session();
+        r897_set(&mut a, "Sheet1", "B1", "=IMPORTRANGE(\"src\",\"A1:B2\")");
+        match v {
+            0 => r897_set(&mut a, "Sheet1", "A2", "=SEQUENCE(1,3)"),
+            1 => r897_set(&mut a, "Sheet1", "C2", "block"),
+            2 => r897_set(&mut a, "Sheet1", "C1", "=SEQUENCE(2,1)*10"),
+            _ => {
+                r897_set(&mut a, "Sheet1", "A1", "=SEQUENCE(1,3)");
+                r897_set(&mut a, "Sheet1", "B3", "=IMPORTRANGE(\"src\",\"A1:B2\")");
+            }
+        }
+        r897_set(&mut a, "Sheet1", "F1", "=COUNTA(A1:D4)");
+        r897_set(&mut a, "Sheet1", "F2", "=IFERROR(SUM(B1#),-1)");
+        r897_set(&mut a, "Sheet1", "F3", "=C2");
+        let _ = set_import(&mut a, "src", "A1:B2", &Ok(json!([[1, 2], [3, 4]])));
+        let bytes = r897_save(&a, |_| {});
+        let (mut p, mut f) = r897_open_both(&bytes);
+        all.extend(r897_compare(&format!("spill{v}"), &mut p, &mut f, &[]));
+    }
+    assert!(all.is_empty(), "{} mismatches:\n{}", all.len(), all.join("\n"));
+}
+
+/// Random workbooks: 3 sheets, formulas reading imports, each other (any direction, so loops
+/// happen), names, INDIRECT/OFFSET, volatile; iteration on and off.
+#[test]
+fn r897_partial_equals_full_random() {
+    let mut all = Vec::new();
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut rnd = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let sheets = ["Sheet1", "Two", "Three"];
+    for round in 0..40 {
+        let mut a = session();
+        a.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        a.execute("home.insertSheet", json!({"name": "Three"})).unwrap();
+        r897_set(&mut a, "Sheet1", "A1", "=IMPORTRANGE(\"s1\",\"A1:B3\")");
+        r897_set(&mut a, "Two", "D5", "=IMPORTRANGE(\"s2\",\"A1:A2\")");
+        a.execute("formulas.defineName", json!({"name": "nm", "refersTo": "=Sheet1!$A$1:$B$3"})).unwrap();
+        let cell = |r: u64, c: u64| format!("{}{}", (b'A' + c as u8) as char, r + 1);
+        for _ in 0..60 {
+            let sh = sheets[rnd(3) as usize];
+            let (r, c) = (rnd(12), rnd(8));
+            let at = cell(r, c);
+            if (sh == "Sheet1" && r < 3 && c < 2) || (sh == "Two" && (r == 4 || r == 5) && c == 3) || (sh == "Sheet1" && at == "A1") {
+                continue;
+            }
+            let other = sheets[rnd(3) as usize];
+            let x = format!("{other}!{}", cell(rnd(12), rnd(8)));
+            let y = cell(rnd(12), rnd(8));
+            let f = match rnd(12) {
+                0 => format!("={x}+1"),
+                1 => format!("=SUM({other}!A1:C6)+{y}"),
+                2 => format!("=INDIRECT(\"{x}\")*2"),
+                3 => format!("=OFFSET({y},1,0)+0"),
+                4 => "=SUM(nm)".to_string(),
+                5 => format!("=TODAY()*0+{y}"),
+                6 => format!("=IFERROR({x},0)+IFERROR({y},0)"),
+                7 => format!("=SEQUENCE(2,1)+IFERROR({y},0)"),
+                8 => format!("=COUNTA({other}!A1:B3)"),
+                9 => format!("={}", rnd(100)),
+                10 => format!("=IFERROR(Sheet1!A1#,0)*0+{}", rnd(5)),
+                _ => format!("=IFERROR({x},1)*IFERROR({y},1)"),
+            };
+            r897_set(&mut a, sh, &at, &f);
+        }
+        let _ = set_import(&mut a, "s1", "A1:B3", &Ok(json!([[1, 2], [3, "x"], [5, 6]])));
+        let _ = set_import(&mut a, "s2", "A1:A2", &Ok(json!([[9], [10]])));
+        let iterative = round % 2 == 1;
+        let bytes = r897_save(&a, |w| {
+            if iterative {
+                w.calc.iterative = true;
+            }
+        });
+        let (mut p, mut f) = r897_open_both(&bytes);
+        all.extend(r897_compare(&format!("rnd{round}{}", if iterative { "i" } else { "" }), &mut p, &mut f, &[]));
+    }
+    assert!(all.is_empty(), "{} mismatches:\n{}", all.len(), all.join("\n"));
+}
