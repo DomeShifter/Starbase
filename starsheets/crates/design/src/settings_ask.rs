@@ -81,21 +81,28 @@ pub fn asked_key(who: &str) -> String {
     format!("starbase.settings.asked.{who}")
 }
 
-/// The rows `who` was asked about here, from the stored marker (tests-first stub: any marker
-/// covers every row, the old behaviour).
+/// The rows `who` was asked about here, from the stored marker (review r1 M1: the marker is
+/// versioned by the rows it covered, so rows added later are asked about once, by themselves).
+/// Step 4 stored `"1"` and then only had the colour scheme row; since slice 5 the marker is the
+/// list of row names. Anything else (a marker this version cannot read) covers nothing: the
+/// person is asked again rather than having this computer's choices dropped unasked.
 pub fn asked_rows(stored: Option<&str>) -> Vec<String> {
-    stored.map(|_| ROWS.iter().map(|r| r.name.to_string()).collect()).unwrap_or_default()
+    match stored {
+        None => Vec::new(),
+        Some("1") => vec!["scheme".to_string()],
+        Some(s) => serde_json::from_str::<Vec<String>>(s).unwrap_or_default(),
+    }
 }
 
 /// The marker to store once `before` and every row in [`ROWS`] have been asked about.
 pub fn asked_value(before: &[String]) -> String {
-    let _ = before;
-    "1".into()
-}
-
-/// [`plan`] for a person asked here before about the rows in `asked` (tests-first stub).
-pub fn plan_rows(l: &Local, asked: &[String], here: &Map<String, Value>) -> Step {
-    plan(l, !asked.is_empty(), here)
+    let mut all: Vec<String> = before.to_vec();
+    for r in ROWS {
+        if !all.iter().any(|a| a == r.name) {
+            all.push(r.name.to_string());
+        }
+    }
+    Value::from(all).to_string()
 }
 
 /// One row of the table: this computer's value and the account's.
@@ -146,15 +153,22 @@ pub enum Answer {
 /// Decides for `l`'s owner, given whether they were already asked on this computer and this
 /// computer's own values (`{name: value}`, only names in [`ROWS`]; a value that is not a valid
 /// setting is ignored).
+/// `asked` = asked about every row already (see [`plan_rows`]).
 pub fn plan(l: &Local, asked: bool, here: &Map<String, Value>) -> Step {
+    let asked: Vec<String> = if asked { ROWS.iter().map(|r| r.name.to_string()).collect() } else { Vec::new() };
+    plan_rows(l, &asked, here)
+}
+
+/// [`plan`] for a person asked here before about the rows named in `asked` ([`asked_rows`]): only
+/// the other rows are looked at, so a row added later is asked about (or set to the default for
+/// an empty account) once, and a row already answered is never asked about again.
+pub fn plan_rows(l: &Local, asked: &[String], here: &Map<String, Value>) -> Step {
     if l.owner().is_empty() || !l.is_fresh() {
         return Step::Wait;
     }
-    if asked {
-        return Step::Settled;
-    }
     let here: Map<String, Value> = here
         .iter()
+        .filter(|(n, _)| !asked.iter().any(|a| a == *n))
         .filter(|(n, v)| row(n).is_some() && !v.is_null() && crate::settings::check(n, v).is_ok())
         .map(|(n, v)| (n.clone(), v.clone()))
         .collect();

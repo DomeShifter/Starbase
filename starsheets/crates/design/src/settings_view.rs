@@ -176,10 +176,10 @@ pub fn here() -> Map<String, Value> {
 
 /// Called once the one-time question is settled for someone: this browser's old choices have
 /// been offered (or ignored for an empty account), so they are cleared and never anyone else's.
-/// Column widths stay.
+/// Column widths stay. Only the keys whose rows are in `asked` (what the person has now been asked
+/// about, [`crate::settings_ask::asked_rows`]): a key never offered is never removed (review r1 M1).
 pub fn clear_here(asked: &[String]) {
-    let _ = asked;
-    for (key, _) in KEYS {
+    for (key, _) in KEYS.iter().filter(|(_, n)| asked.iter().any(|a| a == n)) {
         let keep = if *key == "starsheets_home_cols" { widths_only(crate::scheme::stored(key).as_deref()) } else { String::new() };
         if keep.is_empty() {
             crate::scheme::unstore(key);

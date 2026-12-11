@@ -11,6 +11,9 @@ profiles (contexts) for the same person stand for two computers. State is read f
       the Drive view follows the account
   (e) old Drive choice (Grid) differing from the account's (List): the one-time question lists it; Keep the ones
       here makes it the account's; the old key is cleared
+  (f) review r1 M1: a person who answered step 4's question (old marker "1", colour scheme only) with an old Drive
+      choice (List) here is asked about the Drive row only, the old key stays while the question waits, and Use my
+      account's clears it then (nothing sent; the marker now names every row)
 Run: SBK_BROWSER=chromium|firefox SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card142-s5-drive-views-input.py
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, sys, time
@@ -129,6 +132,23 @@ with session(browser=b, verify_theme=False) as s:
     check(lget(pE, "starsheets_home_list") is None, "(e) the old key is cleared", lget(pE, "starsheets_home_list"))
     pE.reload(); wait(lambda: eng(pE).get("owner") == u3, 60); time.sleep(3)
     check(ask(pE).get("asking") == [] and lst(pE) is False, "(e) after a reload: not asked again, still Grid", [ask(pE), lst(pE)])
-    for c in (cA, cB, cC, cD, cE0, cE): c.close()
+    # ---- (f) review r1 M1: asked in step 4 (marker "1"): the Drive row is asked about, nothing cleared first
+    u4 = person(s, "f")
+    if not check(u4 is not None, "setup: a fresh person for (f)"): sys.exit(3)
+    cF0 = new_ctx(s, u4)
+    if not check(put(cF0, {"scheme": "light"}) and wait(lambda: sval(cF0, "scheme") == "light", 20) is True, "(f) setup: the account holds a scheme"): sys.exit(3)
+    cF = new_ctx(s, u4, {f"starbase.settings.asked.{u4}": "1", "starsheets_home_list": "1"}); pF = open_drive(s, cF, u4)
+    check(wait(lambda: (ask(pF).get("asking") or []) == ["drive.view"], 60) is True, "(f) step-4 person: asked about Drive's view only", ask(pF))
+    check(lget(pF, "starsheets_home_list") == "1", "(f) the old List key stays while the question waits", lget(pF, "starsheets_home_list"))
+    wait_target(pF, "settings_ask:use_account", 20)
+    snap(s, pF, f"c142s5-{b}-f-step4-question")
+    click_target(pF, "settings_ask:use_account")
+    check(wait(lambda: lst(pF) is False, 20) is True, "(f) Use my account's: Drive shows the account's Grid", lst(pF))
+    check(lget(pF, "starsheets_home_list") is None, "(f) the old key is cleared after the answer", lget(pF, "starsheets_home_list"))
+    mk = lget(pF, f"starbase.settings.asked.{u4}") or ""
+    check("drive.view" in mk and "scheme" in mk, "(f) the marker names every row now", mk)
+    time.sleep(3)
+    check(sval(cF, "drive.view") is None, "(f) nothing sent to the account", server(cF))
+    for c in (cA, cB, cC, cD, cE0, cE, cF0, cF): c.close()
 print("SUMMARY", "FAIL %d" % len(FAILS), flush=True)
 sys.exit(1 if FAILS else 0)
