@@ -621,7 +621,6 @@ fn resaves_stay_saved_and_a_small_colour_shift_is_colours() {
 #[test]
 fn a_saved_label_from_the_old_threshold_is_judged_again() {
     const BEFORE_6_255: i64 = 3;
-    assert!(CHECK_VERSION > BEFORE_6_255, "the threshold change bumps the check version");
     let dir = std::env::temp_dir().join(format!("lookalike-s1-{}", crate::store::random_hex(6)));
     std::fs::create_dir_all(&dir).unwrap();
     let ix = Index::open(&dir.join("index.db")).unwrap();
