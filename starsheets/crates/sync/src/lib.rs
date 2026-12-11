@@ -1125,15 +1125,32 @@ pub fn from_host_recalc(s: &mut Session) {
         && from_host(Arc::make_mut(&mut d.wb))
     {
         let (wb, calc) = (&mut d.wb, &mut d.calc);
-        if wb.calc.mode == gridcraft_engine::model::CalcMode::Manual {
-            // Manual mode: cells_changed evaluates only the cells named, so the imports'
-            // dependents would keep their #REF! until F9. A full pass, as before.
+        // The partial pass is only an optimisation and must end exactly where a full pass
+        // would; whenever that is not certain, the full pass runs (as before this change).
+        // Manual mode: cells_changed evaluates only the cells named, so the imports'
+        // dependents would keep their #REF! until F9. Iterative calculation: a full pass
+        // iterates every loop again, the partial one only loops that read an import.
+        if wb.calc.mode == gridcraft_engine::model::CalcMode::Manual || wb.calc.iterative {
             calc.recalc_all(Arc::make_mut(wb));
-        } else {
-            let cells = import_cells(wb);
-            calc.cells_changed(Arc::make_mut(wb), &cells);
+            return;
+        }
+        let before: Vec<_> = wb.sheets.iter().map(|s| s.spill_ranges.clone()).collect();
+        let cells = import_cells(wb);
+        calc.cells_changed(Arc::make_mut(wb), &cells);
+        // Spills: which of two overlapping spill areas wins (#SPILL!) depends on the order of
+        // the full pass. Any change to a spill area, or any #SPILL! at all, and the full pass
+        // decides.
+        let spills_moved = wb.sheets.iter().zip(&before).any(|(s, b)| s.spill_ranges != *b);
+        if spills_moved || any_spill_error(wb) {
+            calc.recalc_all(Arc::make_mut(wb));
         }
     }
+}
+
+/// True when any cell shows `#SPILL!`.
+fn any_spill_error(wb: &Workbook) -> bool {
+    use gridcraft_engine::core::{CellError, Value};
+    wb.sheets.iter().any(|s| s.cells.iter().any(|(_, c)| c.formula.is_some() && c.value == Value::Error(CellError::Spill)))
 }
 
 /// Every cell whose formula calls IMPORTRANGE (the engine's own list is private to it).

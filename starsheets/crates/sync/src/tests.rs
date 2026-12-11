@@ -723,7 +723,7 @@ fn imports_coming_back_recalculate_only_their_cells() {
     let at = |s: &Session, cell: &str| s.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
     let mut a = session();
     for i in 0..8 {
-        a.execute("cell.set", json!({"cell": format!("B{}", i * 3 + 1), "input": format!("=IMPORTRANGE(\"src{i}\",\"A1:B2\")")})).unwrap();
+        a.execute("cell.set", json!({"cell": format!("B{}", i * 3 + 1), "input": format!("=IMPORTRANGE(\"src{i}\",\"A1\")")})).unwrap();
     }
     a.execute("cell.set", json!({"cell": "E1", "input": "=B1+10"})).unwrap();
     for r in 1..=2000 {
@@ -745,7 +745,7 @@ fn imports_coming_back_recalculate_only_their_cells() {
         wb.sheets.push(Arc::new(big));
     }
     for i in 0..8 {
-        assert_eq!(set_import(&mut a, &format!("src{i}"), "A1:B2", &Ok(json!([[i + 1, "x"], [true, null]]))), Ok(true));
+        assert_eq!(set_import(&mut a, &format!("src{i}"), "A1", &Ok(json!([[i + 1]]))), Ok(true));
     }
     let mut out = (*wb(&a)).clone();
     into_host(&mut out);
@@ -764,7 +764,6 @@ fn imports_coming_back_recalculate_only_their_cells() {
     }
     from_host_recalc(&mut b);
     assert_eq!(at(&b, "B1"), Value::Number(1.0));
-    assert_eq!(at(&b, "C1"), Value::text("x"), "the snapshot spills");
     assert_eq!(at(&b, "B22"), Value::Number(8.0));
     assert_eq!(at(&b, "E1"), Value::Number(11.0), "dependents are recalculated");
     for c in ["G1", "G2000"] {
@@ -891,7 +890,7 @@ fn imports_from_an_edited_section_are_checked() {
     assert_eq!(wb.host_data, None);
 }
 
-// ---------------------------------------------------------------- r897 differential (review only)
+// ---------------------------------------------------------------- r897 differential: partial pass == full pass (permanent guard)
 
 /// Opens `bytes` twice: (a) the PR's partial recalculation, (b) the old full pass. Same fixed
 /// clock for both. Returns (partial, full).
@@ -1125,12 +1124,16 @@ fn r897_partial_equals_full_random() {
         seed % n
     };
     let sheets = ["Sheet1", "Two", "Three"];
-    for round in 0..40 {
+    for round in 0..80 {
+        // Rounds 40+: single-cell imports, the case the partial pass keeps (a spilling import
+        // always takes the full pass).
+        let scalar = round >= 40;
+        let (r1, r2) = if scalar { ("A1", "A1") } else { ("A1:B3", "A1:A2") };
         let mut a = session();
         a.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
         a.execute("home.insertSheet", json!({"name": "Three"})).unwrap();
-        r897_set(&mut a, "Sheet1", "A1", "=IMPORTRANGE(\"s1\",\"A1:B3\")");
-        r897_set(&mut a, "Two", "D5", "=IMPORTRANGE(\"s2\",\"A1:A2\")");
+        r897_set(&mut a, "Sheet1", "A1", &format!("=IMPORTRANGE(\"s1\",\"{r1}\")"));
+        r897_set(&mut a, "Two", "D5", &format!("=IMPORTRANGE(\"s2\",\"{r2}\")"));
         a.execute("formulas.defineName", json!({"name": "nm", "refersTo": "=Sheet1!$A$1:$B$3"})).unwrap();
         let cell = |r: u64, c: u64| format!("{}{}", (b'A' + c as u8) as char, r + 1);
         for _ in 0..60 {
@@ -1159,8 +1162,13 @@ fn r897_partial_equals_full_random() {
             };
             r897_set(&mut a, sh, &at, &f);
         }
-        let _ = set_import(&mut a, "s1", "A1:B3", &Ok(json!([[1, 2], [3, "x"], [5, 6]])));
-        let _ = set_import(&mut a, "s2", "A1:A2", &Ok(json!([[9], [10]])));
+        if scalar {
+            let _ = set_import(&mut a, "s1", r1, &Ok(json!([[4]])));
+            let _ = set_import(&mut a, "s2", r2, &Ok(json!([["x"]])));
+        } else {
+            let _ = set_import(&mut a, "s1", r1, &Ok(json!([[1, 2], [3, "x"], [5, 6]])));
+            let _ = set_import(&mut a, "s2", r2, &Ok(json!([[9], [10]])));
+        }
         let iterative = round % 2 == 1;
         let bytes = r897_save(&a, |w| {
             if iterative {
@@ -1171,4 +1179,62 @@ fn r897_partial_equals_full_random() {
         all.extend(r897_compare(&format!("rnd{round}{}", if iterative { "i" } else { "" }), &mut p, &mut f, &[]));
     }
     assert!(all.is_empty(), "{} mismatches:\n{}", all.len(), all.join("\n"));
+}
+
+/// Single-cell imports (the partial pass runs): dynamic arrays and volatile functions reading
+/// them, spills next to the import cell, a CF and DV reading it.
+#[test]
+fn r897_partial_equals_full_scalar_imports() {
+    let mut all = Vec::new();
+    for (tag, ok) in [("value", true), ("error", false)] {
+        let mut a = session();
+        a.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+        let s = |a: &mut Session, sh: &str, c: &str, i: &str| r897_set(a, sh, c, i);
+        s(&mut a, "Sheet1", "B1", "=IMPORTRANGE(\"src\",\"A1\")");
+        s(&mut a, "Sheet1", "C1", "=SEQUENCE(IFERROR(B1,1),2)");
+        s(&mut a, "Sheet1", "E1", "=SEQUENCE(3,1)*IFERROR(B1,0)+RAND()*0");
+        s(&mut a, "Sheet1", "F1", "=IFERROR(B1,0)+NOW()*0");
+        s(&mut a, "Sheet1", "F2", "=SUM(C1#)");
+        s(&mut a, "Sheet1", "F3", "=COUNTA(E1#)");
+        s(&mut a, "Sheet1", "A3", "=SEQUENCE(1,4)");
+        s(&mut a, "Sheet1", "G1", "=FILTER(E1#,E1#>1,\"none\")");
+        s(&mut a, "Two", "A1", "=Sheet1!C1#");
+        s(&mut a, "Two", "D1", "=IFERROR(Sheet1!B1*2,\"e\")");
+        a.execute(
+            "home.conditionalFormat",
+            json!({"range": "Sheet1!C1:D9", "rule": {"type": "expression", "formula": "=C1>Sheet1!$F$1", "preset": "lightRedFill"}}),
+        )
+        .unwrap();
+        a.execute("data.validation", json!({"range": "Sheet1!J1", "type": "custom", "formula1": "=J1<Sheet1!$B$1"})).unwrap();
+        let r = if ok { Ok(json!([[3]])) } else { Err("notFound".into()) };
+        let _ = set_import(&mut a, "src", "A1", &r);
+        let bytes = r897_save(&a, |_| {});
+        let (mut p, mut f) = r897_open_both(&bytes);
+        all.extend(r897_compare(tag, &mut p, &mut f, &[("Sheet1!J1", "2"), ("Sheet1!J1", "5")]));
+    }
+    assert!(all.is_empty(), "{} mismatches:\n{}", all.len(), all.join("\n"));
+}
+
+/// The fall-backs take the full pass: a cell that reads no import is recalculated too when an
+/// import spills, and when iterative calculation is on.
+#[test]
+fn r897_spilling_import_or_iteration_takes_the_full_pass() {
+    use gridcraft_engine::core::{CellRef, Value};
+    for (range, data, iterative) in [("A1:B2", json!([[1, 2], [3, 4]]), false), ("A1", json!([[1]]), true)] {
+        let mut a = session();
+        r897_set(&mut a, "Sheet1", "B1", &format!("=IMPORTRANGE(\"src\",\"{range}\")"));
+        r897_set(&mut a, "Sheet1", "H1", "=1+1");
+        let _ = set_import(&mut a, "src", range, &Ok(data));
+        let bytes = r897_save(&a, |w| w.calc.iterative = iterative);
+        let mut b = Session::new();
+        b.execute("file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+        {
+            let d = b.active_mut().unwrap();
+            let sheet = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+            sheet.cells.get_mut(CellRef::parse("H1").unwrap()).unwrap().value = Value::text("untouched");
+        }
+        from_host_recalc(&mut b);
+        let h1 = b.active().unwrap().wb.sheets[0].value(CellRef::parse("H1").unwrap());
+        assert_eq!(h1, Value::Number(2.0), "{range} iterative={iterative}: the full pass ran");
+    }
 }
