@@ -1770,9 +1770,13 @@ impl Store {
     }
 
     /// A new file's id (an upload, card 276): one journal line, the whole list only now and then.
-    fn add_index_entry(&self, index: &Index, id: &str, path: &str) -> io::Result<()> {
+    /// A held id at `path` is dropped from `index` too (the caller keeps using it).
+    fn add_index_entry(&self, index: &mut Index, id: &str, path: &str) -> io::Result<()> {
         let held = self.held_keys();
         let clash = !held.is_empty() && index.iter().any(|(i, p)| p == path && held.contains_key(&format!("f:{i}")));
+        if clash {
+            *index = self.drop_held_clashes(index, 'f').into_owned();
+        }
         if self.append_json(&self.index_path(), id, &json!(path))? || clash {
             self.save_index(index)?;
         }
