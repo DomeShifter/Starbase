@@ -26,6 +26,21 @@ pub struct FileSnap {
     pub why: Option<String>,
 }
 
+/// Card 319 v3 S3: one column (a stack of same-content files) as the answer's `v3` part said:
+/// its version, that version's best, the default Keep/Bin, why, and a Hard keep's reason.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ColSnap {
+    /// The column's first file id (the answer's photo id).
+    pub id: String,
+    /// Every file id of the column that the page shows.
+    pub files: Vec<String>,
+    pub version: usize,
+    pub version_best: String,
+    pub default: &'static str,
+    pub reason: String,
+    pub hard: Option<&'static str>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupSnap {
     pub key: String,
@@ -33,17 +48,25 @@ pub struct GroupSnap {
     /// Each version's first file id (the ids the app may name as `keep`).
     pub versions: Vec<String>,
     pub files: Vec<FileSnap>,
+    /// Card 319 v3 S3: each column's v3 answer (the stamp covers it).
+    pub v3: Vec<ColSnap>,
 }
 
-/// The stamp: sha256 over the user, the best version and each file's id, size, mtime, bucket,
-/// moment flag and deciding check; first 16 hex characters.
+/// The stamp (v3): sha256 over the user, the best version, each file's id, size, mtime, bucket,
+/// moment flag and deciding check, and each column's v3 answer (its files, version, version best,
+/// default, reason and Hard reason: a late date read changes a default, so it changes the stamp);
+/// first 16 hex characters.
 pub fn stamp(user: &str, g: &GroupSnap) -> String {
     let mut h = Sha256::new();
+    h.update(b"v3\0");
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());
     for f in &g.files {
         h.update(format!("\0{}\0{}\0{}\0{}\0{}\0{:?}", f.id, f.size, f.mtime_ns, f.bucket, f.moment, f.check).as_bytes());
+    }
+    for c in &g.v3 {
+        h.update(format!("\x01{}\0{:?}\0{}\0{}\0{}\0{}\0{:?}", c.id, c.files, c.version, c.version_best, c.default, c.reason, c.hard).as_bytes());
     }
     hex::encode(h.finalize())[..16].to_string()
 }

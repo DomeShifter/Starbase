@@ -658,3 +658,99 @@ pub fn ranked(vs: &[Version], ids: &[usize]) -> Vec<usize> {
     let sub: Vec<Version> = ids.iter().map(|&i| vs[i].clone()).collect();
     rank(&sub, None).order.iter().map(|&k| ids[k]).collect()
 }
+
+// ---- Card 319 v3 S3: the answer's versions and default Keep/Bin (dark: the live page and the
+// old Keep still use the buckets above; S4/S6a switch over).
+
+use starbase_design::lookalike_rule as rule;
+use starbase_design::lookalike_versions as lv;
+
+/// One stored pair row as the version rule reads it. Identical tier first; a "saved" pair past
+/// the saved-cut (a crop or zoom) is NOT the same look; an unknown reason never is.
+pub fn v3_pair(reason: &str, crop_pct: i64, identical: bool) -> lv::Pair {
+    match reason {
+        _ if identical => lv::Pair::Identical,
+        "saved" if tickable(reason, crop_pct) => lv::Pair::Saved,
+        "saved" => lv::Pair::SavedFar,
+        "smaller" => lv::Pair::Smaller,
+        "colours" => lv::Pair::Colours,
+        "turned" => lv::Pair::Turned,
+        "moment" => lv::Pair::Moment,
+        r if r.starts_with("cropped") => lv::Pair::Cropped,
+        _ => lv::Pair::Other,
+    }
+}
+
+/// What the route knows about one column of a group (a stack of same-content files).
+#[derive(Clone, Debug)]
+pub struct V3In {
+    /// rows[0].path: the column's stable key.
+    pub key: String,
+    /// Its place in the group's `rank` order (0 = the group's best).
+    pub pos: usize,
+    pub moment: bool,
+    /// A Starbase edit, or a pair still waiting: its own version (kept).
+    pub alone: bool,
+    pub hard: Option<rule::Hard>,
+    pub details: rule::Details,
+}
+
+/// One column's v3 answer: its version (index, in order of the versions' bests), the version
+/// best's column, and its default bucket with the reason.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct V3Out {
+    pub version: usize,
+    pub best: usize,
+    pub bucket: rule::Bucket,
+    pub why: rule::Why,
+}
+
+/// Rules 2-4 and 6 for one group. A Hard column (another person's, shared with me, still
+/// reading, ...) is walked AFTER every column I can act on, so it is a version's best only when
+/// no column of mine is left for it: each version holding one of my actionable columns keeps
+/// one of mine by default (S2 data review: a Ben best would default-bin all of mine, and Keep
+/// would refuse).
+pub fn v3_columns(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> Vec<V3Out> {
+    let n = cols.len();
+    let vc: Vec<lv::Col> = cols
+        .iter()
+        .map(|c| lv::Col { key: &c.key, rank: (c.pos + if c.hard.is_some() { n } else { 0 }) as u32, moment: c.moment, alone: c.alone })
+        .collect();
+    let es: Vec<lv::Edge> = edges.iter().map(|&(a, b, pair)| lv::Edge { a: &cols[a].key, b: &cols[b].key, pair, done: true }).collect();
+    let mut out = vec![V3Out { version: 0, best: 0, bucket: rule::Bucket::Hard, why: rule::Why::Hard(rule::Hard::NotCompared) }; n];
+    for (vi, v) in lv::versions(&vc, &es).iter().enumerate() {
+        for &m in &v.members {
+            let f = rule::Facts { hard: cols[m].hard, moment: cols[m].moment, version_best: m == v.best, own: cols[m].details, best: cols[v.best].details };
+            let (bucket, why) = rule::default_bucket(f);
+            out[m] = V3Out { version: vi, best: v.best, bucket, why };
+        }
+    }
+    out
+}
+
+/// The answer's words for a Hard reason.
+pub fn hard_id(h: rule::Hard) -> &'static str {
+    match h {
+        rule::Hard::NotMine => "not_mine",
+        rule::Hard::Shared => "shared",
+        rule::Hard::Reading => "reading",
+        rule::Hard::NotCompared => "not_compared",
+        rule::Hard::Unchecked => "unchecked",
+        rule::Hard::SecondName => "second_name",
+    }
+}
+
+/// The answer's words for a default reason: "best", "lesser", "moment", "hard", or "adds:" and
+/// the fields it adds ("adds:date+place").
+pub fn why_id(w: rule::Why) -> String {
+    match w {
+        rule::Why::Hard(_) => "hard".into(),
+        rule::Why::Moment => "moment".into(),
+        rule::Why::Best => "best".into(),
+        rule::Why::Lesser => "lesser".into(),
+        rule::Why::Adds(d) => {
+            let f: Vec<&str> = [(d.date, "date"), (d.place, "place"), (d.camera, "camera")].iter().filter(|x| x.0).map(|x| x.1).collect();
+            format!("adds:{}", f.join("+"))
+        }
+    }
+}

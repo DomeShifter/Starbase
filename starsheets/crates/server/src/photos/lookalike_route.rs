@@ -19,6 +19,8 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::best_copy::{self as bc, Bucket, Guard, Version, VersionIn, ranked};
+use starbase_design::lookalike_rule as rule;
+use starbase_design::lookalike_versions as lv;
 use super::index::{Index, Row};
 use super::lookalike::{self, SAME, TIER_IDENTICAL};
 use super::routes::{off, photo_json, stars_of, tag};
@@ -326,6 +328,84 @@ fn checked(ix: &Index) -> rusqlite::Result<Checked> {
     Ok((hashed, waiting))
 }
 
+/// What [`v3_of`] reads about one group (all from the server's own index, never the client).
+struct V3Ctx<'a> {
+    units: &'a [Unit],
+    /// The group's columns (indexes into `units`), best first.
+    us: &'a [usize],
+    vs: &'a [Version],
+    rk: &'a bc::Ranking,
+    adj: &'a HashMap<usize, Vec<(usize, lv::Pair)>>,
+    unfinal: &'a HashSet<&'a str>,
+    moment: &'a dyn Fn(usize) -> bool,
+    unchecked: &'a [bool],
+    facts: &'a [ColFact],
+}
+
+/// The route's per-column facts: id, whose, can bin, reason, crop, moment, why it stays.
+type ColFact = (String, Option<String>, bool, String, i64, bool, Option<String>);
+
+/// Card 319 v3 S3: each column's version and default (spec rules 2-4 and 6). A column stands
+/// for its first file (as the old buckets do): one whose first file is not mine is a Hard keep.
+fn v3_of(c: &V3Ctx) -> Vec<bc::V3Out> {
+    let n = c.us.len();
+    let at: HashMap<usize, usize> = c.us.iter().enumerate().map(|(k, &u)| (u, k)).collect();
+    let mut edges = Vec::new();
+    for (k, u) in c.us.iter().enumerate() {
+        for &(o, p) in c.adj.get(u).into_iter().flatten() {
+            if let Some(&k2) = at.get(&o)
+                && k < k2
+            {
+                edges.push((k, k2, p));
+            }
+        }
+    }
+    let mut pos = vec![n; n];
+    for (i, &k) in c.rk.order.iter().enumerate() {
+        if let Some(p) = pos.get_mut(k) {
+            *p = i;
+        }
+    }
+    let unread = |v: &Version| {
+        matches!(v.quality, bc::Fact::Unread) || matches!(v.original, bc::Fact::Unread) || matches!(v.people, bc::Fact::Unread) || matches!(v.notes, bc::Fact::Unread)
+    };
+    let cols: Vec<bc::V3In> = c
+        .us
+        .iter()
+        .enumerate()
+        .map(|(k, &u)| {
+            let rows = &c.units[u].rows;
+            // `can_bin`: the first file is mine and I may bin it (the route's own check).
+            let (theirs, can_bin) = (&c.facts[k].1, c.facts[k].2);
+            let compared = n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k);
+            let hard = if !can_bin {
+                Some(if theirs.is_some() { rule::Hard::NotMine } else { rule::Hard::Shared })
+            } else if unread(&c.vs[k]) {
+                Some(rule::Hard::Reading)
+            } else if c.unchecked[k] {
+                Some(rule::Hard::Unchecked)
+            } else if !compared {
+                Some(rule::Hard::NotCompared)
+            } else {
+                None
+            };
+            bc::V3In {
+                key: rows[0].path.clone(),
+                pos: pos[k],
+                moment: (c.moment)(u),
+                alone: rows.iter().any(|r| r.edits.is_some()) || c.units[u].thumbs.iter().any(|t| c.unfinal.contains(t.as_str())),
+                hard,
+                details: rule::Details {
+                    date: rows.iter().any(|r| r.meta.taken.is_some()),
+                    place: rows.iter().any(|r| r.meta.lat.is_some() && r.meta.lon.is_some()),
+                    camera: rows.iter().any(|r| r.meta.make.is_some() || r.meta.model.is_some()),
+                },
+            }
+        })
+        .collect();
+    bc::v3_columns(&cols, &edges)
+}
+
 /// One distinct picture: its rows (same content; the first stands for it) and thumbnail keys.
 struct Unit {
     rows: Vec<Row>,
@@ -398,7 +478,20 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         }
         units[u].rows.push(r);
     }
-    let stem = |r: &Row| (r.folder.clone(), r.name.rsplit_once('.').map(|(s, _)| s.to_lowercase()).unwrap_or_default());
+    // Card 319 v3 S3: every raw final pair row between two pictures, for the versions. Never
+    // `why`/`direct` (one row per pair, whichever came first or last): rows that disagree count
+    // as different looks (lookalike_versions), so a version never depends on row order.
+    let mut adj: HashMap<usize, Vec<(usize, lv::Pair)>> = HashMap::new();
+    for (ta, tb, reason, crop, same) in &pairs {
+        let (Some(&ua), Some(&ub)) = (by_thumb.get(ta), by_thumb.get(tb)) else { continue };
+        if ua != ub {
+            let p = bc::v3_pair(reason, *crop, *same);
+            adj.entry(ua).or_default().push((ub, p));
+            adj.entry(ub).or_default().push((ua, p));
+        }
+    }
+    let unfinal: HashSet<&str> = waiting.iter().flat_map(|(a, b)| [a.as_str(), b.as_str()]).collect();
+    let stem = |r: &Row| (r.folder.clone(),r.name.rsplit_once('.').map(|(s, _)| s.to_lowercase()).unwrap_or_default());
     // Confirmed edges between distinct pictures, split into shown and "Not duplicates".
     let (mut shown, mut hidden, mut why) = (Vec::new(), Vec::new(), HashMap::<(usize, usize), (String, i64)>::new());
     // Identical copies (card 207) link through their set's representative, which may be a
@@ -517,6 +610,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         // Facts per version (today's guards), then the ONE ranking and the ONE decision.
         let mut guards = Vec::with_capacity(us.len());
         let mut facts = Vec::with_capacity(us.len());
+        let mut unchecked = Vec::with_capacity(us.len());
         for &u in &us {
             let r = &units[u].rows[0];
             let id = ids[&r.path].clone();
@@ -526,21 +620,21 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             let (reason, crop) = if u == best { (String::new(), 0) } else { reason_of(u, best) };
             kind_edited |= edited(&reason);
             let is_moment = moment(u);
+            // Read only for a copy of mine (one sidecar read each); v3 needs it for every column.
+            let held = if can_bin {
+                units[u]
+                    .rows
+                    .iter()
+                    .filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path))
+                    .min_by_key(|h| *h != super::dups_keep::UNCHECKED)
+            } else {
+                None
+            };
             let (wn, key) = if is_moment || u == best {
                 (None, None)
             } else {
                 let in_album = units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| albums.contains(i)));
                 let starred = units[u].rows.iter().any(|r| ids.get(&r.path).is_some_and(|i| stars_on.contains(&format!("f:{i}"))));
-                // Read only for a copy of mine that would otherwise be ticked (one sidecar read each).
-                let held = if can_bin {
-                    units[u]
-                        .rows
-                        .iter()
-                        .filter_map(|r| super::dups_keep::sidecar_hold(&store.store, &r.path))
-                        .min_by_key(|h| *h != super::dups_keep::UNCHECKED)
-                } else {
-                    None
-                };
                 let edits = units[u].rows.iter().any(|r| r.edits.is_some());
                 (
                     why_not(can_bin, in_album, starred, held, edits, theirs.as_deref()),
@@ -550,16 +644,19 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             // Only a pair "saved" again may be ticked (James, 10 Dec); the best copy has no pair.
             let changed = u != best && !saved_direct(&direct, units[u].rows[0].thumb_key(), units[best].rows[0].thumb_key());
             guards.push(Guard { stay: key, moment: is_moment, changed });
+            unchecked.push(held == Some(super::dups_keep::UNCHECKED));
             facts.push((id, theirs, can_bin, reason, crop, is_moment, wn));
         }
         let vs: Vec<Version> = us.iter().map(|&u| ranks[u].clone()).collect();
         let rk = bc::rank(&vs, Some(0));
         let decided = bc::decide(&rk, &vs, &guards);
+        let v3 = v3_of(&V3Ctx { units: &units, us: &us, vs: &vs, rk: &rk, adj: &adj, unfinal: &unfinal, moment: &moment, unchecked: &unchecked, facts: &facts });
         let (mut free, mut bin_n, mut keep_n, mut stay_n, mut files_n) = (0u64, 0usize, 0usize, 0usize, 0usize);
         let (mut copies_n, mut moments_n) = (0usize, 0usize);
         let mut lost_counts: HashMap<&str, usize> = HashMap::new();
         let mut folders: std::collections::BTreeMap<String, [u64; 5]> = Default::default();
         let mut snap_files = Vec::new();
+        let mut snap_cols = Vec::new();
         let mut pics = Vec::new();
         for (k, &u) in us.iter().enumerate() {
             let r = &units[u].rows[0];
@@ -672,6 +769,25 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 "decided_by": decided_by, "why": why, "stay": stay.map(|s| format!("stay.{s}")), "bucket": bucket.id(),
                 "cells": bc::cells_json(&p.cells), "files_total": units[u].rows.iter().filter(|f| ids.contains_key(&f.path)).count(), "files": files,
             });
+            // Card 319 v3 S3 (dark): the version and default Keep/Bin; S6a's page reads them.
+            let o = v3[k];
+            let hard = match o.why {
+                rule::Why::Hard(h) => Some(bc::hard_id(h)),
+                _ => None,
+            };
+            j["v3"] = json!({
+                "version": o.version, "version_best": facts[o.best].0, "default": o.bucket.as_str(),
+                "default_reason": bc::why_id(o.why), "hard": hard,
+            });
+            snap_cols.push(super::lookalike_keep::ColSnap {
+                id: id.clone(),
+                files: units[u].rows.iter().filter_map(|f| ids.get(&f.path).cloned()).collect(),
+                version: o.version,
+                version_best: facts[o.best].0.clone(),
+                default: o.bucket.as_str(),
+                reason: bc::why_id(o.why),
+                hard,
+            });
             pics.push(j);
         }
         debug_assert_eq!(keep_n + bin_n + stay_n, files_n);
@@ -681,6 +797,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             best: facts[0].0.clone(),
             versions: facts.iter().map(|f| f.0.clone()).collect(),
             files: snap_files,
+            v3: snap_cols,
         };
         let stamp = super::lookalike_keep::stamp(&snap_owner, &snap);
         snaps.borrow_mut().insert(stamp.clone(), snap);
