@@ -55,7 +55,11 @@ impl Store {
             }
             let item = &moves[fid.as_str()];
             let r = (|| -> R<Option<(String, String)>> {
-                let path = index.get(fid).filter(|p| self.full(p).is_file()).cloned().ok_or_else(|| Bad::new(404, "It is no longer there."))?;
+                let path = index
+                    .get(fid)
+                    .filter(|p| !self.held('f', fid) && self.full(p).is_file())
+                    .cloned()
+                    .ok_or_else(|| Bad::new(404, "It is no longer there."))?;
                 let q: HashMap<String, String> = item["from"].as_str().map(|f| ("from".to_string(), f.to_string())).into_iter().collect();
                 still_at(&path, &q)?;
                 let folder = rel(item["folder"].as_str())?;
@@ -143,9 +147,11 @@ impl Store {
         }
         // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
         // it), once the ids are saved there.
-        for (from, to) in landed {
-            crate::sharing::after_move_landed(self, &from, &to)?;
+        for (from, to) in &landed {
+            crate::sharing::after_move_landed(self, from, to)?;
         }
+        // Card 303 slice 7b-B: one line per drive per chunk, once everything above landed.
+        crate::drive_activity::note_moves(self, &who, &landed);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
         rec["waiting"] = json!(stop.is_some());

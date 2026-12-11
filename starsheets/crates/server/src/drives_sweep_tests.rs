@@ -326,8 +326,13 @@ fn body_id_reads() -> Vec<(String, usize)> {
             let text = std::fs::read_to_string(&path).unwrap();
             // Up to the file's own inline test module (`#[cfg(test)] mod x;` lines are only declarations).
             let end = text
-                .match_indices("\n#[cfg(test)]\nmod ")
-                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .match_indices("\n#[cfg(test)]\n")
+                .find(|(i, m)| {
+                    text[i + m.len()..]
+                        .lines()
+                        .next()
+                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod tests ")) && l.trim_end().ends_with('{'))
+                })
                 .map_or(text.len(), |(i, _)| i);
             let n: usize = KEYS.iter().map(|k| text[..end].matches(k).count()).sum();
             if n > 0 {
@@ -502,8 +507,13 @@ fn raw_path_of_only_where_allowed() {
             }
             let text = std::fs::read_to_string(&path).unwrap();
             let end = text
-                .match_indices("\n#[cfg(test)]\nmod ")
-                .find(|(i, m)| text[i + m.len()..].lines().next().is_some_and(|l| l.trim_end().ends_with('{')))
+                .match_indices("\n#[cfg(test)]\n")
+                .find(|(i, m)| {
+                    text[i + m.len()..]
+                        .lines()
+                        .next()
+                        .is_some_and(|l| (l.starts_with("mod ") || l.starts_with("pub(crate) mod tests ")) && l.trim_end().ends_with('{'))
+                })
                 .map_or(text.len(), |(i, _)| i);
             let n = text[..end].matches(".path_of(").count();
             if n > 0 {
@@ -515,7 +525,10 @@ fn raw_path_of_only_where_allowed() {
     let mut found = Vec::new();
     walk(&top, &top, &mut found);
     found.sort();
-    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 8), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
+    // live.rs 9 (card 303 8a): `live_role` resolves the file's place now itself, before the access
+    // view, and judges a drive file by the member role there (no access for a non-member). A
+    // recheck finds the place once per room (`recheck_place`, no `.path_of`) and passes it in.
+    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 9), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
         .iter()
         .map(|(f, n)| (f.to_string(), *n))
         .collect();

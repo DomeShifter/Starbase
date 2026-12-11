@@ -9,6 +9,8 @@ use axum::http::Response;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use starbase_design::lookalike_rule as rule;
+
 use crate::send_json;
 
 /// One file of a group as the page showed it.
@@ -53,6 +55,13 @@ fn snaps() -> &'static Mutex<Answers> {
     S.get_or_init(Mutex::default)
 }
 
+/// Whose answers these are: the person within this server's library. One server has one library,
+/// so this is the person; the route tests run many libraries in one process, and keyed by name
+/// alone one test's Look-alikes reloads pushed another test's stamp out (card 319 2b-a2).
+pub fn owner(root: &std::path::Path, user: &str) -> String {
+    format!("{}\n{user}", root.display())
+}
+
 /// Keeps one answer's groups (by stamp) for `user`; the last 2 answers per user are kept.
 pub fn remember(user: &str, groups: HashMap<String, GroupSnap>) {
     let mut s = snaps().lock().unwrap_or_else(|e| e.into_inner());
@@ -73,6 +82,10 @@ pub type Verified = Result<(Vec<String>, Vec<Value>), Response<Body>>;
 
 pub const CHANGED: &str = "This group changed; it was looked at again.";
 
+/// A Keep with no stamp that is not an Exact-copies group (card 319 2b-a2): a page from before
+/// the stamp; it bins nothing and reloads.
+pub const RELOAD: &str = "This list changed. Reload Look-alikes and try again.";
+
 fn changed() -> Response<Body> {
     send_json(&json!({"error": CHANGED, "reload": true}), 409)
 }
@@ -80,6 +93,8 @@ fn changed() -> Response<Body> {
 /// Keep-time check (spec §4). `None`: the body has no `lookalike` stamp (the old app). Else the
 /// `others` that may go and the ones dropped (`skipped`), or a 409 that bins nothing. `now(path)`
 /// = the file's current (size, mtime_ns) from the index.
+/// Which copy may go is `starbase_design::lookalike_rule::may_bin`, the one rule the app's tick
+/// boxes (`lookalikes::binnable`) also ask, so the two cannot drift (card 319).
 pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64)>) -> Option<Verified> {
     let l = v.get("lookalike")?;
     let (Some(key), Some(st)) = (l["key"].as_str(), l["stamp"].as_str()) else { return Some(Err(changed())) };
@@ -94,12 +109,13 @@ pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64
     let (mut ok, mut skipped) = (Vec::new(), Vec::new());
     for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep) {
         let Some(f) = by_id.get(id) else { return Some(Err(changed())) };
-        if f.moment && !chosen.contains(id) {
-            skipped.push(json!({"id": id, "why": super::lookalike_route::MOMENT_STAYS}));
-        } else if f.bucket == "stay" || (f.bucket == "keep" && !new_best && !f.moment) {
-            skipped.push(json!({"id": id, "why": f.why.clone().unwrap_or_else(|| "Left: kept by the page's choice".into())}));
-        } else {
-            ok.push(id.to_string());
+        let copy = rule::Copy { bucket: f.bucket, moment: f.moment, chosen: chosen.contains(id), new_best };
+        match rule::may_bin(copy) {
+            Ok(()) => ok.push(id.to_string()),
+            Err(rule::Left::Moment) => skipped.push(json!({"id": id, "why": super::lookalike_route::MOMENT_STAYS})),
+            Err(rule::Left::Stay | rule::Left::KeptByPage) => {
+                skipped.push(json!({"id": id, "why": f.why.clone().unwrap_or_else(|| "Left: kept by the page's choice".into())}))
+            }
         }
     }
     // Every file that is kept or binned must still be the one the page showed.

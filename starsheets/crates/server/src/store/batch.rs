@@ -238,7 +238,7 @@ impl Store {
             if failed.contains_key(fid) || results.contains_key(fid) {
                 continue;
             }
-            let at = index.get(fid).cloned();
+            let at = index.get(fid).filter(|_| !self.held('f', fid)).cloned();
             if let Some(p) = at.as_ref().filter(|p| self.full(p).symlink_metadata().is_ok()) {
                 match self.not_busy(p) {
                     Ok(()) => {
@@ -359,6 +359,8 @@ impl Store {
             return Ok(false);
         }
         self.finish_restored(&space, &back, &mut results)?;
+        let restored: Vec<String> = back.iter().map(|(name, _)| format!("{space}/{name}")).collect();
+        crate::drive_activity::note_items(self, s(rec, "who"), "restored", &restored);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
         Ok(true)

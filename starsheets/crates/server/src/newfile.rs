@@ -247,3 +247,7 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
 #[cfg(test)]
 #[path = "newfile_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "newfile_drive_tests.rs"]
+mod drive_tests;

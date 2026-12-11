@@ -714,7 +714,7 @@ impl Store {
                 if copy {
                     // The copy is a new file: its own new id (folders get theirs when listed).
                     let mut index = self.load_index();
-                    if rec["dir"].as_bool() != Some(true) && !index.values().any(|p| *p == target) {
+                    if rec["dir"].as_bool() != Some(true) && !index.iter().any(|(id, p)| *p == target && !self.held('f', id)) {
                         index.insert(random_hex(8), target);
                         self.save_index(&index)?;
                     }
@@ -766,7 +766,13 @@ impl Store {
             }
             "aside" => {
                 let aside = s(&rec, "aside").to_string();
+                let moved =
+                    (s(&rec, "kind") == "move").then(|| (s(&rec, "who").to_string(), s(&rec, "src").to_string(), s(&rec, "target").to_string()));
                 self.close(id, rec, "done", "")?;
+                // Card 303 slice 7b-B: a Move across disks is in or out of a drive once it closed.
+                if let Some((who, from, to)) = moved {
+                    crate::drive_activity::note_moves(self, &who, &[(from, to)]);
+                }
                 Ok(Step::Done((!aside.is_empty()).then(|| self.full(&aside))))
             }
             _ => Ok(Step::Done(None)),
