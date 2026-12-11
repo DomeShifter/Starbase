@@ -366,8 +366,9 @@ impl eframe::App for WebShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // The one-time question (card 142 slice 4): this computer's choices or the account's.
-        if let [keep_account, keep_here] = starbase_design::settings_ask::ui(ui.ctx(), crate::theme::look())[..] {
+        // The one-time question (card 142 slice 4): this computer's choices or the account's. It
+        // waits for the Drive home (no file open) and for no other dialog to be open.
+        if let [keep_account, keep_here] = starbase_design::settings_ask::ui(ui.ctx(), crate::theme::look(), self.home.active)[..] {
             crate::house::target(ui.ctx(), "settings_ask:use_account", keep_account);
             crate::house::target(ui.ctx(), "settings_ask:keep_here", keep_here);
         }
