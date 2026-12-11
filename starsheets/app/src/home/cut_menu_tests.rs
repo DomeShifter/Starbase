@@ -78,18 +78,20 @@ fn cut_then_paste_into_folder_moves_the_file() {
 
 #[test]
 fn zz_probe_rows() {
-    let mut out = String::new();
-    for label in ["Copy", "Cut", "Details", "Star"] {
-        let (_s, mut d) = drive();
-        right_click(&mut d, "item:plan.txt");
-        let had_menu = d.home().menu_rects.len();
-        pick(&mut d, label);
-        out += &format!(
-            "[{label}: menu {had_menu} -> {} clip {} details {:?}] ",
-            d.home().menu_rects.len(),
-            d.home().clipboard.is_some(),
-            PICKLOG.with(|l| l.borrow().clone())
-        );
+    let (_s, mut d) = drive();
+    right_click(&mut d, "item:plan.txt");
+    let t = crate::house::targets(&d.h.ctx);
+    let mut out = format!("area {:?} ", t.get("menu:area"));
+    for (k, v) in t.iter() {
+        if let (Some(x), Some(y)) = (v.get(0).and_then(|x| x.as_f64()), v.get(1).and_then(|x| x.as_f64())) {
+            if x > 400.0 && x < 740.0 && y > 440.0 && y < 500.0 {
+                out += &format!("{k}={v} ");
+            }
+        }
     }
+    d.h.event(egui::Event::PointerMoved(egui::pos2(581.0, 469.0)));
+    d.frames(2);
+    let layer = d.h.ctx.layer_id_at(egui::pos2(581.0, 469.0));
+    out += &format!("layer_at {layer:?} ctx_rect {:?}", d.h.ctx.content_rect());
     panic!("{out}");
 }
