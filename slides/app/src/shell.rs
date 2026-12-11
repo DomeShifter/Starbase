@@ -40,6 +40,10 @@ pub trait Drive {
     fn notice(&self) -> Option<String>;
     /// The signed-in person may only look at this presentation.
     fn view_only(&self) -> bool;
+    /// Card 303: why it is read-only, inside a shared drive ("You are a Viewer in Team").
+    fn view_reason(&self) -> Option<String> {
+        None
+    }
     /// Card 177 B4: this presentation's folder is being moved: the band shows under the toolbar and
     /// `view_only` is true until the move ends.
     fn moving(&self) -> bool {
@@ -1254,6 +1258,9 @@ impl Shell {
             }),
             "serverName": drive.map(|d| d.name()),
             "viewOnly": drive.is_some_and(|d| d.view_only()),
+            // Card 303: the drive reason and the title row's line (the not-saved line included).
+            "viewReason": drive.and_then(|d| d.view_reason()),
+            "notice": drive.and_then(|d| d.notice()),
             "picking": drive.is_some_and(|d| d.picking()),
             "saveIcon": drive.map(|d| save_info(app, d).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
@@ -1272,7 +1279,7 @@ fn save_info(app: &SlideApp, d: &dyn Drive) -> starbase_savestate::SaveInfo {
     use starbase_savestate::{SaveInfo, SaveKind};
     let dirty = app.session.documents().iter().any(|doc| doc.is_dirty());
     let (kind, detail) = match d.saved() {
-        _ if d.view_only() => (SaveKind::ViewOnly, String::new()),
+        _ if d.view_only() => (SaveKind::ViewOnly, d.view_reason().unwrap_or_default()),
         Saved::Failed(why) => (SaveKind::Problem, why),
         Saved::Saving => (SaveKind::Saving, String::new()),
         _ if dirty => (SaveKind::Unsaved, String::new()),
