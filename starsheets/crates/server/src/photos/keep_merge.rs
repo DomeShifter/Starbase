@@ -676,12 +676,26 @@ fn preview_now(a: &App, me: Option<&auth::User>, keep: &str, v: &Value) -> Resul
         copies.push(json!({"id": id, "folder": d.folder, "d": details_json(&d.d), "saved": saved_of(&o)}));
         others.push(d);
     }
+    // Card 319 S0: the details line must describe EVERY copy of the group, ticked or not, so the
+    // page names the unticked ones in `also`. They only describe (`all`); the plan never reads them.
+    let mut all = vec![json!({"id": keep, "folder": kept.folder, "d": details_json(&kept.d)})];
+    let mut unread = 0usize;
+    let named = v["others"].as_array().into_iter().flatten().chain(v["also"].as_array().into_iter().flatten());
+    for id in named.filter_map(Value::as_str).filter(|id| *id != keep).take(MAX_COPIES) {
+        match look(a, me, id) {
+            Ok(o) => {
+                let d = copy_of(&o, id);
+                all.push(json!({"id": id, "folder": d.folder, "d": details_json(&d.d)}));
+            }
+            Err(_) => unread += 1,
+        }
+    }
     let choose: HashMap<Field, String> =
         v["choose"].as_object().into_iter().flatten().filter_map(|(k, id)| Some((Field::parse(k)?, id.as_str()?.to_string()))).collect();
     let shared = sharing::Access::new(&a.store, a.auth, me).folder_people(&kept.folder);
     let p = if why.is_none() && !others.is_empty() { plan(&kept, &others, &choose, shared) } else { Plan { new: kept.d.clone(), ..Plan::default() } };
     let added: Vec<Value> = p.added.iter().map(|x| json!({"field": x.field, "from": x.from, "replaced": x.replaced, "count": x.count})).collect();
-    Ok(json!({"copies": copies, "new": details_json(&p.new), "added": added, "say": say(&p.added),
+    Ok(json!({"copies": copies, "all": all, "unread": unread, "new": details_json(&p.new), "added": added, "say": say(&p.added),
         "place_withheld": p.place_withheld, "etag": l.etag(), "writable": why.is_none(), "reason": why}))
 }
 

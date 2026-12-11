@@ -55,6 +55,10 @@ pub struct Copy {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Preview {
     pub copies: Vec<Copy>,
+    /// Every copy of the group, ticked or not (card 319 S0): only for the details line.
+    pub all: Vec<Copy>,
+    /// Copies the server could not read: the line then never says "every copy".
+    pub unread: usize,
     pub new: D,
     /// (field, from folder, replaced, count)
     pub added: Vec<(String, String, bool, usize)>,
@@ -65,20 +69,25 @@ pub struct Preview {
     pub reason: Option<String>,
 }
 
+fn copies_of(v: &Json) -> Vec<Copy> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| Copy {
+            id: c["id"].as_str().unwrap_or("").into(),
+            folder: c["folder"].as_str().unwrap_or("").into(),
+            d: d_of(&c["d"]),
+            saved: c["saved"].as_str().map(str::to_string),
+        })
+        .collect()
+}
+
 impl Preview {
     pub fn parse(v: &Json) -> Preview {
         Preview {
-            copies: v["copies"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|c| Copy {
-                    id: c["id"].as_str().unwrap_or("").into(),
-                    folder: c["folder"].as_str().unwrap_or("").into(),
-                    d: d_of(&c["d"]),
-                    saved: c["saved"].as_str().map(str::to_string),
-                })
-                .collect(),
+            copies: copies_of(&v["copies"]),
+            all: copies_of(&v["all"]),
+            unread: v["unread"].as_u64().unwrap_or(0) as usize,
             new: d_of(&v["new"]),
             added: v["added"]
                 .as_array()
@@ -263,9 +272,52 @@ pub fn summary(p: &Preview) -> Vec<String> {
         ));
     }
     if lines.is_empty() {
-        lines.push(SAME_TEXT.into());
+        lines.push(coverage(p).unwrap_or_else(|| SAME_TEXT.into()));
     }
     lines
+}
+
+/// Card 319 S0: what the whole group (every copy, ticked or not) records for date, place and
+/// camera. None when every copy has all three and they agree (only then may the page say "Same ...
+/// on every copy"); otherwise a short plain line: "Date and camera: on 1 of 4 copies only. Place:
+/// not recorded in any file."
+pub fn coverage(p: &Preview) -> Option<String> {
+    let all = if p.all.is_empty() { &p.copies } else { &p.all };
+    let n = all.len() + p.unread;
+    let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
+    for (name, f) in [("Date", "date"), ("Place", "place"), ("Camera", "camera")] {
+        let vals: Vec<String> = all.iter().filter_map(|c| value(f, &c.d)).collect();
+        let text = if vals.is_empty() && p.unread == 0 {
+            "not recorded in any file".to_string()
+        } else if vals.len() < n {
+            let k = vals.len();
+            if k == 1 { format!("on 1 of {n} copies only") } else { format!("on {k} of {n} copies only") }
+        } else if vals.iter().any(|v| *v != vals[0]) {
+            "differs between copies".to_string()
+        } else {
+            continue;
+        };
+        match groups.iter_mut().find(|(t, _)| *t == text) {
+            Some((_, names)) => names.push(name),
+            None => groups.push((text, vec![name])),
+        }
+    }
+    if groups.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = groups
+        .iter()
+        .map(|(text, names)| {
+            let mut head = names.join(" and ").to_lowercase();
+            if names.len() == 3 {
+                head = "date, place and camera".into();
+            }
+            let mut c = head.chars();
+            let head: String = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+            format!("{head}: {text}.")
+        })
+        .collect();
+    Some(parts.join(" "))
 }
 
 fn cap(f: &str) -> &'static str {
@@ -394,9 +446,32 @@ mod tests {
         let mut same = preview();
         same.added.clear();
         same.copies.truncate(1);
+        (same.copies[0].d.lat, same.copies[0].d.lon) = (Some(51.885), Some(-1.758));
         assert_eq!(summary(&same), vec![SAME_TEXT.to_string()]);
         same.writable = false;
         assert!(summary(&same)[0].ends_with("Keeping still works."));
+    }
+
+    #[test]
+    fn the_same_line_is_only_for_a_group_where_every_copy_records_all_three() {
+        let full = json!({"taken": "2019-06-01T14:03:00", "lat": 51.885, "lon": -1.758, "make": "Canon", "model": "EOS"});
+        let bare = json!({"lat": 51.885, "lon": -1.758});
+        let mk = |all: Vec<&Json>| {
+            let cs: Vec<Json> = all.iter().enumerate().map(|(i, d)| json!({"id": format!("c{i}"), "folder": "f", "d": d})).collect();
+            Preview::parse(&json!({"copies": cs[..1], "all": cs, "writable": true}))
+        };
+        // Fail-first: the ticked copy alone looks the same; the unticked ones have no date or camera.
+        let p = mk(vec![&full, &bare, &bare]);
+        assert_eq!(summary(&p), vec!["Date and camera: on 1 of 3 copies only.".to_string()]);
+        assert!(!summary(&p).contains(&SAME_TEXT.to_string()));
+        // Positive control.
+        assert_eq!(summary(&mk(vec![&full, &full, &full])), vec![SAME_TEXT.to_string()]);
+        // A copy the server could not read: never "every copy".
+        let mut u = mk(vec![&full, &full]);
+        u.unread = 1;
+        assert_ne!(summary(&u), vec![SAME_TEXT.to_string()]);
+        // Nothing recorded anywhere.
+        assert_eq!(summary(&mk(vec![&json!({}), &json!({})])), vec!["Date, place and camera: not recorded in any file.".to_string()]);
     }
 
     #[test]
