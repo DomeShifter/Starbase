@@ -742,6 +742,9 @@ pub mod settings_ask;
 /// The browser's copy of those settings, kept in step with the account (card 142 slice 2).
 #[cfg(feature = "settings")]
 pub mod settings_sync;
+/// Drive's view choices (list/grid, sort, columns, cards, tree) follow the account (card 142 slice 5).
+#[cfg(feature = "settings")]
+pub mod settings_view;
 pub mod thumb;
 /// Which rows of a long list or grid are on screen (card 191).
 pub mod virt;

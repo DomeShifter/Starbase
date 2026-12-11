@@ -249,7 +249,7 @@ fn person() -> Option<String> {
     None
 }
 
-fn unstore(key: &str) {
+pub(crate) fn unstore(key: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
         let _ = s.remove_item(key);

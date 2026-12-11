@@ -34,12 +34,75 @@ fn scheme_words(v: &Value) -> String {
     crate::scheme::Scheme::parse(v.as_str()).unwrap_or_default().label().to_string()
 }
 
-/// The choices that follow the account so far (slice 5 adds Drive view and compact menus here).
-pub const ROWS: &[Row] = &[Row { name: "scheme", label: "Colour scheme", default: || Value::from("system"), words: scheme_words }];
+fn view_words(v: &Value) -> String {
+    if v.as_str() == Some("list") { "List" } else { "Grid" }.into()
+}
+
+const COL_WORDS: [(&str, &str); 4] = [("owner", "Owner"), ("modified", "Date modified"), ("type", "Type"), ("size", "Size")];
+
+fn sort_words(v: &Value) -> String {
+    let b = v.as_str().unwrap_or("000").as_bytes();
+    let by = ["Name", "Date modified", "Size"].get(usize::from(b.first().map_or(0, |d| d.saturating_sub(b'0')))).copied().unwrap_or("Name");
+    let order = if b.get(1) == Some(&b'1') { "reversed" } else { "in order" };
+    let folders = if b.get(2) == Some(&b'1') { ", folders mixed in" } else { "" };
+    format!("{by}, {order}{folders}")
+}
+
+fn columns_words(v: &Value) -> String {
+    let hidden: Vec<&str> =
+        COL_WORDS.iter().filter(|(k, _)| v.as_array().is_some_and(|a| a.iter().any(|x| x.as_str() == Some(k)))).map(|(_, w)| *w).collect();
+    if hidden.is_empty() { "All shown".into() } else { format!("Hidden: {}", hidden.join(", ")) }
+}
+
+fn cards_words(v: &Value) -> String {
+    let b = v.as_str().unwrap_or("111").as_bytes();
+    let on = |i: usize| if b.get(i) == Some(&b'0') { "off" } else { "on" };
+    let size = ["Compact", "Medium", "Large"].get(usize::from(b.get(2).map_or(1, |d| d.saturating_sub(b'0')))).copied().unwrap_or("Medium");
+    format!("{size}, pictures {}, dates {}", on(0), on(1))
+}
+
+fn tree_words(v: &Value) -> String {
+    if v.as_str() == Some("all") { "Include subfolders" } else { "This folder" }.into()
+}
+
+/// The choices that follow the account so far (slice 5: Drive's view choices; their old browser
+/// keys are in [`crate::settings_view::KEYS`]).
+pub const ROWS: &[Row] = &[
+    Row { name: "scheme", label: "Colour scheme", default: || Value::from("system"), words: scheme_words },
+    Row { name: "drive.view", label: "Drive: list or grid", default: || Value::from("grid"), words: view_words },
+    Row { name: "drive.sort", label: "Drive: sort", default: || Value::from("000"), words: sort_words },
+    Row { name: "drive.hidden_columns", label: "Drive: list columns", default: || Value::Array(Vec::new()), words: columns_words },
+    Row { name: "drive.grid", label: "Drive: grid cards", default: || Value::from("111"), words: cards_words },
+    Row { name: "drive.tree_scope", label: "Drive: folder tree", default: || Value::from("this"), words: tree_words },
+];
 
 /// The browser key that remembers `who` has been asked (or had nothing to be asked) here.
 pub fn asked_key(who: &str) -> String {
     format!("starbase.settings.asked.{who}")
+}
+
+/// The rows `who` was asked about here, from the stored marker (review r1 M1: the marker is
+/// versioned by the rows it covered, so rows added later are asked about once, by themselves).
+/// Step 4 stored `"1"` and then only had the colour scheme row; since slice 5 the marker is the
+/// list of row names. Anything else (a marker this version cannot read) covers nothing: the
+/// person is asked again rather than having this computer's choices dropped unasked.
+pub fn asked_rows(stored: Option<&str>) -> Vec<String> {
+    match stored {
+        None => Vec::new(),
+        Some("1") => vec!["scheme".to_string()],
+        Some(s) => serde_json::from_str::<Vec<String>>(s).unwrap_or_default(),
+    }
+}
+
+/// The marker to store once `before` and every row in [`ROWS`] have been asked about.
+pub fn asked_value(before: &[String]) -> String {
+    let mut all: Vec<String> = before.to_vec();
+    for r in ROWS {
+        if !all.iter().any(|a| a == r.name) {
+            all.push(r.name.to_string());
+        }
+    }
+    Value::from(all).to_string()
 }
 
 /// One row of the table: this computer's value and the account's.
@@ -90,15 +153,22 @@ pub enum Answer {
 /// Decides for `l`'s owner, given whether they were already asked on this computer and this
 /// computer's own values (`{name: value}`, only names in [`ROWS`]; a value that is not a valid
 /// setting is ignored).
+/// `asked` = asked about every row already (see [`plan_rows`]).
 pub fn plan(l: &Local, asked: bool, here: &Map<String, Value>) -> Step {
+    let asked: Vec<String> = if asked { ROWS.iter().map(|r| r.name.to_string()).collect() } else { Vec::new() };
+    plan_rows(l, &asked, here)
+}
+
+/// [`plan`] for a person asked here before about the rows named in `asked` ([`asked_rows`]): only
+/// the other rows are looked at, so a row added later is asked about (or set to the default for
+/// an empty account) once, and a row already answered is never asked about again.
+pub fn plan_rows(l: &Local, asked: &[String], here: &Map<String, Value>) -> Step {
     if l.owner().is_empty() || !l.is_fresh() {
         return Step::Wait;
     }
-    if asked {
-        return Step::Settled;
-    }
     let here: Map<String, Value> = here
         .iter()
+        .filter(|(n, _)| !asked.iter().any(|a| a == *n))
         .filter(|(n, v)| row(n).is_some() && !v.is_null() && crate::settings::check(n, v).is_ok())
         .map(|(n, v)| (n.clone(), v.clone()))
         .collect();
@@ -152,6 +222,9 @@ pub fn here() -> Map<String, Value> {
     if let Some(s) = scheme_here(new.as_deref(), old.as_deref(), from.as_deref(), kept) {
         m.insert("scheme".into(), Value::from(s.word()));
     }
+    // Drive's old view choices (slice 5): cleared once the question is settled, so only ever
+    // this computer's own from before.
+    m.extend(crate::settings_view::here());
     m
 }
 
@@ -280,7 +353,7 @@ pub fn test_state() -> Value {
 
 #[cfg(target_arch = "wasm32")]
 mod web {
-    use super::{Answer, Diff, Step, apply, asked_key, here, plan};
+    use super::{Answer, Diff, Step, apply, asked_key, asked_rows, asked_value, here, plan_rows};
     use crate::scheme::{self, Scheme};
     use crate::settings_sync;
     use serde_json::{Map, Value, json};
@@ -304,10 +377,19 @@ mod web {
         }
     }
 
+    /// The rows `owner` was asked about on this computer (see [`asked_rows`]).
+    fn asked(owner: &str) -> Vec<String> {
+        asked_rows(storage().and_then(|s| s.get_item(&asked_key(owner)).ok().flatten()).as_deref())
+    }
+
     fn settle(owner: &str) {
+        let now = asked_value(&asked(owner));
         if let Some(s) = storage() {
-            let _ = s.set_item(&asked_key(owner), "1");
+            let _ = s.set_item(&asked_key(owner), &now);
         }
+        // Offered (or ignored for an empty account) once: never anyone else's later. Only the
+        // rows this person has now been asked about (review r1 M1).
+        crate::settings_view::clear_here(&asked_rows(Some(&now)));
         SETTLED.with(|x| *x.borrow_mut() = owner.to_string());
         ASK.with(|a| *a.borrow_mut() = None);
     }
@@ -320,9 +402,9 @@ mod web {
         if ASK.with(|a| a.borrow().as_ref().is_some_and(|(o, _)| *o == owner)) {
             return true;
         }
-        let asked = storage().and_then(|s| s.get_item(&asked_key(&owner)).ok().flatten()).is_some();
+        let asked = asked(&owner);
         let here = here();
-        match settings_sync::with_local(|l| plan(l, asked, &here)).unwrap_or(Step::Wait) {
+        match settings_sync::with_local(|l| plan_rows(l, &asked, &here)).unwrap_or(Step::Wait) {
             Step::Wait => true,
             Step::Settled => {
                 settle(&owner);
