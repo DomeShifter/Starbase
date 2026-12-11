@@ -1779,6 +1779,11 @@ impl Store {
         }
         if self.append_json(&self.index_path(), id, &json!(path))? || clash {
             self.save_index(index)?;
+        } else {
+            // Card 303: a journal line does not move the view count (card 276), so kept views
+            // learn the new id here and add it on their next use (`Access::cached`); without
+            // this a file made by `api/new` answered "no such file" to anyone with a kept view.
+            crate::sharing::note_new_id(&self.root, id, path);
         }
         Ok(())
     }
