@@ -57,7 +57,7 @@ fn tag(app: &Shared, thumbs: &HashMap<String, String>, path: &str, names: &[&str
 /// The "No people tags" check's names for `name` in `user`'s group (the same reader as the page).
 async fn names_in_answer(app: &Shared, user: &str, name: &str) -> Vec<String> {
     let (_, p) = group(app, user, name).await;
-    let cells = p[name]["cells"].as_array().cloned().unwrap_or_default();
+    let cells = p[name]["version"]["cells"].as_array().cloned().unwrap_or_default();
     let names = cells.iter().find_map(|c| c["value"]["names"].as_array().cloned()).unwrap_or_default();
     let got: Vec<String> = names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
     assert!(!got.is_empty(), "no names for {name} in the answer: {}", p.get(name).cloned().unwrap_or_default());
