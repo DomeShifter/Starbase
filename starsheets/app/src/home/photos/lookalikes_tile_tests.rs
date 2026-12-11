@@ -235,5 +235,14 @@ fn make_this_the_best_copy_swaps_the_best_and_the_counts_follow() {
     assert!(h.query_by_label("Keep best, bin 4 files").is_some() && h.query_by_label("Bin 4 files").is_some());
     let body = h.state().dups.look.groups[0].keep_body("").expect("Keep");
     assert_eq!(body["others"].as_array().map(Vec::len), Some(4), "Keep sends the same 4: {body}");
+    // Card 319 follow-up: WHICH files, not just how many (ids from the server's real reply).
+    assert_eq!(body["keep"], "489230a41723f9d5", "same.jpg is kept: {body}");
+    let mut sent: Vec<&str> = body["others"].as_array().unwrap().iter().filter_map(Json::as_str).collect();
+    sent.sort_unstable();
+    assert_eq!(
+        sent,
+        ["534a8c15db4b8f5e", "6e2df35e95e65202", "701649ace2b33c52", "c76fe15b71a0f90f"],
+        "best.jpg, small.jpg and small.jpg's two exact copies; never same.jpg's copy 9bb372045fe9958e: {body}"
+    );
     assert!(h.query_by_label("Make this the best copy: same.jpg in B").is_none(), "it is the best now");
 }
