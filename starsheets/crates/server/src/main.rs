@@ -2476,6 +2476,10 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
     }
 }
 
+/// Tests (card 312 S3): how many Drive tiles were drawn per file id.
+#[cfg(test)]
+static TILE_DRAWS: LazyLock<std::sync::Mutex<HashMap<String, u64>>> = LazyLock::new(Default::default);
+
 /// GET /api/files/ID/thumb: the file's preview picture (thumbs.rs), drawn if there isn't one for
 /// this version yet (a document's is the one StarDocs sent, if it shows this version). Outside the store lock while drawing. 404: no picture (the app shows an icon).
 /// `?dark=1`: a document's dark picture when StarDocs sent one (dark paper, light text, its
@@ -2559,6 +2563,10 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
             };
             let v2 = v.clone();
             let drawn = crate::lockstat::spawn_blocking(move || {
+                #[cfg(test)]
+                {
+                    *TILE_DRAWS.lock().unwrap_or_else(|e| e.into_inner()).entry(f3.clone()).or_insert(0) += 1;
+                }
                 let png = job(&store_root)?;
                 let _ = thumbs::keep(&store_root.store, &f3, &v2, &png);
                 Ok::<_, String>(png)
