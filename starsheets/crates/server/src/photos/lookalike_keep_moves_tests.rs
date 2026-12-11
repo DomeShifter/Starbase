@@ -59,7 +59,11 @@ async fn names_in_answer(app: &Shared, user: &str, name: &str) -> Vec<String> {
     let (_, p) = group(app, user, name).await;
     let cells = p[name]["cells"].as_array().cloned().unwrap_or_default();
     let names = cells.iter().find_map(|c| c["value"]["names"].as_array().cloned()).unwrap_or_default();
-    names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()
+    let got: Vec<String> = names.iter().filter_map(|n| n.as_str().map(str::to_string)).collect();
+    if got.is_empty() {
+        eprintln!("names_in_answer {name}: {}", p.get(name).cloned().unwrap_or_default());
+    }
+    got
 }
 
 /// a best; b a re-save of a (same version); c a's colours changed (version 2); d a re-save of c.
