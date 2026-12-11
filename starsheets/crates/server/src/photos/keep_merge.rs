@@ -612,12 +612,16 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         let done = blocking(app, move |a| keep_v3(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
         return done.map_or_else(|r| r, |reply| send_json(&reply, 200));
     }
-    // Card 319 v3 S5a: Undo of a v3 Keep (no `keep`; the server's own record by `keep_id`).
-    if what == "undo" && v["keep"].is_null() && v["keep_id"].is_string() {
-        let done = blocking(app, move |a| moves::undo(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
-        return done.map_or_else(|r| r, |(reply, _)| send_json(&reply, 200));
-    }
-    let Some(keep) = v["keep"].as_str().map(str::to_string) else { return error(400, "Say which copy to keep.") };
+    let Some(keep) = v["keep"].as_str().map(str::to_string) else {
+        // Card 319 v3 S5a: Undo of a v3 Keep (no `keep`; the server's own record by `keep_id`).
+        // Decided from the one `keep` read above, so the body-id census stays honest
+        // (`drives_sweep_tests::every_body_id_read_is_counted`); undo reads ids only from its record, via look().
+        if what == "undo" && v["keep_id"].is_string() {
+            let done = blocking(app, move |a| moves::undo(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
+            return done.map_or_else(|r| r, |(reply, _)| send_json(&reply, 200));
+        }
+        return error(400, "Say which copy to keep.");
+    };
     let what = what.to_string();
     let done = blocking(app, move |a| {
         let mut v = v;
