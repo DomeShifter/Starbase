@@ -671,7 +671,7 @@ pub(super) fn waiting(svc: &Photos) -> u64 {
 pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
     let a = app.clone();
-    let got = tokio::task::spawn_blocking(move || {
+    let got = crate::lockstat::spawn_blocking(move || {
         let svc = service(&a.store)?;
         let _ = answer(&a, &svc, me.as_ref(), stars, "taken", false, None);
         // Counted before the kept list is locked (it takes the store lock itself).

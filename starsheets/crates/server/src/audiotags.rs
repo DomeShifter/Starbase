@@ -140,7 +140,7 @@ pub async fn tags(app: &Shared, me: Option<auth::User>, id: String) -> Response<
     };
     let app = app.clone();
     let id_for_log = id.clone();
-    match tokio::task::spawn_blocking(move || load(&app.store, &id, &path, &version)).await {
+    match crate::lockstat::spawn_blocking(move || load(&app.store, &id, &path, &version)).await {
         Ok(Ok(t)) => send_json(&t, 200),
         Ok(Err(e)) => {
             eprintln!("audiotags: {id_for_log}: {e}");
@@ -157,7 +157,7 @@ pub async fn cover(app: &Shared, me: Option<auth::User>, id: String) -> Response
         Err(r) => return r,
     };
     let app = app.clone();
-    let got = tokio::task::spawn_blocking(move || {
+    let got = crate::lockstat::spawn_blocking(move || {
         let t = load(&app.store, &id, &path, &version)?;
         if t["has_cover"] != json!(true) {
             return Ok(None);
