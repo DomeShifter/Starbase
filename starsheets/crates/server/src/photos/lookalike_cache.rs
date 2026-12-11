@@ -19,7 +19,7 @@
 //!   card 187's kept Access view), so a kept answer can never show a picture they lost.
 //! - Keep never trusts this: it re-checks the files and the stamp live (card 319 S4), and an
 //!   answer worked out since makes a page's older stamp a 409.
-//! - Memory: at most [`MAX_ENTRIES`] people and [`CAP_BYTES`] in all. Past that the least
+//! - Memory: at most [`MAX_ENTRIES`] people and [`CAP_BYTES`] per server folder. Past that the least
 //!   recently used answer goes, but only one not used for [`IN_USE`]. A 9th person while 8 are
 //!   all busy still gets their answer, held over the limit until the next keep drops it (they
 //!   work it out per request, as before card 312): people never push each other out in turn (no
@@ -48,9 +48,6 @@ const MAX_ENTRIES: usize = 8;
 const CAP_BYTES: usize = 96 << 20;
 /// An answer used this recently is never pushed out for someone else's (see the module notes).
 const IN_USE: Duration = Duration::from_secs(10 * 60);
-/// Working-outs one request may start before it gives up (each one that ends is replaced only
-/// when who-may-see-what changed again under it, or it failed).
-const MAX_STARTS: u32 = 3;
 
 /// One group as kept: its JSON text, the id of every file it shows, and the space it frees.
 struct Group {
@@ -205,9 +202,11 @@ fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation
     s.kept = Some((generation, built));
     s.used = Some(at);
     s.over = false;
+    // The limits hold per server folder (a server has one; tests run many at once and must not
+    // push each other's answers out).
     loop {
         let held: Vec<(&String, usize, Option<Instant>, bool)> =
-            all.iter().filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes(), s.used, s.over))).collect();
+            all.iter().filter(|(_, s)| s.root == root).filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes(), s.used, s.over))).collect();
         let total: usize = held.iter().map(|h| h.1).sum();
         if held.len() <= MAX_ENTRIES && total <= CAP_BYTES {
             break;
@@ -232,8 +231,10 @@ fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation
 }
 
 /// Starts one working-out for `owner` under `generation`, off the async threads and off the
-/// store lock (the build takes it only for its own short library read, as before).
-fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) {
+/// store lock (the build takes it only for its own short library read, as before). The handle
+/// gives the answer straight to the request that started it, so a keep that drops it at once
+/// (over the limits) can't leave that request without one.
+fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) -> tokio::task::JoinHandle<Option<Arc<Built>>> {
     let (app, rt) = (app.clone(), tokio::runtime::Handle::current());
     tokio::task::spawn_blocking(move || {
         let t = Instant::now();
@@ -243,15 +244,18 @@ fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) {
         match got {
             Ok(Some(b)) => {
                 eprintln!("lookalikes built groups={} bytes={} ms={ms}", b.groups.len(), b.bytes());
-                keep(&owner, &app.store.root, generation, Arc::new(b));
+                let b = Arc::new(b);
+                keep(&owner, &app.store.root, generation, b.clone());
+                Some(b)
             }
             _ => {
                 if let Some(s) = slots().get_mut(&owner) {
                     s.running = false;
                 }
+                None
             }
         }
-    });
+    })
 }
 
 type Seen = (Arc<crate::sharing::Access>, Arc<HashSet<String>>);
@@ -284,39 +288,41 @@ pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Respo
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let owner = super::lookalike_keep::owner(&app.store.root, &user);
     let until = Instant::now() + wait_for(&app.store.root);
-    // The generation this request's own working-out was started under, and how many it started.
-    let (mut ours, mut starts) = (None::<Gen>, 0u32);
+    // This request's own working-out (at most one): the generation it was started under.
+    let mut ours: Option<(Gen, tokio::task::JoinHandle<Option<Arc<Built>>>)> = None;
     let found = loop {
         let Some(now) = gen_now(app) else { return crate::error(503, super::NOT_SET_UP) };
+        if ours.as_ref().is_some_and(|(_, h)| h.is_finished())
+            && let Some((g, h)) = ours.take()
+        {
+            // Worked out after this request came, so it is served even if something moved since
+            // (marked refreshing); its who-may-see-what was read after the request came too.
+            if let Ok(Some(b)) = h.await {
+                break Some((b, g != now));
+            }
+            // It failed: the kept answer if it may still be served, else 500 (as before).
+            let all = slots();
+            let fit = all.get(&owner).and_then(|s| s.kept.as_ref().filter(|(g, _)| g.same_access(&now)).map(|(_, b)| b.clone()));
+            break fit.map(|b| (b, true));
+        }
         {
             let mut all = slots();
             let s = all.entry(owner.clone()).or_insert_with(|| Slot { root: app.store.root.clone(), ..Slot::default() });
             if let Some((g, b)) = &s.kept {
-                if *g == now || ours == Some(*g) {
-                    // Current, or the one this request waited for (worked out after it came).
+                if *g == now {
                     let b = b.clone();
                     s.used = Some(Instant::now());
-                    break Some((b, *g != now));
+                    break Some((b, false));
                 }
                 if !g.same_access(&now) {
                     // Made before a change to who may see what: never served again (review r895).
                     (s.kept, s.over) = (None, false);
                 }
             }
-            if !s.running {
-                if ours.is_some() {
-                    // Ours ended without a current answer: it failed, or a newer one won.
-                    if let Some((_, b)) = &s.kept {
-                        break Some((b.clone(), true));
-                    }
-                    if starts >= MAX_STARTS {
-                        break None;
-                    }
-                }
-                (s.running, ours) = (true, Some(now));
-                starts += 1;
+            if !s.running && ours.is_none() {
+                s.running = true;
                 s.computes += 1;
-                start(app, me.clone(), owner.clone(), now);
+                ours = Some((now, start(app, me.clone(), owner.clone(), now)));
             } else if Instant::now() >= until
                 && let Some((_, b)) = &s.kept
             {
