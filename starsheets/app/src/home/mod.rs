@@ -206,6 +206,8 @@ enum Reply {
     /// a member save, Leave or Delete: (what, status, body).
     DriveDetail(String, Json),
     DriveUsers(Json),
+    /// A page of a drive's Activity: (drive id, an older page, status, body).
+    DriveActivity(String, bool, u16, Json),
     DriveAnswer(drives::Step, u16, Json),
     /// Settings > Folders (`api/library-paths`).
     PhotoPaths(Json),
@@ -326,6 +328,8 @@ pub struct Home {
     new_drive_err: Option<String>,
     /// The Members window of the shown drive (card 303 S5).
     drive_members: Option<drives::DriveMembers>,
+    /// Card 303 7b-B: a drive's Activity window.
+    drive_activity: Option<drives::DriveActivity>,
     /// A Leave / Delete drive question (card 303 S5).
     drive_ask: Option<drives::DriveAsk>,
     shared_files: Vec<String>,
@@ -2032,6 +2036,7 @@ impl Home {
                 }
                 Reply::DriveDetail(id, v) => self.take_drive_detail(&id, v),
                 Reply::DriveUsers(v) => self.take_drive_users(v),
+                Reply::DriveActivity(id, older, status, v) => self.take_drive_activity(&id, older, status, &v),
                 Reply::DriveAnswer(step, status, v) => self.take_drive_answer(ctx, step, status, &v),
                 Reply::DriveMade(Err(e)) => {
                     self.new_drive = Some(String::new());
@@ -2354,6 +2359,7 @@ impl Home {
         self.new_popup_ui(&ctx);
         self.new_drive_ui(&ctx);
         self.drive_members_ui(&ctx);
+        self.drive_activity_ui(&ctx);
         self.drive_ask_ui(&ctx);
         let photo_mode = self.photo_folder().is_some();
         ui.painter().rect_filled(ui.max_rect(), 0, theme::page());
