@@ -236,3 +236,24 @@ async fn v3_another_persons_copy_is_hard_and_mine_keeps_one() {
     let bv = |n: &str, k: &str| bp.get(n).map(|x| x["v3"][k].clone()).unwrap_or_default();
     assert_eq!((bv("a.jpg", "default"), bv("e.jpg", "default")), (json!("keep"), json!("bin")), "{bg}");
 }
+
+/// REVIEW r878 (adversarial): a pair the person marked "Not duplicates" must never make one
+/// copy a lesser copy of the other. C is the group's best (colours changed from A and B), A and
+/// B are a "saved" pair that ada marked Not duplicates: B must not default to Bin against A.
+#[tokio::test]
+async fn review_r878_not_duplicates_pair_never_defaults_to_bin() {
+    let f = [("ada/N/c.jpg", (80, 60)), ("ada/N/a.jpg", (72, 54)), ("ada/N/b.jpg", (64, 48))];
+    let (app, th) = app_with("lookalike-v3-r878", &["ada"], &f).await;
+    let all = [("ada/N/c.jpg", "ada/N/a.jpg", "colours"), ("ada/N/c.jpg", "ada/N/b.jpg", "colours"), ("ada/N/a.jpg", "ada/N/b.jpg", "saved")];
+    pairs(&app, &th, &all);
+    let (ta, tb) = (th["ada/N/a.jpg"].clone(), th["ada/N/b.jpg"].clone());
+    let (ta, tb) = if ta <= tb { (ta, tb) } else { (tb, ta) };
+    service(&app.store).unwrap().with_db(|ix| {
+        ix.conn().execute("INSERT INTO lookalike_dismissed(user, a, b) VALUES ('ada', ?1, ?2)", rusqlite::params![ta, tb]).unwrap();
+    });
+    let (g, p) = group(&app, "ada", "c.jpg").await;
+    assert!(p.contains_key("a.jpg") && p.contains_key("b.jpg"), "both still in C's group: {g}");
+    let v = |n: &str, k: &str| p.get(n).map(|x| x["v3"][k].clone()).unwrap_or_default();
+    assert_eq!(v("a.jpg", "default"), json!("keep"), "{g}");
+    assert_eq!(v("b.jpg", "default"), json!("keep"), "a Not duplicates pair made B a lesser copy of A: {g}");
+}
