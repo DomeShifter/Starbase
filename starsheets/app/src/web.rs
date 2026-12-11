@@ -238,8 +238,11 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("", ctx.input(|i| i.focused));
-        // The colour scheme follows the account (card 142 slice 3a).
-        if let Some(scheme) = starbase_design::scheme::follow_account() {
+        // The colour scheme follows the account (card 142 slice 3a), never before the one-time
+        // question about this computer's own choices is settled (slice 4).
+        if !starbase_design::settings_ask::hold()
+            && let Some(scheme) = starbase_design::scheme::follow_account()
+        {
             crate::theme::adopt_scheme(scheme);
         }
         let dropped = ctx.input_mut(|i| std::mem::take(&mut i.raw.dropped_files));
@@ -363,6 +366,11 @@ impl eframe::App for WebShell {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // The one-time question (card 142 slice 4): this computer's choices or the account's.
+        if let [keep_account, keep_here] = starbase_design::settings_ask::ui(ui.ctx(), crate::theme::look())[..] {
+            crate::house::target(ui.ctx(), "settings_ask:use_account", keep_account);
+            crate::house::target(ui.ctx(), "settings_ask:keep_here", keep_here);
+        }
         // Card 171 slice 5: the page's pasted HTML goes to the note editor (taken every frame, so it never goes stale).
         if let Some((plain, html)) = starbase_clipboard::take_paste_html() {
             starbase_design::rich_note::edit::paste::offer_html(&plain, html);

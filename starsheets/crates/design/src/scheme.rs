@@ -75,7 +75,7 @@ impl Scheme {
 
 /// The browser key; the old Dark switch's key is read once to carry its choice over.
 pub const KEY: &str = "starbase.scheme";
-const OLD_DARK_KEY: &str = "starbase_drive_dark";
+pub const OLD_DARK_KEY: &str = "starbase_drive_dark";
 
 /// The choice from the two stored words (the new one wins, else the old Dark switch, else Match system).
 pub fn from_stored(new: Option<&str>, old_dark: Option<&str>) -> Scheme {
@@ -85,39 +85,65 @@ pub fn from_stored(new: Option<&str>, old_dark: Option<&str>) -> Scheme {
     })
 }
 
-/// The choice stored in this browser (Match system when none; always so off the browser).
-pub fn load() -> Scheme {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let get = |k: &str| web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(k).ok().flatten());
-        let (new, old) = (get(KEY), get(OLD_DARK_KEY));
-        let scheme = from_stored(new.as_deref(), old.as_deref());
-        if new.is_none() && old.is_some() {
-            save(scheme); // carry the old Dark switch over once
-        }
-        scheme
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = OLD_DARK_KEY;
-        STORED.with(std::cell::Cell::get)
-    }
-}
+/// This browser's key naming whose account the stored colour scheme was taken from (card 142
+/// slice 4, review r1 M1). Set whenever an account's choice is written here; a value without it
+/// is this computer's own (chosen before the settings engine), the only kind the one-time
+/// question may offer or import. Sign-out leaves both keys, so the next person never mistakes
+/// the last person's account choice for this computer's.
+pub const FROM_KEY: &str = "starbase.scheme.from";
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
-    /// Off the browser (tests): this computer's stored choice lives here.
-    static STORED: std::cell::Cell<Scheme> = const { std::cell::Cell::new(Scheme::System) };
+    /// Off the browser (tests): this browser's stored keys live here.
+    static STORED: std::cell::RefCell<std::collections::HashMap<String, String>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-/// Remembers the choice in this browser.
-pub fn save(scheme: Scheme) {
+/// One of this browser's stored keys (`None` = not set or no storage).
+pub fn stored(key: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(key).ok().flatten());
+    #[cfg(not(target_arch = "wasm32"))]
+    STORED.with(|m| m.borrow().get(key).cloned())
+}
+
+pub(crate) fn store(key: &str, v: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = s.set_item(KEY, scheme.word());
+        let _ = s.set_item(key, v);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    STORED.with(|c| c.set(scheme));
+    STORED.with(|m| m.borrow_mut().insert(key.to_string(), v.to_string()));
+}
+
+/// Tests: removes one of the stored keys (as a browser that never had it).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn forget(key: &str) {
+    unstore(key);
+}
+
+/// The choice stored in this browser (Match system when none).
+pub fn load() -> Scheme {
+    let (new, old) = (stored(KEY), stored(OLD_DARK_KEY));
+    let scheme = from_stored(new.as_deref(), old.as_deref());
+    if new.is_none() && old.is_some() {
+        save(scheme); // carry the old Dark switch over once
+    }
+    scheme
+}
+
+/// Remembers the choice in this browser. With "Only on this computer" on, it is also kept as the
+/// signed-in person's own local choice and marked as theirs (review r3 M1).
+pub fn save(scheme: Scheme) {
+    store(KEY, scheme.word());
+    if let Some(p) = person().filter(|p| only_here_for(p)) {
+        store(&here_key(&p), scheme.word());
+        mark_from_account(&p);
+    }
+}
+
+/// Marks the stored choice as taken from `owner`'s account (see [`FROM_KEY`]).
+pub fn mark_from_account(owner: &str) {
+    store(FROM_KEY, if owner.is_empty() { "?" } else { owner });
 }
 
 /// For apps that hold a plain "dark?" flag (Docs, Slides): the flag follows the saved choice and the
@@ -177,31 +203,85 @@ pub fn account_choice(account: Option<&serde_json::Value>, taken: Option<Scheme>
     (taken != Some(s)).then_some(s)
 }
 
-/// This browser's key for "Only on this computer" (`"1"` = on; anything else = off).
+/// This browser's OLD key for "Only on this computer" (slice 3b: `"1"` = on, for whoever was
+/// signed in). Review r3 M1: it was browser-wide, so the next person to sign in saw the last
+/// person's local choice. It is no longer read as a switch: its presence only marks the stored
+/// scheme as left by somebody (never this computer's own, never uploaded, never shown to the next
+/// person). It is left in place, never deleted.
 pub const HERE_KEY: &str = "starbase.scheme.here";
 
+/// The person's own "Only on this computer" key (review r3 M1, lead decision 11 Dec): set = the
+/// switch is on for `owner`, and its value is `owner`'s local colour scheme. Nobody else reads it,
+/// and `owner` gets it back on signing in again.
+pub fn here_key(owner: &str) -> String {
+    format!("{HERE_KEY}.{owner}")
+}
+
 thread_local! {
-    /// Off the browser (tests): the switch lives here.
+    /// The switch for this page while nobody is known to be signed in (never stored, so never
+    /// anyone else's).
     static HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this computer keeps its own colour scheme instead of the account's.
-pub fn only_here() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    return web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|s| s.get_item(HERE_KEY).ok().flatten())
-        .is_some_and(|v| v == "1");
-    #[cfg(not(target_arch = "wasm32"))]
-    HERE.with(std::cell::Cell::get)
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Off the browser (tests): who is signed in.
+    static PERSON: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Turns "Only on this computer" on or off for this browser. Turned off, the next frame takes
-/// the account's choice again.
-pub fn set_only_here(on: bool) {
+/// Tests: `owner` signs in (`None` = signed out).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn sign_in(owner: Option<&str>) {
+    PERSON.with(|p| *p.borrow_mut() = owner.map(str::to_string));
+}
+
+/// Who is signed in on this page (`None` = nobody known yet).
+#[cfg(not(target_arch = "wasm32"))]
+fn person() -> Option<String> {
+    PERSON.with(|p| p.borrow().clone()).filter(|o| !o.is_empty())
+}
+#[cfg(all(target_arch = "wasm32", feature = "settings"))]
+fn person() -> Option<String> {
+    crate::settings_sync::owner()
+}
+#[cfg(all(target_arch = "wasm32", not(feature = "settings")))]
+fn person() -> Option<String> {
+    None
+}
+
+fn unstore(key: &str) {
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-        let _ = if on { s.set_item(HERE_KEY, "1") } else { s.remove_item(HERE_KEY) };
+        let _ = s.remove_item(key);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    STORED.with(|m| m.borrow_mut().remove(key));
+}
+
+/// Whether this computer keeps its own colour scheme instead of the account's, for the person
+/// signed in (review r3 M1: never another person's switch).
+pub fn only_here() -> bool {
+    match person() {
+        Some(p) => only_here_for(&p),
+        None => HERE.with(std::cell::Cell::get),
+    }
+}
+
+/// Whether `owner` turned "Only on this computer" on here.
+pub fn only_here_for(owner: &str) -> bool {
+    !owner.is_empty() && stored(&here_key(owner)).is_some()
+}
+
+/// Turns "Only on this computer" on or off for the person signed in. On: the scheme shown now is
+/// kept as theirs. Turned off, the next frame takes the account's choice again.
+pub fn set_only_here(on: bool) {
+    if let Some(p) = person() {
+        if on {
+            store(&here_key(&p), load().word());
+            mark_from_account(&p);
+        } else {
+            unstore(&here_key(&p));
+        }
     }
     HERE.with(|h| h.set(on));
     #[cfg(feature = "settings")]
@@ -382,6 +462,12 @@ impl SchemeDraft {
     /// The switch moved to `on`. Off: this computer follows the account again; the scheme to
     /// show now is returned (kept in this browser), and nothing of this computer's is sent.
     pub fn switched(&mut self, on: bool, account: Option<&serde_json::Value>) -> Option<Scheme> {
+        self.switched_for(on, account, &crate::settings_sync::owner().unwrap_or_default())
+    }
+
+    /// [`switched`](Self::switched) for `owner`, the person signed in: the account's scheme kept
+    /// here is marked as `owner`'s account's (review r2 M1b), so it is never the next person's.
+    pub fn switched_for(&mut self, on: bool, account: Option<&serde_json::Value>, owner: &str) -> Option<Scheme> {
         self.for_account = None;
         if on {
             return None;
@@ -389,6 +475,7 @@ impl SchemeDraft {
         let s = off_scheme(account);
         TAKEN.with(|t| t.set(Some(s)));
         save(s);
+        mark_from_account(owner);
         Some(s)
     }
 
@@ -402,6 +489,8 @@ impl SchemeDraft {
 thread_local! {
     /// The account choice this page last took (so a local preview is not undone every frame).
     static TAKEN: std::cell::Cell<Option<Scheme>> = const { std::cell::Cell::new(None) };
+    /// The person whose "Only on this computer" choice this page has already shown.
+    static RESTORED: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Call every frame after `settings_sync::tick`: when the account's colour scheme changes (first
@@ -410,11 +499,8 @@ thread_local! {
 /// value into its own cache.
 #[cfg(feature = "settings")]
 pub fn follow_account() -> Option<Scheme> {
-    let s = account_choice(crate::settings_sync::raw("scheme").as_ref(), TAKEN.with(std::cell::Cell::get), only_here())?;
-    TAKEN.with(|t| t.set(Some(s)));
-    if load() != s {
-        save(s);
-    }
+    let owner = crate::settings_sync::owner().unwrap_or_default();
+    let s = follow_with(crate::settings_sync::raw("scheme").as_ref(), &owner)?;
     #[cfg(all(target_arch = "wasm32", feature = "egui"))]
     REFRESH.with(|r| {
         if let Some(f) = r.borrow().as_ref() {
@@ -424,6 +510,62 @@ pub fn follow_account() -> Option<Scheme> {
     Some(s)
 }
 
+/// [`follow_account`]'s work given what the engine holds for `scheme` and whose copy it is: the
+/// account's choice is kept in this browser, marked as `owner`'s account's (review r1 M1). When
+/// `owner`'s account never chose one but this browser holds another account's (person A signed
+/// out, person B signed in), B starts from the default, Match system (James, 11 Dec).
+#[cfg(feature = "settings")]
+pub fn follow_with(account: Option<&serde_json::Value>, owner: &str) -> Option<Scheme> {
+    // Review r3 M1: "Only on this computer" is the person's own. On for `owner`: their local
+    // choice is shown, once per page (a stale tab never fights another tab), and the account's
+    // choice is taken afresh when it goes off or someone else signs in.
+    if only_here_for(owner) {
+        TAKEN.with(|t| t.set(None));
+        if RESTORED.with(|r| r.borrow().as_deref() == Some(owner)) {
+            return None;
+        }
+        RESTORED.with(|r| *r.borrow_mut() = Some(owner.to_string()));
+        let mine = Scheme::parse(stored(&here_key(owner)).as_deref())?;
+        save(mine);
+        mark_from_account(owner);
+        return Some(mine);
+    }
+    RESTORED.with(|r| *r.borrow_mut() = None);
+    // Left by somebody else: marked as another person's, or unmarked under the old browser-wide
+    // switch (slice 3b, review r3 M1: ignored for anyone).
+    let foreign = match stored(FROM_KEY) {
+        Some(f) => f != owner,
+        None => stored(HERE_KEY).is_some(),
+    };
+    if account.is_none() && !owner.is_empty() && foreign {
+        TAKEN.with(|t| t.set(Some(Scheme::System)));
+        save(Scheme::System);
+        mark_from_account(owner);
+        return Some(Scheme::System);
+    }
+    let s = account_choice(account, TAKEN.with(std::cell::Cell::get), false)?;
+    TAKEN.with(|t| t.set(Some(s)));
+    if load() != s {
+        save(s);
+    }
+    mark_from_account(owner);
+    Some(s)
+}
+
+/// Tests: a new page (tab) of the same browser: what the page remembers starts empty, the
+/// browser's stored keys are shared.
+#[cfg(all(test, feature = "settings", not(target_arch = "wasm32")))]
+pub(crate) fn new_page() -> (Option<Scheme>, Option<String>) {
+    (TAKEN.with(|t| t.replace(None)), RESTORED.with(|r| r.borrow_mut().take()))
+}
+
+/// Tests: back to a page left by [`new_page`] (its returned state).
+#[cfg(all(test, feature = "settings", not(target_arch = "wasm32")))]
+pub(crate) fn back_to_page(page: (Option<Scheme>, Option<String>)) {
+    TAKEN.with(|t| t.set(page.0));
+    RESTORED.with(|r| *r.borrow_mut() = page.1);
+}
+
 /// Saves the person's own choice to their account through the settings engine (card 142): used
 /// here at once, sent shortly. `Err` = not saved to the account (nobody known to be signed in
 /// yet); this browser keeps it.
@@ -431,6 +573,8 @@ pub fn follow_account() -> Option<Scheme> {
 pub fn save_to_account(s: Scheme) -> Result<(), String> {
     crate::settings_sync::set("scheme", serde_json::Value::from(s.word()))?;
     TAKEN.with(|t| t.set(Some(s)));
+    // This browser's copy is now the account's, not this computer's own (review r1 M1).
+    mark_from_account(&crate::settings_sync::owner().unwrap_or_default());
     Ok(())
 }
 

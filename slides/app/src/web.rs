@@ -185,7 +185,10 @@ impl eframe::App for WebShell {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
         // The colour scheme follows the account: a change refreshes the shared dark flag.
-        let _ = starbase_design::scheme::follow_account();
+        // Not before the one-time question (asked in Drive) is settled (card 142 slice 4).
+        if !starbase_design::settings_ask::hold() {
+            let _ = starbase_design::scheme::follow_account();
+        }
         if let Some(bridge) = &self.bridge {
             bridge.open_files(&mut self.app);
         }
