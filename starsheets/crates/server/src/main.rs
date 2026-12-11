@@ -141,6 +141,13 @@ struct App {
     oidc: Option<Arc<oidc::Oidc>>,
 }
 
+/// Card 185: an App that goes away takes its Photos service (threads, file watcher) with it.
+impl Drop for App {
+    fn drop(&mut self) {
+        photos::release(&self.store.root);
+    }
+}
+
 type Shared = Arc<App>;
 
 fn env(name: &str, default: &str) -> String {

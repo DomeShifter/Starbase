@@ -475,6 +475,16 @@ pub(crate) fn is_running(root: &Path) -> bool {
     SERVICES.lock().unwrap_or_else(|e| e.into_inner()).contains_key(root)
 }
 
+/// Lets go of `store`'s Photos (card 185): forgets it, stops its threads and closes its file
+/// watcher. Without this the registry kept every service, and its inotify instance, for the life
+/// of the process. Called when the App that owned the store is dropped.
+pub(crate) fn release(root: &Path) {
+    let gone = SERVICES.lock().unwrap_or_else(|e| e.into_inner()).remove(root);
+    if let Some(p) = gone {
+        p.stop();
+    }
+}
+
 /// `store`'s Photos if it already runs (never starts it).
 fn running(store: &Store) -> Option<Arc<Photos>> {
     SERVICES.lock().unwrap_or_else(|e| e.into_inner()).get(&store.root).cloned()
@@ -711,8 +721,7 @@ impl Photos {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Stops the threads (tests; the server just exits).
-    #[cfg(test)]
+    /// Stops the threads and closes the file watcher (its inotify instance).
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
         self.wake.notify_all();
