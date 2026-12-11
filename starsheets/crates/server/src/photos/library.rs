@@ -42,6 +42,9 @@ enum Note {
 pub struct Journal {
     boot: u64,
     ring: Mutex<Ring>,
+    /// Card 312 P2: moves on every write to a table the Look-alikes answer reads (pictures,
+    /// sketches, pairs, "Not duplicates" marks, per-shot marks, settings), read lock-free.
+    looks: AtomicU64,
 }
 
 #[derive(Default)]
@@ -62,7 +65,16 @@ impl Journal {
     pub fn new() -> Arc<Journal> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
-        Arc::new(Journal { boot: t.wrapping_mul(31).wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)), ring: Mutex::default() })
+        Arc::new(Journal {
+            boot: t.wrapping_mul(31).wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed)),
+            ring: Mutex::default(),
+            looks: AtomicU64::new(0),
+        })
+    }
+
+    /// Card 312 P2: the Look-alikes count ([`Journal::looks`]).
+    pub fn looks(&self) -> u64 {
+        self.looks.load(Ordering::SeqCst)
     }
 
     fn ring(&self) -> std::sync::MutexGuard<'_, Ring> {
@@ -115,7 +127,12 @@ impl Journal {
     pub(super) fn hook(self: &Arc<Self>) -> impl FnMut(Action, &str, &str, i64) + Send + 'static {
         let j = self.clone();
         move |_, _, table, rowid| match table {
-            "photos" => j.note(Note::Photo(rowid)),
+            _ if table == "photos" || table == "settings" || table.starts_with("lookalike_") => {
+                j.looks.fetch_add(1, Ordering::SeqCst);
+                if table == "photos" {
+                    j.note(Note::Photo(rowid));
+                }
+            }
             "ai_tags" | "ai_tags_removed" => j.note(Note::Tags),
             _ => {}
         }

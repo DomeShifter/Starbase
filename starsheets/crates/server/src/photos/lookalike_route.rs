@@ -415,25 +415,26 @@ struct Unit {
 }
 
 async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>) -> Response<Body> {
-    let offset = super::routes::page_of(q);
+    super::lookalike_cache::serve(app, me, super::routes::page_of(q)).await
+}
+
+/// The whole Look-alikes answer for `me`, every group (card 312 P2: lookalike_cache.rs keeps it
+/// and pages it). `None`: the server failed (500).
+pub(super) async fn build(app: &Shared, me: Option<auth::User>) -> Option<super::lookalike_cache::Built> {
     let me2 = me.clone();
     // The whole library (card 218): the open folder no longer limits it.
-    let Some((lib, albums)) = blocking(app, move |a| {
+    let (lib, albums) = blocking(app, move |a| {
         super::give_mount_ids(&a.store);
         let acc = sharing::Access::new(&a.store, a.auth, me2.as_ref());
         let who = me2.as_ref().map(|u| u.username.clone()).unwrap_or_default();
         let albums: HashSet<String> = super::albums::load_for(a, &who).iter().flat_map(super::albums::files_of).collect();
         (super::routes::library(a, &acc), albums)
     })
-    .await
-    else {
-        return error(500, "server error");
-    };
+    .await?;
     let (ids, bin) = (&lib.ids, &lib.bin);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
     let snap_owner = super::lookalike_keep::owner(&app.store.root, &user);
-    super::lookalike_cache::note_compute(&snap_owner);
     let store = app.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>);
@@ -453,13 +454,13 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     })
     .await
     .flatten();
-    let Some((rows, pairs, gone, (hashed, waiting), ai, marks)) = got else { return error(503, super::NOT_SET_UP) };
+    let (rows, pairs, gone, (hashed, waiting), ai, marks) = got?;
     // Each final pair by its two thumbnails, for the tick: only a pair "saved" again DIRECTLY
     // with the best copy proves a copy may be ticked, never a link through a third picture
     // (card 319 review round 2: Keep re-checks the same way, so the page never ticks what Keep refuses).
     let direct: HashMap<(String, String), (String, i64)> = pairs.iter().map(|(a, b, r, c, _)| (sorted(a, b), (r.clone(), *c))).collect();
     if !lib.has_root && !rows.iter().any(|r| ids.contains_key(&r.path)) {
-        return send_json(&json!({ "enabled": false, "groups": [], "hidden": [], "total": 0, "offset": offset }), 200);
+        return Some(super::lookalike_cache::Built::new(&json!({ "enabled": false, "hidden": [], "total": 0 }), &[]));
     }
     let stars_on = stars_of(app, me.as_ref()).await;
 
@@ -865,17 +866,14 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     super::lookalike_keep::remember(&snap_owner, snaps.take());
     let free: u64 = groups.iter().filter_map(|g| g["free"].as_u64()).sum();
     let total = groups.len();
-    let groups: Vec<Value> = groups.into_iter().skip(offset).take(super::routes::PAGE).collect();
     // "Still checking X of Y" counts only pictures I may see: nothing about anyone else's.
     let mine: HashSet<&str> = units.iter().flat_map(|u| u.thumbs.iter().map(String::as_str)).collect();
     let done = mine.iter().filter(|t| hashed.contains(**t)).count();
     let waiting = waiting.iter().filter(|(a, b)| mine.contains(a.as_str()) && mine.contains(b.as_str())).count();
-    send_json(
-        &json!({
-            "enabled": true, "ai_tags": if ai { "on" } else { "off" },
-            "checking": { "done": done, "total": mine.len(), "waiting": waiting },
-            "free": free, "total": total, "offset": offset, "groups": groups, "hidden": hidden, "rule": bc::rule_json(),
-        }),
-        200,
-    )
+    let head = json!({
+        "enabled": true, "ai_tags": if ai { "on" } else { "off" },
+        "checking": { "done": done, "total": mine.len(), "waiting": waiting },
+        "free": free, "total": total, "hidden": hidden, "rule": bc::rule_json(),
+    });
+    Some(super::lookalike_cache::Built::new(&head, &groups))
 }
