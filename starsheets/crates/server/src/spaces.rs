@@ -257,15 +257,31 @@ pub(crate) fn try_prefs(store: &Store, username: &str) -> io::Result<Map<String,
 /// [`try_prefs`], and also an error when the file reads back empty (a save never leaves it so) or
 /// is not a JSON object, after one more try. Never an empty map for a file that has content.
 pub(crate) fn try_prefs_strict(store: &Store, username: &str) -> io::Result<Map<String, Value>> {
-    let read_only = prefs_path(store, username);
-    let (mut p, mut bytes) = store.try_load_json_with_bytes(&read_only)?;
-    if empty_read(&read_only, &bytes) || damaged(&bytes) {
-        (p, bytes) = store.try_load_json_with_bytes(&read_only)?;
+    try_json_strict(store, &prefs_path(store, username))
+}
+
+/// Any map file read as [`try_prefs_strict`] reads the person's map (card 177 tri-state): Ok(map),
+/// Ok(empty) only when the file is missing, Err for a read error, an empty read or damage.
+pub(crate) fn try_json_strict(store: &Store, read_only: &std::path::Path) -> io::Result<Map<String, Value>> {
+    let (mut p, mut bytes) = store.try_load_json_with_bytes(read_only)?;
+    if empty_read(read_only, &bytes) || damaged(&bytes) {
+        (p, bytes) = store.try_load_json_with_bytes(read_only)?;
     }
-    if empty_read(&read_only, &bytes) || damaged(&bytes) {
+    if empty_read(read_only, &bytes) || damaged(&bytes) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "the settings file is empty or damaged"));
     }
     Ok(p)
+}
+
+/// [`starred`] for a check that must not guess (card 319 v3 S4, review r885 M1): a read error is
+/// Err, never "no stars".
+pub(crate) fn try_starred(store: &Store, user: &User) -> io::Result<Vec<String>> {
+    let p = try_prefs_strict(store, &user.username)?;
+    match p.get("starred") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(a)) => Ok(a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()),
+        Some(_) => Err(io::Error::new(io::ErrorKind::InvalidData, "the starred list is damaged")),
+    }
 }
 
 /// An existing file read as 0 bytes: a save never leaves it so, so the READ went wrong.

@@ -1052,6 +1052,8 @@ fn keep_checked(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect
 /// Card 319 v3 S4 (until S5b moves them): a v3 Keep whose binned copy carries a star, an album,
 /// a rating, people tags or a date, place or camera that its kept copy lacks is refused whole.
 pub const NOT_READY: &str = "Some copies have details, tags, stars or albums that can't be moved to the kept copy yet. Nothing was binned.";
+/// Review r885 M1: the person's stars or albums couldn't be read, so nothing is binned.
+pub const NOT_READ: &str = "Couldn't check your stars and albums just now, so nothing was binned. Try again.";
 
 /// What one file has recorded: date/place/camera (index), people names and rating (its marks).
 /// None: it couldn't be read (the caller fails closed).
@@ -1086,7 +1088,11 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
     let user = lk::owner(&a.store.root, &who);
     let lock = lk::keep_lock(&user);
     let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let protect = super::dups_keep::Protect::load(a, me);
+    // Review r885 M1 (card 177 tri-state): stars and albums from the strict readers; a list that
+    // can't be read refuses the whole Keep, never reads as "none" (which would bin a starred copy).
+    let Ok(protect) = super::dups_keep::Protect::try_load(a, me) else {
+        return Err(error(409, NOT_READ));
+    };
     let svc = service(&a.store);
     let db = |f: &dyn Fn(&super::index::Index) -> Option<Value>| svc.as_ref().and_then(|s| s.with_db(|ix| f(ix)));
     let now = |p: &str| -> Option<(u64, i64)> {
@@ -1151,7 +1157,10 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         };
         match held {
             Some(why) => skipped.push(json!({"id": f.id, "why": why})),
-            None => ids.push((f.clone(), super::dups_keep::keep_reason(&o) == Some(super::dups_keep::RATED))),
+            // Review r885 M2: the sidecar's own rating, asked directly (keep_reason answers
+            // EDITED first and so hid a rating on an edited copy). keep_reason already held an
+            // unreadable sidecar; the file's embedded rating is checked below (has_of).
+            None => ids.push((f.clone(), o.bytes().is_some_and(super::dups_keep::rated))),
         }
     }
     let left = super::dups_keep::left_say(&skipped);
