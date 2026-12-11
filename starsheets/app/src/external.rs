@@ -287,4 +287,32 @@ mod tests {
             assert_eq!(verdict(), Some(Verdict::Allowed), "the click allowed at width {width}");
         }
     }
+
+    /// Card 142 fix (prod check of card 325, 11 Dec): the one-time settings question, waiting for
+    /// an answer while a spreadsheet is open, never covers the bar: a real pointer click on Allow
+    /// allows. The shell draws the question first and passes "free" = the Drive home is showing.
+    #[test]
+    fn the_settings_question_never_blocks_the_allow_button() {
+        use egui_kittest::kittest::Queryable;
+        use starbase_design::settings_ask::{Diff, show};
+        reset();
+        let ctx = egui::Context::default();
+        note_doc(11, None, true, &ctx);
+        assert!(hold("https://x.example/p.png"));
+        let d = vec![Diff { name: "scheme", label: "Colour scheme", here: serde_json::json!("dark"), account: serde_json::json!("light") }];
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1280.0, 600.0)).with_accessibility_check(false).build_ui(move |ui| {
+            let ctx = ui.ctx().clone();
+            let _ = show(&ctx, theme::look(), &d, false); // a spreadsheet is open: not the Drive home
+            bar(ui);
+        });
+        h.run_steps(3);
+        let at = h.get_by_label("Allow").rect().center();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(2);
+        assert_eq!(verdict(), Some(Verdict::Allowed), "a real click on Allow allowed");
+        assert!(h.query_by_label("Which settings do you want to use?").is_none(), "the question waits while a file is open");
+    }
 }
