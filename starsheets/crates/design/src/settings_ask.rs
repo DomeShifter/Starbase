@@ -1,0 +1,354 @@
+//! The one-time question (card 142 slice 4, mockup v1 screen 4): the first time a person signs in
+//! on a computer whose own choices (kept in this browser from before the settings engine) differ
+//! from their account's, they are asked once which to use. A value an account wrote here (marked
+//! with whose account it was) is never this computer's choice, for anyone (review r1 M1).
+//!
+//! James's rules (card 142): "Keep the ones here" makes this computer's choices the account's;
+//! "Use my account's" replaces this computer's choices; nothing is asked when nothing differs.
+//! A person whose account has NO saved choices starts from the defaults (James, 11 Dec): what this
+//! browser holds is never copied into their account and they are not asked, so person B signing
+//! in after person A never gets A's choices. Asked once per person per computer (the answer is
+//! remembered in this browser, keyed by the person).
+//!
+//! [`plan`] and [`apply`] are plain data over the settings engine's [`Local`] copy, so they are
+//! tested natively; the browser glue below only reads and writes this computer's own keys.
+//! Anything not known for certain (nobody signed in, the server not read yet) waits: nothing is
+//! decided, nothing is written, and the account's choices are not taken over this computer's.
+
+use crate::settings_sync::Local;
+use serde_json::{Map, Value};
+
+/// One choice this computer may hold on its own, as the question's table shows it.
+pub struct Row {
+    /// The setting's name in the engine.
+    pub name: &'static str,
+    /// The table's first column.
+    pub label: &'static str,
+    /// The value in use when nothing is chosen (also what a reset on the account means).
+    pub default: fn() -> Value,
+    /// The value in plain words for the table.
+    pub words: fn(&Value) -> String,
+}
+
+fn scheme_words(v: &Value) -> String {
+    crate::scheme::Scheme::parse(v.as_str()).unwrap_or_default().label().to_string()
+}
+
+/// The choices that follow the account so far (slice 5 adds Drive view and compact menus here).
+pub const ROWS: &[Row] = &[Row { name: "scheme", label: "Colour scheme", default: || Value::from("system"), words: scheme_words }];
+
+/// The browser key that remembers `who` has been asked (or had nothing to be asked) here.
+pub fn asked_key(who: &str) -> String {
+    format!("starbase.settings.asked.{who}")
+}
+
+/// One row of the table: this computer's value and the account's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diff {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub here: Value,
+    pub account: Value,
+}
+
+impl Diff {
+    pub fn here_words(&self) -> String {
+        row(self.name).map_or_else(String::new, |r| (r.words)(&self.here))
+    }
+    pub fn account_words(&self) -> String {
+        row(self.name).map_or_else(String::new, |r| (r.words)(&self.account))
+    }
+}
+
+fn row(name: &str) -> Option<&'static Row> {
+    ROWS.iter().find(|r| r.name == name)
+}
+
+/// What to do for the person this copy belongs to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Step {
+    /// Not known yet (nobody signed in, or the server has not answered a read): decide nothing.
+    Wait,
+    /// Nothing to ask (already asked here, nothing kept here, or nothing differs).
+    Settled,
+    /// The account has no saved choices: this computer's are ignored (nothing copied, nothing
+    /// asked) and this browser starts from the defaults (`{name: default}` to write here).
+    Defaults(Map<String, Value>),
+    /// Ask which to use.
+    Ask(Vec<Diff>),
+}
+
+/// The answer to the question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    /// "Keep the ones here": this computer's choices become the account's.
+    KeepHere,
+    /// "Use my account's": this computer takes the account's choices.
+    UseAccount,
+}
+
+/// Decides for `l`'s owner, given whether they were already asked on this computer and this
+/// computer's own values (`{name: value}`, only names in [`ROWS`]; a value that is not a valid
+/// setting is ignored).
+pub fn plan(l: &Local, asked: bool, here: &Map<String, Value>) -> Step {
+    if l.owner().is_empty() || !l.is_fresh() {
+        return Step::Wait;
+    }
+    if asked {
+        return Step::Settled;
+    }
+    let here: Map<String, Value> = here
+        .iter()
+        .filter(|(n, v)| row(n).is_some() && !v.is_null() && crate::settings::check(n, v).is_ok())
+        .map(|(n, v)| (n.clone(), v.clone()))
+        .collect();
+    if here.is_empty() {
+        return Step::Settled;
+    }
+    // No saved choice of any kind on the account (a reset counts as a choice: it is dated).
+    // James (11 Dec): they may be someone else's, so start from the defaults instead.
+    if crate::settings::NAMES.iter().all(|(n, _)| l.raw(n).is_none()) {
+        return Step::Defaults(here.keys().filter_map(|n| row(n)).map(|r| (r.name.to_string(), (r.default)())).collect());
+    }
+    let diffs: Vec<Diff> = ROWS
+        .iter()
+        .filter_map(|r| {
+            let h = here.get(r.name)?;
+            let a = l.get(r.name).unwrap_or_else(r.default);
+            (*h != a).then(|| Diff { name: r.name, label: r.label, here: h.clone(), account: a })
+        })
+        .collect();
+    if diffs.is_empty() { Step::Settled } else { Step::Ask(diffs) }
+}
+
+/// This computer's own colour scheme for the question, from this browser's stored words: the
+/// new key, the old Dark switch's, whose account the stored one came from ([`scheme::FROM_KEY`])
+/// and "Only on this computer". `None` (left out of the question) when the switch is on (kept
+/// here on purpose), when the stored value came from any account (review r1 M1: after a sign-out
+/// it is the last person's account choice, never this computer's; for its owner it equals the
+/// account anyway), when nothing was chosen here, and when the stored words are not a choice
+/// (review r1 S1: junk is ignored, never turned into Match system). An old Dark switch left off
+/// (`"0"`) is the default, so there is nothing to carry.
+///
+/// [`scheme::FROM_KEY`]: crate::scheme::FROM_KEY
+pub fn scheme_here(new: Option<&str>, old_dark: Option<&str>, from: Option<&str>, only_here: bool) -> Option<crate::scheme::Scheme> {
+    if only_here || from.is_some() {
+        return None;
+    }
+    match new {
+        Some(_) => crate::scheme::Scheme::parse(new),
+        None => (old_dark == Some("1")).then_some(crate::scheme::Scheme::Dark),
+    }
+}
+
+/// This computer's own values (`{name: value}`) as stored in this browser now (see [`scheme_here`]).
+pub fn here() -> Map<String, Value> {
+    use crate::scheme;
+    let mut m = Map::new();
+    let (new, old, from) = (scheme::stored(scheme::KEY), scheme::stored(scheme::OLD_DARK_KEY), scheme::stored(scheme::FROM_KEY));
+    // Review r3 M1: a scheme left under the old browser-wide switch (slice 3b) is nobody's own:
+    // never offered, never uploaded (it stays stored, unused).
+    let kept = scheme::only_here() || scheme::stored(scheme::HERE_KEY).is_some();
+    if let Some(s) = scheme_here(new.as_deref(), old.as_deref(), from.as_deref(), kept) {
+        m.insert("scheme".into(), Value::from(s.word()));
+    }
+    m
+}
+
+/// Carries out `answer` for `owner` (the person who was asked). KeepHere: each value here is
+/// chosen on the account (sent like any other change). UseAccount: returns the account's values
+/// for this computer to write into its own keys; nothing is sent. `Err` (nothing changed) when the
+/// copy is no longer `owner`'s, or a value would be refused.
+pub fn apply(l: &mut Local, owner: &str, answer: Answer, diffs: &[Diff], now: u64) -> Result<Map<String, Value>, String> {
+    if owner.is_empty() || l.owner() != owner {
+        return Err("Someone else is signed in now, so nothing was changed.".into());
+    }
+    match answer {
+        Answer::KeepHere => {
+            for d in diffs {
+                crate::settings::check(d.name, &d.here)?;
+            }
+            for d in diffs {
+                l.set(d.name, d.here.clone(), now)?;
+            }
+            Ok(Map::new())
+        }
+        Answer::UseAccount => Ok(diffs.iter().map(|d| (d.name.to_string(), d.account.clone())).collect()),
+    }
+}
+
+/// The question itself (mockup v1 screen 4), from house parts. Returns the answer when a button
+/// was clicked and where "Use my account's" and "Keep the ones here" are (test hooks).
+#[cfg(feature = "egui")]
+pub fn dialog(ctx: &egui::Context, look: &crate::ui::Look, diffs: &[Diff]) -> (Option<Answer>, Vec<egui::Rect>) {
+    use egui::RichText;
+    let rows: Vec<[String; 3]> = diffs.iter().map(|d| [d.label.to_string(), d.here_words(), d.account_words()]).collect();
+    let (picked, rects) = crate::ui::question_dialog_with(
+        ctx,
+        look,
+        "settings_ask",
+        "Which settings do you want to use?",
+        "This computer has its own settings, and your account has different ones.",
+        "Use my account's",
+        "Keep the ones here",
+        |ui| {
+            ui.add_space(crate::current::space::M);
+            egui::Grid::new("settings_ask_table").num_columns(3).spacing([24.0, 6.0]).show(ui, |ui| {
+                for h in ["", "This computer", "Your account"] {
+                    ui.label(RichText::new(h).size(crate::current::text::BODY).strong().color(look.dim));
+                }
+                ui.end_row();
+                for r in &rows {
+                    for c in r {
+                        ui.label(RichText::new(c).size(crate::current::text::BODY).color(look.text));
+                    }
+                    ui.end_row();
+                }
+            });
+            ui.add_space(crate::current::space::M);
+            ui.label(
+                RichText::new("Keep the ones here makes this computer's choices your account's too, so every computer you sign in to looks the same. Use my account's replaces this computer's choices with your account's.")
+                    .size(crate::current::text::BODY)
+                    .color(look.dim),
+            );
+            ui.add_space(crate::current::space::S);
+            ui.label(RichText::new("You are only asked this once.").size(crate::current::text::NOTE).color(look.dim));
+        },
+    );
+    let answer = match picked {
+        Some(0) => Some(Answer::UseAccount),
+        Some(1) => Some(Answer::KeepHere),
+        _ => None,
+    };
+    (answer, rects)
+}
+
+/// Call every frame right after `settings_sync::tick`. True = hold: do not take the account's
+/// choices over this computer's yet (not known yet, or the question is waiting for an answer).
+pub fn hold() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web::hold();
+    #[cfg(not(target_arch = "wasm32"))]
+    false
+}
+
+/// Draws the question when one is waiting (Drive/Sheets); returns the buttons' places
+/// (`[Use my account's, Keep the ones here]`) for test hooks, empty when nothing is asked.
+#[cfg(feature = "egui")]
+pub fn ui(ctx: &egui::Context, look: &crate::ui::Look) -> Vec<egui::Rect> {
+    #[cfg(target_arch = "wasm32")]
+    return web::ui(ctx, look);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (ctx, look);
+        Vec::new()
+    }
+}
+
+/// Test hook support: `{"asking": [names], "settled": owner}`.
+pub fn test_state() -> Value {
+    #[cfg(target_arch = "wasm32")]
+    return web::state();
+    #[cfg(not(target_arch = "wasm32"))]
+    Value::Null
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use super::{Answer, Diff, Step, apply, asked_key, here, plan};
+    use crate::scheme::{self, Scheme};
+    use crate::settings_sync;
+    use serde_json::{Map, Value, json};
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The person everything is settled for on this page.
+        static SETTLED: RefCell<String> = const { RefCell::new(String::new()) };
+        /// The question waiting for an answer: whose, and its rows.
+        static ASK: RefCell<Option<(String, Vec<Diff>)>> = const { RefCell::new(None) };
+    }
+
+    fn storage() -> Option<web_sys::Storage> {
+        web_sys::window()?.local_storage().ok().flatten()
+    }
+
+    fn write_here(values: &Map<String, Value>, owner: &str) {
+        if let Some(v) = values.get("scheme") {
+            scheme::save(Scheme::parse(v.as_str()).unwrap_or_default());
+            scheme::mark_from_account(owner);
+        }
+    }
+
+    fn settle(owner: &str) {
+        if let Some(s) = storage() {
+            let _ = s.set_item(&asked_key(owner), "1");
+        }
+        SETTLED.with(|x| *x.borrow_mut() = owner.to_string());
+        ASK.with(|a| *a.borrow_mut() = None);
+    }
+
+    pub fn hold() -> bool {
+        let Some(owner) = settings_sync::owner() else { return true };
+        if SETTLED.with(|x| *x.borrow() == owner) {
+            return false;
+        }
+        if ASK.with(|a| a.borrow().as_ref().is_some_and(|(o, _)| *o == owner)) {
+            return true;
+        }
+        let asked = storage().and_then(|s| s.get_item(&asked_key(&owner)).ok().flatten()).is_some();
+        let here = here();
+        match settings_sync::with_local(|l| plan(l, asked, &here)).unwrap_or(Step::Wait) {
+            Step::Wait => true,
+            Step::Settled => {
+                settle(&owner);
+                false
+            }
+            Step::Defaults(m) => {
+                // Nothing is sent: this browser alone goes back to the defaults, marked as this
+                // person's account's (an empty account means the defaults).
+                write_here(&m, &owner);
+                settle(&owner);
+                false
+            }
+            Step::Ask(d) => {
+                ASK.with(|a| *a.borrow_mut() = Some((owner, d)));
+                true
+            }
+        }
+    }
+
+    pub fn ui(ctx: &egui::Context, look: &crate::ui::Look) -> Vec<egui::Rect> {
+        let Some((owner, diffs)) = ASK.with(|a| a.borrow().clone()) else { return Vec::new() };
+        // Only ever the signed-in person's own question.
+        if settings_sync::owner().as_deref() != Some(owner.as_str()) {
+            ASK.with(|a| *a.borrow_mut() = None);
+            return Vec::new();
+        }
+        let (answer, rects) = super::dialog(ctx, look, &diffs);
+        if let Some(answer) = answer {
+            let now = js_sys::Date::now() as u64;
+            match settings_sync::with_local(|l| apply(l, &owner, answer, &diffs, now)) {
+                Some(Ok(to_here)) => {
+                    write_here(&to_here, &owner);
+                    settings_sync::keep_now();
+                    settle(&owner);
+                    if answer == Answer::KeepHere {
+                        log::info!("settings: kept this computer's choices for the account");
+                    }
+                }
+                // Not this person's copy any more: ask nothing, change nothing, decide again.
+                _ => ASK.with(|a| *a.borrow_mut() = None),
+            }
+        }
+        rects
+    }
+
+    pub fn state() -> Value {
+        let asking: Vec<&str> = ASK.with(|a| a.borrow().as_ref().map(|(_, d)| d.iter().map(|d| d.name).collect()).unwrap_or_default());
+        json!({ "asking": asking, "settled": SETTLED.with(|x| x.borrow().clone()) })
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_ask_tests.rs"]
+mod tests;

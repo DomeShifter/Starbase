@@ -82,6 +82,11 @@ impl Local {
         &self.owner
     }
 
+    /// The server has answered a read in this page's life (card 142 slice 4 waits for it).
+    pub fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
     /// The value in use for `name`: a pending choice, else the server's; `None` = the default.
     pub fn get(&self, name: &str) -> Option<Value> {
         let e = self.pending.get(name).or_else(|| self.known.get(name)).and_then(Entry::read)?;
@@ -280,6 +285,23 @@ pub fn raw(name: &str) -> Option<Value> {
     }
 }
 
+/// Runs `f` on the copy of the person signed in here (`None` = no copy yet, or off the browser).
+pub fn with_local<R>(f: impl FnOnce(&mut Local) -> R) -> Option<R> {
+    #[cfg(target_arch = "wasm32")]
+    return web::with(f);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = f;
+        None
+    }
+}
+
+/// Keeps the copy in this browser now (after a change made through [`with_local`]).
+pub fn keep_now() {
+    #[cfg(target_arch = "wasm32")]
+    web::keep();
+}
+
 /// Who this browser's copy belongs to (`None` = nobody known yet).
 pub fn owner() -> Option<String> {
     #[cfg(target_arch = "wasm32")]
@@ -352,6 +374,7 @@ pub fn test_state(snapshot: &mut Value) {
         });
         if let Some(o) = snapshot.as_object_mut() {
             o.insert("settings".into(), s.unwrap_or(Value::Null));
+            o.insert("settings_ask".into(), crate::settings_ask::test_state());
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -412,7 +435,7 @@ mod web {
     }
 
     /// Keeps the copy in the browser, never one stamped for someone but the known person.
-    fn keep() {
+    pub fn keep() {
         if !check_owner() {
             return;
         }
