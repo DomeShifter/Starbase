@@ -510,8 +510,8 @@ impl PhotoMode {
             painter.galley(at.min, galley, theme::text_dim());
         }
         let ui = &mut ui.new_child(left(link_row));
-        let r = ui.add(house::link("Make this the best copy")).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Make this the best copy: {whose}")));
+        let r = ui.add(house::link(super::lookalikes::BEST_LINK)).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {whose}", super::lookalikes::BEST_LINK)));
         house::target(&ctx, &format!("{pre}:best:{gi}:{pi}"), r.rect);
         if r.clicked() {
             act = Some(Act::Best(gi, pi));

@@ -13,6 +13,9 @@ use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
+/// The link on every non-best tile (the browser check reads it from the test state).
+pub(in crate::home) const BEST_LINK: &str = "Make this the best copy";
+
 /// One picture in a look-alike group.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct LPic {
@@ -580,7 +583,7 @@ impl Looks {
                 "tally": g.tally(), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
                     "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len(),
-                    "verdict": verdict(p).map(|v| v.1), "stays": stays_line(p), "tickable": binnable(p),
+                    "verdict": verdict(p).map(|v| v.1), "best_link": (!p.best).then_some(BEST_LINK), "stays": stays_line(p), "tickable": binnable(p),
                     "pill": starbase_design::ui::photo_stack::pill_text(if rich { p.files_total } else { 1 })})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
