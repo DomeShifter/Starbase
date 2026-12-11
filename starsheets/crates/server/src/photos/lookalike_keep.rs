@@ -9,6 +9,8 @@ use axum::http::Response;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use starbase_design::lookalike_rule as rule;
+
 use crate::send_json;
 
 /// One file of a group as the page showed it.
@@ -91,8 +93,8 @@ fn changed() -> Response<Body> {
 /// Keep-time check (spec §4). `None`: the body has no `lookalike` stamp (the old app). Else the
 /// `others` that may go and the ones dropped (`skipped`), or a 409 that bins nothing. `now(path)`
 /// = the file's current (size, mtime_ns) from the index.
-/// The app draws its tick boxes from the same rule: change `lookalikes::binnable` (app,
-/// home/photos/lookalikes.rs) together with the branches below; its table test lists the cases.
+/// Which copy may go is `starbase_design::lookalike_rule::may_bin`, the one rule the app's tick
+/// boxes (`lookalikes::binnable`) also ask, so the two cannot drift (card 319).
 pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64)>) -> Option<Verified> {
     let l = v.get("lookalike")?;
     let (Some(key), Some(st)) = (l["key"].as_str(), l["stamp"].as_str()) else { return Some(Err(changed())) };
@@ -107,12 +109,13 @@ pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64
     let (mut ok, mut skipped) = (Vec::new(), Vec::new());
     for id in v["others"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|id| *id != keep) {
         let Some(f) = by_id.get(id) else { return Some(Err(changed())) };
-        if f.moment && !chosen.contains(id) {
-            skipped.push(json!({"id": id, "why": super::lookalike_route::MOMENT_STAYS}));
-        } else if f.bucket == "stay" || (f.bucket == "keep" && !new_best && !f.moment) {
-            skipped.push(json!({"id": id, "why": f.why.clone().unwrap_or_else(|| "Left: kept by the page's choice".into())}));
-        } else {
-            ok.push(id.to_string());
+        let copy = rule::Copy { bucket: f.bucket, moment: f.moment, chosen: chosen.contains(id), new_best };
+        match rule::may_bin(copy) {
+            Ok(()) => ok.push(id.to_string()),
+            Err(rule::Left::Moment) => skipped.push(json!({"id": id, "why": super::lookalike_route::MOMENT_STAYS})),
+            Err(rule::Left::Stay | rule::Left::KeptByPage) => {
+                skipped.push(json!({"id": id, "why": f.why.clone().unwrap_or_else(|| "Left: kept by the page's choice".into())}))
+            }
         }
     }
     // Every file that is kept or binned must still be the one the page showed.
