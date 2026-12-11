@@ -176,7 +176,7 @@ def run(s, b, tag):
     s.shot(f"c319s2bb2-{b}-all")
     for _ in range(40):  # the card is taller now and the page has scrolled: wheel back up until the Keep button is on screen
         y = (tg(s).get(f"look:keep:{gi}") or [0, -999])[1]
-        if 80 < y < 800:
+        if 290 < y < 800:  # the scroll area starts near y=275; a target above that is clipped
             break
         s.pg.mouse.move(400.0, 450.0); s.pg.mouse.wheel(0, -300); time.sleep(0.5)
     s.click_text(f"look:keep:{gi}")
