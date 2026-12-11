@@ -51,6 +51,24 @@ mod tests {
         assert_eq!(line(VIEWER, false), (SaveState::ViewOnly, "View only: you are a Viewer in Team b303s8c".to_string()));
     }
 
+    /// Card 303: the first read is as an Editor (no reason); after a demotion the next read, wanted
+    /// by `access`, names the drive; after a promotion the reason is gone again.
+    #[test]
+    fn a_demoted_editor_gets_the_reason_and_a_promoted_viewer_loses_it() {
+        let mut w = Watch::default();
+        w.learn(&j(EDITOR), Some(&j(DRIVES)));
+        assert!(!w.access(true), "an Editor needs no re-read");
+        assert_eq!(save_line(true, true, true, false, false, w.reason()).0, SaveState::Saved);
+        assert!(w.access(false), "a demotion asks for a fresh read");
+        w.learn(&j(VIEWER), Some(&j(DRIVES)));
+        assert_eq!(
+            save_line(true, false, true, false, false, w.reason()),
+            (SaveState::ViewOnly, "View only: you are a Viewer in Team b303s8c".to_string())
+        );
+        assert!(!w.access(true), "a promotion needs no re-read");
+        assert_eq!(w.reason(), None, "and clears the reason");
+    }
+
     #[test]
     fn a_drive_editor_and_manager_edit() {
         assert_eq!(line(EDITOR, true), (SaveState::Saved, "Saved".to_string()));
