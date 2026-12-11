@@ -124,10 +124,12 @@ impl Journal {
     }
 
     /// The update hook for the index's connection: notes rows of `photos` and AI tag changes.
+    /// Look-alikes (card 312 P2) also moves on Photos being switched on or off for a folder
+    /// (`folders`, review r895: that write went unseen unless it came through the API).
     pub(super) fn hook(self: &Arc<Self>) -> impl FnMut(Action, &str, &str, i64) + Send + 'static {
         let j = self.clone();
         move |_, _, table, rowid| match table {
-            _ if table == "photos" || table == "settings" || table.starts_with("lookalike_") => {
+            _ if table == "photos" || table == "settings" || table == "folders" || table.starts_with("lookalike_") => {
                 j.looks.fetch_add(1, Ordering::SeqCst);
                 if table == "photos" {
                     j.note(Note::Photo(rowid));
