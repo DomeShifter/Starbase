@@ -1267,7 +1267,7 @@ impl Shell {
         use starbase_savestate::{SaveInfo, SaveKind};
         let local = link.saved_text().contains("this computer");
         let (kind, detail) = match link.saved() {
-            _ if link.view_only() => (SaveKind::ViewOnly, String::new()),
+            _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
             Saved::Offline => (SaveKind::Offline, starbase_design::save::OFFLINE_STATUS.to_string()),

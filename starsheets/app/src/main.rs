@@ -70,6 +70,7 @@ mod label_targets;
 mod linkcard;
 #[cfg(target_arch = "wasm32")]
 mod live;
+mod liveline;
 #[cfg(not(target_arch = "wasm32"))]
 mod localstore;
 mod menuactions;
