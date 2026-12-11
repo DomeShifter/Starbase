@@ -128,6 +128,18 @@ fn reconcile(ids: &mut Index, found: &[String], still: impl Fn(&str) -> bool) ->
     changed
 }
 
+/// How long ids under a folder that suddenly lists empty are held ([`Store::held_missing`]).
+const MISSING_HOLD_SECS: f64 = 7.0 * 24.0 * 3600.0;
+
+/// [`now`], with a test seam to move the clock.
+fn clock() -> f64 {
+    #[cfg(test)]
+    if let Some(t) = tests::CLOCK.with(std::cell::Cell::get) {
+        return t;
+    }
+    now()
+}
+
 pub fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
     rand::fill(&mut buf[..]);
@@ -1122,6 +1134,11 @@ impl Store {
     fn folders_path(&self) -> PathBuf {
         self.meta().join("folders.json")
     }
+    /// "Missing since" times ({"f:<file id>"|"d:<folder id>": secs}) of ids held back because
+    /// a folder above them suddenly lists empty ([`Self::held_missing`]).
+    fn missing_path(&self) -> PathBuf {
+        self.meta().join("missing.json")
+    }
     /// The bin for `space` ("" = the shared one, without spaces).
     fn bin(&self, space: &str) -> PathBuf {
         if self.spaces && !space.is_empty() { self.full(space).join(".bin") } else { self.root.join(".bin") }
@@ -1743,7 +1760,8 @@ impl Store {
     /// "not found" (then it stays too).
     fn reconcile_files(&self, index: &mut Index, files: &[String], complete: bool, why: &str) -> io::Result<bool> {
         let present: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-        let changed = reconcile(index, files, |p| present.contains(p) || (complete && self.surely_gone(p, false)));
+        let held = if complete { self.held_missing(index, &present, 'f')? } else { BTreeSet::new() };
+        let changed = reconcile(index, files, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, false)));
         if changed {
             self.save_index(index)?;
         }
@@ -1755,7 +1773,8 @@ impl Store {
 
     fn reconcile_folders(&self, ids: &mut Index, folders: &[String], complete: bool, why: &str) -> io::Result<bool> {
         let present: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
-        let changed = reconcile(ids, folders, |p| present.contains(p) || (complete && self.surely_gone(p, true)));
+        let held = if complete { self.held_missing(ids, &present, 'd')? } else { BTreeSet::new() };
+        let changed = reconcile(ids, folders, |p| present.contains(p) || (complete && !held.contains(p) && self.surely_gone(p, true)));
         if changed {
             self.save_folders(ids)?;
         }
@@ -1780,18 +1799,20 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
             Err(_) => None,
         };
-        let still = |p: &str, walked: &BTreeSet<&str>, dir: bool| {
+        let still = |p: &str, walked: &BTreeSet<&str>, held: &BTreeSet<String>, dir: bool| {
             let found = walked.contains(p);
-            (found || complete) && now_is(p, dir) == Some(found)
+            (found || (complete && !held.contains(p))) && now_is(p, dir) == Some(found)
         };
-        let mut changed = reconcile(&mut index, files, |p| still(p, &walked, false));
+        let held = if complete { self.held_missing(&index, &walked, 'f')? } else { BTreeSet::new() };
+        let mut changed = reconcile(&mut index, files, |p| still(p, &walked, &held, false));
         if changed {
             self.save_index(&index)?;
         }
         {
             let mut ids = self.load_folders();
             let walked: BTreeSet<&str> = folders.iter().map(String::as_str).collect();
-            let c = reconcile(&mut ids, folders, |p| still(p, &walked, true));
+            let held = if complete { self.held_missing(&ids, &walked, 'd')? } else { BTreeSet::new() };
+            let c = reconcile(&mut ids, folders, |p| still(p, &walked, &held, true));
             if c {
                 self.save_folders(&ids)?;
             }
@@ -1916,6 +1937,59 @@ impl Store {
             Err(e) => e.kind() == io::ErrorKind::NotFound,
             Ok(m) => m.file_type().is_symlink() || (if dir { !m.is_dir() } else { !m.is_file() }) || rel.split('/').any(|s| s.starts_with('.')),
         }
+    }
+
+    /// Lead rule (card 177, data review r2 must 1): a child dataset that is not mounted (or a
+    /// locked one) inside a mounted share lists as an EMPTY folder and every path below it says
+    /// "not found". Ids under a folder that now lists empty are held, not dropped, for
+    /// [`MISSING_HOLD_SECS`] from when they were first seen missing ("missing since", saved in
+    /// `missing.json`); back at the same path within that time, they keep their ids (and so
+    /// stars, shares and links). Held items are not on disk, so no listing, search or Recent
+    /// shows them (all of those check the disk). After the hold, or when the folder still lists
+    /// something or is itself gone, they drop as before. `kind`: 'f' file ids, 'd' folder ids.
+    /// Returns the held paths. Cost: one `lstat` per ancestor + one listing per empty folder,
+    /// only for ids a full walk did not find.
+    fn held_missing(&self, ids: &Index, present: &BTreeSet<&str>, kind: char) -> io::Result<BTreeSet<String>> {
+        let mut since = self.load_json(&self.missing_path());
+        let before = since.clone();
+        let (t, mut empty, mut held) = (clock(), BTreeMap::<String, bool>::new(), BTreeSet::new());
+        since.retain(|k, _| !k.strip_prefix(&format!("{kind}:")).is_some_and(|id| !ids.contains_key(id)));
+        for (id, path) in ids {
+            let key = format!("{kind}:{id}");
+            if present.contains(path.as_str()) || crate::mounts::private_path(path) || !self.under_empty_folder(path, &mut empty) {
+                since.remove(&key);
+                continue;
+            }
+            let at = since.entry(key.clone()).or_insert(json!(t)).as_f64().unwrap_or(t);
+            if t - at < MISSING_HOLD_SECS {
+                held.insert(path.clone());
+            } else {
+                since.remove(&key);
+            }
+        }
+        if since != before {
+            self.save_json_unrelated(&self.missing_path(), &Value::Object(since))?;
+        }
+        Ok(held)
+    }
+
+    /// Whether the nearest folder above `rel` that still exists (below the top) lists nothing
+    /// visible. A missing step in between is fine (the whole subtree vanished with the mount).
+    fn under_empty_folder(&self, rel: &str, cache: &mut BTreeMap<String, bool>) -> bool {
+        let mut here = rel;
+        while let Some((up, _)) = here.rsplit_once('/') {
+            here = up;
+            match self.lstat(up) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
+                    return *cache.entry(up.to_string()).or_insert_with(|| {
+                        fs::read_dir(self.full(up)).is_ok_and(|rd| rd.flatten().all(|e| e.file_name().to_string_lossy().starts_with('.')))
+                    });
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Adds what it could not read to `failed` ("<path>: <error>") instead of skipping it quietly.
@@ -4792,6 +4866,8 @@ mod tests {
         /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
         /// hiccup can serve a folder as empty while its files still stat fine).
         pub(super) static READ_DIR_EMPTY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// The time [`super::clock`] gives in this test thread (None = the real clock).
+        pub(super) static CLOCK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
 
     /// Data review S3 (investigation, fails on main): one folder that can't be read for a moment
@@ -4964,6 +5040,100 @@ mod tests {
         assert_eq!(id_at(&store.synced_folders().unwrap(), "Work/Deep"), Some(deep), "same folder id");
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&away);
+    }
+
+    /// Moves Work's contents away so Work lists EMPTY and everything below it says "not
+    /// found" (a child dataset not mounted, or locked, inside a mounted share). Returns where.
+    fn unmount_work(dir: &Path) -> PathBuf {
+        let away = dir.with_extension("away");
+        fs::create_dir_all(&away).unwrap();
+        fs::rename(dir.join("Work/a.xlsx"), away.join("a.xlsx")).unwrap();
+        fs::rename(dir.join("Work/Deep"), away.join("Deep")).unwrap();
+        away
+    }
+
+    fn remount_work(dir: &Path, away: &Path) {
+        fs::rename(away.join("a.xlsx"), dir.join("Work/a.xlsx")).unwrap();
+        fs::rename(away.join("Deep"), dir.join("Work/Deep")).unwrap();
+    }
+
+    /// Lead rule (data review r2 must 1): a child folder that suddenly lists empty (unmounted
+    /// dataset) keeps the ids under it, hidden from the list and from `path_of`, through every
+    /// walk path (synced_index, GET files, synced_folders, the background walk); when it fills
+    /// again the same ids come back (stars, shares and links are kept by id).
+    #[test]
+    fn an_unmounted_child_folder_keeps_its_ids_hidden_until_it_comes_back() {
+        let (dir, store, files, folders) = walkfail_store();
+        let a = id_at(&files, "Work/a.xlsx").unwrap();
+        let b = id_at(&files, "Work/Deep/b.xlsx").unwrap();
+        let deep = id_at(&folders, "Work/Deep").unwrap();
+        let away = unmount_work(&dir);
+        let (f, d, complete) = store.walk_checked();
+        let ix = store.synced_index().unwrap();
+        let (code, v) = call(&store, "GET", "files");
+        let fo = store.synced_folders().unwrap();
+        store.rewalk_merge(&f, &d, complete).unwrap();
+        let a_at = store.path_of(&a).unwrap();
+        let (saved, saved_folders) = (store.load_index(), store.load_folders());
+        let names: Vec<String> = v["files"].as_array().unwrap().iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect();
+        remount_work(&dir, &away);
+        assert!(complete, "the rest of the share lists fine: a full walk");
+        assert_eq!(code, 200);
+        assert_eq!(ix.get(&a).map(String::as_str), Some("Work/a.xlsx"), "file id under the empty folder is kept");
+        assert_eq!(ix.get(&b).map(String::as_str), Some("Work/Deep/b.xlsx"), "deep file id is kept");
+        assert_eq!(fo.get(&deep).map(String::as_str), Some("Work/Deep"), "folder id under it is kept");
+        assert!(saved.contains_key(&a) && saved.contains_key(&b), "background walk keeps the file ids too");
+        assert!(saved_folders.contains_key(&deep), "background walk keeps the folder id too");
+        assert!(!names.iter().any(|n| n == "a.xlsx" || n == "b.xlsx"), "held files are not listed: {names:?}");
+        assert_eq!(a_at, None, "a held file does not open (it is not on disk)");
+        let after = store.synced_index().unwrap();
+        assert_eq!(id_at(&after, "Work/a.xlsx"), Some(a), "same id once the folder fills again");
+        assert_eq!(id_at(&after, "Work/Deep/b.xlsx"), Some(b), "same deep id once back");
+        assert_eq!(id_at(&store.synced_folders().unwrap(), "Work/Deep"), Some(deep), "same folder id once back");
+        assert!(store.load_json(&store.missing_path()).is_empty(), "missing-since records cleared once back");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&away);
+    }
+
+    /// After 7 days missing, ids under a folder that still lists empty drop as before.
+    #[test]
+    fn ids_missing_for_seven_days_under_an_empty_folder_drop() {
+        let (dir, store, files, folders) = walkfail_store();
+        let a = id_at(&files, "Work/a.xlsx").unwrap();
+        let deep = id_at(&folders, "Work/Deep").unwrap();
+        let away = unmount_work(&dir);
+        let t0 = now();
+        let at = |t: f64| {
+            CLOCK.with(|c| c.set(Some(t)));
+            (store.synced_index().unwrap(), store.synced_folders().unwrap())
+        };
+        let (ix0, _) = at(t0);
+        let (ix6, fo6) = at(t0 + 6.9 * 86400.0);
+        let (ix7, fo7) = at(t0 + 7.0 * 86400.0 + 1.0);
+        CLOCK.with(|c| c.set(None));
+        assert!(ix0.contains_key(&a), "held when first missing");
+        assert!(ix6.contains_key(&a) && fo6.contains_key(&deep), "still held after 6.9 days");
+        assert!(!ix7.contains_key(&a), "file id dropped after 7 days missing");
+        assert!(!fo7.contains_key(&deep), "folder id dropped after 7 days missing");
+        assert!(!store.load_index().contains_key(&a), "drop saved");
+        remount_work(&dir, &away);
+        assert_ne!(id_at(&store.synced_index().unwrap(), "Work/a.xlsx"), Some(a), "back after the hold: a new id");
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&away);
+    }
+
+    /// An ordinary delete outside Starbase, in a folder that still lists other entries, drops
+    /// the id on the next walk as before (no hold).
+    #[test]
+    fn deleting_one_file_in_a_non_empty_folder_still_drops_at_once() {
+        let (dir, store, _, _) = walkfail_store();
+        fs::write(dir.join("Other/d.xlsx"), b"d").unwrap();
+        let c = id_at(&store.synced_index().unwrap(), "Other/c.xlsx").unwrap();
+        fs::remove_file(dir.join("Other/c.xlsx")).unwrap();
+        let after = store.synced_index().unwrap();
+        assert!(!after.contains_key(&c), "ordinary delete drops at once");
+        assert!(store.load_json(&store.missing_path()).is_empty(), "no missing-since record");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// One file whose stat fails (not "not found") during a walk keeps its id; a partial walk
