@@ -181,10 +181,10 @@ async fn v3_moment_photo_only_when_chosen() {
     let id = |n: &str| ids[&format!("ada/M/{n}")].clone();
     let (g, p) = group(&app, "ada", "a.jpg").await;
     assert_eq!(p["m.jpg"]["v3"]["default"], json!("moment"), "{g}");
-    let r = keep(&app, "ada", body(&g, &[&id("b.jpg"), &id("m.jpg")], &[])).await;
-    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    // A moment pair makes both ends separate photos (A and M); B is the version's best.
+    let r = keep(&app, "ada", body(&g, &[&id("m.jpg")], &[])).await;
+    assert_eq!(r.status, 409, "{}", r.json);
     assert!(there(&app, "ada/M/m.jpg"), "an unchosen moment photo was binned");
-    let (g, _) = group(&app, "ada", "a.jpg").await;
     let r = keep(&app, "ada", body(&g, &[&id("m.jpg")], &[&id("m.jpg")])).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![id("m.jpg")]), "{}", r.json);
 }
