@@ -44,12 +44,12 @@ fn the_stamp_covers_the_v3_defaults() {
         reason: reason.into(),
         hard: None,
     };
-    let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3 };
+    let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![] };
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![c("keep", "adds:date")])));
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![])));
 }
 
-async fn app_with(what: &str, users: &[&str], files: &[(&str, (u32, u32))]) -> (Shared, HashMap<String, String>) {
+pub(super) async fn app_with(what: &str, users: &[&str], files: &[(&str, (u32, u32))]) -> (Shared, HashMap<String, String>) {
     let root = tmp(what);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for u in users {
@@ -88,7 +88,7 @@ async fn app_with(what: &str, users: &[&str], files: &[(&str, (u32, u32))]) -> (
     (app, thumbs)
 }
 
-fn settle_marks(app: &Shared) {
+pub(super) fn settle_marks(app: &Shared) {
     if let Some(svc) = service(&app.store) {
         for _ in 0..20 {
             if svc.backfill_marks(1000) == 0 {
@@ -100,7 +100,7 @@ fn settle_marks(app: &Shared) {
 
 /// Records final pairs (as the worker does, at the current check version), over any the worker
 /// wrote itself.
-fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&str, &str, &str)]) {
+pub(super) fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&str, &str, &str)]) {
     service(&app.store).unwrap().with_db(|ix| {
         for (x, y, why) in list {
             let (ta, tb) = (thumbs[*x].clone(), thumbs[*y].clone());
@@ -117,7 +117,7 @@ fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&str, &str, &s
 }
 
 /// The index's date, place and camera of one file (as read from its EXIF or sidecar).
-fn meta(app: &Shared, path: &str, taken: Option<&str>, place: Option<(f64, f64)>, make: Option<&str>) {
+pub(super) fn meta(app: &Shared, path: &str, taken: Option<&str>, place: Option<(f64, f64)>, make: Option<&str>) {
     service(&app.store).unwrap().with_db(|ix| {
         ix.conn()
             .execute(
@@ -129,7 +129,7 @@ fn meta(app: &Shared, path: &str, taken: Option<&str>, place: Option<(f64, f64)>
 }
 
 /// The group holding `name`, as `user` sees it, and each photo by name.
-async fn group(app: &Shared, user: &str, name: &str) -> (serde_json::Value, HashMap<String, serde_json::Value>) {
+pub(super) async fn group(app: &Shared, user: &str, name: &str) -> (serde_json::Value, HashMap<String, serde_json::Value>) {
     let g = get(app, "/api/photos/lookalikes", Some(user), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
     let has = |g: &&serde_json::Value| g["photos"].as_array().into_iter().flatten().any(|p| p["name"] == name);

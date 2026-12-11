@@ -614,6 +614,11 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         // ticked, never in bin_n or free (card 320). The one place that decides it.
         let moment = |u: usize| moment_links.iter().any(|&(a, b)| (a == u || b == u) && inside.contains(&a) && inside.contains(&b));
         let us: Vec<usize> = std::iter::once(best).chain(members.iter().copied()).collect();
+        // Card 319 v3 S4: the "Not duplicates" marks inside this group, for the v3 Keep's re-check.
+        let group_thumbs: HashSet<&str> = us.iter().flat_map(|&u| units[u].thumbs.iter().map(String::as_str)).collect();
+        let mut marks: Vec<(String, String)> =
+            gone.iter().filter(|(a, b)| group_thumbs.contains(a.as_str()) && group_thumbs.contains(b.as_str())).cloned().collect();
+        marks.sort();
         // Facts per version (today's guards), then the ONE ranking and the ONE decision.
         let mut guards = Vec::with_capacity(us.len());
         let mut facts = Vec::with_capacity(us.len());
@@ -815,6 +820,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             versions: facts.iter().map(|f| f.0.clone()).collect(),
             files: snap_files,
             v3: snap_cols,
+            marks,
         };
         let stamp = super::lookalike_keep::stamp(&snap_owner, &snap);
         snaps.borrow_mut().insert(stamp.clone(), snap);
