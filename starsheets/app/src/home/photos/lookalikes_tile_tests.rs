@@ -203,7 +203,11 @@ fn a_burst_photo_has_a_tick_that_starts_off_and_bins_only_when_chosen() {
 /// Bin is the files Keep sends and Stay holds the file that was never mine to bin.
 #[test]
 fn header_counts_follow_the_ticks_when_a_file_stays() {
-    let mut h = page(&reply(one_not_mine));
+    // The server counts that file as Stay (stay_n 1), as its real reply does.
+    let mut h = page(&reply(|g| {
+        one_not_mine(g);
+        g["stay_n"] = 1.into();
+    }));
     h.query_all_by_label_contains("Bin this copy (2 files)").last().unwrap().click(); // small.jpg, the second tile
     h.run_steps(3);
     assert!(h.query_by_label("Bin 2 files").is_some(), "same.jpg: picture + copy only: {:?}", h.state().dups.look.groups[0].tally());
