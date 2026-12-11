@@ -162,7 +162,7 @@ pub(crate) async fn put(
     };
     let who =
         crate::docx_comments::Me { initials: initials(&name), name, date: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(), own, alias };
-    let merged = tokio::task::spawn_blocking(move || crate::docx_comments::merge(&old, &body, &who)).await;
+    let merged = crate::lockstat::spawn_blocking(move || crate::docx_comments::merge(&old, &body, &who)).await;
     drop(turn);
     let merged = match merged {
         Ok(Ok(m)) => m,

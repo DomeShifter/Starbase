@@ -442,13 +442,13 @@ async fn connection(
     // Card 303: a drive file one is not in (the server owner too) joins as a made-up id would.
     let file = {
         let (app, user, asked) = (app.clone(), user.clone(), file.clone());
-        tokio::task::spawn_blocking(move || crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &asked)).await.unwrap_or(file)
+        crate::lockstat::spawn_blocking(move || crate::sharing::seen_id(&app.store, app.auth, user.as_ref(), &asked)).await.unwrap_or(file)
     };
     // Only people the file is shared with get in; viewers can't change it. The role is checked
     // before anything is noted, and the file id (the tab's text) is logged only quoted.
     let role = {
         let (app, user, file) = (app.clone(), user.clone(), file.clone());
-        tokio::task::spawn_blocking(move || {
+        crate::lockstat::spawn_blocking(move || {
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
             let role = live_role(&app, user.as_ref(), &file);
@@ -474,7 +474,7 @@ async fn connection(
     // (a photo, a PDF…) is never read or saved as a spreadsheet.
     let path = {
         let (app, file) = (app.clone(), file.clone());
-        tokio::task::spawn_blocking(move || app.store.path_of(&file).ok().flatten()).await.ok().flatten()
+        crate::lockstat::spawn_blocking(move || app.store.path_of(&file).ok().flatten()).await.ok().flatten()
     };
     let refuse = match path.as_deref() {
         Some(p) if crate::store::is_doc(p) => Some("That's a document: open it in Starbase Docs."),
@@ -514,7 +514,7 @@ async fn connection(
                 // Big messages come compressed, as binary frames (sync::pack).
                 let t = match incoming {
                     Some(Ok(Message::Text(t))) => Ok(t.to_string()),
-                    Some(Ok(Message::Binary(b))) => tokio::task::spawn_blocking(move || sync::unpack(&b)).await.unwrap_or_else(|e| Err(e.to_string())),
+                    Some(Ok(Message::Binary(b))) => crate::lockstat::spawn_blocking(move || sync::unpack(&b)).await.unwrap_or_else(|e| Err(e.to_string())),
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
                     _ => break,
                 };
@@ -528,7 +528,7 @@ async fn connection(
             outgoing = outbox.recv() => match outgoing {
                 Some(t) => {
                     let m = if t.len() >= sync::PACK_FROM {
-                        match tokio::task::spawn_blocking(move || sync::pack(&t).ok_or(t)).await {
+                        match crate::lockstat::spawn_blocking(move || sync::pack(&t).ok_or(t)).await {
                             Ok(Ok(packed)) => Message::Binary(packed.into()),
                             Ok(Err(t)) => Message::Text(t.into()),
                             Err(_) => break,

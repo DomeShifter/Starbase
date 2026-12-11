@@ -141,7 +141,7 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
     };
     let Some(new) = new else {
         let app2 = app.clone();
-        return match tokio::task::spawn_blocking(move || {
+        return match crate::lockstat::spawn_blocking(move || {
             let mut v = reply_get(&first);
             v["ai_tags"] = super::tags_api::for_info(&app2, &first.path);
             v
@@ -178,7 +178,7 @@ async fn save_first(app: &Shared, me: Option<auth::User>, id: String, first: Loo
     }
     let merged = {
         let (bytes, new2) = (first.bytes().map(<[u8]>::to_vec), new.clone());
-        match tokio::task::spawn_blocking(move || sidecar::merge_info(bytes.as_deref(), &new2)).await {
+        match crate::lockstat::spawn_blocking(move || sidecar::merge_info(bytes.as_deref(), &new2)).await {
             Ok(r) => r,
             Err(_) => return error(500, "server error"),
         }
@@ -233,6 +233,6 @@ async fn save_first(app: &Shared, me: Option<auth::User>, id: String, first: Loo
     };
     // The index keeps the sidecar's stat (so it isn't read as a change made elsewhere).
     let app2 = app.clone();
-    let _ = tokio::task::spawn_blocking(move || service(&app2.store).filter(|s| s.covers(&path)).and_then(|s| s.edits_saved(&path, &side))).await;
+    let _ = crate::lockstat::spawn_blocking(move || service(&app2.store).filter(|s| s.covers(&path)).and_then(|s| s.edits_saved(&path, &side))).await;
     send_json(&json!({"etag": etag}), 200)
 }
