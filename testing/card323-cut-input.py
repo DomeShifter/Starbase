@@ -78,6 +78,13 @@ def main():
                 print("INFO Paste target", m, flush=True)
                 if m: p.mouse.click(m[0], m[1]); time.sleep(4)
                 w = where(names["A"]); check(any(str(f).endswith(FOLD) for f in w), "A moved into the folder on the server", w)
+        # Positive control: drag-and-drop move works.
+        p.keyboard.press("Escape"); time.sleep(0.5)
+        src = wait(lambda: targets(p).get(f"item:{names['B']}")); dst = wait(lambda: targets(p).get(f"item:{FOLD}"))
+        if src and dst:
+            p.mouse.move(src[0], src[1]); p.mouse.down(); p.mouse.move(src[0] + 10, src[1] + 10, steps=3)
+            p.mouse.move(dst[0], dst[1], steps=10); time.sleep(0.5); p.mouse.up(); time.sleep(4)
+            w = where(names["B"]); check(any(str(f).endswith(FOLD) for f in w), "control: drag-and-drop moved B into the folder", w)
         s.shot(f"c323-{b}", page=p)
     print("SBK result", "FAIL" if FAILS else "PASS", FAILS, flush=True)
     sys.exit(1 if FAILS else 0)
