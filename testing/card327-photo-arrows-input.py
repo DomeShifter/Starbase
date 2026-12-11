@@ -42,14 +42,18 @@ def tree_click(s, prefix, folder):
     parent's (My files). Either gives the tree its keyboard focus row, as for James."""
     def rows():
         return [t for t in (s.snapshot().get("targets") or {}) if t.startswith(prefix)]
-    want = prefix + folder
-    if want not in rows():
-        parent = prefix + folder.rsplit("/", 1)[0]
-        if parent not in rows():
-            raise U.SetupError(f"no side-menu row {want} or {parent}: have {rows()[:20]}")
+    have = rows()
+    pick = lambda path: next((prefix + k + path for k in ("", "m:") if prefix + k + path in have), None)  # Drive's ids start with m:
+    want = pick(folder)
+    if want is None:
+        parent = pick(folder.rsplit("/", 1)[0])
+        if parent is None:
+            raise U.SetupError(f"no side-menu row for {folder} or its parent: have {have[:20]}")
         s.click_text(parent); time.sleep(3)
-        if want not in rows():
-            print(f"(clicked {parent}; {want} not shown)", flush=True)
+        have = rows()
+        want = pick(folder)
+        if want is None:
+            print(f"(clicked {parent}; the folder's own row is not shown)", flush=True)
             return
     s.click_text(want); time.sleep(3)
     print(f"(clicked {want})", flush=True)
@@ -66,12 +70,14 @@ def step(s, tag, where, wrong):
     after_right = s.snapshot("home.photos.viewer.id")
     s.shot(f"c327-{tag}-{where.replace(' ', '-')}-right")
     if not moved:
+        print(f"FAIL {tag} {where}: Right did not move ({first!r} -> {after_right!r})", flush=True)
         wrong.append(f"{tag} {where}: Right did not move (shown {first!r}, after Right {after_right!r})")
         return
     s.key("Left")
     back = s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == first, secs=8)
     after_left = s.snapshot("home.photos.viewer.id")
     if not back:
+        print(f"FAIL {tag} {where}: Left did not come back", flush=True)
         wrong.append(f"{tag} {where}: Left did not come back ({after_right!r} -> {after_left!r}, wanted {first!r})")
         return
     print(f"PASS {tag} {where}: Right {first} -> {after_right}, Left -> {after_left}", flush=True)
@@ -123,8 +129,6 @@ def main():
     wrong = []
     for b in browsers:
         wrong += run(b)
-    for w in wrong:
-        print("FAIL " + w, flush=True)
     if wrong:
         sys.exit(1)
     print("PASS all", flush=True)
