@@ -437,6 +437,11 @@ impl Link {
         }
     }
 
+    /// No shared drive in local mode, so no reason to give.
+    pub fn view_reason(&self) -> Option<String> {
+        None
+    }
+
     /// Never view-only in local mode (a read-only file fails to save, and says so).
     pub fn view_only(&self) -> bool {
         false

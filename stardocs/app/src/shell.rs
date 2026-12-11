@@ -1267,7 +1267,7 @@ impl Shell {
         use starbase_savestate::{SaveInfo, SaveKind};
         let local = link.saved_text().contains("this computer");
         let (kind, detail) = match link.saved() {
-            _ if link.view_only() => (SaveKind::ViewOnly, String::new()),
+            _ if link.view_only() => (SaveKind::ViewOnly, link.view_reason().unwrap_or_default()),
             Saved::Failed(why) => (SaveKind::Problem, why),
             Saved::Saving => (SaveKind::Saving, String::new()),
             Saved::Offline => (SaveKind::Offline, starbase_design::save::OFFLINE_STATUS.to_string()),
@@ -1304,6 +1304,8 @@ impl Shell {
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
+            // The line the save icon's hover card gives for a read-only file in a shared drive.
+            "viewReason": link.and_then(Link::view_reason),
             "commentOnly": link.is_some_and(Link::comment_only),
             "mode": match Mode::of(app) {
                 _ if link.is_some_and(Link::view_only) => "viewing",

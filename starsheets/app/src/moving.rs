@@ -21,6 +21,14 @@ pub struct Watch {
     asked_at: f64,
     inflight: bool,
     inbox: Rc<RefCell<Option<Option<bool>>>>,
+    /// Card 303 8c: once `api/drives` has answered for a drive's file, the read-only text naming
+    /// the drive. Empty until then: plain "View only".
+    reason: Rc<RefCell<Option<String>>>,
+}
+
+/// The id of the drive a file is in, from its sharing reply (None: not in a drive).
+pub fn drive_of(sharing: &serde_json::Value) -> Option<String> {
+    starbase_design::drive_reason::drive_id(sharing)
 }
 
 impl Watch {
@@ -28,6 +36,19 @@ impl Watch {
     #[cfg(test)]
     pub fn set(&mut self, on: bool) {
         self.moving = on;
+    }
+
+    /// The read-only text with the drive named ("View only: you are a Viewer in Team"), when the
+    /// server has said which drive the file is in; else None (the caller says plain "View only").
+    pub fn reason(&self) -> Option<String> {
+        self.reason.borrow().clone()
+    }
+
+    /// Takes in the first sharing reply and, for a drive's file, the drives list (the tests call
+    /// it with real replies; the browser fetches the list after the first reply).
+    #[cfg(test)]
+    pub fn learn(&mut self, sharing: &serde_json::Value, drives: Option<&serde_json::Value>) {
+        *self.reason.borrow_mut() = drive_of(sharing).map(|_| starbase_design::drive_reason::reason(sharing, drives));
     }
 
     /// Whether the file's folder is being moved now.
@@ -44,14 +65,20 @@ impl Watch {
         }
         let now = ctx.input(|i| i.time);
         if !self.inflight && !id.is_empty() && (!self.started || (self.moving && now - self.asked_at >= ASK_EVERY_S)) {
+            let first = !self.started;
             self.started = true;
             self.asked_at = now;
             self.inflight = true;
-            let (inbox, ctx, url) = (self.inbox.clone(), ctx.clone(), format!("api/files/{}/sharing", enc(id)));
+            let (inbox, ctx, url, reason) = (self.inbox.clone(), ctx.clone(), format!("api/files/{}/sharing", enc(id)), self.reason.clone());
             wasm_bindgen_futures::spawn_local(async move {
                 // A failed read changes nothing: the last answer stays.
                 let answer = match fetch(Method::Get, &url, None, None).await {
-                    Ok((200, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().map(|v| v["moving"].as_bool().unwrap_or(false)),
+                    Ok((200, _, body)) => serde_json::from_slice::<serde_json::Value>(&body).ok().map(|v| {
+                        if first && drive_of(&v).is_some() {
+                            drive_reason(v.clone(), reason.clone(), ctx.clone());
+                        }
+                        v["moving"].as_bool().unwrap_or(false)
+                    }),
                     _ => None,
                 };
                 *inbox.borrow_mut() = Some(answer);
@@ -62,6 +89,20 @@ impl Watch {
             ctx.request_repaint_after(std::time::Duration::from_secs(ASK_EVERY_S as u64));
         }
     }
+}
+
+/// Asks for the drives list and stores the read-only text naming this file's drive. A failed
+/// read leaves the text unset: the plain "View only" stays (the file is read-only either way).
+#[cfg(target_arch = "wasm32")]
+fn drive_reason(sharing: serde_json::Value, out: Rc<RefCell<Option<String>>>, ctx: egui::Context) {
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok((200, _, body)) = fetch(Method::Get, "api/drives", None, None).await
+            && let Ok(drives) = serde_json::from_slice::<serde_json::Value>(&body)
+        {
+            *out.borrow_mut() = Some(starbase_design::drive_reason::reason(&sharing, Some(&drives)));
+            ctx.request_repaint();
+        }
+    });
 }
 
 /// Whether the editor is read-only: the person may not edit, or the file is being moved.

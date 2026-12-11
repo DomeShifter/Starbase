@@ -721,6 +721,8 @@ mod blocks_check;
 pub mod browser;
 pub mod browser_keys;
 pub mod drive;
+#[cfg(any(feature = "settings", feature = "history-client"))]
+pub mod drive_reason;
 /// One save loop, its words and the unsent-changes store (card 174 step 2a); no egui.
 pub mod reconnect;
 pub mod save;

@@ -143,6 +143,8 @@ struct State {
     /// The signed-in person may only view this document: nothing is saved, and the editor is put
     /// in read-only mode once (`view_applied`).
     view_only: bool,
+    /// Inside a shared drive, why this document is read-only ("You are a Viewer in Team").
+    view_reason: Option<String>,
     view_applied: bool,
     /// Card 177 B4: the folder this document is in is being moved: read-only until it ends.
     moving: bool,
@@ -272,9 +274,22 @@ impl Link {
                 let v: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 // A missing role word keeps the document editable (the server checks saves).
                 link.state.borrow_mut().moving = v["moving"].as_bool().unwrap_or(false);
-                let role = v["you"].as_str().map_or(starbase_design::Role::Owner, starbase_design::Role::of_item);
+                // An unknown role word is a viewer, never more (card 303 8c).
+                let role = starbase_design::drive_reason::role_of(&v);
                 match role {
-                    starbase_design::Role::Viewer => link.state.borrow_mut().view_only = true,
+                    starbase_design::Role::Viewer => {
+                        link.state.borrow_mut().view_only = true;
+                        // In a shared drive, say which one (a failed read keeps plain "View only").
+                        if starbase_design::drive_reason::drive_id(&v).is_some() {
+                            let drives = match fetch("GET", &api("api/drives"), None, None).await {
+                                Ok((200, _, b)) => serde_json::from_slice::<serde_json::Value>(&b).ok(),
+                                _ => None,
+                            };
+                            let text = starbase_design::drive_reason::reason(&v, drives.as_ref());
+                            link.state.borrow_mut().view_reason = starbase_design::drive_reason::why_line(&text);
+                            link.ctx.request_repaint();
+                        }
+                    }
                     starbase_design::Role::Commenter => link.state.borrow_mut().comment_only = true,
                     _ => {}
                 }
@@ -292,6 +307,11 @@ impl Link {
                 link.ctx.request_repaint();
             }
         });
+    }
+
+    /// Why this document is read-only, when it is in a shared drive.
+    pub fn view_reason(&self) -> Option<String> {
+        self.state.borrow().view_reason.clone()
     }
 
     /// Whether the signed-in person may only view this document.
