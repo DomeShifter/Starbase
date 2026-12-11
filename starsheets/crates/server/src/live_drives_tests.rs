@@ -122,7 +122,8 @@ async fn a_member_who_leaves_is_closed() {
 }
 
 // (5) dan's sheet moved into the drive by hand (the index still has dan's path): dan, open in
-// it, loses it at the next check and can't join again; the drive Editor edits, the Viewer views.
+// it, loses it at the next check (fails before: the old path's Owner role was kept) and can't
+// join again; in the drive the Editor edits and the Viewer views.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_moved_in_by_hand_takes_the_drive_roles() {
     let (app, ip, _, id, _) = team().await;
@@ -135,8 +136,15 @@ async fn a_file_moved_in_by_hand_takes_the_drive_roles() {
     assert!(matches!(next(&mut d), ToClient::NoAccess { .. }), "dan is not in the drive");
     assert!(ended(&mut d));
     assert_eq!(join_role(&app, "dan", &fid), sharing::Role::None);
-    assert_eq!(join_role(&app, "bob", &fid), sharing::Role::Edit);
-    assert_eq!(join_role(&app, "cy", &fid), sharing::Role::View);
+    // A move by hand gives the file a new id in its new place (store::reconcile); the old one
+    // names nothing now. In the drive the new id is judged by the drive roles.
+    let at = format!("+{id}/Mine.csv");
+    let new = app.store.index().iter().find(|(_, p)| **p == at).map(|(k, _)| k.clone()).expect("an id in the drive");
+    assert_ne!(new, fid);
+    for (who, role) in [("dan", sharing::Role::None), ("bob", sharing::Role::Edit), ("cy", sharing::Role::View)] {
+        assert_eq!(join_role(&app, who, &new), role, "{who}");
+        assert_eq!(join_role(&app, who, &fid), sharing::Role::None, "{who}: the old id");
+    }
 }
 
 // (6) Someone in no drive, and the server owner who isn't a member, get what a made-up id gets.
