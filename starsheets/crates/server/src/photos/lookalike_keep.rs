@@ -80,6 +80,8 @@ fn changed() -> Response<Body> {
 /// Keep-time check (spec §4). `None`: the body has no `lookalike` stamp (the old app). Else the
 /// `others` that may go and the ones dropped (`skipped`), or a 409 that bins nothing. `now(path)`
 /// = the file's current (size, mtime_ns) from the index.
+/// The app draws its tick boxes from the same rule: change `lookalikes::binnable` (app,
+/// home/photos/lookalikes.rs) together with the branches below; its table test lists the cases.
 pub fn verify_keep(user: &str, v: &Value, now: &dyn Fn(&str) -> Option<(u64, i64)>) -> Option<Verified> {
     let l = v.get("lookalike")?;
     let (Some(key), Some(st)) = (l["key"].as_str(), l["stamp"].as_str()) else { return Some(Err(changed())) };

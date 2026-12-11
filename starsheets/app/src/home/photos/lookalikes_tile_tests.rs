@@ -165,3 +165,70 @@ fn a_cropped_copy_of_mine_has_no_tick_box_and_stays() {
     assert!(!super::super::lookalikes::binnable(&g.pics[2]), "the one rule says no");
     assert!(!g.bin_ids().contains(&"534a8c15db4b8f5e".to_string()), "Keep never sends it");
 }
+
+/// Data review r2 S2: scene A as a burst: the two other versions are separate photos taken a
+/// moment apart (the server's bucket keep, kind moment, nothing ticked, why_not set).
+fn burst(g: &mut Json) {
+    g["kind_id"] = "moment".into();
+    counts(g, 3, 6, 6, 0, serde_json::json!({}));
+    for i in [1, 2] {
+        let p = &mut g["photos"][i];
+        p["ticked"] = false.into();
+        p["why_not"] = "Left: a separate photo, taken a moment apart".into();
+        p["version"]["bucket"] = "keep".into();
+        p["version"]["kind"] = "moment".into();
+        for f in p["version"]["files"].as_array_mut().unwrap() {
+            f["bucket"] = "keep".into();
+        }
+    }
+}
+
+#[test]
+fn a_burst_photo_has_a_tick_that_starts_off_and_bins_only_when_chosen() {
+    let mut h = page(&reply(burst));
+    assert_eq!(h.query_all_by_label_contains("Bin this photo (").count(), 2, "both frames can be ticked");
+    assert!(h.query_by_label("Bin · 3 files").is_none() && h.query_by_label("Bin · 2 files").is_none(), "nothing starts binned");
+    assert!(h.state().dups.look.groups[0].bin_ids().is_empty(), "never auto-ticked");
+    h.get_by_label_contains("Bin this photo (3 files)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Bin · 3 files").is_some(), "the verdict follows the tick");
+    let g = &h.state().dups.look.groups[0];
+    assert_eq!(g.bin_ids().len(), 3);
+    let body = g.keep_body("").expect("Keep");
+    assert_eq!(body["chosen"].as_array().map(Vec::len), Some(3), "named in chosen, so the server bins it: {body}");
+    assert!(h.query_by_label("Bin 3 files").is_some() && h.query_by_label("Keep 3 files").is_some(), "header follows");
+}
+
+/// Data review r2 S3: untick and re-tick small.jpg (the group is no longer as sent): the header's
+/// Bin is the files Keep sends and Stay holds the file that was never mine to bin.
+#[test]
+fn header_counts_follow_the_ticks_when_a_file_stays() {
+    let mut h = page(&reply(one_not_mine));
+    h.get_by_label_contains("Bin this copy (2 files)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Bin 2 files").is_some(), "same.jpg: picture + copy only: {:?}", h.state().dups.look.groups[0].tally());
+    h.query_all_by_label_contains("Bin this copy (2 files)").last().unwrap().click();
+    h.run_steps(3);
+    let g = &h.state().dups.look.groups[0];
+    assert_eq!(g.bin_ids().len(), 4, "both tiles ticked again");
+    assert_eq!(g.tally(), Some((1, 4, 1)), "keep 1, bin 4, stay 1 (the file that is not mine)");
+    assert!(h.query_by_label("Bin 4 files").is_some() && h.query_by_label("Stay 1 file").is_some() && h.query_by_label("Keep 1 file").is_some());
+}
+
+/// Data review r2 S4: "Make this the best copy" on same.jpg: it becomes the best, the old best is
+/// ticked (keep bucket + the server's best: the one "keep" path in binnable) and the counts follow.
+#[test]
+fn make_this_the_best_copy_swaps_the_best_and_the_counts_follow() {
+    let mut h = page(&reply(|_| {}));
+    h.get_by_label("Make this the best copy: same.jpg in B").click();
+    h.run_steps(3);
+    let g = &h.state().dups.look.groups[0];
+    assert!(g.pics[1].best && !g.pics[0].best && g.pics[0].ticked, "badge moved, old best ticked");
+    assert_eq!(g.tally(), Some((2, 4, 0)), "keep same.jpg (2 files), bin best.jpg + small.jpg (1 + 3)");
+    assert!(h.query_by_label("Bin · 1 file").is_some(), "best.jpg is now binned");
+    assert!(h.query_by_label("Keep · 2 files").is_some(), "same.jpg is now kept");
+    assert!(h.query_by_label("Keep best, bin 4 files").is_some() && h.query_by_label("Bin 4 files").is_some());
+    let body = h.state().dups.look.groups[0].keep_body("").expect("Keep");
+    assert_eq!(body["others"].as_array().map(Vec::len), Some(4), "Keep sends the same 4: {body}");
+    assert!(h.query_by_label("Make this the best copy: same.jpg in B").is_none(), "it is the best now");
+}

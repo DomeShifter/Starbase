@@ -711,6 +711,42 @@ mod tests {
         LPic { pic: Pic { id: id.into(), size: 100, ..Pic::default() }, best, ticked, can_bin, all_size: 100, ..LPic::default() }
     }
 
+    /// Card 319 (data review r2 S1): `binnable` against every (kind, bucket) the server can send,
+    /// written from verify_keep's branches. Only "saved" pairs may be ticked (James, 10 Dec); a
+    /// burst frame ("moment") has a tick but the server never ticks it for the person.
+    #[test]
+    fn binnable_matches_what_the_server_keeps_every_reason() {
+        let mk = |kind: &str, bucket: &str, best: bool, server_best: bool, can_bin: bool| LPic {
+            kind: kind.into(),
+            bucket: bucket.into(),
+            best,
+            server_best,
+            can_bin,
+            ..LPic::default()
+        };
+        // (kind, bucket, best, server_best, can_bin, tickable)
+        let table = [
+            ("best", "keep", true, true, true, false),
+            ("saved_again", "bin", false, false, true, true),
+            ("same_picture", "bin", false, false, true, true),
+            ("saved_again", "stay", false, false, true, false),
+            ("same_picture", "stay", false, false, true, false),
+            ("changed", "stay", false, false, true, false),
+            ("changed", "bin", false, false, true, true), // never sent by the server; bucket decides
+            ("moment", "keep", false, false, true, true),
+            ("moment", "stay", false, false, true, true), // verify_keep: moment + named in chosen
+            ("saved_again", "keep", false, true, true, true), // the old best after Make this the best copy
+            ("saved_again", "keep", false, false, true, false),
+            ("saved_again", "bin", false, false, false, false), // not mine to bin
+            ("moment", "keep", false, false, false, false),
+            ("", "", false, false, true, true), // older server / Exact copies: ownership only
+            ("", "", false, false, false, false),
+        ];
+        for (kind, bucket, best, sb, can, want) in table {
+            assert_eq!(binnable(&mk(kind, bucket, best, sb, can)), want, "kind {kind:?} bucket {bucket:?} best {best} server_best {sb} can_bin {can}");
+        }
+    }
+
     #[test]
     fn untick_make_best_keep_and_undo() {
         let mut l = Looks::default();
