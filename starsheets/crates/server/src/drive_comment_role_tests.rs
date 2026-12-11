@@ -174,3 +174,40 @@ async fn a_removed_member_is_refused_on_the_next_request() {
     assert!(!comments_of(&bytes_of(&app, &ip, &ann, &file).await).contains("After"));
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
+
+// Card 303 follow-up (8b S1): the server owner is not locked out by the "no such file" answer for
+// ids missing from their view. Files in their own space and in a drive they are a member of
+// answer exactly as for anyone with access; a drive they are not in still answers 404.
+#[tokio::test]
+async fn the_server_owner_still_gets_200_on_own_files_and_drives_they_are_in() {
+    let (app, ip, boss, [ann, _bob, _cy, _dee], _id, theirs) = setup().await;
+    let mine = call(&app, &ip, "POST", "/api/files?name=Own.docx&as_is=1", &boss, &[], docx("own")).await;
+    assert_eq!(mine.status, 201, "upload: {}", mine.json);
+    let own = mine.json["id"].as_str().unwrap().to_string();
+    let made = post(&app, &ip, "/api/drives", &boss, json!({"name": "Boss drive"})).await;
+    assert_eq!(made.status, 200, "create: {}", made.json);
+    let did = made.json["id"].as_str().unwrap().to_string();
+    let up = call(&app, &ip, "POST", &format!("/api/files?name=In.docx&as_is=1&folder=%2B{did}"), &boss, &[], docx("in")).await;
+    assert_eq!(up.status, 201, "upload into their drive: {}", up.json);
+    let inside = up.json["id"].as_str().unwrap().to_string();
+    let mention = serde_json::to_vec(&json!({"users": []})).unwrap();
+    for (what, f, text) in [("own space", &own, "own"), ("their drive", &inside, "in")] {
+        let g = call(&app, &ip, "GET", &format!("/api/files/{f}"), &boss, &[], vec![]).await;
+        assert_eq!(g.status, 200, "{what}: read");
+        assert_eq!(comments_of(&g.bytes), comments_of(&docx(text)), "{what}: the normal bytes");
+        let g = call(&app, &ip, "POST", &format!("/api/files/{f}/mentions"), &boss, &[], mention.clone()).await;
+        assert_eq!(g.status, 200, "{what}: mentions {}", g.json);
+    }
+    let g = call(&app, &ip, "GET", &format!("/api/files/{own}/sharing"), &boss, &[], vec![]).await;
+    assert_eq!(g.status, 200, "own file: sharing {}", g.json);
+    // Not their drive: the same 404 as a made-up id, and ann (a member) still reads her own.
+    for tail in ["", "/sharing", "/mentions"] {
+        let (m, body) = if tail == "/mentions" { ("POST", mention.clone()) } else { ("GET", vec![]) };
+        let g = call(&app, &ip, m, &format!("/api/files/{theirs}{tail}"), &boss, &[], body.clone()).await;
+        let none = call(&app, &ip, m, &format!("/api/files/0123456789abcdef{tail}"), &boss, &[], body).await;
+        assert_eq!((g.status, &g.json), (none.status, &none.json), "{tail}: not their drive");
+        assert_eq!(g.status, 404, "{tail}");
+    }
+    assert_eq!(call(&app, &ip, "GET", &format!("/api/files/{theirs}"), &ann, &[], vec![]).await.status, 200);
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}

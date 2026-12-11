@@ -264,3 +264,61 @@ async fn an_edit_taken_before_a_demote_is_saved() {
     let saved = || std::fs::read_to_string(&disk).is_ok_and(|s| s.contains("kept"));
     assert!(wait_for(saved), "the edit is in the file: {:?}", std::fs::read_to_string(&disk));
 }
+
+// (12, card 303 follow-up a) bob is made a Viewer WHILE the place can't be read: the open file goes
+// view-only at once, and his next change is refused (not kept as an Edit by the read error).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_demotion_during_a_read_error_goes_view_only_and_refuses_the_save() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut b = open(&app, "bob", &file, "b1");
+    live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"], ["cy", "viewer"]])).await;
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    match next(&mut b) {
+        ToClient::Welcome { can_edit, .. } => assert!(!can_edit, "view-only"),
+        m => panic!("expected the view-only file first, got {m:?}"),
+    }
+    let m = next(&mut b);
+    assert!(matches!(m, ToClient::Rejected { .. }), "the next change is refused, got {m:?}");
+    assert!(place_test(&file).2, "the read error was still on");
+    let disk = std::fs::read_to_string(app.store.full(&format!("+{id}/Plan.csv"))).unwrap();
+    assert!(!disk.contains('x'), "nothing the Viewer sent was kept: {disk:?}");
+}
+
+// (13, follow-up b) Removed during a read error: removal wins, and a fresh join gets no access
+// either (the room is judged on the drive records, not on the unreadable file).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_removed_during_a_read_error_has_no_access_and_cannot_join() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut b = open(&app, "bob", &file, "b1");
+    let mut c = open(&app, "cy", &file, "c1");
+    live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "viewer"]])).await;
+    app.rooms.recheck_access();
+    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }), "bob is told");
+    assert!(ended(&mut b), "bob's connection is ended");
+    assert_eq!(join_role(&app, "bob", &file), sharing::Role::None, "no way back in");
+    edit(&app, &file, &mut c, "cell.set", json!({"cell": "A1", "input": "y"}));
+    assert!(matches!(next(&mut c), ToClient::Rejected { .. }), "cy, still a member, stays a Viewer");
+    assert!(place_test(&file).2, "the read error was still on");
+}
+
+// (14, follow-up c) A public link taken back during a read error cuts the link guest off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_revoked_during_a_read_error_stops_working() {
+    let (app, ip, ann, _, _) = team().await;
+    let file = upload(&app, &ip, &ann, "ann", "Open.csv").await;
+    let share = |link: sharing::Role| {
+        sharing::set(&app.store, sharing::Item::File(&file), &sharing::Share { people: vec![], link, ..Default::default() }).unwrap();
+    };
+    share(sharing::Role::Edit);
+    let mut g = join_as(&app, &file, "g1", "g1", None, true);
+    edit(&app, &file, &mut g, "cell.set", json!({"cell": "A1", "input": "x"}));
+    assert!(matches!(next(&mut g), ToClient::Applied { .. }), "the link works first");
+    live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
+    share(sharing::Role::None);
+    app.rooms.recheck_access();
+    assert!(matches!(next(&mut g), ToClient::NoAccess { .. }), "the link guest is told");
+    assert!(ended(&mut g), "the connection is ended");
+    assert!(place_test(&file).2, "the read error was still on");
+}
