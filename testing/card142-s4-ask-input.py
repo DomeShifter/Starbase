@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Card 142 step 4 real-browser check: the one-time question about this computer's old choices.
 Real server, real browser, real clicks on house::target names (settings_ask:use_account / settings_ask:keep_here).
-Painted state is read from the app's test state (settings.settings_ask), never from page text.
+Painted state is read from the app's test state (top-level settings_ask), never from page text.
   (a) old local choices differing from the account's: the question shows once; after answering and a reload it is not asked again
   (b) "Keep the ones here": the server then holds this computer's scheme
   (c) a fresh person, "Use my account's": this computer's scheme becomes the account's, the server is unchanged
@@ -35,7 +35,7 @@ def state(p):
     p.wait_for_function(f"!!{H}", timeout=180_000)
     return json.loads(p.evaluate(f"async () => await {H}.wait({H}.state())")).get("ok") or {}
 def eng(p): return state(p).get("settings") or {}
-def ask(p): return eng(p).get("settings_ask") or {}
+def ask(p): return state(p).get("settings_ask") or {}
 def server(ctx):
     r = ctx.request.get(BASE + "/api/me/settings")
     return (r.json().get("settings") or {}) if r.ok else {}
