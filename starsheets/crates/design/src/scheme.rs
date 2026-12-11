@@ -419,7 +419,7 @@ pub const RESET_BAR: &str = "settings-reset";
 /// Shows the reset's message with its Undo (see [`RESET_BAR`]).
 #[cfg(all(feature = "settings", feature = "egui"))]
 pub fn say_reset(ctx: &egui::Context, text: &str) {
-    crate::ui::message_bar::say(ctx, RESET_BAR, text, Some("Undo"));
+    crate::ui::message_bar::say_firm(ctx, RESET_BAR, text, Some("Undo"));
 }
 
 /// Once a frame, before the Settings tabs: the record to undo now when the reset's Undo was

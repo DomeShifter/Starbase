@@ -225,3 +225,127 @@ fn the_james_rules_still_hold_for_a_person_asked_in_step_4() {
     assert_eq!(all.len(), ROWS.len());
     assert!(drive_rows().iter().all(|n| all.iter().any(|a| a == n)));
 }
+
+// ---- Card 142 slice 5b: compact mode follows the account; choices made while waiting survive.
+
+/// The marker slice 5 wrote for everyone it settled: every row it had, compact mode not yet.
+fn slice5_marker() -> String {
+    json!(["scheme", "drive.view", "drive.sort", "drive.hidden_columns", "drive.grid", "drive.tree_scope"]).to_string()
+}
+
+#[test]
+fn s5b_compact_follows_the_account_across_two_computers() {
+    // Computer A: menus hidden in Sheets.
+    let mut a = read("ann", json!({"drive.view": {"v": "list", "t": 5}}));
+    assert_eq!(compact_read_with(&a, false), Some(false), "never chosen: menus shown");
+    assert!(compact_write_with(&mut a, false, true, 10), "the choice goes to the account");
+    assert_eq!(compact_read_with(&a, false), Some(true));
+    // Computer B (Docs, Slides or Sheets: one value for every app) shows it after its read.
+    let mut b = read("ann", sent(&mut a));
+    assert_eq!(compact_read_with(&b, false), Some(true), "menus hidden on B without a click");
+    assert_eq!(compact_read_with(&b, true), None, "not while the one-time question waits");
+    // Shown again on B: A follows.
+    assert!(compact_write_with(&mut b, false, false, 20));
+    let a = read("ann", sent(&mut b));
+    assert_eq!(compact_read_with(&a, false), Some(false), "menus back on A");
+    // Nothing known yet (no read answered): this browser's own key as before.
+    assert_eq!(compact_read_with(&Local::new("ann"), false), None);
+    assert!(!compact_write_with(&mut Local::new("ann"), false, true, 30));
+}
+
+#[test]
+fn s5b_compact_here_reads_every_apps_old_key() {
+    let get = |m: &'static [(&'static str, &'static str)]| move |k: &str| m.iter().find(|(x, _)| *x == k).map(|(_, v)| v.to_string());
+    assert_eq!(compact_here_with(get(&[])), None, "nothing stored");
+    assert_eq!(compact_here_with(get(&[("starbase.compact.docs", "junk")])), None, "junk is nothing");
+    assert_eq!(compact_here_with(get(&[("starbase.compact.sheets", "0"), ("starbase.compact.slides", "0")])), Some(false));
+    assert_eq!(compact_here_with(get(&[("starbase.compact.sheets", "0"), ("starbase.compact.docs", "1")])), Some(true), "on in any app");
+    assert_eq!(here_with(get(&[("starbase.compact.slides", "1")])).get("compact"), Some(&json!(true)), "offered to the question");
+}
+
+#[test]
+fn s5b_a_person_asked_before_is_asked_only_about_compact_and_only_when_it_differs() {
+    let asked = asked_rows(Some(&slice5_marker()));
+    assert!(!asked.iter().any(|a| a == "compact"), "slice 5's marker never covered compact mode");
+    let ann = read("ann", json!({"drive.view": {"v": "list", "t": 5}}));
+    // This computer has menus hidden (old key), and an old Drive choice already asked about.
+    let mut here = Map::new();
+    here.insert("compact".into(), json!(true));
+    here.insert("drive.view".into(), json!("grid"));
+    let Step::Ask(d) = plan_rows(&ann, &asked, &here) else { panic!("compact differs: asked") };
+    assert_eq!(d.iter().map(|d| d.name).collect::<Vec<_>>(), vec!["compact"], "asked about compact only");
+    assert_eq!((d[0].here_words(), d[0].account_words()), ("Menus hidden".to_string(), "Menus shown".to_string()));
+    // The same as the account (off = never chosen): nothing asked.
+    here.insert("compact".into(), json!(false));
+    assert_eq!(plan_rows(&ann, &asked, &here), Step::Settled, "no difference: not asked");
+    // Nothing stored here: never asked.
+    here.remove("compact");
+    assert_eq!(plan_rows(&ann, &asked, &here), Step::Settled, "nothing stored: never asked");
+    assert_eq!(plan_rows(&ann, &asked, &Map::new()), Step::Settled);
+    // Once settled, the marker covers compact: never asked again.
+    let after = asked_rows(Some(&asked_value(&asked)));
+    here.insert("compact".into(), json!(true));
+    assert_eq!(plan_rows(&ann, &after, &here), Step::Settled, "asked once");
+}
+
+#[test]
+fn s5b_compact_settles_clear_the_old_keys_only_once_asked() {
+    use crate::scheme;
+    scheme::store("starbase.compact.sheets", "1");
+    scheme::store("starbase.compact.docs", "1");
+    clear_here(&asked_rows(Some(&slice5_marker())));
+    assert_eq!(scheme::stored("starbase.compact.sheets").as_deref(), Some("1"), "not asked about yet: kept");
+    clear_here(&asked_rows(Some(&asked_value(&[]))));
+    assert_eq!(scheme::stored("starbase.compact.sheets"), None, "asked: cleared");
+    assert_eq!(scheme::stored("starbase.compact.docs"), None);
+}
+
+#[test]
+fn s5b_a_view_click_while_the_settings_load_survives() {
+    // The page is loading: nothing read yet, so Drive keeps the click in this browser.
+    let mut l = Local::new("ann");
+    assert_eq!(write_with(&mut l, false, "starsheets_home_list", "1", 10), None, "not answered yet");
+    let mut early = Early::default();
+    early.note("drive.view", json!("list"), "");
+    early.note("compact", json!(true), "ann");
+    // The account answers with older choices of its own.
+    l.fetched(&json!({"drive.view": {"v": "grid", "t": 5}, "compact": {"v": false, "t": 5}, "scheme": {"v": "dark", "t": 5}})).unwrap();
+    assert!(early.flush(&mut l, false, 20), "the click is chosen once the account answers");
+    assert_eq!(read_with(&l, false, "starsheets_home_list", None), Some(Some("1".into())), "List stays: never overwritten by the account's Grid");
+    assert_eq!(compact_read_with(&l, false), Some(true));
+    let sent = sent(&mut l);
+    assert_eq!(sent["drive.view"]["v"], json!("list"), "and it is sent: {sent}");
+    assert!(!early.flush(&mut l, false, 30), "sent once");
+}
+
+#[test]
+fn s5b_a_view_click_while_the_question_is_open_survives_either_answer() {
+    for keep_here in [false, true] {
+        let mut l = read("ann", json!({"drive.view": {"v": "list", "t": 5}, "drive.sort": {"v": "000", "t": 5}}));
+        // Old choices here differ: the question is open (held).
+        let mut here = Map::new();
+        here.insert("drive.view".into(), json!("grid"));
+        here.insert("drive.sort".into(), json!("110"));
+        let mut early = Early::default();
+        // Sort by size clicked while it waits: kept, not asked about.
+        early.note("drive.sort", json!("200"), "ann");
+        assert!(!early.flush(&mut l, true, 10), "nothing chosen while the question waits");
+        early.keep_out(&mut here);
+        let Step::Ask(d) = plan_rows(&l, &[], &here) else { panic!("asked about the view") };
+        assert_eq!(d.iter().map(|d| d.name).collect::<Vec<_>>(), vec!["drive.view"], "the sort clicked now is not asked about");
+        let answer = if keep_here { crate::settings_ask::Answer::KeepHere } else { crate::settings_ask::Answer::UseAccount };
+        crate::settings_ask::apply(&mut l, "ann", answer, &d, 20).unwrap();
+        assert!(early.flush(&mut l, false, 30), "chosen once the question is answered");
+        assert_eq!(read_with(&l, false, "starsheets_home_sort", None), Some(Some("200".into())), "keep_here={keep_here}: the click wins");
+    }
+}
+
+#[test]
+fn s5b_an_early_click_is_never_another_persons() {
+    let mut l = read("bob", json!({"drive.view": {"v": "grid", "t": 5}}));
+    let mut early = Early::default();
+    early.note("drive.view", json!("list"), "ann");
+    assert!(!early.flush(&mut l, false, 10), "Ann's click is never sent for Bob");
+    assert_eq!(read_with(&l, false, "starsheets_home_list", None), Some(Some("0".into())));
+    assert!(l.save_due(u64::MAX / 2, true).is_none(), "nothing sent");
+}

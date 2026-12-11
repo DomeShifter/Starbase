@@ -13,6 +13,107 @@
 
 use crate::settings_sync::Local;
 use serde_json::{Map, Value};
+use std::cell::RefCell;
+
+/// Compact mode's old browser keys, one per app (`browser::compact_key`). The account holds one
+/// value for every app (James: compact mode is one setting for all apps, like Google's).
+pub const COMPACT_KEYS: [&str; 3] = ["starbase.compact.sheets", "starbase.compact.docs", "starbase.compact.slides"];
+
+/// This computer's own compact mode from its old per-app keys (read with `get`): on when any
+/// app had it on, off when every stored one is off, `None` when none is stored (junk = none).
+pub fn compact_here_with(get: impl Fn(&str) -> Option<String>) -> Option<bool> {
+    let _ = get;
+    None // STUB
+}
+
+/// Compact mode when the engine answers (see [`follows`]): the account's, off when never chosen
+/// or reset. `None` = read this browser's own key as before.
+pub fn compact_read_with(l: &Local, held: bool) -> Option<bool> {
+    let _ = (l, held);
+    None // STUB
+}
+
+/// Chooses compact mode on the account when the engine answers. False = keep it in this
+/// browser as before (not answered by the engine, or refused).
+pub fn compact_write_with(l: &mut Local, held: bool, on: bool, now: u64) -> bool {
+    let _ = (l, held, on, now);
+    false // STUB
+}
+
+/// Choices made while the engine did not answer yet: the page still loading, or the one-time
+/// question waiting (review of #896, LOW: they were wiped). They are kept for this page and
+/// chosen on the account as soon as it answers, so they win over the account's value and are
+/// never left out by the question. Each is tagged with who was known to be signed in when it was
+/// made (`""` = nobody yet: the page's own person); another person's are dropped, never sent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Early(Vec<(String, Value, String)>);
+
+impl Early {
+    /// Remembers `v` for `name` (a later choice replaces an earlier one).
+    pub fn note(&mut self, name: &str, v: Value, who: &str) {
+        self.0.retain(|(n, _, _)| n != name);
+        self.0.push((name.to_string(), v, who.to_string()));
+    }
+
+    /// Takes the names made early out of `here` (this computer's old choices for the question):
+    /// they are chosen anyway, so they are never asked about.
+    pub fn keep_out(&self, here: &mut Map<String, Value>) {
+        let _ = here; // STUB
+    }
+
+    /// Chooses them on `l`'s owner's account once the engine answers (else keeps them). True =
+    /// something was chosen.
+    pub fn flush(&mut self, l: &mut Local, held: bool, now: u64) -> bool {
+        let _ = (l, held, now);
+        false // STUB
+    }
+}
+
+thread_local! {
+    static EARLY: RefCell<Early> = RefCell::default();
+}
+
+/// Signing out: choices made early on this page are never the next person's.
+pub fn forget_early() {
+    EARLY.with(|e| *e.borrow_mut() = Early::default());
+}
+
+fn note_early(name: &str, v: Value) {
+    let who = crate::settings_sync::owner().unwrap_or_default();
+    EARLY.with(|e| e.borrow_mut().note(name, v, &who));
+}
+
+/// Runs `f` on the engine's copy (with whether the question holds), after sending any early
+/// choices it now answers for.
+fn with_engine<R>(f: impl FnOnce(&mut Local, bool) -> R) -> Option<R> {
+    let held = crate::settings_ask::hold();
+    let now = now();
+    let (chosen, r) = crate::settings_sync::with_local(|l| (EARLY.with(|e| e.borrow_mut().flush(l, held, now)), f(l, held)))?;
+    if chosen {
+        crate::settings_sync::keep_now();
+    }
+    Some(r)
+}
+
+/// Compact mode for every app (see [`compact_read_with`]); call once a frame.
+pub fn compact_read() -> Option<bool> {
+    with_engine(|l, held| compact_read_with(l, held)).flatten()
+}
+
+/// An app's compact mode change: true = taken by the account (this browser's old keys are
+/// cleared), false = keep it in this browser (also kept for the account, see [`Early`]).
+pub fn compact_write(on: bool) -> bool {
+    let now = now();
+    if with_engine(|l, held| compact_write_with(l, held, on, now)) != Some(true) {
+        note_early("compact", Value::Bool(on));
+        return false;
+    }
+    crate::settings_sync::keep_now();
+    for k in COMPACT_KEYS {
+        crate::scheme::unstore(k);
+    }
+    true
+}
 
 /// Each old browser key and the account setting it now lives in.
 pub const KEYS: &[(&str, &str)] = &[
@@ -119,21 +220,31 @@ pub fn write_with(l: &mut Local, held: bool, key: &str, word: &str, now: u64) ->
     if !follows(l, held) {
         return None;
     }
-    let v = if key == "starsheets_home_cols" {
-        // Every column shown is a choice too (the stored words then hold only widths).
-        Some(to_account(key, word).unwrap_or(Value::Array(Vec::new())))
-    } else {
-        to_account(key, word)
-    }?;
+    let v = choice(key, word)?;
     if l.get(name).as_ref() != Some(&v) {
         l.set(name, v, now).ok()?;
     }
     Some((key == "starsheets_home_cols").then(|| widths_only(Some(word))))
 }
 
-/// This browser's own old choices (`{name: value}`) for the one-time question, read with `get`.
+/// The account's value for a choice Drive writes under `key` (`None` = not a choice).
+fn choice(key: &str, word: &str) -> Option<Value> {
+    if key == "starsheets_home_cols" {
+        // Every column shown is a choice too (the stored words then hold only widths).
+        Some(to_account(key, word).unwrap_or(Value::Array(Vec::new())))
+    } else {
+        to_account(key, word)
+    }
+}
+
+/// This browser's own old choices (`{name: value}`) for the one-time question, read with `get`:
+/// Drive's views and compact mode.
 pub fn here_with(get: impl Fn(&str) -> Option<String>) -> Map<String, Value> {
-    KEYS.iter().filter_map(|(k, n)| Some((n.to_string(), to_account(k, &get(k)?)?))).collect()
+    let mut m: Map<String, Value> = KEYS.iter().filter_map(|(k, n)| Some((n.to_string(), to_account(k, &get(k)?)?))).collect();
+    if let Some(on) = compact_here_with(&get) {
+        m.insert("compact".into(), Value::Bool(on));
+    }
+    m
 }
 
 /// What decides Drive's view now (whose account, held or not, the values in use): when it changes
@@ -148,19 +259,21 @@ pub fn stamp_with(l: Option<&Local>, held: bool) -> String {
 /// Drive's read of an old key (see [`read_with`]).
 pub fn read(key: &str) -> Option<Option<String>> {
     name_for(key)?;
-    let held = crate::settings_ask::hold();
     let local = crate::scheme::stored(key);
-    crate::settings_sync::with_local(|l| read_with(l, held, key, local.as_deref())).flatten()
+    with_engine(|l, held| read_with(l, held, key, local.as_deref())).flatten()
 }
 
-/// Drive's write of an old key: true = taken by the account (nothing else to do).
+/// Drive's write of an old key: true = taken by the account (nothing else to do); false = keep
+/// it in this browser (also kept for the account, see [`Early`]).
 pub fn write(key: &str, word: &str) -> bool {
-    if name_for(key).is_none() {
-        return false;
-    }
-    let held = crate::settings_ask::hold();
+    let Some(name) = name_for(key) else { return false };
     let now = now();
-    let Some(Some(local)) = crate::settings_sync::with_local(|l| write_with(l, held, key, word, now)) else { return false };
+    let Some(Some(local)) = with_engine(|l, held| write_with(l, held, key, word, now)) else {
+        if let Some(v) = choice(key, word) {
+            note_early(name, v);
+        }
+        return false;
+    };
     crate::settings_sync::keep_now();
     match local {
         Some(w) if !w.is_empty() => crate::scheme::store(key, &w),
@@ -169,9 +282,12 @@ pub fn write(key: &str, word: &str) -> bool {
     true
 }
 
-/// This browser's old Drive choices, for the one-time question.
+/// This browser's old Drive choices and compact mode, for the one-time question (choices made
+/// on this page while it waited are left out: they are chosen anyway, see [`Early`]).
 pub fn here() -> Map<String, Value> {
-    here_with(crate::scheme::stored)
+    let mut m = here_with(crate::scheme::stored);
+    EARLY.with(|e| e.borrow().keep_out(&mut m));
+    m
 }
 
 /// Called once the one-time question is settled for someone: this browser's old choices have
@@ -187,12 +303,16 @@ pub fn clear_here(asked: &[String]) {
             crate::scheme::store(key, &keep);
         }
     }
+    if asked.iter().any(|a| a == "compact") {
+        for k in COMPACT_KEYS {
+            crate::scheme::unstore(k);
+        }
+    }
 }
 
 /// See [`stamp_with`].
 pub fn stamp() -> String {
-    let held = crate::settings_ask::hold();
-    crate::settings_sync::with_local(|l| stamp_with(Some(l), held)).unwrap_or_else(|| stamp_with(None, held))
+    with_engine(|l, held| stamp_with(Some(l), held)).unwrap_or_default()
 }
 
 fn now() -> u64 {

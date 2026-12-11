@@ -318,6 +318,26 @@ pub fn say(ctx: &egui::Context, owner: &str, text: &str, action: Option<&str>) {
     ctx.request_repaint();
 }
 
+/// The message said with [`say_firm`], as said (its `until` is the hard end).
+fn firm_id() -> egui::Id {
+    egui::Id::unique("starbase_message_bar_firm")
+}
+
+/// Like [`say`], but the message goes on time even while the pointer is over it, because its
+/// button stops working then (card 142: the Reset's Undo lasts 8 s).
+pub fn say_firm(ctx: &egui::Context, owner: &str, text: &str, action: Option<&str>) {
+    say(ctx, owner, text, action);
+    let m = current(ctx);
+    ctx.data_mut(|d| d.insert_temp(firm_id(), m));
+}
+
+/// `m`'s hard end when it is the message said with [`say_firm`] (another message never is).
+#[allow(dead_code)]
+fn firm_end(ctx: &egui::Context, m: &Message) -> Option<f64> {
+    let f = ctx.data(|d| d.get_temp::<Option<Message>>(firm_id()).flatten())?;
+    (f.owner == m.owner && f.text == m.text && f.action == m.action && f.second == m.second).then_some(f.until)
+}
+
 /// Like [`say`] with two buttons ("Open", "Dismiss"; card 303 "You were added"): no ×, the second
 /// button closes it too. `owner` gets the clicks through [`take_action`] and [`take_second`].
 pub fn say_two(ctx: &egui::Context, owner: &str, text: &str, first: &str, second: &str) {
@@ -663,5 +683,41 @@ mod tests {
     fn widths() {
         assert_eq!(message_bar_width(1280.0), MESSAGE_BAR_MAX_WIDTH);
         assert_eq!(message_bar_width(400.0), 400.0 - 2.0 * MESSAGE_BAR_MARGIN);
+    }
+
+    /// Card 142 (S3b follow-up): the Reset's message closes at 8 s even with the pointer on it,
+    /// because its Undo stops working then; an ordinary message still stays while hovered.
+    #[test]
+    fn s5b_reset_message_closes_at_8_s_even_when_hovered() {
+        for firm in [true, false] {
+            let ctx = egui::Context::default();
+            let frame = |t: f64, events: Vec<egui::Event>| {
+                let screen = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 800.0)));
+                let input = egui::RawInput { screen_rect: screen, time: Some(t), events, ..Default::default() };
+                let mut out = MessageBarOut::default();
+                let mut full = ctx.run_ui(input, |ui| out = show(ui.ctx(), &Look::LIGHT));
+                full.textures_delta.clear();
+                out
+            };
+            frame(0.0, vec![]);
+            if firm {
+                say_firm(&ctx, "settings-reset", "Settings reset to the defaults.", Some("Undo"));
+            } else {
+                say(&ctx, "drive", "Moved to the bin", Some("Undo"));
+            }
+            frame(0.1, vec![]);
+            // Its place once laid out (an area's first frame only measures it).
+            let bar = frame(0.5, vec![]).bar.expect("the message shows");
+            let over = || vec![egui::Event::PointerMoved(bar.center())];
+            for t in [1.0, 4.0, 7.5, 7.95] {
+                assert!(frame(t, over()).bar.is_some(), "firm={firm}: still up at {t} s");
+            }
+            let at8 = frame(8.05, over()).bar.is_some();
+            if firm {
+                assert!(!at8 && current(&ctx).is_none(), "the Reset's message is gone at 8 s although hovered");
+            } else {
+                assert!(at8, "an ordinary message stays while hovered");
+            }
+        }
     }
 }
