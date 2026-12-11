@@ -196,17 +196,21 @@ pub fn bar(ui: &mut Ui) {
         .show(ui, |ui| {
             Frame::NONE.fill(theme::look().selected).corner_radius(house::PANEL_RADIUS).inner_margin(Margin::symmetric(house::M as i8, house::XS as i8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal_centered(|ui| {
-                    if let Some(img) = crate::icons::icon("image") {
-                        ui.add(img.fit_to_exact_size(egui::vec2(16.0, 16.0)));
-                    }
-                    ui.label(RichText::new("External content is blocked").size(house::BODY).color(theme::text()))
-                        .on_hover_text("Pictures from web addresses (IMAGE) aren't loaded in a spreadsheet that isn't yours until you allow it: the address could carry the sheet's data to that site.");
-                    ui.label(RichText::new("·").size(house::BODY).color(theme::text_dim()));
-                    let b = ui.add(egui::Button::new(RichText::new("Allow").size(house::BODY).color(house::BLUE).strong()).frame(false));
-                    if b.on_hover_text("Load web pictures in this spreadsheet (remembered for this file)").clicked() {
+                // Right to left: the Allow button is placed first, at the right edge, so the text can never
+                // push it out of the bar; the text takes what is left and truncates (card 325).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let b = ui.add(house::secondary_in("Allow", theme::look().accent).exact_height(24.0)).on_hover_text("Load web pictures in this spreadsheet (remembered for this file)");
+                    house::target(ui.ctx(), "external:allow", b.rect);
+                    if b.clicked() {
                         allow(&ctx);
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some(img) = crate::icons::icon("image") {
+                            ui.add(img.fit_to_exact_size(egui::vec2(16.0, 16.0)));
+                        }
+                        ui.add(egui::Label::new(RichText::new("External content is blocked").size(house::BODY).color(theme::text())).truncate())
+                            .on_hover_text("Pictures from web addresses (IMAGE) aren't loaded in a spreadsheet that isn't yours until you allow it: the address could carry the sheet's data to that site.");
+                    });
                 });
             });
         });
@@ -261,5 +265,26 @@ mod tests {
         assert!(hold("https://x.example/p.png"));
         assert!(decide(4, Verdict::Blocked).is_empty());
         assert!(!allowed());
+    }
+
+    /// Card 325: the Allow button is a real button inside the bar, however narrow the window, and a click allows.
+    #[test]
+    fn the_allow_button_is_inside_the_bar_and_clicking_it_allows() {
+        use egui_kittest::kittest::Queryable;
+        for width in [200.0, 420.0, 1280.0] {
+            reset();
+            let ctx = egui::Context::default();
+            note_doc(9, None, true, &ctx);
+            assert!(hold("https://x.example/p.png"));
+            let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(width, 120.0)).with_accessibility_check(false).build_ui(|ui| bar(ui));
+            h.run_steps(3);
+            let allow_rect = h.get_by_label("Allow").rect();
+            let bar_rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(width, 40.0));
+            assert!(bar_rect.contains_rect(allow_rect), "Allow {allow_rect:?} inside the bar {bar_rect:?} at width {width}");
+            assert!(allow_rect.width() >= 40.0, "a real button, not a sliver: {allow_rect:?}");
+            h.get_by_label("Allow").click();
+            h.run_steps(3);
+            assert_eq!(verdict(), Some(Verdict::Allowed), "the click allowed at width {width}");
+        }
     }
 }
