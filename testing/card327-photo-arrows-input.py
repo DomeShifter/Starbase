@@ -37,20 +37,22 @@ def jpeg(colour, taken):
     return buf.getvalue()
 
 
-def target_with(s, prefix, text):
-    """The test-hook target that starts with `prefix` and names `text` (a side-menu row)."""
-    tg = s.snapshot().get("targets") or {}
-    hits = [t for t in tg if t.startswith(prefix) and text in t]
-    if not hits:  # the folder's parent (My files) is closed: open it with a click, then look again
-        rows = [t for t in tg if t.startswith(prefix)]
-        if rows:
-            s.click_text(min(rows, key=len)); time.sleep(3)
-            tg = s.snapshot().get("targets") or {}
-            hits = [t for t in tg if t.startswith(prefix) and text in t]
-    if not hits:
-        have = [t for t in tg if t.startswith(prefix)][:20]
-        raise U.SetupError(f"no target {prefix}*{text}*: have {have}")
-    return min(hits, key=len)
+def tree_click(s, prefix, folder):
+    """A real click on a side-menu folder row: the run's folder if its row is shown, else its
+    parent's (My files). Either gives the tree its keyboard focus row, as for James."""
+    def rows():
+        return [t for t in (s.snapshot().get("targets") or {}) if t.startswith(prefix)]
+    want = prefix + folder
+    if want not in rows():
+        parent = prefix + folder.rsplit("/", 1)[0]
+        if parent not in rows():
+            raise U.SetupError(f"no side-menu row {want} or {parent}: have {rows()[:20]}")
+        s.click_text(parent); time.sleep(3)
+        if want not in rows():
+            print(f"(clicked {parent}; {want} not shown)", flush=True)
+            return
+    s.click_text(want); time.sleep(3)
+    print(f"(clicked {want})", flush=True)
 
 
 def step(s, tag, where, wrong):
@@ -95,7 +97,7 @@ def run(browser):
             assert s.wait_for(lambda: (s.snapshot("home.photos.count") or 0) >= 4, secs=120), \
                 f"not indexed: count={s.snapshot('home.photos.count')}"
             # As James goes: a folder in the side menu, then All photos, then a picture (real clicks).
-            s.click_text(target_with(s, "photos:tree:row:", name)); time.sleep(2)
+            tree_click(s, "photos:tree:row:", folder)
             s.click_text("photos:menu:view:all"); time.sleep(3)
             s.click_text("photos:tile:1")
             assert s.wait_for(lambda: s.snapshot("home.photos.viewer") is not None, secs=15), \
@@ -106,8 +108,9 @@ def run(browser):
         s.wait_for(lambda: s.snapshot("home.photos.viewer") is None, secs=10)
         with U.setup_phase("open the Drive folder from the side menu"):
             s.hook("home:photos", on=False); time.sleep(2)
-            s.open("drive", path="/?test"); time.sleep(3)
-            s.click_text(target_with(s, "drive:tree:row:", name)); time.sleep(3)
+            s.open("drive", path=f"/?test&dir={quote(folder)}"); time.sleep(3)
+            tree_click(s, "drive:tree:row:", folder)
+            s.hook("home:folder", path=folder); time.sleep(3)  # back in the run's folder (a hook: no click)
             s.double_click_text(f"item:c327-{browser}-b.jpg")
             assert s.wait_for(lambda: s.snapshot("home.photos.viewer.id") == ids[1], secs=20), \
                 f"positive control: the Drive picture did not open: {s.snapshot('home.photos.viewer')}"
