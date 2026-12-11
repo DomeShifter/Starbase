@@ -2929,4 +2929,57 @@ pub(crate) mod tests {
         assert_eq!(announced(&app) - n, 9, "one message per hop, none past the limit");
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// Card 177 follow-up: a file moved by hand while the walk can only read part of the
+    /// store (one folder fails). `recheck_place` gives `Unreadable`, drops no id (the moved
+    /// file's old id, nor those in the unreadable folder), and a save for the old id lands
+    /// nowhere: no second copy at the old path, the moved file untouched, the id kept.
+    fn hand_moved_with_a_partial_walk() -> (Shared, String, String, String, std::path::PathBuf) {
+        let (app, _, dir) = app();
+        for d in ["Old", "New", "Other"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        std::fs::write(dir.join("Old/m.csv"), "a,b\n1,2\n").unwrap();
+        std::fs::write(dir.join("Other/o.csv"), "o\n").unwrap();
+        // Old keeps another file, so the moved file is not "under an empty folder" (the hold).
+        std::fs::write(dir.join("Old/keep.csv"), "k\n").unwrap();
+        let ix = app.store.synced_index().unwrap();
+        let id_at = |p: &str| ix.iter().find(|(_, v)| *v == p).map(|(k, _)| k.clone()).unwrap();
+        let (m, o) = (id_at("Old/m.csv"), id_at("Other/o.csv"));
+        std::fs::rename(dir.join("Old/m.csv"), dir.join("New/m.csv")).unwrap();
+        crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().push("Other".into()));
+        (app, m, o, "New/m.csv".into(), dir)
+    }
+
+    #[test]
+    fn a_partial_walk_in_a_recheck_is_unreadable_and_drops_no_id() {
+        let (app, m, o, _, dir) = hand_moved_with_a_partial_walk();
+        let place = recheck_place(&app, &m);
+        crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
+        assert!(matches!(&place, Place::Unreadable(Some(p)) if p == "Old/m.csv"), "unreadable at the last indexed place");
+        let ix = app.store.load_index();
+        assert_eq!(ix.get(&m).map(String::as_str), Some("Old/m.csv"), "the moved file's old id is kept");
+        assert_eq!(ix.get(&o).map(String::as_str), Some("Other/o.csv"), "ids in the unreadable folder are kept");
+        // Folder back: a complete look now ends the old id (a hand move gives a new one).
+        let place = recheck_place(&app, &m);
+        assert!(matches!(place, Place::At(None)), "a complete walk: the old id names nothing");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_while_the_hand_moved_file_is_unreadable_lands_nowhere() {
+        let (app, m, o, moved, dir) = hand_moved_with_a_partial_walk();
+        let wb = Workbook::default();
+        let r = save_file(&app, &m, &wb, None, None, None);
+        crate::store::tests::READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
+        assert!(matches!(r, Err(SaveError::Failed(_))), "the save is refused, not written somewhere");
+        assert!(!dir.join("Old/m.csv").exists(), "no second copy at the old path");
+        assert_eq!(std::fs::read_to_string(dir.join(&moved)).unwrap(), "a,b\n1,2\n", "the moved file is untouched");
+        let ix = app.store.load_index();
+        assert_eq!(ix.get(&m).map(String::as_str), Some("Old/m.csv"), "the id is not lost");
+        assert_eq!(ix.get(&o).map(String::as_str), Some("Other/o.csv"), "no other id dropped");
+        let copies = ix.values().filter(|p| p.ends_with("m.csv") && **p != "Old/m.csv").count();
+        assert!(copies <= 1, "at most the one new id for the moved file: {ix:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
