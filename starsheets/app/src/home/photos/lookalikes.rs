@@ -13,6 +13,9 @@ use crate::house;
 use crate::store::Backend;
 use crate::theme;
 
+/// The link on every non-best tile (the browser check reads it from the test state).
+pub(in crate::home) const BEST_LINK: &str = "Make this the best copy";
+
 /// One picture in a look-alike group.
 #[derive(Clone, Debug, Default)]
 pub(in crate::home) struct LPic {
@@ -99,27 +102,19 @@ pub(in crate::home) fn files_word(n: u64) -> String {
     format!("{} {}", starbase_design::ui::thousands(n), if n == 1 { "file" } else { "files" })
 }
 
-/// Card 319: may this version be binned by Keep? The ONE client copy of the server's Keep-time
-/// rule, `verify_keep` in crates/server/src/photos/lookalike_keep.rs (data review r1 M2): change
-/// both together. The tick box, the verdict, `bin_ids()` and the header tally all ask this.
-/// - mine to bin (`can_bin`), never the best copy;
-/// - a moment photo: yes, once ticked it is named in `chosen`;
-/// - bucket `bin`: yes; bucket `keep` (only the server's best copy): only after another copy was
-///   made the best (`new_best` there);
-/// - bucket `stay` (edit, changed = cropped / colours / turned / smaller, close call, starred,
-///   in an album, still reading): never. Only "saved" pairs may be ticked (James, 10 Dec).
-/// - no bucket (an older server, Exact copies): ownership only, as before.
+/// Card 319: may this version be binned by Keep? Mine to bin (`can_bin`), never the page's best,
+/// and then the ONE rule the server's Keep check also uses (`starbase_design::lookalike_rule`,
+/// data reviews 2b-a1/2b-a2): never a stay copy; a moment photo once ticked (named in `chosen`);
+/// the server's best only after another copy was made the best. No bucket (an older server,
+/// Exact copies): ownership only. The tick box, the verdict, `bin_ids()` and the header tally all
+/// ask this.
 pub(in crate::home) fn binnable(p: &LPic) -> bool {
+    use starbase_design::lookalike_rule::{Copy, may_bin};
     if p.best || !p.can_bin {
         return false;
     }
-    match p.bucket.as_str() {
-        "" => true,
-        _ if p.kind == "moment" => true,
-        "bin" => true,
-        "keep" => p.server_best,
-        _ => false,
-    }
+    // Ticking a moment photo names it in `chosen`; the old best may go once it is not the best.
+    may_bin(Copy { bucket: &p.bucket, moment: p.kind == "moment", chosen: true, new_best: p.server_best }).is_ok()
 }
 
 /// The files Keep sends for one ticked version: the picture and my own exact copies of it. The
@@ -287,10 +282,12 @@ impl LGroup {
     /// "Make this the best copy" the same buckets worked out here. `None` without server counts.
     pub fn tally(&self) -> Option<(u64, u64, u64)> {
         let c = self.counts.as_ref()?;
-        if self.as_sent() {
-            return Some((c.keep, c.bin, c.stay));
-        }
+        // Bin is always what Keep will send (the ticked files), so the header, the Keep button and
+        // the request can never disagree; only Stay may come from the server's answer.
         let bin = self.bin_ids().len() as u64;
+        if self.as_sent() {
+            return Some((c.files.saturating_sub(bin + c.stay), bin, c.stay));
+        }
         let stay: u64 = self
             .pics
             .iter()
@@ -363,6 +360,36 @@ impl LGroup {
     pub fn bin_ids(&self) -> Vec<String> {
         self.pics.iter().filter(|p| p.ticked && binnable(p)).flat_map(version_bin_ids).collect()
     }
+    /// Which versions get a tile: the first `fit` (one row), always with the best copy; all of
+    /// them when `all`. Indexes into `pics`, in order. Only the tiles change: Keep, the header
+    /// and `tally` still read every version.
+    pub fn shown(&self, fit: usize, all: bool) -> Vec<usize> {
+        let n = self.pics.len();
+        if all || n <= fit.max(1) {
+            return (0..n).collect();
+        }
+        let mut v: Vec<usize> = (0..fit.max(1)).collect();
+        if let Some(b) = self.pics.iter().position(|p| p.best).filter(|b| !v.contains(b)) {
+            *v.last_mut().expect("fit >= 1") = b;
+        }
+        v
+    }
+    /// "Showing 3 of 30 versions · the other 27: Smaller picture · 23, ..." for the versions
+    /// with no tile; the reasons are theirs (`why`), the biggest first. `None` when all show.
+    pub fn others_line(&self, shown: &[usize]) -> Option<String> {
+        let rest: Vec<&LPic> = self.pics.iter().enumerate().filter(|(i, _)| !shown.contains(i)).map(|(_, p)| p).collect();
+        if rest.is_empty() {
+            return None;
+        }
+        let mut by: std::collections::BTreeMap<&'static str, u64> = Default::default();
+        for p in &rest {
+            *by.entry(lost_words(&p.why)).or_default() += 1;
+        }
+        let mut by: Vec<(&str, u64)> = by.into_iter().collect();
+        by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let list: Vec<String> = by.iter().map(|(w, n)| format!("{w} · {n}")).collect();
+        Some(format!("Showing {} of {} versions · the other {}: {}", shown.len(), self.pics.len(), rest.len(), list.join(", ")))
+    }
     /// The group chip: "frees X", or why not when no copy may be binned (card 288).
     pub fn free_chip(&self) -> String {
         let any_bin = self.pics.iter().any(|p| !p.best && p.can_bin);
@@ -415,6 +442,11 @@ pub(in crate::home) struct Looks {
     pub kept: Option<(String, Option<Json>, f64)>,
     /// Compare details was opened from the Exact copies tab (its groups are `Dups::exact`).
     pub compare_exact: bool,
+    /// Groups (by key) whose "Show all N versions" was clicked (card 319 scene E).
+    pub all_shown: std::collections::BTreeSet<String>,
+    /// The words last painted per group (browser test state only): "show:G" button, "others:G" line, "shown:G" tile count.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub painted: std::collections::BTreeMap<String, String>,
 }
 
 fn parse(g: &Json) -> LGroup {
@@ -578,11 +610,11 @@ impl Looks {
                 "tally": g.tally(), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
                     "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len(),
-                    "verdict": verdict(p).map(|v| v.1), "stays": stays_line(p), "tickable": binnable(p),
+                    "verdict": verdict(p).map(|v| v.1), "best_link": (!p.best).then_some(BEST_LINK), "stays": stays_line(p), "tickable": binnable(p),
                     "pill": starbase_design::ui::photo_stack::pill_text(if rich { p.files_total } else { 1 })})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
-        json!({"loaded": self.loaded, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
+        json!({"loaded": self.loaded, "all_shown": self.all_shown, "painted": self.painted, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
             "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
             "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
@@ -707,6 +739,46 @@ mod tests {
 
     fn pic(id: &str, best: bool, ticked: bool, can_bin: bool) -> LPic {
         LPic { pic: Pic { id: id.into(), size: 100, ..Pic::default() }, best, ticked, can_bin, all_size: 100, ..LPic::default() }
+    }
+
+    /// Card 319 (data review r2 S1): `binnable` against every (kind, bucket) the server can send,
+    /// written from verify_keep's branches. Only "saved" pairs may be ticked (James, 10 Dec); a
+    /// burst frame ("moment") has a tick but the server never ticks it for the person.
+    #[test]
+    fn binnable_matches_what_the_server_keeps_every_reason() {
+        let mk = |kind: &str, bucket: &str, best: bool, server_best: bool, can_bin: bool| LPic {
+            kind: kind.into(),
+            bucket: bucket.into(),
+            best,
+            server_best,
+            can_bin,
+            ..LPic::default()
+        };
+        // (kind, bucket, best, server_best, can_bin, tickable)
+        let table = [
+            ("best", "keep", true, true, true, false),
+            ("saved_again", "bin", false, false, true, true),
+            ("same_picture", "bin", false, false, true, true),
+            ("saved_again", "stay", false, false, true, false),
+            ("same_picture", "stay", false, false, true, false),
+            ("changed", "stay", false, false, true, false),
+            ("changed", "bin", false, false, true, true), // never sent by the server; bucket decides
+            ("moment", "keep", false, false, true, true),
+            ("moment", "stay", false, false, true, false), // stay before the moment check, as verify_keep
+            ("saved_again", "keep", false, true, true, true), // the old best after Make this the best copy
+            ("saved_again", "keep", false, false, true, false),
+            ("saved_again", "bin", false, false, false, false), // not mine to bin
+            ("moment", "keep", false, false, false, false),
+            ("", "", false, false, true, true), // older server / Exact copies: ownership only
+            ("", "", false, false, false, false),
+        ];
+        for (kind, bucket, best, sb, can, want) in table {
+            assert_eq!(
+                binnable(&mk(kind, bucket, best, sb, can)),
+                want,
+                "kind {kind:?} bucket {bucket:?} best {best} server_best {sb} can_bin {can}"
+            );
+        }
     }
 
     #[test]

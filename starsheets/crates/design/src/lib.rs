@@ -692,6 +692,8 @@ pub use fonts::DEFAULT_FONT;
 #[cfg(feature = "egui")]
 pub mod header;
 pub mod headerfit;
+/// Card 319: may Keep bin a Look-alikes copy; the server's Keep check and the app's tick box.
+pub mod lookalike_rule;
 #[cfg(feature = "note")]
 pub mod note;
 pub mod note_ids;

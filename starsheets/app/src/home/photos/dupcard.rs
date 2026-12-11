@@ -95,13 +95,10 @@ fn versions_chip(c: &super::lookalikes::Counts) -> String {
     format!("{} {}", starbase_design::ui::thousands(c.versions), if c.versions == 1 { unit.0 } else { unit.1 })
 }
 
-/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before.
+/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before. `bn`
+/// is what Keep sends (`bin_ids`), and the header's Bin count is the same number.
 fn keep_label(g: &LGroup, bn: usize) -> String {
-    match g.tally() {
-        Some((_, bin, _)) if bin == bn as u64 => format!("Keep best, bin {}", super::lookalikes::files_word(bin)),
-        _ if g.counts.is_some() => format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)),
-        _ => format!("Keep best, bin {bn}"),
-    }
+    if g.counts.is_some() { format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)) } else { format!("Keep best, bin {bn}") }
 }
 
 /// Card 319 header rows under the title: "Keep 1 file + Bin 5 files = 6 files" (and "Goes to the
@@ -210,7 +207,8 @@ impl PhotoMode {
         let mut act = None;
         let clip = ui.clip_rect();
         for (gi, g) in groups.iter().enumerate() {
-            let hid = egui::Id::unique(("dupcard-h", exact, g.key.as_str(), g.pics.len(), g.preview.is_some()));
+            let hid =
+                egui::Id::unique(("dupcard-h", exact, g.key.as_str(), g.pics.len(), g.preview.is_some(), self.dups.look.all_shown.contains(&g.key)));
             let h = ui.data(|d| d.get_temp::<f32>(hid)).unwrap_or_else(|| estimate(ui.available_width(), g));
             let top = ui.cursor().top();
             if top > clip.bottom() || top + h < clip.top() {
@@ -331,17 +329,52 @@ impl PhotoMode {
             let gap = house::L;
             let rows = (kd::rows(g.preview.as_ref()).len(), rich(g), g.pics.len());
             let (per_row, _) = starbase_design::ui::card_row(ui.available_width(), gap, TILE_W, g.pics.len());
-            for (ri, row) in g.pics.chunks(per_row.max(1)).enumerate() {
+            // Look-alikes: one row of tiles that fit, then "Show all N versions" (card 319 scene E).
+            let all = exact || g.counts.is_none() || self.dups.look.all_shown.contains(&g.key);
+            let order = g.shown(per_row, all);
+            #[cfg(target_arch = "wasm32")]
+            if !exact {
+                let l = &mut self.dups.look.painted;
+                l.insert(format!("shown:{gi}"), order.len().to_string());
+                l.insert(format!("keep:{gi}"), keep_label(g, g.bin_ids().len()));
+                l.remove(&format!("show:{gi}"));
+                l.remove(&format!("others:{gi}"));
+            }
+            for (ri, row) in order.chunks(per_row.max(1)).enumerate() {
                 if ri > 0 {
                     ui.add_space((gap - ui.spacing().item_spacing.y).max(0.0));
                 }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = vec2(gap, gap);
-                    for (k, p) in row.iter().enumerate() {
-                        let pi = ri * per_row.max(1) + k;
-                        if let Some(a) = self.dup_tile(ui, store, exact, (gi, pi, rows), p) {
+                    for &pi in row {
+                        if let Some(a) = self.dup_tile(ui, store, exact, (gi, pi, rows), &g.pics[pi]) {
                             act = Some(a);
                         }
+                    }
+                });
+            }
+            if !exact && g.counts.is_some() && g.pics.len() > per_row {
+                ui.add_space(house::S);
+                ui.horizontal(|ui| {
+                    let label = if all { "Show fewer versions".to_string() } else { format!("Show all {} versions", g.pics.len()) };
+                    let r = ui.add(starbase_design::ui::secondary_button(look, &label));
+                    house::target(&ctx, &format!("{pre}:show-all:{gi}"), r.rect);
+                    #[cfg(target_arch = "wasm32")]
+                    self.dups.look.painted.insert(format!("show:{gi}"), label.clone());
+                    if r.clicked() {
+                        if all {
+                            self.dups.look.all_shown.remove(&g.key);
+                        } else {
+                            self.dups.look.all_shown.insert(g.key.clone());
+                        }
+                    }
+                    if let Some(t) = g.others_line(&order).filter(|_| !all) {
+                        #[cfg(target_arch = "wasm32")]
+                        let t_line = t.clone();
+                        let r = ui.label(RichText::new(t).size(house::NOTE).color(theme::text_dim()));
+                        house::target(&ctx, &format!("{pre}:others:{gi}"), r.rect);
+                        #[cfg(target_arch = "wasm32")]
+                        self.dups.look.painted.insert(format!("others:{gi}"), t_line);
                     }
                 });
             }
@@ -482,8 +515,10 @@ impl PhotoMode {
             let mut on = p.ticked;
             // Always the same words (card 259); a copy left unticked on purpose says why under the box.
             // Card 319 (design v2 B12): the tick says how many files it bins.
+            let moment = !exact && self.dups.look.groups.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
+            let word = if moment { "photo" } else { "copy" };
             let label = if rich {
-                format!("Bin this copy ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p)))
+                format!("Bin this {word} ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p)))
             } else {
                 "Bin this copy".into()
             };
@@ -511,8 +546,8 @@ impl PhotoMode {
             painter.galley(at.min, galley, theme::text_dim());
         }
         let ui = &mut ui.new_child(left(link_row));
-        let r = ui.add(house::link("Make best copy"));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Make best copy: {whose}")));
+        let r = ui.add(house::link(super::lookalikes::BEST_LINK)).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {whose}", super::lookalikes::BEST_LINK)));
         house::target(&ctx, &format!("{pre}:best:{gi}:{pi}"), r.rect);
         if r.clicked() {
             act = Some(Act::Best(gi, pi));
