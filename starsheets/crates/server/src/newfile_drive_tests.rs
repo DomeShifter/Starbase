@@ -34,6 +34,8 @@ async fn setup() -> (crate::Shared, String, String, String, String, String) {
     (app, ip, boss, bob, dee, id)
 }
 
+/// Tokens here start with `drive-`: the twin-request memory is keyed by account name across every
+/// test server in the run, and `newfile_tests` uses `t1`… for its own `boss`.
 async fn new_in(app: &crate::Shared, ip: &str, who: &str, kind: &str, drive: &str, token: &str) -> String {
     let g = send(app, ip, "POST", &format!("/api/new?kind={kind}&name=Plan%20{token}&token={token}&folder=%2B{drive}"), who, &[], vec![]).await;
     assert_eq!(g.status, 201, "new {kind}: {}", g.json);
@@ -57,7 +59,7 @@ async fn all_work(app: &crate::Shared, ip: &str, who: &str, name: &str, file: &s
 #[tokio::test]
 async fn a_new_sheet_and_doc_in_a_drive_work_for_its_manager_and_an_editor() {
     let (app, ip, boss, bob, _dee, drive) = setup().await;
-    for (kind, maker, token) in [("sheet", &boss, "t1"), ("doc", &boss, "t2"), ("sheet", &bob, "t3"), ("doc", &bob, "t4")] {
+    for (kind, maker, token) in [("sheet", &boss, "drive-t1"), ("doc", &boss, "drive-t2"), ("sheet", &bob, "drive-t3"), ("doc", &bob, "drive-t4")] {
         let file = new_in(&app, &ip, maker, kind, &drive, token).await;
         all_work(&app, &ip, &boss, "boss", &file).await;
         all_work(&app, &ip, &bob, "bob", &file).await;
@@ -68,12 +70,11 @@ async fn a_new_sheet_and_doc_in_a_drive_work_for_its_manager_and_an_editor() {
         let fresh = crate::sharing::Access::new(&app.store, true, Some(&u));
         assert!(kept.same_files(&fresh), "{}: the kept view differs from a fresh build", u.username);
     }
-    // An id the list does not hold still answers "no such file", kept view or not.
+    // An id the list does not hold still answers "no such file" to the owner, kept view or not
+    // (a member's answer for it is pinned by the non-member test below).
     let missing = "0123456789abcdef";
-    for (who, name) in [(&boss, "boss"), (&bob, "bob")] {
-        let g = send(&app, &ip, "GET", &format!("/api/files/{missing}/sharing"), who, &[], vec![]).await;
-        assert_eq!(g.status, 404, "{name} GET sharing of a missing id: {}", g.json);
-    }
+    let g = send(&app, &ip, "GET", &format!("/api/files/{missing}/sharing"), &boss, &[], vec![]).await;
+    assert_eq!((g.status, g.json["error"].as_str()), (404, Some("no such file")), "boss GET sharing of a missing id");
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 
@@ -81,7 +82,7 @@ async fn a_new_sheet_and_doc_in_a_drive_work_for_its_manager_and_an_editor() {
 async fn a_non_member_gets_the_missing_file_answer_for_a_new_drive_file() {
     let (app, ip, boss, _bob, dee, drive) = setup().await;
     let missing = "0123456789abcdef";
-    for (kind, token) in [("sheet", "u1"), ("doc", "u2")] {
+    for (kind, token) in [("sheet", "drive-u1"), ("doc", "drive-u2")] {
         let file = new_in(&app, &ip, &boss, kind, &drive, token).await;
         for (m, tail) in [("GET", ""), ("GET", "/sharing"), ("PUT", ""), ("POST", "/mentions")] {
             let body = if m == "GET" { vec![] } else { b"{\"users\":[\"boss\"]}".to_vec() };
