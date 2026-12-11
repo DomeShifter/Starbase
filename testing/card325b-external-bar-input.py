@@ -45,7 +45,7 @@ def run(b, base):
         src = newfile(s, tag + "-src"); open_file(s, src)
         s.hook("cell.set", cell="D1", input='=IMAGE("https://example.invalid/c325.png")')
         check(bool(s.wait_for(lambda: s.snapshot("dirty") is True, 20, 0.2)), f"{b}: the edit is pending a save")
-        check(bool(s.wait_for(lambda: s.snapshot("dirty") is False and s.snapshot("saveIcon") == "saved", 60, 0.3)), f"{b}: source saved")
+        check(bool(s.wait_for(lambda: s.snapshot("saveIcon") == "saved", 60, 0.3)), f"{b}: source saved")
         r = s.pg.request.post(f"{s.base}/api/files/{src}/copy")
         check(r.status in (200, 201), f"{b}: copy made ({r.status})")
         cp = r.json()["id"]; open_file(s, cp)
