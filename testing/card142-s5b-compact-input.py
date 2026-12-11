@@ -137,7 +137,11 @@ with session(browser=b, verify_theme=False) as s:
     time.sleep(3)
     check(sval(cD, "compact") is None, "(d) nothing sent while the question waits", server(cD))
     snap(s, pD, f"c142s5b-{b}-d-waiting")
-    wait_target(pD, "bar:logo", 20); click_target(pD, "bar:logo")
+    # back to Drive in-page (a reload would lose the early choice): logo box from bar_boxes, then the switcher's Drive item
+    lb = wait(lambda: (state(pD).get("bar_boxes") or {}).get("logo"), 20)
+    if not check(bool(lb), "setup: the sheet's top bar reports the logo box", state(pD).get("bar_boxes")): sys.exit(3)
+    pD.mouse.click(lb[0] + lb[2] / 2, lb[1] + lb[3] / 2); time.sleep(1)
+    click_target(pD, "Drive")
     check(wait(lambda: "settings_ask:use_account" in ((state(pD).get("targets") or {})), 30) is not None, "(d) on the Drive home the question shows", ask(pD))
     check((ask(pD).get("asking") or []) == ["drive.view"], "(d) the choice made while waiting is not asked about", ask(pD))
     click_target(pD, "settings_ask:use_account")
