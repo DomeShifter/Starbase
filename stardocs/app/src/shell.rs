@@ -1304,6 +1304,8 @@ impl Shell {
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
             "header": self.header.as_ref().map(|(chip, shown, all, gap)| json!({"chip": chip, "menus_shown": shown, "menus": all, "gap": gap})),
             "viewOnly": link.is_some_and(Link::view_only),
+            // The line the save icon's hover card gives for a read-only file in a shared drive.
+            "viewReason": link.and_then(Link::view_reason),
             "commentOnly": link.is_some_and(Link::comment_only),
             "mode": match Mode::of(app) {
                 _ if link.is_some_and(Link::view_only) => "viewing",
