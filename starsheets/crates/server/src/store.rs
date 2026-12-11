@@ -1711,12 +1711,10 @@ impl Store {
         if self.append_json(&self.index_path(), id, &json!(path))? {
             self.save_index(index)?;
         } else {
-            // Card 303: a journal line changes the ids as much as a whole save does, so views
-            // built before it (`Access::cached`, keyed on this count) are dropped: without this
-            // a file made by `api/new` had no path for anyone whose view was cached, and the
-            // server owner got "no such file" (an `as_is` upload only escaped it because its
-            // "from outside" mark saves a setting, which moves the count).
-            crate::sharing::bump_access_gen(&self.root);
+            // Card 303: a journal line does not move the view count (card 276), so kept views
+            // learn the new id here and add it on their next use (`Access::cached`); without
+            // this a file made by `api/new` answered "no such file" to anyone with a kept view.
+            crate::sharing::note_new_id(&self.root, id, path);
         }
         Ok(())
     }

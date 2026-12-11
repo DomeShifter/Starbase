@@ -62,6 +62,18 @@ async fn a_new_sheet_and_doc_in_a_drive_work_for_its_manager_and_an_editor() {
         all_work(&app, &ip, &boss, "boss", &file).await;
         all_work(&app, &ip, &bob, "bob", &file).await;
     }
+    // The kept views took the new ids in by the build's own rule: each equals a fresh build.
+    for u in crate::auth::users(&app.store) {
+        let kept = crate::sharing::Access::cached(&app.store, true, Some(&u), false);
+        let fresh = crate::sharing::Access::new(&app.store, true, Some(&u));
+        assert!(kept.same_files(&fresh), "{}: the kept view differs from a fresh build", u.username);
+    }
+    // An id the list does not hold still answers "no such file", kept view or not.
+    let missing = "0123456789abcdef";
+    for (who, name) in [(&boss, "boss"), (&bob, "bob")] {
+        let g = send(&app, &ip, "GET", &format!("/api/files/{missing}/sharing"), who, &[], vec![]).await;
+        assert_eq!(g.status, 404, "{name} GET sharing of a missing id: {}", g.json);
+    }
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
 

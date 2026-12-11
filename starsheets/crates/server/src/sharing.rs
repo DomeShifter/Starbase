@@ -33,6 +33,42 @@ pub(crate) fn bump_access_gen(root: &std::path::Path) {
     *ACCESS_GEN.lock().unwrap_or_else(|e| e.into_inner()).entry(root.to_path_buf()).or_insert(0) += 1;
 }
 
+/// Card 303: ids added by one journal line (`Store::add_index_entry`) since [`access_gen`] last
+/// moved, in order, per server folder: (the count they belong to, [(id, path)]). A new id does
+/// not move the count (card 276: an upload keeps the views), so [`Access::cached`] adds these to
+/// a kept view instead, by the same rule a fresh build uses ([`Access::admit_new`]).
+type NewIds = HashMap<std::path::PathBuf, (u64, Vec<(String, String)>)>;
+static NEW_IDS: LazyLock<Mutex<NewIds>> = LazyLock::new(Default::default);
+/// Past this many new ids under one count the count moves once instead (the list stays small).
+const NEW_IDS_MAX: usize = 4096;
+
+/// Records `id` (at `path`), just written to the id list as one journal line.
+pub(crate) fn note_new_id(root: &std::path::Path, id: &str, path: &str) {
+    let mut all = NEW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = access_gen(root);
+    let list = all.entry(root.to_path_buf()).or_default();
+    if list.0 != generation {
+        *list = (generation, Vec::new());
+    }
+    if list.1.len() >= NEW_IDS_MAX {
+        // Every view is rebuilt from the id list, which already holds this id.
+        list.1.clear();
+        bump_access_gen(root);
+        list.0 = access_gen(root);
+        return;
+    }
+    list.1.push((id.to_string(), path.to_string()));
+}
+
+/// The ids noted under count `generation` from position `from` on (none once the count moved).
+fn new_ids(root: &std::path::Path, generation: u64, from: usize) -> (usize, Vec<(String, String)>) {
+    let all = NEW_IDS.lock().unwrap_or_else(|e| e.into_inner());
+    match all.get(root) {
+        Some((g, list)) if *g == generation => (list.len(), list.get(from..).map(<[_]>::to_vec).unwrap_or_default()),
+        _ => (0, Vec::new()),
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     #[default]
@@ -434,6 +470,7 @@ pub fn owner_of(store: &Store, relpath: &str) -> String {
 
 /// What one person may do, worked out once per request: their own folder, the server owner's
 /// rights, and every share that names them or has a link.
+#[derive(Clone)]
 pub struct Access {
     auth: bool,
     pub user: Option<User>,
@@ -456,6 +493,10 @@ pub struct Access {
     drives: HashMap<String, Role>,
     /// Whether this server has accounts' spaces (only then is a `+` top folder a drive).
     spaces: bool,
+    /// Other people's folders shared with me (by name or link) whose owner still holds them.
+    shared_folders: Vec<String>,
+    /// How many of [`new_ids`] (under the cache key's count) this view already holds (card 303).
+    ids_seen: usize,
 }
 
 impl Access {
@@ -487,9 +528,23 @@ impl Access {
         let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen(&store.root));
         if let Some((at, acc)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
             *at = Instant::now();
+            // Card 303: ids added since this view was built join it by the build's own rule, so a
+            // file made a moment ago opens at once without rebuilding every view per upload.
+            let (len, added) = new_ids(&store.root, key.4, acc.ids_seen);
+            if !added.is_empty() {
+                let view = Arc::make_mut(acc);
+                for (id, path) in &added {
+                    view.admit_new(store, id, path);
+                }
+                view.ids_seen = len;
+            }
             return acc.clone();
         }
-        let acc = Arc::new(Self::build(store, auth, user, open));
+        // Read before the build: every id noted up to here is already in the id list it reads.
+        let seen = new_ids(&store.root, key.4, usize::MAX).0;
+        let mut built = Self::build(store, auth, user, open);
+        built.ids_seen = seen;
+        let acc = Arc::new(built);
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let now = access_gen(&store.root);
         cache.retain(|k, (at, _)| k.4 == now && at.elapsed() < KEEP);
@@ -588,12 +643,46 @@ impl Access {
             photo_root: std::sync::OnceLock::new(),
             drives,
             spaces: store.spaces,
+            shared_folders,
+            ids_seen: 0,
             others: if auth && store.spaces && user.is_some_and(|u| u.owner) {
                 auth::users(store).into_iter().map(|u| u.username).filter(|u| u.as_str() != me).collect()
             } else {
                 Default::default()
             },
         }
+    }
+
+    /// Card 303: adds the file `id` at `path` (one new id-list line since this view was built)
+    /// exactly as [`Access::build`] would have: left out inside a drive I'm not in, hidden
+    /// outside what I may see unless shared with me, else listed. Never more than a fresh build.
+    fn admit_new(&mut self, store: &Store, id: &str, path: &str) {
+        let space = crate::store::space_of(path);
+        if self.auth && self.spaces && crate::drives::is_drive_space(space) && self.drives.get(space).copied().unwrap_or(Role::None) == Role::None {
+            return;
+        }
+        let private = crate::mounts::private_path(path);
+        let allowed = !private
+            || self.private_roots.iter().any(|root| crate::mounts::within(path, root))
+            || self.shared_folders.iter().any(|root| crate::mounts::within(path, root));
+        let me = if self.auth { self.me() } else { "" };
+        let gives_me = |s: &Share| s.link != Role::None || (!me.is_empty() && s.people.iter().any(|(p, r)| p == me && *r > Role::None));
+        let shared = self.spaces
+            && private
+            && self.files.get(id).is_some_and(gives_me)
+            && crate::mounts::owner_roots(store, path).iter().any(|root| crate::mounts::within(path, root));
+        if !allowed && !shared {
+            self.hidden.insert(id.to_string());
+        }
+        if !self.hidden.contains(id) {
+            self.file_paths.insert(id.to_string(), path.to_string());
+        }
+    }
+
+    /// Tests (card 303): whether two views list and hide the same files.
+    #[cfg(test)]
+    pub(crate) fn same_files(&self, other: &Access) -> bool {
+        self.file_paths == other.file_paths && self.hidden == other.hidden
     }
 
     pub fn photo_root(&self, store: &Store) -> Option<&[crate::mounts::Root]> {
