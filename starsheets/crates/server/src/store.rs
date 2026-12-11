@@ -4935,7 +4935,9 @@ mod tests {
         assert!(id_at(&saved, "Work/Deep/b.xlsx").is_none(), "deleted file's id dropped (deep)");
         assert_eq!(saved.get(&c).map(String::as_str), Some("Other/c.xlsx"), "the rest keeps its ids");
         assert!(!store.synced_folders().unwrap().contains_key(&deep), "deleted folder's id dropped");
-        // The background walk agrees, and drops a hand-deleted file too.
+        // The background walk agrees, and drops a hand-deleted file too (in a folder that still
+        // lists something: a folder left empty holds its ids for 7 days, see below).
+        fs::write(dir.join("Other/keep.xlsx"), b"k").unwrap();
         fs::remove_file(dir.join("Other/c.xlsx")).unwrap();
         let (f, d, complete) = store.walk_checked();
         assert!(complete);
@@ -5174,7 +5176,9 @@ mod tests {
         assert!(!changed, "nothing applied on an unsure recheck");
         assert_eq!(store.load_index().get(&a).map(String::as_str), Some("Work/a.xlsx"));
         assert_eq!(store.load_folders().get(&deep).map(String::as_str), Some("Work/Deep"));
-        // A partial walk: c is really deleted, but nothing drops until a full walk.
+        // A partial walk: c is really deleted, but nothing drops until a full walk (Other keeps
+        // an entry: a folder left empty holds its ids for 7 days).
+        fs::write(dir.join("Other/keep.xlsx"), b"k").unwrap();
         fs::remove_file(dir.join("Other/c.xlsx")).unwrap();
         READ_DIR_FAILS.with(|s| s.borrow_mut().push("Work".into()));
         let (f, d, complete) = store.walk_checked();
@@ -5205,6 +5209,7 @@ mod tests {
         assert!(store.index().values().any(|p| p == "B/new.xlsx"), "outside-added file has an id");
         // Deleted by hand: the id is refused at once (safe_file), dropped by the next walk.
         let new_id = store.index().iter().find(|(_, p)| *p == "B/new.xlsx").unwrap().0.clone();
+        fs::write(dir.join("B/keep.txt"), b"k").unwrap(); // B not left empty (that holds ids 7 days)
         fs::remove_file(dir.join("B/new.xlsx")).unwrap();
         assert_eq!(store.path_of(&new_id).unwrap(), None, "outside-deleted file is not served");
         let (files, folders) = store.walk();
