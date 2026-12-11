@@ -1110,6 +1110,198 @@ fn mount_table() -> MountTable {
     table
 }
 
+/// Every settings file under `.starsheets` that `sharing::Access::build` reads (card 312 S2
+/// review 1). An administrator may edit any of them by hand (mounts.json is meant to be), which
+/// moves no `access_gen`, so the kept views key on their size, time and inode too.
+const ACCESS_FILES: &[&str] = &[
+    "mounts.json",       // linked folders given out: `choices`, `owner_roots`
+    "mount-access.json", // view-only server folders: `view_only_roots`
+    "sharing.json",      // file and folder shares
+    "users.json",        // accounts, the owner flag
+    "locked.json",       // Locked pictures
+    "retired.json",      // removed accounts (shared drives)
+    "missing.json",      // held ids
+    "index.json",        // file ids
+    "folders.json",      // folder ids
+];
+
+/// Size, modified time (s, ns) and inode of a file, or why it could not be read.
+fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorKind> {
+    use std::os::unix::fs::MetadataExt as _;
+    #[cfg(test)]
+    if FAIL_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().any(|r| path.starts_with(r)) {
+        return Err(io::ErrorKind::Other);
+    }
+    fs::metadata(path).map(|m| (m.len(), m.mtime(), m.mtime_nsec(), m.ino())).map_err(|e| e.kind())
+}
+
+/// Card 312 S2: a stamp of everything a kept permission view (`sharing::Access::cached`) is
+/// built from that no saved setting moves: what is mounted right now ([`choices`] reads the
+/// mount table), the settings files in [`ACCESS_FILES`] as they are on disk (a hand edit), and
+/// the shared drives' records (`+<id>/.drive.json`, `drives::mine`).
+///
+/// Review 2: the settings files sit on the NAS share in production, where each `stat` after a
+/// quiet second is a network round trip (11 stats measured at 1.9-6.4 ms). So they are stat'ed
+/// at most once per [`STAMP_EVERY`] per server folder ([`files_stamp`]), shared by every request;
+/// the mount table (`/proc`, local) is still read per request. Starbase's own saves move
+/// `access_gen` at once, so only a HAND edit waits for the next refresh (about 1 s).
+pub(crate) fn table_stamp(store: &Store) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
+    files_stamp(store).hash(&mut h);
+    #[cfg(test)]
+    {
+        // Only this test's own fake mounts: another test's never moves this one's stamp.
+        let root = fs::canonicalize(&store.root).unwrap_or_else(|_| store.root.clone());
+        let fakes = FAKE_MOUNTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut mine: Vec<_> = fakes.keys().filter(|k| k.starts_with(&root)).collect();
+        mine.sort();
+        mine.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// Tests (card 312 S2 review 2): how many times the settings files of one server folder were
+/// stat'ed (a "stat round": on a real server they sit on the NAS share, so each is a round trip).
+#[cfg(test)]
+static STAT_ROUNDS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+fn note_stat_round(root: &std::path::Path) {
+    *STAT_ROUNDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(root.to_path_buf()).or_insert(0) += 1;
+}
+
+/// Tests: server folders whose settings-file stats fail (a NAS read error), see [`file_stamp`].
+#[cfg(test)]
+static FAIL_STATS: std::sync::LazyLock<std::sync::Mutex<Vec<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn fail_stats(root: &std::path::Path, fail: bool) {
+    let mut roots = FAIL_STATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    roots.retain(|r| r != root);
+    if fail {
+        roots.push(root.to_path_buf());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn stat_rounds(root: &std::path::Path) -> u64 {
+    STAT_ROUNDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(root).copied().unwrap_or(0)
+}
+
+/// How long one stat round of the settings files stands for every request (review 2).
+const STAMP_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// The last stat round of one server folder's settings files.
+struct FilesStamp {
+    at: std::time::Instant,
+    stamp: u64,
+    /// A request is stat'ing them now: the others use `stamp` meanwhile (one round at a time).
+    refreshing: bool,
+}
+
+type FilesStamps = std::sync::Mutex<HashMap<PathBuf, FilesStamp>>;
+static FILES_STAMPS: std::sync::LazyLock<FilesStamps> = std::sync::LazyLock::new(Default::default);
+
+/// Clears `refreshing` however the stat round ends, so a stamp can never stay stuck.
+struct Refreshing<'a>(&'a std::path::Path);
+
+impl Drop for Refreshing<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(self.0) {
+            s.refreshing = false;
+        }
+    }
+}
+
+/// The settings files' stamp, stat'ed again at most once per [`STAMP_EVERY`] per server folder.
+/// The lock is held only to read or store the stamp, never across the stats (no request waits on
+/// the NAS behind another), and only one request at a time refreshes it; the rest use the last.
+fn files_stamp(store: &Store) -> u64 {
+    {
+        let mut stamps = FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(s) = stamps.get_mut(&store.root) {
+            if s.refreshing || s.at.elapsed() < STAMP_EVERY {
+                return s.stamp;
+            }
+            s.refreshing = true;
+        }
+    }
+    let stamp = {
+        let _done = Refreshing(&store.root);
+        stat_files(store)
+    };
+    let mut stamps = FILES_STAMPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Tests make many server folders; a server has one. Keep the map small either way.
+    if stamps.len() >= 64 && !stamps.contains_key(&store.root) {
+        stamps.clear();
+    }
+    stamps.insert(store.root.clone(), FilesStamp { at: std::time::Instant::now(), stamp, refreshing: false });
+    stamp
+}
+
+/// One stat round: every file in [`ACCESS_FILES`], the server folder and each drive's record.
+/// A stat that fails for any reason but "missing" (or a drive listing that fails) fails CLOSED:
+/// the stamp then never repeats, so every refresh builds the kept views again from what can be
+/// read, never keeping an old view granting while the files can't be checked.
+fn stat_files(store: &Store) -> u64 {
+    use std::hash::{Hash, Hasher};
+    static FAILED_ROUNDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    #[cfg(test)]
+    note_stat_round(&store.root);
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut failed = false;
+    let mut add = |stamp: &Result<(u64, i64, i64, u64), io::ErrorKind>| {
+        failed |= matches!(stamp, Err(kind) if *kind != io::ErrorKind::NotFound);
+        stamp.hash(&mut h);
+    };
+    let meta = store.meta();
+    for name in ACCESS_FILES {
+        add(&file_stamp(&meta.join(name)));
+    }
+    let root = file_stamp(&store.root);
+    add(&root);
+    match drive_records(store, &root) {
+        Some(records) => records.iter().for_each(|r| add(&file_stamp(r))),
+        None => add(&Err(io::ErrorKind::Other)),
+    }
+    if failed {
+        FAILED_ROUNDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed).hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The shared drives' record files (`+<id>/.drive.json`), from a list read again only when the
+/// server folder itself changed (a `+<id>` folder made or removed, by hand too). `None` when the
+/// folder can't be listed; a failed listing (or a failed stat of the folder) is never kept, and
+/// the listing is read outside the lock.
+fn drive_records(store: &Store, seen: &Result<(u64, i64, i64, u64), io::ErrorKind>) -> Option<Vec<PathBuf>> {
+    type Lists = HashMap<PathBuf, (Result<(u64, i64, i64, u64), io::ErrorKind>, Vec<PathBuf>)>;
+    static LISTS: std::sync::LazyLock<std::sync::Mutex<Lists>> = std::sync::LazyLock::new(Default::default);
+    if let Some((at, list)) = LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&store.root)
+        && seen.is_ok()
+        && at == seen
+    {
+        return Some(list.clone());
+    }
+    let mut list: Vec<PathBuf> = fs::read_dir(&store.root)
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with('+')))
+        .map(|e| e.path().join(crate::drives::RECORD))
+        .collect();
+    list.sort();
+    if seen.is_ok() {
+        let mut lists = LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if lists.len() >= 64 {
+            lists.clear();
+        }
+        lists.insert(store.root.clone(), (*seen, list.clone()));
+    }
+    Some(list)
+}
+
 /// Mounts that tests in other modules pretend exist. Keyed by full path, so parallel tests
 /// with their own temporary stores never see each other's entries.
 #[cfg(test)]

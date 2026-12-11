@@ -77,6 +77,16 @@ fn new_ids(root: &std::path::Path, generation: u64, from: usize) -> Option<(usiz
 #[cfg(test)]
 static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Tests (card 312 S2): how many views were built for one server folder (tests run many folders
+/// at once, so [`BUILDS`] alone can't say how many builds one test's requests made).
+#[cfg(test)]
+static BUILDS_AT: LazyLock<Mutex<HashMap<std::path::PathBuf, u64>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+pub(crate) fn builds_at(root: &std::path::Path) -> u64 {
+    BUILDS_AT.lock().unwrap_or_else(|e| e.into_inner()).get(root).copied().unwrap_or(0)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     #[default]
@@ -525,7 +535,12 @@ impl Access {
     /// choice and [`access_gen`], which every saved setting and id change moves on, so nobody is
     /// ever given another person's view, and a share removed counts on the very next request.
     pub fn cached(store: &Store, auth: bool, user: Option<&User>, with_locked: bool) -> Arc<Access> {
-        type Key = (std::path::PathBuf, Option<String>, bool, bool, u64);
+        // Card 312 S2: the last part is `mounts::table_stamp`: what is mounted right now and the
+        // size/time/inode of every settings file the build reads (mounts.json, mount-access.json,
+        // sharing.json, users.json, locked.json, retired.json, missing.json, index.json,
+        // folders.json, each drive's record), none of which a hand edit or a mount moves
+        // `access_gen` for: any such change builds the view again, as a fresh build would see it.
+        type Key = (std::path::PathBuf, Option<String>, bool, bool, u64, u64);
         type Cache = Mutex<HashMap<Key, (Instant, Arc<Access>)>>;
         static CACHE: LazyLock<Cache> = LazyLock::new(Default::default);
         const KEEP: Duration = Duration::from_secs(120);
@@ -536,15 +551,19 @@ impl Access {
         // now is part of the key; the view is built with that same state, so a Locked closing
         // mid-build can only hide more, never show a closed Locked's pictures.
         let open = with_locked && user.is_some_and(|u| crate::photos::locked::is_open(&u.username, true));
-        let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen(&store.root));
+        let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen(&store.root), crate::mounts::table_stamp(store));
         let hit = {
             let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
             cache.get_mut(&key).and_then(|(at, acc)| {
                 // Card 303: ids added since this view was built join it by the build's own rule, so
                 // a file made a moment ago opens at once without rebuilding every view per upload.
                 // If the list was already started again under a newer count, build instead.
+                // A hard limit from when the view was BUILT (review 1): a hit never extends it,
+                // so anything the key could miss lasts at most KEEP, however busy the person is.
+                if at.elapsed() >= KEEP {
+                    return None;
+                }
                 let (len, added) = new_ids(&store.root, key.4, acc.ids_seen)?;
-                *at = Instant::now();
                 if !added.is_empty() {
                     let view = Arc::make_mut(acc);
                     for (id, path) in &added {
@@ -578,6 +597,10 @@ impl Access {
     }
 
     fn build(store: &Store, auth: bool, user: Option<&User>, with_mine: bool) -> Access {
+        #[cfg(test)]
+        {
+            *BUILDS_AT.lock().unwrap_or_else(|e| e.into_inner()).entry(store.root.clone()).or_insert(0) += 1;
+        }
         let all = load(store);
         let group = |g: &str| -> HashMap<String, Share> {
             all.get(g).and_then(Value::as_object).map(|m| m.iter().map(|(k, v)| (k.clone(), parse(v))).collect()).unwrap_or_default()
@@ -699,6 +722,30 @@ impl Access {
         if !self.hidden.contains(id) {
             self.file_paths.insert(id.to_string(), path.to_string());
         }
+    }
+
+    /// Tests (card 312 S2): whether two views decide everything the same way: every field a build
+    /// fills in (not the lazily read Photos scope, the build number or the new-id position).
+    #[cfg(test)]
+    pub(crate) fn same_view(&self, other: &Access) -> Result<(), String> {
+        let who = |a: &Access| a.user.as_ref().map(|u| (u.username.clone(), u.owner));
+        let checks: [(&str, bool); 13] = [
+            ("auth", self.auth == other.auth),
+            ("user", who(self) == who(other)),
+            ("files", self.files == other.files),
+            ("folders", self.folders == other.folders),
+            ("folder_ids", self.folder_ids == other.folder_ids),
+            ("file_paths", self.file_paths == other.file_paths),
+            ("hidden", self.hidden == other.hidden),
+            ("private_roots", self.private_roots == other.private_roots),
+            ("view_roots", self.view_roots == other.view_roots),
+            ("others", self.others == other.others),
+            ("drives", self.drives == other.drives),
+            ("spaces", self.spaces == other.spaces),
+            ("shared_folders", self.shared_folders == other.shared_folders),
+        ];
+        let differ: Vec<&str> = checks.iter().filter(|(_, same)| !same).map(|(name, _)| *name).collect();
+        if differ.is_empty() { Ok(()) } else { Err(format!("differs in {differ:?}")) }
     }
 
     /// Tests (card 303): whether two views list and hide the same files.
@@ -1405,3 +1452,7 @@ mod tests;
 #[cfg(test)]
 #[path = "owner_shares_tests.rs"]
 mod owner_shares_tests;
+
+#[cfg(test)]
+#[path = "access_cache_tests.rs"]
+mod access_cache_tests;

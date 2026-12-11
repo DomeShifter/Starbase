@@ -15,6 +15,7 @@ fn keep_checks_the_stamp_and_drops_stay_and_moment_files() {
         best: "a".into(),
         versions: vec!["a".into(), "b".into(), "s".into(), "m".into()],
         files: vec![f("a", "keep", false), f("b", "bin", false), f("b2", "bin", false), f("s", "stay", false), f("m", "keep", true)],
+        v3: vec![],
     };
     let st = stamp(user, &g);
     remember(user, std::collections::HashMap::from([(st.clone(), g.clone())]));
