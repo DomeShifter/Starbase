@@ -174,6 +174,11 @@ def run(s, b, tag):
     check(painted(s, f"others:{gi}") is None, f"{b}: no 'the other' line when all show")
     check(painted(s, f"keep:{gi}") == h1, f"{b}: header the same after: {painted(s, f'keep:{gi}')!r}")
     s.shot(f"c319s2bb2-{b}-all")
+    for _ in range(40):  # the card is taller now and the page has scrolled: wheel back up until the Keep button is on screen
+        y = (tg(s).get(f"look:keep:{gi}") or [0, -999])[1]
+        if 80 < y < 800:
+            break
+        s.pg.mouse.move(400.0, 450.0); s.pg.mouse.wheel(0, -300); time.sleep(0.5)
     s.click_text(f"look:keep:{gi}")
     check(bool(s.wait_for(lambda: mine(s, tag)[0] is None, secs=20)), f"{b}: group gone after Keep")
     st, j = api(s, "GET", "/api/bin")
