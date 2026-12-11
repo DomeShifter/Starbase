@@ -42,6 +42,7 @@ pub mod pages;
 pub use pages::*;
 pub mod chip;
 pub mod new_button;
+pub mod photo_stack;
 pub use new_button::{NEW_BUTTON_HEIGHT, new_button, new_button_layout};
 mod info_card;
 pub mod inline_message;
