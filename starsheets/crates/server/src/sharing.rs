@@ -592,7 +592,9 @@ impl Access {
 
     fn build(store: &Store, auth: bool, user: Option<&User>, with_mine: bool) -> Access {
         #[cfg(test)]
-        *BUILDS_AT.lock().unwrap_or_else(|e| e.into_inner()).entry(store.root.clone()).or_insert(0) += 1;
+        {
+            *BUILDS_AT.lock().unwrap_or_else(|e| e.into_inner()).entry(store.root.clone()).or_insert(0) += 1;
+        }
         let all = load(store);
         let group = |g: &str| -> HashMap<String, Share> {
             all.get(g).and_then(Value::as_object).map(|m| m.iter().map(|(k, v)| (k.clone(), parse(v))).collect()).unwrap_or_default()
