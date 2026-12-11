@@ -162,13 +162,13 @@ async fn v3_stale_answer_marks_and_moves_are_refused() {
     )
     .await;
     assert_eq!(m.status, 200, "{}", m.json);
-    // A starred copy can't be binned until its star moves (S5b): not ready, nothing binned.
+    // S5b lifted S4's "not ready": a starred copy goes and its star moves to the kept copy.
     let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("ada"), &[], r#"{"on":true}"#).await;
     assert_eq!(star.status, 200, "{}", star.json);
     let (g, _) = group(&app, "ada", "a.jpg").await;
     let r = keep(&app, "ada", body(&g, &[&id("b.jpg")], &[])).await;
-    assert_eq!((r.status, r.json["not_ready"].clone()), (409, json!([id("b.jpg")])), "{}", r.json);
-    assert!(there(&app, "ada/T/b.jpg"));
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    assert!(!there(&app, "ada/T/b.jpg"));
 }
 
 /// Rule 11: a moment photo stays unless chosen; chosen with a direct final moment pair it goes.
@@ -264,6 +264,13 @@ async fn r885_v3_edited_and_rated_copy_refuses() {
     assert!(String::from_utf8_lossy(&x).contains(r#"xmp:Rating="3""#), "fixture keeps the rating");
     std::fs::write(app.store.full("ada/T/b.jpg.xmp"), x).unwrap();
     let r = keep(&app, "ada", body(&g, &[&id("b.jpg")], &[])).await;
-    assert!(there(&app, "ada/T/b.jpg"), "the edited + rated copy was binned: {} {}", r.status, r.json);
-    assert_eq!(r.status, 409, "{}", r.json);
+    // S5: the rating is never lost: refused (nothing binned), or moved onto the kept copy a.
+    let moved = std::fs::read(app.store.full("ada/T/a.jpg.xmp"))
+        .ok()
+        .and_then(|b| super::sidecar::simple_value(&b, "http://ns.adobe.com/xap/1.0/", "Rating"));
+    match r.status {
+        409 => assert!(there(&app, "ada/T/b.jpg"), "{}", r.json),
+        200 => assert_eq!(moved.as_deref(), Some("3"), "the edited + rated copy was binned without its rating: {}", r.json),
+        s => panic!("{s} {}", r.json),
+    }
 }

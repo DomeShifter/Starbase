@@ -20,6 +20,11 @@ pub struct FileSnap {
     pub path: String,
     pub size: u64,
     pub mtime_ns: i64,
+    /// Review r887b M2 + r887c M3/M4: its sidecar as the page judged it (`side_print`: edited or
+    /// not as the index said, and a hash of the sidecar's bytes then), so a copy edited since the
+    /// page loaded, or one the index hadn't read yet, is never binned unseen. None: its sidecar
+    /// couldn't be read when the page was made, so a Keep refuses its group.
+    pub side: Option<String>,
     pub bucket: &'static str,
     pub moment: bool,
     pub check: Option<u8>,
@@ -55,7 +60,27 @@ pub struct GroupSnap {
     pub marks: Vec<(String, String)>,
 }
 
-/// The stamp (v3): sha256 over the user, the best version, each file's id, size, mtime, bucket,
+/// The sidecar of the picture at `path`, read the safe way (no links followed). Tri-state (r887c
+/// L8): `Some(None)` = it has none, `Some(Some(_))` = read, `None` = it couldn't be read (a Keep
+/// refuses; an error never reads as "no sidecar").
+pub fn read_side(store: &crate::store::Store, path: &str) -> Option<Option<super::sidecar::OnDisk>> {
+    let (folder, name) = super::index::split(path);
+    let dir = super::sidecar::Folder::open(store, folder)?;
+    dir.read(&super::sidecar::name_for(name)).ok()
+}
+
+/// Review r887c M3/M4: what Keep compares for each copy, the same at the page and at Keep: the
+/// copy is edited or not (at the page: as the index said, which is what the page judged its
+/// default on; at Keep: read from the sidecar now) and a sha256 of the sidecar's bytes. Content,
+/// never size and time: a same-size rewrite within one clock tick (network storage) differs too.
+pub fn side_print(edited: bool, bytes: Option<&[u8]>) -> String {
+    match bytes {
+        Some(b) => format!("{}:{}", u8::from(edited), hex::encode(Sha256::digest(b))),
+        None => format!("{}:none", u8::from(edited)),
+    }
+}
+
+/// The stamp (v3): sha256 over the user, the best version, each file's id, size, mtime, sidecar, bucket,
 /// moment flag and deciding check, and each column's v3 answer (its files, version, version best,
 /// default, reason and Hard reason: a late date read changes a default, so it changes the stamp);
 /// first 16 hex characters.
@@ -66,7 +91,7 @@ pub fn stamp(user: &str, g: &GroupSnap) -> String {
     h.update([0]);
     h.update(g.best.as_bytes());
     for f in &g.files {
-        h.update(format!("\0{}\0{}\0{}\0{}\0{}\0{:?}", f.id, f.size, f.mtime_ns, f.bucket, f.moment, f.check).as_bytes());
+        h.update(format!("\0{}\0{}\0{}\0{:?}\0{}\0{}\0{:?}", f.id, f.size, f.mtime_ns, f.side, f.bucket, f.moment, f.check).as_bytes());
     }
     for c in &g.v3 {
         h.update(format!("\x01{}\0{:?}\0{}\0{}\0{}\0{}\0{:?}", c.id, c.files, c.version, c.version_best, c.default, c.reason, c.hard).as_bytes());
@@ -179,6 +204,9 @@ pub type Marks = Vec<(String, String)>;
 pub struct V3Env<'a> {
     /// The file's (size, mtime_ns) from the index, None when it is gone from the index or disk.
     pub now: &'a dyn Fn(&str) -> Option<(u64, i64)>,
+    /// Review r887c M3/M4: the file's sidecar now as `side_print` (read and hashed under the Keep
+    /// lock; only this group's files). None: it couldn't be read, so the group is refused.
+    pub side: &'a dyn Fn(&str) -> Option<String>,
     /// The file at this path is in the caller's own space.
     pub mine: &'a dyn Fn(&str) -> bool,
     /// A direct, final `moment` pair joins the file at the first path to one at another path.
@@ -242,8 +270,13 @@ pub fn verify_v3(user: &str, v: &Value, e: &V3Env) -> Result<V3Ok, Response<Body
         return Err(send_json(&json!({"error": LAST_COPY, "skipped": skipped}), 409));
     }
     // Every file binned AND kept is still the one the page showed (M3: a file another tab binned
-    // is gone from the disk, so this tab's Keep stops here).
-    if g.files.iter().any(|f| (e.now)(&f.path) != Some((f.size, f.mtime_ns))) {
+    // is gone from the disk, so this tab's Keep stops here), its sidecar too (r887b M2: a copy
+    // edited since the page loaded is not binned unseen; the whole group is asked again). r887c
+    // M3/M4: the sidecar by its content and the page's own "edited" (from the index), so an edit
+    // the index hadn't read yet, or a same-size rewrite in one clock tick, refuses too; a sidecar
+    // that couldn't be read at the page or now refuses (tri-state).
+    let side_moved = |f: &FileSnap| f.side.is_none() || (e.side)(&f.path) != f.side;
+    if g.files.iter().any(|f| (e.now)(&f.path) != Some((f.size, f.mtime_ns)) || side_moved(f)) {
         return Err(changed());
     }
     let paths: Vec<&str> = g.files.iter().map(|f| f.path.as_str()).collect();

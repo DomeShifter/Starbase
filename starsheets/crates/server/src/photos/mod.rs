@@ -1089,14 +1089,22 @@ impl Photos {
     /// The edits in the sidecar of the picture at `path` (none when it has no usable sidecar):
     /// their hash for the index, and the edits themselves (what thumbnails are rendered with).
     fn sidecar_edits(&self, path: &str) -> (index::Side, Option<model::Edits>) {
-        sidecar_edits_at(&self.store, path, || {
-            // Adobe's crop is relative to the stored picture: known once it has been read.
-            self.db().get(path).ok().flatten().filter(|r| r.meta.width > 0).map(|r| {
-                let o = r.meta.orientation;
-                let (w, h) = if (5..=8).contains(&o) { (r.meta.height, r.meta.width) } else { (r.meta.width, r.meta.height) };
-                sidecar::Geo { width: w, height: h, orientation: o }
-            })
+        sidecar_edits_at(&self.store, path, || self.geo_at(path))
+    }
+
+    /// Adobe's crop is relative to the stored picture: known once it has been read.
+    fn geo_at(&self, path: &str) -> Option<sidecar::Geo> {
+        self.db().get(path).ok().flatten().filter(|r| r.meta.width > 0).map(|r| {
+            let o = r.meta.orientation;
+            let (w, h) = if (5..=8).contains(&o) { (r.meta.height, r.meta.width) } else { (r.meta.width, r.meta.height) };
+            sidecar::Geo { width: w, height: h, orientation: o }
         })
+    }
+
+    /// Review r887c M3: these sidecar bytes of the picture at `path` hold edits, judged exactly as
+    /// the index's reader does (`sidecar_edits_at`: unreadable XMP = no edits).
+    pub(super) fn edited_in(&self, path: &str, bytes: &[u8]) -> bool {
+        sidecar::read_for(bytes, self.geo_at(path).as_ref()).is_ok_and(|p| !p.edits.is_identity())
     }
 
     /// Edits were saved for the picture at `path` (the edits API): its thumbnails are made

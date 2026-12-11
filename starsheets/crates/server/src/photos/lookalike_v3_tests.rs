@@ -54,6 +54,7 @@ pub(super) async fn app_with(what: &str, users: &[&str], files: &[(&str, (u32, u
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for u in users {
         auth::add(&s, u, u, &format!("{u}password")).unwrap();
+        std::fs::create_dir_all(s.full(u)).unwrap();
     }
     for (p, (w, h)) in files {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
