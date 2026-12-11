@@ -43,7 +43,6 @@ fn pick(d: &mut Driver, label: &str) {
     let r = d.home().menu_rects.iter().find(|(l, _)| l == label).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {label} in the menu"));
     d.h.event(egui::Event::PointerMoved(r.center()));
     d.frames(2);
-    eprintln!("PICK {label} at {:?} rows {:?}", r, d.home().menu_rects);
     for pressed in [true, false] {
         d.h.event(egui::Event::PointerButton { pos: r.center(), button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
         d.frames(3);
@@ -58,7 +57,7 @@ fn cut_from_the_right_click_menu_puts_the_file_on_the_clipboard() {
     pick(&mut d, "Cut");
     d.frames(3);
     let clip = d.home().clipboard.clone();
-    assert_eq!(clip.map(|(items, cut)| (items.len(), cut)), Some((1, true)), "one file, as a cut");
+    assert_eq!(clip.map(|(items, cut)| (items.len(), cut)), Some((1, true)), "one file, as a cut; rows {:?}", d.home().menu_rects);
 }
 
 #[test]
