@@ -628,11 +628,12 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
         if !matches!(what.as_str(), "undo" | "preview") {
             let user = super::lookalike_keep::owner(&a.store.root, &me.as_ref().map(|u| u.username.clone()).unwrap_or_default());
             let svc = service(&a.store);
-            let now = |p: &str| -> Option<(u64, i64)> {
-                let q = "SELECT size, mtime_ns FROM photos WHERE path = ?1";
-                svc.as_ref()?.with_db(|ix| ix.conn().query_row(q, [p], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?))).ok())
-            };
-            match super::lookalike_keep::verify_keep(&user, &v, &now) {
+            // r887d M5: the disk too, not only the index (a picture rewritten by another app).
+            let stale = std::cell::RefCell::new(Vec::new());
+            let now = |p: &str| now_on_disk(a, svc.as_deref(), p, &stale);
+            let checked = super::lookalike_keep::verify_keep(&user, &v, &now);
+            refresh_stale(svc.as_deref(), &stale);
+            match checked {
                 // Card 319 2b-a2: a Keep without the page's stamp bins nothing unless the server
                 // proves every copy byte-identical (Exact copies); a page from before the stamp
                 // reloads instead of acting on its old list. Refused in `keep_with`, after the
@@ -1156,6 +1157,32 @@ fn thumb_at(ix: &super::index::Index, path: &str) -> Option<String> {
     ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [path], |r| r.get(0)).ok().flatten()
 }
 
+/// r887d M5: a Look-alikes Keep's "is this file still the one the page showed": the index's
+/// size and mtime, but only while the file ON DISK still has them (stat now, under the Keep
+/// lock). A picture another app rewrote since the index read it (the index hasn't caught up)
+/// answers None, so the group refuses with "changed", and its path goes into `stale` for an
+/// index refresh. Missing, not a plain file or a stat error: None too (tri-state, never "same").
+/// Residual (known, recoverable): a same-size rewrite within one mtime tick passes; that copy goes
+/// to the Bin, from where Undo restores it. Whole pictures are not hashed here (cost).
+fn now_on_disk(a: &App, svc: Option<&super::Photos>, p: &str, stale: &std::cell::RefCell<Vec<String>>) -> Option<(u64, i64)> {
+    let m = std::fs::symlink_metadata(a.store.full(p)).ok().filter(|m| m.is_file())?;
+    let q = "SELECT size, mtime_ns FROM photos WHERE path = ?1";
+    let row = svc?.with_db(|ix| ix.conn().query_row(q, [p], |r| Ok((r.get::<_, i64>(0)? as u64, r.get::<_, i64>(1)?))).ok())?;
+    if row != (m.len(), super::mtime_ns(&m)) {
+        stale.borrow_mut().push(p.to_string());
+        return None;
+    }
+    Some(row)
+}
+
+/// r887d M5: asks the index to read again each file `now_on_disk` found changed on disk.
+fn refresh_stale(svc: Option<&super::Photos>, stale: &std::cell::RefCell<Vec<String>>) {
+    let Some(s) = svc else { return };
+    for p in stale.take() {
+        s.hurry(&p);
+    }
+}
+
 /// Card 319 v3 S4: Keep with the v3 body. Under the person's Keep lock: the check
 /// (`lookalike_keep::verify_v3`: newest answer, ids, `may_bin_v3`, rule 7, every file, its
 /// sidecar and every mark unchanged), then each file as the old Keep checks it (view-only 403,
@@ -1178,14 +1205,8 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
     };
     let svc = service(&a.store);
     let db = |f: &dyn Fn(&super::index::Index) -> Option<Value>| svc.as_ref().and_then(|s| s.with_db(|ix| f(ix)));
-    let now = |p: &str| -> Option<(u64, i64)> {
-        if !std::fs::symlink_metadata(a.store.full(p)).is_ok_and(|m| m.is_file()) {
-            return None;
-        }
-        let q = "SELECT size, mtime_ns FROM photos WHERE path = ?1";
-        let r = db(&|ix| ix.conn().query_row(q, [p], |r| Ok(json!([r.get::<_, i64>(0)?, r.get::<_, i64>(1)?]))).ok())?;
-        Some((r[0].as_u64()?, r[1].as_i64()?))
-    };
+    let stale = std::cell::RefCell::new(Vec::new());
+    let now = |p: &str| now_on_disk(a, svc.as_deref(), p, &stale);
     let mine = |p: &str| protect.not_mine(p).is_none();
     let moment_pair = |p: &str, others: &[&str]| -> bool {
         let sql = format!(
@@ -1216,7 +1237,9 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         Some(lk::side_print(bytes.is_some_and(|b| s.edited_in(p, b)), bytes))
     };
     let env = lk::V3Env { now: &now, side: &side, mine: &mine, moment_pair: &moment_pair, marks: &marks };
-    let lk::V3Ok { group: g, bin, mut skipped } = lk::verify_v3(&user, v, &env)?;
+    let checked = lk::verify_v3(&user, v, &env);
+    refresh_stale(svc.as_deref(), &stale);
+    let lk::V3Ok { group: g, bin, mut skipped } = checked?;
     let gone: HashSet<&str> = bin.iter().map(|f| f.id.as_str()).collect();
     let kept_files: HashSet<(u64, u64)> = {
         use std::os::unix::fs::MetadataExt;
