@@ -81,7 +81,7 @@ fn zz_probe_rows() {
     let (_s, mut d) = drive();
     right_click(&mut d, "item:plan.txt");
     let t = crate::house::targets(&d.h.ctx);
-    let mut out = format!("area {:?} ", t.get("menu:area"));
+    let mut out = format!("area {:?} item {:?} rows {:?} ", t.get("menu:area"), t.get("item:plan.txt"), d.home().menu_rects.first());
     for (k, v) in t.as_object().into_iter().flatten() {
         if let (Some(x), Some(y)) = (v.get(0).and_then(|x| x.as_f64()), v.get(1).and_then(|x| x.as_f64())) {
             if x > 400.0 && x < 740.0 && y > 440.0 && y < 500.0 {
