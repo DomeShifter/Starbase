@@ -433,6 +433,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
     let snap_owner = super::lookalike_keep::owner(&app.store.root, &user);
+    super::lookalike_cache::note_compute(&snap_owner);
     let store = app.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>);

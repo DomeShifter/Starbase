@@ -63,6 +63,7 @@ pub mod lookalike;
 pub mod lookalike_ai;
 #[cfg(test)]
 mod lookalike_ai_tests;
+pub mod lookalike_cache;
 pub mod lookalike_keep;
 #[cfg(test)]
 mod lookalike_keep_tests;
