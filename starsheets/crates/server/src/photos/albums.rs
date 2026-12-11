@@ -262,7 +262,7 @@ async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
     .await
     .unwrap_or_default();
     let app = app.clone();
-    let (out, by_me, shared) = tokio::task::spawn_blocking(move || {
+    let (out, by_me, shared) = crate::lockstat::spawn_blocking(move || {
         let (mine, shared) = got;
         let (mut out, mut by_me) = (Vec::new(), Vec::new());
         for (id, name, vis, files, people, hidden) in mine {
@@ -342,7 +342,7 @@ async fn open_album(app: &Shared, me: Option<auth::User>, id: String) -> Respons
         None => return error(500, "server error"),
     };
     let app = app.clone();
-    let (rows, waiting) = tokio::task::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
+    let (rows, waiting) = crate::lockstat::spawn_blocking(move || rows_of(&app, vis)).await.unwrap_or_default();
     let mut photos: Vec<Value> = rows.iter().map(|(id, r, g)| photo_json(r, id, *g)).collect();
     mark_stars(&mut photos, &stars);
     send_json(&json!({"id": al["id"], "name": al["name"], "members": al["members"], "photos": photos, "waiting": waiting}), 200)
@@ -421,7 +421,7 @@ async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all
     .await
     .unwrap_or_default();
     let app = app.clone();
-    let (groups, waiting) = tokio::task::spawn_blocking(move || {
+    let (groups, waiting) = crate::lockstat::spawn_blocking(move || {
         let (rows, waiting) = rows_of(&app, mine);
         let mut cache: HashMap<(i64, i64), String> = HashMap::new();
         let mut groups: Vec<(String, Vec<Pic>)> = Vec::new();

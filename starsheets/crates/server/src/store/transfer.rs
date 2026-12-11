@@ -196,7 +196,7 @@ pub(crate) fn start(store: &Store, id: &str, mut job: impl Job) -> Arc<Run> {
         }
         r.set("finishing");
         let aside = {
-            let _g = lock(&LOCK);
+            let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut rec) = store.load_transfers().remove(&id) {
                 rec["slot_from"] = json!(r.slot_from.load(Relaxed));
                 rec["slot_to"] = json!(r.slot_to.load(Relaxed));

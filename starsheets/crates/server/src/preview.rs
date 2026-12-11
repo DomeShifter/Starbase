@@ -238,7 +238,7 @@ async fn stripped(f: Found, extra: &[(header::HeaderName, String)], _ticket: Tic
     if file.metadata().await.map_or(true, |m| m.len() > crate::photos::strip::MAX) || file.read_to_end(&mut bytes).await.is_err() {
         return error(413, "That picture is too big to share without its location.");
     }
-    let Some(clean) = tokio::task::spawn_blocking(move || crate::photos::strip::without_location(&bytes)).await.ok().flatten() else {
+    let Some(clean) = crate::lockstat::spawn_blocking(move || crate::photos::strip::without_location(&bytes)).await.ok().flatten() else {
         return error(422, "That picture can't be copied without its location. Ask the owner to download it.");
     };
     let mut b = Response::builder().status(200).header(header::CONTENT_LENGTH, clean.len()).header(header::ETAG, format!("\"{}-nl\"", f.version));
@@ -390,7 +390,7 @@ pub async fn preview(app: &Shared, me: Option<auth::User>, id: String, headers: 
         Kind::Video(_) => format!("<video controls preload=\"metadata\" src=\"{raw}\"></video>"),
         Kind::Text => {
             let file = f.file;
-            let read = tokio::task::spawn_blocking(move || -> std::io::Result<(Vec<u8>, u64)> {
+            let read = crate::lockstat::spawn_blocking(move || -> std::io::Result<(Vec<u8>, u64)> {
                 use std::io::Read;
                 let len = file.metadata()?.len();
                 let mut buf = Vec::new();
