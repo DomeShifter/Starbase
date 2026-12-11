@@ -207,6 +207,7 @@ fn header_counts_follow_the_ticks_when_a_file_stays() {
     let mut h = page(&reply(|g| {
         one_not_mine(g);
         g["stay_n"] = 1.into();
+        g["bin_n"] = 4.into(); // keep 1 + bin 4 + stay 1 = 6 files
     }));
     h.query_all_by_label_contains("Bin this copy (2 files)").last().unwrap().click(); // small.jpg, the second tile
     h.run_steps(3);
