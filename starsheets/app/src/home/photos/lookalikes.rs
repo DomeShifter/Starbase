@@ -360,6 +360,36 @@ impl LGroup {
     pub fn bin_ids(&self) -> Vec<String> {
         self.pics.iter().filter(|p| p.ticked && binnable(p)).flat_map(version_bin_ids).collect()
     }
+    /// Which versions get a tile: the first `fit` (one row), always with the best copy; all of
+    /// them when `all`. Indexes into `pics`, in order. Only the tiles change: Keep, the header
+    /// and `tally` still read every version.
+    pub fn shown(&self, fit: usize, all: bool) -> Vec<usize> {
+        let n = self.pics.len();
+        if all || n <= fit.max(1) {
+            return (0..n).collect();
+        }
+        let mut v: Vec<usize> = (0..fit.max(1)).collect();
+        if let Some(b) = self.pics.iter().position(|p| p.best).filter(|b| !v.contains(b)) {
+            *v.last_mut().expect("fit >= 1") = b;
+        }
+        v
+    }
+    /// "Showing 3 of 30 versions · the other 27: Smaller picture · 23, ..." for the versions
+    /// with no tile; the reasons are theirs (`why`), the biggest first. `None` when all show.
+    pub fn others_line(&self, shown: &[usize]) -> Option<String> {
+        let rest: Vec<&LPic> = self.pics.iter().enumerate().filter(|(i, _)| !shown.contains(i)).map(|(_, p)| p).collect();
+        if rest.is_empty() {
+            return None;
+        }
+        let mut by: std::collections::BTreeMap<&'static str, u64> = Default::default();
+        for p in &rest {
+            *by.entry(lost_words(&p.why)).or_default() += 1;
+        }
+        let mut by: Vec<(&str, u64)> = by.into_iter().collect();
+        by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        let list: Vec<String> = by.iter().map(|(w, n)| format!("{w} · {n}")).collect();
+        Some(format!("Showing {} of {} versions · the other {}: {}", shown.len(), self.pics.len(), rest.len(), list.join(", ")))
+    }
     /// The group chip: "frees X", or why not when no copy may be binned (card 288).
     pub fn free_chip(&self) -> String {
         let any_bin = self.pics.iter().any(|p| !p.best && p.can_bin);
@@ -412,6 +442,11 @@ pub(in crate::home) struct Looks {
     pub kept: Option<(String, Option<Json>, f64)>,
     /// Compare details was opened from the Exact copies tab (its groups are `Dups::exact`).
     pub compare_exact: bool,
+    /// Groups (by key) whose "Show all N versions" was clicked (card 319 scene E).
+    pub all_shown: std::collections::BTreeSet<String>,
+    /// The words last painted per group (browser test state only): "show:G" button, "others:G" line, "shown:G" tile count.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pub painted: std::collections::BTreeMap<String, String>,
 }
 
 fn parse(g: &Json) -> LGroup {
@@ -579,7 +614,7 @@ impl Looks {
                     "pill": starbase_design::ui::photo_stack::pill_text(if rich { p.files_total } else { 1 })})).collect::<Vec<_>>(),
                 "summary": g.preview.as_ref().map(kd::summary), "choose": g.choose, "etag": g.preview.as_ref().map(|p| p.etag.clone())})
         };
-        json!({"loaded": self.loaded, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
+        json!({"loaded": self.loaded, "all_shown": self.all_shown, "painted": self.painted, "enabled": self.enabled, "ai_on": self.ai_on, "free": self.free(),
             "checking": [self.checking.0, self.checking.1, self.checking.2], "total": self.page.total, "sent": self.page.sent, "more": self.page.more(), "show_hidden": self.show_hidden, "undo": self.undo.is_some(),
             "compare": self.compare.as_ref().map(|c| json!({"group": c.0, "choose": c.1})), "kept": self.kept.as_ref().map(|k| json!({"text": k.0, "undo": k.1.is_some()})),
             "groups": self.groups.iter().map(g).collect::<Vec<_>>(), "hidden": self.hidden.iter().map(g).collect::<Vec<_>>()})
