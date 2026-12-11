@@ -130,6 +130,46 @@ fn reconcile(ids: &mut Index, found: &[String], still: impl Fn(&str) -> bool) ->
 
 /// How long ids under a folder that suddenly lists empty are held ([`Store::held_missing`]).
 const MISSING_HOLD_SECS: f64 = 7.0 * 24.0 * 3600.0;
+/// missing.json's value for an id whose missing-since was lost with a damaged record (card 177
+/// follow-up): held until a file appears at its path (then a new id) or it is surely gone.
+const MISSING_UNKNOWN: &str = "unknown";
+
+/// A map file read strictly (card 177 follow-up): damaged is never "empty".
+enum Strict {
+    Absent,
+    Good(Map<String, Value>),
+    Damaged(Vec<u8>),
+    Failed(io::Error),
+}
+
+fn read_strict(path: &Path) -> Strict {
+    match read_file(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Strict::Absent,
+        Err(e) => Strict::Failed(e),
+        Ok(b) => match serde_json::from_slice::<Value>(&b) {
+            Ok(Value::Object(m)) => Strict::Good(m),
+            _ => Strict::Damaged(b),
+        },
+    }
+}
+
+/// The "f:<id>"/"d:<id>" keys still whole in a damaged missing.json (a cut-off file keeps its
+/// first ones). A key cut before its closing quote is not taken.
+fn salvage_keys(bytes: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let parts: Vec<&str> = text.split('"').collect();
+    let mut out = Vec::new();
+    // The last part has no closing quote.
+    for part in parts[..parts.len() - 1].iter().skip(1).step_by(2) {
+        if let Some(id) = part.strip_prefix("f:").or_else(|| part.strip_prefix("d:"))
+            && !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            out.push(part.to_string());
+        }
+    }
+    out
+}
 
 /// [`now`], with a test seam to move the clock.
 fn clock() -> f64 {
@@ -1751,7 +1791,108 @@ impl Store {
     /// from memory: one `stat` while nothing is held.
     fn held_keys(&self) -> std::sync::Arc<Index> {
         let path = self.missing_path();
-        snap::get(&path, || self.load_json(&path).into_iter().map(|(k, v)| (k, v.to_string())).collect())
+        snap::get(&path, || self.load_missing().0.into_iter().map(|(k, v)| (k, v.to_string())).collect())
+    }
+
+    /// The second copy of missing.json, written before it on every save, so a damaged
+    /// missing.json never loses which ids are held (card 177 follow-up).
+    fn missing_bak_path(&self) -> PathBuf {
+        beside(&self.missing_path(), ".bak")
+    }
+
+    /// Every write of missing.json: the `.bak` copy first, then the file (both whole writes:
+    /// temp file, flush, rename). A failure between them leaves the `.bak` with at least every
+    /// key the file needs, so reading the `.bak` after the file is damaged hides no less.
+    fn save_missing(&self, since: &Map<String, Value>) -> io::Result<()> {
+        let data = Value::Object(since.clone());
+        // A whole write (not "unrelated"): which ids are held decides what shares reach.
+        self.save_json(&self.missing_bak_path(), &data)?;
+        self.save_json(&self.missing_path(), &data)
+    }
+
+    /// missing.json read FAIL-CLOSED (card 177 follow-up): a file that cannot be read never
+    /// reads as "nothing held". Returns the keys and whether a caller may write the record.
+    /// - Readable: as it is.
+    /// - Damaged (not a JSON object, empty, cut off) or deleted while its `.bak` is there: the
+    ///   file is kept aside as `missing.json.corrupt-<time>` (never deleted), one line is
+    ///   logged, and every id the `.bak` or the damaged bytes name is held with an UNKNOWN
+    ///   missing-since ([`MISSING_UNKNOWN`]): it never re-attaches and never expires by time.
+    ///   Without a readable `.bak` the ids cannot all be known, so every id in the maps whose
+    ///   path has no file now is held the same way. The repaired record is written back.
+    /// - Unreadable (an I/O error, e.g. the NAS share blinked): left as it is; the same
+    ///   fallback is used for this read only, and no one may write the record (`false`).
+    fn load_missing(&self) -> (Map<String, Value>, bool) {
+        let path = self.missing_path();
+        let bak = self.missing_bak_path();
+        match read_strict(&path) {
+            Strict::Good(m) => return (m, true),
+            Strict::Absent if !bak.exists() => return (Map::new(), true),
+            _ => {}
+        }
+        static REPAIR: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = REPAIR.lock().unwrap_or_else(|e| e.into_inner());
+        // Again under the lock: another caller may have repaired it meanwhile.
+        let main = read_strict(&path);
+        let copy = read_strict(&bak);
+        match &main {
+            Strict::Good(m) => return (m.clone(), true),
+            Strict::Absent if matches!(copy, Strict::Absent) => return (Map::new(), true),
+            _ => {}
+        }
+        let mut keys = Map::new();
+        let mut hold = |k: String| {
+            keys.insert(k, json!(MISSING_UNKNOWN));
+        };
+        let known = match &copy {
+            Strict::Good(b) => {
+                b.keys().cloned().for_each(&mut hold);
+                true
+            }
+            _ => false,
+        };
+        if let Strict::Damaged(bytes) = &main {
+            salvage_keys(bytes).into_iter().for_each(&mut hold);
+        }
+        if !known {
+            for (kind, ids) in [('f', self.raw_index()), ('d', self.raw_folders())] {
+                for (id, p) in ids.iter() {
+                    if self.surely_gone(p, kind == 'd') {
+                        hold(format!("{kind}:{id}"));
+                    }
+                }
+            }
+        }
+        let how = if known { "the ids its .bak copy names" } else { "every id whose file is not there (no readable .bak)" };
+        if let Strict::Failed(e) = &main {
+            eprintln!("Could not read {} ({e}): until it reads again, {} stay hidden.", path.display(), how);
+            READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+            return (keys, false);
+        }
+        let aside = if matches!(main, Strict::Damaged(_)) {
+            let mut aside = beside(&path, &format!(".corrupt-{}", clock() as u64));
+            while aside.exists() {
+                aside = beside(&aside, "-1");
+            }
+            if let Err(e) = fs::rename(&path, &aside) {
+                eprintln!("Could not keep the damaged {} aside ({e}); nothing is written over it.", path.display());
+                return (keys, false);
+            }
+            aside.display().to_string()
+        } else {
+            "(deleted)".to_string()
+        };
+        eprintln!(
+            "DAMAGED {} (kept as {aside}): {} ids held with an unknown missing-since, from {how}; they never re-attach.",
+            path.display(),
+            keys.len()
+        );
+        match self.save_missing(&keys) {
+            Ok(()) => (keys, true),
+            Err(e) => {
+                eprintln!("Could not write the repaired {} ({e}).", path.display());
+                (keys, false)
+            }
+        }
     }
 
     /// `raw` without the held ids of `kind`: what everyone outside the walk sees, so a held id
@@ -2044,15 +2185,21 @@ impl Store {
     /// Cost: one `lstat` per ancestor + one listing per empty folder, only for ids a full walk
     /// did not find, and one `lstat` per held id that is back.
     fn held_missing(&self, ids: &Index, present: &BTreeSet<&str>, kind: char) -> io::Result<(BTreeSet<String>, BTreeSet<String>)> {
-        let mut since = self.load_json(&self.missing_path());
+        let (mut since, writable) = self.load_missing();
+        if !writable {
+            // Fail closed: no walk drops or re-attaches ids while the record cannot be read.
+            return Err(io::Error::other("missing.json could not be read; ids are kept as they are"));
+        }
         let before = since.clone();
         let (t, mut empty, mut held, mut reborn) = (clock(), BTreeMap::<String, bool>::new(), BTreeSet::new(), BTreeSet::new());
         since.retain(|k, _| !k.strip_prefix(&format!("{kind}:")).is_some_and(|id| !ids.contains_key(id)));
         for (id, path) in ids {
             let key = format!("{kind}:{id}");
             if present.contains(path.as_str()) || crate::mounts::private_path(path) || !self.under_empty_folder(path, &mut empty) {
-                let at = since.get(&key).and_then(Value::as_f64);
-                if present.contains(path.as_str()) && at.is_some_and(|at| self.changed_after(path, at)) {
+                let at = since.get(&key).map(Value::as_f64);
+                // A held id with an unknown missing-since (a damaged record, [`Self::load_missing`])
+                // never re-attaches: a file at its path is taken as new.
+                if present.contains(path.as_str()) && at.is_some_and(|at| at.is_none_or(|at| self.changed_after(path, at))) {
                     // Review r4 must 1: the key stays until the saved map no longer has this id
                     // ([`Self::clear_gone_keys`] after the save, else the `retain` above next
                     // pass), so a failed map write or a crash never lets the old id resolve.
@@ -2069,8 +2216,7 @@ impl Store {
             // Expired: the key stays (the id stays hidden) until the saved map drops the id.
         }
         if since != before {
-            // A whole write (not "unrelated"): which ids are held decides what shares reach.
-            self.save_json(&self.missing_path(), &Value::Object(since))?;
+            self.save_missing(&since)?;
         }
         Ok((held, reborn))
     }
@@ -2080,11 +2226,11 @@ impl Store {
     /// old id hidden while the saved map still has it. A crash in between leaves a key for an
     /// id that exists nowhere (harmless; [`Self::held_missing`] clears it next pass).
     fn clear_gone_keys(&self, ids: &Index, kind: char) -> io::Result<()> {
-        let mut since = self.load_json(&self.missing_path());
+        let (mut since, writable) = self.load_missing();
         let n = since.len();
         since.retain(|k, _| !k.strip_prefix(&format!("{kind}:")).is_some_and(|id| !ids.contains_key(id)));
-        if since.len() != n {
-            self.save_json(&self.missing_path(), &Value::Object(since))?;
+        if writable && since.len() != n {
+            self.save_missing(&since)?;
         }
         Ok(())
     }
@@ -5255,6 +5401,72 @@ mod tests {
         CLOCK.with(|c| c.set(None));
         assert!(ix.contains_key(&a), "held: Solo lists empty");
         (dir, store, a, token)
+    }
+
+    /// Card 177 follow-up (r4 SHOULD 2/4): a missing.json that cannot be read must not let a
+    /// held id resolve again (the old link must not serve a file made at its path).
+    #[test]
+    fn a_corrupt_missing_list_never_unhides_a_held_id() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        fs::write(store.missing_path(), b"{ this is not json").unwrap();
+        reaches_nothing(&store, &a, &token);
+        damaged_record_kept_and_never_reattached(&dir, &store, &a, &token, b"{ this is not json");
+    }
+
+    /// The damaged file is kept aside byte for byte, the id is held with an unknown
+    /// missing-since, and a complete walk gives the file at its path a NEW id.
+    fn damaged_record_kept_and_never_reattached(dir: &Path, store: &Store, a: &str, token: &str, bad: &[u8]) {
+        let aside: Vec<_> = fs::read_dir(store.meta())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("missing.json.corrupt-"))
+            .map(|e| fs::read(e.path()).unwrap())
+            .collect();
+        assert_eq!(aside, vec![bad.to_vec()], "the damaged file is kept aside, unchanged");
+        assert_eq!(store.load_json(&store.missing_path()).get(&format!("f:{a}")), Some(&json!(MISSING_UNKNOWN)), "held, since unknown");
+        let ix = store.synced_index().unwrap();
+        let new = id_at(&ix, "Solo/a.txt");
+        assert!(new.is_some() && new.as_deref() != Some(a), "a walk never re-attaches the old id: {new:?}");
+        reaches_nothing(store, a, token);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    /// A missing.json cut off half way (a damaged disk or copy): the held id stays hidden.
+    #[test]
+    fn a_half_written_missing_list_never_unhides_a_held_id() {
+        let (dir, store, a, token) = held_solo();
+        let whole = fs::read(store.missing_path()).unwrap();
+        let half = whole[..whole.len() / 2].to_vec();
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        fs::write(store.missing_path(), &half).unwrap();
+        reaches_nothing(&store, &a, &token);
+        damaged_record_kept_and_never_reattached(&dir, &store, &a, &token, &half);
+    }
+
+    /// An empty missing.json: the held id stays hidden, even when the very same file comes
+    /// back (its missing-since is unknown, so it cannot be told from a new one).
+    #[test]
+    fn an_empty_missing_list_never_unhides_a_held_id() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(dir.join("Solo/a.txt"), b"old").unwrap();
+        fs::write(store.missing_path(), b"").unwrap();
+        reaches_nothing(&store, &a, &token);
+        damaged_record_kept_and_never_reattached(&dir, &store, &a, &token, b"");
+    }
+
+    /// No readable copy names the held ids (missing.json and its .bak both damaged): every id
+    /// whose file is not there is held instead, so a file made at its path later is new.
+    #[test]
+    fn without_any_readable_record_an_id_with_no_file_is_held() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(store.missing_path(), b"{ this is not json").unwrap();
+        fs::write(store.missing_bak_path(), b"").unwrap();
+        reaches_nothing(&store, &a, &token);
+        assert!(!store.held('f', &id_at(&store.load_index(), "Top.txt").unwrap()), "a file that is there stays reachable");
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        reaches_nothing(&store, &a, &token);
+        damaged_record_kept_and_never_reattached(&dir, &store, &a, &token, b"{ this is not json");
     }
 
     /// The old id reaches nothing: its public link answers "File not found", no share or open
