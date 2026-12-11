@@ -169,7 +169,11 @@ async fn v3_versions_and_defaults_for_james_group() {
     assert_eq!(row("c.jpg"), (json!(1), json!(id("c.jpg")), json!("keep"), json!("best"), json!(null)), "{g}");
     assert_eq!(row("d.jpg"), (json!(1), json!(id("c.jpg")), json!("bin"), json!("lesser"), json!(null)), "{g}");
     // The old fields are unchanged: the live page still ticks by the old rule (C and D changed).
-    assert_eq!((p["b.jpg"]["ticked"].clone(), p["c.jpg"]["ticked"].clone(), p["d.jpg"]["ticked"].clone()), (json!(true), json!(false), json!(false)), "{g}");
+    assert_eq!(
+        (p["b.jpg"]["ticked"].clone(), p["c.jpg"]["ticked"].clone(), p["d.jpg"]["ticked"].clone()),
+        (json!(true), json!(false), json!(false)),
+        "{g}"
+    );
     // A star never keeps a copy (it moves on Keep, rule 8).
     let star = send(&app, "POST", &format!("/api/files/{}/star", id("b.jpg")), Some("ada"), &[], r#"{"on":true}"#).await;
     assert_eq!(star.status, 200, "{}", star.json);

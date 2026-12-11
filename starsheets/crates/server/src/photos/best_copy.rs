@@ -720,7 +720,13 @@ pub fn v3_columns(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> Vec<V3Ou
     let mut out = vec![V3Out { version: 0, best: 0, bucket: rule::Bucket::Hard, why: rule::Why::Hard(rule::Hard::NotCompared) }; n];
     for (vi, v) in lv::versions(&vc, &es).iter().enumerate() {
         for &m in &v.members {
-            let f = rule::Facts { hard: cols[m].hard, moment: cols[m].moment, version_best: m == v.best, own: cols[m].details, best: cols[v.best].details };
+            let f = rule::Facts {
+                hard: cols[m].hard,
+                moment: cols[m].moment,
+                version_best: m == v.best,
+                own: cols[m].details,
+                best: cols[v.best].details,
+            };
             let (bucket, why) = rule::default_bucket(f);
             out[m] = V3Out { version: vi, best: v.best, bucket, why };
         }

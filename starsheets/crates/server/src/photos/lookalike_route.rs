@@ -19,13 +19,13 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::best_copy::{self as bc, Bucket, Guard, Version, VersionIn, ranked};
-use starbase_design::lookalike_rule as rule;
-use starbase_design::lookalike_versions as lv;
 use super::index::{Index, Row};
 use super::lookalike::{self, SAME, TIER_IDENTICAL};
 use super::routes::{off, photo_json, stars_of, tag};
 use super::service;
 use crate::{Shared, auth, blocking, error, send_json, sharing};
+use starbase_design::lookalike_rule as rule;
+use starbase_design::lookalike_versions as lv;
 
 pub const SCHEMA_V12: &str = "BEGIN;
     -- Look-alike pairs someone marked \"Not duplicates\" (a < b, thumbnail keys).
@@ -367,42 +367,44 @@ fn v3_of(c: &V3Ctx) -> Vec<bc::V3Out> {
         }
     }
     let unread = |v: &Version| {
-        matches!(v.quality, bc::Fact::Unread) || matches!(v.original, bc::Fact::Unread) || matches!(v.people, bc::Fact::Unread) || matches!(v.notes, bc::Fact::Unread)
+        matches!(v.quality, bc::Fact::Unread)
+            || matches!(v.original, bc::Fact::Unread)
+            || matches!(v.people, bc::Fact::Unread)
+            || matches!(v.notes, bc::Fact::Unread)
     };
-    let cols: Vec<bc::V3In> = c
-        .us
-        .iter()
-        .enumerate()
-        .map(|(k, &u)| {
-            let rows = &c.units[u].rows;
-            // `can_bin`: the first file is mine and I may bin it (the route's own check).
-            let (theirs, can_bin) = (&c.facts[k].1, c.facts[k].2);
-            let compared = n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k);
-            let hard = if !can_bin {
-                Some(if theirs.is_some() { rule::Hard::NotMine } else { rule::Hard::Shared })
-            } else if unread(&c.vs[k]) {
-                Some(rule::Hard::Reading)
-            } else if c.unchecked[k] {
-                Some(rule::Hard::Unchecked)
-            } else if !compared {
-                Some(rule::Hard::NotCompared)
-            } else {
-                None
-            };
-            bc::V3In {
-                key: rows[0].path.clone(),
-                pos: pos[k],
-                moment: (c.moment)(u),
-                alone: rows.iter().any(|r| r.edits.is_some()) || c.units[u].thumbs.iter().any(|t| c.unfinal.contains(t.as_str())),
-                hard,
-                details: rule::Details {
-                    date: rows.iter().any(|r| r.meta.taken.is_some()),
-                    place: rows.iter().any(|r| r.meta.lat.is_some() && r.meta.lon.is_some()),
-                    camera: rows.iter().any(|r| r.meta.make.is_some() || r.meta.model.is_some()),
-                },
-            }
-        })
-        .collect();
+    let cols: Vec<bc::V3In> =
+        c.us.iter()
+            .enumerate()
+            .map(|(k, &u)| {
+                let rows = &c.units[u].rows;
+                // `can_bin`: the first file is mine and I may bin it (the route's own check).
+                let (theirs, can_bin) = (&c.facts[k].1, c.facts[k].2);
+                let compared = n < 2 || edges.iter().any(|e| e.0 == k || e.1 == k);
+                let hard = if !can_bin {
+                    Some(if theirs.is_some() { rule::Hard::NotMine } else { rule::Hard::Shared })
+                } else if unread(&c.vs[k]) {
+                    Some(rule::Hard::Reading)
+                } else if c.unchecked[k] {
+                    Some(rule::Hard::Unchecked)
+                } else if !compared {
+                    Some(rule::Hard::NotCompared)
+                } else {
+                    None
+                };
+                bc::V3In {
+                    key: rows[0].path.clone(),
+                    pos: pos[k],
+                    moment: (c.moment)(u),
+                    alone: rows.iter().any(|r| r.edits.is_some()) || c.units[u].thumbs.iter().any(|t| c.unfinal.contains(t.as_str())),
+                    hard,
+                    details: rule::Details {
+                        date: rows.iter().any(|r| r.meta.taken.is_some()),
+                        place: rows.iter().any(|r| r.meta.lat.is_some() && r.meta.lon.is_some()),
+                        camera: rows.iter().any(|r| r.meta.make.is_some() || r.meta.model.is_some()),
+                    },
+                }
+            })
+            .collect();
     bc::v3_columns(&cols, &edges)
 }
 
@@ -491,7 +493,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         }
     }
     let unfinal: HashSet<&str> = waiting.iter().flat_map(|(a, b)| [a.as_str(), b.as_str()]).collect();
-    let stem = |r: &Row| (r.folder.clone(),r.name.rsplit_once('.').map(|(s, _)| s.to_lowercase()).unwrap_or_default());
+    let stem = |r: &Row| (r.folder.clone(), r.name.rsplit_once('.').map(|(s, _)| s.to_lowercase()).unwrap_or_default());
     // Confirmed edges between distinct pictures, split into shown and "Not duplicates".
     let (mut shown, mut hidden, mut why) = (Vec::new(), Vec::new(), HashMap::<(usize, usize), (String, i64)>::new());
     // Identical copies (card 207) link through their set's representative, which may be a
@@ -650,7 +652,17 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         let vs: Vec<Version> = us.iter().map(|&u| ranks[u].clone()).collect();
         let rk = bc::rank(&vs, Some(0));
         let decided = bc::decide(&rk, &vs, &guards);
-        let v3 = v3_of(&V3Ctx { units: &units, us: &us, vs: &vs, rk: &rk, adj: &adj, unfinal: &unfinal, moment: &moment, unchecked: &unchecked, facts: &facts });
+        let v3 = v3_of(&V3Ctx {
+            units: &units,
+            us: &us,
+            vs: &vs,
+            rk: &rk,
+            adj: &adj,
+            unfinal: &unfinal,
+            moment: &moment,
+            unchecked: &unchecked,
+            facts: &facts,
+        });
         let (mut free, mut bin_n, mut keep_n, mut stay_n, mut files_n) = (0u64, 0usize, 0usize, 0usize, 0usize);
         let (mut copies_n, mut moments_n) = (0usize, 0usize);
         let mut lost_counts: HashMap<&str, usize> = HashMap::new();
