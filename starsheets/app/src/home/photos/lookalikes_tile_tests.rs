@@ -114,3 +114,54 @@ fn the_lost_value_is_marked_for_amber() {
     assert_eq!(l.groups[0].pics[2].lost_checks, vec![2], "small.jpg lost at picture size");
     assert!(l.groups[0].pics[0].lost_checks.is_empty(), "the best copy lost nowhere");
 }
+
+/// Data review r1 M1: small.jpg keeps 1 of its 3 files for someone else (the server's bucket stay,
+/// "theirs"): only my picture and my one copy go, and the tile, the tick and Keep agree on 2.
+fn one_not_mine(g: &mut Json) {
+    let p = &mut g["photos"][2];
+    p["copies"] = serde_json::json!(["c76fe15b71a0f90f"]);
+    p["version"]["files"][2]["bucket"] = "stay".into();
+}
+
+#[test]
+fn a_binned_version_counts_only_the_files_keep_sends() {
+    let h = page(&reply(one_not_mine));
+    // same.jpg is 2 files too: both tiles now say "Bin · 2 files".
+    assert_eq!(h.query_all_by_label("Bin · 2 files").count(), 2, "small.jpg: my picture and my copy");
+    assert!(h.query_by_label("Bin · 3 files").is_none(), "never the file the server keeps");
+    assert_eq!(h.query_all_by_label_contains("Bin this copy (2 files)").count(), 2, "the tick counts the same 2");
+    assert!(h.query_by_label("Stays · 1 file (not yours)").is_some(), "the kept file has its own line");
+    let g = &h.state().dups.look.groups[0];
+    let sent = g.keep_body("").expect("Keep")["others"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| ["534a8c15db4b8f5e", "c76fe15b71a0f90f", "6e2df35e95e65202"].contains(&i.as_str().unwrap()))
+        .count();
+    assert_eq!(sent, 2, "Keep sends exactly the 2 the tile says");
+}
+
+/// Data review r1 M2 (James 10 Dec: only "saved" pairs may be ticked): a cropped copy of mine that
+/// the server leaves (bucket stay, stay.changed) has no tick box, says Stays and is never sent.
+#[test]
+fn a_cropped_copy_of_mine_has_no_tick_box_and_stays() {
+    let h = page(&reply(|g| {
+        let p = &mut g["photos"][2];
+        p["ticked"] = false.into();
+        p["why_not"] = "Left: a changed copy, not saved again".into();
+        let v = &mut p["version"];
+        v["bucket"] = "stay".into();
+        v["stay"] = "stay.changed".into();
+        v["kind"] = "changed".into();
+        v["change"] = "cropped".into();
+        for f in v["files"].as_array_mut().unwrap() {
+            f["bucket"] = "stay".into();
+        }
+    }));
+    assert!(h.query_by_label_contains("Bin this copy (3 files)").is_none(), "no tick box on the cropped copy");
+    assert!(h.query_by_label("Stays · 3 files").is_some(), "its verdict is Stays");
+    assert!(h.query_by_label_contains("Bin this copy (2 files)").is_some(), "the saved-again copy keeps its box");
+    let g = &h.state().dups.look.groups[0];
+    assert!(!super::super::lookalikes::binnable(&g.pics[2]), "the one rule says no");
+    assert!(!g.bin_ids().contains(&"534a8c15db4b8f5e".to_string()), "Keep never sends it");
+}

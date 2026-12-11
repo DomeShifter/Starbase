@@ -35,7 +35,8 @@ pub(super) const SAME: &str = kd::SAME_TEXT;
 /// Card 319: the verdict, kind line, up to WHY_LONG lines of Why kept / Why binned and the
 /// "N files in N folders" line, in place of the WHY_ROWS reason lines.
 const WHY_LONG: usize = 5;
-const VERDICT_ROWS: usize = 3 + WHY_LONG;
+/// Verdict, "Stays · N (not yours)", kind, folders + the why lines.
+const VERDICT_ROWS: usize = 4 + WHY_LONG;
 use starbase_design::ui::photo_stack::PAD;
 
 /// A tile's height with `rows` date / place / camera lines (only the rows some copy has, kd::rows);
@@ -471,14 +472,16 @@ impl PhotoMode {
         // Rows are child Uis (new_child), never scope_builder/put: those move the tile row's cursor
         // back, so the next tile was drawn over this one (verify 2026-12-02).
         let left = |r| egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center));
-        if p.can_bin {
+        // Card 319 (data review r1 M2): a tick box only where Keep would really bin the copy, the
+        // same rule as the server's verify_keep (lookalikes::binnable); a changed copy has none.
+        if super::lookalikes::binnable(p) {
             let ui = &mut ui.new_child(left(egui::Rect::from_min_size(tick_row.min, vec2(TILE_W, 22.0))));
             let mut on = p.ticked;
             // Always the same words (card 259); a copy left unticked on purpose says why under the box.
             // Card 319 (design v2 B12): the tick says how many files it bins.
             let moment = !exact && self.dups.look.groups.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
             let word = if moment { "photo" } else { "copy" };
-            let label = if rich { format!("Bin this {word} ({})", super::lookalikes::files_word(p.files_total)) } else { "Bin this copy".into() };
+            let label = if rich { format!("Bin this {word} ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p))) } else { "Bin this copy".into() };
             let r = ui.checkbox(&mut on, RichText::new(label.clone()).size(house::NOTE));
             let now = on;
             r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("{label}: {whose}")));
@@ -527,6 +530,12 @@ impl PhotoMode {
         ui.interact(r, id("verdict"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
         house::target(&ctx, &format!("{pre}:verdict:{gi}:{pi}"), r);
         let mut y = at.y + LINE;
+        // Files of a binned version the server keeps (other people's or shared): their own line.
+        if let Some(t) = la::stays_line(p) {
+            let r = line(ui, painter, id("stays"), egui::pos2(at.x, y), &t, theme::text_dim(), None);
+            house::target(&ctx, &format!("{pre}:stays:{gi}:{pi}"), r);
+        }
+        y += LINE;
         let kind = la::kind_line(p, versions);
         if !kind.is_empty() {
             line(ui, painter, id("kind"), egui::pos2(at.x, y), &kind, theme::text_dim(), None);

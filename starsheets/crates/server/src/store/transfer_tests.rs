@@ -496,6 +496,30 @@ fn t25_a_file_move_across_disks_uses_the_same_job() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn a_cross_disk_move_into_a_drive_is_one_line_when_it_lands() {
+    let (dir, store) = fixture(0);
+    fs::create_dir_all(dir.join("+abc127")).unwrap();
+    fs::write(dir.join("A/clip.mp4"), vec![7u8; 1000]).unwrap();
+    let fid = id_of(&store, "A/clip.mp4");
+    let (_, id) = begin(&store, &format!("files/{fid}/move?folder=+abc127&who=ann"));
+    // The job is ann's: its status is read as ann.
+    let mut v = Value::Null;
+    for _ in 0..1000 {
+        v = call(&store, "GET", &format!("transfers/{id}?who=ann")).1;
+        if matches!(v["state"].as_str(), Some("done" | "failed" | "cancelled")) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(v["state"], "done", "{v}");
+    let lines = crate::drive_activity::read(&store, "abc127");
+    let got: Vec<(&str, &str, &str)> =
+        lines.iter().map(|l| (l["kind"].as_str().unwrap_or(""), l["by"].as_str().unwrap_or(""), l["item"].as_str().unwrap_or(""))).collect();
+    assert_eq!(got, vec![("moved_in", "ann", "clip.mp4")]);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Kill between the renames: the job is stopped after the copy, the finishing steps run here one
 /// by one, the "process" dies at a point, and a restart recovers.
 fn killed_at(copy: bool, steps: usize, mid_step: bool) -> (PathBuf, Store, String, String) {
