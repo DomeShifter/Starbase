@@ -254,6 +254,29 @@ impl Rooms {
     }
 }
 
+/// Card 303 8a (G2): THE role check for a live file, used by joining and by every recheck.
+/// The file is judged where it is NOW, never at its stored index path: `path_of` first (it
+/// re-syncs the index when the stored path is gone), then the access view read after it. In a
+/// shared drive: exactly the member role there (a file moved in by hand takes the drive role).
+/// Fails closed: a place that can't be read, or a view that still disagrees with where the file
+/// is, gives no access rather than a role from the old place. Call under the store lock.
+pub(crate) fn live_role(app: &crate::App, user: Option<&crate::auth::User>, file: &str) -> crate::sharing::Role {
+    use crate::sharing::{Access, Role};
+    let now = match app.store.path_of(file) {
+        Ok(now) => now,
+        Err(_) => return Role::None,
+    };
+    let a = Access::new(&app.store, app.auth, user);
+    let Some(now) = now.filter(|_| app.auth && app.store.spaces) else { return a.file_role(file) };
+    if a.in_drive(&now) {
+        return a.folder_role(&now);
+    }
+    match a.file_paths.get(file) {
+        Some(stored) if *stored != now => Role::None,
+        _ => a.file_role(file),
+    }
+}
+
 // ---------------------------------------------------------------- connections
 
 pub async fn ws(State(app): State<Shared>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
@@ -353,7 +376,7 @@ async fn connection(
         tokio::task::spawn_blocking(move || {
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
             crate::listcache::changed();
-            let role = crate::sharing::file_role(&app.store, app.auth, user.as_ref(), &file);
+            let role = live_role(&app, user.as_ref(), &file);
             if role == crate::sharing::Role::None {
                 crate::log::note(&app.store, &format!("{} was refused file {file:?} (no access)", who(&user)));
                 return role;
@@ -1236,7 +1259,7 @@ impl Room {
                         if name.is_some() && now.is_none() {
                             return crate::sharing::Role::None;
                         }
-                        crate::sharing::file_role(&self.app.store, self.app.auth, now, &self.file)
+                        live_role(&self.app, now, &self.file)
                     });
                     (k.clone(), role)
                 })

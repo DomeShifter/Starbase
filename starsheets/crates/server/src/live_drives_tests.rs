@@ -1,0 +1,149 @@
+//! Card 303 8a: live files in shared drives. A members change, a leave or a delete through the
+//! drives routes rechecks open files at once (G1); the live role is judged on where the file is
+//! now, so a file moved into a drive by hand takes the drive role (G2).
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::live::tests::{Tab, edit, join_as, next};
+use crate::tests::{cookie_of, owned, post, send};
+use starsheets_sync::ToClient;
+
+async fn account(app: &Shared, ip: &str, boss: &str, name: &str) -> String {
+    let made = post(app, ip, "/api/users", boss, json!({"username": name, "name": name, "password": format!("{name}password1")})).await;
+    assert_eq!(made.status, 200, "make {name}: {}", made.json);
+    cookie_of(&post(app, ip, "/api/login", "", json!({"username": name, "password": format!("{name}password1")})).await)
+}
+
+async fn set(app: &Shared, ip: &str, id: &str, who: &str, members: Value) {
+    let version = send(app, ip, "GET", &format!("/api/drives/{id}"), who, &[], vec![]).await.json["version"].clone();
+    let body = serde_json::to_vec(&json!({"members": members, "version": version})).unwrap();
+    let r = send(app, ip, "PUT", &format!("/api/drives/{id}/members"), who, &[], body).await;
+    assert_eq!(r.status, 200, "members: {}", r.json);
+}
+
+async fn upload(app: &Shared, ip: &str, who: &str, folder: &str, name: &str) -> String {
+    let folder = folder.replace('+', "%2B").replace('/', "%2F");
+    let up = send(app, ip, "POST", &format!("/api/files?name={name}&as_is=1&folder={folder}"), who, &[], b"a,1\n".to_vec()).await;
+    assert_eq!(up.status, 201, "upload {name}: {}", up.json);
+    up.json["id"].as_str().unwrap().to_string()
+}
+
+fn user(app: &Shared, name: &str) -> auth::User {
+    auth::users(&app.store).into_iter().find(|u| u.username == name).unwrap()
+}
+
+/// What joining decides for `name`: the id it would act on, then the live role there.
+fn join_role(app: &Shared, name: &str, file: &str) -> sharing::Role {
+    let u = user(app, name);
+    let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = sharing::seen_id(&app.store, true, Some(&u), file);
+    live::live_role(app, Some(&u), &seen)
+}
+
+/// Joins as the live socket does: the role from `live_role`, can_edit from that.
+fn open(app: &Shared, name: &str, file: &str, tab: &str) -> Tab {
+    let role = join_role(app, name, file);
+    assert_ne!(role, sharing::Role::None, "{name} may open it");
+    join_as(app, file, tab, tab, Some(user(app, name)), role >= sharing::Role::Edit)
+}
+
+fn ended(t: &mut Tab) -> bool {
+    for _ in 0..200 {
+        if matches!(t.rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+/// ann (Manager), bob (Editor), cy (Viewer) in "Team"; dan is in nothing. A sheet in the drive.
+async fn team() -> (Shared, String, String, String, String) {
+    let (app, ip, boss) = owned().await;
+    let ann = account(&app, &ip, &boss, "ann").await;
+    for n in ["bob", "cy", "dan"] {
+        account(&app, &ip, &boss, n).await;
+    }
+    let r = post(&app, &ip, "/api/drives", &ann, json!({"name": "Team"})).await;
+    let id = r.json["id"].as_str().unwrap().to_string();
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "editor"], ["cy", "viewer"]])).await;
+    let file = upload(&app, &ip, &ann, &format!("+{id}"), "Plan.csv").await;
+    (app, ip, ann, id, file)
+}
+
+// (1) A Viewer joins a drive sheet view-only; a change is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_drive_viewer_joins_view_only() {
+    let (app, _ip, _, _, file) = team().await;
+    assert_eq!(join_role(&app, "cy", &file), sharing::Role::View);
+    let mut c = open(&app, "cy", &file, "c1");
+    edit(&app, &file, &mut c, "cell.set", json!({"cell": "A1", "input": "x"}));
+    assert!(matches!(next(&mut c), ToClient::Rejected { .. }));
+}
+
+// (2) The Manager makes the Editor a Viewer: the open file says so at once, before any edit
+// the tab sends next (the periodic check alone came after that edit: fails before G1).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_demoted_editor_goes_view_only_at_once() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut b = open(&app, "bob", &file, "b1");
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "viewer"], ["cy", "viewer"]])).await;
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    match next(&mut b) {
+        ToClient::Welcome { can_edit, .. } => assert!(!can_edit),
+        m => panic!("expected the view-only file first, got {m:?}"),
+    }
+    assert!(matches!(next(&mut b), ToClient::Rejected { .. }), "the next change is refused");
+}
+
+// (3) A member taken off the list is told and the connection ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_member_is_closed_at_once() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut b = open(&app, "bob", &file, "b1");
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "viewer"]])).await;
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }), "told before the edit is taken");
+    assert!(ended(&mut b), "the connection is ended");
+}
+
+// (4) A member who leaves through the leave route is closed too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_who_leaves_is_closed() {
+    let (app, ip, _, id, file) = team().await;
+    let bob = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "bob", "password": "bobpassword1"})).await);
+    let mut b = open(&app, "bob", &file, "b1");
+    let r = post(&app, &ip, &format!("/api/drives/{id}/leave"), &bob, json!({})).await;
+    assert_eq!(r.status, 200, "leave: {}", r.json);
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    assert!(matches!(next(&mut b), ToClient::NoAccess { .. }));
+    assert!(ended(&mut b));
+}
+
+// (5) dan's sheet moved into the drive by hand (the index still has dan's path): dan, open in
+// it, loses it at the next check and can't join again; the drive Editor edits, the Viewer views.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_moved_in_by_hand_takes_the_drive_roles() {
+    let (app, ip, _, id, _) = team().await;
+    let dan = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "dan", "password": "danpassword1"})).await);
+    let fid = upload(&app, &ip, &dan, "dan", "Mine.csv").await;
+    let mut d = open(&app, "dan", &fid, "d1");
+    std::fs::rename(app.store.full("dan/Mine.csv"), app.store.full(&format!("+{id}/Mine.csv"))).unwrap();
+    assert_eq!(app.store.index().get(&fid).map(String::as_str), Some("dan/Mine.csv"), "the index is stale");
+    app.rooms.recheck_access();
+    assert!(matches!(next(&mut d), ToClient::NoAccess { .. }), "dan is not in the drive");
+    assert!(ended(&mut d));
+    assert_eq!(join_role(&app, "dan", &fid), sharing::Role::None);
+    assert_eq!(join_role(&app, "bob", &fid), sharing::Role::Edit);
+    assert_eq!(join_role(&app, "cy", &fid), sharing::Role::View);
+}
+
+// (6) Someone in no drive, and the server owner who isn't a member, get what a made-up id gets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn non_members_join_as_for_a_missing_file() {
+    let (app, _ip, _, _, file) = team().await;
+    assert_eq!(join_role(&app, "dan", &file), sharing::Role::None);
+    let owner = auth::users(&app.store).into_iter().find(|u| u.owner).unwrap().username;
+    assert_eq!(join_role(&app, &owner, &file), join_role(&app, &owner, "madeup00"), "same as a missing file");
+}
