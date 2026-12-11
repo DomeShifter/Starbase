@@ -1258,6 +1258,9 @@ impl Shell {
             }),
             "serverName": drive.map(|d| d.name()),
             "viewOnly": drive.is_some_and(|d| d.view_only()),
+            // Card 303: the drive reason and the title row's line (the not-saved line included).
+            "viewReason": drive.and_then(|d| d.view_reason()),
+            "notice": drive.and_then(|d| d.notice()),
             "picking": drive.is_some_and(|d| d.picking()),
             "saveIcon": drive.map(|d| save_info(app, d).kind.word()),
             "bar": self.bar.map(|(k, w)| json!({"save": k, "word": w})),
