@@ -687,6 +687,8 @@ mod tests;
 
 #[cfg(feature = "egui")]
 pub mod account;
+#[cfg(feature = "egui")]
+pub mod avatar_pic;
 pub mod fonts;
 pub use fonts::DEFAULT_FONT;
 #[cfg(feature = "egui")]
