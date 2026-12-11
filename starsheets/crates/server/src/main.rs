@@ -1746,6 +1746,12 @@ async fn gate(
                         _ => {}
                     }
                 }
+                // Card 303 8b: the server owner holds Owner on an id the index does not list for
+                // them (a drive they are not in, or no file at all). Refuse it like a missing
+                // file, so they cannot share, mark or read members' files or learn that one exists.
+                if path.is_empty() {
+                    return Err(error(404, "no such file"));
+                }
                 match (sub, m.as_str()) {
                     ([], "GET") => {
                         need(role, Role::View)?;
@@ -1815,12 +1821,6 @@ async fn gate(
                     // "@Name" in a comment: the people named who may open the file get a marker.
                     (["mentions"], "POST") => {
                         need(role, Role::Comment)?;
-                        // Card 303 8b: the server owner holds Owner on an id the index does not
-                        // list for them (a drive they are not in, or no file at all). Refuse like a
-                        // missing file, so they cannot mark members' files or learn that one exists.
-                        if path.is_empty() {
-                            return Err(error(404, "no such file"));
-                        }
                         let named: Vec<String> = json
                             .get("users")
                             .and_then(Value::as_array)
