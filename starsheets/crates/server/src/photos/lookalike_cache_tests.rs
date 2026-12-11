@@ -116,3 +116,27 @@ async fn a_kept_answer_never_shows_another_persons_pictures() {
     assert_eq!(names(&ben, true), ["a.jpg", "b.jpg"], "{ben}");
     assert_eq!(computes(&owner(&app.store.root, "cy")), cy_builds);
 }
+
+/// REVIEW r895: after Ben stops sharing T with Cy, Cy's next answer must not show Ben's pictures.
+#[tokio::test]
+async fn review_unshare_never_serves_the_old_answer() {
+    let (app, _) = two("lk-cache-unshare").await;
+    let _ = app.store.synced_index();
+    let _ = app.store.synced_folders();
+    let ok = |r: super::http::Got| assert_eq!(r.status, 200, "{}", r.json);
+    ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "view"}}).to_string()).await);
+    let t = Instant::now();
+    loop {
+        let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
+        if j["refreshing"] == json!(false) && names(&j, true).contains(&"a.jpg".to_string()) {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "shared pictures never showed for cy: {j}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    set_wait(&app.store.root, Duration::ZERO);
+    ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "remove"}}).to_string()).await);
+    let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
+    eprintln!("REVIEW after unshare refreshing={} names={:?}", j["refreshing"], names(&j, true));
+    assert!(!names(&j, true).contains(&"a.jpg".to_string()), "cy still sees Ben's pictures after the unshare: {j}");
+}
