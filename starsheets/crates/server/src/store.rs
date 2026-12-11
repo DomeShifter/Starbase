@@ -3337,10 +3337,10 @@ impl Store {
     /// way, walk under the lock. A stale walk is never applied.
     pub fn list_snapshot_unlocked(&self, lock: &std::sync::Mutex<()>) -> R<ListSnap> {
         for _ in 0..2 {
-            let gen = self.ids_gen();
+            let before = self.ids_gen();
             let (files, folders, complete) = self.walk_checked();
             let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if self.ids_gen() != gen {
+            if self.ids_gen() != before {
                 if snap::timing() {
                     eprintln!("files list: a write to the ids came in during the walk, walked again");
                 }
