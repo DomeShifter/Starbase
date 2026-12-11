@@ -350,6 +350,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let (ids, bin) = (&lib.ids, &lib.bin);
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let who = user.clone();
+    let snap_owner = super::lookalike_keep::owner(&app.store.root, &user);
     let store = app.clone();
     let a = app.clone();
     type Got = (Vec<Row>, Vec<Confirmed>, HashSet<(String, String)>, Checked, bool, HashMap<String, bc::ShotMarks>);
@@ -681,7 +682,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
             versions: facts.iter().map(|f| f.0.clone()).collect(),
             files: snap_files,
         };
-        let stamp = super::lookalike_keep::stamp(&who, &snap);
+        let stamp = super::lookalike_keep::stamp(&snap_owner, &snap);
         snaps.borrow_mut().insert(stamp.clone(), snap);
         let folders: Vec<Value> =
             folders.into_iter().map(|(f, n)| json!({"folder": f, "files": n[0], "bytes": n[1], "keep": n[2], "bin": n[3], "stay": n[4]})).collect();
@@ -720,7 +721,7 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     let mut groups: Vec<Value> = stars_with_sets(&ranks, &shown, &shown_same).iter().map(|(b, m)| group(*b, m, &all_shown)).collect();
     groups.sort_by(|a, b| b["free"].as_u64().cmp(&a["free"].as_u64()).then(a["key"].as_str().cmp(&b["key"].as_str())));
     let hidden: Vec<Value> = stars_with_sets(&ranks, &hidden, &hidden_same).iter().map(|(b, m)| group(*b, m, &all_hidden)).collect();
-    super::lookalike_keep::remember(&who, snaps.take());
+    super::lookalike_keep::remember(&snap_owner, snaps.take());
     let free: u64 = groups.iter().filter_map(|g| g["free"].as_u64()).sum();
     let total = groups.len();
     let groups: Vec<Value> = groups.into_iter().skip(offset).take(super::routes::PAGE).collect();
