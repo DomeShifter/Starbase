@@ -480,20 +480,27 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
         }
         units[u].rows.push(r);
     }
+    let unfinal: HashSet<&str> = waiting.iter().flat_map(|(a, b)| [a.as_str(), b.as_str()]).collect();
+    let stem = |r: &Row| (r.folder.clone(), r.name.rsplit_once('.').map(|(s, _)| s.to_lowercase()).unwrap_or_default());
     // Card 319 v3 S3: every raw final pair row between two pictures, for the versions. Never
     // `why`/`direct` (one row per pair, whichever came first or last): rows that disagree count
     // as different looks (lookalike_versions), so a version never depends on row order.
+    // Two pictures never link here when the person marked any of their thumbnail pairs "Not
+    // duplicates" (that choice always wins: data review r878 round 1), nor when they are a RAW
+    // and its own JPEG (one stack, never look-alikes: neither is a lesser copy to bin).
+    let marked_apart = |ua: usize, ub: usize| {
+        units[ua].thumbs.iter().any(|x| units[ub].thumbs.iter().any(|y| gone.contains(&sorted(x, y))))
+    };
     let mut adj: HashMap<usize, Vec<(usize, lv::Pair)>> = HashMap::new();
     for (ta, tb, reason, crop, same) in &pairs {
         let (Some(&ua), Some(&ub)) = (by_thumb.get(ta), by_thumb.get(tb)) else { continue };
-        if ua != ub {
-            let p = bc::v3_pair(reason, *crop, *same);
-            adj.entry(ua).or_default().push((ub, p));
-            adj.entry(ub).or_default().push((ua, p));
+        if ua == ub || gone.contains(&sorted(ta, tb)) || marked_apart(ua, ub) || stem(&units[ua].rows[0]) == stem(&units[ub].rows[0]) {
+            continue;
         }
+        let p = bc::v3_pair(reason, *crop, *same);
+        adj.entry(ua).or_default().push((ub, p));
+        adj.entry(ub).or_default().push((ua, p));
     }
-    let unfinal: HashSet<&str> = waiting.iter().flat_map(|(a, b)| [a.as_str(), b.as_str()]).collect();
-    let stem = |r: &Row| (r.folder.clone(), r.name.rsplit_once('.').map(|(s, _)| s.to_lowercase()).unwrap_or_default());
     // Confirmed edges between distinct pictures, split into shown and "Not duplicates".
     let (mut shown, mut hidden, mut why) = (Vec::new(), Vec::new(), HashMap::<(usize, usize), (String, i64)>::new());
     // Identical copies (card 207) link through their set's representative, which may be a

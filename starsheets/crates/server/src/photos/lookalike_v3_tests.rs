@@ -257,3 +257,19 @@ async fn review_r878_not_duplicates_pair_never_defaults_to_bin() {
     assert_eq!(v("a.jpg", "default"), json!("keep"), "{g}");
     assert_eq!(v("b.jpg", "default"), json!("keep"), "a Not duplicates pair made B a lesser copy of A: {g}");
 }
+
+/// Two files of one shot (same folder and name, another extension, like a RAW and its JPEG) are
+/// one stack, never look-alikes: joined to C's group through C, neither becomes a lesser copy of
+/// the other, so neither defaults to Bin against the other.
+#[tokio::test]
+async fn v3_same_shot_pair_never_defaults_to_bin() {
+    let f = [("ada/S/c.jpg", (80, 60)), ("ada/S/a.jpg", (72, 54)), ("ada/S/a.jpeg", (64, 48))];
+    let (app, th) = app_with("lookalike-v3-stem", &["ada"], &f).await;
+    let all = [("ada/S/c.jpg", "ada/S/a.jpg", "colours"), ("ada/S/c.jpg", "ada/S/a.jpeg", "colours"), ("ada/S/a.jpg", "ada/S/a.jpeg", "saved")];
+    pairs(&app, &th, &all);
+    let (g, p) = group(&app, "ada", "c.jpg").await;
+    assert!(p.contains_key("a.jpg") && p.contains_key("a.jpeg"), "both still in C's group: {g}");
+    let v = |n: &str| p.get(n).map(|x| x["v3"]["default"].clone()).unwrap_or_default();
+    assert_eq!(v("a.jpg"), json!("keep"), "{g}");
+    assert_eq!(v("a.jpeg"), json!("keep"), "one file of a shot became a lesser copy of the other: {g}");
+}
