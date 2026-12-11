@@ -8,7 +8,7 @@ use axum::http::header;
 
 /// A server of its own: its own store lock (so holding it stalls no other test), Ann's pictures
 /// in ann/Trip with Photos on, and a small sheet in ann/Docs. The ids by path.
-async fn server(what: &str) -> (Shared, HashMap<String, String>) {
+pub(super) async fn server(what: &str) -> (Shared, HashMap<String, String>) {
     let root = tmp(what);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for (u, n) in [("boss", "Boss"), ("ann", "Ann"), ("bob", "Bob")] {
@@ -53,7 +53,7 @@ async fn made(app: &Shared, id: &str) -> String {
 
 /// Holds `app`'s store lock for `secs` on a thread of its own (as a long walk or save would);
 /// returns once it is held.
-fn hold_lock(app: &Shared, secs: u64) -> std::thread::JoinHandle<()> {
+pub(super) fn hold_lock(app: &Shared, secs: u64) -> std::thread::JoinHandle<()> {
     let lock = app.lock;
     let (tx, rx) = std::sync::mpsc::channel();
     let h = std::thread::spawn(move || {

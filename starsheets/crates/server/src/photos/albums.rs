@@ -249,8 +249,12 @@ pub async fn route(
 }
 
 async fn list_albums(app: &Shared, me: Option<auth::User>) -> Response<Body> {
-    let got = blocking(app, move |a| {
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+    // Card 312 S2b: a read only (my albums file, the albums shared with me, the kept view), so it
+    // runs WITHOUT the store lock; each picture's check no longer holds everyone's files up.
+    let a = app.clone();
+    let got = crate::lockstat::spawn_blocking(move || {
+        let a = &*a;
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         let shared = super::shared_albums::shared_with_me(a, &me);
         // A hidden album (made to share a few pictures, card 127 step 10) stays off "My albums":
         // it is listed apart, under "Shared by me".
@@ -417,9 +421,12 @@ async fn change(app: &Shared, me: Option<auth::User>, id: String, act: String, b
 /// position plus the optional detailed tile source.
 async fn places(app: &Shared, me: Option<auth::User>, place: Option<String>, all: bool) -> Response<Body> {
     let stars = stars_of(app, me.as_ref()).await;
-    // Pictures whose position I may know: ids by path, under the store lock.
-    let mine = blocking(app, move |a| {
-        let acc = sharing::Access::new(&a.store, a.auth, me.as_ref());
+    // Pictures whose position I may know: ids by path, from the kept view and WITHOUT the store
+    // lock (card 312 S2b: a read only; each picture's check used to hold everyone's files up).
+    let a = app.clone();
+    let mine = crate::lockstat::spawn_blocking(move || {
+        let a = &*a;
+        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
         // My library only (card 292): not what others shared with me, nor folders on only for a share.
         let share_only = service(&a.store).map(|s| s.share_only());
         acc.file_paths

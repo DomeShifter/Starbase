@@ -10,6 +10,7 @@
 //! when it was held longer than [`BG_HOLD_MS`].
 
 use std::cell::RefCell;
+use std::panic::Location;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LockResult, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
@@ -24,6 +25,8 @@ pub struct Acc {
     hold_us: AtomicU64,
     takes: AtomicU64,
     logged: std::sync::atomic::AtomicBool,
+    /// Card 312 S2b: the longest single hold and the code that took it (file:line).
+    longest: Mutex<(u64, Option<&'static Location<'static>>)>,
 }
 
 impl Acc {
@@ -43,6 +46,23 @@ impl Acc {
     pub fn was_logged(&self) -> bool {
         self.logged.load(Relaxed)
     }
+    /// Where the longest single hold was taken (`photos/people.rs:122`), if any.
+    pub fn longest_at(&self) -> Option<String> {
+        self.longest.lock().unwrap_or_else(|e| e.into_inner()).1.map(site)
+    }
+    fn note_hold(&self, hold_us: u64, at: &'static Location<'static>) {
+        let mut l = self.longest.lock().unwrap_or_else(|e| e.into_inner());
+        if l.1.is_none() || hold_us > l.0 {
+            *l = (hold_us, Some(at));
+        }
+    }
+}
+
+/// `file:line` of a lock take, from `src/` on (never a user's file name: code places only).
+pub fn site(at: &'static Location<'static>) -> String {
+    let f = at.file();
+    let f = f.rsplit_once("/src/").map_or(f.strip_prefix("src/").unwrap_or(f), |(_, rest)| rest);
+    format!("{f}:{}", at.line())
 }
 
 tokio::task_local! {
@@ -84,15 +104,22 @@ impl TimedMutex {
         TimedMutex(Mutex::new(()))
     }
 
-    /// Same contract as `Mutex::lock` (a poisoned lock still hands over its guard).
+    /// Same contract as `Mutex::lock` (a poisoned lock still hands over its guard). The caller's
+    /// file:line is kept, so the log names who held the lock (card 312 S2b).
+    #[track_caller]
     pub fn lock(&self) -> LockResult<TimedGuard<'_>> {
+        self.lock_at(Location::caller())
+    }
+
+    /// [`Self::lock`] for a wrapper (`blocking()`) that passes on its own caller's place.
+    pub fn lock_at(&self, at: &'static Location<'static>) -> LockResult<TimedGuard<'_>> {
         let t0 = Instant::now();
         let (inner, poisoned) = match self.0.lock() {
             Ok(g) => (g, false),
             Err(e) => (e.into_inner(), true),
         };
         let got = Instant::now();
-        let guard = TimedGuard { _g: inner, got, wait_us: (got - t0).as_micros() as u64, acc: current() };
+        let guard = TimedGuard { _g: inner, got, wait_us: (got - t0).as_micros() as u64, acc: current(), at };
         if poisoned { Err(PoisonError::new(guard)) } else { Ok(guard) }
     }
 }
@@ -108,6 +135,7 @@ pub struct TimedGuard<'a> {
     got: Instant,
     wait_us: u64,
     acc: Option<Arc<Acc>>,
+    at: &'static Location<'static>,
 }
 
 impl Drop for TimedGuard<'_> {
@@ -120,27 +148,66 @@ impl Drop for TimedGuard<'_> {
                 a.wait_us.fetch_add(self.wait_us, Relaxed);
                 a.hold_us.fetch_add(hold_us, Relaxed);
                 a.takes.fetch_add(1, Relaxed);
+                a.note_hold(hold_us, self.at);
             }
             None if hold_us / 1000 > BG_HOLD_MS => {
                 let t = std::thread::current();
-                emit(format!("lock job={} wait_ms={} hold_ms={}", t.name().unwrap_or("worker"), self.wait_us / 1000, hold_us / 1000));
+                emit(format!(
+                    "lock job={} at={} wait_ms={} hold_ms={}",
+                    t.name().unwrap_or("worker"),
+                    site(self.at),
+                    self.wait_us / 1000,
+                    hold_us / 1000
+                ));
             }
             None => {}
         }
     }
 }
 
-/// `wait_ms=.. hold_ms=..` for a line that already has other fields.
+/// `wait_ms=.. hold_ms=..` for a line that already has other fields; `at=` names the code that
+/// held the lock longest for this request.
 pub fn fields(a: &Acc) -> String {
-    format!("wait_ms={} hold_ms={} locks={}", a.wait_ms(), a.hold_ms(), a.takes())
+    let at = a.longest_at().map(|s| format!(" at={s}")).unwrap_or_default();
+    format!("wait_ms={} hold_ms={} locks={}{at}", a.wait_ms(), a.hold_ms(), a.takes())
 }
 
-/// The route's short name for the log: its first two path segments, never a file name.
+/// Photos' own routes (`/api/photos/<word>`): the third segment is logged only when it is one of
+/// these words, so it can never be a file name or id.
+const PHOTOS_ROUTES: &[&str] = &[
+    "albums",
+    "background",
+    "disable",
+    "duplicates",
+    "edits",
+    "enable",
+    "events",
+    "export",
+    "faces",
+    "have",
+    "info",
+    "lookalikes",
+    "people",
+    "places",
+    "rotate",
+    "scan",
+    "shared",
+    "status",
+    "tags",
+    "thumb",
+    "tiles",
+];
+
+/// The route's short name for the log: its first two path segments (three for a Photos route
+/// word, card 312 S2b), never a file name.
 pub fn route_label(method: &str, path: &str) -> String {
     let mut seg = path.split('/').filter(|s| !s.is_empty());
     let a = seg.next().unwrap_or("");
     let b = seg.next().unwrap_or("");
-    format!("{method} /{a}/{b}")
+    match seg.next() {
+        Some(c) if a == "api" && b == "photos" && PHOTOS_ROUTES.contains(&c) => format!("{method} /{a}/{b}/{c}"),
+        _ => format!("{method} /{a}/{b}"),
+    }
 }
 
 /// The request's one line, written when it ends: only when it took the lock and did not already
