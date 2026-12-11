@@ -1110,13 +1110,45 @@ fn mount_table() -> MountTable {
     table
 }
 
-/// Card 312 S2: a stamp of what is mounted right now, for kept permission views
-/// (`sharing::Access::cached`): [`choices`] reads the mount table, which no saved setting moves.
-/// Reading the table costs microseconds; building a view costs a walk of every id.
+/// Every settings file under `.starsheets` that `sharing::Access::build` reads (card 312 S2
+/// review 1). An administrator may edit any of them by hand (mounts.json is meant to be), which
+/// moves no `access_gen`, so the kept views key on their size, time and inode too.
+const ACCESS_FILES: &[&str] = &[
+    "mounts.json",       // linked folders given out: `choices`, `owner_roots`
+    "mount-access.json", // view-only server folders: `view_only_roots`
+    "sharing.json",      // file and folder shares
+    "users.json",        // accounts, the owner flag
+    "locked.json",       // Locked pictures
+    "retired.json",      // removed accounts (shared drives)
+    "missing.json",      // held ids
+    "index.json",        // file ids
+    "folders.json",      // folder ids
+];
+
+/// Size, modified time (s, ns) and inode of a file, or why it could not be read.
+fn file_stamp(path: &std::path::Path) -> Result<(u64, i64, i64, u64), io::ErrorKind> {
+    use std::os::unix::fs::MetadataExt as _;
+    fs::metadata(path).map(|m| (m.len(), m.mtime(), m.mtime_nsec(), m.ino())).map_err(|e| e.kind())
+}
+
+/// Card 312 S2: a stamp of everything a kept permission view (`sharing::Access::cached`) is
+/// built from that no saved setting moves: what is mounted right now ([`choices`] reads the
+/// mount table), the settings files in [`ACCESS_FILES`] as they are on disk (a hand edit), and
+/// the shared drives' records (`+<id>/.drive.json`, `drives::mine`). One `stat` each, all in
+/// the server's own folder (never inside a linked folder), plus the mount table: microseconds,
+/// where building a view costs a walk of every id.
 pub(crate) fn table_stamp(store: &Store) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     fs::read("/proc/self/mountinfo").unwrap_or_default().hash(&mut h);
+    let meta = store.meta();
+    for name in ACCESS_FILES {
+        file_stamp(&meta.join(name)).hash(&mut h);
+    }
+    file_stamp(&store.root).hash(&mut h);
+    for record in drive_records(store) {
+        file_stamp(&record).hash(&mut h);
+    }
     #[cfg(test)]
     {
         // Only this test's own fake mounts: another test's never moves this one's stamp.
@@ -1126,9 +1158,36 @@ pub(crate) fn table_stamp(store: &Store) -> u64 {
         mine.sort();
         mine.hash(&mut h);
     }
-    #[cfg(not(test))]
-    let _ = store;
     h.finish()
+}
+
+/// The shared drives' record files (`+<id>/.drive.json`), from a list read again only when the
+/// server folder itself changed (a `+<id>` folder made or removed, by hand too).
+fn drive_records(store: &Store) -> Vec<PathBuf> {
+    type Lists = HashMap<PathBuf, (Result<(u64, i64, i64, u64), io::ErrorKind>, Vec<PathBuf>)>;
+    static LISTS: std::sync::LazyLock<std::sync::Mutex<Lists>> = std::sync::LazyLock::new(Default::default);
+    let seen = file_stamp(&store.root);
+    let mut lists = LISTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((at, list)) = lists.get(&store.root)
+        && *at == seen
+    {
+        return list.clone();
+    }
+    let mut list: Vec<PathBuf> = fs::read_dir(&store.root)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_name().to_str().is_some_and(|n| n.starts_with('+')))
+                .map(|e| e.path().join(crate::drives::RECORD))
+                .collect()
+        })
+        .unwrap_or_default();
+    list.sort();
+    // Tests make many server folders; a server has one. Keep the map small either way.
+    if lists.len() >= 64 {
+        lists.clear();
+    }
+    lists.insert(store.root.clone(), (seen, list.clone()));
+    list
 }
 
 /// Mounts that tests in other modules pretend exist. Keyed by full path, so parallel tests

@@ -535,9 +535,11 @@ impl Access {
     /// choice and [`access_gen`], which every saved setting and id change moves on, so nobody is
     /// ever given another person's view, and a share removed counts on the very next request.
     pub fn cached(store: &Store, auth: bool, user: Option<&User>, with_locked: bool) -> Arc<Access> {
-        // Card 312 S2: the last part is the mount table's stamp. Which linked folders count
-        // (`mounts::choices`) depends on what is mounted right now, which no saved setting moves:
-        // a folder unmounted or mounted again builds the view again, as a fresh build would see it.
+        // Card 312 S2: the last part is `mounts::table_stamp`: what is mounted right now and the
+        // size/time/inode of every settings file the build reads (mounts.json, mount-access.json,
+        // sharing.json, users.json, locked.json, retired.json, missing.json, index.json,
+        // folders.json, each drive's record), none of which a hand edit or a mount moves
+        // `access_gen` for: any such change builds the view again, as a fresh build would see it.
         type Key = (std::path::PathBuf, Option<String>, bool, bool, u64, u64);
         type Cache = Mutex<HashMap<Key, (Instant, Arc<Access>)>>;
         static CACHE: LazyLock<Cache> = LazyLock::new(Default::default);
@@ -556,8 +558,12 @@ impl Access {
                 // Card 303: ids added since this view was built join it by the build's own rule, so
                 // a file made a moment ago opens at once without rebuilding every view per upload.
                 // If the list was already started again under a newer count, build instead.
+                // A hard limit from when the view was BUILT (review 1): a hit never extends it,
+                // so anything the key could miss lasts at most KEEP, however busy the person is.
+                if at.elapsed() >= KEEP {
+                    return None;
+                }
                 let (len, added) = new_ids(&store.root, key.4, acc.ids_seen)?;
-                *at = Instant::now();
                 if !added.is_empty() {
                     let view = Arc::make_mut(acc);
                     for (id, path) in &added {

@@ -32,7 +32,7 @@ use crate::{auth, error, send_json};
 pub(crate) const NOT_AVAILABLE: &str = "That shared drive isn't available to you";
 const MAX_MEMBERS: usize = 200;
 const MAX_NAME: usize = 200;
-const RECORD: &str = ".drive.json";
+pub(crate) const RECORD: &str = ".drive.json";
 
 /// A top folder name that belongs to a shared drive (never an account: `+` isn't allowed there).
 pub fn is_drive_space(space: &str) -> bool {
