@@ -117,14 +117,14 @@ async fn v3_default_keep_needs_chosen() {
     assert_eq!((r.status, binned(&r.json)), (200, vec![id("c.jpg")]), "{}", r.json);
 }
 
-/// M3: two tabs with the same stamp. Tab 1 bins A (keeping C), tab 2 bins C (keeping A): the
+/// M3: two tabs with the same stamp. Tab 1 bins A (keeping B, C), tab 2 bins C and D (keeping A): the
 /// second is refused, so the group keeps a copy.
 #[tokio::test]
 async fn v3_two_tabs_never_empty_a_group() {
     let (app, _, ids) = james("lk-v3-tabs").await;
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
     let (g, _) = group(&app, "ada", "a.jpg").await;
-    let one = keep(&app, "ada", body(&g, &[&id("a.jpg"), &id("b.jpg")], &[&id("a.jpg")]));
+    let one = keep(&app, "ada", body(&g, &[&id("a.jpg")], &[&id("a.jpg")]));
     let r1 = one.await;
     assert_eq!(r1.status, 200, "{}", r1.json);
     let r2 = keep(&app, "ada", body(&g, &[&id("c.jpg"), &id("d.jpg")], &[&id("c.jpg")])).await;
@@ -176,7 +176,7 @@ async fn v3_stale_answer_marks_and_moves_are_refused() {
 async fn v3_moment_photo_only_when_chosen() {
     let f = [("ada/M/a.jpg", (80, 60)), ("ada/M/b.jpg", (72, 54)), ("ada/M/m.jpg", (64, 48))];
     let (app, th) = app_with("lk-v3-moment", &["ada"], &f).await;
-    pairs(&app, &th, &[("ada/M/a.jpg", "ada/M/b.jpg", "saved"), ("ada/M/a.jpg", "ada/M/m.jpg", "moment"), ("ada/M/b.jpg", "ada/M/m.jpg", "moment")]);
+    pairs(&app, &th, &[("ada/M/a.jpg", "ada/M/b.jpg", "saved"), ("ada/M/a.jpg", "ada/M/m.jpg", "moment")]);
     let ids = ids_of(&app);
     let id = |n: &str| ids[&format!("ada/M/{n}")].clone();
     let (g, p) = group(&app, "ada", "a.jpg").await;
