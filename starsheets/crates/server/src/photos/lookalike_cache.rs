@@ -10,23 +10,34 @@
 //! - A request whose generation matches is answered from the kept answer. Otherwise one
 //!   working-out starts (never two at once per person) and the request waits for it up to
 //!   [`WAIT`]; past that it gets the kept answer with `"refreshing": true`.
+//! - Review r895: an older answer is served that way only while who-may-see-what is unchanged
+//!   (same schema, same server start, same `access_gen`). A share, ownership, Locked, account,
+//!   drive or id-map change (every one moves `access_gen`) drops the answers kept before it, so
+//!   the next request waits for a new one.
+//! - And whatever is served, current or not, first loses every group (shown or "Not
+//!   duplicates") holding a file the person can't open now ([`allowed`]: their library under
+//!   card 187's kept Access view), so a kept answer can never show a picture they lost.
 //! - Keep never trusts this: it re-checks the files and the stamp live (card 319 S4), and an
 //!   answer worked out since makes a page's older stamp a 409.
-//! - Memory: at most [`MAX_ENTRIES`] people and [`CAP_BYTES`] in all (least recently used go
-//!   first; the newest answer is always kept).
+//! - Memory: at most [`MAX_ENTRIES`] people and [`CAP_BYTES`] in all. Past that the least
+//!   recently used answer goes, but only one not used for [`IN_USE`]. A 9th person while 8 are
+//!   all busy still gets their answer, held over the limit until the next keep drops it (they
+//!   work it out per request, as before card 312): people never push each other out in turn (no
+//!   thrashing), and at most one answer is held over the limit at a time.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::Response;
+use serde_json::Value;
 
 use crate::{Shared, auth};
 
 /// Bump when the answer's shape changes, so no older answer is served.
-const SCHEMA: u64 = 1;
+const SCHEMA: u64 = 2;
 /// How long a request whose kept answer is out of date waits for the new one.
 #[cfg(not(test))]
 const WAIT: Duration = Duration::from_millis(500);
@@ -35,28 +46,73 @@ const WAIT: Duration = Duration::from_millis(500);
 const WAIT: Duration = Duration::from_secs(60);
 const MAX_ENTRIES: usize = 8;
 const CAP_BYTES: usize = 96 << 20;
+/// An answer used this recently is never pushed out for someone else's (see the module notes).
+const IN_USE: Duration = Duration::from_secs(10 * 60);
+/// Working-outs one request may start before it gives up (each one that ends is replaced only
+/// when who-may-see-what changed again under it, or it failed).
+const MAX_STARTS: u32 = 3;
 
-/// The whole answer for one person, before paging: the fields as one JSON object without
-/// `offset`, `refreshing` and `groups`, and each group as JSON text.
+/// One group as kept: its JSON text, the id of every file it shows, and the space it frees.
+struct Group {
+    json: String,
+    ids: Vec<String>,
+    free: u64,
+}
+
+impl Group {
+    fn new(g: &Value) -> Group {
+        let list = |v: &Value, k: &str| v[k].as_array().cloned().unwrap_or_default();
+        let ids =
+            list(g, "photos").iter().flat_map(|p| list(&p["version"], "files")).map(|f| f["id"].as_str().unwrap_or_default().to_string()).collect();
+        Group { json: g.to_string(), ids, free: g["free"].as_u64().unwrap_or(0) }
+    }
+}
+
+/// The whole answer for one person, before paging: each group (shown and "Not duplicates")
+/// with its file ids, so a page can leave out what the person can't open now and count
+/// `total`/`free` from what is left; and the other fields as JSON text.
 pub struct Built {
-    head: String,
-    groups: Vec<String>,
+    /// The fields but `offset`, `refreshing`, `groups`, `hidden`, `total` and `free`, as the
+    /// end of a JSON object: `,"a":1,...}` (or `}`).
+    rest: String,
+    groups: Vec<Group>,
+    hidden: Vec<Group>,
+    /// Whether the answer has a `free` field (a switched-off Photos answer has none).
+    has_free: bool,
 }
 
 impl Built {
-    /// `head` must be a JSON object with at least one field.
-    pub fn new(head: &serde_json::Value, groups: &[serde_json::Value]) -> Built {
-        Built { head: head.to_string(), groups: groups.iter().map(|g| g.to_string()).collect() }
+    /// `head` is a JSON object; its `hidden` groups, `total` and `free` are worked out per page.
+    pub fn new(head: &Value, groups: &[Value]) -> Built {
+        let mut head = head.as_object().cloned().unwrap_or_default();
+        let hidden = head.remove("hidden").and_then(|h| h.as_array().cloned()).unwrap_or_default();
+        head.remove("total");
+        let has_free = head.remove("free").is_some();
+        let rest = Value::Object(head).to_string();
+        let rest = if rest.len() > 2 { format!(",{}", &rest[1..]) } else { "}".to_string() };
+        Built { rest, groups: groups.iter().map(Group::new).collect(), hidden: hidden.iter().map(Group::new).collect(), has_free }
     }
 
     fn bytes(&self) -> usize {
-        self.head.len() + self.groups.iter().map(|g| g.len() + 24).sum::<usize>()
+        let g = |g: &Group| g.json.len() + g.ids.iter().map(|i| i.len() + 24).sum::<usize>() + 64;
+        self.rest.len() + self.groups.iter().chain(&self.hidden).map(g).sum::<usize>()
     }
 
-    /// One page from `offset`, as the route sends it.
-    fn page(&self, offset: usize, refreshing: bool) -> Response<Body> {
-        let groups: Vec<&str> = self.groups.iter().skip(offset).take(super::routes::PAGE).map(String::as_str).collect();
-        let body = format!("{{\"offset\":{offset},\"refreshing\":{refreshing},\"groups\":[{}],{}", groups.join(","), &self.head[1..]);
+    /// One page from `offset`, as the route sends it, without any group holding a file outside
+    /// `allowed` (the ids the person may open now).
+    fn page(&self, offset: usize, refreshing: bool, allowed: &HashSet<String>) -> Response<Body> {
+        let ok = |g: &&Group| g.ids.iter().all(|i| allowed.contains(i));
+        let shown: Vec<&Group> = self.groups.iter().filter(ok).collect();
+        let hidden: Vec<&str> = self.hidden.iter().filter(ok).map(|g| g.json.as_str()).collect();
+        let groups: Vec<&str> = shown.iter().skip(offset).take(super::routes::PAGE).map(|g| g.json.as_str()).collect();
+        let free = if self.has_free { format!(",\"free\":{}", shown.iter().map(|g| g.free).sum::<u64>()) } else { String::new() };
+        let body = format!(
+            "{{\"offset\":{offset},\"refreshing\":{refreshing},\"groups\":[{}],\"hidden\":[{}],\"total\":{}{free}{}",
+            groups.join(","),
+            hidden.join(","),
+            shown.len(),
+            self.rest
+        );
         Response::builder()
             .status(200)
             .header("content-type", "application/json")
@@ -65,9 +121,18 @@ impl Built {
     }
 }
 
-/// What the answer was worked out from (see the module notes).
+/// What the answer was worked out from (see the module notes): schema, server start, Look-alikes
+/// writes, `access_gen`, finished requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Gen([u64; 5]);
+
+impl Gen {
+    /// Who-may-see-what is the same as at `now` (an answer that differs only in this may still
+    /// be served while its replacement is worked out).
+    fn same_access(&self, now: &Gen) -> bool {
+        self.0[0] == now.0[0] && self.0[1] == now.0[1] && self.0[3] == now.0[3]
+    }
+}
 
 static REQUESTS: LazyLock<Mutex<HashMap<PathBuf, u64>>> = LazyLock::new(Default::default);
 
@@ -85,10 +150,14 @@ fn gen_now(app: &Shared) -> Option<Gen> {
 
 #[derive(Default)]
 struct Slot {
+    /// The server folder (tests run many at once; `access_gen` is per server folder).
+    root: PathBuf,
     kept: Option<(Gen, Arc<Built>)>,
     /// A working-out is under way (at most one per person).
     running: bool,
     used: Option<Instant>,
+    /// Kept over the limits because every other answer was in use: dropped at the next keep.
+    over: bool,
     computes: u64,
 }
 
@@ -116,23 +185,48 @@ fn wait_for(root: &Path) -> Duration {
 }
 
 /// Keeps `built` for `owner` (builds for one person never overlap, so the last is the newest),
-/// then drops the least recently used other answers past the limits. Never takes the store lock.
-fn keep(owner: &str, generation: Gen, built: Arc<Built>) {
+/// drops every answer on the same server folder made before a later who-may-see-what change,
+/// then the least recently used other answers past the limits (see the module notes). Never
+/// takes the store lock.
+fn keep(owner: &str, root: &Path, generation: Gen, built: Arc<Built>) {
     let mut all = slots();
+    keep_in(&mut all, owner, root, generation, built, Instant::now());
+}
+
+fn keep_in(all: &mut HashMap<String, Slot>, owner: &str, root: &Path, generation: Gen, built: Arc<Built>, at: Instant) {
+    for s in all.values_mut().filter(|s| s.root == root) {
+        if s.kept.as_ref().is_some_and(|(g, _)| g.0[3] < generation.0[3]) {
+            s.kept = None;
+        }
+    }
     let s = all.entry(owner.to_string()).or_default();
+    s.root = root.to_path_buf();
     s.running = false;
     s.kept = Some((generation, built));
-    s.used = Some(Instant::now());
+    s.used = Some(at);
+    s.over = false;
     loop {
-        let held: Vec<(&String, usize, Option<Instant>)> =
-            all.iter().filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes(), s.used))).collect();
+        let held: Vec<(&String, usize, Option<Instant>, bool)> =
+            all.iter().filter_map(|(k, s)| s.kept.as_ref().map(|(_, b)| (k, b.bytes(), s.used, s.over))).collect();
         let total: usize = held.iter().map(|h| h.1).sum();
         if held.len() <= MAX_ENTRIES && total <= CAP_BYTES {
             break;
         }
-        let Some(oldest) = held.iter().filter(|h| h.0 != owner).min_by_key(|h| h.2).map(|h| h.0.clone()) else { break };
-        if let Some(s) = all.get_mut(&oldest) {
-            s.kept = None;
+        // An answer held over the limits goes first, then the least recently used one not in use.
+        let idle = |h: &&(&String, usize, Option<Instant>, bool)| h.3 || h.2.is_none_or(|u| at.saturating_duration_since(u) >= IN_USE);
+        let victim = held.iter().filter(|h| h.0 != owner).filter(idle).min_by_key(|h| (!h.3, h.2)).map(|h| h.0.clone());
+        match victim {
+            Some(k) => {
+                if let Some(s) = all.get_mut(&k) {
+                    (s.kept, s.over) = (None, false);
+                }
+            }
+            None => {
+                if let Some(s) = all.get_mut(owner) {
+                    s.over = true;
+                }
+                break;
+            }
         }
     }
 }
@@ -149,7 +243,7 @@ fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) {
         match got {
             Ok(Some(b)) => {
                 eprintln!("lookalikes built groups={} bytes={} ms={ms}", b.groups.len(), b.bytes());
-                keep(&owner, generation, Arc::new(b));
+                keep(&owner, &app.store.root, generation, Arc::new(b));
             }
             _ => {
                 if let Some(s) = slots().get_mut(&owner) {
@@ -160,41 +254,159 @@ fn start(app: &Shared, me: Option<auth::User>, owner: String, generation: Gen) {
     });
 }
 
+type Seen = (Arc<crate::sharing::Access>, Arc<HashSet<String>>);
+static ALLOWED: LazyLock<Mutex<HashMap<String, Seen>>> = LazyLock::new(Default::default);
+
+/// The ids of every picture `me` may open in Photos right now: their library (card 218) under
+/// card 187's kept Access view, which moves with every who-may-see-what change. Worked out once
+/// per kept view (a new view is a new `Arc`), so a page costs a cache look-up.
+async fn allowed(app: &Shared, me: Option<auth::User>, owner: String) -> Option<Arc<HashSet<String>>> {
+    crate::blocking(app, move |a| {
+        let acc = crate::sharing::Access::cached(&a.store, a.auth, me.as_ref(), false);
+        let mut all = ALLOWED.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((view, ids)) = all.get(&owner)
+            && Arc::ptr_eq(view, &acc)
+        {
+            return ids.clone();
+        }
+        let ids: Arc<HashSet<String>> = Arc::new(super::routes::library(a, &acc).ids.into_values().collect());
+        if all.len() >= 4 * MAX_ENTRIES && !all.contains_key(&owner) {
+            all.clear();
+        }
+        all.insert(owner, (acc, ids.clone()));
+        ids
+    })
+    .await
+}
+
 /// `GET /api/photos/lookalikes?offset=N`: the kept answer when it is current, else see above.
 pub async fn serve(app: &Shared, me: Option<auth::User>, offset: usize) -> Response<Body> {
-    let Some(generation) = gen_now(app) else { return crate::error(503, super::NOT_SET_UP) };
     let user = me.as_ref().map(|u| u.username.clone()).unwrap_or_default();
     let owner = super::lookalike_keep::owner(&app.store.root, &user);
     let until = Instant::now() + wait_for(&app.store.root);
-    let mut started = false;
-    loop {
+    // The generation this request's own working-out was started under, and how many it started.
+    let (mut ours, mut starts) = (None::<Gen>, 0u32);
+    let found = loop {
+        let Some(now) = gen_now(app) else { return crate::error(503, super::NOT_SET_UP) };
         {
             let mut all = slots();
-            let s = all.entry(owner.clone()).or_default();
-            if let Some((g, b)) = &s.kept
-                && *g == generation
-            {
-                s.used = Some(Instant::now());
-                return b.page(offset, false);
+            let s = all.entry(owner.clone()).or_insert_with(|| Slot { root: app.store.root.clone(), ..Slot::default() });
+            if let Some((g, b)) = &s.kept {
+                if *g == now || ours == Some(*g) {
+                    // Current, or the one this request waited for (worked out after it came).
+                    let b = b.clone();
+                    s.used = Some(Instant::now());
+                    break Some((b, *g != now));
+                }
+                if !g.same_access(&now) {
+                    // Made before a change to who may see what: never served again (review r895).
+                    (s.kept, s.over) = (None, false);
+                }
             }
             if !s.running {
-                if started {
-                    // Ours ended without a current answer: it failed (500), or a newer one won.
-                    return match &s.kept {
-                        Some((_, b)) => b.page(offset, true),
-                        None => crate::error(500, "server error"),
-                    };
+                if ours.is_some() {
+                    // Ours ended without a current answer: it failed, or a newer one won.
+                    if let Some((_, b)) = &s.kept {
+                        break Some((b.clone(), true));
+                    }
+                    if starts >= MAX_STARTS {
+                        break None;
+                    }
                 }
-                (s.running, started) = (true, true);
+                (s.running, ours) = (true, Some(now));
+                starts += 1;
                 s.computes += 1;
-                start(app, me.clone(), owner.clone(), generation);
-            }
-            if Instant::now() >= until
+                start(app, me.clone(), owner.clone(), now);
+            } else if Instant::now() >= until
                 && let Some((_, b)) = &s.kept
             {
-                return b.page(offset, true);
+                break Some((b.clone(), true));
             }
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let Some((built, refreshing)) = found else { return crate::error(500, "server error") };
+    let Some(ok) = allowed(app, me, owner).await else { return crate::error(500, "server error") };
+    built.page(offset, refreshing, &ok)
+}
+
+#[cfg(test)]
+mod unit {
+    use super::*;
+    use serde_json::json;
+
+    fn group(key: &str, ids: &[&str], free: u64) -> Value {
+        let files: Vec<Value> = ids.iter().map(|i| json!({"id": i})).collect();
+        json!({"key": key, "free": free, "photos": [{"version": {"files": files}}]})
+    }
+
+    fn body(b: &Built, allowed: &[&str]) -> Value {
+        let allowed: HashSet<String> = allowed.iter().map(|s| s.to_string()).collect();
+        let r = b.page(0, true, &allowed);
+        let bytes = futures_body(r);
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    fn futures_body(r: Response<Body>) -> Vec<u8> {
+        let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        rt.block_on(axum::body::to_bytes(r.into_body(), usize::MAX)).unwrap().to_vec()
+    }
+
+    /// Review r895 (defence in depth): a group holding any file the person can't open now is
+    /// left out of the page, of "Not duplicates" and of `total`/`free`; the rest stays as kept.
+    #[test]
+    fn a_page_leaves_out_groups_with_files_the_person_cannot_open() {
+        let head = json!({"enabled": true, "free": 30, "total": 2, "hidden": [group("h", &["c", "x"], 5)], "rule": 1});
+        let b = Built::new(&head, &[group("g1", &["a", "b"], 10), group("g2", &["a", "x"], 20)]);
+        let all = body(&b, &["a", "b", "c", "x"]);
+        assert_eq!((all["total"].clone(), all["free"].clone(), all["hidden"].as_array().map(Vec::len)), (json!(2), json!(30), Some(1)), "{all}");
+        let j = body(&b, &["a", "b", "c"]);
+        let keys: Vec<&str> = j["groups"].as_array().unwrap().iter().filter_map(|g| g["key"].as_str()).collect();
+        assert_eq!(keys, ["g1"], "{j}");
+        assert_eq!(
+            (j["total"].clone(), j["free"].clone(), j["hidden"].clone(), j["rule"].clone()),
+            (json!(1), json!(10), json!([]), json!(1)),
+            "{j}"
+        );
+        // A switched-off answer keeps its shape: no `free`.
+        let off = body(&Built::new(&json!({"enabled": false, "hidden": [], "total": 0}), &[]), &[]);
+        assert_eq!(off, json!({"offset": 0, "refreshing": true, "groups": [], "hidden": [], "total": 0, "enabled": false}));
+    }
+
+    fn g(access: u64) -> Gen {
+        Gen([SCHEMA, 1, 1, access, 1])
+    }
+
+    fn one() -> Arc<Built> {
+        Arc::new(Built::new(&json!({"enabled": true}), &[]))
+    }
+
+    /// A who-may-see-what change drops every older answer on that server folder (not another
+    /// folder's); a 9th person while all 8 are in use never pushes one out, and is the first to
+    /// go at the next keep (no thrashing); idle answers go least recently used first.
+    #[test]
+    fn keep_drops_answers_from_before_an_access_change_and_never_thrashes() {
+        let (r, other) = (Path::new("/r"), Path::new("/other"));
+        let mut all = HashMap::new();
+        let t0 = Instant::now();
+        keep_in(&mut all, "x@other", other, g(0), one(), t0);
+        keep_in(&mut all, "a", r, g(1), one(), t0);
+        keep_in(&mut all, "b", r, g(2), one(), t0);
+        assert!(all["a"].kept.is_none(), "a's answer from before the change is dropped");
+        assert!(all["x@other"].kept.is_some(), "another server folder's count is its own");
+        let mut all = HashMap::new();
+        for i in 0..8 {
+            keep_in(&mut all, &format!("p{i}"), r, g(1), one(), t0 + Duration::from_secs(i));
+        }
+        keep_in(&mut all, "p8", r, g(1), one(), t0 + Duration::from_secs(9));
+        assert_eq!(all.values().filter(|s| s.kept.is_some()).count(), 9, "all 8 in use: none pushed out");
+        assert!(all["p8"].over);
+        keep_in(&mut all, "p0", r, g(1), one(), t0 + Duration::from_secs(10));
+        assert!(all["p8"].kept.is_none(), "the over-limit answer goes first");
+        assert_eq!(all.values().filter(|s| s.kept.is_some()).count(), 8);
+        // Once idle, the least recently used goes for a newcomer.
+        keep_in(&mut all, "p9", r, g(1), one(), t0 + IN_USE + Duration::from_secs(5));
+        assert!(all["p1"].kept.is_none(), "p1 was used least recently");
+        assert!(!all["p9"].over && all["p9"].kept.is_some());
     }
 }
