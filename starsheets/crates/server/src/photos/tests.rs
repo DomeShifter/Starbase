@@ -668,6 +668,8 @@ mod people_progress_tests;
 mod people_tests;
 #[path = "perf257_tests.rs"]
 mod perf257_tests;
+#[path = "preview_lock_tests.rs"]
+mod preview_lock_tests;
 #[path = "progress_route_tests.rs"]
 mod progress_route_tests;
 #[path = "scan_now_tests.rs"]
