@@ -237,7 +237,7 @@ async fn a_share_revoked_during_a_read_error_is_cut_off() {
     share(json!({"dan": "edit"})).await;
     let mut d = open(&app, "dan", &file, "d1");
     live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
-    share(json!({})).await;
+    share(json!({"dan": "remove"})).await;
     app.rooms.recheck_access();
     edit(&app, &file, &mut d, "cell.set", json!({"cell": "A1", "input": "x"}));
     let m = next(&mut d);
