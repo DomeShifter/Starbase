@@ -1102,9 +1102,9 @@ fn thumb_at(ix: &super::index::Index, path: &str) -> Option<String> {
 /// Card 319 v3 S4: Keep with the v3 body. Under the person's Keep lock: the check
 /// (`lookalike_keep::verify_v3`: newest answer, ids, `may_bin_v3`, rule 7, every file and mark
 /// unchanged), then each file as the old Keep checks it (view-only 403, sidecar unreadable,
-/// second name), then the "not ready" refusal, then the bins. Nothing is written but the bins;
-/// stars, albums, ratings and edits don't protect a copy here (spec rule 4), they block the
-/// whole Keep until S5b moves them. A bin that fails leaves that file (`not_binned`).
+/// second name), then the moves onto the kept copies (`keep_moves.rs`, S5a + S5b: all or
+/// nothing), then the bins. Stars, albums, ratings and edits don't protect a copy here (spec
+/// rule 4): they move. A bin that fails leaves that file (`not_binned`).
 fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Response<Body>> {
     use super::lookalike_keep as lk;
     let who = me.map(|u| u.username.clone()).unwrap_or_default();
