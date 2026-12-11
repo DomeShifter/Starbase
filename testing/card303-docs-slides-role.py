@@ -24,7 +24,9 @@ def wait(fn, secs=20):
     return None
 def st(p, hook):
     p.wait_for_function(f"window.{hook}", timeout=180_000)
-    return json.loads(p.evaluate(f"async () => await {hook}.wait({hook}.state())")).get("ok") or {}
+    r = json.loads(p.evaluate(f"async () => await {hook}.wait({hook}.state())"))
+    if "ok" not in r: print("FACT hook gave no state (app frozen?):", str(r)[:200], flush=True)
+    return r.get("ok") or {}
 BAD = []
 def check(ok, *a):
     print("PASS" if ok else "FAIL", *a, flush=True)
@@ -85,7 +87,11 @@ def main():
                 w1 = "ed" + secrets.token_hex(3)
                 typeword(pb, w1)
                 check(bool(wait(lambda: has(fid, w1), 30)), tag, "control: Editor typing saved")
-                check(sh(pb).get("viewOnly") is False, tag, "control: editable before the change", sh(pb).get("viewOnly"))
+                v0 = sh(pb)
+                # The hook must answer with the server link's state (saved is a string then); viewOnly
+                # false = editable. A missing answer or no link fails here, so later checks aren't blind.
+                check(isinstance(v0.get("saved"), str) and v0.get("viewOnly") is False, tag,
+                      "control: editable before the change (viewOnly, saved):", v0.get("viewOnly"), repr(v0.get("saved")))
                 setroles(None if scenario == "remove" else "viewer")
                 t0 = time.time()
                 w3 = "bv" + secrets.token_hex(3)

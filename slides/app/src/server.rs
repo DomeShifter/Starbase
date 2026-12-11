@@ -235,8 +235,11 @@ impl Link {
             let ok = matches!(got, Ok((200 | 403 | 404, ..)));
             link.state.borrow_mut().watch.answered(now(), ok);
             // Card 303: taken away from this presentation while it is open: read-only, and said so.
+            // The view_only read is its own statement: a borrow inside an `if let` chain lives
+            // through the block, and the borrow_mut below would panic (frozen app).
+            let was_view_only = link.state.borrow().view_only;
             if let Ok((code @ (403 | 404), _, body)) = &got
-                && !link.state.borrow().view_only
+                && !was_view_only
             {
                 link.state.borrow_mut().view_only = true;
                 link.fail(&format!("You can't open this presentation any more ({})", reason(*code, body)));
@@ -448,7 +451,9 @@ impl Link {
             }
             ask
         };
-        if ask && let Some(id) = self.state.borrow().id.clone() {
+        // `self.id()`, not `self.state.borrow()` in the chain: that borrow would last through the
+        // block, and ask_role's borrow_mut would panic and freeze the app 10 s after opening.
+        if ask && let Some(id) = self.id() {
             self.ask_role(&id);
         }
         let again = {
