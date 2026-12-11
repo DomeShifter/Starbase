@@ -297,3 +297,35 @@ async fn sign_in_off_album_copy_is_never_lost() {
     let trip = albums::files_of(&albums::load_for(&off, "local")[0]);
     assert!(off.store.full("ada/T/b.jpg").is_file() || trip.contains(&id("a.jpg")), "b binned and its album lost: {} {}", r.status, r.json);
 }
+
+/// Review r887 M1: a title, caption and labels typed on a binned copy (Info panel) are never
+/// silently binned with it (the old Keep moved them): they reach the kept copy, or Keep refuses.
+#[tokio::test]
+async fn r887_typed_title_caption_labels_on_binned_copy_are_not_lost() {
+    let (app, _th, ids) = four("lk-v3-r887-info", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let info = sidecar::Info {
+        title: "Beach day".into(),
+        caption: "With Gran".into(),
+        labels: vec!["Holiday".into()],
+        ..sidecar::Info::default()
+    };
+    let sidecar::Merged::Write(b) = sidecar::merge_info(None, &info).unwrap() else { panic!() };
+    std::fs::write(app.store.full("ada/T/b.jpg.xmp"), b).unwrap();
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    match r.status {
+        409 => assert!(app.store.full("ada/T/b.jpg").is_file(), "{}", r.json),
+        200 => {
+            assert_eq!(binned(&r.json), vec![id("b.jpg")], "{}", r.json);
+            let got = side_of(&app, "ada/T/a.jpg").map(|s| sidecar::read_info(&s)).unwrap_or_default();
+            assert_eq!(
+                (got.title.as_str(), got.caption.as_str(), got.labels.clone()),
+                ("Beach day", "With Gran", vec!["Holiday".to_string()]),
+                "b's typed title/caption/labels were binned without reaching the kept copy: {}",
+                r.json
+            );
+        }
+        s => panic!("{s} {}", r.json),
+    }
+}
