@@ -1118,14 +1118,41 @@ pub fn from_host(wb: &mut Workbook) -> bool {
 
 /// [`from_host`] on the session's open workbook, recalculating when imports came back (a file
 /// just opened was calculated without them, so its IMPORTRANGE cells and their dependents say
-/// `#REF!`).
+/// `#REF!`). Only those cells and what reads them are recalculated: the file was calculated in
+/// full on reading, and a second full pass cost a big sheet 1.6 s of its open.
 pub fn from_host_recalc(s: &mut Session) {
     if let Some(d) = s.active_mut()
         && from_host(Arc::make_mut(&mut d.wb))
     {
         let (wb, calc) = (&mut d.wb, &mut d.calc);
-        calc.recalc_all(Arc::make_mut(wb));
+        if wb.calc.mode == gridcraft_engine::model::CalcMode::Manual {
+            // Manual mode: cells_changed evaluates only the cells named, so the imports'
+            // dependents would keep their #REF! until F9. A full pass, as before.
+            calc.recalc_all(Arc::make_mut(wb));
+        } else {
+            let cells = import_cells(wb);
+            calc.cells_changed(Arc::make_mut(wb), &cells);
+        }
     }
+}
+
+/// Every cell whose formula calls IMPORTRANGE (the engine's own list is private to it).
+fn import_cells(wb: &Workbook) -> Vec<(usize, gridcraft_engine::core::CellRef)> {
+    use gridcraft_engine::formula::Expr;
+    let calls = |e: &Expr| {
+        let mut found = false;
+        e.walk(&mut |x| found |= matches!(x, Expr::Call(n, _) if n.eq_ignore_ascii_case("IMPORTRANGE")));
+        found
+    };
+    let mut out = Vec::new();
+    for (si, sheet) in wb.sheets.iter().enumerate() {
+        for (c, cell) in sheet.cells.iter() {
+            if cell.formula.as_ref().and_then(|f| f.with_expr(calls)) == Some(true) {
+                out.push((si, c));
+            }
+        }
+    }
+    out
 }
 
 /// Cells as few ranges as simply found: runs along each row, then runs of equal row runs.

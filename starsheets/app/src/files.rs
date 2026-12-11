@@ -239,9 +239,11 @@ impl Files {
         self.rename_if_needed(app, ctx);
         self.last_sheet(app);
         let live = app.session.active().and_then(|d| crate::live::status_for(d.uid));
+        // Busy opening the file is not a save on its way ("Opening…" until the reply is handled).
+        let opening = !self.status.is_empty();
         let unsaved = match &live {
             Some(l) => l.unsaved,
-            None => self.busy || app.session.active().is_some_and(|d| self.needs_save(d)),
+            None => (self.busy && !opening) || app.session.active().is_some_and(|d| self.needs_save(d)),
         };
         set_unsaved_flag(unsaved);
         if let (Some(l), Some(link)) = (&live, &mut self.link)
@@ -423,11 +425,13 @@ impl Files {
             }
             Reply::Failed(e) if e == "please sign in" => {
                 self.busy = false;
+                self.status.clear();
                 crate::account::ask_sign_in();
             }
             Reply::NewMade(r) => self.new_made(ctx, r),
             Reply::Failed(e) => {
                 self.busy = false;
+                self.status.clear();
                 self.renaming = false;
                 if self.browser.open && !e.is_empty() {
                     self.browser.error = Some(e);
@@ -494,6 +498,7 @@ impl Files {
             }
             Reply::Opened { id, name, version, bytes, folder, modified } => {
                 self.busy = false;
+                self.status.clear();
                 let old = app.session.active().filter(|d| !d.is_dirty()).map(|d| d.uid);
                 let b64 = gridcraft_engine::io::base64_encode(&bytes);
                 match app.run("file.open", json!({ "name": name, "base64": b64 })) {

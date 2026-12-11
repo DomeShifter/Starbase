@@ -1265,6 +1265,9 @@ pub enum SaveState {
     Offline,
     /// Not saved, or no access any more.
     Problem,
+    /// The file is being read and calculated: nothing is written, so the bar must not say
+    /// "Saving…" (a slow sheet showed it for 6 s on every open).
+    Opening,
 }
 
 /// The state and the words the save symbol shows (files.rs, live.rs and native.rs set it).
@@ -1290,13 +1293,14 @@ pub const SAVE_STATUS: &str = "starsheets_save_status";
 pub fn file_status(opening: bool, error: Option<&str>, unsaved: bool, linked: bool) -> Option<SaveStatus> {
     if let Some(e) = error {
         Some(SaveStatus::new(SaveState::Problem, format!("Not saved: {e}")))
+    } else if opening {
+        // Reading and calculating a big file keeps the tab busy for seconds, and writes nothing:
+        // never "Saving…" (the tab is busy, so `unsaved` may be set too).
+        Some(SaveStatus::new(SaveState::Opening, "Opening…"))
     } else if unsaved {
         Some(SaveStatus::new(SaveState::Saving, "Saving…"))
     } else if linked {
         Some(SaveStatus::new(SaveState::Saved, "Saved"))
-    } else if opening {
-        // "Opening…": nothing is wrong yet.
-        Some(SaveStatus::new(SaveState::Saving, "Opening…"))
     } else {
         None
     }
@@ -1342,6 +1346,7 @@ pub fn save_info(ctx: &egui::Context, dirty: bool) -> starbase_savestate::SaveIn
             // link (re)connects, so the chip says Saved (as Docs does), not Offline.
             SaveState::Connecting => (SaveKind::Saved, get("starsheets_last_edit")),
             SaveState::Offline => (SaveKind::Offline, String::new()),
+            SaveState::Opening => (SaveKind::Opening, String::new()),
             SaveState::Problem => (SaveKind::Problem, s.text.trim_start_matches("Not saved").trim_start_matches(':').trim().to_string()),
         },
     };
@@ -2250,6 +2255,18 @@ mod tests {
         h.run_steps(3);
         assert!(h.query_by_label_contains("Saving").is_none(), "nothing is being saved while the file opens");
         assert!(h.query_by_label_contains("Opening").is_some(), "the header says the file is opening");
+    }
+
+    /// Once the open is answered (files.rs clears its status on Opened and Failed), "Opening…"
+    /// goes: an error, a save on its way or "Saved" shows again, never a stuck "Opening…".
+    #[test]
+    fn after_opening_the_status_is_never_opening() {
+        let state = |s: Option<SaveStatus>| s.map(|s| s.state);
+        assert_eq!(state(file_status(false, Some("File not found"), true, false)), Some(SaveState::Problem), "a failed open");
+        assert_eq!(state(file_status(true, Some("File not found"), true, false)), Some(SaveState::Problem), "an error outranks opening");
+        assert_eq!(state(file_status(false, None, true, true)), Some(SaveState::Saving), "an edit after opening");
+        assert_eq!(state(file_status(false, None, false, true)), Some(SaveState::Saved), "opened and linked");
+        assert_eq!(state(file_status(false, None, false, false)), None);
     }
 
     /// Card "One shared app header": the real Sheets frame puts every shared header piece exactly

@@ -24,6 +24,8 @@ pub enum SaveKind {
     Problem,
     /// This person may only read the file.
     ViewOnly,
+    /// The file is being opened: nothing is being written.
+    Opening,
 }
 
 impl SaveKind {
@@ -36,6 +38,7 @@ impl SaveKind {
             SaveKind::Offline => "offline",
             SaveKind::Problem => "problem",
             SaveKind::ViewOnly => "viewonly",
+            SaveKind::Opening => "opening",
         }
     }
 }
@@ -102,6 +105,7 @@ pub fn card_lines(info: &SaveInfo) -> [String; 3] {
         }
         SaveKind::Problem => ("Not saved".to_string(), if info.detail.is_empty() { "Trying again".to_string() } else { info.detail.clone() }),
         SaveKind::ViewOnly => ("View only".to_string(), second()),
+        SaveKind::Opening => ("Opening…".to_string(), String::new()),
     };
     [one, two, if info.history { CLICK.to_string() } else { String::new() }]
 }
@@ -204,7 +208,7 @@ fn colour(kind: SaveKind, pal: &SavePalette) -> Color32 {
         SaveKind::Unsaved | SaveKind::Saving => pal.ochre,
         SaveKind::Saved => pal.green,
         SaveKind::Problem => pal.red,
-        SaveKind::Offline | SaveKind::ViewOnly => pal.grey,
+        SaveKind::Offline | SaveKind::ViewOnly | SaveKind::Opening => pal.grey,
     }
 }
 
@@ -278,7 +282,7 @@ mod tests {
 
     #[test]
     fn kind_words_are_distinct() {
-        let all = [SaveKind::Unsaved, SaveKind::Saving, SaveKind::Saved, SaveKind::Offline, SaveKind::Problem, SaveKind::ViewOnly];
+        let all = [SaveKind::Unsaved, SaveKind::Saving, SaveKind::Saved, SaveKind::Offline, SaveKind::Problem, SaveKind::ViewOnly, SaveKind::Opening];
         let words: std::collections::HashSet<_> = all.iter().map(|k| k.word()).collect();
         assert_eq!(words.len(), all.len());
     }
