@@ -181,7 +181,9 @@ def run(s, b, tag):
         v = p["version"]
         n = v["files_total"]
         label = {"keep": "Keep", "bin": "Bin", "stay": "Stays"}[v["bucket"]]
-        want = f"{label} · {word(n)}"
+        # A Bin tile counts only the files Keep sends (the server's per-file bucket bin; data review r1 M1).
+        nv = sum(1 for f in v["files"] if f["bucket"] == "bin") if v["bucket"] == "bin" else n
+        want = f"{label} · {word(nv)}"
         n_checked += 1
         got = tile_words(s, gi, pi, "verdict")
         check(f"look:verdict:{gi}:{pi}" in t and got == want, f"{b}: tile {pi} ({p['name']}) shows '{want}' (drawn: {got!r})")
