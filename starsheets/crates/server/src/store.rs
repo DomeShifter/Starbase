@@ -171,8 +171,13 @@ fn read_strict(path: &Path) -> Strict {
     }
 }
 
-/// One filesystem check with three answers (card 177 review r3): only "not found" is
-/// [`Probe::Absent`]. Any other error is [`Probe::Unknown`], and in the held-id code an
+/// One filesystem check with three answers (card 177 review r3): only "not found" (ENOENT)
+/// and "a step of the path is not a folder" (ENOTDIR: a folder above was replaced by a file,
+/// review r3 MUST 1; a stable, structural answer, it never goes away by retrying) are
+/// [`Probe::Absent`]. Every other error stays [`Probe::Unknown`]: EIO/ESTALE/EHOSTDOWN/
+/// ETIMEDOUT/ENOTCONN (a NAS blip), EACCES/EPERM (rights, the item may be there), ELOOP (a
+/// link loop on the way; no stable std kind, and the item may exist past a fixed link),
+/// ENAMETOOLONG/EINVAL (says nothing about the item). Any other error is [`Probe::Unknown`], and in the held-id code an
 /// Unknown never drops, re-attaches or resolves an id (it holds, or the caller stops).
 /// Inventory of every call: `~/.cache/starbase-briefs/b177cor/fs-error-inventory.md` (outside the repo).
 pub(crate) enum Probe {
@@ -184,7 +189,7 @@ pub(crate) enum Probe {
 fn probe(r: io::Result<fs::Metadata>) -> Probe {
     match r {
         Ok(m) => Probe::Present(m),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Probe::Absent,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Probe::Absent,
         Err(e) => Probe::Unknown(e),
     }
 }
@@ -1847,7 +1852,17 @@ impl Store {
     /// from memory: one `stat` while nothing is held.
     fn held_keys(&self) -> std::sync::Arc<Index> {
         let path = self.missing_path();
-        snap::get(&path, || self.load_missing().0.into_iter().map(|(k, v)| (k, v.to_string())).collect())
+        // Review r3 MUST 2: a map from a read that failed (the start-up "hold every id" map,
+        // an unsure scan) is never cached, even if another thread's good read cleared
+        // READ_FAILED between this read and the cache insert.
+        snap::get_if(&path, || {
+            let (m, writable) = self.load_missing();
+            #[cfg(test)]
+            if let Some(hook) = tests::AFTER_MISSING_READ.with(|f| f.borrow_mut().take()) {
+                hook();
+            }
+            (m.into_iter().map(|(k, v)| (k, v.to_string())).collect(), writable)
+        })
     }
 
     /// The second copy of missing.json, written before it on every save, so a damaged
@@ -5323,6 +5338,9 @@ mod tests {
         pub(super) static READ_DIR_EMPTY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Record files whose stat AND read fail in this test thread ([`super::probe_path`]).
         pub(super) static UNREACHABLE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Runs once inside [`Store::held_keys`], after its read and before the cache insert
+        /// (review r3 MUST 2: another thread's good read lands there).
+        pub(super) static AFTER_MISSING_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
         /// The time [`super::clock`] gives in this test thread (None = the real clock).
         pub(super) static CLOCK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
@@ -5754,6 +5772,78 @@ mod tests {
         assert!(store.synced_index().is_err(), "no walk acts on it");
         fs::remove_file(&bak).unwrap();
         fs::write(&bak, good).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r3 MUST 1: a folder replaced by a FILE of the same name (folder A deleted over
+    /// SMB, a file "A" made): stat of "A/B" says ENOTDIR, which is "not there", not a blip.
+    /// The walk goes on (new files get ids) and the id under A drops as for any delete.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_replaced_by_a_file_never_stalls_the_walk() {
+        let dir = std::env::temp_dir().join(format!("starsheets-notdir-{}", random_hex(6)));
+        fs::create_dir_all(dir.join("A/B")).unwrap();
+        fs::write(dir.join("A/B/c.txt"), b"c").unwrap();
+        fs::write(dir.join("Top.txt"), b"t").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let c = id_at(&store.synced_index().unwrap(), "A/B/c.txt").unwrap();
+        fs::remove_dir_all(dir.join("A")).unwrap();
+        fs::write(dir.join("A"), b"now a file").unwrap();
+        fs::write(dir.join("New.txt"), b"n").unwrap();
+        let ix = store.synced_index();
+        assert!(ix.is_ok(), "ENOTDIR is 'gone', the walk must not stop: {:?}", ix.err());
+        let ix = ix.unwrap();
+        assert!(!ix.contains_key(&c), "the id under the replaced folder drops");
+        assert!(id_at(&ix, "New.txt").is_some(), "a new file gets an id");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r3 MUST 1, damaged record with no readable .bak: the scan reads ENOTDIR as
+    /// "gone", so the id is held and the record IS repaired (not "unsure" on every request).
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_record_with_a_folder_replaced_by_a_file_is_repaired() {
+        let dir = std::env::temp_dir().join(format!("starsheets-notdir-{}", random_hex(6)));
+        fs::create_dir_all(dir.join("A/B")).unwrap();
+        fs::write(dir.join("A/B/c.txt"), b"c").unwrap();
+        fs::write(dir.join("Top.txt"), b"t").unwrap();
+        let store = Store { root: dir.clone(), keep: 3, spaces: false };
+        let c = id_at(&store.synced_index().unwrap(), "A/B/c.txt").unwrap();
+        fs::remove_dir_all(dir.join("A")).unwrap();
+        fs::write(dir.join("A"), b"now a file").unwrap();
+        fs::create_dir_all(store.missing_path().parent().unwrap()).unwrap();
+        fs::write(store.missing_path(), b"{ bad").unwrap();
+        fs::write(store.missing_bak_path(), b"").unwrap();
+        assert!(store.held('f', &c), "gone = held");
+        let now = fs::read(store.missing_path()).unwrap();
+        assert_ne!(now, b"{ bad".to_vec(), "the record is repaired, not left 'unsure' forever");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r3 MUST 2, the race: thread A's read fails at start (every id held, READ_FAILED
+    /// set); thread B's good read clears READ_FAILED before A stores its map. A's all-held map
+    /// must not be cached: the next lookup (file unchanged) releases Top.txt.
+    #[test]
+    fn a_start_up_all_held_map_is_never_cached_after_a_racing_good_read() {
+        let (dir, store, a, _token) = held_solo();
+        let top = id_at(&store.raw_index(), "Top.txt").unwrap();
+        let main = store.missing_path();
+        forget_missing(&main);
+        snap::forget(&main);
+        fail_reads_after(&main, 0);
+        let root = dir.clone();
+        tests::AFTER_MISSING_READ.with(|f| {
+            *f.borrow_mut() = Some(Box::new(move || {
+                // Thread B: the share is back; its good read of the same, unchanged file.
+                stop_failing_reads();
+                let b = Store { root, keep: 3, spaces: false };
+                assert!(b.load_missing().1, "B's read is good");
+            }))
+        });
+        assert!(store.held('f', &top), "A: just started, unreadable: every id held");
+        assert!(!read_failed(&main), "B's good read cleared the mark before A stores its map");
+        assert!(!store.held('f', &top), "A's all-held map was not cached: Top.txt is released");
+        assert!(store.held('f', &a), "the real held id stays held");
         let _ = fs::remove_dir_all(&dir);
     }
 
