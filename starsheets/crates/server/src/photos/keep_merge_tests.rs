@@ -226,7 +226,10 @@ async fn keep_and_undo_through_the_route() {
             .replace(r#"xmp:Rating="4""#, r#"xmp:Rating="0""#)
             .as_bytes(),
     );
-    put("ann/Phone/a.jpg", &pic);
+    // Card 319 2b-a2: Phone's bytes differ from Trip's (a later EXIF date), so it is a look-alike
+    // version of its own: a byte-identical copy folds behind one version, and Keep (with the page's
+    // stamp) keeps a version the page listed.
+    put("ann/Phone/a.jpg", &with_exif(&pic, &exif_block(1, "2021:03:02 09:00:00", None)));
     put("bob/Mine/a.jpg", &pic);
     let ids: HashMap<String, String> = s.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
     let app: Shared = Arc::new(crate::App {
@@ -279,13 +282,20 @@ async fn keep_and_undo_through_the_route() {
     let pb = send(&app, "POST", "/api/photos/duplicates/preview", Some("bob"), &[], &json!({"keep": mine, "others": [old]}).to_string()).await;
     assert_eq!((pb.status, pb.json["copies"].as_array().map(Vec::len), pb.json["say"].as_str()), (200, Some(1), Some("")), "{}", pb.json);
     super::dups_keep_tests::saved_pairs(&app, "ann/Trip/a.jpg", &["ann/Old/a.jpg", "ann/Phone/a.jpg"]).await;
+    // Card 319 2b-a2: Look-alikes groups are stars around the best copy (lookalike_route::stars), so
+    // every two of the three are paired, as the checker pairs three copies of one picture. With only
+    // Trip's two pairs, the page left out whichever copy was not paired with the best, and the
+    // stamped Keep that named it was refused as "This group changed".
+    super::dups_keep_tests::saved_pairs(&app, "ann/Old/a.jpg", &["ann/Phone/a.jpg"]).await;
+    // Card 319 2b-a2: Keep sends the page's stamp, as the app does.
+    let st = super::lookalike_route_tests::stamp_for(&app, "ann", k).await;
     // A stale etag: nothing written, nothing binned.
-    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale"})).await;
+    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": "stale", "lookalike": st})).await;
     assert_eq!(g.status, 409, "{}", g.json);
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists());
     assert!(root.join("ann/Old/a.jpg").exists() && root.join("ann/Phone/a.jpg").exists());
     let info0 = get(&app, &format!("/api/photos/info/{k}"), Some("ann"), &[]).await;
-    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": info0.json["etag"]})).await;
+    let g = keep(&app, json!({"keep": k, "others": [old, phone], "etag": info0.json["etag"], "lookalike": st})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert_eq!(g.json["say"], "Added date taken, place, camera, caption and 1 label", "{}", g.json);
     let side = std::fs::read(root.join("ann/Trip/a.jpg.xmp")).unwrap();
@@ -325,7 +335,8 @@ async fn keep_and_undo_through_the_route() {
     // no id. Its Undo brings the copies back and leaves Keep A's details (data review 3: Undo used
     // to pop the newest record, which was A's).
     let g1 = g;
-    let g = keep(&app, json!({"keep": k, "others": [old, phone]})).await;
+    let st = super::lookalike_route_tests::stamp_for(&app, "ann", k).await;
+    let g = keep(&app, json!({"keep": k, "others": [old, phone], "lookalike": st})).await;
     assert_eq!(g.status, 200, "{}", g.json);
     assert_eq!((&g.json["added"], &g.json["keep_id"]), (&json!([]), &Value::Null), "{}", g.json);
     assert!(!root.join("ann/Old/a.jpg").exists() && !root.join("ann/Phone/a.jpg").exists());
@@ -350,9 +361,11 @@ async fn keep_and_undo_through_the_route() {
     assert!(!root.join("ann/Trip/a.jpg.xmp").exists(), "nothing of ours left: the sidecar goes");
 }
 
-/// The group count of ann's whole library in Duplicates.
+/// The group count of una's whole library in Duplicates. Its own user: Look-alikes stamps are kept
+/// per user name for the whole process (last 2 answers), so polling as "ann" here evicted
+/// keep_and_undo_through_the_route's stamp when the two ran in parallel (card 319 2b-a2).
 async fn groups(app: &Shared) -> usize {
-    let g = get(app, "/api/photos/lookalikes?folder=ann", Some("ann"), &[]).await;
+    let g = get(app, "/api/photos/lookalikes?folder=una", Some("una"), &[]).await;
     assert_eq!(g.status, 200, "{}", g.json);
     g.json["groups"].as_array().map_or(0, Vec::len)
 }
@@ -361,10 +374,10 @@ async fn groups(app: &Shared) -> usize {
 async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
     let root = tmp("keep-undo-index");
     let s = Store { root: root.clone(), keep: 3, spaces: true };
-    auth::add(&s, "ann", "Ann", "annpassword").unwrap();
+    auth::add(&s, "una", "Una", "annpassword").unwrap();
     let pic = jpeg(&halves(60, 40));
     // Two files of one picture (the second has a date in its EXIF, so its bytes differ).
-    for (p, b) in [("ann/Trip/a.jpg", pic.clone()), ("ann/Old/a.jpg", with_exif(&pic, &exif_block(1, "2019:07:14 18:30:05", None)))] {
+    for (p, b) in [("una/Trip/a.jpg", pic.clone()), ("una/Old/a.jpg", with_exif(&pic, &exif_block(1, "2019:07:14 18:30:05", None)))] {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
         std::fs::write(s.full(p), b).unwrap();
     }
@@ -380,12 +393,12 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
         imports: Default::default(),
         oidc: None,
     });
-    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
+    assert_eq!(send(&app, "POST", "/api/photos/enable?folder=una", Some("una"), &[], "").await.status, 200);
     // Once both are read, the pair is confirmed by hand (the check itself: lookalike_tests.rs).
     let t = std::time::Instant::now();
     let keys = loop {
         let _ = groups(&app).await;
-        let rows = service(&app.store).unwrap().rows("ann", true);
+        let rows = service(&app.store).unwrap().rows("una", true);
         let k: Vec<String> = rows.iter().filter_map(|r| r.thumb_key().map(str::to_string)).collect();
         if k.len() == 2 {
             break k;
@@ -406,8 +419,10 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
         assert!(t.elapsed() < std::time::Duration::from_secs(60), "never indexed");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
-    let (k, old) = (&ids["ann/Trip/a.jpg"], &ids["ann/Old/a.jpg"]);
-    let g = keep(&app, json!({"keep": k, "others": [old]})).await;
+    let (k, old) = (&ids["una/Trip/a.jpg"], &ids["una/Old/a.jpg"]);
+    let st = super::lookalike_route_tests::stamp_for(&app, "una", k).await;
+    let g =
+        send(&app, "POST", "/api/photos/duplicates/keep", Some("una"), &[], &json!({"keep": k, "others": [old], "lookalike": st}).to_string()).await;
     assert_eq!((g.status, g.json["binned"].as_array().map(Vec::len)), (200, Some(1)), "{}", g.json);
     // The binned copy has left the index (so the group is gone)...
     while groups(&app).await != 0 {
@@ -416,7 +431,7 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
     }
     // ...and its row is gone, as on a real server where Undo comes seconds later (its read
     // starts again from nothing)...
-    while service(&app.store).unwrap().row("ann/Old/a.jpg").is_some() {
+    while service(&app.store).unwrap().row("una/Old/a.jpg").is_some() {
         assert!(t.elapsed() < std::time::Duration::from_secs(60), "binned copy's row never left the index");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
@@ -424,7 +439,7 @@ async fn after_undo_the_duplicates_list_shows_the_group_at_once() {
     // readers can take longer than any wait). Undo must read the copy back itself.
     service(&app.store).unwrap().stop();
     let undo = json!({"keep": k, "etag": g.json["etag"], "binned": g.json["binned"]}).to_string();
-    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("ann"), &[], &undo).await;
+    let u = send(&app, "POST", "/api/photos/duplicates/undo", Some("una"), &[], &undo).await;
     assert_eq!(u.status, 200, "{}", u.json);
     // No waiting: the copy put back is in the index when Undo replies.
     assert_eq!(groups(&app).await, 1, "the group is listed straight after Undo");

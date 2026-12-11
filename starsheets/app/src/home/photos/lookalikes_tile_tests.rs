@@ -1,0 +1,167 @@
+//! Card 319 slice 2b-b1: the Look-alikes tiles (stacks, verdicts, Why kept / Why binned, files in
+//! folders). Scene A is the server's REAL reply (lookalikes_header_scene_a.json: best.jpg kept;
+//! same.jpg in 2 folders, an identical re-save; small.jpg in 3 folders, a smaller picture).
+//! Scenes C and D are that reply cut to two versions, with the reason the server sends there.
+use super::header_tests::{counts, page, reply};
+use egui_kittest::kittest::Queryable;
+use serde_json::Value as Json;
+
+/// Two versions only: the best copy and one single-file copy that lost at `check` (`key`).
+fn two(g: &mut Json, key: &str, check: u64) {
+    counts(g, 2, 2, 1, 1, serde_json::json!({ key: 1 }));
+    g["photos"].as_array_mut().unwrap().truncate(2);
+    let p = &mut g["photos"][1];
+    p["copies"] = serde_json::json!([]);
+    p["copies_size"] = 0.into();
+    let v = &mut p["version"];
+    v["files"].as_array_mut().unwrap().truncate(1);
+    v["files_total"] = 1.into();
+    v["why"] = serde_json::json!({"args": null, "better_on": null, "key": key});
+    for c in v["cells"].as_array_mut().unwrap() {
+        if c["check"] == check {
+            c["outcome"] = "lost".into();
+        }
+    }
+}
+
+#[test]
+fn scene_a_tiles_say_keep_or_bin_with_their_file_counts() {
+    let h = page(&reply(|_| {}));
+    assert!(h.query_by_label("Keep · 1 file").is_some(), "best copy verdict");
+    assert!(h.query_by_label("Bin · 2 files").is_some(), "the identical re-save, 2 files");
+    assert!(h.query_by_label("Bin · 3 files").is_some(), "the smaller copy, 3 files");
+    assert!(h.query_by_label("Best of 3 versions").is_some());
+    assert!(h.query_by_label("2 files in 2 folders").is_some() && h.query_by_label("3 files in 3 folders").is_some());
+    assert!(h.query_by_label_contains("Bin this copy (3 files)").is_some(), "the tick says how many files it bins");
+    assert!(h.query_by_label_contains("Will be kept").is_none(), "the verdict replaces the old line");
+}
+
+#[test]
+fn scene_a_stacks_show_how_many_identical_files() {
+    let h = page(&reply(|_| {}));
+    assert!(h.query_by_label("2 identical files").is_some(), "same.jpg is a stack of 2");
+    assert!(h.query_by_label("3 identical files").is_some(), "small.jpg is a stack of 3");
+    assert!(h.query_by_label("1 identical files").is_none(), "a single file is no stack");
+}
+
+#[test]
+fn scene_a_why_sentences_come_from_the_server_reasons() {
+    let h = page(&reply(|_| {}));
+    assert!(h.query_by_label("Why kept: it is the biggest picture.").is_some(), "won at check 2");
+    assert!(h.query_by_label("Why binned: Smaller picture. It is 40 × 30; the best copy is 80 × 60.").is_some());
+    assert!(h.query_by_label("Why binned: No difference. Nothing tells it apart from the best copy, which was found first.").is_some());
+}
+
+#[test]
+fn unticking_a_copy_makes_it_keep_and_says_why() {
+    let mut h = page(&reply(|_| {}));
+    h.get_by_label_contains("Bin this copy (3 files)").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Bin · 3 files").is_none(), "no longer binned");
+    assert!(h.query_by_label("Keep · 3 files").is_some(), "the verdict follows the tick");
+    assert!(h.query_by_label("Why kept: you unticked Bin this copy.").is_some());
+}
+
+#[test]
+fn scene_c_camera_original_decides() {
+    let h = page(&reply(|g| two(g, "lost.not_camera_original", 4)));
+    assert!(h.query_by_label("Keep · 1 file").is_some() && h.query_by_label("Bin · 1 file").is_some());
+    assert!(h.query_by_label("Best of 2 versions").is_some());
+    assert!(h.query_by_label("Why binned: Not the camera original. Another program saved it again, so some quality may be lost.").is_some());
+    assert!(h.query_by_label_contains("identical files").is_none(), "single files are not stacks");
+    assert!(h.query_by_label_contains("in 1 folder").is_none(), "no folders line for one file");
+}
+
+#[test]
+fn scene_d_the_folder_breaks_the_tie() {
+    let h = page(&reply(|g| two(g, "lost.unsorted_folder", 8)));
+    assert!(h.query_by_label("Bin · 1 file").is_some());
+    assert!(h.query_by_label("Why binned: In an unsorted folder. The best copy is in a sorted folder.").is_some());
+}
+
+#[test]
+fn a_server_without_verdicts_shows_none() {
+    // Fail closed: no `version` from an older server -> no verdict or why sentence, the old line.
+    let h = page(&reply(|g| {
+        for p in g["photos"].as_array_mut().unwrap() {
+            p.as_object_mut().unwrap().remove("version");
+        }
+    }));
+    assert!(h.query_by_label_contains("Keep · ").is_none() && h.query_by_label_contains("Bin · ").is_none());
+    assert!(h.query_by_label_contains("Why kept").is_none() && h.query_by_label_contains("Why binned").is_none());
+    assert!(h.query_by_label_contains("identical files").is_none());
+}
+
+#[test]
+fn an_unknown_reason_or_missing_sizes_is_never_guessed() {
+    let h = page(&reply(|g| {
+        g["photos"][2]["version"]["why"]["args"] = Json::Null;
+        g["photos"][2]["reason"] = "".into();
+        g["photos"][1]["version"]["why"]["key"] = "lost.something_new".into();
+        g["photos"][1]["reason"] = "".into();
+    }));
+    assert!(h.query_by_label_contains("Why binned").is_none(), "no sizes, no reason line: no sentence");
+    assert!(h.query_by_label("Bin · 3 files").is_some(), "the verdict still shows");
+}
+
+#[test]
+fn the_lost_value_is_marked_for_amber() {
+    let l = {
+        let mut l = super::super::lookalikes::Looks { asked: Some(super::ALL.into()), ..Default::default() };
+        l.take(super::ALL, &reply(|_| {}));
+        l
+    };
+    assert_eq!(l.groups[0].pics[2].lost_checks, vec![2], "small.jpg lost at picture size");
+    assert!(l.groups[0].pics[0].lost_checks.is_empty(), "the best copy lost nowhere");
+}
+
+/// Data review r1 M1: small.jpg keeps 1 of its 3 files for someone else (the server's bucket stay,
+/// "theirs"): only my picture and my one copy go, and the tile, the tick and Keep agree on 2.
+fn one_not_mine(g: &mut Json) {
+    let p = &mut g["photos"][2];
+    p["copies"] = serde_json::json!(["c76fe15b71a0f90f"]);
+    p["version"]["files"][2]["bucket"] = "stay".into();
+}
+
+#[test]
+fn a_binned_version_counts_only_the_files_keep_sends() {
+    let h = page(&reply(one_not_mine));
+    // same.jpg is 2 files too: both tiles now say "Bin · 2 files".
+    assert_eq!(h.query_all_by_label("Bin · 2 files").count(), 2, "small.jpg: my picture and my copy");
+    assert!(h.query_by_label("Bin · 3 files").is_none(), "never the file the server keeps");
+    assert_eq!(h.query_all_by_label_contains("Bin this copy (2 files)").count(), 2, "the tick counts the same 2");
+    assert!(h.query_by_label("Stays · 1 file (not yours)").is_some(), "the kept file has its own line");
+    let g = &h.state().dups.look.groups[0];
+    let sent = g.keep_body("").expect("Keep")["others"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| ["534a8c15db4b8f5e", "c76fe15b71a0f90f", "6e2df35e95e65202"].contains(&i.as_str().unwrap()))
+        .count();
+    assert_eq!(sent, 2, "Keep sends exactly the 2 the tile says");
+}
+
+/// Data review r1 M2 (James 10 Dec: only "saved" pairs may be ticked): a cropped copy of mine that
+/// the server leaves (bucket stay, stay.changed) has no tick box, says Stays and is never sent.
+#[test]
+fn a_cropped_copy_of_mine_has_no_tick_box_and_stays() {
+    let h = page(&reply(|g| {
+        let p = &mut g["photos"][2];
+        p["ticked"] = false.into();
+        p["why_not"] = "Left: a changed copy, not saved again".into();
+        let v = &mut p["version"];
+        v["bucket"] = "stay".into();
+        v["stay"] = "stay.changed".into();
+        v["kind"] = "changed".into();
+        v["change"] = "cropped".into();
+        for f in v["files"].as_array_mut().unwrap() {
+            f["bucket"] = "stay".into();
+        }
+    }));
+    assert!(h.query_by_label_contains("Bin this copy (3 files)").is_none(), "no tick box on the cropped copy");
+    assert!(h.query_by_label("Stays · 3 files").is_some(), "its verdict is Stays");
+    assert!(h.query_by_label_contains("Bin this copy (2 files)").is_some(), "the saved-again copy keeps its box");
+    let g = &h.state().dups.look.groups[0];
+    assert!(!super::super::lookalikes::binnable(&g.pics[2]), "the one rule says no");
+    assert!(!g.bin_ids().contains(&"534a8c15db4b8f5e".to_string()), "Keep never sends it");
+}
