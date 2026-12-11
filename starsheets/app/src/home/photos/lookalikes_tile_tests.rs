@@ -254,7 +254,8 @@ fn scene_e_big_group_shows_fitted_tiles_then_show_all() {
     // The header still counts every version: 1 + 14 = 15 files, 14 binned.
     assert!(h.query_by_label("Keep best, bin 14 files").is_some());
     h.get_by_label("Show all 8 versions").click();
-    h.run_steps(3);
+    h.set_size(egui::vec2(900.0, 3000.0));
+    h.run_steps(4);
     assert_eq!(h.query_all_by_label_contains("Bin this copy").count(), 7, "every version has its tile");
     assert!(h.query_by_label_contains("the other").is_none());
     assert!(h.query_by_label("Keep best, bin 14 files").is_some(), "header count unchanged");
