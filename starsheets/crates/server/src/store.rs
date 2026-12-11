@@ -642,7 +642,7 @@ fn binned_sidecar(bin: &Path, name: &str) -> PathBuf {
 /// The store lock every caller holds around a store call (main.rs `App::lock`). Process-wide, so
 /// a Bin copy that has to cross disks can run on its own thread without it and take it only to
 /// finish ([`Store::finish_restore_copy`]).
-pub static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub static LOCK: crate::lockstat::TimedMutex = crate::lockstat::TimedMutex::new();
 
 /// A journal is folded into its file once it holds this many lines ([`Store::append_json`]) ...
 pub const FOLD_LINES: usize = 500;

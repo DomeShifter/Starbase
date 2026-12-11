@@ -201,7 +201,7 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
         None => return error(500, "server error"),
     };
     // 2. Without the lock: parse and merge.
-    let planned = tokio::task::spawn_blocking(move || {
+    let planned = crate::lockstat::spawn_blocking(move || {
         let p = plan(&first, m, new.as_ref(), if_match.as_deref());
         (first, p)
     })
@@ -262,7 +262,7 @@ pub async fn route(app: &Shared, m: &str, id: String, me: Option<auth::User>, he
     }
     // The index (the thumbnails' key) learns of the new edits outside the store lock.
     let app2 = app.clone();
-    let thumb_v = tokio::task::spawn_blocking(move || {
+    let thumb_v = crate::lockstat::spawn_blocking(move || {
         let svc = service(&app2.store)?;
         if !svc.covers(&path) {
             return None;

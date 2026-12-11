@@ -58,6 +58,9 @@ mod listcache;
 mod live;
 #[cfg(test)]
 mod live_drives_tests;
+mod lockstat;
+#[cfg(test)]
+mod lockstat_route_tests;
 mod log;
 mod members;
 mod mounts;
@@ -82,7 +85,7 @@ mod zipdl;
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -125,7 +128,7 @@ struct App {
     /// owner can choose (`.starsheets-root` in here, see storage()).
     base: PathBuf,
     /// The store lock: one process-wide lock (store::LOCK), so a Bin copy can finish on its own thread.
-    lock: &'static Mutex<()>,
+    lock: &'static lockstat::TimedMutex,
     location: String,
     auth: bool,
     site: Option<PathBuf>,
@@ -371,7 +374,7 @@ fn rewalk_in_background(app: Shared) {
 /// Runs account work (Argon2 is slow) off the async threads, under the store lock.
 async fn blocking<T: Send + 'static>(app: &Shared, f: impl FnOnce(&App) -> T + Send + 'static) -> Option<T> {
     let app = app.clone();
-    tokio::task::spawn_blocking(move || {
+    crate::lockstat::spawn_blocking(move || {
         let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
         f(&app)
     })
@@ -383,7 +386,7 @@ async fn blocking<T: Send + 'static>(app: &Shared, f: impl FnOnce(&App) -> T + S
 /// under the store lock, a few at a time, so sign-in tries can't hold up everyone's files.
 pub(crate) async fn slow<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let _turn = ARGON_AT_ONCE.acquire().await.ok()?;
-    tokio::task::spawn_blocking(f).await.ok()
+    crate::lockstat::spawn_blocking(f).await.ok()
 }
 
 pub(crate) fn too_many() -> Response<Body> {
@@ -455,7 +458,7 @@ async fn accounts(
             // The picture is made first, outside the store's lock (it can take a moment).
             let made = if m == "POST" && of.is_none() {
                 let (crop, body) = (avatar::Crop::from_query(q), body.to_vec());
-                match tokio::task::spawn_blocking(move || avatar::make(&body, crop)).await {
+                match crate::lockstat::spawn_blocking(move || avatar::make(&body, crop)).await {
                     Ok(Ok(jpeg)) => Some(jpeg),
                     Ok(Err(why)) => return Some(error(400, &why)),
                     Err(_) => return Some(error(500, "server error")),
@@ -820,7 +823,7 @@ async fn accounts(
             let enabled = blocking(app, |app| auth::link_preview(&app.store)).await.unwrap_or(false);
             if path.len() == 2 {
                 let kind = q.get("kind").cloned().unwrap_or_default();
-                let got = if enabled { tokio::task::spawn_blocking(move || linkpreview::image(&url, &kind)).await.ok().flatten() } else { None };
+                let got = if enabled { crate::lockstat::spawn_blocking(move || linkpreview::image(&url, &kind)).await.ok().flatten() } else { None };
                 return Some(match got {
                     Some(b) => Response::builder()
                         .status(200)
@@ -839,7 +842,7 @@ async fn accounts(
             if !LIMITS.take(&who, guard::LINK_PREVIEW_USER) {
                 return Some(send_json(&json!({ "state": "busy" }), 200));
             }
-            let v = tokio::task::spawn_blocking(move || linkpreview::preview(&url)).await.unwrap_or_else(|_| json!({ "state": "none" }));
+            let v = crate::lockstat::spawn_blocking(move || linkpreview::preview(&url)).await.unwrap_or_else(|_| json!({ "state": "none" }));
             send_json(&v, 200)
         }
         // The hourly Bin clean-up (card 148 step 0), owner only: GET its state (`paused` after a
@@ -944,7 +947,7 @@ async fn accounts(
                 .flatten();
                 // Signed in through single sign-on: sign out at the provider too, when it can.
                 if let (Some(id_token), Some(o)) = (id_token, app.oidc.clone())
-                    && let Ok(Some(url)) = tokio::task::spawn_blocking(move || o.logout_url(&id_token)).await
+                    && let Ok(Some(url)) = crate::lockstat::spawn_blocking(move || o.logout_url(&id_token)).await
                 {
                     answer["logout_url"] = json!(url);
                 }
@@ -1274,7 +1277,7 @@ async fn sso(app: &Shared, path: &[&str], m: &str, q: &HashMap<String, String>, 
             // comes along (the provider's redirect back won't bring it).
             start.renew = cookie_token(headers).filter(|_| start.silent);
             let o2 = o.clone();
-            match tokio::task::spawn_blocking(move || o2.start(start)).await {
+            match crate::lockstat::spawn_blocking(move || o2.start(start)).await {
                 Ok(Ok((url, binding))) => see_other(&url, &[oidc_cookie(&binding, oidc::PENDING_FOR.as_secs(), secure)]),
                 Ok(Err(why)) => {
                     eprintln!("Single sign-on: {why}");
@@ -1318,7 +1321,7 @@ async fn sso(app: &Shared, path: &[&str], m: &str, q: &HashMap<String, String>, 
             let mut start = who(next);
             start.link = Some(me.username);
             let o2 = o.clone();
-            match tokio::task::spawn_blocking(move || o2.start(start)).await {
+            match crate::lockstat::spawn_blocking(move || o2.start(start)).await {
                 Ok(Ok((url, binding))) => json_with_cookies(json!({ "url": url }), &[oidc_cookie(&binding, oidc::PENDING_FOR.as_secs(), secure)]),
                 Ok(Err(why)) => {
                     eprintln!("Single sign-on: {why}");
@@ -1360,7 +1363,7 @@ async fn sso(app: &Shared, path: &[&str], m: &str, q: &HashMap<String, String>, 
             }
             let code = q.get("code").cloned().unwrap_or_default();
             let o2 = o.clone();
-            let found = tokio::task::spawn_blocking(move || {
+            let found = crate::lockstat::spawn_blocking(move || {
                 let r = o2.finish(&pending, &code);
                 (r, pending)
             })
@@ -2109,7 +2112,7 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
     }
     if m == "GET" {
         let base = app.base.clone();
-        let mut folders = tokio::task::spawn_blocking(move || storage_folders(&base)).await.unwrap_or_default();
+        let mut folders = crate::lockstat::spawn_blocking(move || storage_folders(&base)).await.unwrap_or_default();
         // People's own folders (and what's in them) are StarSheets' own: never a place to choose.
         let spaces: Vec<String> = auth::users(&app.store).into_iter().map(|u| store::join(&current, &u.username)).collect();
         folders.retain(|f| !spaces.iter().any(|s| f == s || f.starts_with(&format!("{s}/"))));
@@ -2353,7 +2356,7 @@ async fn backup_api(app: &Shared, m: &str, p: &[String], me: Option<auth::User>,
         }
     };
     // Backups can be slow (a big NAS folder): off the async threads, and not under the store lock.
-    match tokio::task::spawn_blocking(work).await {
+    match crate::lockstat::spawn_blocking(work).await {
         Ok(Ok(v)) => send_json(&v, 200),
         // Another device changed the settings first: say so and hand back what is there now.
         // A busy slot is also 409 (card 212), but a plain error: no `current`, so the page never
@@ -2413,7 +2416,7 @@ async fn bin_purge_schedule(app: Shared) {
     loop {
         tick.tick().await;
         let app2 = app.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = crate::lockstat::spawn_blocking(move || {
             let run = app2.store.purge_bins(store::now() as i64);
             if run.first || run.paused || !run.purged.is_empty() || !run.failed.is_empty() {
                 log::note(&app2.store, &run.summary());
@@ -2429,7 +2432,7 @@ async fn backup_schedule(app: Shared) {
     loop {
         tick.tick().await;
         let app2 = app.clone();
-        let _ = tokio::task::spawn_blocking(move || {
+        let _ = crate::lockstat::spawn_blocking(move || {
             if backup::running() || !backup::due(&backup::load(&app2.base), &jiff::Zoned::now()) {
                 return;
             }
@@ -2462,7 +2465,7 @@ async fn add_sheets(app: &Shared, me: Option<auth::User>, file: String, q: &Hash
     }
     let name = q.get("name").cloned().unwrap_or_else(|| "sheet.xlsx".into());
     let by = me.map(|u| u.username).unwrap_or_default();
-    let r = tokio::task::spawn_blocking(move || app2.rooms.add_sheets(&app2, &file, name, body.to_vec(), by)).await;
+    let r = crate::lockstat::spawn_blocking(move || app2.rooms.add_sheets(&app2, &file, name, body.to_vec(), by)).await;
     match r {
         Ok(Ok(names)) => send_json(&json!({ "ok": true, "sheets": names }), 200),
         Ok(Err(why)) => error(400, &why),
@@ -2538,7 +2541,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
         Ok(Got::Video(path, v)) => {
             let app = app.clone();
             let wanted = v.clone();
-            match tokio::task::spawn_blocking(move || thumbs::video_poster(&app.store, &file, &path, &wanted)).await {
+            match crate::lockstat::spawn_blocking(move || thumbs::video_poster(&app.store, &file, &path, &wanted)).await {
                 Ok(Ok(png)) => (png, v),
                 _ => return error(404, "no poster"),
             }
@@ -2552,7 +2555,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, file: String, headers: &Hea
                 Got::Have(..) | Got::Video(..) => unreachable!(),
             };
             let v2 = v.clone();
-            let drawn = tokio::task::spawn_blocking(move || {
+            let drawn = crate::lockstat::spawn_blocking(move || {
                 let png = job(&store_root)?;
                 let _ = thumbs::keep(&store_root.store, &f3, &v2, &png);
                 Ok::<_, String>(png)
@@ -2599,7 +2602,7 @@ async fn picture(app: &Shared, me: Option<auth::User>, file: String, size: u32) 
         Err(resp) => return resp,
     };
     let a = app.clone();
-    let made = tokio::task::spawn_blocking(move || photos::drive_picture(&a.store, &path, size)).await;
+    let made = crate::lockstat::spawn_blocking(move || photos::drive_picture(&a.store, &path, size)).await;
     let Ok(Ok(bytes)) = made else {
         return error(404, "no picture");
     };
@@ -2983,15 +2986,23 @@ async fn handle(State(app): State<Shared>, req: Request) -> Response<Body> {
     // Card 252: someone who was shared a folder or file never sees the owner's folders above it.
     // Card 252 (fail closed): when the stand-ins can't be worked out or the request can't be
     // read, the answer is an error, never an unhidden one.
-    let (req, aliases) = match hide_paths_in(&app, req).await {
-        Ok(x) => x,
-        Err(resp) => return resp,
-    };
-    let out = handle_paths(State(app), req).await;
-    match aliases {
-        Some(a) => hide_paths_out(a, out).await,
-        None => out,
-    }
+    // Card 312: how long this request waited for the store lock and held it (lockstat.rs).
+    let label = lockstat::route_label(req.method().as_str(), req.uri().path());
+    let t0 = std::time::Instant::now();
+    let (out, acc) = lockstat::scope(async move {
+        let (req, aliases) = match hide_paths_in(&app, req).await {
+            Ok(x) => x,
+            Err(resp) => return resp,
+        };
+        let out = handle_paths(State(app), req).await;
+        match aliases {
+            Some(a) => hide_paths_out(a, out).await,
+            None => out,
+        }
+    })
+    .await;
+    lockstat::finish(&label, &acc, t0.elapsed().as_millis());
+    out
 }
 
 /// Card 252: who is asking, and (when they are not the server's owner and something is shared
@@ -3003,7 +3014,7 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     }
     let a2 = app.clone();
     let headers = req.headers().clone();
-    let aliases = tokio::task::spawn_blocking(move || current_user(&a2, &headers).and_then(|u| hidepath::Aliases::for_user(&a2.store, &u)))
+    let aliases = crate::lockstat::spawn_blocking(move || current_user(&a2, &headers).and_then(|u| hidepath::Aliases::for_user(&a2.store, &u)))
         .await
         .map_err(|_| error(500, "server error"))?;
     let Some(aliases) = aliases else { return Ok((req, None)) };
@@ -3060,7 +3071,7 @@ async fn hide_paths_out(aliases: Arc<hidepath::Aliases>, resp: Response<Body>) -
     let Ok(b) = axum::body::to_bytes(body, usize::MAX).await else {
         return error(500, "server error");
     };
-    match tokio::task::spawn_blocking(move || aliases.outbound(&b).map(Bytes::from).unwrap_or(b)).await {
+    match crate::lockstat::spawn_blocking(move || aliases.outbound(&b).map(Bytes::from).unwrap_or(b)).await {
         Ok(nb) => {
             if parts.headers.contains_key(header::CONTENT_LENGTH) {
                 parts.headers.insert(header::CONTENT_LENGTH, nb.len().into());
@@ -3239,7 +3250,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let (mut p, mut q) = (p, q);
     if app.auth && sharing::names_a_drive_file(&app.store, &p, &q) {
         let (app2, me2) = (app.clone(), me.clone());
-        match tokio::task::spawn_blocking(move || {
+        match crate::lockstat::spawn_blocking(move || {
             sharing::hide_unseen_ids(&app2.store, me2.as_ref(), &mut p, &mut q);
             (p, q)
         })
@@ -3436,7 +3447,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let me2 = me.clone();
     #[cfg(test)]
     let inject_fault = cache_key.as_deref().is_some_and(listcache::test_should_fail);
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::lockstat::spawn_blocking(move || {
         // A folder inside an extra folder is read only for someone that extra folder is granted to.
         if m == "GET" && p.len() == 1 && p[0] == "files" && q.contains_key("folder") && app2.store.spaces {
             let folder = q.get("folder").map(String::as_str).unwrap_or("");
@@ -3570,7 +3581,7 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
                 // so writers don't wait for 46k rows to be marked (card 273).
                 let a2 = app.clone();
                 r = if m2 == "GET" {
-                    tokio::task::spawn_blocking(move || after_files(&a2, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
+                    crate::lockstat::spawn_blocking(move || after_files(&a2, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
                 } else {
                     blocking(&app, move |app| after_files(app, &me, &m2, &p2, r)).await.unwrap_or(Err(Bad::new(500, "server error")))
                 };
@@ -3749,7 +3760,7 @@ async fn serve() {
         if auth {
             println!("Single sign-on: {}.", o.cfg.issuer);
             let o = o.clone();
-            tokio::task::spawn_blocking(move || match o.check() {
+            crate::lockstat::spawn_blocking(move || match o.check() {
                 Ok(()) => println!("Single sign-on: the identity provider answered."),
                 Err(why) => {
                     eprintln!("Single sign-on: {why}. Sign-in through it won't work until this is fixed (it is tried again at each sign-in).")
@@ -3824,7 +3835,7 @@ async fn serve() {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
                 let a = app.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::lockstat::spawn_blocking(move || {
                     let n = {
                         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
                         a.store.sweep_upload_records()
@@ -3845,7 +3856,7 @@ async fn serve() {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
                 let a = app.clone();
-                let _ = tokio::task::spawn_blocking(move || {
+                let _ = crate::lockstat::spawn_blocking(move || {
                     let (n, k) = {
                         let _g = store::LOCK.lock().unwrap_or_else(|e| e.into_inner());
                         notes::purge_all(&a.store)
@@ -3874,7 +3885,7 @@ async fn serve() {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                 let a = app.clone();
-                if let Ok(Err(e)) = tokio::task::spawn_blocking(move || a.store.fold_if_due(store::FOLD_AGE)).await {
+                if let Ok(Err(e)) = crate::lockstat::spawn_blocking(move || a.store.fold_if_due(store::FOLD_AGE)).await {
                     eprintln!("Could not fold the journals: {e}");
                 }
             }

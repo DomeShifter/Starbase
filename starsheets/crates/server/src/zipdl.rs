@@ -244,7 +244,7 @@ pub async fn zip(app: &Shared, me: Option<auth::User>, q: &HashMap<String, Strin
     };
     let name = plan.name.clone();
     let app2 = app.clone();
-    let made = tokio::task::spawn_blocking(move || write_zip(&app2, plan)).await;
+    let made = crate::lockstat::spawn_blocking(move || write_zip(&app2, plan)).await;
     let file = match made {
         Ok(Ok(f)) => tokio::fs::File::from_std(f),
         _ => return error(500, "The zip could not be made."),

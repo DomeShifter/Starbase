@@ -570,7 +570,7 @@ pub async fn route(app: &Shared, me: Option<auth::User>, id: String, begin: bool
         Err(r) => return r,
     };
     let app = app.clone();
-    let v = tokio::task::spawn_blocking(move || if begin { start(app, id, path, version, tools()) } else { status(&app.store, &id, &version) })
+    let v = crate::lockstat::spawn_blocking(move || if begin { start(app, id, path, version, tools()) } else { status(&app.store, &id, &version) })
         .await
         .unwrap_or_else(|_| json!({"state": "failed", "message": "server error"}));
     send_json(&v, 200)

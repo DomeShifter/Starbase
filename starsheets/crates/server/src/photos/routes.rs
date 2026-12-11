@@ -194,7 +194,7 @@ async fn switch(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User
 
 /// Runs blocking work (the index, the disk) off the async threads, without the store lock.
 pub(super) async fn off<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    tokio::task::spawn_blocking(f).await.ok()
+    crate::lockstat::spawn_blocking(f).await.ok()
 }
 
 /// The first 16 hex digits of a content hash: the `v` of a picture.
