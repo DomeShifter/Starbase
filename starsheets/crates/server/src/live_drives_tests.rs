@@ -206,6 +206,46 @@ async fn a_read_error_in_a_recheck_keeps_the_editor() {
     assert!(ended(&mut b));
 }
 
+// (10, data review r2 M1) The place can't be read, THEN bob is taken off the drive: removal
+// wins at once (fails before: a read error kept everyone's role without looking at membership).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_member_removed_during_a_read_error_is_cut_off() {
+    let (app, ip, ann, id, file) = team().await;
+    let mut b = open(&app, "bob", &file, "b1");
+    live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["cy", "viewer"]])).await;
+    edit(&app, &file, &mut b, "cell.set", json!({"cell": "A1", "input": "x"}));
+    let m = next(&mut b);
+    assert!(matches!(m, ToClient::NoAccess { .. }), "removed during a read error: cut off, got {m:?}");
+    assert!(ended(&mut b), "the connection is ended");
+    assert!(place_test(&file).2, "the read error was still on");
+}
+
+// (11, data review r2 M1) A folder share taken back while the place can't be read: cut off too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_share_revoked_during_a_read_error_is_cut_off() {
+    let (app, ip, ann, _, _) = team().await;
+    assert!(send(&app, &ip, "POST", "/api/folders?path=ann&name=Mine", &ann, &[], vec![]).await.status < 300);
+    let file = upload(&app, &ip, &ann, "ann/Mine", "Own.csv").await;
+    let share = |people: Value| {
+        let (app, ip, ann) = (app.clone(), ip.clone(), ann.clone());
+        async move {
+            let r = post(&app, &ip, "/api/folders/sharing?path=ann%2FMine", &ann, json!({ "people": people })).await;
+            assert_eq!(r.status, 200, "sharing: {}", r.json);
+        }
+    };
+    share(json!({"dan": "edit"})).await;
+    let mut d = open(&app, "dan", &file, "d1");
+    live::PLACE_TEST.lock().unwrap().entry(file.clone()).or_default().2 = true;
+    share(json!({})).await;
+    app.rooms.recheck_access();
+    edit(&app, &file, &mut d, "cell.set", json!({"cell": "A1", "input": "x"}));
+    let m = next(&mut d);
+    assert!(matches!(m, ToClient::NoAccess { .. }), "unshared during a read error: cut off, got {m:?}");
+    assert!(ended(&mut d), "the connection is ended");
+    assert!(place_test(&file).2, "the read error was still on");
+}
+
 // (9, data review L4) An edit the room took just before the Editor was made a Viewer is saved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_edit_taken_before_a_demote_is_saved() {

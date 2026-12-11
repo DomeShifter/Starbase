@@ -287,8 +287,9 @@ fn live_role_at(app: &crate::App, user: Option<&crate::auth::User>, file: &str, 
 enum Place {
     /// Its path now (`None`: the id names no file any more).
     At(Option<String>),
-    /// The place could not be read (a network-share hiccup): judge nobody on it this time.
-    Unreadable,
+    /// The place could not be read (a network-share hiccup), with the file's last indexed path.
+    /// Nobody gains anything on it; a removal, unshare or link revoke still cuts off (review r2 M1).
+    Unreadable(Option<String>),
 }
 
 /// Test counters per file id: (rechecks with people in the room, places looked up), and whether
@@ -308,7 +309,9 @@ fn recheck_place(app: &crate::App, file: &str) -> Place {
         let e = t.entry(file.to_string()).or_default();
         e.1 += 1;
         if e.2 {
-            return Place::Unreadable;
+            drop(t);
+            let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
+            return Place::Unreadable(app.store.load_index().get(file).cloned());
         }
     }
     let stored = {
@@ -323,7 +326,7 @@ fn recheck_place(app: &crate::App, file: &str) -> Place {
     if let Err(e) = std::fs::symlink_metadata(app.store.full(&stored))
         && !matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory)
     {
-        return Place::Unreadable;
+        return Place::Unreadable(Some(stored));
     }
     let (files, folders) = app.store.walk();
     let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -334,7 +337,7 @@ fn recheck_place(app: &crate::App, file: &str) -> Place {
             }
             Place::At(app.store.load_index().get(file).filter(|p| app.store.safe_file(p).is_some()).cloned())
         }
-        Err(_) => Place::Unreadable,
+        Err(_) => Place::Unreadable(Some(stored)),
     }
 }
 
@@ -1328,10 +1331,14 @@ impl Room {
                         }
                         match &place {
                             Place::At(at) => live_role_at(&self.app, now, &self.file, at.clone()),
-                            // The place can't be read (data review S2): everyone keeps what they
-                            // have; the next recheck decides. Joining still refuses on an error.
-                            Place::Unreadable if c.can_edit => crate::sharing::Role::Edit,
-                            Place::Unreadable => crate::sharing::Role::View,
+                            // The place can't be read (data review S2): nobody gains anything, but
+                            // removal always wins (review r2 M1): membership, shares and links are
+                            // judged at the last indexed place (no NAS read), capped at what they
+                            // have now. Joining still refuses on an error.
+                            Place::Unreadable(last) => {
+                                let have = if c.can_edit { crate::sharing::Role::Edit } else { crate::sharing::Role::View };
+                                have.min(live_role_at(&self.app, now, &self.file, last.clone()))
+                            }
                         }
                     });
                     (k.clone(), role)
