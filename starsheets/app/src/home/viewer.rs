@@ -2497,7 +2497,8 @@ mod tests {
             (pm, Backend::default()),
         );
         h.run_steps(3);
-        let at = house::target_rect(&h.ctx, "photos:tile:1").expect("tile 1 is drawn").center();
+        let c = &house::targets(&h.ctx)["photos:tile:1"];
+        let at = egui::pos2(c[0].as_f64().expect("tile 1 is drawn") as f32, c[1].as_f64().expect("tile 1 is drawn") as f32);
         h.event(egui::Event::PointerMoved(at));
         h.run_steps(2);
         for pressed in [true, false] {

@@ -1995,7 +1995,9 @@ mod tests {
             page_rights: u32,
         }
         let page = egui::Rect::from_min_size(egui::pos2(320.0, 20.0), egui::vec2(280.0, 300.0));
-        let st = St { t: tall_tree(), page_rights: 0 };
+        let mut t = tall_tree();
+        t.expanded.insert("m:".into());
+        let st = St { t, page_rights: 0 };
         let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(640.0, 400.0)).with_accessibility_check(false).build_ui_state(
             move |ui, s: &mut St| {
                 let left = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(260.0, 380.0));
