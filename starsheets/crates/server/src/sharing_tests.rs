@@ -342,3 +342,61 @@ async fn dates_survive_a_restart_and_only_people_with_access_read_them() {
     let got = send(&w.app, &w.ip, "GET", &url, &w.eve, &[], vec![]).await;
     assert_eq!(got.status, 403, "someone with no access cannot read who it is shared with, or when");
 }
+
+/// Card 312 S2 review 1: the kept view (`Access::cached`, warmed as a request would) against a
+/// fresh build, in every field that decides access. Review 2: a hand edit is noticed by the file
+/// stamp, re-read at most once a second, so the kept view may lag by up to ~1 s; it must match
+/// within 2 s.
+fn kept_is_fresh(store: &Store, user: &User, step: &str) {
+    let fresh = Access::new(store, true, Some(user));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut kept = Access::cached(store, true, Some(user), false);
+    while std::time::Instant::now() < deadline
+        && (kept.private_roots != fresh.private_roots || kept.view_roots != fresh.view_roots || kept.file_paths != fresh.file_paths)
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        kept = Access::cached(store, true, Some(user), false);
+    }
+    assert_eq!(kept.private_roots, fresh.private_roots, "{step}: kept view's linked folders");
+    assert_eq!(kept.view_roots, fresh.view_roots, "{step}: kept view's view-only folders");
+    assert_eq!(kept.file_paths, fresh.file_paths, "{step}: kept view's files");
+    assert_eq!(kept.hidden, fresh.hidden, "{step}: kept view's hidden files");
+    assert_eq!(kept.shared_folders, fresh.shared_folders, "{step}: kept view's shared folders");
+}
+
+/// Card 312 S2 review 1 (data review, round 1): mounts.json is edited by hand
+/// (docs/install/docker.md), which moves no `access_gen`. A grant taken back that way, the
+/// folder still mounted, must not keep granting in a kept view; nor may a view-only choice put
+/// in mount-access.json by hand be missed. Fails on main (and on round 1) at the kept-view
+/// asserts in `kept_is_fresh`.
+#[tokio::test]
+async fn review_grant_removed_by_hand_in_mounts_json() {
+    let (app, ip, boss) = owned().await;
+    let made = post(&app, &ip, "/api/users", &boss, json!({"username": "ann", "name": "ann", "password": "annpassword1"})).await;
+    assert_eq!(made.status, 200, "make ann: {}", made.json);
+    let ann = cookie_of(&post(&app, &ip, "/api/login", "", json!({"username": "ann", "password": "annpassword1"})).await);
+    let linked = "ann/starbase-mounts/Media";
+    std::fs::create_dir_all(app.store.full(linked)).unwrap();
+    let me = crate::auth::users(&app.store).into_iter().find(|u| u.username == "ann").unwrap();
+    let key = crate::mounts::account_key(&app.store, &me).unwrap();
+    let grants = app.store.meta().join("mounts.json");
+    app.store.save_json(&grants, &json!({ key: { "mm": linked } })).unwrap();
+    crate::mounts::fake_mount(&app.store, linked);
+    let up = send(&app, &ip, "POST", "/api/files?name=Warm.txt", &ann, &[], b"x".to_vec()).await;
+    assert!(up.status < 300, "upload: {}", up.json);
+    kept_is_fresh(&app.store, &me, "mounted grant");
+    let warm = Access::cached(&app.store, true, Some(&me), false);
+    assert!(warm.private_roots.iter().any(|r| r == linked), "the grant counts while given: {:?}", warm.private_roots);
+
+    // View only, set by hand in mount-access.json.
+    let view_only = serde_json::to_vec(&json!({ linked: { "ann": "view" } })).unwrap();
+    std::fs::write(app.store.meta().join("mount-access.json"), view_only).unwrap();
+    kept_is_fresh(&app.store, &me, "view only set by hand in mount-access.json");
+
+    // The grant taken back by hand, the folder still mounted.
+    std::fs::write(&grants, b"{}").unwrap();
+    kept_is_fresh(&app.store, &me, "grant removed by hand in mounts.json");
+    let kept = Access::cached(&app.store, true, Some(&me), false);
+    assert!(kept.private_roots.is_empty(), "a grant removed by hand still counts: {:?}", kept.private_roots);
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
