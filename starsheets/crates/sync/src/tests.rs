@@ -712,6 +712,163 @@ fn imports_survive_saving_and_opening_the_file() {
     assert_eq!(with.host_data, None);
 }
 
+/// A slow sheet's open: the file was calculated in full on reading, then calculated in full a
+/// second time only to fill its few IMPORTRANGE cells (1.6 s of a 6 s open). The imports coming
+/// back recalculate those cells and what reads them, nothing else. Same shape as the slow file:
+/// a sheet of style-only empty cells A1:AJ50500, eight imports, ~2k TODAY formulas.
+#[test]
+fn imports_coming_back_recalculate_only_their_cells() {
+    use gridcraft_engine::core::{CellRef, Value};
+    use gridcraft_engine::model::{Sheet, Style};
+    let at = |s: &Session, cell: &str| s.active().unwrap().wb.sheets[0].value(CellRef::parse(cell).unwrap());
+    let mut a = session();
+    for i in 0..8 {
+        a.execute("cell.set", json!({"cell": format!("B{}", i * 3 + 1), "input": format!("=IMPORTRANGE(\"src{i}\",\"A1:B2\")")})).unwrap();
+    }
+    a.execute("cell.set", json!({"cell": "E1", "input": "=B1+10"})).unwrap();
+    for r in 1..=2000 {
+        a.execute("cell.set", json!({"cell": format!("G{r}"), "input": "=TODAY()+1"})).unwrap();
+    }
+    a.execute("cell.set", json!({"cell": "H1", "input": "=1+1"})).unwrap();
+    {
+        let d = a.active_mut().unwrap();
+        let wb = Arc::make_mut(&mut d.wb);
+        let mut st = Style::default();
+        st.font.bold = true;
+        let id = wb.styles.intern(st);
+        let mut big = Sheet::new("Styled");
+        for row in 0..50_500 {
+            for col in 0..36 {
+                big.set_style(CellRef::new(row, col), id);
+            }
+        }
+        wb.sheets.push(Arc::new(big));
+    }
+    for i in 0..8 {
+        assert_eq!(set_import(&mut a, &format!("src{i}"), "A1:B2", &Ok(json!([[i + 1, "x"], [true, null]]))), Ok(true));
+    }
+    let mut out = (*wb(&a)).clone();
+    into_host(&mut out);
+    let bytes = gridcraft_engine::io::save_bytes(&out, "t.xlsx").unwrap();
+    let mut b = Session::new();
+    b.execute("file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+    assert!(matches!(at(&b, "E1"), Value::Error(_)), "opened without the imports");
+    // Marks: H1 reads no import, so a full recalculation would overwrite its mark and a partial
+    // one must not. TODAY cells are always recalculated (volatile), so theirs are overwritten.
+    {
+        let d = b.active_mut().unwrap();
+        let sheet = Arc::make_mut(&mut d.wb).sheet_mut(0).unwrap();
+        for c in ["G1", "G2000", "H1"] {
+            sheet.cells.get_mut(CellRef::parse(c).unwrap()).unwrap().value = Value::text("untouched");
+        }
+    }
+    from_host_recalc(&mut b);
+    assert_eq!(at(&b, "B1"), Value::Number(1.0));
+    assert_eq!(at(&b, "C1"), Value::text("x"), "the snapshot spills");
+    assert_eq!(at(&b, "B22"), Value::Number(8.0));
+    assert_eq!(at(&b, "E1"), Value::Number(11.0), "dependents are recalculated");
+    for c in ["G1", "G2000"] {
+        assert!(matches!(at(&b, c), Value::Number(_)), "{c} is volatile: always recalculated");
+    }
+    assert_eq!(at(&b, "H1"), Value::text("untouched"), "H1 reads no import: not recalculated");
+    // Fewer evaluations than the full pass it replaces (volatile cells and spill re-passes count in both).
+    let mut c = Session::new();
+    c.execute("file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+    let full = {
+        let d = c.active_mut().unwrap();
+        assert!(from_host(Arc::make_mut(&mut d.wb)));
+        let (wb, calc) = (&mut d.wb, &mut d.calc);
+        calc.recalc_all(Arc::make_mut(wb));
+        calc.last_recalc_cells
+    };
+    let partial = b.active().unwrap().calc.last_recalc_cells;
+    assert!(partial < full, "{partial} evaluations, a full recalculation makes {full}");
+}
+
+/// Manual calculation mode: Calc::cells_changed evaluates only the cells it is given there, so the
+/// imports' dependents need the full pass the open always did, or they keep their #REF!.
+#[test]
+fn imports_in_manual_mode_still_fill_their_dependents() {
+    use gridcraft_engine::core::{CellRef, Value};
+    use gridcraft_engine::model::CalcMode;
+    let mut a = session();
+    let set = |a: &mut Session, sheet: &str, cell: &str, input: &str| {
+        a.execute("cell.set", json!({"sheet": sheet, "cell": cell, "input": input})).unwrap();
+    };
+    a.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    set(&mut a, "Sheet1", "B1", "=IMPORTRANGE(\"src\",\"A1:B2\")");
+    set(&mut a, "Sheet1", "E1", "=B1+C1*0+1");
+    set(&mut a, "Two", "A1", "=Sheet1!B1*2");
+    assert_eq!(set_import(&mut a, "src", "A1:B2", &Ok(json!([[5, 3], [7, null]]))), Ok(true));
+    let mut out = (*wb(&a)).clone();
+    out.calc.mode = CalcMode::Manual;
+    into_host(&mut out);
+    let bytes = gridcraft_engine::io::save_bytes(&out, "t.xlsx").unwrap();
+    let mut b = Session::new();
+    b.execute("file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+    assert_eq!(wb(&b).calc.mode, CalcMode::Manual, "the file keeps its manual mode");
+    from_host_recalc(&mut b);
+    let at = |s: &Session, sheet: &str, c: &str| {
+        let wb = &s.active().unwrap().wb;
+        wb.sheets[wb.sheet_index(sheet).unwrap()].value(CellRef::parse(c).unwrap())
+    };
+    assert_eq!(at(&b, "Sheet1", "B1"), Value::Number(5.0));
+    assert_eq!(at(&b, "Sheet1", "E1"), Value::Number(6.0), "a dependent on the same sheet");
+    assert_eq!(at(&b, "Two", "A1"), Value::Number(10.0), "a dependent on another sheet");
+}
+
+/// The partial recalculation on opening gives what a full one does, for every way a cell can read
+/// an import: on another sheet, through a defined name, through INDIRECT, a chain of two, and a
+/// TODAY formula reading it. Server and tab both open this way, so their fingerprints agree too.
+#[test]
+fn imports_partial_recalc_matches_a_full_one() {
+    use gridcraft_engine::core::{CellRef, Value};
+    let mut a = session();
+    let set = |a: &mut Session, sheet: &str, cell: &str, input: &str| {
+        a.execute("cell.set", json!({"sheet": sheet, "cell": cell, "input": input})).unwrap();
+    };
+    a.execute("home.insertSheet", json!({"name": "Two"})).unwrap();
+    set(&mut a, "Sheet1", "B1", "=IMPORTRANGE(\"src\",\"A1:B2\")");
+    set(&mut a, "Sheet1", "E1", "=B1+C1*0+1");
+    set(&mut a, "Two", "A1", "=Sheet1!B1*2");
+    set(&mut a, "Two", "A2", "=A1+Sheet1!E1");
+    a.execute("formulas.defineName", json!({"name": "imp", "refersTo": "=Sheet1!$B$1:$B$2"})).unwrap();
+    set(&mut a, "Two", "B1", "=SUM(imp)");
+    set(&mut a, "Two", "C1", "=INDIRECT(\"Sheet1!B1\")+100");
+    set(&mut a, "Two", "D1", "=TODAY()+Sheet1!B1");
+    set(&mut a, "Sheet1", "H1", "=1+1");
+    assert_eq!(set_import(&mut a, "src", "A1:B2", &Ok(json!([[5, 3], [7, null]]))), Ok(true));
+    let mut out = (*wb(&a)).clone();
+    into_host(&mut out);
+    let bytes = gridcraft_engine::io::save_bytes(&out, "t.xlsx").unwrap();
+    let open = || {
+        let mut s = Session::new();
+        s.execute("file.open", json!({"name": "t.xlsx", "base64": gridcraft_engine::io::base64_encode(&bytes)})).unwrap();
+        s
+    };
+    let mut partial = open();
+    from_host_recalc(&mut partial);
+    let mut full = open();
+    {
+        let d = full.active_mut().unwrap();
+        assert!(from_host(Arc::make_mut(&mut d.wb)));
+        let (wb, calc) = (&mut d.wb, &mut d.calc);
+        calc.recalc_all(Arc::make_mut(wb));
+    }
+    let two = |s: &Session, c: &str| {
+        let wb = &s.active().unwrap().wb;
+        wb.sheets[wb.sheet_index("Two").unwrap()].value(CellRef::parse(c).unwrap())
+    };
+    assert_eq!(two(&partial, "A1"), Value::Number(10.0), "another sheet reads the import");
+    assert_eq!(two(&partial, "A2"), Value::Number(16.0), "a chain across sheets");
+    assert_eq!(two(&partial, "B1"), Value::Number(12.0), "a defined name");
+    assert_eq!(two(&partial, "C1"), Value::Number(105.0), "INDIRECT");
+    for c in ["A1", "A2", "B1", "C1", "D1"] {
+        assert_eq!(two(&partial, c), two(&full, c), "Two!{c} as a full recalculation gives it");
+    }
+    assert_eq!(fingerprint(&wb(&partial)), fingerprint(&wb(&full)));
+}
+
 /// A section from an edited copy may hold anything: bad keys, oversized snapshots and more
 /// than 50 imports are left out, the rest comes back.
 #[test]

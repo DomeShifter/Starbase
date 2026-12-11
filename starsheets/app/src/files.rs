@@ -256,20 +256,14 @@ impl Files {
             .filter(|l| app.session.active().is_some_and(|d| d.uid == l.doc) && l.saved > 0)
             .map(|l| ago(l.saved))
             .unwrap_or_default();
-        use crate::shell::{SaveState, SaveStatus};
-        let status = if let Some(l) = live {
-            Some(l.status)
-        } else if let Some(e) = &self.error {
-            Some(SaveStatus::new(SaveState::Problem, format!("Not saved: {e}")))
-        } else if unsaved {
-            Some(SaveStatus::new(SaveState::Saving, "Saving…"))
-        } else if self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)) {
-            Some(SaveStatus::new(SaveState::Saved, "Saved"))
-        } else if !self.status.is_empty() {
-            // "Opening…": nothing is wrong yet.
-            Some(SaveStatus::new(SaveState::Saving, self.status.clone()))
-        } else {
-            None
+        let status = match live {
+            Some(l) => Some(l.status),
+            None => crate::shell::file_status(
+                !self.status.is_empty(),
+                self.error.as_deref(),
+                unsaved,
+                self.link.as_ref().is_some_and(|l| app.session.active().is_some_and(|d| d.uid == l.doc)),
+            ),
         };
         let tip = self.status_tip(app, unsaved);
         crate::shell::set_save_status(ctx, status);

@@ -1283,6 +1283,25 @@ impl SaveStatus {
 /// The egui memory key holding a [`SaveStatus`].
 pub const SAVE_STATUS: &str = "starsheets_save_status";
 
+/// The save symbol's status for a file this tab saves by itself (no live link, files.rs): an
+/// error, a file being opened (`opening`), changes on their way (`unsaved`), or saved to the
+/// server (`linked`).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "files.rs is web-only; tests call it"))]
+pub fn file_status(opening: bool, error: Option<&str>, unsaved: bool, linked: bool) -> Option<SaveStatus> {
+    if let Some(e) = error {
+        Some(SaveStatus::new(SaveState::Problem, format!("Not saved: {e}")))
+    } else if unsaved {
+        Some(SaveStatus::new(SaveState::Saving, "Saving…"))
+    } else if linked {
+        Some(SaveStatus::new(SaveState::Saved, "Saved"))
+    } else if opening {
+        // "Opening…": nothing is wrong yet.
+        Some(SaveStatus::new(SaveState::Saving, "Opening…"))
+    } else {
+        None
+    }
+}
+
 /// Sets the save symbol's status; `None` leaves it to the workbook's own changed flag.
 pub fn set_save_status(ctx: &egui::Context, status: Option<SaveStatus>) {
     let id = egui::Id::unique(SAVE_STATUS);
@@ -2209,6 +2228,28 @@ mod tests {
         h.run_steps(3);
         assert!(h.query_by_label(BAND).is_none(), "the band goes");
         assert!(set(&mut h), "editing is back");
+    }
+
+    /// A slow sheet showed "Saving…" for its whole 6 s open, though opening writes nothing: the
+    /// header says "Opening…" while a file is read (files.rs passes `opening` and, as the tab is
+    /// busy, `unsaved`), and never "Saving".
+    #[test]
+    fn opening_a_file_never_says_saving() {
+        use egui_kittest::kittest::Queryable;
+        use gridcraft_engine::Session;
+        use gridcraft_ui_egui::Services;
+        let app = SheetApp::new(Session::new(), Services::default());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1280.0, 600.0)).allow_missing_glyphs().build_ui_state(
+            |ui, (app, shell): &mut (SheetApp, Shell)| {
+                // What files.rs sets each frame while the file is on its way and being read.
+                set_save_status(ui.ctx(), file_status(true, None, true, false));
+                shell.ui(app, ui);
+            },
+            (app, Shell { started: true, ..Default::default() }),
+        );
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("Saving").is_none(), "nothing is being saved while the file opens");
+        assert!(h.query_by_label_contains("Opening").is_some(), "the header says the file is opening");
     }
 
     /// Card "One shared app header": the real Sheets frame puts every shared header piece exactly
