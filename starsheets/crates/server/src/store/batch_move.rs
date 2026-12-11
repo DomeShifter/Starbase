@@ -143,9 +143,11 @@ impl Store {
         }
         // Card 303 S2 (I2, M1): only items that LANDED end their sharing (a failed item keeps
         // it), once the ids are saved there.
-        for (from, to) in landed {
-            crate::sharing::after_move_landed(self, &from, &to)?;
+        for (from, to) in &landed {
+            crate::sharing::after_move_landed(self, from, to)?;
         }
+        // Card 303 slice 7b-B: one line per drive per chunk, once everything above landed.
+        crate::drive_activity::note_moves(self, &who, &landed);
         rec["failed"] = Value::Object(failed);
         rec["results"] = Value::Object(results);
         rec["waiting"] = json!(stop.is_some());

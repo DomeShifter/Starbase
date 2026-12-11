@@ -204,6 +204,11 @@ fn in_frame<R>(
     }
 }
 
+thread_local! {
+    /// Test hook: what the waiting Reset Undo would put back (card 142 slice 3b), `null` = none.
+    static RESET_UNDO_STATE: std::cell::RefCell<Json> = const { std::cell::RefCell::new(Json::Null) };
+}
+
 /// The test hook's `account` part of the snapshot: signed in or not, the sign-in page showing,
 /// the account menu open, and where signing in goes on to.
 pub fn test_state(ctx: &egui::Context) -> Json {
@@ -214,6 +219,7 @@ pub fn test_state(ctx: &egui::Context) -> Json {
         .is_some_and(|e| e.style().get_property_value("display").is_ok_and(|v| v != "none" && !v.is_empty()));
     json!({
         "scheme": crate::appearance::test_state(),
+        "reset_undo": RESET_UNDO_STATE.with(|c| c.borrow().clone()),
         "shown": app_shown(),
         "signedIn": me().is_some(),
         "user": me().map(|m| json!({ "username": m.username, "name": m.name })),
@@ -837,6 +843,9 @@ pub struct Account {
     pending: Option<PendingAdd>,
     check_seq: u64,
     path_undo: Option<PathUndo>,
+    /// Card 142 slice 3b: what Undo puts back after "Reset my settings to the defaults" (this
+    /// tab only, while its snackbar shows; review r1 M1/S1).
+    reset_wait: starbase_design::scheme::ResetWait,
     /// Card 116: `GET api/server-folders` (owner), the folder to give again on Undo, notes for me.
     server_folders: Option<Json>,
     /// Card 118: the calls Undo makes (give a removed folder back to each person), the calls
@@ -1039,6 +1048,10 @@ thread_local! {
 struct SettingsDraft {
     /// The colour scheme before the first pick (the pick shows at once as a preview).
     scheme: Option<starbase_design::scheme::Scheme>,
+    /// "Only on this computer" before the first change (card 142 slice 3b).
+    only_here: Option<bool>,
+    /// What Save sends to the account: only a scheme picked while the switch is off (review r1 S2).
+    scheme_send: starbase_design::scheme::SchemeDraft,
     /// Sign-up switch and code before the first change.
     signup: Option<(bool, String)>,
     /// Link previews switch before the first change.
@@ -2022,10 +2035,56 @@ impl Account {
     }
 
     /// The Settings window closed: Save sends every waiting choice, anything else puts them back (card 130).
+    /// "Reset my settings to the defaults" (card 142 slice 3b): at once, no confirm; Undo for 8 s.
+    /// It replaces any colour scheme preview waiting for Save.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
+    fn reset_settings(&mut self, ctx: &egui::Context) {
+        // A second click while Undo waits (a double-click) changes nothing: the first record stays.
+        match self.reset_wait.reset(now_ms() as u64, starbase_design::scheme::reset_all) {
+            Ok(false) => {}
+            Ok(true) => {
+                let Some(u) = self.reset_wait.waiting() else { return };
+                self.draft.scheme = None;
+                self.draft.only_here = None;
+                self.draft.scheme_send = Default::default();
+                theme::set_scheme(starbase_design::scheme::Scheme::System);
+                RESET_UNDO_STATE.with(|c| {
+                    *c.borrow_mut() = json!({"names": u.before.keys().collect::<Vec<_>>(), "only_here": u.only_here, "here": u.here.word()})
+                });
+                self.error = None;
+                starbase_design::scheme::say_reset(ctx, crate::appearance::RESET_DONE);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Once a frame before the Settings tabs: runs the reset's Undo when its own Undo was clicked
+    /// (even if a screen drawn earlier this frame already took the message down), else ends the
+    /// record once its message is gone or the person signed in changed.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code, reason = "the Settings dialog that calls it is browser-only"))]
+    fn tick_reset(&mut self, ctx: &egui::Context) {
+        let owner = starbase_design::settings_sync::owner();
+        let undo = starbase_design::scheme::reset_frame(&mut self.reset_wait, ctx, now_ms() as u64, owner.as_deref());
+        if self.reset_wait.waiting().is_none() {
+            RESET_UNDO_STATE.with(|c| *c.borrow_mut() = Json::Null);
+        }
+        let Some(u) = undo else { return };
+        match starbase_design::scheme::undo_reset(&u) {
+            Ok(s) => {
+                theme::set_scheme(s);
+                house::snackbar(ctx, "Settings put back.", None);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     fn end_draft(&mut self, ctx: &egui::Context, save: bool) {
         let d = std::mem::take(&mut self.draft);
         SETTINGS_WAITING.with(|w| w.borrow_mut().clear());
         if !save {
+            if let Some(on) = d.only_here {
+                starbase_design::scheme::set_only_here(on);
+            }
             if let Some(s) = d.scheme {
                 theme::set_scheme(s);
             }
@@ -2039,10 +2098,13 @@ impl Account {
             }
             return;
         }
-        if d.scheme.is_some() {
+        // "Only on this computer" on: the choice stays in this browser only (card 142 slice 3b).
+        // Only a scheme picked while the switch is off goes to the account; turning it off only
+        // follows the account (review r1 S2).
+        if let Some(s) = d.scheme_send.to_send() {
             // Saved to the account through the shared settings engine (card 142); this browser
             // already keeps a copy for the next load (and offline).
-            if let Err(e) = starbase_design::scheme::save_to_account(theme::scheme()) {
+            if let Err(e) = starbase_design::scheme::save_to_account(s) {
                 self.error = Some(format!("Your colour scheme is kept on this computer but not saved to your account yet: {e}"));
             }
         }
@@ -2110,6 +2172,7 @@ impl Account {
             return;
         }
         let mut close = false;
+        self.tick_reset(ctx);
         SETTINGS_WAITING.with(|w| *w.borrow_mut() = self.draft.waiting());
         settings_dialog(ctx, &mut close, |ui| {
             if self.settings_tabs(ui) {
@@ -2125,10 +2188,26 @@ impl Account {
             if self.settings_tab == 0 {
                 let area = egui::ScrollArea::vertical().id_salt("settings-appearance").max_height(settings_room(ctx)).auto_shrink([false, true]);
                 let before = theme::scheme();
-                if settings_scroll(ui, area, crate::appearance::ui).inner.is_some() {
-                    // Shown at once as a preview; saved to the account on Save, put back on Cancel.
+                let out = settings_scroll(ui, area, crate::appearance::ui).inner;
+                if out.picked.is_some() || out.here_was.is_some() {
+                    // Shown at once as a preview; saved on Save, put back on Cancel.
                     self.draft.scheme.get_or_insert(before);
                 }
+                if let Some(was) = out.here_was {
+                    self.draft.only_here.get_or_insert(was);
+                    let on = starbase_design::scheme::only_here();
+                    if let Some(s) = self.draft.scheme_send.switched(on, starbase_design::settings_sync::raw("scheme").as_ref()) {
+                        theme::set_scheme(s);
+                    }
+                }
+                if let Some(s) = out.picked {
+                    self.draft.scheme_send.picked(s);
+                }
+                if out.reset {
+                    self.reset_settings(ctx);
+                }
+                // The reset's own Undo is read in tick_reset (its message has its own name).
+                let _ = house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get()));
             } else if self.settings_tab == 2 {
                 self.folders_ui(ui, ctx);
             } else {
@@ -2339,6 +2418,7 @@ impl Account {
         if owner {
             self.storage_picker_ui(ctx);
         }
+        // The reset's message has its own name, so its Undo never fires here (review r1 S1).
         if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
             if let Some(calls) = self.server_undo.take() {
                 self.server_run(ctx, calls, "Folder given back.", None);
@@ -2790,6 +2870,7 @@ impl Account {
             editor["kind"] = json!(e.kind);
             state["editor"] = editor;
         }
+        // The reset's message has its own name, so its Undo never fires here (review r1 S1).
         if house::show_snackbar_in(ctx, SETTINGS_RECT.with(|c| c.get())) {
             self.undo_path(ctx);
         }

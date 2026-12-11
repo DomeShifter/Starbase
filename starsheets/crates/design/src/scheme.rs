@@ -100,8 +100,14 @@ pub fn load() -> Scheme {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let _ = OLD_DARK_KEY;
-        Scheme::System
+        STORED.with(std::cell::Cell::get)
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    /// Off the browser (tests): this computer's stored choice lives here.
+    static STORED: std::cell::Cell<Scheme> = const { std::cell::Cell::new(Scheme::System) };
 }
 
 /// Remembers the choice in this browser.
@@ -111,7 +117,7 @@ pub fn save(scheme: Scheme) {
         let _ = s.set_item(KEY, scheme.word());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let _ = scheme;
+    STORED.with(|c| c.set(scheme));
 }
 
 /// For apps that hold a plain "dark?" flag (Docs, Slides): the flag follows the saved choice and the
@@ -156,14 +162,240 @@ thread_local! {
     static REFRESH: std::cell::RefCell<Option<js_sys::Function>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The account's colour scheme to take now (card 142 slice 3), given the account's `scheme`
-/// setting as the settings engine holds it and the one this page last took. `None` = keep what
-/// this browser has: the account's choice is not known (not signed in, not read yet, the copy was
-/// dropped), it is the default/reset, it does not read, or it was already taken.
+/// The account's colour scheme to take now (card 142 slice 3), given what the settings engine
+/// holds for `scheme` (a reset is `Null`), the one this page last took, and whether this computer
+/// keeps its own ("Only on this computer"). `None` = keep what this browser has: the switch is on,
+/// the account never chose one or is not known yet (not signed in, not read yet, the copy was
+/// dropped), it does not read, or it was already taken. A reset means Match system.
 #[cfg(feature = "settings")]
-pub fn account_choice(account: Option<&serde_json::Value>, taken: Option<Scheme>) -> Option<Scheme> {
-    let s = Scheme::parse(account?.as_str())?;
+pub fn account_choice(account: Option<&serde_json::Value>, taken: Option<Scheme>, only_here: bool) -> Option<Scheme> {
+    if only_here {
+        return None;
+    }
+    let a = account?;
+    let s = if a.is_null() { Scheme::System } else { Scheme::parse(a.as_str())? };
     (taken != Some(s)).then_some(s)
+}
+
+/// This browser's key for "Only on this computer" (`"1"` = on; anything else = off).
+pub const HERE_KEY: &str = "starbase.scheme.here";
+
+thread_local! {
+    /// Off the browser (tests): the switch lives here.
+    static HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this computer keeps its own colour scheme instead of the account's.
+pub fn only_here() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .and_then(|w| w.local_storage().ok().flatten())
+        .and_then(|s| s.get_item(HERE_KEY).ok().flatten())
+        .is_some_and(|v| v == "1");
+    #[cfg(not(target_arch = "wasm32"))]
+    HERE.with(std::cell::Cell::get)
+}
+
+/// Turns "Only on this computer" on or off for this browser. Turned off, the next frame takes
+/// the account's choice again.
+pub fn set_only_here(on: bool) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
+        let _ = if on { s.set_item(HERE_KEY, "1") } else { s.remove_item(HERE_KEY) };
+    }
+    HERE.with(|h| h.set(on));
+    #[cfg(feature = "settings")]
+    if !on {
+        TAKEN.with(|t| t.set(None));
+    }
+}
+
+/// The line under the "Only on this computer" switch (mockup v1, screens 1 and 2). `account` =
+/// the account's choice (`None` = never chosen or reset: Match system).
+pub fn only_here_line(on: bool, here: Scheme, account: Option<Scheme>) -> String {
+    if on {
+        format!("This computer shows {}. Your other computers keep {}.", here.label(), account.unwrap_or_default().label())
+    } else {
+        "Off: this choice is saved to your account and is the same on every computer you sign in to.".to_string()
+    }
+}
+
+/// The account's own choice as the settings engine holds it (`None` = never chosen, reset, or
+/// not known yet).
+#[cfg(feature = "settings")]
+pub fn account_scheme() -> Option<Scheme> {
+    Scheme::parse(crate::settings_sync::get("scheme")?.as_str())
+}
+
+/// What Undo needs after [`reset_all`]: whose reset it was, the account values it cleared, and
+/// this computer's switch and colour scheme before it.
+#[cfg(feature = "settings")]
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResetUndo {
+    pub owner: String,
+    pub before: serde_json::Map<String, serde_json::Value>,
+    pub only_here: bool,
+    pub here: Scheme,
+}
+
+/// "Reset my settings to the defaults" (card 142 slice 3b): every account setting goes back to
+/// its default (saved as dated empty values, so other computers follow), "Only on this computer"
+/// is turned off and this computer shows Match system. `Err` = nothing changed at all.
+#[cfg(feature = "settings")]
+pub fn reset_all() -> Result<ResetUndo, String> {
+    let owner = crate::settings_sync::owner().ok_or("Not signed in yet, so nothing was reset.")?;
+    reset_with(&owner, crate::settings_sync::reset_all)
+}
+
+/// [`reset_all`] with the account part given (`reset` = the settings engine's reset).
+#[cfg(feature = "settings")]
+pub fn reset_with(owner: &str, reset: impl FnOnce() -> Result<serde_json::Map<String, serde_json::Value>, String>) -> Result<ResetUndo, String> {
+    let (only, here) = (only_here(), load());
+    let before = reset()?;
+    set_only_here(false);
+    save(Scheme::System);
+    Ok(ResetUndo { owner: owner.to_string(), before, only_here: only, here })
+}
+
+/// Undo for [`reset_all`]: the account values come back (those not chosen again since), and so
+/// do this computer's switch and colour scheme. Returns the scheme this computer shows now.
+/// `Err` = someone else is signed in now; nothing changed.
+#[cfg(feature = "settings")]
+pub fn undo_reset(u: &ResetUndo) -> Result<Scheme, String> {
+    undo_with(u, crate::settings_sync::undo_reset, || crate::settings_sync::raw("scheme"))
+}
+
+/// [`undo_reset`] with the account parts given (`undo` = the settings engine's undo, `account` =
+/// the account's scheme after it).
+#[cfg(feature = "settings")]
+pub fn undo_with(
+    u: &ResetUndo,
+    undo: impl FnOnce(&str, &serde_json::Map<String, serde_json::Value>) -> Result<Vec<String>, String>,
+    account: impl FnOnce() -> Option<serde_json::Value>,
+) -> Result<Scheme, String> {
+    undo(&u.owner, &u.before)?;
+    if u.only_here {
+        set_only_here(true);
+        save(u.here);
+        return Ok(u.here);
+    }
+    set_only_here(false);
+    let s = account_choice(account().as_ref(), None, false).unwrap_or(u.here);
+    save(s);
+    Ok(s)
+}
+
+/// How long a reset's Undo waits: the snackbar's 8 s.
+pub const RESET_UNDO_MS: u64 = 8_000;
+
+/// The reset Undo waiting in this browser tab (review r1 M1, S1). It lives only in the tab that
+/// reset (other tabs never see it) and ends when its 8 s snackbar ends or is replaced, or when
+/// the person signed in changes (sign-out, someone else signing in).
+#[cfg(feature = "settings")]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResetWait {
+    held: Option<(ResetUndo, u64)>,
+}
+
+#[cfg(feature = "settings")]
+impl ResetWait {
+    /// Call every frame: `owner` = who is signed in now, `snack` = the reset's own snackbar is
+    /// still showing. Ends the record when any of the three no longer holds.
+    pub fn tick(&mut self, now: u64, owner: Option<&str>, snack: bool) {
+        if self.held.as_ref().is_some_and(|(u, until)| !snack || now >= *until || owner != Some(u.owner.as_str())) {
+            self.held = None;
+        }
+    }
+
+    /// The record still waiting (after [`Self::tick`]).
+    pub fn waiting(&self) -> Option<&ResetUndo> {
+        self.held.as_ref().map(|(u, _)| u)
+    }
+
+    /// Reset clicked: while an Undo is waiting a second reset does nothing at all (`Ok(false)`;
+    /// the first record, the one Undo needs, is kept). Else `run` resets and its record waits
+    /// [`RESET_UNDO_MS`] (`Ok(true)`: show the snackbar).
+    pub fn reset(&mut self, now: u64, run: impl FnOnce() -> Result<ResetUndo, String>) -> Result<bool, String> {
+        if self.held.is_some() {
+            return Ok(false);
+        }
+        self.held = Some((run()?, now + RESET_UNDO_MS));
+        Ok(true)
+    }
+
+    /// The snackbar's Undo was clicked: the record, if it is still waiting for `owner` and the
+    /// snackbar clicked is the reset's own (`snack`). It is used once.
+    pub fn take(&mut self, now: u64, owner: Option<&str>, snack: bool) -> Option<ResetUndo> {
+        self.tick(now, owner, snack);
+        self.held.take().map(|(u, _)| u)
+    }
+}
+
+/// The reset snackbar's own name on the shared message bar: its Undo fires only for the reset,
+/// and no other snackbar's Undo (Folders, Photos) reaches it (review r1 S1).
+#[cfg(all(feature = "settings", feature = "egui"))]
+pub const RESET_BAR: &str = "settings-reset";
+
+/// Shows the reset's message with its Undo (see [`RESET_BAR`]).
+#[cfg(all(feature = "settings", feature = "egui"))]
+pub fn say_reset(ctx: &egui::Context, text: &str) {
+    crate::ui::message_bar::say(ctx, RESET_BAR, text, Some("Undo"));
+}
+
+/// Once a frame, before the Settings tabs: the record to undo now when the reset's Undo was
+/// clicked (inside 8 s, same person); else it ends the record once its message is gone. Another
+/// screen may draw the bar earlier in the frame (Drive's share dialog does), which takes the
+/// message down as Undo is clicked, so the click is read before "is the message still showing".
+#[cfg(all(feature = "settings", feature = "egui"))]
+pub fn reset_frame(wait: &mut ResetWait, ctx: &egui::Context, now: u64, owner: Option<&str>) -> Option<ResetUndo> {
+    if crate::ui::message_bar::take_action(ctx, RESET_BAR) {
+        return wait.take(now, owner, true);
+    }
+    let showing = crate::ui::message_bar::current(ctx).is_some_and(|m| m.owner == RESET_BAR);
+    wait.tick(now, owner, showing);
+    None
+}
+
+/// What turning "Only on this computer" off shows (review r1 S2, James: off = this computer
+/// follows the account again): the account's choice (`account` = its raw value), Match system
+/// when it never chose or was reset. This computer's own scheme is never sent.
+#[cfg(feature = "settings")]
+pub fn off_scheme(account: Option<&serde_json::Value>) -> Scheme {
+    account_choice(account, None, false).unwrap_or(Scheme::System)
+}
+
+/// The colour scheme part of the Settings window's draft (review r1 S2): only a scheme picked
+/// while "Only on this computer" is off is for the account.
+#[cfg(feature = "settings")]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SchemeDraft {
+    for_account: Option<Scheme>,
+}
+
+#[cfg(feature = "settings")]
+impl SchemeDraft {
+    /// A scheme was picked (after the switch, if both moved this frame).
+    pub fn picked(&mut self, s: Scheme) {
+        self.for_account = (!only_here()).then_some(s);
+    }
+
+    /// The switch moved to `on`. Off: this computer follows the account again; the scheme to
+    /// show now is returned (kept in this browser), and nothing of this computer's is sent.
+    pub fn switched(&mut self, on: bool, account: Option<&serde_json::Value>) -> Option<Scheme> {
+        self.for_account = None;
+        if on {
+            return None;
+        }
+        let s = off_scheme(account);
+        TAKEN.with(|t| t.set(Some(s)));
+        save(s);
+        Some(s)
+    }
+
+    /// What Save sends to the account (`None` = nothing).
+    pub fn to_send(&self) -> Option<Scheme> {
+        self.for_account.filter(|_| !only_here())
+    }
 }
 
 #[cfg(feature = "settings")]
@@ -178,7 +410,7 @@ thread_local! {
 /// value into its own cache.
 #[cfg(feature = "settings")]
 pub fn follow_account() -> Option<Scheme> {
-    let s = account_choice(crate::settings_sync::get("scheme").as_ref(), TAKEN.with(std::cell::Cell::get))?;
+    let s = account_choice(crate::settings_sync::raw("scheme").as_ref(), TAKEN.with(std::cell::Cell::get), only_here())?;
     TAKEN.with(|t| t.set(Some(s)));
     if load() != s {
         save(s);
@@ -296,15 +528,38 @@ mod tests {
     #[test]
     fn the_account_choice_is_taken_once_and_only_when_it_reads() {
         use serde_json::json;
-        // Not known yet / dropped copy / reset to default / junk: keep this browser's choice.
-        assert_eq!(account_choice(None, None), None);
-        assert_eq!(account_choice(Some(&json!(null)), Some(Scheme::Dark)), None);
-        assert_eq!(account_choice(Some(&json!("purple")), None), None);
-        assert_eq!(account_choice(Some(&json!(3)), None), None);
+        // Never chosen / not known yet / dropped copy / junk: keep this browser's choice.
+        assert_eq!(account_choice(None, None, false), None);
+        assert_eq!(account_choice(Some(&json!("purple")), None, false), None);
+        assert_eq!(account_choice(Some(&json!(3)), None, false), None);
         // A choice made on another computer is taken; the same one again is not re-applied.
-        assert_eq!(account_choice(Some(&json!("dark")), None), Some(Scheme::Dark));
-        assert_eq!(account_choice(Some(&json!("dark")), Some(Scheme::Dark)), None);
-        assert_eq!(account_choice(Some(&json!("system")), Some(Scheme::Dark)), Some(Scheme::System));
+        assert_eq!(account_choice(Some(&json!("dark")), None, false), Some(Scheme::Dark));
+        assert_eq!(account_choice(Some(&json!("dark")), Some(Scheme::Dark), false), None);
+        assert_eq!(account_choice(Some(&json!("system")), Some(Scheme::Dark), false), Some(Scheme::System));
+        // A reset on another computer (a dated empty value) means Match system here too (slice 3b).
+        assert_eq!(account_choice(Some(&json!(null)), Some(Scheme::Dark), false), Some(Scheme::System));
+    }
+
+    #[cfg(feature = "settings")]
+    #[test]
+    fn only_on_this_computer_keeps_this_computers_choice() {
+        use serde_json::json;
+        assert_eq!(account_choice(Some(&json!("dark")), None, true), None);
+        assert_eq!(account_choice(Some(&json!(null)), Some(Scheme::Light), true), None);
+        set_only_here(true);
+        assert!(only_here());
+        set_only_here(false);
+        assert!(!only_here());
+    }
+
+    #[test]
+    fn the_line_under_the_switch_says_what_other_computers_keep() {
+        assert_eq!(
+            only_here_line(false, Scheme::Dark, Some(Scheme::Dark)),
+            "Off: this choice is saved to your account and is the same on every computer you sign in to."
+        );
+        assert_eq!(only_here_line(true, Scheme::Light, Some(Scheme::Dark)), "This computer shows Light. Your other computers keep Dark.");
+        assert_eq!(only_here_line(true, Scheme::Dark, None), "This computer shows Dark. Your other computers keep Match system.");
     }
 
     #[test]
@@ -328,5 +583,119 @@ mod tests {
     fn right_now_names_the_computer_and_the_result() {
         assert_eq!(Scheme::System.right_now(false).0, "Your computer is set to light, so Starbase is light.");
         assert!(Scheme::Dark.right_now(false).0.contains("dark"));
+    }
+
+    /// Review r1 M1: a second Reset (a double-click) while Undo waits keeps the first record, so
+    /// Undo puts back Dark, compact and the switch from before the FIRST reset.
+    #[cfg(feature = "settings")]
+    #[test]
+    fn a_second_reset_keeps_the_first_undo() {
+        use crate::settings_sync::Local;
+        let mut l = Local::new("ada");
+        l.fetched(&serde_json::json!({"scheme": {"v": "dark", "t": 10}, "compact": {"v": true, "t": 11}})).unwrap();
+        set_only_here(true);
+        save(Scheme::Light);
+        let mut w = ResetWait::default();
+        let l = std::cell::RefCell::new(l);
+        assert_eq!(w.reset(1_000, || reset_with("ada", || l.borrow_mut().reset(20))), Ok(true));
+        w.tick(1_200, Some("ada"), true);
+        let mut ran = false;
+        assert_eq!(
+            w.reset(1_300, || {
+                ran = true;
+                reset_with("ada", || l.borrow_mut().reset(21))
+            }),
+            Ok(false)
+        );
+        assert!(!ran, "the second click resets nothing again");
+        let u = w.take(2_000, Some("ada"), true).expect("the first reset's Undo is still waiting");
+        assert!(u.only_here && u.here == Scheme::Light, "the record is the first reset's: {u:?}");
+        let shown = undo_with(&u, |o, b| l.borrow_mut().undo_reset(o, b, 30), || l.borrow().raw("scheme")).unwrap();
+        assert_eq!(l.borrow().get("scheme"), Some(serde_json::json!("dark")));
+        assert_eq!(l.borrow().get("compact"), Some(serde_json::json!(true)));
+        assert!(only_here() && shown == Scheme::Light && load() == Scheme::Light, "the switch and this computer's scheme come back");
+        set_only_here(false);
+    }
+
+    /// Review r1 S1: the Undo record ends with its 8 s snackbar (or when another one replaces
+    /// it) and on sign-out or someone else signing in; another snackbar's Undo never reaches it.
+    #[cfg(feature = "settings")]
+    #[test]
+    fn a_reset_undo_ends_with_its_snackbar_and_its_person() {
+        let rec = || Ok(ResetUndo { owner: "ada".into(), before: serde_json::Map::new(), only_here: false, here: Scheme::Dark });
+        let mut w = ResetWait::default();
+        w.reset(0, rec).unwrap();
+        assert!(w.take(500, Some("ada"), false).is_none(), "another snackbar's Undo ignores the reset");
+        w.reset(0, rec).unwrap();
+        assert!(w.take(RESET_UNDO_MS, Some("ada"), true).is_none(), "8 s later the Undo is gone");
+        w.reset(0, rec).unwrap();
+        w.tick(100, None, true);
+        assert!(w.waiting().is_none(), "sign-out ends it");
+        w.reset(0, rec).unwrap();
+        assert!(w.take(100, Some("bob"), true).is_none(), "someone else signed in: no Undo");
+        w.reset(0, rec).unwrap();
+        assert!(w.take(RESET_UNDO_MS - 1, Some("ada"), true).is_some(), "inside 8 s the reset's own Undo works");
+    }
+
+    /// Browser run k142s3d: in Drive the share dialog draws the message bar BEFORE Settings, so
+    /// clicking Undo had already taken the message down when Settings asked "is the reset's
+    /// message still showing?", the record ended, and Undo did nothing. Same frame order here.
+    #[cfg(all(feature = "settings", feature = "egui"))]
+    #[test]
+    fn the_reset_undo_works_when_the_bar_is_drawn_first_elsewhere() {
+        use egui_kittest::kittest::Queryable;
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let rec = ResetUndo { owner: "ada".into(), before: serde_json::Map::new(), only_here: true, here: Scheme::Light };
+        let wait = Rc::new(RefCell::new(ResetWait::default()));
+        let got = Rc::new(RefCell::new(None::<ResetUndo>));
+        let (w, g) = (wait.clone(), got.clone());
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(900.0, 600.0)).build_ui(move |ui| {
+            let ctx = ui.ctx().clone();
+            ui.label("Drive");
+            // Drive: share.ui draws the bar first, then the Settings window runs.
+            crate::ui::message_bar::show(&ctx, &crate::ui::Look::LIGHT);
+            if let Some(u) = reset_frame(&mut w.borrow_mut(), &ctx, 1_000, Some("ada")) {
+                *g.borrow_mut() = Some(u);
+            }
+        });
+        wait.borrow_mut().reset(0, || Ok(rec.clone())).unwrap();
+        say_reset(&h.ctx, "Settings reset to the defaults.");
+        h.run();
+        assert!(wait.borrow().waiting().is_some(), "the record waits while its message shows");
+        h.get_by_label("Undo").click();
+        h.run();
+        assert_eq!(got.borrow().as_ref().map(|u| u.here), Some(Scheme::Light), "the reset's Undo reaches its record");
+        // Another snackbar's Undo (Folders) never reaches the reset's record.
+        wait.borrow_mut().reset(0, || Ok(rec.clone())).unwrap();
+        *got.borrow_mut() = None;
+        crate::ui::message_bar::say(&h.ctx, "snackbar", "Folder removed.", Some("Undo"));
+        h.run();
+        assert!(wait.borrow().waiting().is_none(), "another message replaced the reset's: its Undo ended");
+        h.get_by_label("Undo").click();
+        h.run();
+        assert!(got.borrow().is_none(), "Folders' Undo does not undo the reset");
+    }
+
+    /// Review r1 S2 (James: off = this computer follows the account again): turning the switch
+    /// off shows the account's scheme and Save sends nothing of this computer's.
+    #[cfg(feature = "settings")]
+    #[test]
+    fn turning_only_here_off_follows_the_account_and_sends_nothing() {
+        set_only_here(true);
+        save(Scheme::Dark);
+        let mut d = SchemeDraft::default();
+        d.picked(Scheme::Dark);
+        set_only_here(false);
+        assert_eq!(d.switched(false, Some(&serde_json::json!("light"))), Some(Scheme::Light));
+        assert_eq!(load(), Scheme::Light, "this computer now shows the account's choice");
+        assert_eq!(d.to_send(), None, "this computer's Dark is never sent");
+        let mut d = SchemeDraft::default();
+        set_only_here(true);
+        set_only_here(false);
+        assert_eq!(d.switched(false, None), Some(Scheme::System), "an account that never chose is Match system");
+        assert_eq!(d.to_send(), None);
+        d.picked(Scheme::Dark);
+        assert_eq!(d.to_send(), Some(Scheme::Dark), "a pick made while off is the account's");
     }
 }

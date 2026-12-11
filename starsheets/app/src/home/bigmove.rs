@@ -180,7 +180,7 @@ impl Home {
                 let (text, retry) = starbase_design::ui::big_move_failure(s.kind, &s.name, &s.to, &job.message, job.bytes);
                 let until = starbase_design::ui::Message::new(now, "big-move", &text, retry.then_some("Try again")).until;
                 self.big_message = Some((
-                    starbase_design::ui::Message { text, action: retry.then(|| "Try again".to_string()), owner: "drive".into(), until },
+                    starbase_design::ui::Message { second: None, text, action: retry.then(|| "Try again".to_string()), owner: "drive".into(), until },
                     s.clone(),
                 ));
                 job.phase = "gone".into();

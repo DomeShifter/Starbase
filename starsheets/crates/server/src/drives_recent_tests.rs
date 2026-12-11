@@ -125,6 +125,41 @@ async fn an_added_member_is_told_and_the_notice_goes_with_them() {
     assert!(!leaks(&after, &id), "a removed member's notice names nothing: {}", after.json);
 }
 
+async fn dismiss(app: &Shared, ip: &str, who: &str, drive: &str) -> u16 {
+    let body = serde_json::to_vec(&json!({"drive": drive})).unwrap();
+    send(app, ip, "DELETE", "/api/drives/notices", who, &[], body).await.status
+}
+
+fn told_drives(g: &Got) -> Vec<String> {
+    g.json["notices"].as_array().unwrap().iter().filter_map(|n| n["drive"].as_str().map(str::to_string)).collect()
+}
+
+// S7b review: Dismiss clears the one notice that was shown, by its drive id.
+#[tokio::test]
+async fn dismiss_clears_that_one_notice_on_the_server() {
+    let (app, ip, ann, _bob, dan, id, _fid) = team().await;
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "editor"], ["dan", "viewer"]])).await;
+    assert_eq!(told_drives(&get(&app, &ip, "/api/drives", &dan).await), vec![id.clone()]);
+    assert_eq!(dismiss(&app, &ip, &dan, &id).await, 200);
+    assert!(told_drives(&get(&app, &ip, "/api/drives", &dan).await).is_empty(), "cleared");
+}
+
+// S7b review: a second notice survives the first one's Open/Dismiss and is shown next.
+#[tokio::test]
+async fn a_second_notice_survives_the_first_ones_dismiss() {
+    let (app, ip, ann, _bob, dan, id, _fid) = team().await;
+    let two = create(&app, &ip, &ann, "ZZTWO").await;
+    set(&app, &ip, &id, &ann, json!([["ann", "manager"], ["bob", "editor"], ["dan", "viewer"]])).await;
+    set(&app, &ip, &two, &ann, json!([["ann", "manager"], ["dan", "viewer"]])).await;
+    let mut before = told_drives(&get(&app, &ip, "/api/drives", &dan).await);
+    before.sort();
+    let mut both = vec![id.clone(), two.clone()];
+    both.sort();
+    assert_eq!(before, both);
+    assert_eq!(dismiss(&app, &ip, &dan, &id).await, 200);
+    assert_eq!(told_drives(&get(&app, &ip, "/api/drives", &dan).await), vec![two.clone()], "the other one is still waiting");
+}
+
 // S6 review: the preview asks about a bounded number of paths.
 #[tokio::test]
 async fn a_preview_of_too_many_paths_is_refused() {

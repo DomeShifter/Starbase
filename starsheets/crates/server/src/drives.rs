@@ -40,7 +40,7 @@ pub fn is_drive_space(space: &str) -> bool {
 }
 
 /// A drive id as this server makes them: lowercase hex, 6 to 32 characters.
-fn id_ok(id: &str) -> bool {
+pub(crate) fn id_ok(id: &str) -> bool {
     (6..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
@@ -81,6 +81,12 @@ pub(crate) fn retire_name(store: &Store, username: &str) -> io::Result<()> {
     all.insert(username.to_string(), at);
     let map: Map<String, Value> = all.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
     store.save_json(&retired_path(store), &Value::Object(map))?;
+    // Slice 7b-B: each drive they were in says they left (account removed), after the retirement saved.
+    for (id, rec) in all_records(store) {
+        if members(&rec, &before, "").iter().any(|(u, _, _)| u == username) {
+            crate::drive_activity::note_at(store, &id, at, json!({ "by": username, "kind": "left", "reason": "account" }));
+        }
+    }
     let owner = crate::sharing::server_owner(store);
     if owner.is_empty() || owner == username {
         return Ok(());
@@ -127,9 +133,13 @@ fn notices(store: &Store, me: &str) -> Value {
     Value::Array(list)
 }
 
-fn clear_notices(store: &Store, me: &str) -> io::Result<()> {
+/// Clears ONLY the "added" notice for `drive` (the one the app showed). Every other notice, and
+/// any kind the app does not show yet, stays until it is shown.
+fn clear_notice(store: &Store, me: &str, drive: &str) -> io::Result<()> {
     crate::spaces::try_update_prefs(store, me, |prefs| {
-        prefs.remove(NOTICES);
+        if let Some(a) = prefs.get_mut(NOTICES).and_then(Value::as_array_mut) {
+            a.retain(|n| !(n["kind"] == "added" && n["drive"] == drive));
+        }
         Ok(())
     })
 }
@@ -346,9 +356,10 @@ pub(crate) fn route(store: &Store, me: &str, m: &str, p: &[String], q: &HashMap<
         ("GET", 3) if p[2] == "move-preview" => move_preview(store, me, &p[1], q, &retired),
         ("PUT", 3) if p[2] == "members" => set_members(store, me, &p[1], &b, &retired),
         ("POST", 3) if p[2] == "leave" => leave(store, me, &p[1], &b, &retired),
-        ("DELETE", 2) if p[1] == "notices" => match clear_notices(store, me) {
-            Ok(()) => send_json(&json!({ "ok": true }), 200),
-            Err(e) => error(500, &e.to_string()),
+        ("DELETE", 2) if p[1] == "notices" => match b["drive"].as_str().filter(|d| !d.is_empty()).map(|d| clear_notice(store, me, d)) {
+            None => error(400, "Say which notice to clear."),
+            Some(Ok(())) => send_json(&json!({ "ok": true }), 200),
+            Some(Err(e)) => error(500, &e.to_string()),
         },
         ("DELETE", 2) => delete_drive(store, me, &p[1], &b, &retired),
         _ => not_available(),
@@ -400,6 +411,7 @@ fn create(store: &Store, me: &str, b: &Value, retired: &HashMap<String, i64>) ->
         let _ = fs::remove_dir(&dir);
         return error(500, "The shared drive couldn't be made. Please try again.");
     }
+    crate::drive_activity::note_at(store, &id, since, json!({ "by": me, "kind": "created" }));
     send_json(&detail(store, &id, &rec, Role::Manager, retired), 200)
 }
 
@@ -421,7 +433,8 @@ fn set_members(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<S
         return error(400, "A shared drive can have up to 200 members.");
     }
     let accounts: std::collections::HashSet<String> = auth::users(store).into_iter().map(|u| u.username).collect();
-    let old: HashMap<String, i64> = members(&rec, retired, &owner).into_iter().map(|(u, _, s)| (u, s)).collect();
+    let was: Vec<(String, Role, i64)> = members(&rec, retired, &owner);
+    let old: HashMap<String, i64> = was.iter().map(|(u, _, s)| (u.clone(), *s)).collect();
     let now = now_ms();
     let mut list: Vec<(String, Role, i64)> = Vec::new();
     for m in asked {
@@ -445,6 +458,19 @@ fn set_members(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<S
     if let Err(e) = store.save_json(&record_path(store, id), &rec) {
         eprintln!("shared drive: can't write the record for {id}: {e}");
         return error(500, "The members couldn't be saved. Please try again.");
+    }
+    // Slice 7b-B: one line per person changed, a newcomer's at their own `since`.
+    for (u, role, since) in &list {
+        match was.iter().find(|(x, _, _)| x == u) {
+            None => crate::drive_activity::note_at(store, id, *since, json!({ "by": me, "kind": "added", "who": u, "role": role.name() })),
+            Some((_, r, _)) if r != role => {
+                crate::drive_activity::note_at(store, id, now, json!({ "by": me, "kind": "role", "who": u, "role": role.name() }))
+            }
+            Some(_) => {}
+        }
+    }
+    for (u, _, _) in was.iter().filter(|(u, _, _)| !list.iter().any(|(x, _, _)| x == u)) {
+        crate::drive_activity::note_at(store, id, now, json!({ "by": me, "kind": "removed", "who": u }));
     }
     // "You were added" (spec: notices): told only after the record is saved; a notice that can't
     // be written is logged and skipped, it never changes who is in the drive.
@@ -554,6 +580,7 @@ fn leave(store: &Store, me: &str, id: &str, b: &Value, retired: &HashMap<String,
         return error(500, "You couldn't be taken out of the drive. Please try again.");
     }
     crate::sharing::bump_access_gen(&store.root);
+    crate::drive_activity::note_at(store, id, now_ms(), json!({ "by": me, "kind": "left" }));
     send_json(&json!({ "ok": true, "left": true }), 200)
 }
 
@@ -616,11 +643,15 @@ fn tombstones(store: &Store) -> Vec<(String, i64, PathBuf)> {
 /// Finishes deletes a crash cut short: the Bin records of a deleted drive go. Caller holds the
 /// store lock (startup runs before serving).
 pub(crate) fn finish_deletes(store: &Store) -> usize {
-    let gone: Vec<String> = tombstones(store)
-        .into_iter()
-        .filter(|(id, _, _)| fs::symlink_metadata(store.full(&format!("+{id}"))).is_err())
-        .map(|(id, _, _)| format!("+{id}/"))
-        .collect();
+    let stones = tombstones(store);
+    let gone_ids: Vec<String> =
+        stones.iter().filter(|(id, _, _)| fs::symlink_metadata(store.full(&format!("+{id}"))).is_err()).map(|(id, _, _)| id.clone()).collect();
+    // Slice 7b-B: a deleted drive's Activity goes with it; a feed with no drive and no tombstone too.
+    for id in &gone_ids {
+        crate::drive_activity::remove(store, id);
+    }
+    crate::drive_activity::purge_orphans(store, &|id| stones.iter().any(|(t, _, _)| t == id));
+    let gone: Vec<String> = gone_ids.iter().map(|id| format!("+{id}/")).collect();
     if gone.is_empty() {
         return 0;
     }

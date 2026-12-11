@@ -151,6 +151,23 @@ impl Home {
         self.drive_info(id).map_or_else(|| "a shared drive".to_string(), |d| d.name.clone())
     }
 
+    /// Search, Recent and Starred rows: the grey "in <drive>" line (with the drive icon) for a file
+    /// inside a shared drive. Decided by the folder's "+<id>" path alone, like `item_drive_id`.
+    pub(super) fn drive_row_line(&self, f: &FileRow) -> Option<String> {
+        let listing = !self.search.trim().is_empty() || matches!(self.view, Some(View::Recent | View::Starred));
+        let id = drive_id_of(&f.folder).filter(|_| listing)?;
+        Some(format!("in {}", self.drive_name_or_generic(id)))
+    }
+
+    /// "Show in <drive>" on a drive file's menu in Search, Recent and Starred: (drive id, the
+    /// folder holding the file). Same listing rule as `drive_row_line`.
+    pub(super) fn show_in_drive_target(&self, item: &Item) -> Option<(String, String)> {
+        let Item::File(id) = item else { return None };
+        let f = self.file(id)?;
+        self.drive_row_line(f)?;
+        Some((drive_id_of(&f.folder)?.to_string(), f.folder.clone()))
+    }
+
     /// Why moving these items out of their drive is greyed (None: allowed or not in a drive).
     pub(super) fn move_out_reason(&self, items: &[Item]) -> Option<&'static str> {
         items.iter().any(|i| self.item_in_drive_without_manager(i)).then_some(MOVE_OUT_MANAGER_ONLY)
@@ -198,12 +215,10 @@ impl Home {
         self.drive_move_seq += 1;
         let seq = self.drive_move_seq;
         call_any(&self.store, &self.inbox, ctx, Method::Get, format!("api/drives/{drive}"), None, move |r| {
-            Reply::DriveMoveMembers(seq, r.ok().and_then(|b| serde_json::from_slice(&b).ok()))
+            Reply::DriveMoveMembers(seq, server_answer(r))
         });
         let url = format!("api/drives/{drive}/move-preview?from={}", enc(&froms.join("\n")));
-        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| {
-            Reply::DriveMoveShare(seq, 0, r.ok().and_then(|b| serde_json::from_slice(&b).ok()))
-        });
+        call_any(&self.store, &self.inbox, ctx, Method::Get, url, None, move |r| Reply::DriveMoveShare(seq, 0, server_answer(r)));
         self.drive_move =
             Some(DriveMove { seq, items: outside, all, to: to.to_string(), drive, members: None, froms, preview: None, out: None, undo });
     }
@@ -269,12 +284,17 @@ impl Home {
         }
     }
 
-    /// A sharing or members answer. `None` = the server could not tell: the move is dropped.
-    pub(super) fn drive_move_answer(&mut self, seq: u64, what: Result<(Option<usize>, Json), ()>) {
+    /// A sharing or members answer. `Err` = the server could not tell: the move is dropped, with
+    /// the server's own words when it refused on purpose (too many items, a busy drive).
+    pub(super) fn drive_move_answer(&mut self, seq: u64, what: Result<(Option<usize>, Json), Option<String>>) {
         let Some(dm) = self.drive_move.as_mut().filter(|d| d.seq == seq) else { return };
         let undoing = dm.undo.is_some();
         match what {
-            Err(()) => {
+            Err(Some(said)) => {
+                self.drive_move = None;
+                self.error = Some(said);
+            }
+            Err(None) => {
                 self.drive_move = None;
                 self.error = Some(if undoing {
                     "Couldn't check who has access, so Undo did nothing: the files stay where they are. Try Undo again.".into()
@@ -343,5 +363,15 @@ impl Home {
             "waiting": self.drive_move.is_some(),
             "asked": self.drive_move_ask().map(|a| serde_json::json!({ "title": a.title, "loses": a.loses.as_ref().map(|l| l.0.clone()), "loses_line": a.loses.map(|l| l.1), "gains": a.gains.0 })),
         })
+    }
+}
+
+/// A members or preview reply: its JSON, or why not. The server's own words come through for a
+/// refusal it means (400: too many items; 409: busy or changed), never for a failure (None).
+pub(super) fn server_answer(r: Result<Vec<u8>, (u16, String)>) -> Result<Json, Option<String>> {
+    match r {
+        Ok(b) => serde_json::from_slice(&b).map_err(|_| None),
+        Err((400 | 409, said)) if !said.trim().is_empty() => Err(Some(said)),
+        Err(_) => Err(None),
     }
 }

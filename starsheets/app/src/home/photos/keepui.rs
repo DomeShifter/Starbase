@@ -309,7 +309,13 @@ impl PhotoMode {
     /// The shared message bar after Keep: "Kept 1 copy, moved 2 to the bin. Added … · Undo".
     pub(super) fn kept_note(&mut self, ctx: &egui::Context, store: &Backend) {
         let Some((text, undo, until)) = self.dups.look.kept.clone() else { return };
-        let mut msg = Some(starbase_design::ui::Message { text, action: undo.as_ref().map(|_| "Undo".into()), owner: "photos-keep".into(), until });
+        let mut msg = Some(starbase_design::ui::Message {
+            second: None,
+            text,
+            action: undo.as_ref().map(|_| "Undo".into()),
+            owner: "photos-keep".into(),
+            until,
+        });
         let out = starbase_design::ui::message_bar(ctx, theme::look(), &mut msg);
         house::name_message_targets(ctx, &out);
         if out.action_clicked {
