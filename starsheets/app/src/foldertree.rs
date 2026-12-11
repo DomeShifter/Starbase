@@ -920,6 +920,18 @@ fn rows_ui(ui: &mut Ui, p: &str, tree: &mut Tree, find: egui::Id) -> Option<Even
             }
         }
     }
+    // A press anywhere else (a photo's tile, a file, the viewer over the page) moves the keys on:
+    // the tree lets go of its focus row. It kept it for good after one click on a folder, and took
+    // Left/Right, Home/End and Enter every frame from what was clicked later (card 327: the photo
+    // viewer's arrows did nothing after a folder had been clicked in the side menu).
+    // The layer under the press: panels (no Area) are the background layer.
+    let area = ui.min_rect().intersect(ui.clip_rect());
+    let pressed_at = ui.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None });
+    if let Some(at) = pressed_at
+        && (!area.contains(at) || ui.ctx().layer_id_at(at).unwrap_or_else(egui::LayerId::background) != ui.layer_id())
+    {
+        tree.focus = None;
+    }
     // A text box has the keys (Find a folder, or a box drawn after the tree such as Drive's
     // rename box for a new folder): the tree's focus row must not take its Enter and arrows,
     // or Enter never reaches the box and the name is not saved (card 228).
@@ -1983,6 +1995,54 @@ mod tests {
         assert_eq!(h.state().saved.as_deref(), Some("Taex"), "Enter saved the name");
         assert!(!h.state().opened, "the tree did not open its folder on that Enter");
         assert_eq!(h.state().t.focus.as_deref(), Some("m:/F02"), "the tree's focus row did not move");
+    }
+
+    /// Card 327: a folder clicked in the side menu gives the tree its keyboard focus row (the
+    /// arrows walk the tree), but a click anywhere else (a photo's tile, which opens the viewer)
+    /// moves the keys on: Left/Right then reach the page (the viewer steps), not the tree.
+    #[test]
+    fn kittest_card327_a_click_outside_the_tree_gives_the_arrows_back() {
+        struct St {
+            t: Tree,
+            page_rights: u32,
+        }
+        let page = egui::Rect::from_min_size(egui::pos2(320.0, 20.0), egui::vec2(280.0, 300.0));
+        let mut t = tall_tree();
+        t.expanded.insert("m:".into());
+        let st = St { t, page_rights: 0 };
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(640.0, 400.0)).with_accessibility_check(false).build_ui_state(
+            move |ui, s: &mut St| {
+                let left = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(260.0, 380.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| _ = tree_list_ui(ui, "t", &mut s.t, 300.0));
+                // The page beside the menu (the photo grid, then the viewer), drawn after the tree as Home does.
+                _ = ui.interact(page, egui::Id::new("page"), egui::Sense::click());
+                if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) {
+                    s.page_rights += 1;
+                }
+            },
+            st,
+        );
+        h.run();
+        let click = |h: &mut egui_kittest::Harness<'_, St>, at: egui::Pos2| {
+            h.event(egui::Event::PointerMoved(at));
+            h.run();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run();
+            }
+        };
+        let c = &house::targets(&h.ctx)["t:tree:row:m:/F02"];
+        let row = egui::pos2(c[0].as_f64().expect("x") as f32, c[1].as_f64().expect("y") as f32);
+        click(&mut h, row);
+        assert_eq!(h.state().t.focus.as_deref(), Some("m:/F02"), "the click gave the tree its focus row");
+        h.key_press(egui::Key::ArrowDown);
+        h.run();
+        assert_eq!(h.state().t.focus.as_deref(), Some("m:/F03"), "the arrows still walk the tree after a click on it");
+        click(&mut h, page.center());
+        h.key_press(egui::Key::ArrowRight);
+        h.run();
+        assert_eq!(h.state().page_rights, 1, "Right reached the page clicked last, not the tree");
+        assert_eq!(h.state().t.focus, None, "the tree let go of its focus row");
     }
 
     #[test]
