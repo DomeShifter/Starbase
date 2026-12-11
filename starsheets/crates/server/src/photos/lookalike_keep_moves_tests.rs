@@ -399,3 +399,80 @@ async fn r887b_copy_edited_since_the_page_loaded_is_not_binned_unchosen() {
     assert!(app.store.full("ada/T/c.jpg").is_file(), "the group was not refused whole: {} {}", r.status, r.json);
     assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
 }
+
+fn edits_side(app: &Shared, path: &str, sat: i32) {
+    let e: super::model::Edits = serde_json::from_str(&format!(r#"{{"saturation": {sat}}}"#)).unwrap();
+    let geo = super::sidecar::Geo { width: 72, height: 54, orientation: 1 };
+    let super::sidecar::Merged::Write(x) = super::sidecar::merge(None, Some(&e), &geo).unwrap() else { panic!() };
+    std::fs::write(app.store.full(&format!("{path}.xmp")), x).unwrap();
+}
+
+/// r887c: M1 Undo brings the binned copy back with its own title, and the kept copy keeps its own.
+#[tokio::test]
+async fn r887c_m1_undo_restores_the_other_title() {
+    let (app, _th, ids) = four("lk-v3-r887c-m1", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    info_side(&app, "ada/T/a.jpg", &sidecar::Info { title: "Kept title".into(), ..sidecar::Info::default() });
+    info_side(&app, "ada/T/b.jpg", &sidecar::Info { title: "Other title".into(), caption: "Cap".into(), ..sidecar::Info::default() });
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
+    assert!(!app.store.full("ada/T/b.jpg").exists());
+    let u = send(&app, "POST", UNDO, Some("ada"), &[], &json!({"keep_id": r.json["keep_id"], "binned": r.json["binned"]}).to_string()).await;
+    assert_eq!(u.status, 200, "{}", u.json);
+    let b = side_of(&app, "ada/T/b.jpg").map(|s| sidecar::read_info(&s)).unwrap_or_default();
+    assert_eq!((b.title.as_str(), b.caption.as_str()), ("Other title", "Cap"), "{}", u.json);
+    let a = side_of(&app, "ada/T/a.jpg").map(|s| sidecar::read_info(&s)).unwrap_or_default();
+    assert_eq!((a.title.as_str(), a.caption.as_str()), ("Kept title", ""), "{}", u.json);
+}
+
+/// r887c: a copy edited on disk BEFORE the page loaded, but after the index last read it (another
+/// app, or the reader not caught up): the page judges it from the index, the stamp from the disk.
+#[tokio::test]
+async fn r887c_edit_the_index_has_not_seen_is_not_binned_unchosen() {
+    let (app, _th, ids) = four("lk-v3-r887c-lag", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    edits_side(&app, "ada/T/b.jpg", -40);
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    eprintln!("r887c b default = {}", p["b.jpg"]["v3"]["default"]);
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert!(
+        app.store.full("ada/T/b.jpg").is_file(),
+        "edited b binned unchosen: {} {} (page default {})",
+        r.status,
+        r.json,
+        p["b.jpg"]["v3"]["default"]
+    );
+}
+
+/// r887c: a sidecar rewritten to the same size within the same mtime tick (coarse NAS clock).
+#[tokio::test]
+async fn r887c_same_size_same_mtime_edit_is_caught() {
+    let (app, _th, ids) = four("lk-v3-r887c-tick", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    edits_side(&app, "ada/T/b.jpg", -40);
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    eprintln!("r887c tick b default = {}", p["b.jpg"]["v3"]["default"]);
+    let full = app.store.full("ada/T/b.jpg.xmp");
+    let before = std::fs::read(&full).unwrap();
+    let t = std::fs::metadata(&full).unwrap().modified().unwrap();
+    edits_side(&app, "ada/T/b.jpg", -50);
+    let after = std::fs::read(&full).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&full).unwrap().set_modified(t).unwrap();
+    eprintln!("r887c tick sizes {} {}", before.len(), after.len());
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert!(app.store.full("ada/T/b.jpg").is_file(), "same-size same-time edit binned: {} {}", r.status, r.json);
+}
+
+/// r887c L8 (tri-state): a sidecar that can't be read (here a folder where b's .xmp should be)
+/// never reads as "no sidecar": the whole group is refused, nothing in it binned.
+#[tokio::test]
+async fn r887c_unreadable_sidecar_refuses_the_group() {
+    let (app, _th, ids) = four("lk-v3-r887c-l8", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    std::fs::create_dir(app.store.full("ada/T/b.jpg.xmp")).unwrap();
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg"), &id("c.jpg")], &[])).await;
+    assert!(app.store.full("ada/T/c.jpg").is_file(), "the group was not refused whole: {} {}", r.status, r.json);
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
+}
