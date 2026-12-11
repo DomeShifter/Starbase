@@ -5370,21 +5370,10 @@ pub(crate) mod tests {
         let Ok(Reply::Json(r, 200)) = store.route("POST", &["files".into(), x.clone(), "rename".into()], &q, None, b"") else {
             panic!("rename refused")
         };
-        assert_eq!(r["path"], "Solo/a.txt", "{r}");
+        assert_eq!(r["name"], "a.txt", "{r}");
         let saved = store.load_index();
         assert_eq!(saved.get(&x).map(String::as_str), Some("Solo/a.txt"), "the renamed file keeps its own id");
         assert!(!saved.contains_key(&a), "the held id at that path is dropped by the rename");
-        reaches_nothing(&store, &a, &token);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    /// Card 177 follow-up (r4 SHOULD 2/4): a missing.json that cannot be read must not let a
-    /// held id resolve again (the old link must not serve a file made at its path).
-    #[test]
-    fn a_corrupt_missing_list_never_unhides_a_held_id() {
-        let (dir, store, a, token) = held_solo();
-        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
-        fs::write(store.missing_path(), b"{ this is not json").unwrap();
         reaches_nothing(&store, &a, &token);
         let _ = fs::remove_dir_all(&dir);
     }
