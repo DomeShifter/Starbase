@@ -515,7 +515,9 @@ fn raw_path_of_only_where_allowed() {
     let mut found = Vec::new();
     walk(&top, &top, &mut found);
     found.sort();
-    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 8), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
+    // live.rs 9 (card 303 8a): `live_role` resolves the file's place now itself, before the access
+    // view, and judges a drive file by the member role there (no access for a non-member).
+    let allowed: Vec<(String, usize)> = [("imports.rs", 1), ("live.rs", 9), ("preview.rs", 1), ("publiclink.rs", 2), ("sharing.rs", 1)]
         .iter()
         .map(|(f, n)| (f.to_string(), *n))
         .collect();
