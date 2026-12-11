@@ -29,8 +29,6 @@ const LINK_H: f32 = house::BUTTON_HEIGHT;
 const WHY_ROWS: usize = 2;
 /// Name, folder and size lines above the date / place / camera rows.
 const HEAD_ROWS: f32 = 3.0;
-/// The dim line in place of the details box when Keep adds nothing and nothing differs (Look-alikes).
-pub(super) const SAME: &str = kd::SAME_TEXT;
 
 /// Card 319: the verdict, kind line, up to WHY_LONG lines of Why kept / Why binned and the
 /// "N files in N folders" line, in place of the WHY_ROWS reason lines.
@@ -302,7 +300,10 @@ impl PhotoMode {
             // copies show nothing (the files are the same); Look-alikes one dim line, as the
             // pictures themselves differ.
             if let Some(p) = &g.preview {
-                let news = kd::summary(p) != [kd::SAME_TEXT.to_string()];
+                // One plain line (all the same, or the coverage line) is the dim line; more is the box.
+                let lines = kd::summary(p);
+                let plain = lines.len() == 1 && (lines[0] == kd::SAME_TEXT || kd::coverage(p).as_deref() == Some(lines[0].as_str()));
+                let news = !plain;
                 if news {
                     ui.add_space(house::S);
                     if self.summary_box(ui, (exact, gi), p) {
@@ -312,8 +313,8 @@ impl PhotoMode {
                     ui.add_space(house::S);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = house::S;
-                        ui.label(RichText::new(SAME).size(house::BODY).color(theme::text_dim()));
-                        if p.copies.len() > 1 {
+                        ui.label(RichText::new(lines[0].as_str()).size(house::BODY).color(theme::text_dim()));
+                        if p.copies.len().max(p.all.len()) > 1 {
                             let r = inline_link(ui, "Compare details");
                             house::target(&ctx, &format!("{pre}:compare:{gi}"), r.rect);
                             if r.clicked() {
