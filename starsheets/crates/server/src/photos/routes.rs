@@ -587,6 +587,18 @@ pub(crate) fn iso(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
+/// Card 312 S3: the path of picture `id` that `acc` lets this person view, judged without the
+/// store lock: only the kept view's own paths (never `path_of`, whose walk writes the id list),
+/// then a stat that the file is there and no link.
+fn viewable(store: &store::Store, acc: &sharing::Access, id: &str) -> Result<String, Response<Body>> {
+    let path = acc.file_paths.get(id).cloned().ok_or_else(|| error(404, "no such file"))?;
+    if !acc.photo_allowed(store, &path) {
+        return Err(error(404, "no such picture"));
+    }
+    store.safe_file(&path).ok_or_else(|| error(404, "no such file"))?;
+    Ok(path)
+}
+
 /// A thumbnail found: its bytes, "jpg"/"png", the picture's `v` and its file name.
 type Found = (Vec<u8>, &'static str, String, String);
 
@@ -603,23 +615,29 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, q: 
     };
     let screen = (size == decode::SCREEN).then(|| super::jxl::best(fmt == Some("best")));
     let file_id = id.clone();
-    let path = blocking(app, move |a| -> Result<String, Response<Body>> {
-        let acc = sharing::Access::cached(&a.store, a.auth, me.as_ref(), true);
-        if acc.file_role(&id) < sharing::Role::View {
-            return match album.as_deref() {
-                Some(al) => super::shared_albums::pass(a, &me, al, &id).map(|(path, _)| path).ok_or_else(|| error(404, "no such album")),
-                None => Err(error(403, "You don't have access to that.")),
-            };
+    // Card 312 S3: the permission check reads the kept view (`Access::cached`, built again the
+    // moment a share, account, mount or settings file changes) WITHOUT the store lock, so a
+    // screenful of thumbnails never waits behind a Drive walk or a save. `None`: only an album
+    // pass can let this person in, and that one still reads the albums under the lock.
+    let (a, me2, id2, has_album) = (app.clone(), me.clone(), id.clone(), album.is_some());
+    let quick = off(move || -> Option<Result<String, Response<Body>>> {
+        let acc = sharing::Access::cached(&a.store, a.auth, me2.as_ref(), true);
+        if acc.file_role(&id2) < sharing::Role::View {
+            return if has_album { None } else { Some(Err(error(403, "You don't have access to that."))) };
         }
-        let path = acc.file_paths.get(&id).cloned().ok_or_else(|| error(404, "no such file"))?;
-        if !acc.photo_allowed(&a.store, &path) {
-            return Err(error(404, "no such picture"));
-        }
-        a.store.safe_file(&path).ok_or_else(|| error(404, "no such file"))?;
-        Ok(path)
+        Some(viewable(&a.store, &acc, &id2))
     })
-    .await
-    .unwrap_or_else(|| Err(error(500, "server error")));
+    .await;
+    let path = match quick {
+        Some(Some(got)) => got,
+        Some(None) => {
+            let al = album.unwrap_or_default();
+            blocking(app, move |a| super::shared_albums::pass(a, &me, &al, &id).map(|(path, _)| path).ok_or_else(|| error(404, "no such album")))
+                .await
+                .unwrap_or_else(|| Err(error(500, "server error")))
+        }
+        None => Err(error(500, "server error")),
+    };
     let path = match path {
         Ok(p) => p,
         Err(r) => return r,
