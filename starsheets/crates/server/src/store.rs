@@ -5297,7 +5297,7 @@ mod tests {
         assert!(reborn.contains(&a), "reborn decision made");
         // The map save never happens (crash / NAS write error): the saved map still has `a`.
         assert!(store.load_index().contains_key(&a), "saved map still names the old id");
-        assert_eq!(store.path_of(&a), None, "old id does not resolve between decision and save");
+        assert_eq!(store.path_of(&a).unwrap(), None, "old id does not resolve between decision and save");
         reaches_nothing(&store, &a, &token);
         let ix = store.synced_index().unwrap();
         let new = id_at(&ix, "Solo/a.txt");
