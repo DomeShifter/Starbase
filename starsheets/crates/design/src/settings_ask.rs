@@ -65,7 +65,6 @@ fn tree_words(v: &Value) -> String {
     if v.as_str() == Some("all") { "Include subfolders" } else { "This folder" }.into()
 }
 
-#[allow(dead_code)]
 fn compact_words(v: &Value) -> String {
     if v.as_bool() == Some(true) { "Menus hidden" } else { "Menus shown" }.into()
 }
@@ -81,6 +80,7 @@ pub const ROWS: &[Row] = &[
     Row { name: "drive.hidden_columns", label: "Drive: list columns", default: || Value::Array(Vec::new()), words: columns_words },
     Row { name: "drive.grid", label: "Drive: grid cards", default: || Value::from("111"), words: cards_words },
     Row { name: "drive.tree_scope", label: "Drive: folder tree", default: || Value::from("this"), words: tree_words },
+    Row { name: "compact", label: "Compact mode", default: || Value::Bool(false), words: compact_words },
 ];
 
 /// The browser key that remembers `who` has been asked (or had nothing to be asked) here.

@@ -332,7 +332,6 @@ pub fn say_firm(ctx: &egui::Context, owner: &str, text: &str, action: Option<&st
 }
 
 /// `m`'s hard end when it is the message said with [`say_firm`] (another message never is).
-#[allow(dead_code)]
 fn firm_end(ctx: &egui::Context, m: &Message) -> Option<f64> {
     let f = ctx.data(|d| d.get_temp::<Option<Message>>(firm_id()).flatten())?;
     (f.owner == m.owner && f.text == m.text && f.action == m.action && f.second == m.second).then_some(f.until)
@@ -399,6 +398,12 @@ fn show_now(ctx: &egui::Context, look: &Look, inside: Option<Rect>) -> MessageBa
     let mut m = current(ctx);
     let owner = m.as_ref().map(|m| m.owner.clone());
     let out = message_bar_at(ctx, look, &mut m, inside);
+    // A firm message keeps its end even while hovered (see [`say_firm`]).
+    if let Some(m) = m.as_mut()
+        && let Some(end) = firm_end(ctx, m)
+    {
+        m.until = m.until.min(end);
+    }
     if out.action_clicked || out.second_clicked || out.closed {
         m = None;
     }

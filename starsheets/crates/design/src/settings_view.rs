@@ -22,22 +22,24 @@ pub const COMPACT_KEYS: [&str; 3] = ["starbase.compact.sheets", "starbase.compac
 /// This computer's own compact mode from its old per-app keys (read with `get`): on when any
 /// app had it on, off when every stored one is off, `None` when none is stored (junk = none).
 pub fn compact_here_with(get: impl Fn(&str) -> Option<String>) -> Option<bool> {
-    let _ = get;
-    None // STUB
+    let all: Vec<bool> = COMPACT_KEYS.iter().filter_map(|k| crate::browser::parse_compact(get(k).as_deref())).collect();
+    (!all.is_empty()).then(|| all.contains(&true))
 }
 
 /// Compact mode when the engine answers (see [`follows`]): the account's, off when never chosen
 /// or reset. `None` = read this browser's own key as before.
 pub fn compact_read_with(l: &Local, held: bool) -> Option<bool> {
-    let _ = (l, held);
-    None // STUB
+    follows(l, held).then(|| l.get("compact").and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
 /// Chooses compact mode on the account when the engine answers. False = keep it in this
 /// browser as before (not answered by the engine, or refused).
 pub fn compact_write_with(l: &mut Local, held: bool, on: bool, now: u64) -> bool {
-    let _ = (l, held, on, now);
-    false // STUB
+    if !follows(l, held) {
+        return false;
+    }
+    let v = Value::Bool(on);
+    l.get("compact").as_ref() == Some(&v) || l.set("compact", v, now).is_ok()
 }
 
 /// Choices made while the engine did not answer yet: the page still loading, or the one-time
@@ -58,14 +60,24 @@ impl Early {
     /// Takes the names made early out of `here` (this computer's old choices for the question):
     /// they are chosen anyway, so they are never asked about.
     pub fn keep_out(&self, here: &mut Map<String, Value>) {
-        let _ = here; // STUB
+        for (n, _, _) in &self.0 {
+            here.remove(n);
+        }
     }
 
     /// Chooses them on `l`'s owner's account once the engine answers (else keeps them). True =
     /// something was chosen.
     pub fn flush(&mut self, l: &mut Local, held: bool, now: u64) -> bool {
-        let _ = (l, held, now);
-        false // STUB
+        if self.0.is_empty() || !follows(l, held) {
+            return false;
+        }
+        let mut chosen = false;
+        for (n, v, who) in std::mem::take(&mut self.0) {
+            if (who.is_empty() || who == l.owner()) && l.get(&n).as_ref() != Some(&v) {
+                chosen |= l.set(&n, v, now).is_ok();
+            }
+        }
+        chosen
     }
 }
 
