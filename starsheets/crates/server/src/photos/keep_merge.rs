@@ -32,6 +32,7 @@ use crate::{App, Shared, auth, blocking, error, send_json, sharing, store};
 
 const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
 const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+const XMP: &str = "http://ns.adobe.com/xap/1.0/";
 /// Starbase's own Keep record.
 pub const KEEP: &str = "https://github.com/DomeShifter/Starbase/ns/keep/1.0/";
 const CLASH: &str = "The details were changed somewhere else since you opened them.";
@@ -73,6 +74,10 @@ pub enum Field {
     Title,
     Caption,
     Labels,
+    /// Card 319 v3 S5a: people names moved from a binned copy (kept in the Keep record only).
+    People,
+    /// Card 319 v3 S5a: a binned copy's rating, when the kept copy has none (`xmp:Rating`).
+    Rating,
 }
 
 impl Field {
@@ -100,6 +105,9 @@ pub struct Plan {
     pub added: Vec<Added>,
     /// The place wasn't added because the kept copy's folder is shared with this many people.
     pub place_withheld: usize,
+    /// Card 319 v3 S5a: people names to add (Field::People) and the rating to set (Field::Rating).
+    pub people: Vec<String>,
+    pub rating: Option<i32>,
 }
 
 // ---------------------------------------------------------------- the rules
@@ -166,6 +174,7 @@ fn has(field: Field, d: &Details) -> bool {
         Field::Title => !d.title.is_empty(),
         Field::Caption => !d.caption.is_empty(),
         Field::Labels => !d.labels.is_empty(),
+        Field::People | Field::Rating => false,
     }
 }
 
@@ -187,7 +196,7 @@ fn better(field: Field, a: &Details, b: &Details) -> bool {
         }
         Field::Title => a.title.chars().count() > b.title.chars().count(),
         Field::Caption => a.caption.chars().count() > b.caption.chars().count(),
-        Field::Labels => false,
+        Field::Labels | Field::People | Field::Rating => false,
     }
 }
 
@@ -200,7 +209,7 @@ fn same(field: Field, kept: &Details, pick: &Details) -> bool {
         Field::Camera => low(&kept.make) == low(&pick.make) && low(&kept.model) == low(&pick.model),
         Field::Title => kept.title == pick.title,
         Field::Caption => kept.caption == pick.caption,
-        Field::Labels => true,
+        Field::Labels | Field::People | Field::Rating => true,
     }
 }
 
@@ -211,7 +220,7 @@ fn take(field: Field, into: &mut Details, from: &Details) {
         Field::Camera => (into.make, into.model) = (from.make.clone(), from.model.clone()),
         Field::Title => into.title = from.title.clone(),
         Field::Caption => into.caption = from.caption.clone(),
-        Field::Labels => {}
+        Field::Labels | Field::People | Field::Rating => {}
     }
 }
 
@@ -283,6 +292,8 @@ pub fn say(added: &[Added]) -> String {
             Field::Caption => "caption".into(),
             Field::Labels if a.count == 1 => "1 label".into(),
             Field::Labels => format!("{} labels", a.count),
+            Field::People => "people tags".into(),
+            Field::Rating => "rating".into(),
         })
         .collect();
     match words.len() {
@@ -342,12 +353,13 @@ fn props_of(field: Field) -> &'static [(&'static str, &'static str, &'static str
             &[(EXIF, "exif", "GPSLatitude"), (EXIF, "exif", "GPSLongitude"), (EXIF, "exif", "GPSAltitude"), (EXIF, "exif", "GPSAltitudeRef")]
         }
         Field::Camera => &[(TIFF, "tiff", "Make"), (TIFF, "tiff", "Model")],
+        Field::Rating => &[(XMP, "xmp", "Rating")],
         _ => &[],
     }
 }
 
 fn find_prop(name: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    [Field::Date, Field::Place, Field::Camera].into_iter().flat_map(props_of).find(|(_, p, n)| format!("{p}:{n}") == name).copied()
+    [Field::Date, Field::Place, Field::Camera, Field::Rating].into_iter().flat_map(props_of).find(|(_, p, n)| format!("{p}:{n}") == name).copied()
 }
 
 /// An XMP GPS coordinate: `51,30.12345678N`.
@@ -379,8 +391,15 @@ pub fn records(bytes: Option<&[u8]>) -> Vec<Record> {
 
 /// Card 319 v3 S5a: the people names Keep moved onto this copy (every record's, in order).
 pub fn keep_people(bytes: Option<&[u8]>) -> Vec<String> {
-    let _ = bytes;
-    Vec::new()
+    let mut out: Vec<String> = Vec::new();
+    for f in records(bytes).into_iter().flat_map(|r| r.fields).filter(|f| f.field == Field::People) {
+        for n in f.labels {
+            if !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    out
 }
 
 /// Tests only: the next write to this full path (a sidecar's picture, an albums file) fails.
@@ -436,8 +455,9 @@ pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan, id: &str) -> Result<Option<Ve
     for a in &plan.added {
         let mut f = RecField { field: a.field, from: a.from.clone(), props: vec![], was: None, now: None, labels: vec![] };
         match a.field {
-            Field::Date | Field::Place | Field::Camera => {
-                for (&(ns, prefix, name), now) in props_of(a.field).iter().zip(values(a.field, &plan.new)) {
+            Field::Date | Field::Place | Field::Camera | Field::Rating => {
+                let vals = if a.field == Field::Rating { vec![plan.rating.map(|r| r.to_string())] } else { values(a.field, &plan.new) };
+                for (&(ns, prefix, name), now) in props_of(a.field).iter().zip(vals) {
                     let was = old.and_then(|b| sidecar::simple_value(b, ns, name));
                     f.props.push(RecProp { name: format!("{prefix}:{name}"), was, now: now.clone() });
                     set.push(SetProp { ns, prefix, name, value: now });
@@ -455,6 +475,7 @@ pub fn keep_bytes(old: Option<&[u8]>, plan: &Plan, id: &str) -> Result<Option<Ve
                 f.labels = plan.new.labels.iter().filter(|l| !info.labels.iter().any(|k| k.eq_ignore_ascii_case(l))).cloned().collect();
                 info.labels.extend(f.labels.iter().cloned());
             }
+            Field::People => f.labels = plan.people.clone(),
         }
         rec.fields.push(f);
     }
@@ -485,7 +506,7 @@ pub fn undo_bytes(cur: Option<&[u8]>, id: &str) -> Result<Option<UndoParts>, Str
     let info_was = info.clone();
     for f in &rec.fields {
         match f.field {
-            Field::Date | Field::Place | Field::Camera => {
+            Field::Date | Field::Place | Field::Camera | Field::Rating => {
                 let ours = f
                     .props
                     .iter()
@@ -514,6 +535,8 @@ pub fn undo_bytes(cur: Option<&[u8]>, id: &str) -> Result<Option<UndoParts>, Str
                 info.labels.retain(|l| !f.labels.iter().any(|k| k.eq_ignore_ascii_case(l)));
                 back.push(f.field);
             }
+            // The names live in the record itself: taking it out takes them out.
+            Field::People => back.push(f.field),
         }
     }
     set.push(record_prop(list));
@@ -538,6 +561,11 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
     if what == "keep" && v["bin"].is_array() && v["lookalike"].is_object() {
         let done = blocking(app, move |a| keep_v3(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
         return done.map_or_else(|r| r, |reply| send_json(&reply, 200));
+    }
+    // Card 319 v3 S5a: Undo of a v3 Keep (no `keep`; the server's own record by `keep_id`).
+    if what == "undo" && v["keep"].is_null() && v["keep_id"].is_string() {
+        let done = blocking(app, move |a| moves::undo(a, me.as_ref(), &v)).await.unwrap_or_else(|| Err(error(500, "server error")));
+        return done.map_or_else(|r| r, |(reply, _)| send_json(&reply, 200));
     }
     let Some(keep) = v["keep"].as_str().map(str::to_string) else { return error(400, "Say which copy to keep.") };
     let what = what.to_string();
@@ -605,6 +633,9 @@ pub(super) async fn route(app: &Shared, m: &str, what: &str, me: Option<auth::Us
 }
 
 pub(super) type Done = Result<(Value, Option<(String, Side)>), Response<Body>>;
+
+#[path = "keep_moves.rs"]
+mod moves;
 
 /// A copy's details: its sidecar first, then the file's EXIF (a real taken date only).
 fn copy_of(l: &Look, id: &str) -> Dup {
@@ -1064,27 +1095,6 @@ fn keep_checked(a: &App, me: Option<&auth::User>, keep: &str, v: &Value, protect
     Ok((reply, saved))
 }
 
-/// Card 319 v3 S4 (until S5b moves them): a v3 Keep whose binned copy carries a star, an album,
-/// a rating, people tags or a date, place or camera that its kept copy lacks is refused whole.
-pub const NOT_READY: &str = "Some copies have details, tags, stars or albums that can't be moved to the kept copy yet. Nothing was binned.";
-
-/// What one file has recorded: date/place/camera (index), people names and rating (its marks).
-/// None: it couldn't be read (the caller fails closed).
-fn has_of(ix: &super::index::Index, path: &str) -> Option<(starbase_design::lookalike_rule::Details, Vec<String>, i32)> {
-    use rusqlite::{OptionalExtension, params};
-    type Row = (bool, bool, bool, Option<String>);
-    let q = "SELECT taken IS NOT NULL, lat IS NOT NULL AND lon IS NOT NULL, make IS NOT NULL OR model IS NOT NULL, COALESCE(thumb, hash) FROM photos WHERE path = ?1";
-    let (date, place, camera, thumb): Row = ix.conn().query_row(q, params![path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).ok()?;
-    let q = "SELECT people, rating FROM lookalike_shot WHERE thumb = ?1";
-    let (people, rating): (Option<String>, Option<i32>) =
-        ix.conn().query_row(q, params![thumb?], |r| Ok((r.get(0)?, r.get(1)?))).optional().ok()??;
-    let names: Vec<String> = match people {
-        Some(p) => serde_json::from_str(&p).ok()?,
-        None => Vec::new(),
-    };
-    Some((starbase_design::lookalike_rule::Details { date, place, camera }, names, rating.unwrap_or(0)))
-}
-
 fn thumb_at(ix: &super::index::Index, path: &str) -> Option<String> {
     ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [path], |r| r.get(0)).ok().flatten()
 }
@@ -1174,60 +1184,11 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
         let error = if skipped.is_empty() { "Nothing was binned.".to_string() } else { format!("Nothing was binned: {left}.") };
         return Err(send_json(&json!({"error": error, "skipped": skipped, "left_say": left}), 409));
     }
-    // Until S5b: refuse when a binned copy carries something its kept copy (rule 8's target)
-    // lacks. The target is its version's best when kept and mine, else EVERY kept copy of mine in
-    // its version, else every kept copy of mine in the group: each must have it (fails closed).
-    let going: HashSet<&str> = ids.iter().map(|(f, _)| f.id.as_str()).collect();
-    let kept_mine = |c: &lk::ColSnap| -> Vec<&str> {
-        c.files
-            .iter()
-            .filter(|id| !going.contains(id.as_str()))
-            .filter_map(|id| g.files.iter().find(|f| &f.id == id))
-            .filter(|f| mine(&f.path))
-            .map(|f| f.path.as_str())
-            .collect()
-    };
-    let col_has = |paths: &[&str]| -> Option<(starbase_design::lookalike_rule::Details, Vec<String>)> {
-        let mut d = starbase_design::lookalike_rule::Details::default();
-        let mut names = Vec::new();
-        for p in paths {
-            let (x, n, _) = svc.as_ref()?.with_db(|ix| has_of(ix, p))?;
-            d = starbase_design::lookalike_rule::Details { date: d.date || x.date, place: d.place || x.place, camera: d.camera || x.camera };
-            names.extend(n);
-        }
-        Some((d, names))
-    };
-    let mut not_ready = Vec::new();
-    for (f, rated) in &ids {
-        let Some(col) = g.v3.iter().find(|c| c.files.contains(&f.id)) else { return Err(error(409, lk::CHANGED)) };
-        let best = g.v3.iter().find(|c| c.id == col.version_best).map(&kept_mine).unwrap_or_default();
-        let targets: Vec<Vec<&str>> = if !best.is_empty() {
-            vec![best]
-        } else {
-            let same: Vec<Vec<&str>> = g.v3.iter().filter(|c| c.version == col.version).map(&kept_mine).filter(|t| !t.is_empty()).collect();
-            if same.is_empty() { g.v3.iter().map(&kept_mine).filter(|t| !t.is_empty()).collect() } else { same }
-        };
-        let own = svc.as_ref().and_then(|s| s.with_db(|ix| has_of(ix, &f.path)));
-        let blocked = match own {
-            None => true,
-            Some((d, names, rating)) => {
-                *rated
-                    || rating != 0
-                    || protect.why(&f.id).is_some()
-                    || targets.is_empty()
-                    || targets.iter().any(|t| match col_has(t) {
-                        None => true,
-                        Some((td, tn)) => d.adds_to(td).any() || names.iter().any(|n| !tn.contains(n)),
-                    })
-            }
-        };
-        if blocked {
-            not_ready.push(f.id.clone());
-        }
-    }
-    if !not_ready.is_empty() {
-        return Err(send_json(&json!({"error": NOT_READY, "not_ready": not_ready, "skipped": skipped, "left_say": left}), 409));
-    }
+    // Card 319 v3 S5a + S5b (rules 8 and 9): move what the binned copies have onto the kept
+    // copies first, all or nothing; only then bin. A bin that fails later leaves its moves
+    // (harmless duplicates on the kept copy).
+    let moved = moves::run(a, me, &g, &mut ids, &mut skipped, &protect)?;
+    let left = super::dups_keep::left_say(&skipped);
     let (mut binned, mut not_binned) = (Vec::new(), Vec::new());
     for (f, _) in &ids {
         match bin_one(a, &f.id) {
@@ -1235,7 +1196,7 @@ fn keep_v3(a: &App, me: Option<&auth::User>, v: &Value) -> Result<Value, Respons
             Err(why) => not_binned.push(json!({"id": f.id, "error": why})),
         }
     }
-    Ok(json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "added": [], "say": ""}))
+    Ok(json!({"binned": binned, "not_binned": not_binned, "skipped": skipped, "left_say": left, "keep_id": moved.keep_id, "say": moved.say}))
 }
 
 /// The file's dev+inode (None: it couldn't be opened).

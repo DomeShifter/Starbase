@@ -448,6 +448,20 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 bc::load_marks(ix).unwrap_or_default(),
             )
         });
+        // Card 319 v3 S5a: people names a Keep moved onto a copy live in its sidecar's Keep record;
+        // the "No people tags" check reads them together with the file's own (paired copies only).
+        let mut marks = marks;
+        let paired: HashSet<&str> = pairs.iter().flat_map(|p| [p.0.as_str(), p.1.as_str()]).collect();
+        for r in rows.iter().filter(|r| r.side.is_some()) {
+            let Some(m) = r.thumb_key().filter(|t| paired.contains(t)).and_then(|t| marks.get_mut(t)) else { continue };
+            let side = super::sidecar::Folder::open(&a.store, &r.folder).and_then(|d| d.read(&super::sidecar::name_for(&r.name)).ok().flatten());
+            for n in super::keep_merge::keep_people(side.as_ref().map(|d| d.bytes.as_slice())) {
+                let p = m.people.get_or_insert_with(Vec::new);
+                if !p.contains(&n) {
+                    p.push(n);
+                }
+            }
+        }
         Some((rows, pairs, gone, checked, ai, marks))
     })
     .await
