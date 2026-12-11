@@ -223,6 +223,30 @@ pub fn dialog(ctx: &egui::Context, look: &crate::ui::Look, diffs: &[Diff]) -> (O
     (answer, rects)
 }
 
+/// Draws the question for `diffs` when it may show now, else nothing (`None`): it waits while
+/// `free` is false (a file is open: its own bars, like the external-content Allow, must stay
+/// clickable) and while any other dialog is open, so it never covers, stacks above or blocks
+/// another dialog's buttons (prod check of card 325, 11 Dec).
+#[cfg(feature = "egui")]
+pub fn show(ctx: &egui::Context, look: &crate::ui::Look, diffs: &[Diff], free: bool) -> Option<(Option<Answer>, Vec<egui::Rect>)> {
+    // The top dialog of the last frame: another one (not this question) means wait. Drawn first in
+    // the frame, the question is never above a dialog opened later either: that one is newer, so
+    // it is on top, and the question steps aside from the next frame.
+    let other = ctx.memory(|m| m.top_modal_layer()).is_some_and(|l| l.id != question_id());
+    if !free || other {
+        // Look again shortly: closing the other dialog may need no further input to repaint.
+        ctx.request_repaint_after(std::time::Duration::from_millis(300));
+        return None;
+    }
+    Some(dialog(ctx, look, diffs))
+}
+
+/// The question's own dialog layer (as `crate::ui::question_dialog_with` names it).
+#[cfg(feature = "egui")]
+fn question_id() -> egui::Id {
+    egui::Id::unique(("starbase_question", "settings_ask"))
+}
+
 /// Call every frame right after `settings_sync::tick`. True = hold: do not take the account's
 /// choices over this computer's yet (not known yet, or the question is waiting for an answer).
 pub fn hold() -> bool {
@@ -232,15 +256,16 @@ pub fn hold() -> bool {
     false
 }
 
-/// Draws the question when one is waiting (Drive/Sheets); returns the buttons' places
-/// (`[Use my account's, Keep the ones here]`) for test hooks, empty when nothing is asked.
+/// Draws the question when one is waiting (Drive/Sheets) and it may show now (see [`show`]:
+/// `free` = the Drive home is showing, no file open); returns the buttons' places
+/// (`[Use my account's, Keep the ones here]`) for test hooks, empty when nothing is drawn.
 #[cfg(feature = "egui")]
-pub fn ui(ctx: &egui::Context, look: &crate::ui::Look) -> Vec<egui::Rect> {
+pub fn ui(ctx: &egui::Context, look: &crate::ui::Look, free: bool) -> Vec<egui::Rect> {
     #[cfg(target_arch = "wasm32")]
-    return web::ui(ctx, look);
+    return web::ui(ctx, look, free);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (ctx, look);
+        let _ = (ctx, look, free);
         Vec::new()
     }
 }
@@ -317,14 +342,15 @@ mod web {
         }
     }
 
-    pub fn ui(ctx: &egui::Context, look: &crate::ui::Look) -> Vec<egui::Rect> {
+    pub fn ui(ctx: &egui::Context, look: &crate::ui::Look, free: bool) -> Vec<egui::Rect> {
         let Some((owner, diffs)) = ASK.with(|a| a.borrow().clone()) else { return Vec::new() };
         // Only ever the signed-in person's own question.
         if settings_sync::owner().as_deref() != Some(owner.as_str()) {
             ASK.with(|a| *a.borrow_mut() = None);
             return Vec::new();
         }
-        let (answer, rects) = super::dialog(ctx, look, &diffs);
+        // Waits (drawn later) while a file is open or another dialog is up: never blocks them.
+        let Some((answer, rects)) = super::show(ctx, look, &diffs, free) else { return Vec::new() };
         if let Some(answer) = answer {
             let now = js_sys::Date::now() as u64;
             match settings_sync::with_local(|l| apply(l, &owner, answer, &diffs, now)) {
