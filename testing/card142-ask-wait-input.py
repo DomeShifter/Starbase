@@ -56,6 +56,8 @@ def snap(s, p, name):
     f = os.path.join(s.shots, f"{name}.png"); p.screenshot(path=f); print("shot", f, flush=True)
 
 b = os.environ.get("SBK_BROWSER") or "chromium"
+# Part (b) needs the kit's "old computer" state: a scheme stored without the account mark (the kit stopped seeding it by default on 11 Dec).
+os.environ.setdefault("SBK_SEED_LOCAL_SCHEME", "1")
 with session(browser=b, verify_theme=False) as s:
     # ---- (a) a fresh browser with nothing stored; the account has Light saved
     u1 = person(s, "a")
