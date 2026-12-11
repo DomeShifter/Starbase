@@ -476,3 +476,92 @@ async fn r887c_unreadable_sidecar_refuses_the_group() {
     assert!(app.store.full("ada/T/c.jpg").is_file(), "the group was not refused whole: {} {}", r.status, r.json);
     assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
 }
+
+// ---- r887d review probes (round 4): P1-P4 pin the sidecar checks, P5 = M5 ----
+
+/// P1: Info title rewritten to the same size within the same mtime tick (edited 0 both times):
+/// only the content hash can catch it.
+#[tokio::test]
+async fn r887d_p1_same_size_title_rewrite_same_tick_refuses() {
+    let (app, _th, ids) = four("lk-v3-r887d-p1", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    info_side(&app, "ada/T/b.jpg", &sidecar::Info { title: "Aaaa".into(), ..sidecar::Info::default() });
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    eprintln!("r887d p1 b default = {}", p["b.jpg"]["v3"]["default"]);
+    let full = app.store.full("ada/T/b.jpg.xmp");
+    let before = std::fs::read(&full).unwrap();
+    let t = std::fs::metadata(&full).unwrap().modified().unwrap();
+    std::fs::write(&full, String::from_utf8(before.clone()).unwrap().replace("Aaaa", "Bbbb")).unwrap();
+    std::fs::OpenOptions::new().write(true).open(&full).unwrap().set_modified(t).unwrap();
+    let after = std::fs::read(&full).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_ne!(before, after);
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    assert!(app.store.full("ada/T/b.jpg").is_file(), "same-size title rewrite binned: {} {}", r.status, r.json);
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
+}
+
+/// P2: an edited copy the index HAS read: page and Keep prints agree, so a Keep of another copy
+/// in the group goes through (not refuse-always).
+#[tokio::test]
+async fn r887d_p2_edited_copy_index_knows_keep_goes_through() {
+    let (app, _th, ids) = four("lk-v3-r887d-p2", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    edits_side(&app, "ada/T/b.jpg", -40);
+    service(&app.store).unwrap().with_db(|ix| {
+        assert_eq!(ix.conn().execute("UPDATE photos SET edits = 'probe' WHERE path = 'ada/T/b.jpg'", []).unwrap(), 1);
+    });
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    eprintln!(
+        "r887d p2 b default = {} d default = {}",
+        p.get("b.jpg").map(|x| x["v3"]["default"].clone()).unwrap_or_default(),
+        p.get("d.jpg").map(|x| x["v3"]["default"].clone()).unwrap_or_default()
+    );
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("d.jpg")], &[])).await;
+    eprintln!("r887d p2 keep = {} {}", r.status, r.json);
+    assert_eq!(r.status, 200, "edited copy known to the index refuses every Keep: {}", r.json);
+    assert!(app.store.full("ada/T/b.jpg").is_file());
+}
+
+/// P3: the sidecar reads fine at the page but not at Keep (a folder where the .xmp was).
+#[tokio::test]
+async fn r887d_p3_keep_time_read_error_refuses() {
+    let (app, _th, ids) = four("lk-v3-r887d-p3", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    std::fs::create_dir(app.store.full("ada/T/b.jpg.xmp")).unwrap();
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg"), &id("c.jpg")], &[])).await;
+    assert!(app.store.full("ada/T/c.jpg").is_file(), "not refused whole: {} {}", r.status, r.json);
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
+}
+
+/// P4: M3 test, but asserting the refusal itself (not only that b is still there).
+#[tokio::test]
+async fn r887d_p4_index_lag_refuses_with_changed() {
+    let (app, _th, ids) = four("lk-v3-r887d-p4", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    edits_side(&app, "ada/T/b.jpg", -40);
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    eprintln!("r887d p4 b default = {}", p["b.jpg"]["v3"]["default"]);
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg"), &id("c.jpg")], &[])).await;
+    assert!(app.store.full("ada/T/c.jpg").is_file(), "not refused whole: {} {}", r.status, r.json);
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
+}
+
+/// P5: the PICTURE (not its sidecar) rewritten on disk by another app after the index read it
+/// (index lagging): Keep compares only the index's size/mtime, so is the new file binned unchosen?
+#[tokio::test]
+async fn r887d_p5_picture_rewritten_index_lagging_is_not_binned_unchosen() {
+    let (app, _th, ids) = four("lk-v3-r887d-p5", &["ada"], "ada/T").await;
+    let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    eprintln!("r887d p5 b default = {}", p["b.jpg"]["v3"]["default"]);
+    let full = app.store.full("ada/T/b.jpg");
+    let mut bytes = std::fs::read(&full).unwrap();
+    bytes.extend_from_slice(b"another app saved more here");
+    std::fs::write(&full, &bytes).unwrap();
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
+    eprintln!("r887d p5 keep = {} {}", r.status, r.json);
+    assert!(app.store.full("ada/T/b.jpg").is_file(), "b rewritten on disk binned unchosen: {} {}", r.status, r.json);
+    assert_eq!((r.status, r.json["error"].as_str()), (409, Some(super::lookalike_keep::CHANGED)), "{}", r.json);
+}
