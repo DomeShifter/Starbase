@@ -115,6 +115,12 @@ pub(crate) fn store(key: &str, v: &str) {
     STORED.with(|m| m.borrow_mut().insert(key.to_string(), v.to_string()));
 }
 
+/// Tests: removes one of the stored keys (as a browser that never had it).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn forget(key: &str) {
+    STORED.with(|m| m.borrow_mut().remove(key));
+}
+
 /// The choice stored in this browser (Match system when none).
 pub fn load() -> Scheme {
     let (new, old) = (stored(KEY), stored(OLD_DARK_KEY));
@@ -397,6 +403,12 @@ impl SchemeDraft {
     /// The switch moved to `on`. Off: this computer follows the account again; the scheme to
     /// show now is returned (kept in this browser), and nothing of this computer's is sent.
     pub fn switched(&mut self, on: bool, account: Option<&serde_json::Value>) -> Option<Scheme> {
+        self.switched_for(on, account, &crate::settings_sync::owner().unwrap_or_default())
+    }
+
+    /// [`switched`](Self::switched) for `owner`, the person signed in: the account's scheme kept
+    /// here is marked as `owner`'s account's (review r2 M1b), so it is never the next person's.
+    pub fn switched_for(&mut self, on: bool, account: Option<&serde_json::Value>, owner: &str) -> Option<Scheme> {
         self.for_account = None;
         if on {
             return None;
@@ -404,6 +416,7 @@ impl SchemeDraft {
         let s = off_scheme(account);
         TAKEN.with(|t| t.set(Some(s)));
         save(s);
+        mark_from_account(owner);
         Some(s)
     }
 
@@ -437,9 +450,17 @@ pub fn follow_account() -> Option<Scheme> {
 }
 
 /// [`follow_account`]'s work given what the engine holds for `scheme` and whose copy it is: the
-/// account's choice is kept in this browser, marked as `owner`'s account's (review r1 M1).
+/// account's choice is kept in this browser, marked as `owner`'s account's (review r1 M1). When
+/// `owner`'s account never chose one but this browser holds another account's (person A signed
+/// out, person B signed in), B starts from the default, Match system (James, 11 Dec).
 #[cfg(feature = "settings")]
 pub fn follow_with(account: Option<&serde_json::Value>, owner: &str) -> Option<Scheme> {
+    if account.is_none() && !owner.is_empty() && !only_here() && stored(FROM_KEY).is_some_and(|f| f != owner) {
+        TAKEN.with(|t| t.set(Some(Scheme::System)));
+        save(Scheme::System);
+        mark_from_account(owner);
+        return Some(Scheme::System);
+    }
     let s = account_choice(account, TAKEN.with(std::cell::Cell::get), only_here())?;
     TAKEN.with(|t| t.set(Some(s)));
     if load() != s {

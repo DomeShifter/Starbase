@@ -4,9 +4,11 @@
 //! with whose account it was) is never this computer's choice, for anyone (review r1 M1).
 //!
 //! James's rules (card 142): "Keep the ones here" makes this computer's choices the account's;
-//! "Use my account's" replaces this computer's choices; nothing is asked when the account has no
-//! saved choices (this computer's are saved quietly) or when nothing differs. Asked once per person
-//! per computer (the answer is remembered in this browser, keyed by the person).
+//! "Use my account's" replaces this computer's choices; nothing is asked when nothing differs.
+//! A person whose account has NO saved choices starts from the defaults (James, 11 Dec): what this
+//! browser holds is never copied into their account and they are not asked, so person B signing
+//! in after person A never gets A's choices. Asked once per person per computer (the answer is
+//! remembered in this browser, keyed by the person).
 //!
 //! [`plan`] and [`apply`] are plain data over the settings engine's [`Local`] copy, so they are
 //! tested natively; the browser glue below only reads and writes this computer's own keys.
@@ -69,8 +71,9 @@ pub enum Step {
     Wait,
     /// Nothing to ask (already asked here, nothing kept here, or nothing differs).
     Settled,
-    /// The account has no saved choices: save this computer's quietly.
-    Import(Map<String, Value>),
+    /// The account has no saved choices: this computer's are ignored (nothing copied, nothing
+    /// asked) and this browser starts from the defaults (`{name: default}` to write here).
+    Defaults(Map<String, Value>),
     /// Ask which to use.
     Ask(Vec<Diff>),
 }
@@ -103,8 +106,9 @@ pub fn plan(l: &Local, asked: bool, here: &Map<String, Value>) -> Step {
         return Step::Settled;
     }
     // No saved choice of any kind on the account (a reset counts as a choice: it is dated).
+    // James (11 Dec): they may be someone else's, so start from the defaults instead.
     if crate::settings::NAMES.iter().all(|(n, _)| l.raw(n).is_none()) {
-        return Step::Import(here);
+        return Step::Defaults(here.keys().filter_map(|n| row(n)).map(|r| (r.name.to_string(), (r.default)())).collect());
     }
     let diffs: Vec<Diff> = ROWS
         .iter()
@@ -296,14 +300,12 @@ mod web {
                 settle(&owner);
                 false
             }
-            Step::Import(m) => {
-                // All or nothing: a refused value leaves the question unsettled (tried again).
-                if m.iter().all(|(n, v)| settings_sync::set(n, v.clone()).is_ok()) {
-                    settle(&owner);
-                    false
-                } else {
-                    true
-                }
+            Step::Defaults(m) => {
+                // Nothing is sent: this browser alone goes back to the defaults, marked as this
+                // person's account's (an empty account means the defaults).
+                write_here(&m, &owner);
+                settle(&owner);
+                false
             }
             Step::Ask(d) => {
                 ASK.with(|a| *a.borrow_mut() = Some((owner, d)));

@@ -5,9 +5,10 @@ Painted state is read from the app's test state (top-level settings_ask), never 
   (a) old local choices differing from the account's: the question shows once; after answering and a reload it is not asked again
   (b) "Keep the ones here": the server then holds this computer's scheme
   (c) a fresh person, "Use my account's": this computer's scheme becomes the account's, the server is unchanged
-  (d) the account is empty: nothing is asked and the server receives this computer's scheme
+  (d) the account is empty (James 11 Dec): nothing is asked, nothing is sent, this browser starts from the default (Match system)
   (e) after one person's account choice is written here (follow account), a second person with an empty account
-      signs in on the same browser: not asked, and their account stays empty of a scheme (review r1 M1)
+      signs in on the same browser: not asked, their account stays empty, and they get the default, never the first person's
+  (f) person A used it, signed out; person B WITH a saved scheme signs in on the same browser: B gets B's own
 Run: SBK_BROWSER=chromium|firefox SLOT=<slot> ~/.claude/tools/starbase-browser-kit run JOB testing/card142-s4-ask-input.py
 Exit 1 on any FAIL, 3 when the page cannot be read (script blind)."""
 import json, os, sys, time
@@ -61,20 +62,28 @@ def person(s, tag):
     r = s.owner_ctx().request.post(BASE + "/api/users", data=json.dumps({"username": user, "name": "P " + tag, "password": "bobpassword1"}), headers={"Content-Type": "application/json"})
     return user if r.ok else None
 
+def put(ctx, word):
+    r = ctx.request.post(BASE + "/api/me/settings", data=json.dumps({"changes": {"scheme": {"v": word, "t": int(time.time() * 1000)}}}), headers={"Content-Type": "application/json"})
+    return r.ok
+
 def open_drive(s, ctx):
     p = ctx.new_page(); s.goto("/?test", page=p); return p
 
 b = os.environ.get("SBK_BROWSER") or "chromium"
 with session(browser=b, verify_theme=False) as s:
     BASE = s.base
-    # ---- (d) empty account: this computer's Light is saved quietly, nothing asked
+    # ---- (d) empty account: this computer's Light is ignored (not sent, not asked), default here
     u1 = person(s, "a")
     if not check(u1 is not None, "setup: a fresh person for (a)/(b)/(d)"): sys.exit(3)
     cA = new_ctx(s, u1, "bobpassword1", "light"); pA = open_drive(s, cA)
     if not check(wait(lambda: eng(pA).get("owner") == u1, 60) == True, "setup: the engine knows the person", eng(pA)): sys.exit(3)
-    check(wait(lambda: sscheme(cA) == "light", 30) is True, "(d) empty account: the server receives this computer's scheme (light)", server(cA))
-    check(wait(lambda: ask(pA).get("settled") == u1, 20) is True, "(d) empty account: settled, nothing asked", ask(pA))
+    check(wait(lambda: ask(pA).get("settled") == u1, 30) is True, "(d) empty account: settled, nothing asked", ask(pA))
     check(ask(pA).get("asking") == [], "(d) empty account: the asking list is empty", ask(pA))
+    check(wait(lambda: local(pA) == "system" and local_from(pA) == u1, 20) is True, "(d) empty account: this browser starts from the default", [local(pA), local_from(pA)])
+    time.sleep(3)
+    check(sscheme(cA) is None, "(d) empty account: nothing copied into the account", server(cA))
+    # positive control for the server read: a value put there is seen
+    if not check(put(cA, "light") and wait(lambda: sscheme(cA) == "light", 20) is True, "(d) control: the server read sees a saved light", server(cA)): sys.exit(3)
     # ---- (a) another computer (fresh context) with Dark: asked once
     cB = new_ctx(s, u1, "bobpassword1", "dark"); pB = open_drive(s, cB)
     got = wait(lambda: ask(pB).get("asking"), 60)
@@ -93,9 +102,8 @@ with session(browser=b, verify_theme=False) as s:
     # ---- (c) fresh person, use the account's
     u2 = person(s, "c")
     if not check(u2 is not None, "setup: a fresh person for (c)"): sys.exit(3)
-    cC = new_ctx(s, u2, "bobpassword1", "light"); pC = open_drive(s, cC)
-    wait(lambda: eng(pC).get("owner") == u2, 60)
-    if not check(wait(lambda: sscheme(cC) == "light", 30) is True, "(c) setup: the account holds light", server(cC)): sys.exit(3)
+    cC = new_ctx(s, u2, "bobpassword1", "light")
+    if not check(put(cC, "light") and wait(lambda: sscheme(cC) == "light", 30) is True, "(c) setup: the account holds light", server(cC)): sys.exit(3)
     cD = new_ctx(s, u2, "bobpassword1", "dark"); pD = open_drive(s, cD)
     check(wait(lambda: ask(pD).get("asking") == ["scheme"], 60) is True, "(c) fresh person, other computer with dark: asked", ask(pD))
     check(local(pD) == "dark", "(c) before answering this computer still says dark", local(pD))
@@ -118,7 +126,18 @@ with session(browser=b, verify_theme=False) as s:
     check(wait(lambda: ask(pA).get("settled") == u3, 30) is True and ask(pA).get("asking") == [], "(e) second person: settled, not asked", ask(pA))
     time.sleep(3)
     check(sscheme(cA) is None, "(e) second person's account stays empty of a scheme", server(cA))
+    check(wait(lambda: local(pA) == "system" and local_from(pA) == u3, 20) is True, "(e) second person gets the default, not the first person's dark", [local(pA), local_from(pA)])
     snap(s, pA, f"c142s4-{b}-second-person")
+    # ---- (f) a third person WITH a saved scheme (light) signs in on the same browser: gets their own
+    pA.reload(); wait(lambda: eng(pA).get("owner") == u3, 60)
+    u4 = person(s, "f")
+    if not check(u4 is not None, "setup: a person for (f)"): sys.exit(3)
+    _login(cA, s.base, u4, "bobpassword1")
+    if not check(put(cA, "light") and wait(lambda: sscheme(cA) == "light", 20) is True, "(f) setup: the account holds light", server(cA)): sys.exit(3)
+    pA.reload()
+    check(wait(lambda: eng(pA).get("owner") == u4, 60) is True, "(f) setup: the engine knows the person", eng(pA))
+    check(wait(lambda: local(pA) == "light" and local_from(pA) == u4, 30) is True, "(f) person with saved choices gets their own (light)", [local(pA), local_from(pA)])
+    check(ask(pA).get("asking") == [], "(f) not asked", ask(pA))
     for c in (cA, cB, cC, cD): c.close()
 print("SUMMARY", "FAIL %d" % len(FAILS), flush=True)
 sys.exit(1 if FAILS else 0)
