@@ -226,7 +226,7 @@ pub fn bar(ui: &mut Ui) {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let asking_now = !pending.is_empty() && has_file;
                     if asking_now {
-                        let b = ui.add(house::secondary_in("Allow", house::look().accent)).on_hover_text(
+                        let b = ui.add(house::secondary_in("Allow", theme::look().accent)).on_hover_text(
                             "Let this spreadsheet read those files (remembered for this file, for everyone who opens it)",
                         );
                         house::target(ui.ctx(), "imports:allow", b.rect);
