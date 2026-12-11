@@ -51,6 +51,54 @@ pub(crate) fn read(store: &Store, id: &str) -> Vec<Value> {
     fs::read_to_string(p).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// Lines per page of `GET api/drives/<id>/activity`.
+pub(crate) const PAGE: usize = 50;
+/// What a line may say: anything else in a feed is never shown.
+const KINDS: [&str; 10] = ["created", "added", "removed", "role", "left", "moved_in", "moved_out", "renamed", "binned", "restored"];
+
+/// One page of drive `id`'s feed for a member who joined at `since`: lines from `since` on and
+/// under a year old, with `n` below `before` (when given), newest first, at most [`PAGE`]; and
+/// whether older ones are left. Each line is rebuilt from known fields only (`n`, `at` in ms,
+/// `kind`, `by`, `who`, `role`, `item`, `item2`, `count`, `reason`); a line missing its `n`,
+/// time, kind or `by`, or of an unknown kind, is left out, never guessed at.
+pub(crate) fn page(store: &Store, id: &str, since: i64, before: Option<u64>, now: i64) -> (Vec<Value>, bool) {
+    let mut lines: Vec<Value> = read(store, id)
+        .into_iter()
+        .filter_map(|l| {
+            let n = l["n"].as_u64()?;
+            let at = l["at_ms"].as_i64()?;
+            let kind = l["kind"].as_str().filter(|k| KINDS.contains(k))?;
+            let by = l["by"].as_str()?;
+            if at < since || at < now - MAX_AGE_MS || before.is_some_and(|b| n >= b) {
+                return None;
+            }
+            let mut out = Map::new();
+            out.insert("n".into(), json!(n));
+            out.insert("at".into(), json!(at));
+            out.insert("kind".into(), json!(kind));
+            out.insert("by".into(), json!(by));
+            for k in ["who", "role", "reason"] {
+                if let Some(v) = l[k].as_str() {
+                    out.insert(k.into(), json!(v));
+                }
+            }
+            for k in ["item", "item2"] {
+                if let Some(v) = l[k].as_str() {
+                    out.insert(k.into(), json!(clean_item(&crate::store::base_of(v))));
+                }
+            }
+            if let Some(c) = l["count"].as_u64() {
+                out.insert("count".into(), json!(c));
+            }
+            Some(Value::Object(out))
+        })
+        .collect();
+    lines.sort_by_key(|l| std::cmp::Reverse(l["n"].as_u64().unwrap_or(0)));
+    let more = lines.len() > PAGE;
+    lines.truncate(PAGE);
+    (lines, more)
+}
+
 /// Adds one line to drive `id`'s feed at `at_ms` (caller holds the store lock). `fields` holds
 /// `by`, `kind` and any of `who`, `role`, `item`, `count`, `item2`, `reason`.
 pub(crate) fn note_at(store: &Store, id: &str, at_ms: i64, fields: Value) {
