@@ -95,13 +95,10 @@ fn versions_chip(c: &super::lookalikes::Counts) -> String {
     format!("{} {}", starbase_design::ui::thousands(c.versions), if c.versions == 1 { unit.0 } else { unit.1 })
 }
 
-/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before.
+/// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before. `bn`
+/// is what Keep sends (`bin_ids`), and the header's Bin count is the same number.
 fn keep_label(g: &LGroup, bn: usize) -> String {
-    match g.tally() {
-        Some((_, bin, _)) if bin == bn as u64 => format!("Keep best, bin {}", super::lookalikes::files_word(bin)),
-        _ if g.counts.is_some() => format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)),
-        _ => format!("Keep best, bin {bn}"),
-    }
+    if g.counts.is_some() { format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)) } else { format!("Keep best, bin {bn}") }
 }
 
 /// Card 319 header rows under the title: "Keep 1 file + Bin 5 files = 6 files" (and "Goes to the
@@ -482,8 +479,10 @@ impl PhotoMode {
             let mut on = p.ticked;
             // Always the same words (card 259); a copy left unticked on purpose says why under the box.
             // Card 319 (design v2 B12): the tick says how many files it bins.
+            let moment = !exact && self.dups.look.groups.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
+            let word = if moment { "photo" } else { "copy" };
             let label = if rich {
-                format!("Bin this copy ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p)))
+                format!("Bin this {word} ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p)))
             } else {
                 "Bin this copy".into()
             };
@@ -511,8 +510,8 @@ impl PhotoMode {
             painter.galley(at.min, galley, theme::text_dim());
         }
         let ui = &mut ui.new_child(left(link_row));
-        let r = ui.add(house::link("Make best copy"));
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Make best copy: {whose}")));
+        let r = ui.add(house::link(super::lookalikes::BEST_LINK)).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{}: {whose}", super::lookalikes::BEST_LINK)));
         house::target(&ctx, &format!("{pre}:best:{gi}:{pi}"), r.rect);
         if r.clicked() {
             act = Some(Act::Best(gi, pi));
