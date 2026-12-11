@@ -128,6 +128,10 @@ fn reconcile(ids: &mut Index, found: &[String], still: impl Fn(&str) -> bool) ->
     changed
 }
 
+/// Card 312 S1: per store folder, how many writes to its id maps there have been
+/// ([`Store::ids_gen`]); a `Store` is made more than once for one folder, so it lives here.
+static IDS_GEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, u64>>> = std::sync::LazyLock::new(Default::default);
+
 /// How long ids under a folder that suddenly lists empty are held ([`Store::held_missing`]).
 const MISSING_HOLD_SECS: f64 = 7.0 * 24.0 * 3600.0;
 /// missing.json's value for an id whose missing-since was lost with a damaged record (card 177
@@ -656,6 +660,8 @@ mod claims_tests;
 pub(crate) mod identity;
 #[cfg(test)]
 mod identity_tests;
+#[cfg(test)]
+mod list_unlocked_tests;
 pub(crate) mod purge;
 #[cfg(test)]
 mod purge_tests;
@@ -1810,6 +1816,7 @@ impl Store {
     /// Every write of the file ids goes through here: a held id at a path another id now has
     /// (an upload, a new file, a move, copy or restore into it) is dropped first (card 177 r3).
     fn save_index(&self, index: &Index) -> io::Result<()> {
+        self.ids_written();
         let path = self.index_path();
         let index = self.drop_held_clashes(index, 'f')?;
         self.save_json(&path, &json!(&*index))?;
@@ -1875,6 +1882,7 @@ impl Store {
     /// temp file, flush, rename). A failure between them leaves the `.bak` with at least every
     /// key the file needs, so reading the `.bak` after the file is damaged hides no less.
     fn save_missing(&self, since: &Map<String, Value>) -> io::Result<()> {
+        self.ids_written();
         let data = Value::Object(since.clone());
         // A whole write (not "unrelated"): which ids are held decides what shares reach.
         self.save_json(&self.missing_bak_path(), &data)?;
@@ -2067,6 +2075,7 @@ impl Store {
     /// A new file's id (an upload, card 276): one journal line, the whole list only now and then.
     /// A held id at `path` is dropped from `index` too (the caller keeps using it).
     fn add_index_entry(&self, index: &mut Index, id: &str, path: &str) -> io::Result<()> {
+        self.ids_written();
         let held = self.held_keys();
         let clash = !held.is_empty() && index.iter().any(|(i, p)| p == path && held.contains_key(&format!("f:{i}")));
         if clash {
@@ -2086,6 +2095,7 @@ impl Store {
     /// Like [`Self::save_index`]; a folder made again at a held folder's path also drops the
     /// held ids below it (files and folders).
     fn save_folders(&self, folders: &Index) -> io::Result<()> {
+        self.ids_written();
         let path = self.folders_path();
         let kept = self.drop_held_clashes(folders, 'd')?;
         let remade: Vec<String> = folders.iter().filter(|(id, _)| !kept.contains_key(*id)).map(|(_, p)| format!("{p}/")).collect();
@@ -2282,6 +2292,8 @@ impl Store {
         let (mut files, mut folders, mut failed) = (Vec::new(), Vec::new(), Vec::new());
         let t = std::time::Instant::now();
         self.walk_dir("", &mut files, &mut folders, &mut failed);
+        #[cfg(test)]
+        tests::slow_walk(&self.root);
         if snap::timing() {
             eprintln!("walk files={} folders={} ms={}", files.len(), folders.len(), t.elapsed().as_millis());
         }
@@ -3311,7 +3323,47 @@ impl Store {
     /// (one walk for the list, not three). Step 2, [`Store::list_rows`], reads each file's size and
     /// date and needs no lock, so a big library's list never holds up a save or a new folder.
     pub fn list_snapshot(&self, index: &mut Index) -> R<ListSnap> {
-        let (mut files, mut folders, complete) = self.walk_checked();
+        let (files, folders, complete) = self.walk_checked();
+        self.list_apply(index, files, folders, complete)
+    }
+
+    /// Card 312 S1: [`Self::list_snapshot`] WITHOUT holding `lock` (the store lock) for the walk,
+    /// which takes 0.2 to 1.7 s on a network share; everyone else's requests used to wait for it.
+    /// The id-map count ([`Self::ids_gen`]) is read before the walk; under the lock the walk is
+    /// applied only if that count has not moved, with the very same steps as before (card 177:
+    /// held ids, a partial walk drops nothing, a path drops only when a check now says it is
+    /// gone). A walk overtaken by a write to the ids (an upload, move, rename, delete, a held id)
+    /// is thrown away and done once more; if that one is overtaken too, the list is made the old
+    /// way, walk under the lock. A stale walk is never applied.
+    pub fn list_snapshot_unlocked(&self, lock: &std::sync::Mutex<()>) -> R<ListSnap> {
+        for _ in 0..2 {
+            let gen = self.ids_gen();
+            let (files, folders, complete) = self.walk_checked();
+            let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if self.ids_gen() != gen {
+                if snap::timing() {
+                    eprintln!("files list: a write to the ids came in during the walk, walked again");
+                }
+                continue;
+            }
+            return self.list_apply(&mut self.load_index(), files, folders, complete);
+        }
+        let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.list_snapshot(&mut self.load_index())
+    }
+
+    /// The writes to the id maps (file ids, folder ids, held ids) made so far in this store
+    /// folder (card 312 S1). Read and compared under the store lock, where every such write is.
+    pub(crate) fn ids_gen(&self) -> u64 {
+        IDS_GEN.lock().unwrap_or_else(|e| e.into_inner()).get(&self.root).copied().unwrap_or(0)
+    }
+
+    fn ids_written(&self) {
+        *IDS_GEN.lock().unwrap_or_else(|e| e.into_inner()).entry(self.root.clone()).or_default() += 1;
+    }
+
+    /// Step 1 of the list after its walk: bring the ids in line (under the store lock).
+    fn list_apply(&self, index: &mut Index, mut files: Vec<String>, mut folders: Vec<String>, complete: bool) -> R<ListSnap> {
         self.reconcile_files(index, &files, complete, "list")?;
         let folder_ids = if self.spaces {
             let mut ids = self.load_folders();
@@ -4344,6 +4396,20 @@ pub struct ListSnap {
 pub(crate) mod tests {
     use super::*;
 
+    /// Card 312 S1: store folders whose next walk (in any thread) takes this long after reading
+    /// the tree, as a slow network share does; each entry is used once.
+    pub(crate) static SLOW_WALK: std::sync::Mutex<Vec<(PathBuf, std::time::Duration)>> = std::sync::Mutex::new(Vec::new());
+
+    pub(super) fn slow_walk(root: &Path) {
+        let wait = {
+            let mut all = SLOW_WALK.lock().unwrap_or_else(|e| e.into_inner());
+            all.iter().position(|(r, _)| r == root).map(|i| all.remove(i).1)
+        };
+        if let Some(d) = wait {
+            std::thread::sleep(d);
+        }
+    }
+
     #[test]
     fn card125_notebook_count_is_active_notes_and_follows_the_file_version() {
         let book = br#"{"format":1,"notes":[{"id":"a","text":"long body"},{"id":"b","state":"active"},{"id":"c","state":"archived"},{"id":"d","state":"binned"}]}"#;
@@ -5331,7 +5397,7 @@ pub(crate) mod tests {
 
     thread_local! {
         /// Folders whose `read_dir` fails in this test thread (walk_dir's test seam).
-        pub(crate) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        pub(super) static READ_DIR_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Store paths whose `symlink_metadata` fails in this test thread ([`Store::lstat`]'s seam).
         pub(super) static STAT_FAILS: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
         /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
