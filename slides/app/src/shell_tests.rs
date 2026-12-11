@@ -202,6 +202,9 @@ fn download_hands_over_a_pptx() {
 /// A pretend server link, to see the title row and what a viewer may do.
 struct FakeDrive {
     view_only: bool,
+    /// Card 303: the drive reason and the not-saved line a demotion brings.
+    reason: Option<String>,
+    lost: Option<String>,
     moving: bool,
     /// The Drive picker was asked for.
     asked: std::cell::Cell<bool>,
@@ -220,10 +223,13 @@ impl Drive for FakeDrive {
         Saved::Done
     }
     fn notice(&self) -> Option<String> {
-        None
+        self.lost.clone()
     }
     fn view_only(&self) -> bool {
         self.view_only || self.moving
+    }
+    fn view_reason(&self) -> Option<String> {
+        self.reason.clone()
     }
     fn moving(&self) -> bool {
         self.moving
@@ -259,6 +265,8 @@ fn harness_on_server(view_only: bool) -> Harness<'static, (State, FakeDrive)> {
             State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
             FakeDrive {
                 view_only,
+                reason: None,
+                lost: None,
                 moving: false,
                 asked: Default::default(),
                 picked: Default::default(),
@@ -304,6 +312,23 @@ fn a_presentation_in_a_moving_folder_shows_the_band_and_cannot_be_changed() {
     h.run_steps(3);
     assert!(h.query_by_label("This file is being moved. Changes are paused until the move ends.").is_none(), "the band goes");
     assert!(!h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled(), "editing is back");
+}
+
+/// Card 303: an editor made a Viewer while the presentation is open: it turns View only (toolbar
+/// greyed) and the line about typing that was not saved shows in the title row.
+#[test]
+fn an_editor_made_a_viewer_while_open_goes_view_only_and_says_what_was_not_saved() {
+    let mut h = harness_on_server(false);
+    assert!(h.query_all_by_label("View only").next().is_none(), "an editor first");
+    assert!(!h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled());
+    let d = &mut h.state_mut().1;
+    d.view_only = true;
+    d.reason = Some("You are a Viewer in Team".into());
+    d.lost = Some(starbase_design::role_watch::NOT_SAVED.into());
+    h.run_steps(3);
+    assert!(h.query_all_by_label("View only").next().is_some(), "the chip says View only");
+    assert!(h.get_by_label("New slide (Ctrl+M)").accesskit_node().is_disabled(), "the toolbar is greyed");
+    assert!(h.query_by_label(starbase_design::role_watch::NOT_SAVED).is_some(), "the not-saved line shows");
 }
 
 #[test]
@@ -563,6 +588,8 @@ fn the_slide_area_fits_beside_the_history_panel_and_under_the_strip() {
                 State { app: app_with(Services::default()), shell: Shell::new(Mode::Light) },
                 HistoryDrive(FakeDrive {
                     view_only: true,
+                    reason: None,
+                    lost: None,
                     moving: false,
                     asked: Default::default(),
                     picked: Default::default(),
