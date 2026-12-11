@@ -60,14 +60,22 @@ pub(crate) fn note_new_id(root: &std::path::Path, id: &str, path: &str) {
     list.1.push((id.to_string(), path.to_string()));
 }
 
-/// The ids noted under count `generation` from position `from` on (none once the count moved).
-fn new_ids(root: &std::path::Path, generation: u64, from: usize) -> (usize, Vec<(String, String)>) {
+/// The ids noted under count `generation` from position `from` on. `None` once the list was
+/// started again under a later count: ids noted under `generation` may have been dropped with it,
+/// so a view kept under that count can no longer be completed and must be built again.
+fn new_ids(root: &std::path::Path, generation: u64, from: usize) -> Option<(usize, Vec<(String, String)>)> {
     let all = NEW_IDS.lock().unwrap_or_else(|e| e.into_inner());
     match all.get(root) {
-        Some((g, list)) if *g == generation => (list.len(), list.get(from..).map(<[_]>::to_vec).unwrap_or_default()),
-        _ => (0, Vec::new()),
+        Some((g, list)) if *g == generation => Some((list.len(), list.get(from..).map(<[_]>::to_vec).unwrap_or_default())),
+        Some((g, _)) if *g > generation => None,
+        _ => Some((0, Vec::new())),
     }
 }
+
+/// Tests (card 303): a number per [`Access::build`], kept by clones, so a test can tell a kept
+/// view from a fresh one.
+#[cfg(test)]
+static BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
@@ -497,6 +505,9 @@ pub struct Access {
     shared_folders: Vec<String>,
     /// How many of [`new_ids`] (under the cache key's count) this view already holds (card 303).
     ids_seen: usize,
+    /// Tests (card 303): which build this view came from ([`BUILDS`]).
+    #[cfg(test)]
+    pub(crate) build_no: u64,
 }
 
 impl Access {
@@ -526,30 +537,39 @@ impl Access {
         // mid-build can only hide more, never show a closed Locked's pictures.
         let open = with_locked && user.is_some_and(|u| crate::photos::locked::is_open(&u.username, true));
         let key = (store.root.clone(), user.map(|u| u.username.clone()), auth, open, access_gen(&store.root));
-        if let Some((at, acc)) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_mut(&key) {
-            *at = Instant::now();
-            // Card 303: ids added since this view was built join it by the build's own rule, so a
-            // file made a moment ago opens at once without rebuilding every view per upload.
-            let (len, added) = new_ids(&store.root, key.4, acc.ids_seen);
-            if !added.is_empty() {
-                let view = Arc::make_mut(acc);
-                for (id, path) in &added {
-                    view.admit_new(store, id, path);
+        let hit = {
+            let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            cache.get_mut(&key).and_then(|(at, acc)| {
+                // Card 303: ids added since this view was built join it by the build's own rule, so
+                // a file made a moment ago opens at once without rebuilding every view per upload.
+                // If the list was already started again under a newer count, build instead.
+                let (len, added) = new_ids(&store.root, key.4, acc.ids_seen)?;
+                *at = Instant::now();
+                if !added.is_empty() {
+                    let view = Arc::make_mut(acc);
+                    for (id, path) in &added {
+                        view.admit_new(store, id, path);
+                    }
+                    view.ids_seen = len;
                 }
-                view.ids_seen = len;
-            }
-            return acc.clone();
+                Some(acc.clone())
+            })
+        };
+        if let Some(acc) = hit {
+            return acc;
         }
         // Read before the build: every id noted up to here is already in the id list it reads.
-        let seen = new_ids(&store.root, key.4, usize::MAX).0;
+        let seen = new_ids(&store.root, key.4, usize::MAX).map_or(0, |(len, _)| len);
         let mut built = Self::build(store, auth, user, open);
         built.ids_seen = seen;
         let acc = Arc::new(built);
         let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let now = access_gen(&store.root);
-        cache.retain(|k, (at, _)| k.4 == now && at.elapsed() < KEEP);
-        if cache.len() >= MAX {
-            cache.clear();
+        // Only this server folder's count decides what is stale here (tests run many folders at
+        // once; a server has one), and the size cap counts this folder's views only.
+        cache.retain(|k, (at, _)| (k.0 != store.root || k.4 == now) && at.elapsed() < KEEP);
+        if cache.keys().filter(|k| k.0 == store.root).count() >= MAX {
+            cache.retain(|k, _| k.0 != store.root);
         }
         if key.4 == now {
             cache.insert(key, (Instant::now(), acc.clone()));
@@ -645,6 +665,8 @@ impl Access {
             spaces: store.spaces,
             shared_folders,
             ids_seen: 0,
+            #[cfg(test)]
+            build_no: BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1,
             others: if auth && store.spaces && user.is_some_and(|u| u.owner) {
                 auth::users(store).into_iter().map(|u| u.username).filter(|u| u.as_str() != me).collect()
             } else {

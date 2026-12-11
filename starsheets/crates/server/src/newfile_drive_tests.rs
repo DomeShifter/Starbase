@@ -64,12 +64,6 @@ async fn a_new_sheet_and_doc_in_a_drive_work_for_its_manager_and_an_editor() {
         all_work(&app, &ip, &boss, "boss", &file).await;
         all_work(&app, &ip, &bob, "bob", &file).await;
     }
-    // The kept views took the new ids in by the build's own rule: each equals a fresh build.
-    for u in crate::auth::users(&app.store) {
-        let kept = crate::sharing::Access::cached(&app.store, true, Some(&u), false);
-        let fresh = crate::sharing::Access::new(&app.store, true, Some(&u));
-        assert!(kept.same_files(&fresh), "{}: the kept view differs from a fresh build", u.username);
-    }
     // An id the list does not hold still answers "no such file" to the owner, kept view or not
     // (a member's answer for it is pinned by the non-member test below).
     let missing = "0123456789abcdef";
@@ -95,6 +89,43 @@ async fn a_non_member_gets_the_missing_file_answer_for_a_new_drive_file() {
                 "dee {m}{tail}: byte-identical to a missing file"
             );
         }
+    }
+    let _ = std::fs::remove_dir_all(&app.store.root);
+}
+
+/// The views each person had BEFORE the new files (kept: same build, count unchanged) take the
+/// new ids in exactly as a fresh build would: for the drive's Manager (server owner), an Editor, a
+/// Viewer and someone who is not a member.
+#[tokio::test]
+async fn a_kept_view_takes_in_new_drive_files_like_a_fresh_build() {
+    use crate::sharing::{Access, access_gen};
+    let (app, ip, boss, bob, _dee, drive) = setup().await;
+    let _vic = account(&app, &ip, &boss, "vic").await;
+    let version = send(&app, &ip, "GET", &format!("/api/drives/{drive}"), &boss, &[], vec![]).await.json["version"].clone();
+    let body = serde_json::to_vec(&json!({"members": [["boss", "manager"], ["bob", "editor"], ["vic", "viewer"]], "version": version})).unwrap();
+    let r = send(&app, &ip, "PUT", &format!("/api/drives/{drive}/members"), &boss, &[], body).await;
+    assert_eq!(r.status, 200, "members: {}", r.json);
+    let users = crate::auth::users(&app.store);
+    let names: Vec<&str> = users.iter().map(|u| u.username.as_str()).collect();
+    for n in ["boss", "bob", "vic", "dee"] {
+        assert!(names.contains(&n), "{n} is an account: {names:?}");
+    }
+    let root = app.store.root.clone();
+    let gen0 = access_gen(&root);
+    let warm: Vec<u64> = users.iter().map(|u| Access::cached(&app.store, true, Some(u), false).build_no).collect();
+    let made = [new_in(&app, &ip, &boss, "sheet", &drive, "drive-k1").await, new_in(&app, &ip, &bob, "doc", &drive, "drive-k2").await];
+    assert_eq!(access_gen(&root), gen0, "the new files did not move the count, so the views are kept");
+    for (u, built) in users.iter().zip(warm) {
+        let name = u.username.as_str();
+        let kept = Access::cached(&app.store, true, Some(u), false);
+        assert_eq!(kept.build_no, built, "{name}: this is the view built before the new files");
+        let fresh = Access::new(&app.store, true, Some(u));
+        assert_ne!(fresh.build_no, built, "{name}: the fresh view is a new build");
+        let member = name != "dee";
+        for f in &made {
+            assert_eq!(fresh.file_paths.contains_key(f), member, "{name}: a fresh build lists {f} only for a member");
+        }
+        assert!(kept.same_files(&fresh), "{name}: the kept view differs from a fresh build");
     }
     let _ = std::fs::remove_dir_all(&app.store.root);
 }
