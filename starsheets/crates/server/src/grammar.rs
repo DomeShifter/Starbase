@@ -97,7 +97,7 @@ pub(crate) async fn answer(url: Option<String>, who: &str, body: &Bytes) -> Resp
         return reply(id, &vec![Vec::new(); texts.len()]);
     }
     CHECKS.fetch_add(1, Ordering::Relaxed);
-    match tokio::task::spawn_blocking(move || check(&url, dialect, &texts)).await {
+    match crate::lockstat::spawn_blocking(move || check(&url, dialect, &texts)).await {
         Ok(Ok(results)) => reply(id, &results),
         _ => {
             FAILED.fetch_add(1, Ordering::Relaxed);

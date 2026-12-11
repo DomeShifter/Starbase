@@ -111,7 +111,7 @@ pub async fn route(app: &Shared, q: &HashMap<String, String>, me: Option<auth::U
     .await;
     let Some((folders, albums, singles, me)) = got else { return error(500, "server error") };
     let app = app.clone();
-    let out = tokio::task::spawn_blocking(move || {
+    let out = crate::lockstat::spawn_blocking(move || {
         let svc = service(&app.store);
         let first = after == 0;
         // How many pictures each shared folder holds, as the side menu counts them (card 292);
