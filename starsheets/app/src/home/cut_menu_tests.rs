@@ -84,7 +84,12 @@ fn zz_probe_rows() {
         right_click(&mut d, "item:plan.txt");
         let had_menu = d.home().menu_rects.len();
         pick(&mut d, label);
-        out += &format!("[{label}: menu {had_menu} -> {} clip {} details {:?}] ", d.home().menu_rects.len(), d.home().clipboard.is_some(), PICKLOG.with(|l| l.borrow().clone()));
+        out += &format!(
+            "[{label}: menu {had_menu} -> {} clip {} details {:?}] ",
+            d.home().menu_rects.len(),
+            d.home().clipboard.is_some(),
+            PICKLOG.with(|l| l.borrow().clone())
+        );
     }
     panic!("{out}");
 }
