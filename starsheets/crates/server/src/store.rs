@@ -171,6 +171,34 @@ fn read_strict(path: &Path) -> Strict {
     }
 }
 
+/// One filesystem check with three answers (card 177 review r3): only "not found" is
+/// [`Probe::Absent`]. Any other error is [`Probe::Unknown`], and in the held-id code an
+/// Unknown never drops, re-attaches or resolves an id (it holds, or the caller stops).
+/// Inventory of every call: `~/.cache/starbase-briefs/b177cor/fs-error-inventory.md` (outside the repo).
+pub(crate) enum Probe {
+    Present(fs::Metadata),
+    Absent,
+    Unknown(io::Error),
+}
+
+fn probe(r: io::Result<fs::Metadata>) -> Probe {
+    match r {
+        Ok(m) => Probe::Present(m),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Probe::Absent,
+        Err(e) => Probe::Unknown(e),
+    }
+}
+
+/// [`probe`] of a record file (missing.json's `.bak`, a `.corrupt-` name). Test seam:
+/// `tests::UNREACHABLE` makes its stat AND its read fail, as a NAS blip does.
+fn probe_path(path: &Path) -> Probe {
+    #[cfg(test)]
+    if tests::UNREACHABLE.with(|f| f.borrow().iter().any(|p| p == path)) {
+        return Probe::Unknown(io::Error::other("injected: unreachable (NAS hiccup)"));
+    }
+    probe(fs::symlink_metadata(path))
+}
+
 /// The "f:<id>"/"d:<id>" keys still whole in a damaged missing.json (a cut-off file keeps its
 /// first ones). A key cut before its closing quote is not taken.
 fn salvage_keys(bytes: &[u8]) -> Vec<String> {
@@ -959,6 +987,10 @@ pub(crate) fn short_reads(path: &Path, n: usize, keep: usize) {
 
 /// `fs::read`, with the test hooks above.
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if tests::UNREACHABLE.with(|f| f.borrow().iter().any(|p| p == path)) {
+        return Err(io::Error::other("injected: unreachable (NAS hiccup)"));
+    }
     #[cfg(test)]
     {
         let short = SHORT_READ.with(|f| {
@@ -1774,7 +1806,7 @@ impl Store {
     /// (an upload, a new file, a move, copy or restore into it) is dropped first (card 177 r3).
     fn save_index(&self, index: &Index) -> io::Result<()> {
         let path = self.index_path();
-        let index = self.drop_held_clashes(index, 'f');
+        let index = self.drop_held_clashes(index, 'f')?;
         self.save_json(&path, &json!(&*index))?;
         snap::put(&path, index.into_owned());
         Ok(())
@@ -1784,19 +1816,25 @@ impl Store {
     /// another, live id now has, so one path never has two ids. Their missing.json keys stay
     /// until the next full walk clears them ([`Self::held_missing`]): a caller that saves an
     /// older copy again only brings back an id that is still held, so it still never resolves.
-    fn drop_held_clashes<'a>(&self, ids: &'a Index, kind: char) -> std::borrow::Cow<'a, Index> {
+    /// While missing.json cannot be read (review r2 MUST 1: then every id may be held) a write
+    /// that would drop a held id is REFUSED: dropping nothing would leave two ids at one path,
+    /// and dropping would act on a record nobody could read.
+    fn drop_held_clashes<'a>(&self, ids: &'a Index, kind: char) -> io::Result<std::borrow::Cow<'a, Index>> {
         let held = self.held_keys();
         let is_held = |id: &str| held.contains_key(&format!("{kind}:{id}"));
         if !ids.keys().any(|id| is_held(id)) {
-            return std::borrow::Cow::Borrowed(ids);
+            return Ok(std::borrow::Cow::Borrowed(ids));
         }
         let live: BTreeSet<&str> = ids.iter().filter(|(id, _)| !is_held(id)).map(|(_, p)| p.as_str()).collect();
         if !ids.iter().any(|(id, p)| is_held(id) && live.contains(p.as_str())) {
-            return std::borrow::Cow::Borrowed(ids);
+            return Ok(std::borrow::Cow::Borrowed(ids));
         }
-        std::borrow::Cow::Owned(
+        if read_failed(&self.missing_path()) {
+            return Err(io::Error::other("missing.json could not be read; not saving over a held id until it can"));
+        }
+        Ok(std::borrow::Cow::Owned(
             ids.iter().filter(|(id, p)| !(is_held(id) && live.contains(p.as_str()))).map(|(k, v)| (k.clone(), v.clone())).collect(),
-        )
+        ))
     }
 
     /// Whether id `id` (`kind` 'f' file, 'd' folder) is held ([`Self::held_missing`]): it
@@ -1848,13 +1886,20 @@ impl Store {
     fn load_missing(&self) -> (Map<String, Value>, bool) {
         let path = self.missing_path();
         let bak = self.missing_bak_path();
+        let good = |m: &Map<String, Value>| {
+            remember_missing(&path, m);
+            // Review r2 SHOULD B: a good read ends "unreadable" (writers may drop again).
+            READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).remove(&path);
+        };
         match read_strict(&path) {
             Strict::Good(m) => {
-                remember_missing(&path, &m);
+                good(&m);
                 return (m, true);
             }
-            Strict::Absent if !bak.exists() => {
-                remember_missing(&path, &Map::new());
+            // Review r2 MUST 2: only a .bak PROVEN absent; a stat error goes to the repair
+            // branch below, where its read fails and nothing acts on it.
+            Strict::Absent if matches!(probe_path(&bak), Probe::Absent) => {
+                good(&Map::new());
                 return (Map::new(), true);
             }
             _ => {}
@@ -1866,11 +1911,11 @@ impl Store {
         let copy = read_strict(&bak);
         match &main {
             Strict::Good(m) => {
-                remember_missing(&path, m);
+                good(m);
                 return (m.clone(), true);
             }
             Strict::Absent if matches!(copy, Strict::Absent) => {
-                remember_missing(&path, &Map::new());
+                good(&Map::new());
                 return (Map::new(), true);
             }
             _ => {}
@@ -1892,20 +1937,42 @@ impl Store {
         if let Strict::Damaged(bytes) = &main {
             salvage_keys(bytes).into_iter().for_each(&mut hold);
         }
+        let mut unsure = false;
         if !known {
             for (kind, ids) in [('f', self.raw_index()), ('d', self.raw_folders())] {
                 for (id, p) in ids.iter() {
-                    if self.surely_gone(p, kind == 'd') {
-                        hold(format!("{kind}:{id}"));
+                    match self.gone_state(p, kind == 'd') {
+                        Some(false) => {}
+                        Some(true) => hold(format!("{kind}:{id}")),
+                        // Review r3: a stat error holds the id and nothing is repaired or written
+                        // on this read; the next call scans again.
+                        None => {
+                            hold(format!("{kind}:{id}"));
+                            unsure = true;
+                        }
                     }
                 }
             }
         }
+        if unsure {
+            READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+            eprintln!("DAMAGED {}: a file could not be checked; {} ids held, nothing repaired until it can.", path.display(), keys.len());
+            return (keys, false);
+        }
         let how = if known { "the ids its .bak copy names" } else { "every id whose file is not there (no readable .bak)" };
         let aside = if matches!(main, Strict::Damaged(_)) {
             let mut aside = beside(&path, &format!(".corrupt-{}", clock() as u64));
-            while aside.exists() {
-                aside = beside(&aside, "-1");
+            loop {
+                match probe_path(&aside) {
+                    Probe::Absent => break,
+                    Probe::Present(_) => aside = beside(&aside, "-1"),
+                    // Review r3: never rename over a name that could not be checked.
+                    Probe::Unknown(e) => {
+                        READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.clone());
+                        eprintln!("Could not check {} ({e}); the damaged {} stays, nothing is written.", aside.display(), path.display());
+                        return (keys, false);
+                    }
+                }
             }
             if let Err(e) = fs::rename(&path, &aside) {
                 eprintln!("Could not keep the damaged {} aside ({e}); nothing is written over it.", path.display());
@@ -1934,7 +2001,7 @@ impl Store {
     fn missing_unreadable(&self, path: &Path, main: &Strict, copy: &Strict, e: &io::Error) -> Map<String, Value> {
         READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf());
         let mut keys = last_good_missing(path);
-        let from = if keys.is_some() { "the last good record in memory" } else { "every id whose file is not there (just started)" };
+        let from = if keys.is_some() { "the last good record in memory" } else { "EVERY id (just started, no good record yet)" };
         let mut out = keys.take().unwrap_or_default();
         // More hidden only: keys a readable copy (or whole keys in damaged bytes) still names.
         if let Strict::Good(m) = main {
@@ -1952,12 +2019,14 @@ impl Store {
                 out.entry(k).or_insert(json!(MISSING_UNKNOWN));
             }
         }
+        // Review r2 MUST 1: with no good record in memory, no id is proven safe (a held id's
+        // path may already have a NEW file, and a stat during the blip proves nothing): every
+        // id is held, with no disk check, until a good read. Writers drop nothing meanwhile
+        // ([`Self::drop_held_clashes`]). Never written, never cached (READ_FAILED).
         if last_good_missing(path).is_none() {
             for (kind, ids) in [('f', self.raw_index()), ('d', self.raw_folders())] {
-                for (id, p) in ids.iter() {
-                    if self.surely_gone(p, kind == 'd') {
-                        out.entry(format!("{kind}:{id}")).or_insert(json!(MISSING_UNKNOWN));
-                    }
+                for id in ids.keys() {
+                    out.entry(format!("{kind}:{id}")).or_insert(json!(MISSING_UNKNOWN));
                 }
             }
         }
@@ -1986,7 +2055,7 @@ impl Store {
         let held = self.held_keys();
         let clash = !held.is_empty() && index.iter().any(|(i, p)| p == path && held.contains_key(&format!("f:{i}")));
         if clash {
-            *index = self.drop_held_clashes(index, 'f').into_owned();
+            *index = self.drop_held_clashes(index, 'f')?.into_owned();
         }
         if self.append_json(&self.index_path(), id, &json!(path))? || clash {
             self.save_index(index)?;
@@ -2003,7 +2072,7 @@ impl Store {
     /// held ids below it (files and folders).
     fn save_folders(&self, folders: &Index) -> io::Result<()> {
         let path = self.folders_path();
-        let kept = self.drop_held_clashes(folders, 'd');
+        let kept = self.drop_held_clashes(folders, 'd')?;
         let remade: Vec<String> = folders.iter().filter(|(id, _)| !kept.contains_key(*id)).map(|(_, p)| format!("{p}/")).collect();
         let held = self.held_keys();
         let below = |kind: char, id: &str, p: &str| held.contains_key(&format!("{kind}:{id}")) && remade.iter().any(|r| p.starts_with(r.as_str()));
@@ -2091,10 +2160,10 @@ impl Store {
     pub fn rewalk_merge(&self, files: &[String], folders: &[String], complete: bool) -> io::Result<bool> {
         let mut index = self.load_index();
         let walked: BTreeSet<&str> = files.iter().map(String::as_str).collect();
-        let now_is = |p: &str, dir: bool| match self.lstat(p) {
-            Ok(m) => Some(if dir { m.is_dir() } else { m.is_file() }),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
-            Err(_) => None,
+        let now_is = |p: &str, dir: bool| match probe(self.lstat(p)) {
+            Probe::Present(m) => Some(if dir { m.is_dir() } else { m.is_file() }),
+            Probe::Absent => Some(false),
+            Probe::Unknown(_) => None,
         };
         let still = |p: &str, walked: &BTreeSet<&str>, held: &BTreeSet<String>, dir: bool| {
             let found = walked.contains(p);
@@ -2234,9 +2303,17 @@ impl Store {
     /// folder as empty while its files are there). Any other error (EIO, EACCES, a stale
     /// handle) = not sure = false, so its id stays.
     fn surely_gone(&self, rel: &str, dir: bool) -> bool {
-        match self.lstat(rel) {
-            Err(e) => e.kind() == io::ErrorKind::NotFound,
-            Ok(m) => m.file_type().is_symlink() || (if dir { !m.is_dir() } else { !m.is_file() }) || rel.split('/').any(|s| s.starts_with('.')),
+        self.gone_state(rel, dir) == Some(true)
+    }
+
+    /// [`Self::surely_gone`] as three answers: `None` = the check failed (Unknown).
+    fn gone_state(&self, rel: &str, dir: bool) -> Option<bool> {
+        match probe(self.lstat(rel)) {
+            Probe::Absent => Some(true),
+            Probe::Unknown(_) => None,
+            Probe::Present(m) => {
+                Some(m.file_type().is_symlink() || (if dir { !m.is_dir() } else { !m.is_file() }) || rel.split('/').any(|s| s.starts_with('.')))
+            }
         }
     }
 
@@ -2265,11 +2342,16 @@ impl Store {
         since.retain(|k, _| !k.strip_prefix(&format!("{kind}:")).is_some_and(|id| !ids.contains_key(id)));
         for (id, path) in ids {
             let key = format!("{kind}:{id}");
-            if present.contains(path.as_str()) || crate::mounts::private_path(path) || !self.under_empty_folder(path, &mut empty) {
+            if present.contains(path.as_str()) || crate::mounts::private_path(path) || !self.under_empty_folder(path, &mut empty)? {
                 let at = since.get(&key).map(Value::as_f64);
                 // A held id with an unknown missing-since (a damaged record, [`Self::load_missing`])
-                // never re-attaches: a file at its path is taken as new.
-                if present.contains(path.as_str()) && at.is_some_and(|at| at.is_none_or(|at| self.changed_after(path, at))) {
+                // never re-attaches: a file at its path is taken as new. A failed check of
+                // the file (review r3) stops this pass: nothing drops or re-attaches.
+                let changed = match at {
+                    Some(Some(at)) if present.contains(path.as_str()) => self.changed_after(path, at)?,
+                    _ => true,
+                };
+                if present.contains(path.as_str()) && at.is_some() && changed {
                     // Review r4 must 1: the key stays until the saved map no longer has this id
                     // ([`Self::clear_gone_keys`] after the save, else the `retain` above next
                     // pass), so a failed map write or a crash never lets the old id resolve.
@@ -2306,8 +2388,14 @@ impl Store {
     }
 
     /// Whether `rel` was changed (ctime: copy tools cannot set it back; else mtime) after `at`.
-    fn changed_after(&self, rel: &str, at: f64) -> bool {
-        let Ok(m) = self.lstat(rel) else { return false };
+    /// An error other than "not found" is Unknown (review r3): the caller stops, never re-attaches.
+    fn changed_after(&self, rel: &str, at: f64) -> io::Result<bool> {
+        let m = match probe(self.lstat(rel)) {
+            Probe::Present(m) => m,
+            // Listed by the walk, gone now: changed under it, so this pass acts on nothing.
+            Probe::Absent => return Err(io::Error::other(format!("{rel} went away during the walk; ids are kept as they are"))),
+            Probe::Unknown(e) => return Err(io::Error::other(format!("could not check {rel} ({e}); ids are kept as they are"))),
+        };
         #[cfg(unix)]
         let t = {
             use std::os::unix::fs::MetadataExt;
@@ -2315,26 +2403,41 @@ impl Store {
         };
         #[cfg(not(unix))]
         let t = mtime(&m).0 as f64;
-        t > at
+        Ok(t > at)
     }
 
     /// Whether the nearest folder above `rel` that still exists (below the top) lists nothing
     /// visible. A missing step in between is fine (the whole subtree vanished with the mount).
-    fn under_empty_folder(&self, rel: &str, cache: &mut BTreeMap<String, bool>) -> bool {
+    /// A check that fails with anything but "not found" (review r3) is an error: the caller
+    /// ([`Self::held_missing`]) then drops and re-attaches nothing. An entry that cannot be
+    /// read is skipped, which can only make the folder look empty (more held, never less).
+    fn under_empty_folder(&self, rel: &str, cache: &mut BTreeMap<String, bool>) -> io::Result<bool> {
         let mut here = rel;
         while let Some((up, _)) = here.rsplit_once('/') {
             here = up;
-            match self.lstat(up) {
-                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {
-                    return *cache.entry(up.to_string()).or_insert_with(|| {
-                        fs::read_dir(self.full(up)).is_ok_and(|rd| rd.flatten().all(|e| e.file_name().to_string_lossy().starts_with('.')))
-                    });
+            match probe(self.lstat(up)) {
+                Probe::Absent => continue,
+                Probe::Present(m) if m.is_dir() && !m.file_type().is_symlink() => {
+                    if let Some(&e) = cache.get(up) {
+                        return Ok(e);
+                    }
+                    let rd = fs::read_dir(self.full(up));
+                    #[cfg(test)]
+                    let rd = if tests::READ_DIR_FAILS.with(|f| f.borrow().iter().any(|d| d == up)) {
+                        Err(io::Error::other("injected: folder unreadable (NAS hiccup)"))
+                    } else {
+                        rd
+                    };
+                    let rd = rd.map_err(|e| io::Error::other(format!("could not list {up} ({e}); ids are kept as they are")))?;
+                    let empty = rd.flatten().all(|e| e.file_name().to_string_lossy().starts_with('.'));
+                    cache.insert(up.to_string(), empty);
+                    return Ok(empty);
                 }
-                _ => return false,
+                Probe::Present(_) => return Ok(false),
+                Probe::Unknown(e) => return Err(io::Error::other(format!("could not check {up} ({e}); ids are kept as they are"))),
             }
         }
-        false
+        Ok(false)
     }
 
     /// Adds what it could not read to `failed` ("<path>: <error>") instead of skipping it quietly.
@@ -5218,6 +5321,8 @@ mod tests {
         /// Folders whose `read_dir` succeeds but lists nothing in this test thread (a CIFS
         /// hiccup can serve a folder as empty while its files still stat fine).
         pub(super) static READ_DIR_EMPTY: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+        /// Record files whose stat AND read fail in this test thread ([`super::probe_path`]).
+        pub(super) static UNREACHABLE: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };
         /// The time [`super::clock`] gives in this test thread (None = the real clock).
         pub(super) static CLOCK: std::cell::Cell<Option<f64>> = const { std::cell::Cell::new(None) };
     }
@@ -5583,29 +5688,133 @@ mod tests {
     }
 
     /// Review r1 MUST 1, just after start (no record in memory) with missing.json damaged and
-    /// its .bak unreadable by I/O: every id whose file is not there is held, nothing is kept
-    /// aside or rewritten, a file that is there stays reachable; after a good read the file
-    /// made at the held path gets a new id.
+    /// its .bak unreadable by I/O: EVERY id is held (review r2 MUST 1), nothing is kept aside
+    /// or rewritten; after a good read the file there is reachable again and the file made at
+    /// the held path gets a new id.
     #[test]
-    fn at_start_with_no_readable_missing_list_an_id_with_no_file_is_held() {
+    fn at_start_with_no_readable_missing_list_every_id_is_held() {
         let (dir, store, a, token) = held_solo();
         let saved = break_missing_reads(&store);
         fs::remove_dir_all(store.missing_path()).unwrap();
         fs::write(store.missing_path(), b"{ this is not json").unwrap();
         forget_missing(&store.missing_path());
         reaches_nothing(&store, &a, &token);
-        assert!(!store.held('f', &id_at(&store.load_index(), "Top.txt").unwrap()), "a file that is there stays reachable");
+        let top = id_at(&store.load_index(), "Top.txt").unwrap();
+        assert!(store.held('f', &top), "no id is proven safe until a good read");
         assert!(store.synced_index().is_err(), "no walk acts on an unreadable record");
         assert_eq!(fs::read(store.missing_path()).ok().as_deref(), Some(&b"{ this is not json"[..]), "not kept aside or rewritten on an I/O error");
         assert!(store.missing_bak_path().is_dir(), ".bak not written over");
         fs::remove_file(store.missing_path()).unwrap();
         fs::create_dir_all(store.missing_path()).unwrap();
         mend_missing_reads(&store, &saved);
+        assert!(!store.held('f', &top), "a good read releases the file that is there");
         fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
         let new = id_at(&store.synced_index().unwrap(), "Solo/a.txt");
         assert!(new.is_some() && new.as_deref() != Some(a.as_str()), "new file, new id: {new:?}");
         reaches_nothing(&store, &a, &token);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r2 MUST 1: a server that just started (no record in memory) while missing.json
+    /// and its .bak fail to read, with a NEW file already at the held path: the old id is held
+    /// (no stat of the path decides it), a write that would drop a held id is refused, and the
+    /// first good read gives the new file a new id.
+    #[test]
+    fn at_start_an_unreadable_record_holds_a_held_id_whose_path_has_a_new_file() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        let saved = break_missing_reads(&store);
+        forget_missing(&store.missing_path());
+        reaches_nothing(&store, &a, &token);
+        let mut index = (*store.raw_index()).clone();
+        index.insert("newid1".into(), "Top.txt".into());
+        assert!(store.add_index_entry(&mut index, "newid1", "Top.txt").is_err(), "a write that would drop a held id is refused");
+        assert!(store.raw_index().contains_key(&a), "nothing dropped meanwhile");
+        mend_missing_reads(&store, &saved);
+        let new = id_at(&store.synced_index().unwrap(), "Solo/a.txt");
+        assert!(new.is_some() && new.as_deref() != Some(a.as_str()), "new file, new id: {new:?}");
+        reaches_nothing(&store, &a, &token);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r2 MUST 2: missing.json gone (a crash between the .bak and the file, or deleted)
+    /// while the .bak cannot be checked (a real error: a link loop, ELOOP, which `exists()`
+    /// reads as "not there"): never "nothing held".
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_list_gone_with_an_unreachable_bak_never_unhides_a_held_id() {
+        let (dir, store, a, token) = held_solo();
+        fs::write(dir.join("Solo/a.txt"), b"someone else's new file").unwrap();
+        fs::remove_file(store.missing_path()).unwrap();
+        let bak = store.missing_bak_path();
+        let good = fs::read(&bak).unwrap();
+        fs::remove_file(&bak).unwrap();
+        std::os::unix::fs::symlink(&bak, &bak).unwrap();
+        reaches_nothing(&store, &a, &token);
+        assert!(store.synced_index().is_err(), "no walk acts on it");
+        fs::remove_file(&bak).unwrap();
+        fs::write(&bak, good).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Review r3 inventory: an error (not "not found") injected at each held-id filesystem
+    /// call that has a test seam never drops, re-attaches or resolves the held id.
+    #[test]
+    fn an_error_at_any_checked_call_never_drops_or_reattaches_a_held_id() {
+        type Case = (&'static str, fn(&Path, &Store, &str));
+        let cases: [Case; 6] = [
+            ("changed_after: the file back at the held path", |dir, store, a| {
+                fs::write(dir.join("Solo/a.txt"), b"new").unwrap();
+                STAT_FAILS.with(|f| f.borrow_mut().push("Solo/a.txt".into()));
+                let present: BTreeSet<&str> = ["Solo/a.txt", "Top.txt"].into();
+                assert!(store.held_missing(&store.raw_index(), &present, 'f').is_err());
+                assert!(store.held('f', a));
+            }),
+            ("under_empty_folder: stat of the folder above", |_, store, a| {
+                STAT_FAILS.with(|f| f.borrow_mut().push("Solo".into()));
+                let present: BTreeSet<&str> = ["Top.txt"].into();
+                assert!(store.held_missing(&store.raw_index(), &present, 'f').is_err());
+                assert!(store.held('f', a));
+            }),
+            ("under_empty_folder: listing the folder above", |_, store, a| {
+                READ_DIR_FAILS.with(|f| f.borrow_mut().push("Solo".into()));
+                let present: BTreeSet<&str> = ["Top.txt"].into();
+                assert!(store.held_missing(&store.raw_index(), &present, 'f').is_err());
+                assert!(store.held('f', a));
+            }),
+            (".bak stat with missing.json gone", |_, store, a| {
+                fs::remove_file(store.missing_path()).unwrap();
+                UNREACHABLE.with(|f| f.borrow_mut().push(store.missing_bak_path()));
+                assert!(store.held('f', a));
+                assert!(store.synced_index().is_err());
+            }),
+            ("damaged, no .bak: stat of an id's file", |_, store, a| {
+                fs::write(store.missing_path(), b"{ bad").unwrap();
+                fs::write(store.missing_bak_path(), b"").unwrap();
+                let top = id_at(&store.load_index(), "Top.txt").unwrap();
+                STAT_FAILS.with(|f| f.borrow_mut().push("Top.txt".into()));
+                assert!(store.held('f', a) && store.held('f', &top), "unknown = held");
+                assert_eq!(fs::read(store.missing_path()).unwrap(), b"{ bad", "nothing kept aside or repaired");
+            }),
+            ("damaged: stat of the .corrupt- name", |_, store, a| {
+                fs::write(store.missing_path(), b"{ bad").unwrap();
+                CLOCK.with(|c| c.set(Some(1000.0)));
+                UNREACHABLE.with(|f| f.borrow_mut().push(beside(&store.missing_path(), ".corrupt-1000")));
+                assert!(store.held('f', a));
+                assert_eq!(fs::read(store.missing_path()).unwrap(), b"{ bad", "never renamed over an unchecked name");
+                CLOCK.with(|c| c.set(None));
+            }),
+        ];
+        for (name, case) in cases {
+            let (dir, store, a, token) = held_solo();
+            case(&dir, &store, &a);
+            assert!(store.raw_index().contains_key(&a), "{name}: the id is not dropped");
+            reaches_nothing(&store, &a, &token);
+            STAT_FAILS.with(|f| f.borrow_mut().clear());
+            READ_DIR_FAILS.with(|f| f.borrow_mut().clear());
+            UNREACHABLE.with(|f| f.borrow_mut().clear());
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 
     /// The old id reaches nothing: its public link answers "File not found", no share or open
