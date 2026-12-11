@@ -2941,6 +2941,8 @@ pub(crate) mod tests {
         }
         std::fs::write(dir.join("Old/m.csv"), "a,b\n1,2\n").unwrap();
         std::fs::write(dir.join("Other/o.csv"), "o\n").unwrap();
+        // Old keeps another file, so the moved file is not "under an empty folder" (the hold).
+        std::fs::write(dir.join("Old/keep.csv"), "k\n").unwrap();
         let ix = app.store.synced_index().unwrap();
         let id_at = |p: &str| ix.iter().find(|(_, v)| *v == p).map(|(k, _)| k.clone()).unwrap();
         let (m, o) = (id_at("Old/m.csv"), id_at("Other/o.csv"));
