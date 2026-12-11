@@ -616,6 +616,7 @@ impl Shell {
         }
         let place_info = starbase_design::ui::place_move::place();
         let place = place_info.as_ref().map(|p| starbase_design::header::Place { crumbs: &p.crumbs, text: &p.text, can_move: p.can_move });
+        let ctx_for_picture = &ui.ctx().clone();
         let bar = starbase_design::header::Bar {
             save: &info,
             dark: pal.dark,
@@ -626,7 +627,9 @@ impl Shell {
             app: "slides",
             me: me.as_ref().map(|(name, username, colour)| {
                 let (has_password, owner) = starbase_design::account::remembered();
-                starbase_design::account::Me { name, username, colour, has_password, owner, ..Default::default() }
+                // Card 326: your own picture, loaded the same way in every app that has no loader of its own.
+                let picture = starbase_design::avatar_pic::picture(ctx_for_picture, username);
+                starbase_design::account::Me { name, username, colour, has_password, owner, picture, ..Default::default() }
             }),
             place,
         };

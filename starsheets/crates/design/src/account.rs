@@ -212,9 +212,19 @@ pub fn avatar(ui: &mut Ui, name: &str, colour: &str, picture: Option<&egui::Text
     r
 }
 
+thread_local! {
+    static KINDS: std::cell::RefCell<std::collections::BTreeMap<String, &'static str>> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// How each avatar was last drawn, name -> "image" (their picture) or "letter" (test hooks, card 326).
+pub fn avatar_kinds() -> std::collections::BTreeMap<String, &'static str> {
+    KINDS.with(|k| k.borrow().clone())
+}
+
 /// Paints an avatar into `rect` (for lists that place it themselves).
 pub fn paint_avatar(ui: &Ui, rect: Rect, name: &str, colour: &str, picture: Option<&egui::TextureHandle>) {
     let size = rect.width();
+    KINDS.with(|k| k.borrow_mut().insert(name.to_string(), if picture.is_some() { "image" } else { "letter" }));
     if let Some(tex) = picture {
         egui::Image::new(egui::load::SizedTexture::new(tex.id(), rect.size()))
             .corner_radius(egui::CornerRadius::same((size / 2.0).round() as u8))
