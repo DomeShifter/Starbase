@@ -159,7 +159,7 @@ fn kittest_v3_hard_column_is_never_sent_tallied_or_tickable() {
     assert!(h.query_by_label_contains("): small.jpg").is_none(), "no Bin box on the Hard column");
     assert!(h.query_by_label("Keep · 3 files").is_some(), "the Hard column's verdict is Keep");
     assert!(h.query_by_label("Keep 5 files, bin 2").is_some(), "the button leaves the Hard files out");
-    h.state_mut().dups.look.groups[0].pics[3].ticked = true;
+    std::rc::Rc::make_mut(&mut h.state_mut().dups.look.groups)[0].pics[3].ticked = true;
     h.run_steps(3);
     assert!(h.query_by_label("Keep 5 files, bin 2").is_some() && h.query_by_label("Bin 2 files").is_some(), "a forced tick changes nothing");
     let (bin, chosen) = sent(&h);
@@ -179,7 +179,7 @@ fn kittest_v3_make_best_never_ticks_my_last_kept_copy() {
         p["v3"]["mine"] = false.into();
     }));
     tick(&mut h, "Bin this copy (1 file): c.jpg in G");
-    h.state_mut().dups.look.groups[0].make_best(3);
+    std::rc::Rc::make_mut(&mut h.state_mut().dups.look.groups)[0].make_best(3);
     h.run_steps(3);
     assert!(!h.state().dups.look.groups[0].pics[0].ticked, "A, my last kept copy, stays unticked");
     assert!(!sent(&h).0.contains(&A.to_string()), "A is never sent");
