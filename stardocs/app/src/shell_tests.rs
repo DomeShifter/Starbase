@@ -1984,7 +1984,7 @@ fn toolbar_follows_style_change_undo_and_redo() {
     let t = toolbar(&mut h);
     assert!(t["style"].as_str().is_some_and(|s| s.to_lowercase().contains("heading 1")), "style box after Heading 1: {t}");
     toolbar_is_current(&mut h, "heading style");
-    run(&mut h, "view.zoom", json!({"value": 1.5}));
+    run(&mut h, "view.zoom", json!({"value": 150}));
     toolbar_is_current(&mut h, "zoom changed");
 }
 
