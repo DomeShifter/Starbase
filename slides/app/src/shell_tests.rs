@@ -764,9 +764,8 @@ fn format_cache_is_not_rebuilt_while_nothing_changes() {
 }
 
 /// Card 342's numbers: `format.state` read every frame by both toolbars (old) against the cache (new), on a 300-slide deck.
-/// Run: cargo test bench_format_reading -- --ignored --nocapture
+/// It also fails if the cache stops being much cheaper than reading the engine.
 #[test]
-#[ignore = "a measurement, not a check"]
 fn bench_format_reading() {
     let mut h = harness();
     for i in 0..300 {
@@ -791,5 +790,7 @@ fn bench_format_reading() {
         }
     }
     let new = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
-    println!("BENCH slides toolbars, 300 slides: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", s.shell.fmt.builds);
+    let line = format!("BENCH slides toolbars, 300 slides: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", s.shell.fmt.builds);
+    println!("{line}");
+    assert!(new * 5.0 < old, "{line}");
 }

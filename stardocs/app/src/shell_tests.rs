@@ -2015,9 +2015,8 @@ fn toolbar_is_not_rebuilt_while_nothing_changes() {
 }
 
 /// Card 342's numbers: the toolbar's per-frame cost on a large document with everything selected, read the old way
-/// (two JSON round trips) and through the cache. Run: cargo test bench_toolbar_reading -- --ignored --nocapture
+/// (two JSON round trips) and through the cache. Run: cargo test bench_toolbar_reading
 #[test]
-#[ignore = "a measurement, not a check"]
 fn bench_toolbar_reading() {
     let mut h = window(1400.0);
     for _ in 0..200 {
@@ -2039,9 +2038,8 @@ fn bench_toolbar_reading() {
         let _ = cache.current(app);
     }
     let new = t.elapsed().as_secs_f64() * 1000.0 / f64::from(n);
-    println!(
-        "BENCH docs toolbar, {} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}",
-        app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len(),
-        cache.builds
-    );
+    let chars = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len();
+    let line = format!("BENCH docs toolbar, {chars} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", cache.builds);
+    println!("{line}");
+    assert!(new * 5.0 < old, "{line}");
 }
