@@ -263,6 +263,22 @@ fn current_user(app: &App, headers: &HeaderMap) -> Option<auth::User> {
     cookie_token(headers).and_then(|t| auth::session_user(&app.store, &t))
 }
 
+/// Card 334 slice 2: who is asking, worked out ONCE per request by `handle` (hide_paths_in) and
+/// carried in the request's extensions, so the routes behind it don't each read the session and
+/// account again. Only the server puts it there (a client can't send an extension). A request
+/// that reaches a route without it (not under `/api/`, sign-in off) is worked out afresh by
+/// `me_of`, never given a default person.
+#[derive(Clone)]
+pub(crate) struct Me(pub(crate) Option<auth::User>);
+
+/// The person `handle` worked out for this request, or (when it didn't) worked out now.
+pub(crate) fn me_of(app: &App, ext: &axum::http::Extensions, headers: &HeaderMap) -> Option<auth::User> {
+    match ext.get::<Me>() {
+        Some(Me(u)) => u.clone(),
+        None => current_user(app, headers),
+    }
+}
+
 /// Test-only count of how often `current_user` ran, per session cookie or device token (each
 /// test signs in its own people, so parallel tests never share a key).
 #[cfg(test)]
@@ -479,6 +495,7 @@ pub(crate) async fn wrong(code: u16, why: &str) -> Response<Body> {
 /// setup tries are limited per address and per username (guard.rs).
 async fn accounts(
     app: &Shared,
+    me: Option<auth::User>,
     m: &str,
     p: &[String],
     q: &HashMap<String, String>,
@@ -489,7 +506,8 @@ async fn accounts(
     use guard::{LIMITS, ip_key};
     let path: Vec<&str> = p.iter().map(String::as_str).collect();
     let json: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
-    let me = current_user(app, headers);
+    // Card 334 slice 2: worked out once for the request by `handle` (handle_inner passes it).
+    let signed = !app.auth || me.is_some();
     let on = app.auth;
     let secure = ask.secure;
     Some(match (path.as_slice(), m) {
@@ -1179,7 +1197,7 @@ async fn accounts(
             }
         }
         (["users"], "GET") => {
-            if !signed_in(app, headers) {
+            if !signed {
                 return Some(please_sign_in(app, headers));
             }
             // The owner also sees whom each account is linked to at the identity provider.
@@ -3124,9 +3142,18 @@ async fn hide_paths_in(app: &Shared, req: Request) -> Result<(Request, Option<Ar
     }
     let a2 = app.clone();
     let headers = req.headers().clone();
-    let aliases = crate::lockstat::spawn_blocking(move || current_user(&a2, &headers).and_then(|u| hidepath::Aliases::for_user(&a2.store, &u)))
-        .await
-        .map_err(|_| error(500, "server error"))?;
+    // Card 334 slice 2: the person is worked out here, once, and carried to the routes (`Me`).
+    // An inner request made by the server itself (newfile.rs) already carries its outer one's.
+    let known = req.extensions().get::<Me>().cloned();
+    let (me, aliases) = crate::lockstat::spawn_blocking(move || {
+        let me = known.map_or_else(|| current_user(&a2, &headers), |Me(u)| u);
+        let aliases = me.as_ref().and_then(|u| hidepath::Aliases::for_user(&a2.store, u));
+        (me, aliases)
+    })
+    .await
+    .map_err(|_| error(500, "server error"))?;
+    let mut req = req;
+    req.extensions_mut().insert(Me(me));
     let Some(aliases) = aliases else { return Ok((req, None)) };
     let (mut parts, body) = req.into_parts();
     if let Some(uri) = aliases.inbound_uri(&parts.uri) {
@@ -3303,15 +3330,22 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     // Nothing is read (a body can be big) before we know who is asking: only the account and
     // setup requests come before sign-in, with small bodies.
     let early = before_sign_in(&p);
-    if !early && !signed_in(&app, &headers) {
+    // Card 334 slice 2: the person `handle` worked out for this request (`Me`), not read again
+    // by every check below.
+    let mut me = me_of(&app, &parts.extensions, &headers);
+    if !early && app.auth && me.is_none() {
         return please_sign_in(&app, &headers);
     }
     let body: Bytes = if !early && takes_a_file(&m, &p) {
         let Ok(_turn) = BIG_AT_ONCE.acquire().await else { return error(503, "server busy") };
-        match read_body(body, &headers, MAX_BYTES, BIG_WAIT).await {
+        let b = match read_body(body, &headers, MAX_BYTES, BIG_WAIT).await {
             Ok(b) => b,
             Err(resp) => return resp,
-        }
+        };
+        // A file can take minutes to arrive: whoever signed out or was removed meanwhile is
+        // judged again before it is kept (as before this card).
+        me = current_user(&app, &headers);
+        b
     } else {
         // Picture edits and exports: their own, smaller limit, before anything is buffered.
         let photos = p.len() == 3 && p[0] == "photos" && (p[1] == "edits" || p[1] == "export");
@@ -3335,26 +3369,24 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
         Ok(x) => x,
         Err(resp) => return resp,
     };
-    if let Some(resp) = accounts(&app, &m, &p, &q, &headers, &body, ask).await {
+    if let Some(resp) = accounts(&app, me.clone(), &m, &p, &q, &headers, &body, ask).await {
         return resp;
     }
     if p.first().map(String::as_str) == Some("storage") && p.len() == 1 && (m == "GET" || m == "POST") {
-        let me = current_user(&app, &headers);
         return storage(&app, &m, me, &body, &q, ask).await;
     }
-    if !signed_in(&app, &headers) {
+    if app.auth && me.is_none() {
         return please_sign_in(&app, &headers);
     }
     // How each storage folder hears about outside changes (Settings > Storage, card 26-A).
     if m == "GET" && p.len() == 2 && p[0] == "storage" && p[1] == "watch" {
-        if app.auth && !current_user(&app, &headers).is_some_and(|u| u.owner) {
+        if app.auth && !me.as_ref().is_some_and(|u| u.owner) {
             return error(403, "Only the owner of this server can see this.");
         }
         // Card 303: a drive's `+<id>` is for its members only, never in this list.
         let roots: Vec<_> = changesource::status().into_iter().filter(|r| !sharing::drive_top(&r.label)).collect();
         return send_json(&json!({ "roots": roots }), 200);
     }
-    let me = current_user(&app, &headers);
     // Card 303 sweep, in one place: reading a file in a shared drive one is not in (the server
     // owner too) answers exactly as an id with no file does: status, body and headers, every route.
     // Every method (review M1) and every route (review 4: photos info/edits/rotate/export missed
