@@ -644,6 +644,8 @@ fn inotify_sees_a_new_picture() {
 
 #[path = "albums_tests.rs"]
 mod albums_tests;
+#[path = "b11_b13_tests.rs"]
+mod b11_b13_tests;
 #[path = "counts_tests.rs"]
 mod counts_tests;
 #[path = "dups_keep_tests.rs"]
