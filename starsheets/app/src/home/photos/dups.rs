@@ -8,7 +8,7 @@ use std::rc::Rc;
 use egui::{RichText, Ui};
 use serde_json::Value as Json;
 
-use super::albums::{get, post, post_get};
+use super::albums::{get_or, post, post_get};
 use super::{Got, PhotoMode, Pic};
 use crate::house;
 use crate::store::Backend;
@@ -90,6 +90,8 @@ pub(in crate::home) struct Dups {
     /// Whether this visit asked yet ([`ALL`]; None: not asked yet).
     pub asked: Option<String>,
     pub loaded: bool,
+    /// The first page could not be loaded (card 331 B11): say so, never "empty".
+    pub failed: bool,
     pub enabled: bool,
     pub wasted: u64,
     /// Held behind an Rc: drawing takes a cheap handle, not a copy of every group each frame.
@@ -125,6 +127,27 @@ pub(super) fn human(b: u64) -> String {
 }
 
 impl Dups {
+    /// Tab `tab`'s list could not be loaded (a 503 or no answer): it shows a plain message and a
+    /// way to try again. A later page that fails leaves the groups already shown alone.
+    pub fn failed_to_load(&mut self, tab: usize, _why: String) {
+        let (loaded, failed, asking) = if tab == 0 {
+            (self.loaded, &mut self.failed, &mut self.page.asking)
+        } else {
+            (self.look.loaded, &mut self.look.failed, &mut self.look.page.asking)
+        };
+        *asking = false;
+        *failed = !loaded;
+    }
+
+    /// "Try again": ask for the tab's first page once more.
+    fn retry(&mut self, tab: usize) {
+        if tab == 0 {
+            (self.failed, self.asked) = (false, None);
+        } else {
+            (self.look.failed, self.look.asked) = (false, None);
+        }
+    }
+
     /// One group as the server sends it.
     fn group_of(g: &Json) -> Group {
         Group {
@@ -154,7 +177,7 @@ impl Dups {
         if self.asked.as_deref() != Some(folder) {
             return;
         }
-        self.loaded = true;
+        (self.loaded, self.failed) = (true, false);
         self.enabled = v["enabled"].as_bool().unwrap_or(false);
         self.wasted = v["wasted"].as_u64().unwrap_or(0);
         let page: Vec<Group> = v["groups"].as_array().into_iter().flatten().map(Self::group_of).collect();
@@ -317,10 +340,24 @@ impl PhotoMode {
         let all = ALL.to_string();
         if tab == 0 {
             self.dups.page.asking = true;
-            get(ctx, store, &self.library_inbox, &format!("api/photos/duplicates?offset={offset}"), move |v| Got::Dups(all, v));
+            get_or(
+                ctx,
+                store,
+                &self.library_inbox,
+                &format!("api/photos/duplicates?offset={offset}"),
+                move |v| Got::Dups(all, v),
+                |e| Got::ListFailed(0, e),
+            );
         } else {
             self.dups.look.page.asking = true;
-            get(ctx, store, &self.library_inbox, &format!("api/photos/lookalikes?offset={offset}"), move |v| Got::Looks(all, v));
+            get_or(
+                ctx,
+                store,
+                &self.library_inbox,
+                &format!("api/photos/lookalikes?offset={offset}"),
+                move |v| Got::Looks(all, v),
+                |e| Got::ListFailed(1, e),
+            );
         }
     }
 
@@ -347,6 +384,16 @@ impl PhotoMode {
     }
 
     /// The Duplicates tab: the whole library, whatever folder is open (card 218).
+    /// The plain message when a tab's list could not be loaded, with "Try again".
+    pub(super) fn load_failed(ui: &mut Ui, ctx: &egui::Context, what: &str, tab: usize, d: &mut Dups) {
+        ui.label(RichText::new(format!("Couldn't load {what}. Try again.")).size(house::BODY).color(theme::text()));
+        let r = ui.add(house::link("Try again"));
+        house::target(ctx, &format!("dups:retry:{tab}"), r.rect);
+        if r.clicked() {
+            d.retry(tab);
+        }
+    }
+
     pub(super) fn dups_ui(&mut self, ui: &mut Ui, store: &Backend, _folder: &str) {
         let ctx = ui.ctx().clone();
         self.restore_dups_pics();
@@ -375,7 +422,11 @@ impl PhotoMode {
         }
         let dim = |t: String| RichText::new(t).size(house::BODY).color(theme::text_dim());
         if !self.dups.loaded {
-            ui.label(dim("Looking for duplicates…".into()));
+            if self.dups.failed {
+                Self::load_failed(ui, &ctx, "duplicates", 0, &mut self.dups);
+            } else {
+                ui.label(dim("Looking for duplicates…".into()));
+            }
             return;
         }
         if !self.dups.enabled {
@@ -651,6 +702,30 @@ pub(super) mod tests {
         p.dups.asked = Some(ALL.into());
         p.dups.look.asked = Some(ALL.into());
         p
+    }
+
+    /// Card 331 B11: a list that could not be loaded says so (and offers Try again), never an
+    /// empty list or an endless "Looking for ...".
+    #[test]
+    fn kittest_a_list_that_could_not_load_says_so_and_never_shows_empty() {
+        for (tab, words) in [(0, "Couldn't load duplicates. Try again."), (1, "Couldn't load look-alikes. Try again.")] {
+            let mut p = base(tab);
+            p.dups.failed_to_load(tab, "server said 503".into());
+            let mut h = harness(p);
+            h.run_steps(3);
+            assert!(h.query_by_label(words).is_some(), "tab {tab}: the plain message");
+            assert!(h.query_by_label_contains("No duplicates found").is_none() && h.query_by_label_contains("No look-alikes found").is_none());
+            assert!(h.query_by_label_contains("Looking for").is_none(), "tab {tab}: not waiting for ever");
+            h.get_by_label("Try again").click();
+            h.run_steps(3);
+            let (failed, asked) = if tab == 0 {
+                (h.state().dups.failed, h.state().dups.asked.is_some())
+            } else {
+                (h.state().dups.look.failed, h.state().dups.look.asked.is_some())
+            };
+            assert!(!failed, "tab {tab}: Try again clears the message");
+            let _ = asked;
+        }
     }
 
     #[test]

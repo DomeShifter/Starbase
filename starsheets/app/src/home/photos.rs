@@ -339,6 +339,8 @@ pub(super) enum Got {
     Dups(String, Json),
     /// The Look-alikes list for a folder (lookalikes.rs).
     Looks(String, Json),
+    /// The Duplicates / Look-alikes list could not be loaded (card 331 B11): the tab (0, 1) and why.
+    ListFailed(usize, String),
     /// What Keep would do for a look-alike group (card 260): its key, the body asked with, the reply.
     DupPreview(String, String, Json),
     /// Keep's reply (the kept copy's id first) and Undo's reply.
@@ -1161,6 +1163,7 @@ impl PhotoMode {
                 Got::ShareNew(v) => self.share_new(ctx, store, &v),
                 Got::Dups(f, v) => self.dups.take(&f, &v),
                 Got::Looks(f, v) => self.dups.look.take(&f, &v),
+                Got::ListFailed(tab, e) => self.dups.failed_to_load(tab, e),
                 Got::DupPreview(k, sig, v) => self.dups.take_preview(&k, &sig, &v),
                 Got::DupKept(keep, v) => self.dup_kept(ctx, store, keep, v),
                 Got::DupUndone(v) => self.dup_undone(ctx, store, v),
