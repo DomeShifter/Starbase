@@ -30,6 +30,7 @@ mod locked;
 pub(super) fn keep_added_note(details_added: &serde_json::Value, field: &str) -> Option<String> {
     keepdetails::added_note(details_added, field)
 }
+mod lookalike_v3;
 mod lookalikes;
 mod map;
 pub(super) use map::mini_map_shown;

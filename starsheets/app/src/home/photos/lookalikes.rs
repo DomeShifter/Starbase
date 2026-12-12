@@ -50,6 +50,8 @@ pub(in crate::home) struct LPic {
     /// Every file of this version the server counted (`version.files_total`) and the first 200.
     pub files_total: u64,
     pub files: Vec<LFile>,
+    /// Card 319 v3 S6a: the server's v3 answer for this column (lookalike_v3.rs).
+    pub v3: Option<super::lookalike_v3::V3>,
 }
 
 /// One file of a version (`version.files[]`): the stacks and the where-list read these (2b).
@@ -110,6 +112,9 @@ pub(in crate::home) fn files_word(n: u64) -> String {
 /// ask this.
 pub(in crate::home) fn binnable(p: &LPic) -> bool {
     use starbase_design::lookalike_rule::{Copy, may_bin};
+    if p.v3.is_some() {
+        return !super::lookalike_v3::ids(p).is_empty(); // v3: every column of mine, the best too
+    }
     if p.best || !p.can_bin {
         return false;
     }
@@ -119,13 +124,16 @@ pub(in crate::home) fn binnable(p: &LPic) -> bool {
 
 /// The files Keep sends for one ticked version: the picture and my own exact copies of it. The
 /// one list `bin_ids()`, the tile's "Bin · N" and its tick count (data review r1 M1).
-pub(in crate::home) fn version_bin_ids(p: &LPic) -> impl Iterator<Item = String> + '_ {
-    std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned())
+pub(in crate::home) fn version_bin_ids(p: &LPic) -> Vec<String> {
+    if p.v3.is_some() {
+        return super::lookalike_v3::ids(p);
+    }
+    std::iter::once(p.pic.id.clone()).chain(p.copies.iter().cloned()).collect()
 }
 
 /// How many files Keep bins for this version when it is ticked.
 pub(in crate::home) fn bin_files(p: &LPic) -> u64 {
-    version_bin_ids(p).count() as u64
+    version_bin_ids(p).len() as u64
 }
 
 /// Files of a binned version the server leaves (other people's or shared: lookalike_route.rs puts
@@ -138,6 +146,9 @@ pub(in crate::home) fn stays_anyway(p: &LPic) -> u64 {
 /// tick may differ from the server's). `None` when the server sent no bucket (an older server):
 /// the tile then shows no verdict rather than a guess. "Bin" counts only what Keep sends.
 pub(in crate::home) fn verdict(p: &LPic) -> Option<(&'static str, String)> {
+    if p.v3.is_some() {
+        return Some(super::lookalike_v3::verdict(p));
+    }
     if p.bucket.is_empty() {
         return None;
     }
@@ -155,6 +166,9 @@ pub(in crate::home) fn verdict(p: &LPic) -> Option<(&'static str, String)> {
 
 /// The line under a "Bin" verdict for the files the server keeps anyway: "Stays · 1 file (not yours)".
 pub(in crate::home) fn stays_line(p: &LPic) -> Option<String> {
+    if p.v3.is_some() {
+        return super::lookalike_v3::partial_line(p);
+    }
     let n = stays_anyway(p);
     (n > 0 && matches!(verdict(p), Some(("bin", _)))).then(|| format!("Stays · {} (not yours)", files_word(n)))
 }
@@ -209,6 +223,9 @@ fn lost_detail(p: &LPic) -> Option<String> {
 /// (unknown key, missing sizes) shows the server's own reason line or nothing, never a guess.
 pub(in crate::home) fn why_sentence(p: &LPic) -> Option<(&'static str, String)> {
     let (bucket, _) = verdict(p)?;
+    if super::lookalike_v3::overridden(p) {
+        return None; // v3: "You chose Keep/Bin" takes the line (dupcard.rs)
+    }
     if p.best != p.server_best {
         return None; // "Make this the best copy": the new words come with slice 2b-b2
     }
@@ -285,6 +302,9 @@ impl LGroup {
         // Bin is always what Keep will send (the ticked files), so the header, the Keep button and
         // the request can never disagree; only Stay may come from the server's answer.
         let bin = self.bin_ids().len() as u64;
+        if self.is_v3() {
+            return Some((self.v3_files().saturating_sub(bin), bin, 0)); // rule 16: from the ticks
+        }
         if self.as_sent() {
             return Some((c.files.saturating_sub(bin + c.stay), bin, c.stay));
         }
@@ -337,7 +357,8 @@ impl LGroup {
     /// The Keep (and preview) body for this group as it stands now, `etag` when known.
     pub fn keep_body(&self, etag: &str) -> Option<Json> {
         let keep = self.best_id()?;
-        let bins = self.bin_ids();
+        // v3: the best copy may be ticked; the (old-shape) preview never names it as a bin too.
+        let bins: Vec<String> = self.bin_ids().into_iter().filter(|i| *i != keep).collect();
         // Card 319: a look-alike Keep always carries the page's stamp, so the server bins only what
         // this page showed (else 409, nothing binned); never a look-alike Keep without one.
         let look = self.kind != "exact";
@@ -400,6 +421,9 @@ impl LGroup {
         }
     }
     pub fn free(&self) -> u64 {
+        if self.is_v3() {
+            return self.v3_free();
+        }
         self.pics.iter().filter(|p| p.ticked && binnable(p)).map(|p| p.all_size).sum()
     }
     /// "Make best copy": the badge moves; the old best copy is ticked if it may be binned.
@@ -407,6 +431,7 @@ impl LGroup {
         if i >= self.pics.len() {
             return;
         }
+        let mut old = None;
         for (k, p) in self.pics.iter_mut().enumerate() {
             if k == i {
                 p.best = true;
@@ -414,7 +439,14 @@ impl LGroup {
             } else if p.best {
                 p.best = false;
                 p.ticked = binnable(p) && p.why_not.is_none();
+                old = Some(k);
             }
+        }
+        // v3 rule 7 (PR #955 review L1): the old best is ticked only while a file of mine still
+        // stays (the greyed box's guard), so Keep never sends a list the server refuses (409).
+        if let Some(k) = old.filter(|&k| self.is_v3() && self.pics[k].ticked) {
+            self.pics[k].ticked = false;
+            self.pics[k].ticked = !self.last_kept(k);
         }
     }
 }
@@ -469,7 +501,7 @@ fn parse(g: &Json) -> LGroup {
             .map(|(pic, j)| LPic {
                 pic,
                 best: j["best"].as_bool().unwrap_or(false),
-                ticked: j["ticked"].as_bool().unwrap_or(false),
+                ticked: super::lookalike_v3::first_tick(&j),
                 can_bin: j["can_bin"].as_bool().unwrap_or(false),
                 why_not: j["why_not"].as_str().map(str::to_string),
                 reason: j["reason"].as_str().unwrap_or("").into(),
@@ -478,7 +510,7 @@ fn parse(g: &Json) -> LGroup {
                 folder: j["where"].as_str().unwrap_or("").into(),
                 w: j["pixels"][0].as_u64().unwrap_or(0),
                 h: j["pixels"][1].as_u64().unwrap_or(0),
-                server_ticked: j["ticked"].as_bool().unwrap_or(false),
+                server_ticked: super::lookalike_v3::first_tick(&j),
                 server_best: j["best"].as_bool().unwrap_or(false),
                 bucket: j["version"]["bucket"].as_str().unwrap_or("").into(),
                 why: j["version"]["why"]["key"].as_str().unwrap_or("").into(),
@@ -507,6 +539,7 @@ fn parse(g: &Json) -> LGroup {
                         bucket: f["bucket"].as_str().unwrap_or("").into(),
                     })
                     .collect(),
+                v3: super::lookalike_v3::parse(&j["v3"]),
             })
             .collect(),
     }
@@ -609,7 +642,7 @@ impl Looks {
             // The tile's painted words (verdict line, stack pill), from the same calls dupcard draws them with.
             let rich = g.pics.iter().any(|p| verdict(p).is_some());
             json!({"key": g.key, "kind": g.kind, "bin_n": g.bin_ids().len(), "free": g.free(), "stamp": g.stamp,
-                "tally": g.tally(), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
+                "tally": g.tally(), "button": g.is_v3().then(|| g.v3_button()), "keep_v3": g.is_v3().then(|| g.v3_keep_body()), "versions_n": g.counts.as_ref().map(|c| c.versions), "files_n": g.counts.as_ref().map(|c| c.files),
                 "photos": g.pics.iter().map(|p| json!({"id": p.pic.id, "name": p.pic.name, "best": p.best, "ticked": p.ticked,
                     "can_bin": p.can_bin, "folder": p.folder, "why_not": p.why_not, "reason": p.reason, "copies": p.copies.len(),
                     "verdict": verdict(p).map(|v| v.1), "best_link": (!p.best).then_some(BEST_LINK), "stays": stays_line(p), "tickable": binnable(p),

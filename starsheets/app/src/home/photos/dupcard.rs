@@ -96,7 +96,13 @@ fn versions_chip(c: &super::lookalikes::Counts) -> String {
 /// The Keep button: "Keep best, bin 5 files" when the server counted files, else as before. `bn`
 /// is what Keep sends (`bin_ids`), and the header's Bin count is the same number.
 fn keep_label(g: &LGroup, bn: usize) -> String {
-    if g.counts.is_some() { format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64)) } else { format!("Keep best, bin {bn}") }
+    if g.is_v3() {
+        g.v3_button()
+    } else if g.counts.is_some() {
+        format!("Keep best, bin {}", super::lookalikes::files_word(bn as u64))
+    } else {
+        format!("Keep best, bin {bn}")
+    }
 }
 
 /// Card 319 header rows under the title: "Keep 1 file + Bin 5 files = 6 files" (and "Goes to the
@@ -126,6 +132,23 @@ fn tally_rows(ui: &mut Ui, ctx: &egui::Context, gi: usize, g: &LGroup) {
     });
     // Why the others lost: the server's reasons while its best copy stands; after "Make this the
     // best copy" those reasons no longer hold, so the line says what changed instead.
+    if g.is_v3() {
+        // v3 (rule 16): one chip per reason of the columns ticked NOW, counted in files.
+        let chips = g.v3_chips();
+        if chips.is_empty() {
+            return;
+        }
+        ui.add_space(house::XS);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = house::S;
+            ui.label(dim("Why binned:"));
+            for (i, (w, n)) in chips.iter().enumerate() {
+                let r = ui.add(starbase_design::ui::tone_chip(&format!("{w} · {}", fw(*n)), starbase_design::ui::warning_colour(dark)));
+                house::target(ctx, &format!("look:lost:{gi}:{i}"), r.rect);
+            }
+        });
+        return;
+    }
     let moved = g.pics.iter().any(|p| p.best != p.server_best);
     if c.lost.is_empty() && !moved {
         return;
@@ -237,8 +260,9 @@ impl PhotoMode {
                 let mut act = None;
                 let inner = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let bn = g.bin_ids().len();
+                    // v3 with nothing ticked: "Keep all 7 files" (its own call comes with S6b).
                     let r = if bn == 0 {
-                        ui.add_enabled(false, house::primary_off("Nothing to bin"))
+                        ui.add_enabled(false, house::primary_off(&if g.is_v3() { g.v3_button() } else { "Nothing to bin".into() }))
                     } else {
                         ui.add(house::primary(&keep_label(g, bn)))
                     };
@@ -496,10 +520,10 @@ impl PhotoMode {
             job.wrap.max_rows = 1;
             painter.layout_job(job)
         };
-        if p.best && rich {
-            return act; // the verdict says "Keep · 1 file"
+        if p.best && rich && p.v3.is_none() {
+            return act; // the verdict says "Keep · 1 file"; v3: the best copy has a box too
         }
-        if p.best {
+        if p.best && p.v3.is_none() {
             let galley = one_line("Will be kept");
             let at = egui::Rect::from_min_size(egui::pos2(x, tick_row.top() + (22.0 - galley.size().y) / 2.0), galley.size());
             house::target(&ctx, &format!("{pre}:kept:{gi}"), at);
@@ -518,14 +542,19 @@ impl PhotoMode {
             // Card 319 (design v2 B12): the tick says how many files it bins.
             let moment = !exact && self.dups.look.groups.get(gi).and_then(|g| g.counts.as_ref()).is_some_and(|c| c.kind == "moment");
             let word = if moment { "photo" } else { "copy" };
-            let label = if rich {
+            let label = if p.v3.is_some() {
+                super::lookalike_v3::tick_label(p, moment)
+            } else if rich {
                 format!("Bin this {word} ({})", super::lookalikes::files_word(super::lookalikes::bin_files(p)))
             } else {
                 "Bin this copy".into()
             };
-            let r = ui.checkbox(&mut on, RichText::new(label.clone()).size(house::NOTE));
+            // v3 rule 7: the last column that keeps a file of mine is greyed, with the hover.
+            let last = !exact && self.dups.look.groups.get(gi).is_some_and(|g| g.is_v3() && g.last_kept(pi));
+            let boxed = egui::Checkbox::new(&mut on, RichText::new(label.clone()).size(house::NOTE));
+            let r = ui.add_enabled(!last, boxed).on_disabled_hover_text(super::lookalike_v3::LAST_HOVER);
             let now = on;
-            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, now, format!("{label}: {whose}")));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, !last, now, format!("{label}: {whose}")));
             house::target(&ctx, &format!("{pre}:tick:{gi}:{pi}"), r.rect);
             if r.changed() {
                 act = Some(Act::Tick(gi, pi, on));
@@ -545,6 +574,9 @@ impl PhotoMode {
             house::target(&ctx, &format!("{pre}:note:{gi}:{pi}"), at);
             ui.interact(at, id("note"), Sense::hover()).widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, w));
             painter.galley(at.min, galley, theme::text_dim());
+        }
+        if p.best {
+            return act; // v3: the best copy's box, no "Make this the best copy"
         }
         let ui = &mut ui.new_child(left(link_row));
         let r = ui.add(house::link(super::lookalikes::BEST_LINK)).on_hover_text("To keep both, untick \"Bin this copy\" instead.");
@@ -578,7 +610,11 @@ impl PhotoMode {
         }
         y += LINE;
         let kind = la::kind_line(p, versions);
-        if !kind.is_empty() {
+        if let Some(c) = super::lookalike_v3::chose_line(p) {
+            // v3: the person's own choice replaces the rule's words (accent colour).
+            let r = line(ui, painter, id("chose"), egui::pos2(at.x, y), c, theme::look().accent, None);
+            house::target(&ctx, &format!("{pre}:chose:{gi}:{pi}"), r);
+        } else if !kind.is_empty() {
             line(ui, painter, id("kind"), egui::pos2(at.x, y), &kind, theme::text_dim(), None);
         }
         y += LINE;
@@ -628,6 +664,16 @@ impl PhotoMode {
                 // One Keep call (card 260): details go into the kept copy, then the ticked copies go to
                 // the Drive's bin (never deleted); the toast offers Undo.
                 let grp = list.get(g)?;
+                // v3: `{lookalike, bin, chosen}`; the toast needs the group's file count.
+                if let (true, Some(body), Some(keep)) = (grp.is_v3(), grp.v3_keep_body(), grp.best_id()) {
+                    let files = grp.v3_files();
+                    let wrap = move |mut v: serde_json::Value| {
+                        v["v3_files"] = files.into();
+                        Got::DupKept(keep, v)
+                    };
+                    post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/keep", body, wrap);
+                    return None;
+                }
                 let etag = grp.preview.as_ref().map_or("", |p| p.etag.as_str());
                 if let (Some(body), Some(keep)) = (grp.keep_body(etag), grp.best_id()) {
                     post_get(ctx, store, &self.library_inbox, "api/photos/duplicates/keep", body, move |v| Got::DupKept(keep, v));
