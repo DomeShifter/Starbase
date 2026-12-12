@@ -366,9 +366,25 @@ pub(crate) fn try_update_prefs<R>(store: &Store, username: &str, change: impl Fn
     let out = change(&mut p)?;
     if p != before {
         fs::create_dir_all(store.meta().join("people"))?;
-        store.save_json(&path, &Value::Object(p))?;
+        if only_view_keys_changed(&before, &p) {
+            // Card 334: opening a file, a star, a colour... decide nobody's view, so every
+            // person's kept permission view stays (before, each one was thrown away).
+            store.save_json_unrelated(&path, &Value::Object(p))?;
+        } else {
+            store.save_json(&path, &Value::Object(p))?;
+        }
     }
     Ok(out)
+}
+
+/// Keys of a person's file that only change how things LOOK to that person, never who may see
+/// what (card 334). Anything else (the mount key, the chosen library folders, any key added later)
+/// still moves the permission count, so a new key is safe by default.
+const VIEW_ONLY_KEYS: [&str; 6] = ["opened", "mentions", "starred", "colours", "external", "drive_notices"];
+
+/// Whether every key that differs between `a` and `b` is in [`VIEW_ONLY_KEYS`].
+fn only_view_keys_changed(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    a.keys().chain(b.keys()).filter(|k| a.get(*k) != b.get(*k)).all(|k| VIEW_ONLY_KEYS.contains(&k.as_str()))
 }
 
 /// Tests: puts a whole map in place, through [`update_prefs`].
