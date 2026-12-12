@@ -598,7 +598,7 @@ mod tests {
     #[test]
     fn s7a_an_unknown_stored_index_is_the_default() {
         use super::Prefs;
-        for (k, n) in [("locale", 12), ("locale", 63), ("separators", 4), ("separators", 63), ("separators", 1 << 40)] {
+        for (k, n) in [("locale", 12), ("locale", 63), ("separators", 4), ("separators", 63), ("separators", 1u64 << 40)] {
             let p = Prefs::from_json(&serde_json::json!({"locale": 0, "date": "dd/mm/yyyy", "time": "hh:mm:ss", "number": "", k: n}).to_string());
             assert_eq!((p.locale, p.separators), (0, 0), "{k} {n}");
         }

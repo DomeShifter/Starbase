@@ -4224,7 +4224,7 @@ mod tests {
         for (k, ok, bad) in [("locale", 11, 12), ("separators", 3, 4)] {
             let r = post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"sheets.formats": {"v": {k: ok}}}})).await;
             assert_eq!(r.status, 200, "{k} {ok}: {:?}", r.json);
-            for b in [bad, 63, 1 << 40] {
+            for b in [bad, 63, 1u64 << 40] {
                 let r = post(&app, &ip, "/api/me/settings", &ann, json!({"changes": {"sheets.formats": {"v": {k: b}}}})).await;
                 assert_eq!(r.status, 400, "{k} {b} refused");
             }
