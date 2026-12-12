@@ -59,7 +59,12 @@ pub fn state() -> serde_json::Value {
     #[cfg(not(target_arch = "wasm32"))]
     let text: Option<String> = None;
     let (on, lang) = read_prefs(text.as_deref());
-    serde_json::json!({ "on": on, "lang": lang.code(), "dictionary": spell::dictionary("en-US").is_some(), "words": spell::user_words() })
+    // What the checker was started with on this page (card 142 slice 6b), null = not yet.
+    #[cfg(target_arch = "wasm32")]
+    let started = web::STARTED.get().map(|(on, l)| serde_json::json!({ "on": on, "lang": l.code() }));
+    #[cfg(not(target_arch = "wasm32"))]
+    let started: Option<serde_json::Value> = None;
+    serde_json::json!({ "on": on, "lang": lang.code(), "started": started, "dictionary": spell::dictionary("en-US").is_some(), "words": spell::user_words() })
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -72,7 +77,7 @@ mod web {
 
     thread_local! {
         /// What the checker was last started with on this page.
-        static STARTED: Cell<Option<(bool, Language)>> = const { Cell::new(None) };
+        pub(super) static STARTED: Cell<Option<(bool, Language)>> = const { Cell::new(None) };
     }
 
     /// Once a frame (card 142 slice 6b): starts the checker with the account's choice once it
