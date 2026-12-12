@@ -467,6 +467,33 @@ enum Reply {
     TwoStepCodes(Vec<String>),
 }
 
+impl Reply {
+    /// Answers to quiet reads (lists, state, previews) that no button waits for: they never end
+    /// the "busy" of a save or other write that is still in flight (card 331 B8).
+    fn is_background_read(&self) -> bool {
+        matches!(
+            self,
+            Reply::MeFresh(_)
+                | Reply::FaceSettings(_)
+                | Reply::TagSettings(_)
+                | Reply::LibraryRoots(_)
+                | Reply::PathChecked(..)
+                | Reply::PathFolders(..)
+                | Reply::Backup(_)
+                | Reply::BackupList(_)
+                | Reply::BackupListFailed(_)
+                | Reply::BackupPeople(_)
+                | Reply::BackupPeopleFailed(_)
+                | Reply::BackupFrees(..)
+                | Reply::Devices(_)
+                | Reply::LinkPreview(_)
+                | Reply::Signup { .. }
+                | Reply::Info { .. }
+                | Reply::Check { .. }
+        )
+    }
+}
+
 /// What the server says about single sign-on (GET /api/info `sso`).
 #[derive(Clone, Debug, Default)]
 struct Sso {
@@ -1206,7 +1233,7 @@ impl Account {
         self.was_focused = focused;
         let replies: Vec<Reply> = std::mem::take(&mut *self.inbox.borrow_mut());
         for r in replies {
-            self.busy = false;
+            self.busy = crate::busyrule::after_reply(self.busy, r.is_background_read());
             match r {
                 Reply::Conflict(v) => {
                     SYNC_STATE.with(|s| s.borrow_mut().conflicts += 1);

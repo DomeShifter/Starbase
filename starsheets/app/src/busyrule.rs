@@ -3,14 +3,11 @@
 //! second click could send the same write twice. Native, so the rule is tested without a browser.
 
 /// What `busy` becomes when one answer arrives. `background_read` = a quiet read nobody waits for.
-#[allow(dead_code)]
 pub fn after_reply(busy: bool, background_read: bool) -> bool {
-    let _ = (busy, background_read);
-    false
+    busy && background_read
 }
 
 /// A button asks to send a write: false (and nothing changes) when one is already in flight.
-#[allow(dead_code)]
 pub fn try_submit(busy: &mut bool) -> bool {
     if *busy {
         return false;

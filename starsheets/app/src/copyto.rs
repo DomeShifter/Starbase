@@ -90,7 +90,8 @@ fn open_tab(id: &str) {
 impl CopyTo {
     pub fn logic(&mut self, app: &SheetApp, ctx: &egui::Context, files: &crate::files::Files) {
         for r in std::mem::take(&mut *self.inbox.borrow_mut()) {
-            self.busy = false;
+            // The list of spreadsheets arriving meanwhile must not let a second Copy through.
+            self.busy = crate::busyrule::after_reply(self.busy, matches!(r, Reply::Files(_)));
             match r {
                 Reply::Files(f) => {
                     self.files = f;
@@ -241,7 +242,7 @@ impl CopyTo {
                     (None, _) => self.error = Some("Pick a spreadsheet first.".into()),
                     (Some(_), Err(e)) => self.error = Some(e),
                     (Some(id), Ok((_, bytes))) => {
-                        self.busy = true;
+                        crate::busyrule::try_submit(&mut self.busy);
                         let target = self.files.iter().find(|f| f.id == id).map_or_else(String::new, |f| f.name.clone());
                         call(&self.inbox, ctx, Method::Post, format!("api/files/{id}/add-sheets?name=copy.xlsx"), Some(bytes), move |v| {
                             let as_name = v["sheets"].as_array().and_then(|a| a.first()).and_then(|s| s.as_str()).unwrap_or("").to_string();
