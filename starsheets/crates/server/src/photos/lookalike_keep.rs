@@ -44,6 +44,12 @@ pub struct ColSnap {
     pub default: &'static str,
     pub reason: String,
     pub hard: Option<&'static str>,
+    /// S5b: a default-binned column whose details move: the kept column's id they arrive on.
+    pub moves_to: Option<String>,
+    /// S5b: what arrives on this column under the default ticks: (field, from column id).
+    pub arriving: Vec<(&'static str, String)>,
+    /// S5b: the date, place and camera this column has recorded (the arrivals' input).
+    pub has: starbase_design::lookalike_rule::Details,
 }
 
 #[derive(Clone, Debug, PartialEq)]

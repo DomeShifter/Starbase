@@ -100,8 +100,12 @@ async fn v3_keep_moves_details_tags_and_rating_and_undo_takes_only_ours() {
     tag(&app, &th, "ada/T/b.jpg", &["Ann"]);
     let picture = std::fs::read(app.store.full("ada/T/a.jpg")).unwrap();
     let (g, p) = group(&app, "ada", "a.jpg").await;
-    assert_eq!(p["b.jpg"]["v3"]["default"], json!("keep"), "b adds a date: kept by default {g}");
-    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[&id("b.jpg")])).await;
+    // S5b rule 4 (James 11 Dec 21:21): b's date and camera move to a, so b is binned by default
+    // (no `chosen` needed) and a lists them arriving from b.
+    assert_eq!((p["b.jpg"]["v3"]["default"].clone(), p["b.jpg"]["v3"]["default_reason"].clone()), (json!("bin"), json!("moves:date+camera")), "{g}");
+    assert_eq!(p["b.jpg"]["v3"]["moves_to"], json!(id("a.jpg")), "{g}");
+    assert_eq!(p["a.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": id("b.jpg")}, {"field": "camera", "from": id("b.jpg")}]), "{g}");
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
     assert_eq!(prop(&app, "ada/T/a.jpg", EXIF, "DateTimeOriginal").as_deref(), Some("2024-05-01T10:00:00"), "date moved");
     assert_eq!(prop(&app, "ada/T/a.jpg", TIFF, "Make").as_deref(), Some("Canon"), "camera moved");

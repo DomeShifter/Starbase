@@ -43,10 +43,74 @@ fn the_stamp_covers_the_v3_defaults() {
         default,
         reason: reason.into(),
         hard: None,
+        moves_to: None,
+        arriving: vec![],
+        has: Details::default(),
     };
     let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![] };
-    assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![c("keep", "adds:date")])));
+    assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![c("keep", "moves:date")])));
     assert_ne!(stamp("u", &g(vec![c("bin", "lesser")])), stamp("u", &g(vec![])));
+    // S5b: the new fields too. A page made under the old rule 4 (D kept, "adds the date") never
+    // matches the new answer (D binned, its date moving to C), so its Keep gets 409.
+    let base = stamp("u", &g(vec![c("bin", "moves:date")]));
+    let with = |f: &dyn Fn(&mut ColSnap)| {
+        let mut x = c("bin", "moves:date");
+        f(&mut x);
+        stamp("u", &g(vec![x]))
+    };
+    assert_ne!(with(&|x| x.moves_to = Some("c".into())), base, "moves_to");
+    assert_ne!(with(&|x| x.arriving = vec![("date", "e".into())]), base, "arriving");
+    assert_ne!(with(&|x| x.has.date = true), base, "has");
+    assert_ne!(with(&|x| x.arriving = vec![("place", "e".into())]), with(&|x| x.arriving = vec![("date", "e".into())]), "which field");
+}
+
+fn with_details(key: &str, pos: usize, date: bool, place: bool, camera: bool) -> V3In {
+    V3In { details: Details { date, place, camera }, ..col(key, pos, None) }
+}
+
+/// S5b rule 4 (James 2026-12-11 21:21) table: a lesser copy whose date/place/camera the kept copy
+/// lacks is binned by default, its details arrive on the kept copy (rule 8 order: each from the
+/// highest-ranked binned copy that has it); a different value is binned with nothing arriving.
+#[test]
+fn rule4_bins_lesser_copies_and_lists_what_arrives() {
+    use super::best_copy::v3_answer;
+    use starbase_design::lookalike_arrive::{Arrival, Field};
+    let saved = |n: usize| -> Vec<(usize, usize, Pair)> { (0..n).flat_map(|a| (a + 1..n).map(move |b| (a, b, Pair::Saved))).collect() };
+    // The best (a) lacks a date and a place: b gives the date, c the place (its date ties with
+    // b's and loses on rank), d brings nothing new.
+    let cols = [
+        with_details("a", 0, false, false, true),
+        with_details("b", 1, true, false, false),
+        with_details("c", 2, true, true, false),
+        with_details("d", 3, false, false, true),
+    ];
+    let v = v3_answer(&cols, &saved(4));
+    let row = |k: usize| (v.out[k].bucket, v.out[k].why, v.out[k].moves_to);
+    let d = |date, place, camera| Details { date, place, camera };
+    assert_eq!(row(0), (Bucket::Keep, Why::Best, None), "{v:?}");
+    assert_eq!(row(1), (Bucket::Bin, Why::Moves(d(true, false, false)), Some(0)), "{v:?}");
+    assert_eq!(row(2), (Bucket::Bin, Why::Moves(d(false, true, false)), Some(0)), "{v:?}");
+    assert_eq!(row(3), (Bucket::Bin, Why::Lesser, None), "{v:?}");
+    assert_eq!(v.arriving[0], vec![Arrival { field: Field::Date, from: 1 }, Arrival { field: Field::Place, from: 2 }], "{v:?}");
+    assert!(v.arriving[1..].iter().all(Vec::is_empty), "{v:?}");
+    assert_eq!(super::best_copy::why_id(v.out[1].why), "moves:date");
+    // A different date on the lesser copy is not "lacking": binned, nothing arrives.
+    let cols = [with_details("a", 0, true, false, false), with_details("b", 1, true, false, false)];
+    let v = v3_answer(&cols, &saved(2));
+    assert_eq!((v.out[1].bucket, v.out[1].why, v.out[1].moves_to), (Bucket::Bin, Why::Lesser, None), "{v:?}");
+    assert!(v.arriving.iter().all(Vec::is_empty), "{v:?}");
+    // Two versions: each lesser copy's date goes to its own version's best.
+    let cols = [
+        with_details("a", 0, false, false, false),
+        with_details("b", 1, true, false, false),
+        with_details("c", 2, false, false, false),
+        with_details("e", 3, true, false, false),
+    ];
+    let edges =
+        [(0, 1, Pair::Saved), (2, 3, Pair::Saved), (0, 2, Pair::Colours), (0, 3, Pair::Colours), (1, 2, Pair::Colours), (1, 3, Pair::Colours)];
+    let v = v3_answer(&cols, &edges);
+    assert_eq!((v.out[1].moves_to, v.out[3].moves_to), (Some(0), Some(2)), "{v:?}");
+    assert_eq!((v.arriving[0].len(), v.arriving[2].len()), (1, 1), "{v:?}");
 }
 
 pub(super) async fn app_with(what: &str, users: &[&str], files: &[(&str, (u32, u32))]) -> (Shared, HashMap<String, String>) {
@@ -196,13 +260,20 @@ async fn v3_versions_and_defaults_for_james_group() {
     meta(&app, "ada/T/d.jpg", Some("2024-05-01T10:00:00"), None, None);
     let (g2, p) = group(&app, "ada", "a.jpg").await;
     let v = |n: &str, k: &str| p.get(n).map(|x| x["v3"][k].clone()).unwrap_or_default();
-    assert_eq!((v("d.jpg", "default"), v("d.jpg", "default_reason")), (json!("keep"), json!("adds:date")), "{g2}");
+    // S5b rule 4 (James 11 Dec 21:21): D is binned by default and its date moves to C.
+    assert_eq!((v("d.jpg", "default"), v("d.jpg", "default_reason")), (json!("bin"), json!("moves:date")), "{g2}");
+    assert_eq!(v("d.jpg", "moves_to"), json!(id("c.jpg")), "{g2}");
+    assert_eq!(v("c.jpg", "arriving"), json!([{"field": "date", "from": id("d.jpg")}]), "{g2}");
+    assert_eq!(v("d.jpg", "has"), json!({"date": true, "place": false, "camera": false}), "{g2}");
+    assert_eq!((v("c.jpg", "mine"), v("a.jpg", "arriving")), (json!(true), json!([])), "{g2}");
     assert_ne!(g2["stamp"], g["stamp"], "a changed default changes the stamp");
-    // A place only B has keeps B ("adds the place"); a different date would not.
+    // A place only B has: B binned, its place moves to A; a different date moves nothing.
     meta(&app, "ada/T/b.jpg", Some("2020-01-01T00:00:00"), Some((51.5, -0.1)), Some("Canon"));
     let (g3, p) = group(&app, "ada", "a.jpg").await;
     let v = |n: &str, k: &str| p.get(n).map(|x| x["v3"][k].clone()).unwrap_or_default();
-    assert_eq!((v("b.jpg", "default"), v("b.jpg", "default_reason")), (json!("keep"), json!("adds:place")), "{g3}");
+    assert_eq!((v("b.jpg", "default"), v("b.jpg", "default_reason")), (json!("bin"), json!("moves:place")), "{g3}");
+    assert_eq!(v("a.jpg", "arriving"), json!([{"field": "place", "from": id("b.jpg")}]), "{g3}");
+    assert_ne!(g3["stamp"], g2["stamp"], "{g3}");
 }
 
 /// Ben's copy in ada's group (ada owns the server and sees it): a Hard keep, never a version's

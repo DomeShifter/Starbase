@@ -123,8 +123,9 @@ pub enum Why {
     Moment,
     /// Its version's best copy (a one-column version is its own best).
     Best,
-    /// A lesser copy that records what its version's best has not ("Adds the date", ...).
-    Adds(Details),
+    /// A lesser copy that records what the kept copy has not: binned by default, and those
+    /// details move onto the kept copy on Keep ("its date moves to <kept>", rule 4 of 11 Dec).
+    Moves(Details),
     /// A lesser copy that adds nothing: binned by default.
     Lesser,
 }
@@ -156,7 +157,7 @@ pub fn default_bucket(f: Facts) -> (Bucket, Why) {
         return (Bucket::Keep, Why::Best);
     }
     let adds = f.own.adds_to(f.best);
-    if adds.any() { (Bucket::Keep, Why::Adds(adds)) } else { (Bucket::Bin, Why::Lesser) }
+    if adds.any() { (Bucket::Keep, Why::Moves(adds)) } else { (Bucket::Bin, Why::Lesser) }
 }
 
 /// Why a ticked copy is still not binned (v3).
@@ -317,9 +318,9 @@ mod tests {
         let lesser = |own, best| Facts { own, best, ..Facts::default() };
         // A different date is not "lacking": binned.
         assert_eq!(default_bucket(lesser(d(true, false, false), d(true, false, false))), (Bucket::Bin, Why::Lesser));
-        // The best has no date: "Adds the date", kept.
-        assert_eq!(default_bucket(lesser(d(true, false, false), d(false, true, true))), (Bucket::Keep, Why::Adds(d(true, false, false))));
-        assert_eq!(default_bucket(lesser(d(true, true, true), d(false, false, true))), (Bucket::Keep, Why::Adds(d(true, true, false))));
+        // Rule 4 (James 2026-12-11 21:21): the best has no date: binned, its date moves to the kept copy.
+        assert_eq!(default_bucket(lesser(d(true, false, false), d(false, true, true))), (Bucket::Bin, Why::Moves(d(true, false, false))));
+        assert_eq!(default_bucket(lesser(d(true, true, true), d(false, false, true))), (Bucket::Bin, Why::Moves(d(true, true, false))));
         // The best records more than the copy: binned.
         assert_eq!(default_bucket(lesser(d(false, false, false), d(true, true, true))), (Bucket::Bin, Why::Lesser));
         // A version's best is kept even when it records nothing.

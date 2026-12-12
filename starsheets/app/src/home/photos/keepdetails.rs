@@ -83,6 +83,10 @@ fn copies_of(v: &Json) -> Vec<Copy> {
 }
 
 impl Preview {
+    /// The copy `id` as the answer read it, for its tile's date/place/camera lines.
+    pub fn copy(&self, id: &str) -> Option<&Copy> {
+        self.copies.iter().find(|c| c.id == id)
+    }
     pub fn parse(v: &Json) -> Preview {
         Preview {
             copies: copies_of(&v["copies"]),
@@ -412,6 +416,22 @@ mod tests {
                       {"field": "labels", "from": "james/Edits Small", "replaced": false, "count": 2}],
             "say": "Added place, caption and 2 labels", "place_withheld": 0, "etag": "t1", "writable": true
         }))
+    }
+
+    /// Card 319 live bug (11 Dec): an unticked Look-alikes column (a stack that stays) read
+    /// "No date / No place / No camera" because the tile looked only in `copies` (the kept copy
+    /// and the ticked ones); the page names unticked columns in `also`, answered in `all`.
+    #[test]
+    fn a_tile_reads_its_details_from_all_when_it_is_not_ticked() {
+        let pv = Preview::parse(&json!({
+            "copies": [{"id": "k", "folder": "ada/A", "d": {}}, {"id": "t", "folder": "ada/B", "d": {"make": "Canon"}}],
+            "all": [{"id": "k", "folder": "ada/A", "d": {}}, {"id": "t", "folder": "ada/B", "d": {"make": "Canon"}},
+                    {"id": "s", "folder": "ada/C", "d": {"taken": "2024-07-14T10:22:00", "lat": 51.5, "lon": -0.1, "make": "Canon", "model": "EOS R6"}}]
+        }));
+        let s = pv.copy("s").map(|c| (c.d.taken.clone(), c.d.lat));
+        assert_eq!(s, Some((Some("2024-07-14T10:22:00".to_string()), Some(51.5))), "the unticked stack's details");
+        assert_eq!(pv.copy("t").map(|c| c.d.make.clone()), Some(Some("Canon".into())), "a ticked copy still reads from copies");
+        assert!(pv.copy("x").is_none());
     }
 
     #[test]

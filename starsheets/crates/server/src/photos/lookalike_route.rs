@@ -347,7 +347,7 @@ type ColFact = (String, Option<String>, bool, String, i64, bool, Option<String>)
 
 /// Card 319 v3 S3: each column's version and default (spec rules 2-4 and 6). A column stands
 /// for its first file (as the old buckets do): one whose first file is not mine is a Hard keep.
-fn v3_of(c: &V3Ctx) -> Vec<bc::V3Out> {
+fn v3_of(c: &V3Ctx) -> bc::V3All {
     let n = c.us.len();
     let at: HashMap<usize, usize> = c.us.iter().enumerate().map(|(k, &u)| (u, k)).collect();
     let mut edges = Vec::new();
@@ -405,7 +405,7 @@ fn v3_of(c: &V3Ctx) -> Vec<bc::V3Out> {
                 }
             })
             .collect();
-    bc::v3_columns(&cols, &edges)
+    bc::v3_answer(&cols, &edges)
 }
 
 /// One distinct picture: its rows (same content; the first stands for it) and thumbnail keys.
@@ -809,14 +809,22 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 "cells": bc::cells_json(&p.cells), "files_total": units[u].rows.iter().filter(|f| ids.contains_key(&f.path)).count(), "files": files,
             });
             // Card 319 v3 S3 (dark): the version and default Keep/Bin; S6a's page reads them.
-            let o = v3[k];
+            let o = v3.out[k];
             let hard = match o.why {
                 rule::Why::Hard(h) => Some(bc::hard_id(h)),
                 _ => None,
             };
+            // S5b: where this copy's details move (by default), what arrives on it and from which
+            // column, and what it has: with `version`/`version_best` and `mine`, the app works the
+            // arrivals out again from its own ticks (`lookalike_arrive::arriving`, the same code).
+            let moves_to = o.moves_to.map(|t| facts[t].0.clone());
+            let arriving: Vec<(&'static str, String)> = v3.arriving[k].iter().map(|a| (a.field.id(), facts[a.from].0.clone())).collect();
+            let has = v3.cols[k].details;
             j["v3"] = json!({
                 "version": o.version, "version_best": facts[o.best].0, "default": o.bucket.as_str(),
-                "default_reason": bc::why_id(o.why), "hard": hard,
+                "default_reason": bc::why_id(o.why), "hard": hard, "moves_to": moves_to, "mine": v3.cols[k].mine,
+                "arriving": arriving.iter().map(|(f, from)| json!({"field": f, "from": from})).collect::<Vec<_>>(),
+                "has": {"date": has.date, "place": has.place, "camera": has.camera},
             });
             snap_cols.push(super::lookalike_keep::ColSnap {
                 id: id.clone(),
@@ -826,6 +834,9 @@ async fn lookalikes(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
                 default: o.bucket.as_str(),
                 reason: bc::why_id(o.why),
                 hard,
+                moves_to,
+                arriving,
+                has,
             });
             pics.push(j);
         }

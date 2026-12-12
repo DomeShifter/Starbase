@@ -662,6 +662,7 @@ pub fn ranked(vs: &[Version], ids: &[usize]) -> Vec<usize> {
 // ---- Card 319 v3 S3: the answer's versions and default Keep/Bin (dark: the live page and the
 // old Keep still use the buckets above; S4/S6a switch over).
 
+use starbase_design::lookalike_arrive as arrive;
 use starbase_design::lookalike_rule as rule;
 use starbase_design::lookalike_versions as lv;
 
@@ -703,6 +704,46 @@ pub struct V3Out {
     pub best: usize,
     pub bucket: rule::Bucket,
     pub why: rule::Why,
+    /// S5b: a default-binned column whose details move: the kept column they arrive on.
+    pub moves_to: Option<usize>,
+}
+
+/// S5b: a group's v3 answer: each column's default, what arrives on each kept column under the
+/// default ticks, and the columns as `lookalike_arrive` reads them (so the app can work the
+/// arrivals out again from its own ticks with the same function).
+#[derive(Clone, Debug)]
+pub struct V3All {
+    pub out: Vec<V3Out>,
+    pub arriving: Vec<Vec<arrive::Arrival>>,
+    pub cols: Vec<arrive::Col>,
+}
+
+/// S5b: rules 2-4, 6 and 8 for one group. Rule 4 of 11 Dec: a lesser copy whose date, place or
+/// camera the kept copy lacks is binned by default and those details move to rule 8's target; its
+/// reason names only the fields that really arrive from it (a higher-ranked binned copy with the
+/// same field gives it instead).
+pub fn v3_answer(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> V3All {
+    let mut out = v3_columns(cols, edges);
+    let acols: Vec<arrive::Col> = cols
+        .iter()
+        .zip(&out)
+        .map(|(c, o)| arrive::Col {
+            version: o.version,
+            version_best: o.best,
+            mine: !matches!(c.hard, Some(rule::Hard::NotMine | rule::Hard::Shared)),
+            details: c.details,
+        })
+        .collect();
+    let bin: Vec<bool> = out.iter().map(|o| o.bucket == rule::Bucket::Bin).collect();
+    let arriving = arrive::arriving(&acols, &bin);
+    for (k, o) in out.iter_mut().enumerate() {
+        if o.bucket != rule::Bucket::Bin {
+            continue;
+        }
+        let (d, to) = arrive::moves_from(&arriving, k);
+        (o.why, o.moves_to) = if d.any() { (rule::Why::Moves(d), to) } else { (rule::Why::Lesser, None) };
+    }
+    V3All { out, arriving, cols: acols }
 }
 
 /// Rules 2-4 and 6 for one group. A Hard column (another person's, shared with me, still
@@ -717,7 +758,7 @@ pub fn v3_columns(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> Vec<V3Ou
         .map(|c| lv::Col { key: &c.key, rank: (c.pos + if c.hard.is_some() { n } else { 0 }) as u32, moment: c.moment, alone: c.alone })
         .collect();
     let es: Vec<lv::Edge> = edges.iter().map(|&(a, b, pair)| lv::Edge { a: &cols[a].key, b: &cols[b].key, pair, done: true }).collect();
-    let mut out = vec![V3Out { version: 0, best: 0, bucket: rule::Bucket::Hard, why: rule::Why::Hard(rule::Hard::NotCompared) }; n];
+    let mut out = vec![V3Out { version: 0, best: 0, bucket: rule::Bucket::Hard, why: rule::Why::Hard(rule::Hard::NotCompared), moves_to: None }; n];
     for (vi, v) in lv::versions(&vc, &es).iter().enumerate() {
         for &m in &v.members {
             let f = rule::Facts {
@@ -728,7 +769,7 @@ pub fn v3_columns(cols: &[V3In], edges: &[(usize, usize, lv::Pair)]) -> Vec<V3Ou
                 best: cols[v.best].details,
             };
             let (bucket, why) = rule::default_bucket(f);
-            out[m] = V3Out { version: vi, best: v.best, bucket, why };
+            out[m] = V3Out { version: vi, best: v.best, bucket, why, moves_to: None };
         }
     }
     out
@@ -746,15 +787,16 @@ pub fn hard_id(h: rule::Hard) -> &'static str {
     }
 }
 
-/// The answer's words for a default reason: "best", "lesser", "moment", "hard", or "adds:" and
-/// the fields it adds ("adds:date+place").
+/// The answer's words for a default reason: "best", "lesser", "moment", "hard", or "moves:" and
+/// the fields that move from it to the kept copy ("moves:date+place"; the answer's `moves_to`
+/// names that copy).
 pub fn why_id(w: rule::Why) -> String {
     match w {
         rule::Why::Hard(_) => "hard".into(),
         rule::Why::Moment => "moment".into(),
         rule::Why::Best => "best".into(),
         rule::Why::Lesser => "lesser".into(),
-        rule::Why::Adds(d) => {
+        rule::Why::Moves(d) => {
             let f: Vec<&str> = [(d.date, "date"), (d.place, "place"), (d.camera, "camera")].iter().filter(|x| x.0).map(|x| x.1).collect();
             format!("adds:{}", f.join("+"))
         }
