@@ -43,6 +43,7 @@ impl<T> Inbox<T> {
 
 /// Why a request did not go through, so the screen can say the right thing.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // stub commit only (tests first)
 pub(super) enum Failure {
     /// No answer at all: offline or timed out. The change is kept and sent again by itself.
     Offline,
@@ -54,6 +55,7 @@ pub(super) enum Failure {
     Conflict,
 }
 
+#[allow(dead_code)] // stub commit only (tests first)
 impl Failure {
     /// `None` = the request got no answer.
     pub(super) fn from_status(status: Option<u16>) -> Failure {
