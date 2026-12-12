@@ -164,6 +164,9 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
     give_date(&app, "ada/P/c3.jpg", DATE);
     set_side(&app, "ada/P/a3.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
     meta(&app, "ada/P/a3.jpg", None, None, Some("Canon"));
+    // The index was written directly (not through a request): the cached answer (card 312 P2)
+    // must not be served from before it.
+    super::lookalike_cache::changed(&app.store.root);
     let (p, status, r) = keep_matches_arriving(&app, "ada", "c3.jpg").await;
     assert!(p.contains_key("m3.jpg") && p.contains_key("a3.jpg"), "one group: {p:?}");
     assert_eq!(p["a3.jpg"]["v3"]["moment"], json!(true), "{p:?}");
