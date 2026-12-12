@@ -1160,6 +1160,7 @@ fn faces_real_run_counts() {
     let mut before = rows(&lock);
     let s = summary(&before);
     eprintln!("RR BEFORE grouped={} groups={} one_face_groups={} auto={}", s.0, s.1, s.2, s.3);
+    let mut changes: HashMap<i64, usize> = HashMap::new();
     for pass in 1..=6 {
         let t = std::time::Instant::now();
         for m in &models {
@@ -1179,6 +1180,7 @@ fn faces_real_run_counts() {
             let auto_of = |x: &Row| if x.2 == 1 { x.1 } else { None };
             if auto_of(a) != auto_of(b) {
                 auto_flips += 1;
+                *changes.entry(*id).or_default() += 1;
             }
         }
         let s = summary(&after);
@@ -1198,5 +1200,10 @@ fn faces_real_run_counts() {
         assert!(fixed(&lock) == fixed0, "named faces, not-marks or people changed");
         before = after;
     }
+    eprintln!(
+        "RR AUTO faces changed once={} twice_or_more={}",
+        changes.values().filter(|&&n| n == 1).count(),
+        changes.values().filter(|&&n| n >= 2).count()
+    );
     eprintln!("RR FIXED-DATA unchanged named={} nots={} people={}", fixed0.0.len(), fixed0.1.len(), fixed0.2);
 }

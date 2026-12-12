@@ -1332,9 +1332,9 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
     // grouping above, so it never changes what the others are grouped with: a new person's
     // first face, matched while alone, is taken back once its own group is unlike the person.
     let kept_faces: Vec<usize> = (0..n).filter(|&i| s.loose[i].2 && held[i].is_some()).collect();
+    // Not added to `members`: whether the group's own faces join a person never depends on them.
     for (i, l) in attach(s, &kept_faces, &members, t.group_cut) {
         label_of[i] = Some(l);
-        members.entry(l).or_default().push(i);
     }
     let mut mean: HashMap<(usize, i64), f32> = HashMap::new();
     let mut joins: Vec<Option<i64>> = vec![None; n];
@@ -1348,6 +1348,8 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
             },
         };
         let ok = match label_of[i].and_then(|l| members.get(&l).map(|m| (l, m))) {
+            // A kept face is measured with the group it joined (it is not one of `m`).
+            Some((_, m)) if held[i].is_some() => (m.iter().map(|&j| like(j, p)).sum::<f32>() + like(i, p)) / (m.len() + 1) as f32 >= line,
             Some((l, m)) if m.len() >= 2 => {
                 *mean.entry((l, p)).or_insert_with(|| m.iter().map(|&j| like(j, p)).sum::<f32>() / m.len() as f32) >= line
             }
