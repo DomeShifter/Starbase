@@ -44,6 +44,22 @@ pub struct ColSnap {
     pub default: &'static str,
     pub reason: String,
     pub hard: Option<&'static str>,
+    /// S5b: a default-binned column whose details move: the kept column's id they arrive on.
+    pub moves_to: Option<String>,
+    /// S5b: what arrives on this column under the default ticks: (field, from column id).
+    pub arriving: Vec<(&'static str, String)>,
+    /// S5b: the date, place and camera its receiver file has recorded (review r906 L2: that
+    /// file's own, never another row of the stack).
+    pub has: starbase_design::lookalike_rule::Details,
+    /// Review r906: what any of its files has recorded (what it gives when binned).
+    pub gives: starbase_design::lookalike_rule::Details,
+    /// Review r906 L1/L3: its receiver, the first file that is mine AND I may edit (None: not
+    /// mine). Keep works it out again and refuses (409) when it differs.
+    pub receiver: Option<String>,
+    /// Review r906 M1/L3: the receiver's folder is shared with others. Keep re-checks it.
+    pub place_private: bool,
+    /// Review r906 M2: a moment photo (moves nothing, receives nothing).
+    pub moment: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,10 +99,12 @@ pub fn side_print(edited: bool, bytes: Option<&[u8]>) -> String {
 /// The stamp (v3): sha256 over the user, the best version, each file's id, size, mtime, sidecar, bucket,
 /// moment flag and deciding check, and each column's v3 answer (its files, version, version best,
 /// default, reason and Hard reason: a late date read changes a default, so it changes the stamp);
-/// first 16 hex characters.
+/// first 16 hex characters. S5b ("v3b", rule 4 of 11 Dec): also where its details move, what
+/// arrives on it and from which column, and what it has, so a page made under the old rule 4
+/// (or showing other arrivals) never matches and its Keep gets 409.
 pub fn stamp(user: &str, g: &GroupSnap) -> String {
     let mut h = Sha256::new();
-    h.update(b"v3\0");
+    h.update(b"v3b\0");
     h.update(user.as_bytes());
     h.update([0]);
     h.update(g.best.as_bytes());
@@ -95,6 +113,10 @@ pub fn stamp(user: &str, g: &GroupSnap) -> String {
     }
     for c in &g.v3 {
         h.update(format!("\x01{}\0{:?}\0{}\0{}\0{}\0{}\0{:?}", c.id, c.files, c.version, c.version_best, c.default, c.reason, c.hard).as_bytes());
+        h.update(
+            format!("\x02{:?}\0{:?}\0{}{}{}", c.moves_to, c.arriving, u8::from(c.has.date), u8::from(c.has.place), u8::from(c.has.camera)).as_bytes(),
+        );
+        h.update(format!("\x03{:?}\0{:?}\0{:?}\0{}\0{}", c.gives, c.receiver, c.place_private, c.moment, c.files.len()).as_bytes());
     }
     hex::encode(h.finalize())[..16].to_string()
 }

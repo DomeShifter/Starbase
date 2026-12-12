@@ -103,7 +103,7 @@ impl PhotoMode {
         let pre = if exact { "dups" } else { "look" };
         let Some(pv) = groups.get(gi).and_then(|g| g.preview.as_ref()) else { return };
         let font = egui::FontId::proportional(house::NOTE);
-        let copy = pv.copies.iter().find(|c| c.id == p.pic.id);
+        let copy = pv.copy(&p.pic.id);
         // The house icons the Info panel uses for the same fields (When / Where / Camera).
         let rows = kd::rows(Some(pv));
         for (k, (field, none, icon)) in [("date", "No date", "event"), ("place", "No place", "location_on"), ("camera", "No camera", "photo_mode")]
