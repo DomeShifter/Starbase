@@ -76,6 +76,9 @@ mod publiclink;
 mod sharing;
 mod spaces;
 mod store;
+mod storemove;
+#[cfg(test)]
+mod storemove_tests;
 mod summary;
 mod thumbs;
 mod twostep;
@@ -2159,7 +2162,7 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
         return send_json(&json!({ "ok": true, "restarting": false }), 200);
     }
     let app2 = app.clone();
-    let r = blocking(app, move |_| -> Result<(), String> {
+    let r = blocking(app, move |_| -> Result<Vec<String>, String> {
         if app2.rooms.open_count() > 0 {
             return Err("A spreadsheet is open right now (in some tab, maybe someone else's). Close it and try again in a minute.".into());
         }
@@ -2181,40 +2184,21 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
                         return Err("That folder belongs to Starbase itself. Pick another one.".into());
                     }
                 }
-                // Everything moves, or nothing: check for clashes first.
-                let entries: Vec<std::fs::DirEntry> =
-                    std::fs::read_dir(&old).map_err(|e| e.to_string())?.flatten().filter(|e| e.file_name() != ".starsheets-root").collect();
-                let clash: Vec<String> = entries
-                    .iter()
-                    .map(|e| e.file_name())
-                    .filter(|n| new.join(n).exists() && old.join(n) != new)
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .collect();
-                if !clash.is_empty() {
-                    return Err(format!("That folder already has {} in it. Choose an empty folder, or tidy it first.", clash.join(", ")));
-                }
-                for e in entries {
-                    if e.path() == new || new.starts_with(e.path()) {
-                        continue;
-                    }
-                    let to_path = new.join(e.file_name());
-                    if std::fs::rename(e.path(), &to_path).is_err() {
-                        // Another file system: copy, then remove.
-                        let status = std::process::Command::new("cp").arg("-a").arg(e.path()).arg(&to_path).status().map_err(|e| e.to_string())?;
-                        if !status.success() {
-                            return Err("Copying to the new folder failed; nothing was removed.".into());
-                        }
-                        let _ = if e.path().is_dir() { std::fs::remove_dir_all(e.path()) } else { std::fs::remove_file(e.path()) };
-                    }
-                }
+                // Card 331 B4: copy everything, check the copy, switch, then remove the old copy
+                // (storemove.rs); a failure or a stop leaves the old folder whole and in use.
+                let n = std::sync::atomic::AtomicUsize::new(0);
+                let base = app2.base.clone();
+                let moved = storemove::move_store(&app2.base, &old, &new, &to, &|s: &storemove::Stage| storemove::injected(&base, s, &n))?;
+                return Ok(moved.left_behind);
             }
         }
-        std::fs::write(app2.base.join(".starsheets-root"), format!("{to}\n")).map_err(|e| e.to_string())
+        storemove::write_root(&app2.base, &to).map_err(|e| e.to_string())?;
+        Ok(Vec::new())
     })
     .await
     .unwrap_or_else(|| Err("server error".into()));
     match r {
-        Ok(()) => {
+        Ok(left_behind) => {
             log::note(
                 &app.store,
                 &format!(
@@ -2222,6 +2206,9 @@ async fn storage(app: &Shared, m: &str, me: Option<auth::User>, body: &[u8], q: 
                     if json["folder"].as_str().unwrap_or("").is_empty() { "the top folder" } else { json["folder"].as_str().unwrap_or("") }
                 ),
             );
+            if !left_behind.is_empty() {
+                log::note(&app.store, &format!("the old copy of {} could not be removed; it is not in use", left_behind.join(", ")));
+            }
             tokio::spawn(async {
                 tokio::time::sleep(Duration::from_millis(600)).await;
                 std::process::exit(0);
@@ -3801,6 +3788,11 @@ async fn serve() {
         healthcheck();
     }
     let base = PathBuf::from(env("STORE", "/data"));
+    // Card 331 B4: a storage-folder move a stop cut short: the old folder stays in use and the
+    // half-made copy goes, or (switched already) the old copy is removed.
+    if let Some(said) = storemove::recover(&base) {
+        println!("{said}");
+    }
     let root = match chosen_root(&base) {
         Some(sub) if !sub.is_empty() => base.join(sub),
         _ => base.clone(),

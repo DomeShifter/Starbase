@@ -1,0 +1,148 @@
+//! Card 331 B4: moving the storage folder copies everything first, checks the copy, switches,
+//! and only then removes the old copy. A failure or a stop halfway leaves the old folder whole
+//! and in use, and removes only the half-made copies in the new folder.
+
+use crate::storemove::{self, Fault, Stage};
+use crate::tests::{app, post};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+
+fn base() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("starsheets-move-{}", crate::store::random_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// James's files in `root`: a person's folder with nested files, the hidden data, a top file.
+fn seed(root: &Path) {
+    std::fs::create_dir_all(root.join("alice/Work/Deep")).unwrap();
+    std::fs::create_dir_all(root.join(".starsheets")).unwrap();
+    std::fs::write(root.join(".starsheets/users.json"), b"[]").unwrap();
+    std::fs::write(root.join("alice/budget.xlsx"), b"budget bytes").unwrap();
+    std::fs::write(root.join("alice/Work/notes.md"), b"notes").unwrap();
+    std::fs::write(root.join("alice/Work/Deep/photo.jpg"), vec![7u8; 70_000]).unwrap();
+    std::fs::write(root.join("top.txt"), b"top").unwrap();
+}
+
+/// Every file under `root` (not hidden at the top) with its bytes, sorted.
+fn files(root: &Path) -> Vec<(String, Vec<u8>)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, Vec<u8>)>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(root, &p, out);
+            } else {
+                out.push((p.strip_prefix(root).unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+fn seeded_files() -> Vec<(String, Vec<u8>)> {
+    let b = base();
+    seed(&b);
+    let f = files(&b);
+    let _ = std::fs::remove_dir_all(&b);
+    f
+}
+
+/// Through the route: a copy that fails partway (the 3rd file) leaves every old file where it
+/// was, the old folder still chosen, the new folder holding only what was there before, and a
+/// message that says so (not "OK", not "nothing was removed" after removing things).
+#[tokio::test]
+async fn a_failure_mid_copy_leaves_the_old_folder_whole_and_in_use() {
+    let app = app(false);
+    seed(&app.base);
+    let before = files(&app.base);
+    std::fs::create_dir_all(app.base.join("Elsewhere")).unwrap();
+    std::fs::write(app.base.join("Elsewhere/theirs.txt"), b"already here").unwrap();
+    storemove::inject_failure(&app.base, 3);
+    let g = post(&app, "10.33.1.4", "/api/storage", "", json!({"folder": "Elsewhere", "mode": "move"})).await;
+    let said = g.json["error"].as_str().unwrap_or_default().to_string();
+    assert_eq!(g.status, 400, "{:?}", g.json);
+    assert!(g.json.get("ok").is_none(), "{:?}", g.json);
+    assert!(said.contains("still in the old folder") && !said.contains("nothing was removed"), "{said}");
+    assert_eq!(crate::chosen_root(&app.base), None, "the old folder stays in use");
+    let mut after = files(&app.base);
+    after.retain(|(p, _)| !p.starts_with("Elsewhere/"));
+    let mut want = before.clone();
+    want.retain(|(p, _)| !p.starts_with("Elsewhere/"));
+    assert_eq!(after, want, "every old file is still where it was, same bytes");
+    assert_eq!(files(&app.base.join("Elsewhere")), vec![("theirs.txt".to_string(), b"already here".to_vec())], "only the half-made copies went");
+    assert!(!app.base.join(storemove::JOURNAL).exists());
+    let _ = std::fs::remove_dir_all(&app.base);
+}
+
+/// A stop after the copy but before the switch: on restart the old folder is still the one in
+/// use, with every file, and the copy in the new folder is removed.
+#[test]
+fn a_stop_before_the_switch_keeps_the_old_folder() {
+    let b = base();
+    seed(&b);
+    let before = files(&b);
+    let new = b.join("Moved");
+    std::fs::create_dir_all(&new).unwrap();
+    let r = storemove::move_store(&b, &b, &new, "Moved", &|s: &Stage| if matches!(s, Stage::Copied) { Err(Fault::Crash) } else { Ok(()) });
+    assert!(r.is_err(), "the stop happened");
+    // Restart.
+    storemove::recover(&b);
+    assert_eq!(crate::chosen_root(&b), None, "the old folder stays in use");
+    let after: Vec<_> = files(&b).into_iter().filter(|(p, _)| !p.starts_with("Moved/")).collect();
+    assert_eq!(after, before, "every old file is still there");
+    assert!(files(&new).is_empty(), "the partial copy was removed");
+    assert!(!b.join(storemove::JOURNAL).exists());
+    let _ = std::fs::remove_dir_all(&b);
+}
+
+/// A stop after the switch: the new folder is in use with every file; restart removes the old copy.
+#[test]
+fn a_stop_after_the_switch_finishes_on_restart() {
+    let b = base();
+    let old = b.join("Old");
+    seed(&old);
+    std::fs::write(b.join(".starsheets-root"), "Old\n").unwrap();
+    let new = b.join("New");
+    std::fs::create_dir_all(&new).unwrap();
+    let r = storemove::move_store(&b, &old, &new, "New", &|s: &Stage| if matches!(s, Stage::Switched) { Err(Fault::Crash) } else { Ok(()) });
+    assert!(r.is_err(), "the stop happened");
+    assert_eq!(crate::chosen_root(&b).as_deref(), Some("New"));
+    assert_eq!(files(&new), seeded_files(), "the full copy is there before anything is removed");
+    storemove::recover(&b);
+    assert_eq!(files(&new), seeded_files());
+    assert!(files(&old).is_empty(), "the old copy is removed after restart");
+    assert!(!b.join(storemove::JOURNAL).exists());
+    let _ = std::fs::remove_dir_all(&b);
+}
+
+/// A move that works: every file arrives with its bytes and modified time, links stay links,
+/// the root switches, the old copy goes, and the base folder's own settings stay put.
+#[test]
+fn a_successful_move_takes_everything() {
+    let b = base();
+    seed(&b);
+    std::os::unix::fs::symlink("budget.xlsx", b.join("alice/link.xlsx")).unwrap();
+    std::fs::write(b.join(".starsheets-backup.json"), b"{}").unwrap();
+    let when = std::fs::metadata(b.join("alice/budget.xlsx")).unwrap().modified().unwrap();
+    // The new folder is inside a folder of the old one: that folder itself stays.
+    std::fs::create_dir_all(b.join("Archive/Here")).unwrap();
+    std::fs::write(b.join("Archive/keep.txt"), b"keep").unwrap();
+    let new = b.join("Archive/Here");
+    let r = storemove::move_store(&b, &b, &new, "Archive/Here", &|_: &Stage| Ok(()));
+    assert!(r.is_ok(), "{r:?}");
+    assert_eq!(crate::chosen_root(&b).as_deref(), Some("Archive/Here"));
+    let mut want = seeded_files();
+    want.push(("alice/link.xlsx".into(), b"budget bytes".to_vec()));
+    want.sort();
+    assert_eq!(files(&new), want);
+    assert!(std::fs::symlink_metadata(new.join("alice/link.xlsx")).unwrap().file_type().is_symlink());
+    assert_eq!(std::fs::metadata(new.join("alice/budget.xlsx")).unwrap().modified().unwrap(), when);
+    assert!(!b.join("alice").exists() && !b.join("top.txt").exists() && !b.join(".starsheets").exists(), "the old copy went");
+    assert_eq!(std::fs::read(b.join("Archive/keep.txt")).unwrap(), b"keep");
+    assert!(b.join(".starsheets-backup.json").is_file(), "backup settings belong to the base folder");
+    assert!(!b.join(storemove::JOURNAL).exists());
+    let _ = std::fs::remove_dir_all(&b);
+}
