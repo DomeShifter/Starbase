@@ -1,4 +1,4 @@
-//! `GET /api/zip?files=ID,ID&folders=PATH` (paths separated by a newline): several files and
+//! `GET /api/zip?files=ID,ID&folders=PATH` (or the same two fields in a POST form body) (paths separated by a newline): several files and
 //! folders as ONE .zip, as Google Drive does. Folders go in with everything below them; a single
 //! folder alone is named after itself, anything else `Starbase-<date>.zip`.
 //!
@@ -194,9 +194,26 @@ fn write_zip(app: &crate::App, plan: Plan) -> Result<std::fs::File, String> {
 }
 
 pub async fn zip(app: &Shared, me: Option<auth::User>, q: &HashMap<String, String>) -> Response<Body> {
+    zip_of(app, me, q, MAX_ITEMS, false).await
+}
+
+/// `POST /api/zip` (card 331 B10): the same two fields (`files`, `folders`) as a form body, so
+/// "Select all + Download" of thousands of pictures is not cut off by the length of an address.
+/// The browser sends it as a form into a hidden frame and saves the zip as it arrives. Every id
+/// goes through the same checks as the GET; only the item cap is higher (the entry cap still holds).
+pub async fn zip_post(app: &Shared, me: Option<auth::User>, body: &[u8]) -> Response<Body> {
+    let q: HashMap<String, String> = form_urlencoded::parse(body).into_owned().collect();
+    let check = q.get("check").is_some_and(|c| c == "1");
+    zip_of(app, me, &q, MAX_ENTRIES, check).await
+}
+
+/// With `check` (a form field of the POST) the request is only planned: the same checks, answered
+/// as plain JSON (`{"ok":true}`, or `{"error":..}` with its status), and no zip is made. The page
+/// asks this first because an error page can't be shown in the hidden frame the zip is saved from.
+async fn zip_of(app: &Shared, me: Option<auth::User>, q: &HashMap<String, String>, max_items: usize, check: bool) -> Response<Body> {
     let ids: Vec<String> = q.get("files").map(|s| s.split(',').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default();
     let folders: Vec<String> = q.get("folders").map(|s| s.split('\n').filter(|x| !x.is_empty()).map(str::to_string).collect()).unwrap_or_default();
-    if ids.len() + folders.len() > MAX_ITEMS {
+    if ids.len() + folders.len() > max_items {
         return error(413, "That is too many items for one zip.");
     }
     if ids.is_empty() && folders.is_empty() {
@@ -212,6 +229,9 @@ pub async fn zip(app: &Shared, me: Option<auth::User>, q: &HashMap<String, Strin
         Some(Err(r)) => return r,
         None => return error(500, "server error"),
     };
+    if check {
+        return crate::send_json(&serde_json::json!({ "ok": true }), 200);
+    }
     let name = plan.name.clone();
     let app2 = app.clone();
     let made = crate::lockstat::spawn_blocking(move || write_zip(&app2, plan)).await;

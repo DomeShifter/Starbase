@@ -398,3 +398,69 @@ async fn several_files_and_a_folder_download_as_one_zip_with_the_same_permission
     assert_eq!(send(&app, "GET", "/api/zip?files=nope", &boss, None, vec![]).await.status, 404);
     assert_eq!(send(&app, "GET", "/api/zip?folders=boss/Pics", &ann, None, vec![]).await.status, 403);
 }
+
+/// Card 331 B10: Select-all + Download of thousands of photos can't go in a GET address, so the
+/// same zip is also asked for by POST (form fields `files` and `folders`, as in the GET). Same
+/// permission checks per id; 5,000 ids work; the GET still works for links already out there.
+#[tokio::test]
+async fn zip_by_post_takes_thousands_of_ids_with_the_same_permissions() {
+    let (app, boss, ann, _vic, id, sheet) = setup().await;
+    let g = send(&app, "POST", "/api/files?name=a.txt&as_is=1&folder=boss", &boss, None, b"top".to_vec()).await;
+    let top = g.json["id"].as_str().unwrap().to_string();
+    assert!(send(&app, "POST", "/api/folders?path=boss&name=Pics", &boss, None, vec![]).await.status < 300);
+    let count = |bytes: &[u8]| zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap().len();
+    let form = |ids: &[String], folders: &str| {
+        let mut f = form_urlencoded::Serializer::new(String::new());
+        f.append_pair("files", &ids.join(","));
+        f.append_pair("folders", folders);
+        f.finish().into_bytes()
+    };
+    // 5,000 ids (the address of a GET with them would be ~170 KB).
+    let many: Vec<String> = std::iter::repeat_n(id.clone(), 5000).collect();
+    let g = send(&app, "POST", "/api/zip", &boss, None, form(&many, "")).await;
+    assert_eq!(g.status, 200, "{}", String::from_utf8_lossy(&g.bytes[..g.bytes.len().min(200)]));
+    assert_eq!(count(&g.bytes), 5000);
+    // The same permission check per id: ann may see the shared two, not boss's own file; one
+    // such id among 5,000 refuses the whole request, nothing is left out silently.
+    assert_eq!(send(&app, "POST", "/api/zip", &ann, None, form(&many, "")).await.status, 200);
+    let mut mixed = many.clone();
+    mixed[2500] = top.clone();
+    assert_eq!(send(&app, "POST", "/api/zip", &ann, None, form(&mixed, "")).await.status, 403);
+    assert_eq!(send(&app, "POST", "/api/zip", &boss, None, form(&mixed, "")).await.status, 200);
+    mixed[10] = "nope".into();
+    assert_eq!(send(&app, "POST", "/api/zip", &boss, None, form(&mixed, "")).await.status, 404);
+    // Nothing named is still 400; a folder you can't see is still 403.
+    assert_eq!(send(&app, "POST", "/api/zip", &boss, None, form(&[], "")).await.status, 400);
+    assert_eq!(send(&app, "POST", "/api/zip", &ann, None, form(std::slice::from_ref(&sheet), "boss/Pics")).await.status, 403);
+    // Signed out: refused like any request.
+    assert_ne!(send(&app, "POST", "/api/zip", "", None, form(&many, "")).await.status, 200);
+    // Links already out there (GET) keep working.
+    assert_eq!(send(&app, "GET", &format!("/api/zip?files={id},{sheet}"), &boss, None, vec![]).await.status, 200);
+}
+
+/// Card 331 B10 round 2: the browser saves the zip from a hidden frame, so it can't show an error
+/// page there. It first asks `POST /api/zip` with `check=1`: the same checks, a plain JSON answer
+/// (`{"ok":true}` or `{"error":...}` with the status), and no zip made.
+#[tokio::test]
+async fn zip_check_answers_before_the_download_starts() {
+    let (app, boss, ann, _vic, id, sheet) = setup().await;
+    let g = send(&app, "POST", "/api/files?name=a.txt&as_is=1&folder=boss", &boss, None, b"top".to_vec()).await;
+    let top = g.json["id"].as_str().unwrap().to_string();
+    let form = |ids: &[String]| {
+        let mut f = form_urlencoded::Serializer::new(String::new());
+        f.append_pair("files", &ids.join(","));
+        f.append_pair("check", "1");
+        f.finish().into_bytes()
+    };
+    let many: Vec<String> = std::iter::repeat_n(id.clone(), 5000).collect();
+    let g = send(&app, "POST", "/api/zip", &boss, None, form(&many)).await;
+    assert_eq!((g.status, g.json["ok"].as_bool()), (200, Some(true)), "a JSON yes, not a zip");
+    let g = send(&app, "POST", "/api/zip", &ann, None, form(&[id.clone(), top])).await;
+    assert_eq!(g.status, 403);
+    assert!(g.json["error"].as_str().is_some_and(|e| !e.is_empty()), "{:?}", g.json);
+    let g = send(&app, "POST", "/api/zip", &boss, None, form(&["nope".to_string()])).await;
+    assert_eq!(g.status, 404);
+    assert!(g.json["error"].is_string());
+    assert_eq!(send(&app, "POST", "/api/zip", &boss, None, form(&[])).await.status, 400);
+    assert_eq!(send(&app, "POST", "/api/zip", "", None, form(&[sheet])).await.status, 401);
+}
