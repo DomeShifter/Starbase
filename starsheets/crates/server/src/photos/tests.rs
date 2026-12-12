@@ -678,6 +678,8 @@ mod lookalike_keep_moves_tests;
 mod lookalike_keep_r906_tests;
 #[path = "lookalike_keep_v3_tests.rs"]
 mod lookalike_keep_v3_tests;
+#[path = "lookalike_keepall_tests.rs"]
+mod lookalike_keepall_tests;
 #[path = "lookalike_route_tests.rs"]
 mod lookalike_route_tests;
 #[path = "lookalike_v3_tests.rs"]
