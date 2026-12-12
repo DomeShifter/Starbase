@@ -135,6 +135,8 @@ fn a_successful_move_takes_everything() {
     let r = storemove::move_store(&b, &b, &new, "Archive/Here", &|_: &Stage| Ok(()));
     assert!(r.is_ok(), "{r:?}");
     assert_eq!(crate::chosen_root(&b).as_deref(), Some("Archive/Here"));
+    // The server restarts after a move; the start removes the old copy once it is checked again.
+    storemove::recover(&b);
     let mut want = seeded_files();
     want.push(("alice/link.xlsx".into(), b"budget bytes".to_vec()));
     want.sort();
@@ -146,4 +148,48 @@ fn a_successful_move_takes_everything() {
     assert!(b.join(".starsheets-backup.json").is_file(), "backup settings belong to the base folder");
     assert!(!b.join(storemove::JOURNAL).exists());
     let _ = std::fs::remove_dir_all(&b);
+}
+
+/// Review round 2: a stop halfway leaves a partial copy and the move note; if the chosen folder
+/// then names the new folder anyway (changed by hand, or an older "use"), the next start checks
+/// the copy again, finds it incomplete, and keeps every old file and the old folder in use.
+#[test]
+fn r2_a_partial_copy_with_a_marker_keeps_the_old_files() {
+    let b = base();
+    let old = b.join("Old");
+    seed(&old);
+    std::fs::write(b.join(".starsheets-root"), "Old\n").unwrap();
+    let new = b.join("New");
+    std::fs::create_dir_all(&new).unwrap();
+    let n = std::cell::Cell::new(0);
+    let r = storemove::move_store(&b, &old, &new, "New", &|s: &Stage| {
+        if matches!(s, Stage::File) {
+            n.set(n.get() + 1);
+            if n.get() == 3 {
+                return Err(Fault::Crash);
+            }
+        }
+        Ok(())
+    });
+    assert!(r.is_err(), "the stop happened");
+    assert!(b.join(storemove::JOURNAL).exists(), "the move note is left");
+    std::fs::write(b.join(".starsheets-root"), "New\n").unwrap();
+    storemove::recover(&b);
+    assert_eq!(files(&old), seeded_files(), "every old file is kept");
+    assert_eq!(crate::chosen_root(&b).as_deref(), Some("Old"), "the old folder is in use again");
+    assert!(files(&new).is_empty(), "only the partial copy went");
+    let _ = std::fs::remove_dir_all(&b);
+}
+
+/// Review round 2: switching to a folder ("use") is refused while a move note is there.
+#[tokio::test]
+async fn r2_use_is_refused_during_a_move() {
+    let app = app(false);
+    seed(&app.base.join("Other"));
+    std::fs::write(app.base.join(storemove::JOURNAL), b"{}").unwrap();
+    let g = post(&app, "10.33.1.5", "/api/storage", "", json!({"folder": "Other", "mode": "use"})).await;
+    assert_eq!(g.status, 400, "{:?}", g.json);
+    assert!(g.json["error"].as_str().unwrap_or_default().contains("didn't finish"), "{:?}", g.json);
+    assert_eq!(crate::chosen_root(&app.base), None, "the folder in use is unchanged");
+    let _ = std::fs::remove_dir_all(&app.base);
 }
