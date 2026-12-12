@@ -9,36 +9,36 @@ use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
 
-const KEEP: &str = "/api/photos/duplicates/keep";
+pub(super) const KEEP: &str = "/api/photos/duplicates/keep";
 const UNDO: &str = "/api/photos/duplicates/undo";
-const XMP: &str = "http://ns.adobe.com/xap/1.0/";
-const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
-const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
+pub(super) const XMP: &str = "http://ns.adobe.com/xap/1.0/";
+pub(super) const EXIF: &str = "http://ns.adobe.com/exif/1.0/";
+pub(super) const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
 
-fn ids_of(app: &Shared) -> HashMap<String, String> {
+pub(super) fn ids_of(app: &Shared) -> HashMap<String, String> {
     app.store.synced_index().unwrap().into_iter().filter(|(_, p)| p.ends_with(".jpg")).map(|(id, p)| (p, id)).collect()
 }
 
-fn body(g: &Value, bin: &[&str], chosen: &[&str]) -> String {
+pub(super) fn body(g: &Value, bin: &[&str], chosen: &[&str]) -> String {
     json!({"lookalike": {"key": g["key"], "stamp": g["stamp"]}, "bin": bin, "chosen": chosen}).to_string()
 }
 
-fn binned(r: &Value) -> Vec<String> {
+pub(super) fn binned(r: &Value) -> Vec<String> {
     let mut v: Vec<String> = r["binned"].as_array().into_iter().flatten().filter_map(|b| b["id"].as_str().map(str::to_string)).collect();
     v.sort();
     v
 }
 
-fn side_of(app: &Shared, path: &str) -> Option<Vec<u8>> {
+pub(super) fn side_of(app: &Shared, path: &str) -> Option<Vec<u8>> {
     std::fs::read(app.store.full(&format!("{path}.xmp"))).ok()
 }
 
-fn prop(app: &Shared, path: &str, ns: &str, name: &str) -> Option<String> {
+pub(super) fn prop(app: &Shared, path: &str, ns: &str, name: &str) -> Option<String> {
     side_of(app, path).and_then(|b| sidecar::simple_value(&b, ns, name))
 }
 
 /// Writes simple properties into `path`'s sidecar (as another app or Starbase's rating would).
-fn set_side(app: &Shared, path: &str, set: &[(&'static str, &'static str, &'static str, &str)]) {
+pub(super) fn set_side(app: &Shared, path: &str, set: &[(&'static str, &'static str, &'static str, &str)]) {
     let set: Vec<sidecar::SetProp> =
         set.iter().map(|(ns, prefix, name, v)| sidecar::SetProp { ns, prefix, name, value: Some(v.to_string()) }).collect();
     let old = side_of(app, path);
@@ -65,7 +65,7 @@ async fn names_in_answer(app: &Shared, user: &str, name: &str) -> Vec<String> {
 }
 
 /// a best; b a re-save of a (same version); c a's colours changed (version 2); d a re-save of c.
-async fn four(what: &str, users: &[&str], dir: &str) -> (Shared, HashMap<String, String>, HashMap<String, String>) {
+pub(super) async fn four(what: &str, users: &[&str], dir: &str) -> (Shared, HashMap<String, String>, HashMap<String, String>) {
     let p = |n: &str| format!("{dir}/{n}");
     let f = [(p("a.jpg"), (80, 60)), (p("b.jpg"), (72, 54)), (p("c.jpg"), (64, 48)), (p("d.jpg"), (56, 42))];
     let f: Vec<(&str, (u32, u32))> = f.iter().map(|(x, s)| (x.as_str(), *s)).collect();
@@ -100,8 +100,12 @@ async fn v3_keep_moves_details_tags_and_rating_and_undo_takes_only_ours() {
     tag(&app, &th, "ada/T/b.jpg", &["Ann"]);
     let picture = std::fs::read(app.store.full("ada/T/a.jpg")).unwrap();
     let (g, p) = group(&app, "ada", "a.jpg").await;
-    assert_eq!(p["b.jpg"]["v3"]["default"], json!("keep"), "b adds a date: kept by default {g}");
-    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[&id("b.jpg")])).await;
+    // S5b rule 4 (James 11 Dec 21:21): b's date and camera move to a, so b is binned by default
+    // (no `chosen` needed) and a lists them arriving from b.
+    assert_eq!((p["b.jpg"]["v3"]["default"].clone(), p["b.jpg"]["v3"]["default_reason"].clone()), (json!("bin"), json!("moves:date+camera")), "{g}");
+    assert_eq!(p["b.jpg"]["v3"]["moves_to"], json!(id("a.jpg")), "{g}");
+    assert_eq!(p["a.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": id("b.jpg")}, {"field": "camera", "from": id("b.jpg")}]), "{g}");
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[&id("b.jpg")], &[])).await;
     assert_eq!((r.status, binned(&r.json)), (200, vec![id("b.jpg")]), "{}", r.json);
     assert_eq!(prop(&app, "ada/T/a.jpg", EXIF, "DateTimeOriginal").as_deref(), Some("2024-05-01T10:00:00"), "date moved");
     assert_eq!(prop(&app, "ada/T/a.jpg", TIFF, "Make").as_deref(), Some("Canon"), "camera moved");
