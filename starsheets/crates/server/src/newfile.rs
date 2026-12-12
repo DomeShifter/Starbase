@@ -16,7 +16,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, Response, StatusCode, header};
 use serde_json::{Value, json};
 
-use crate::{Shared, current_user, error, please_sign_in};
+use crate::{Shared, error, me_of, please_sign_in};
 
 /// How long a token is remembered.
 const KEEP: Duration = Duration::from_secs(600);
@@ -166,7 +166,7 @@ pub(crate) async fn handle(app: Shared, req: Request) -> Response<Body> {
     for (k, v) in form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()) {
         q.entry(k.into_owned()).or_insert_with(|| v.into_owned());
     }
-    let me = current_user(&app, req.headers());
+    let me = me_of(&app, req.extensions(), req.headers());
     if app.auth && me.is_none() {
         return please_sign_in(&app, req.headers());
     }
