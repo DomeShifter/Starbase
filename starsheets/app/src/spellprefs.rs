@@ -7,9 +7,10 @@
 
 use starbase_spell::{Language, MAX_WORD_CHARS};
 
-/// `localStorage` key of this app's choices.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub const KEY: &str = "starsheets.spell";
+/// `localStorage` key of the choice (shared by Sheets, Docs and Slides; follows the account
+/// since card 142 slice 6b, `starbase_design::settings_view`).
+#[allow(dead_code)]
+pub const KEY: &str = starbase_design::settings_view::SPELL_KEY;
 /// The old browser-only word list (one word per line), moved to the account the first time.
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub const OLD_WORDS_KEY: &str = "starsheets_words";
@@ -47,19 +48,25 @@ impl SpellPrefs {
         }
     }
 
+    /// The choice in use: the account's once it answers (card 142 slice 6b), else this browser's.
     pub fn load() -> SpellPrefs {
         #[cfg(target_arch = "wasm32")]
-        if let Some(t) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()).and_then(|s| s.get_item(KEY).ok().flatten()) {
+        if let Some(t) = starbase_design::settings_view::spell_text() {
             return SpellPrefs::from_json(&t);
         }
         SpellPrefs::default()
     }
 
+    /// The account's choice when the engine answers (another computer's, Reset, Undo); `None` =
+    /// not answered. `account` = what `settings_view::spell_read` gave.
+    pub fn from_account(account: Option<Option<String>>) -> Option<SpellPrefs> {
+        account.map(|t| t.as_deref().map(SpellPrefs::from_json).unwrap_or_default())
+    }
+
+    /// To the account when it answers, else this browser (card 142 slice 6b).
     pub fn save(self) {
         #[cfg(target_arch = "wasm32")]
-        if let Some(s) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = s.set_item(KEY, &self.to_json());
-        }
+        starbase_design::settings_view::spell_save(&self.to_json());
     }
 }
 
@@ -97,6 +104,16 @@ mod tests {
         assert_eq!(SpellPrefs::from_json("junk"), SpellPrefs::default());
         assert_eq!(SpellPrefs::from_json(r#"{"lang":"fr"}"#), SpellPrefs::default());
         assert!(!SpellPrefs::from_json(r#"{"on":false}"#).on);
+    }
+
+    #[test]
+    fn s6b_the_account_answer_wins_once_it_comes() {
+        // Card 142 slice 6b: not answered = keep what is in use; answered, never chosen = default.
+        assert_eq!(SpellPrefs::from_account(None), None);
+        assert_eq!(SpellPrefs::from_account(Some(None)), Some(SpellPrefs::default()));
+        let p = SpellPrefs { on: false, lang: Language::EnUs, grammar: true };
+        assert_eq!(SpellPrefs::from_account(Some(Some(p.to_json()))), Some(p));
+        assert_eq!(KEY, "starsheets.spell", "the same key Docs and Slides read");
     }
 
     #[test]

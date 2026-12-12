@@ -656,3 +656,185 @@ fn s6a_photos_order_follows_the_account_across_two_contexts_by_label() {
     ha.run();
     ha.get_by_label("Order: newest first");
 }
+
+// ---- Card 142 slice 6b: spelling (on/off, UK or US English, Docs' grammar) follows the account,
+// one choice for Sheets, Docs and Slides (old key `starsheets.spell`).
+
+/// Sheets' Spelling tab's stored words (`SpellPrefs::to_json`).
+fn spell_json(on: bool, lang: &str, grammar: bool) -> String {
+    json!({"on": on, "lang": lang, "grammar": grammar}).to_string()
+}
+
+/// Slice 6a's marker (every row up to Photos' order, spelling not yet).
+const SLICE6A_MARKER: &str =
+    r#"["scheme","drive.view","drive.sort","drive.hidden_columns","drive.grid","drive.tree_scope","compact","photos.order"]"#;
+
+#[test]
+fn s6b_spelling_follows_the_account_across_two_computers() {
+    let mut a = read("ann", json!({"drive.view": {"v": "list", "t": 5}}));
+    let us_off = spell_json(false, "en-US", true);
+    assert_eq!(read_with(&a, false, SPELL_KEY, Some(&us_off)), Some(None), "never chosen: the default, whatever this browser held");
+    assert_eq!(spell_parts(None), (true, "en-GB".into(), true), "the default: on, British English, grammar on");
+    assert_eq!(write_with(&mut a, false, SPELL_KEY, &us_off, 10), Some(None), "goes to the account, nothing kept here");
+    let mut b = read("ann", sent(&mut a));
+    let on_b = read_with(&b, false, SPELL_KEY, None).flatten();
+    assert_eq!(spell_parts(on_b.as_deref()), (false, "en-US".into(), true), "off, US English on B");
+    write_with(&mut b, false, SPELL_KEY, &spell_json(true, "en-GB", false), 20).unwrap();
+    let a = read("ann", sent(&mut b));
+    assert_eq!(spell_parts(read_with(&a, false, SPELL_KEY, None).flatten().as_deref()), (true, "en-GB".into(), false), "grammar off on A");
+    // Junk never reaches the account; a half choice is filled in as the apps always read it.
+    let mut c = read("ann", json!({}));
+    assert_eq!(write_with(&mut c, false, SPELL_KEY, "junk", 30), None);
+    assert_eq!(write_with(&mut c, false, SPELL_KEY, r#"["on"]"#, 30), None);
+    assert!(c.pending().is_empty());
+    write_with(&mut c, false, SPELL_KEY, r#"{"on":false,"lang":"fr","x":1}"#, 31).unwrap();
+    assert_eq!(sent(&mut c)["spell"]["v"], json!({"on": false, "lang": "en-GB", "grammar": true}));
+    // Held or not read yet: this browser as before.
+    assert_eq!(read_with(&c, true, SPELL_KEY, Some(&us_off)), None, "held while the question waits");
+    assert_eq!(read_with(&Local::new("ann"), false, SPELL_KEY, Some(&us_off)), None, "not read yet");
+}
+
+#[test]
+fn s6b_reset_only_here_and_the_stamp_cover_spelling() {
+    use crate::scheme;
+    let mut l = read("ann", json!({"spell": {"v": {"on": false, "lang": "en-US", "grammar": true}, "t": 5}}));
+    let before = stamp_with(Some(&l), false);
+    let undo = l.reset(10).unwrap();
+    assert_ne!(stamp_with(Some(&l), false), before, "the apps read spelling again after Reset");
+    assert_eq!(read_with(&l, false, SPELL_KEY, Some("{}")), Some(None), "Reset: the default");
+    l.undo_reset("ann", &undo, 11).unwrap();
+    assert!(!spell_parts(read_with(&l, false, SPELL_KEY, None).flatten().as_deref()).0, "Undo puts it back");
+    // "Only on this computer" keeps the colour scheme only: spelling still follows.
+    scheme::sign_in(Some("ann"));
+    scheme::store(&scheme::here_key("ann"), "dark");
+    write_with(&mut l, false, SPELL_KEY, &spell_json(true, "en-US", true), 12).unwrap();
+    assert_eq!(spell_parts(read_with(&l, false, SPELL_KEY, None).flatten().as_deref()).1, "en-US", "follows with the switch on");
+    assert!(scheme::only_here_for("ann"), "a spelling choice never turns the switch off");
+    scheme::sign_in(None);
+}
+
+#[test]
+fn s6b_the_marker_from_every_older_format_asks_only_about_spelling_and_only_when_it_differs() {
+    let ann = read("ann", json!({"drive.view": {"v": "list", "t": 5}, "compact": {"v": true, "t": 5}}));
+    for m in [STEP4_MARKER.to_string(), slice5_marker(), slice5b_marker(), SLICE6A_MARKER.to_string()] {
+        let asked = asked_rows(Some(&m));
+        assert!(!asked.is_empty() && !asked.iter().any(|a| a == "spell"), "{m}: read, never covered spelling");
+        // This computer: off, US English (account: never chosen = the default), plus rows it
+        // answered already with other values (never asked again, whatever is stored).
+        let mut here = Map::new();
+        for (n, v) in [("drive.view", json!("grid")), ("compact", json!(false))] {
+            if asked.iter().any(|a| a == n) {
+                here.insert(n.into(), v);
+            }
+        }
+        here.insert("spell".into(), to_account(SPELL_KEY, &spell_json(false, "en-US", true)).unwrap());
+        let Step::Ask(d) = plan_rows(&ann, &asked, &here) else { panic!("{m}: spelling differs: asked") };
+        let rows: Vec<&str> = d.iter().map(|d| d.name).filter(|n| asked.iter().any(|a| a == n) || *n == "spell").collect();
+        assert_eq!(rows, vec!["spell"], "{m}: of the rows it had and spelling, only spelling");
+        let s = d.iter().find(|d| d.name == "spell").unwrap();
+        assert_eq!((s.label, s.here_words(), s.account_words()), ("Spelling", "Off, US English".to_string(), "On, British English".to_string()));
+        // The same as the account (the default written out in full): nothing asked about spelling.
+        here.insert("spell".into(), to_account(SPELL_KEY, &spell_json(true, "en-GB", true)).unwrap());
+        assert!(!matches!(plan_rows(&ann, &asked, &here), Step::Ask(d) if d.iter().any(|d| d.name == "spell")), "{m}: no difference");
+        assert!(!matches!(plan_rows(&ann, &asked, &Map::new()), Step::Ask(_)), "{m}: nothing stored: never asked");
+        // Answered: the marker covers spelling and everything it covered before; never again.
+        let after = asked_rows(Some(&asked_value(&asked)));
+        assert!(asked.iter().all(|n| after.contains(n)) && after.iter().any(|n| n == "spell"), "{m}: old rows still covered");
+        here.insert("spell".into(), json!({"on": false, "lang": "en-US", "grammar": true}));
+        assert_eq!(plan_rows(&ann, &after, &here), Step::Settled, "{m}: asked once");
+    }
+    // An empty account: spelling goes to the default here, nothing asked or sent.
+    let mut bob = read("bob", json!({}));
+    let mut here = Map::new();
+    here.insert("spell".into(), json!({"on": false, "lang": "en-US", "grammar": true}));
+    let Step::Defaults(d) = plan_rows(&bob, &asked_rows(Some(SLICE6A_MARKER)), &here) else { panic!("never asked") };
+    assert_eq!(d.get("spell"), Some(&spell_default()));
+    assert!(bob.save_due(u64::MAX / 2, true).is_none(), "nothing sent for Bob");
+}
+
+#[test]
+fn s6b_the_old_spelling_key_is_offered_once_then_cleared_only_once_asked() {
+    use crate::scheme;
+    scheme::store(SPELL_KEY, &spell_json(false, "en-US", false));
+    let here = here_with(scheme::stored);
+    assert_eq!(here.get("spell"), Some(&json!({"on": false, "lang": "en-US", "grammar": false})), "offered to the question");
+    clear_here(&asked_rows(Some(SLICE6A_MARKER)));
+    assert!(scheme::stored(SPELL_KEY).is_some(), "not asked about yet: kept");
+    clear_here(&asked_rows(Some(&asked_value(&[]))));
+    assert_eq!(scheme::stored(SPELL_KEY), None, "asked: cleared");
+    scheme::store(SPELL_KEY, "junk");
+    assert!(!here_with(scheme::stored).contains_key("spell"), "junk is never offered");
+    scheme::unstore(SPELL_KEY);
+}
+
+#[test]
+fn s6b_a_spelling_click_while_the_settings_load_survives() {
+    let mut l = Local::new("ann");
+    let off = spell_json(false, "en-GB", true);
+    assert_eq!(write_with(&mut l, false, SPELL_KEY, &off, 10), None, "not answered yet: kept here");
+    let mut early = Early::default();
+    early.note("spell", choice(SPELL_KEY, &off).unwrap(), "");
+    l.fetched(&json!({"spell": {"v": {"on": true, "lang": "en-US", "grammar": true}, "t": 5}, "scheme": {"v": "dark", "t": 5}})).unwrap();
+    // Never asked about: the early click is chosen anyway.
+    let mut here = Map::new();
+    here.insert("spell".into(), choice(SPELL_KEY, &off).unwrap());
+    early.keep_out(&mut here);
+    assert!(here.is_empty(), "the early click is not asked about");
+    assert!(early.flush(&mut l, false, 20), "chosen once the account answers");
+    assert_eq!(spell_parts(read_with(&l, false, SPELL_KEY, None).flatten().as_deref()), (false, "en-GB".into(), true), "never overwritten");
+    assert_eq!(sent(&mut l)["spell"]["v"]["on"], json!(false), "and sent");
+}
+
+/// Slice 6b, by label on two computers with all three apps each: spelling switched off and set
+/// to US English in Sheets' Spelling tab on A shows in Sheets, Docs and Slides on B after B's
+/// read, and back. Each app reads `spell_read`/`spell_parts` (the glue in their web.rs is
+/// browser-only; Sheets writes through `spell_save` → `write`).
+#[cfg(feature = "egui")]
+#[test]
+fn s6b_spelling_follows_the_account_in_sheets_docs_and_slides_by_label() {
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    fn app(name: &'static str, l: Rc<RefCell<Local>>) -> egui_kittest::Harness<'static> {
+        egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 300.0)).with_accessibility_check(false).build_ui(move |ui| {
+            let mut l = l.borrow_mut();
+            let (on, lang, _) = spell_parts(read_with(&l, false, SPELL_KEY, None).flatten().as_deref());
+            ui.label(format!("{name} spelling: {}, {lang}", if on { "on" } else { "off" }));
+            if name == "Sheets" {
+                if ui.button("Off, US English").clicked() {
+                    write_with(&mut l, false, SPELL_KEY, &spell_json(false, "en-US", true), 10).unwrap();
+                }
+                if ui.button("On, British English").clicked() {
+                    write_with(&mut l, false, SPELL_KEY, &spell_json(true, "en-GB", true), 20).unwrap();
+                }
+            }
+        })
+    }
+    let a = Rc::new(RefCell::new(read("ann", json!({"scheme": {"v": "dark", "t": 5}}))));
+    let b = Rc::new(RefCell::new(read("ann", json!({"scheme": {"v": "dark", "t": 5}}))));
+    let names = ["Sheets", "Docs", "Slides"];
+    let mut on_a: Vec<_> = names.iter().map(|n| app(n, a.clone())).collect();
+    let mut on_b: Vec<_> = names.iter().map(|n| app(n, b.clone())).collect();
+    for (h, n) in on_b.iter_mut().zip(names) {
+        h.run();
+        h.get_by_label(&format!("{n} spelling: on, en-GB"));
+    }
+    on_a[0].run();
+    on_a[0].get_by_label("Off, US English").click();
+    on_a[0].run();
+    // B reads the account (focus catch-up): every app shows A's choice without a click.
+    let account = sent(&mut a.borrow_mut());
+    *b.borrow_mut() = read("ann", account);
+    for (h, n) in on_b.iter_mut().zip(names) {
+        h.run();
+        h.get_by_label(&format!("{n} spelling: off, en-US"));
+    }
+    on_b[0].get_by_label("On, British English").click();
+    on_b[0].run();
+    let account = sent(&mut b.borrow_mut());
+    *a.borrow_mut() = read("ann", account);
+    for (h, n) in on_a.iter_mut().zip(names) {
+        h.run();
+        h.get_by_label(&format!("{n} spelling: on, en-GB"));
+    }
+}
