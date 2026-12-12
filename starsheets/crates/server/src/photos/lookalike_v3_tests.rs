@@ -220,6 +220,29 @@ pub(super) fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&st
     settle_marks(app);
 }
 
+/// Card 185: `list` as the library's whole set of pairs, once the look-alike worker is done.
+/// `app_with`'s pictures are one picture at different sizes, so the worker rightly finds pairs
+/// between every two of them, in any folder; when it got there before the test read the page
+/// (under load, about half of the full `photos::` runs), those pairs joined groups the test keeps
+/// apart (r906 M2). Waits for the worker's own readiness (every picture sketched and searched, no
+/// pair waiting for its check: it has nothing left to do, so it writes no pair after this).
+pub(super) async fn only_pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&str, &str, &str)]) {
+    let t = Instant::now();
+    loop {
+        let idle = service(&app.store).unwrap().with_db(|ix| {
+            let [sketched, pictures, waiting, _] = super::lookalike::counts(ix).unwrap();
+            let unsearched: i64 = ix.conn().query_row("SELECT COUNT(*) FROM lookalike_hash WHERE searched = 0", [], |r| r.get(0)).unwrap();
+            sketched == pictures && unsearched == 0 && waiting == 0
+        });
+        if idle {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "the look-alike worker never finished");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    pairs(app, thumbs, list);
+}
+
 /// The index's date, place and camera of one file (as read from its EXIF or sidecar).
 pub(super) fn meta(app: &Shared, path: &str, taken: Option<&str>, place: Option<(f64, f64)>, make: Option<&str>) {
     service(&app.store).unwrap().with_db(|ix| {
