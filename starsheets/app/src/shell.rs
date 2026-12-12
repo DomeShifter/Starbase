@@ -703,6 +703,10 @@ impl Shell {
             self.compact = starbase_design::browser::load_compact(COMPACT_APP).unwrap_or(false);
             starbase_design::browser::install_f11();
         }
+        // Card 142 slice 5b: compact mode follows the account once it is known (one for all apps).
+        if let Some(on) = starbase_design::settings_view::compact_read() {
+            self.compact = on;
+        }
         // Ctrl+Shift+F: hide/show the menus (taken before the grid sees it); View › Show the menus.
         let asked = ctx.data_mut(|m| m.remove_temp::<bool>(egui::Id::unique(COMPACT_REQUEST))).is_some();
         if asked || ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::F)) {

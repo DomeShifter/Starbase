@@ -65,8 +65,14 @@ fn tree_words(v: &Value) -> String {
     if v.as_str() == Some("all") { "Include subfolders" } else { "This folder" }.into()
 }
 
+fn compact_words(v: &Value) -> String {
+    if v.as_bool() == Some(true) { "Menus hidden" } else { "Menus shown" }.into()
+}
+
 /// The choices that follow the account so far (slice 5: Drive's view choices; their old browser
-/// keys are in [`crate::settings_view::KEYS`]).
+/// keys are in [`crate::settings_view::KEYS`]; slice 5b: compact mode, old keys in
+/// [`crate::settings_view::COMPACT_KEYS`]). A row added later is asked about once, by itself,
+/// and only when this computer holds its own value that differs ([`plan_rows`]).
 pub const ROWS: &[Row] = &[
     Row { name: "scheme", label: "Colour scheme", default: || Value::from("system"), words: scheme_words },
     Row { name: "drive.view", label: "Drive: list or grid", default: || Value::from("grid"), words: view_words },
@@ -74,6 +80,7 @@ pub const ROWS: &[Row] = &[
     Row { name: "drive.hidden_columns", label: "Drive: list columns", default: || Value::Array(Vec::new()), words: columns_words },
     Row { name: "drive.grid", label: "Drive: grid cards", default: || Value::from("111"), words: cards_words },
     Row { name: "drive.tree_scope", label: "Drive: folder tree", default: || Value::from("this"), words: tree_words },
+    Row { name: "compact", label: "Compact mode", default: || Value::Bool(false), words: compact_words },
 ];
 
 /// The browser key that remembers `who` has been asked (or had nothing to be asked) here.
@@ -222,8 +229,8 @@ pub fn here() -> Map<String, Value> {
     if let Some(s) = scheme_here(new.as_deref(), old.as_deref(), from.as_deref(), kept) {
         m.insert("scheme".into(), Value::from(s.word()));
     }
-    // Drive's old view choices (slice 5): cleared once the question is settled, so only ever
-    // this computer's own from before.
+    // Drive's old view choices (slice 5) and compact mode (5b): cleared once the question is
+    // settled, so only ever this computer's own from before.
     m.extend(crate::settings_view::here());
     m
 }

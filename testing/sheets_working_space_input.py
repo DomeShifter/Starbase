@@ -91,7 +91,9 @@ for theme in ("light", "dark"):
         # Ctrl+Shift+F hides the menus, survives a reload, and brings them back.
         s.key("ctrl+shift+f")
         check("compact: menus hidden", s.snapshot("compact") is True and tgt(s, "menu:View") is None, s.snapshot("compact"))
-        check("compact: stored", s.pg.evaluate(f"localStorage.getItem('{KEY}')") is not None)
+        # Card 142 slice 5b: kept on the account once the settings are read, else in this browser.
+        on_account = ((s.snapshot("settings") or {}).get("values") or {}).get("compact") is True
+        check("compact: stored", on_account or s.pg.evaluate(f"localStorage.getItem('{KEY}')") is not None)
         reload(s)
         check("compact survives a reload", s.snapshot("compact") is True and tgt(s, "menu:View") is None, s.snapshot("compact"))
         check("compact: formula bar and toolbar stay", tgt(s, "chrome:toolbar") is not None)
