@@ -59,7 +59,9 @@ pub const NAMES: &[(&str, Rule)] = &[
         v.as_object().is_some_and(|o| {
             o.iter().all(|(k, x)| match k.as_str() {
                 "locale" | "separators" => x.as_u64().is_some_and(|n| n < 64),
-                "date" | "time" | "number" => x.as_str().is_some_and(|s| s.chars().count() <= 40 && !s.chars().any(|c| c.is_control() || invisible(c))),
+                "date" | "time" | "number" => {
+                    x.as_str().is_some_and(|s| s.chars().count() <= 40 && !s.chars().any(|c| c.is_control() || invisible(c)))
+                }
                 "toolbar" => x.is_null() || x.as_u64().is_some_and(|n| n <= 0xFF_FFFF),
                 _ => false,
             })

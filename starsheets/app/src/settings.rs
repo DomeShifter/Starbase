@@ -524,7 +524,14 @@ mod tests {
         let mine = serde_json::to_value(Prefs::default()).unwrap();
         assert_eq!(mine, starbase_design::settings_view::formats_default());
         assert_eq!(starbase_design::settings::check("sheets.formats", &mine), Ok(()));
-        let us = Prefs { locale: 1, date: "m/d/yyyy".into(), time: "h:mm:ss AM/PM".into(), number: "#,##0.00".into(), separators: 0, toolbar: Some(0x12_34_56) };
+        let us = Prefs {
+            locale: 1,
+            date: "m/d/yyyy".into(),
+            time: "h:mm:ss AM/PM".into(),
+            number: "#,##0.00".into(),
+            separators: 0,
+            toolbar: Some(0x12_34_56),
+        };
         let t = serde_json::to_string(&us).unwrap();
         assert_eq!(starbase_design::settings::check("sheets.formats", &serde_json::from_str(&t).unwrap()), Ok(()));
         assert!(Prefs::from_account(Some(Some(t))) == Some(us), "the account's words read back");
