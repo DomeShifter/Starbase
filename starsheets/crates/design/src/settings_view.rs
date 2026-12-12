@@ -1,5 +1,6 @@
 //! Drive's view choices follow the account (card 142 slice 5): list or grid, sort, the list's
-//! hidden columns, the grid's cards and the folder tree's "how much to show". Drive keeps asking
+//! hidden columns, the grid's cards and the folder tree's "how much to show"; slice 6a adds
+//! Photos' order (newest or oldest first). Drive keeps asking
 //! for its old browser keys (`starsheets_home_*`, `tree_scope_drive`); this module answers them
 //! from the settings engine while a person is signed in, and sends their changes there.
 //!
@@ -134,6 +135,10 @@ pub const KEYS: &[(&str, &str)] = &[
     ("starsheets_home_cols", "drive.hidden_columns"),
     ("starsheets_home_grid", "drive.grid"),
     ("tree_scope_drive", "drive.tree_scope"),
+    // Slice 6a: Photos newest or oldest first. `starsheets_home_photos` (engine name `photos.on`)
+    // stays in this browser: it is written by every switch between Drive and Photos, so it is
+    // where this tab last was, not a choice (following it would move other computers' open tabs).
+    ("starsheets_home_photos_order", "photos.order"),
 ];
 
 /// The list's columns in order (Drive's `viewopts::COLS`).
