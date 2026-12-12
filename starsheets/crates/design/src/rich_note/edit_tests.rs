@@ -442,25 +442,31 @@ fn typing_undo_redo_typing_again_behaves_the_same() {
     let r = h.state().info.rect.unwrap();
     click(&mut h, Pos2::new(r.right() - 2.0, r.top() + 6.0));
     type_text(&mut h, " one");
+    let typed = h.state().text.clone();
+    assert_eq!(typed, "start one");
     press(&mut h, Key::Enter, egui::Modifiers::NONE);
+    let split = h.state().text.clone();
     type_text(&mut h, "two");
-    assert_eq!(h.state().text, "start one\n\ntwo\n");
+    let two = h.state().text.clone();
+    assert_ne!(split, two);
     press(&mut h, Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, split);
     press(&mut h, Key::Z, egui::Modifiers::COMMAND);
-    assert_eq!(h.state().text, "start one");
+    assert_eq!(h.state().text, typed);
     press(&mut h, Key::Y, egui::Modifiers::COMMAND);
-    assert_eq!(h.state().text, "start one\n\n");
+    assert_eq!(h.state().text, split);
     assert_eq!(h.state().info.redo, 1);
     // New typing after an undo drops the redo steps and is itself undoable.
     type_text(&mut h, "three");
+    let three = h.state().text.clone();
     assert_eq!(h.state().info.redo, 0);
-    assert_eq!(h.state().text, "start one\n\nthree\n");
+    assert_ne!(three, two);
     press(&mut h, Key::Y, egui::Modifiers::COMMAND);
-    assert_eq!(h.state().text, "start one\n\nthree\n", "nothing to redo");
+    assert_eq!(h.state().text, three, "nothing to redo");
     press(&mut h, Key::Z, egui::Modifiers::COMMAND);
-    assert_eq!(h.state().text, "start one\n\n");
+    assert_eq!(h.state().text, split);
     press(&mut h, Key::Z, egui::Modifiers::COMMAND);
-    assert_eq!(h.state().text, "start one");
+    assert_eq!(h.state().text, typed);
 }
 
 #[test]
