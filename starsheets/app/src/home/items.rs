@@ -176,7 +176,7 @@ impl Home {
                     house::section_caps(ui, "FOLDERS");
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(house::M, house::M);
-                        for f in &folders {
+                        for f in folders.iter() {
                             self.folder_chip(ui, f, &mut clicked_item);
                         }
                     });
@@ -212,7 +212,7 @@ impl Home {
                     ui.add_space(house::S);
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(house::M, house::M);
-                        for f in &folders {
+                        for f in folders.iter() {
                             self.folder_chip(ui, f, &mut clicked_item);
                         }
                     });
