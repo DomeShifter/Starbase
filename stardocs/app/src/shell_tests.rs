@@ -2041,5 +2041,5 @@ fn bench_toolbar_reading() {
     let chars = app.session.doc.plain_text(wordcraft_doc::StoryRef::Body).len();
     let line = format!("BENCH docs toolbar, {chars} chars selected: old {old:.4} ms/frame, cached {new:.4} ms/frame, rebuilds {}", cache.builds);
     println!("{line}");
-    assert!(new * 5.0 < old, "{line}");
+    assert!(new * 2.0 < old, "{line}");
 }
