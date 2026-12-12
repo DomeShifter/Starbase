@@ -161,21 +161,49 @@ pub fn split(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
 }
 
-/// Stub (tests first, card 331 B3).
-#[allow(dead_code)]
+/// What Photos tells people when the index was made by a newer Starbase (after a rollback).
 pub const NEWER_INDEX: &str = "This Photos index was made by a newer Starbase; update Starbase to use it.";
-#[allow(dead_code)]
-pub fn is_newer(_e: &rusqlite::Error) -> bool {
-    false
+
+/// The error for an index made by a newer Starbase. The file is never changed: it holds People's
+/// names, merges, "not duplicates" marks and Keep marks that no older build can rebuild.
+#[derive(Debug)]
+pub struct NewerIndex;
+
+impl std::fmt::Display for NewerIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(NEWER_INDEX)
+    }
+}
+
+impl std::error::Error for NewerIndex {}
+
+fn newer_error() -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(NewerIndex))
+}
+
+/// Whether `e` is [`NewerIndex`].
+pub fn is_newer(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::ToSqlConversionFailure(b) if b.downcast_ref::<NewerIndex>().is_some())
+}
+
+/// The schema version stored in the file's header (bytes 60..64), read without opening it as a
+/// database, so that looking never writes. None: no file, or not a database header.
+fn file_version(path: &Path) -> Option<i32> {
+    use std::io::Read;
+    let mut head = [0u8; 100];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    if &head[..16] != b"SQLite format 3\0" {
+        return None;
+    }
+    Some(i32::from_be_bytes([head[60], head[61], head[62], head[63]]))
 }
 
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
-/// started afresh: the index is only a cache.
+/// refused and left exactly as it is ([`NewerIndex`]).
 fn migrate(conn: &Connection) -> rusqlite::Result<()> {
-    let mut v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let v: i32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if v > SCHEMA {
-        conn.execute_batch("DROP TABLE IF EXISTS photos; PRAGMA user_version = 0;")?;
-        v = 0;
+        return Err(newer_error());
     }
     if v < 1 {
         conn.execute_batch(
@@ -340,6 +368,10 @@ impl Index {
     /// for itself (`locking_mode=EXCLUSIVE`): then the write-ahead log needs no shared-memory
     /// file, which network file systems (a store on a NAS share) don't do reliably.
     pub fn open(path: &Path) -> rusqlite::Result<Index> {
+        // Before any pragma: those can rewrite the header of a file this build must not touch.
+        if file_version(path).is_some_and(|v| v > SCHEMA) {
+            return Err(newer_error());
+        }
         let mut conn = Connection::open(path)?;
         conn.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -362,6 +394,7 @@ impl Index {
     pub fn open_or_rebuild(path: &Path, copies: &[std::path::PathBuf]) -> rusqlite::Result<(Index, Opened)> {
         match Index::open(path) {
             Ok(ix) => Ok((ix, Opened::default())),
+            Err(e) if is_newer(&e) => Err(e),
             Err(e) => {
                 let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
                 let aside = path.with_extension(format!("sqlite.broken-{stamp}"));
