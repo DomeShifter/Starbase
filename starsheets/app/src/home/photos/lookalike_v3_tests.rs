@@ -146,3 +146,42 @@ fn kittest_v3_keep_toast_names_what_moved_and_undo_sends_the_keep_id() {
     h.run_steps(3);
     assert!(h.state().dups.look.kept.is_none(), "Undo was sent and the toast closed");
 }
+
+/// Rule 6 (PR #955 review S1): a Hard column (D still being read) is never binned: no box, its
+/// verdict says Keep, and even a forced tick leaves it out of the bin list, the tally and the button.
+#[test]
+fn kittest_v3_hard_column_is_never_sent_tallied_or_tickable() {
+    let mut h = page(&reply(|g| {
+        scene(g);
+        g["photos"][3]["v3"]["default"] = "hard".into();
+        g["photos"][3]["v3"]["hard"] = "reading".into();
+    }));
+    assert!(h.query_by_label_contains("): small.jpg").is_none(), "no Bin box on the Hard column");
+    assert!(h.query_by_label("Keep · 3 files").is_some(), "the Hard column's verdict is Keep");
+    assert!(h.query_by_label("Keep 5 files, bin 2").is_some(), "the button leaves the Hard files out");
+    h.state_mut().dups.look.groups[0].pics[3].ticked = true;
+    h.run_steps(3);
+    assert!(h.query_by_label("Keep 5 files, bin 2").is_some() && h.query_by_label("Bin 2 files").is_some(), "a forced tick changes nothing");
+    let (bin, chosen) = sent(&h);
+    assert_eq!(bin, ids(&B), "never a Hard file");
+    assert!(D.iter().all(|d| !chosen.contains(&d.to_string())), "nor in chosen");
+}
+
+/// Rule 7 (PR #955 review L1): "Make this the best copy" on a column that keeps none of my files
+/// (D is Ben's) never ticks my last kept column (A) to Bin, so Keep never meets the server's 409.
+#[test]
+fn kittest_v3_make_best_never_ticks_my_last_kept_copy() {
+    let mut h = page(&reply(|g| {
+        scene(g);
+        let p = &mut g["photos"][3];
+        p["can_bin"] = false.into();
+        p["copies"] = json!([]);
+        p["v3"]["mine"] = false.into();
+    }));
+    tick(&mut h, "Bin this copy (1 file): c.jpg in G");
+    h.state_mut().dups.look.groups[0].make_best(3);
+    h.run_steps(3);
+    assert!(!h.state().dups.look.groups[0].pics[0].ticked, "A, my last kept copy, stays unticked");
+    assert!(!sent(&h).0.contains(&A.to_string()), "A is never sent");
+    assert!(h.get_by_label("Bin this copy (1 file): best.jpg in A").accesskit_node().is_disabled(), "and its box is greyed");
+}
