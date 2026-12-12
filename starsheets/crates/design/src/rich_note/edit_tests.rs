@@ -400,3 +400,90 @@ fn copy_forms_gives_markdown_and_html_only_when_formatted() {
     let one = paste::slice(&note("plain words"), Pos::new(0, 0), Pos::new(0, 5));
     assert_eq!(paste::copy_forms(&one, "plain"), ("plain".to_string(), String::new()), "panicked: plain stays plain");
 }
+
+/// Card 342: a long note with a full undo history, then idle frames.
+fn long_history_editor() -> Harness<'static, Box_> {
+    let src: String = (0..120).map(|i| format!("line {i} of the note\n\n")).collect();
+    let mut h = editor(&src);
+    h.run();
+    let r = h.state().info.rect.unwrap();
+    click(&mut h, Pos2::new(r.right() - 2.0, r.top() + 6.0));
+    for i in 0..230 {
+        press(&mut h, Key::Enter, egui::Modifiers::NONE);
+        type_text(&mut h, &format!("x{}", i % 10));
+    }
+    assert_eq!(h.state().info.undo, UNDO_MAX, "the history is full");
+    h
+}
+
+#[test]
+fn idle_and_typing_frames_do_not_copy_the_undo_history() {
+    let mut h = long_history_editor();
+    let before = HISTORY_CLONES.with(|c| c.get());
+    let t = std::time::Instant::now();
+    for _ in 0..50 {
+        h.run();
+    }
+    let idle = t.elapsed() / 50;
+    let t = std::time::Instant::now();
+    for _ in 0..50 {
+        type_text(&mut h, "a");
+    }
+    let typing = t.elapsed() / 50;
+    let copies = HISTORY_CLONES.with(|c| c.get()) - before;
+    eprintln!("CARD342 per frame: idle {idle:?}, typing {typing:?}, history copies over 100 frames: {copies}");
+    assert_eq!(copies, 0, "no copy of the undo history per frame");
+}
+
+#[test]
+fn typing_undo_redo_typing_again_behaves_the_same() {
+    let mut h = editor("start");
+    h.run();
+    let r = h.state().info.rect.unwrap();
+    click(&mut h, Pos2::new(r.right() - 2.0, r.top() + 6.0));
+    type_text(&mut h, " one");
+    let typed = h.state().text.clone();
+    assert_eq!(typed, "start one");
+    press(&mut h, Key::Enter, egui::Modifiers::NONE);
+    let split = h.state().text.clone();
+    type_text(&mut h, "two");
+    let two = h.state().text.clone();
+    assert_ne!(split, two);
+    press(&mut h, Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, split);
+    press(&mut h, Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, typed);
+    press(&mut h, Key::Y, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, split);
+    assert_eq!(h.state().info.redo, 1);
+    // New typing after an undo drops the redo steps and is itself undoable.
+    type_text(&mut h, "three");
+    let three = h.state().text.clone();
+    assert_eq!(h.state().info.redo, 0);
+    assert_ne!(three, two);
+    press(&mut h, Key::Y, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, three, "nothing to redo");
+    press(&mut h, Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, split);
+    press(&mut h, Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, typed);
+}
+
+#[test]
+fn undo_still_works_after_the_text_was_saved_and_handed_back() {
+    let mut h = editor("start");
+    h.run();
+    let r = h.state().info.rect.unwrap();
+    click(&mut h, Pos2::new(r.right() - 2.0, r.top() + 6.0));
+    type_text(&mut h, " one");
+    // The card saves: the host stores the text and passes the same text back on the next frames.
+    let saved = h.state().text.clone();
+    h.state_mut().text = saved.clone();
+    h.run();
+    h.run();
+    assert_eq!(h.state().info.undo, 1, "a save with unchanged text keeps the history");
+    press(&mut h, Key::Z, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, "start");
+    press(&mut h, Key::Y, egui::Modifiers::COMMAND);
+    assert_eq!(h.state().text, saved);
+}
