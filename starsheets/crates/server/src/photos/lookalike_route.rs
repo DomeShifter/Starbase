@@ -308,7 +308,7 @@ async fn mark(app: &Shared, me: Option<auth::User>, body: &[u8], on: bool) -> Re
     match done {
         Some(Ok(n)) => send_json(&json!({ "changed": n }), 200),
         Some(Err(_)) => error(500, "server error"),
-        None => error(503, super::NOT_SET_UP),
+        None => error(503, super::not_set_up()),
     }
 }
 

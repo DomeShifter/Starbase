@@ -108,7 +108,7 @@ pub async fn route(app: &Shared, m: &str, me: Option<auth::User>) -> Response<Bo
         return error(405, "use GET or POST");
     }
     blocking(app, move |a| {
-        let Some(ph) = service(&a.store) else { return error(503, super::NOT_SET_UP) };
+        let Some(ph) = service(&a.store) else { return error(503, super::not_set_up()) };
         if post { start(a, me.as_ref(), &who, &ph) } else { how_far(a, me.as_ref(), &who, &ph) }
     })
     .await
