@@ -538,6 +538,9 @@ impl PhotoMode {
         if p.best && rich && p.v3.is_none() {
             return act; // the verdict says "Keep · 1 file"; v3: the best copy has a box too
         }
+        if p.best && p.v3.is_none() && !exact {
+            return act; // an older server's Look-alikes: no verdict words (it sends none)
+        }
         if p.best && p.v3.is_none() {
             let text = format!("Keep \u{b7} {}", super::lookalikes::files_word(p.files_total.max(1)));
             let galley = one_line(&text);
