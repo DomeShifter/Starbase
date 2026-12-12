@@ -23,9 +23,9 @@ use std::path::{Path, PathBuf};
 pub(crate) const JOURNAL: &str = ".starsheets-move";
 
 /// Where a move has got to, for the hook (tests stop or fail it there).
-pub(crate) enum Stage<'a> {
-    /// About to copy this file.
-    File(&'a Path),
+pub(crate) enum Stage {
+    /// About to copy a file.
+    File,
     /// Everything copied and checked, the switch not yet made.
     Copied,
     /// Switched, the old copy not yet removed.
@@ -190,7 +190,7 @@ fn copy(from: &Path, to: &Path, hook: &dyn Fn(&Stage) -> Result<(), Fault>) -> R
             }
         }
     } else if kind.is_file() {
-        hook(&Stage::File(from))?;
+        hook(&Stage::File)?;
         if std::fs::hard_link(from, to).is_err() {
             std::fs::copy(from, to).map_err(|e| fail("copying", e))?;
             let f = std::fs::File::open(to).map_err(|e| fail("copying", e))?;
@@ -337,7 +337,7 @@ pub(crate) fn inject_failure(base: &Path, nth: usize) {
 /// The route's hook: nothing outside tests.
 pub(crate) fn injected(base: &Path, s: &Stage, n: &std::sync::atomic::AtomicUsize) -> Result<(), Fault> {
     #[cfg(test)]
-    if let Stage::File(_) = s {
+    if let Stage::File = s {
         let k = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         if INJECT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|(b, at)| b == base && *at == k) {
             return Err(Fault::Fail("a test stopped it".into()));
