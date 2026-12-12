@@ -187,7 +187,10 @@ pub fn is_newer(e: &rusqlite::Error) -> bool {
 }
 
 /// The schema version stored in the file's header (bytes 60..64), read without opening it as a
-/// database, so that looking never writes. None: no file, or not a database header.
+/// database, so that looking never writes. When a write-ahead log sits beside it, the newest
+/// page-1 frame of that log (made with the log's own salt) says what the version really is: a
+/// newer build that was killed before its last checkpoint leaves its version only there.
+/// None: no file, or not a database header.
 fn file_version(path: &Path) -> Option<i32> {
     use std::io::Read;
     let mut head = [0u8; 100];
@@ -195,7 +198,29 @@ fn file_version(path: &Path) -> Option<i32> {
     if &head[..16] != b"SQLite format 3\0" {
         return None;
     }
-    Some(i32::from_be_bytes([head[60], head[61], head[62], head[63]]))
+    let mut v = i32::from_be_bytes([head[60], head[61], head[62], head[63]]);
+    let page = match u16::from_be_bytes([head[16], head[17]]) {
+        1 => 65536usize,
+        n => n as usize,
+    };
+    let mut wal = path.as_os_str().to_owned();
+    wal.push("-wal");
+    if let Ok(mut f) = std::fs::File::open(std::path::PathBuf::from(wal)) {
+        let mut all = Vec::new();
+        if f.read_to_end(&mut all).is_ok() && all.len() >= 32 && page >= 512 {
+            let salt = all[16..24].to_vec();
+            let mut at = 32;
+            while at + 24 + page <= all.len() {
+                let fh = &all[at..at + 24];
+                if fh[8..16] == salt[..] && fh[0..4] == [0, 0, 0, 1] {
+                    let d = &all[at + 24..at + 24 + page];
+                    v = i32::from_be_bytes([d[60], d[61], d[62], d[63]]);
+                }
+                at += 24 + page;
+            }
+        }
+    }
+    Some(v)
 }
 
 /// Steps the schema up to [`SCHEMA`]. A newer schema than this server knows (a downgrade) is
@@ -412,10 +437,18 @@ impl Index {
                 super::index_copy::prune_broken(path);
                 for c in copies.iter().filter(|c| c.is_file()) {
                     let age = std::fs::metadata(c).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-                    if std::fs::copy(c, path).is_ok()
-                        && let Ok(ix) = Index::open(path)
-                    {
-                        return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) }));
+                    if std::fs::copy(c, path).is_ok() {
+                        match Index::open(path) {
+                            Ok(ix) => return Ok((ix, Opened { aside: Some(aside), restored: Some((c.clone(), age)) })),
+                            Err(e) if is_newer(&e) => {
+                                // A copy from a newer Starbase: keep it where it is, put the file back, refuse.
+                                let _ = std::fs::remove_file(path);
+                                sides();
+                                let _ = std::fs::rename(&aside, path);
+                                return Err(e);
+                            }
+                            Err(_) => {}
+                        }
                     }
                     let _ = std::fs::remove_file(path);
                     sides();
