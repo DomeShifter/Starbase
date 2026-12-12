@@ -267,7 +267,7 @@ async fn kept_months_equal_the_scan_for_every_person_through_random_edits() {
         let what = match (kind, pick(rnd(100))) {
             (0, _) | (_, None) => {
                 let f = if rnd(2) == 0 { "Trip" } else { "Other" };
-                put(s, &format!("ann/{f}/n{step}.jpg"), &jpeg(&halves(60 + step as u8, 20)), t);
+                put(s, &format!("ann/{f}/n{step}.jpg"), &jpeg(&halves(60 + step as u32, 20)), t);
                 if rnd(2) == 0 {
                     put(s, &format!("ann/{f}/n{step}.cr2"), b"raw", t);
                 }

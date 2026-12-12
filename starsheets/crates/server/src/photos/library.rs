@@ -226,6 +226,9 @@ impl Pic {
 /// Pictures made and tagged at a time while a list is built: the parsed rows never all exist at once.
 const BATCH: usize = 1000;
 
+/// Card 312 P3.2: month counts and the (stamp, zone) they were counted for.
+type KeptCounts = (String, i64, Vec<(String, u64)>);
+
 /// One person's kept list.
 struct Entry {
     boot: u64,
@@ -247,7 +250,7 @@ struct Entry {
     /// were made for, so one month is answered in O(its rows) (the stamp moves on every write).
     months: Option<MonthIx>,
     /// Card 312 P3.2: the month counts, kept with the (stamp, zone) they were counted for.
-    month_counts: Option<(String, i64, Vec<(String, u64)>)>,
+    month_counts: Option<KeptCounts>,
     /// How many times this list was written out as JSON (a test reads it: a counts poll must not).
     listed: std::sync::atomic::AtomicU64,
 }
