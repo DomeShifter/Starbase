@@ -88,6 +88,11 @@ impl PhotoMode {
             && (self.months.on || self.alb.selected.is_empty() || self.shell.full.is_empty())
     }
 
+    /// By months with at least one month laid out: the timeline shows even before any month is here.
+    pub(super) fn months_laid(&self) -> bool {
+        self.months.on && self.months.list.iter().any(|m| m.1 > 0)
+    }
+
     /// Asks for the months (and the side menu's numbers, which the whole list used to give).
     pub(super) fn list_months(&mut self, ctx: &Context, store: &Backend, request: u64) {
         let (tz, _) = timeline::here_now();

@@ -1868,7 +1868,8 @@ impl PhotoMode {
         self.upload_ui(ui);
         ui.add_space(house::S);
         self.search_chips_ui(ui, store);
-        if self.pics.is_empty() {
+        // Card 312 P3: by months the grid shows before any month is here (it asks them as they come into view).
+        if self.pics.is_empty() && !self.months_laid() {
             if self.loading {
                 self.skeleton_ui(ui);
             } else if self.shell.starred_only && !self.shell.filtering() {

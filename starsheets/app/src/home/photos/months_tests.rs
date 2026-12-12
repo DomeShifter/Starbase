@@ -125,7 +125,8 @@ impl Rig {
         let (pm, store) = (&mut self.pm, &self.store);
         let mut out = self.ctx.run_ui(input, |ui| {
             pm.logic(&ui.ctx().clone(), store, Some("ada".into()));
-            pm.grid(ui, store);
+            // The page's own entry (its empty state comes before the grid).
+            pm.folder_ui(ui, store, "ada");
         });
         out.textures_delta.clear();
     }

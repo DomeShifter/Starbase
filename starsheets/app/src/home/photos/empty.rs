@@ -98,7 +98,12 @@ impl PhotoMode {
 
     /// What the empty state offers now (nothing unless the "No photos yet" state shows).
     pub(super) fn empty_offers(&self) -> Vec<Offer> {
-        if !self.pics.is_empty() || self.loading || self.enabled != Some(true) || (self.shell.filtering() && !self.shell.full.is_empty()) {
+        if !self.pics.is_empty()
+            || self.months_laid()
+            || self.loading
+            || self.enabled != Some(true)
+            || (self.shell.filtering() && !self.shell.full.is_empty())
+        {
             return Vec::new();
         }
         offers(self.shell.scope, self.below.count_for(self.folder.as_deref()))
