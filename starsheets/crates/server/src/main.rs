@@ -3248,6 +3248,9 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let (parts, body) = req.into_parts();
     let (method, uri, headers) = (parts.method, parts.uri, parts.headers);
     let peer = guard::peer(&parts.extensions);
+    // Card 334 slice 2: who `handle` worked out for this request (read below, after the routes
+    // that never need it).
+    let known_me = parts.extensions.get::<Me>().cloned();
     // The inner upload of `api/new`: the server's own content (newfile.rs).
     let made_here = parts.extensions.get::<newfile::MadeHere>().is_some();
     let ask = Ask { ip: guard::client_ip(peer, &headers, guard::config()), secure: guard::secure(peer, &headers, guard::config()) };
@@ -3332,7 +3335,10 @@ async fn handle_inner(State(app): State<Shared>, req: Request) -> Response<Body>
     let early = before_sign_in(&p);
     // Card 334 slice 2: the person `handle` worked out for this request (`Me`), not read again
     // by every check below.
-    let mut me = me_of(&app, &parts.extensions, &headers);
+    let mut me = match known_me {
+        Some(Me(u)) => u,
+        None => current_user(&app, &headers),
+    };
     if !early && app.auth && me.is_none() {
         return please_sign_in(&app, &headers);
     }
