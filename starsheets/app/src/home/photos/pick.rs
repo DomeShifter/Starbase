@@ -279,6 +279,11 @@ impl PhotoMode {
     }
 
     pub(super) fn select_all(&mut self) {
+        // Card 312 P3: by months most pictures aren't here yet: the whole list first, then all of it.
+        if self.months.on {
+            self.months.select_all_when_listed = true;
+            return;
+        }
         self.alb.selected = self.pics.iter().map(|p| p.id.clone()).collect();
     }
 

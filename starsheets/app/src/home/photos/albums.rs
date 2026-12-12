@@ -162,6 +162,8 @@ pub(in crate::home) struct Albums {
     /// then, never a "0" while still loading (card 170 frame 14).
     got_albums: bool,
     got_favs: bool,
+    /// Card 312 P3: Favourites' number from the side menu's counts, until its list is here.
+    pub(super) fav_hint: Option<u64>,
     asked_places: bool,
     asked_events: bool,
     /// The Albums page asked for the library once, to count and cover its Favourites card.
@@ -323,7 +325,7 @@ impl Albums {
     /// People; the others show none.
     pub(super) fn view_count(&self, tab: Tab) -> Option<u64> {
         match tab {
-            Tab::Favourites => self.got_favs.then_some(self.fav.count),
+            Tab::Favourites => self.got_favs.then_some(self.fav.count).or(self.fav_hint),
             Tab::Albums => self.got_albums.then_some(self.albums.len() as u64),
             Tab::People => self.ppl.got.then_some((self.ppl.named.len() + self.ppl.groups_total) as u64),
             _ => None,

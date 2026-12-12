@@ -1,0 +1,220 @@
+//! Card 312 P3 slice 1: All photos by months. The timeline asks the server how many pictures
+//! each month holds (`api/photos?all=1&months=1&tz=`) and lays every month out at once (the date
+//! slider covers the whole library at once); a month's pictures are asked for only when the month
+//! scrolls into view, plus the month after it (`&month=YYYY-MM`). A month not here yet is a grey
+//! block sized from its count. When a month above the view arrives, the view stays on what it
+//! showed. Anything that needs every picture (search, the Type filter, Favourites, Select all)
+//! asks for the whole list as before.
+
+use std::collections::{BTreeMap, HashSet};
+
+use egui::Context;
+use serde_json::Value as Json;
+
+use super::{Got, PhotoMode, Pic, albums, shell, timeline};
+use crate::store::{Backend, Method};
+
+/// A month's key: "YYYY-MM"; "" = No date.
+pub(super) fn key_of(day: Option<timeline::Day>) -> String {
+    day.map_or(String::new(), |(y, m, _)| format!("{y:04}-{m:02}"))
+}
+
+/// Whether month `a` comes before month `b` on screen ("" = No date, always last).
+pub(super) fn before(a: &str, b: &str, newest: bool) -> bool {
+    match (a.is_empty(), b.is_empty()) {
+        (true, _) => false,
+        (false, true) => true,
+        _ => {
+            if newest {
+                a > b
+            } else {
+                a < b
+            }
+        }
+    }
+}
+
+/// The months of the library and which of them are here.
+#[derive(Default)]
+pub(in crate::home) struct Months {
+    /// The open listing is the library by months (else the whole list, as before).
+    pub on: bool,
+    /// The viewer's zone the months were counted in (seconds east of UTC).
+    pub tz: i64,
+    /// Every month with its rows, as the server counted them.
+    pub list: Vec<(String, u64)>,
+    /// Each month here: its pictures.
+    pub rows: BTreeMap<String, Vec<Pic>>,
+    /// Months asked for and not answered yet.
+    pub asked: HashSet<String>,
+    /// Moves whenever `list` or `rows` change (the timeline's layout is kept until it does).
+    pub version: u64,
+    /// The whole list was asked for to select every picture (Select all in months).
+    pub select_all_when_listed: bool,
+}
+
+impl Months {
+    /// The months to lay out, in screen order: (month, rows, here).
+    pub fn layout(&self, newest: bool) -> Vec<(String, u64, bool)> {
+        let mut out: Vec<(String, u64, bool)> = self.list.iter().map(|(m, n)| (m.clone(), *n, self.rows.contains_key(m))).collect();
+        out.sort_by(|a, b| {
+            if before(&a.0, &b.0, newest) {
+                std::cmp::Ordering::Less
+            } else if before(&b.0, &a.0, newest) {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+        });
+        out
+    }
+
+    /// Every picture here, months together.
+    pub fn pics(&self) -> Vec<Pic> {
+        self.rows.values().flatten().cloned().collect()
+    }
+}
+
+impl PhotoMode {
+    /// Whether All photos goes by months: the library's own timeline, nothing filtered.
+    pub(super) fn by_months(&self) -> bool {
+        self.shell.scope == shell::Scope::All
+            && self.alb.tab == albums::Tab::Photos
+            && self.in_library()
+            && !self.shell.starred_only
+            && !self.shell.filtering()
+            && !self.months.select_all_when_listed
+            // A selection made in the whole list stays whole (months would drop what isn't here).
+            && (self.months.on || self.alb.selected.is_empty() || self.shell.full.is_empty())
+    }
+
+    /// Asks for the months (and the side menu's numbers, which the whole list used to give).
+    pub(super) fn list_months(&mut self, ctx: &Context, store: &Backend, request: u64) {
+        let (tz, _) = timeline::here_now();
+        self.months.tz = tz;
+        let (inbox, ctx2) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            &format!("api/photos?all=1&months=1&tz={tz}"),
+            None,
+            Box::new(move |a| {
+                let r = match a {
+                    Ok((200, b)) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+                    Ok((s, b)) => Err(super::said(&serde_json::from_slice(&b).unwrap_or_default(), s)),
+                    Err(e) => Err(e),
+                };
+                Self::push(&inbox, &ctx2, Got::Months(request, r));
+            }),
+        );
+        let (inbox, ctx3) = (self.inbox.clone(), ctx.clone());
+        store.call(
+            ctx,
+            Method::Get,
+            "api/photos?counts=1",
+            None,
+            Box::new(move |a| {
+                if let Ok((200, b)) = a {
+                    Self::push(&inbox, &ctx3, Got::MonthCounts(serde_json::from_slice(&b).unwrap_or_default()));
+                }
+            }),
+        );
+    }
+
+    /// The months arrived: lay them out; months already here whose count moved are asked again.
+    pub(super) fn take_months(&mut self, ctx: &Context, store: &Backend, v: &Json) {
+        self.loading = false;
+        self.enabled = Some(true);
+        self.can_enable = false;
+        self.can_disable = false;
+        self.can_add = true;
+        self.waiting = v["waiting"].as_u64().unwrap_or(0);
+        let moved = v["gen"].as_str().map(str::to_string) != self.list_gen;
+        self.list_gen = v["gen"].as_str().map(str::to_string);
+        let list: Vec<(String, u64)> =
+            v["months"].as_array().into_iter().flatten().map(|m| (m["m"].as_str().unwrap_or("").to_string(), m["n"].as_u64().unwrap_or(0))).collect();
+        let first = !self.months.on;
+        self.months.on = true;
+        // Something changed (an add, a delete, a picture read): the months here are asked again,
+        // and a month that left goes.
+        let keep: HashSet<&String> = list.iter().map(|(m, _)| m).collect();
+        self.months.rows.retain(|m, _| keep.contains(m));
+        if moved && !first {
+            let here: Vec<String> = self.months.rows.keys().cloned().collect();
+            for m in here {
+                self.ask_month(ctx, store, &m);
+            }
+        }
+        self.months.list = list;
+        self.months.version += 1;
+        self.set_pics(self.months.pics());
+    }
+
+    /// Asks for month `m`'s pictures (once at a time).
+    pub(super) fn ask_month(&mut self, ctx: &Context, store: &Backend, m: &str) {
+        if !self.months.asked.insert(m.to_string()) {
+            return;
+        }
+        let order = if self.newest_first { "&desc=1" } else { "" };
+        let (inbox, ctx2, request, month) = (self.inbox.clone(), ctx.clone(), self.list_request, m.to_string());
+        store.call(
+            ctx,
+            Method::Get,
+            &format!("api/photos?all=1&month={m}&tz={}&sort=taken{order}", self.months.tz),
+            None,
+            Box::new(move |a| {
+                let v = match a {
+                    Ok((200, b)) => Some(serde_json::from_slice(&b).unwrap_or_default()),
+                    _ => None,
+                };
+                Self::push(&inbox, &ctx2, Got::Month(request, month, v));
+            }),
+        );
+    }
+
+    /// Month `m`'s pictures arrived: they join the timeline, the view stays where it was.
+    pub(super) fn take_month(&mut self, m: String, v: Option<Json>) {
+        self.months.asked.remove(&m);
+        let Some(v) = v else { return };
+        let pics = Self::parse_pics(&v);
+        if !self.months.list.iter().any(|(k, _)| *k == m) {
+            return;
+        }
+        let open = self.viewer.as_ref().and_then(|vw| self.pics.get(vw.index())).map(|p| p.id.clone());
+        self.months.rows.insert(m, pics);
+        self.months.version += 1;
+        self.set_pics(self.months.pics());
+        // The viewer stays on its picture (the list grew around it).
+        if let Some(id) = open {
+            let (offset, _) = timeline::here_now();
+            self.keep_in_order(offset);
+            if let Some(i) = self.pics.iter().position(|p| p.id == id)
+                && let Some(vw) = &mut self.viewer
+            {
+                vw.pos = i;
+                vw.order = (0..self.pics.len()).collect();
+                vw.shuffle = false;
+            }
+        }
+    }
+
+    /// The month of the picture the viewer shows, and the months on either side: asked for, so
+    /// the arrows cross into the next month.
+    pub(super) fn months_near_viewer(&mut self, ctx: &Context, store: &Backend) {
+        if !self.months.on {
+            return;
+        }
+        let Some(p) = self.viewer.as_ref().and_then(|vw| self.pics.get(vw.index())) else { return };
+        let (offset, _) = timeline::here_now();
+        let m = key_of(timeline::day_of(p, offset));
+        let order = self.months.layout(self.newest_first);
+        if let Some(i) = order.iter().position(|x| x.0 == m) {
+            for j in [i.wrapping_sub(1), i + 1] {
+                if let Some((k, _, false)) = order.get(j) {
+                    let k = k.clone();
+                    self.ask_month(ctx, store, &k);
+                }
+            }
+        }
+    }
+}

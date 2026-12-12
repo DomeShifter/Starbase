@@ -164,6 +164,8 @@ pub(in crate::home) enum Kind {
     /// The heading of group n.
     Day(usize),
     Row(justify::Row),
+    /// Card 312 P3: a month not here yet ("YYYY-MM", "" = No date), sized from its count.
+    Pending(String),
 }
 
 pub(in crate::home) struct Item {
@@ -175,8 +177,9 @@ pub(in crate::home) struct Item {
 /// The library's dated layout, and where its view is.
 #[derive(Default)]
 pub(in crate::home) struct Dated {
-    /// What the layout was built for: width, the list's number, the shapes' number, zone, today.
-    pub key: (u32, u64, u64, i64, Day),
+    /// What the layout was built for: width, the list's number, the shapes' number, zone, today,
+    /// the months' number (card 312 P3).
+    pub key: (u32, u64, u64, i64, Day, u64),
     /// What the date order was last checked for: the list's number, zone, newest first.
     pub order_key: (u64, i64, bool),
     pub groups: Vec<Group>,
@@ -204,16 +207,48 @@ pub(in crate::home) struct Dated {
 
 /// Lays out `groups` of pictures with these `ratios` over `width`: a heading per day, then the
 /// day's justified rows (the months go to the slider only).
+#[cfg(test)]
 pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) -> Dated {
+    build_months(groups, ratios, width, gap, &[], true)
+}
+
+/// Height kept for a month of `n` pictures not here yet: a heading and rows of average tiles.
+pub(super) fn pending_height(n: u64, width: f32, gap: f32) -> f32 {
+    let target = justify::target_for(width);
+    let per_row = (((width + gap) / (target * 1.33 + gap)).floor() as u64).max(1);
+    DAY_H + n.div_ceil(per_row) as f32 * (target + gap) + gap * 2.0
+}
+
+/// [`build`], with the months not here yet (card 312 P3): `months` lists every month in screen
+/// order with its rows and whether it is here; one not here is a [`Kind::Pending`] block on the
+/// slider like any month. Empty `months`: the pictures alone, as before.
+pub(super) fn build_months(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32, months: &[(String, u64, bool)], newest: bool) -> Dated {
     let target = justify::target_for(width);
     let mut b = Dated { pic_y: vec![0.0; ratios.len()], ..Default::default() };
     let mut y = 0.0;
     let mut month = None;
+    let mut waiting = months.iter().filter(|m| !m.2).peekable();
+    // A month not here yet sat between: the next day starts its own month on the slider.
+    let mut split = false;
+    let pending = |b: &mut Dated, y: &mut f32, m: &(String, u64, bool)| {
+        let key = month_of_key(&m.0);
+        b.segs.push(scrub::Seg { year: key.map_or(0, |k| k.0), month: key.map(|k| k.1), l0: *y, l1: *y });
+        b.seg_pics.push(m.1 as usize);
+        let h = pending_height(m.1, width, gap);
+        b.items.push(Item { y: *y, h, kind: Kind::Pending(m.0.clone()) });
+        *y += h;
+    };
     for (n, g) in groups.iter().enumerate() {
+        let here = super::months::key_of(g.day);
+        while let Some(m) = waiting.next_if(|m| super::months::before(&m.0, &here, newest)) {
+            pending(&mut b, &mut y, m);
+            split = true;
+        }
         // No month heading in the grid (card 170 mockup): the day headings already name the month;
         // the rail still lists the months, and "No date" last.
         let key = g.day.map(|(yr, mo, _)| (yr, mo));
-        if b.segs.is_empty() || month != key {
+        if b.segs.is_empty() || split || month != key {
+            split = false;
             month = key;
             b.segs.push(scrub::Seg { year: key.map_or(0, |k| k.0), month: key.map(|k| k.1), l0: y, l1: y });
             b.seg_pics.push(0);
@@ -231,6 +266,9 @@ pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) ->
         }
         y += gap * 2.0;
     }
+    for m in waiting {
+        pending(&mut b, &mut y, m);
+    }
     b.total = y;
     let next: Vec<f32> = b.segs.iter().skip(1).map(|s| s.l0).chain([y]).collect();
     for (s, end) in b.segs.iter_mut().zip(next) {
@@ -240,6 +278,11 @@ pub(super) fn build(groups: Vec<Group>, ratios: &[f32], width: f32, gap: f32) ->
     b
 }
 
+/// "YYYY-MM" as (year, month); "" (No date): None.
+fn month_of_key(k: &str) -> Option<(i32, u32)> {
+    Some((k.get(0..4)?.parse().ok()?, k.get(5..7)?.parse().ok()?))
+}
+
 impl Dated {
     /// The items that reach into `top..bottom` (layout coordinates).
     pub fn visible(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
@@ -247,6 +290,18 @@ impl Dated {
         let to = self.items.partition_point(|it| it.y <= bottom);
         from..to.max(from)
     }
+}
+
+/// Where the view goes in the new layout `b` to show what it showed in `d` (card 312 P3): the
+/// same place in the month at its top. None when nothing was shown yet or that month is gone.
+pub(super) fn anchored(d: &Dated, b: &Dated) -> Option<f32> {
+    if d.total <= 0.0 || d.offset <= 0.0 {
+        return None;
+    }
+    let old = d.segs.iter().find(|s| s.l0 <= d.offset && d.offset < s.l1)?;
+    let new = b.segs.iter().find(|s| s.year == old.year && s.month == old.month)?;
+    let into = (d.offset - old.l0).min((new.l1 - new.l0 - 1.0).max(0.0));
+    Some(new.l0 + into)
 }
 
 /// The viewer's offset east of UTC in seconds, and today's date there.
@@ -308,14 +363,19 @@ impl super::PhotoMode {
         self.keep_in_order(offset);
         let avail = ui.available_rect_before_wrap();
         let width = grid_width(avail.width());
-        let key = (width.to_bits(), self.pics.version(), self.ratios_gen, offset, today);
+        let key = (width.to_bits(), self.pics.version(), self.ratios_gen, offset, today, self.months.version);
         let mut d = std::mem::take(&mut self.dated);
         if d.key != key {
             let ratios: Vec<f32> = self.pics.iter().map(|p| self.ratio_of(p)).collect();
-            let mut b = build(group(&self.pics, offset, today), &ratios, width, GAP);
+            let months = if self.months.on { self.months.layout(self.newest_first) } else { Vec::new() };
+            let mut b = build_months(group(&self.pics, offset, today), &ratios, width, GAP, &months, self.newest_first);
             b.ratios = ratios;
             b.key = key;
             b.scroll_to = d.scroll_to;
+            // Card 312 P3: a month above the view arrived (or left): the view stays on its month.
+            if self.months.on && b.scroll_to.is_none() {
+                b.scroll_to = anchored(&d, &b);
+            }
             d = b;
         }
         // The year strip is the one scroll indicator here (card 181 F7): no plain scroll bar, and no
@@ -326,6 +386,7 @@ impl super::PhotoMode {
             sa = sa.vertical_scroll_offset(o);
         }
         let (mut hit, mut tick, mut shown, mut ahead) = (None, None, Vec::new(), 0..0);
+        let (mut want_months, mut view_bottom): (Vec<String>, f32) = (Vec::new(), 0.0);
         let any = !self.alb.selected.is_empty();
         let out = sa.show_viewport(ui, |ui, view| {
             let (_, area) = ui.allocate_space(vec2(width, d.total.max(1.0)));
@@ -366,6 +427,15 @@ impl super::PhotoMode {
                             shown.push((g.label.clone(), *n, circle));
                         }
                     }
+                    Kind::Pending(m) => {
+                        // Grey tiles until the month's pictures arrive; asked for now.
+                        let r = Rect::from_min_size(pos2(area.min.x, top + DAY_H), vec2(width, (it.h - DAY_H - GAP * 2.0).max(0.0)));
+                        ui.painter().rect_filled(r, 2.0, theme::divider());
+                        // Asked for once it is in view (the screen above and below only draw it).
+                        if it.y + it.h >= view.min.y && it.y <= view.max.y {
+                            want_months.push(m.clone());
+                        }
+                    }
                     Kind::Row(r) => {
                         let mut x = area.min.x;
                         for i in r.start..r.end {
@@ -382,9 +452,23 @@ impl super::PhotoMode {
                     }
                 }
             }
+            view_bottom = view.max.y;
             view.min.y
         });
         d.offset = out.inner;
+        // Card 312 P3: the months in view, then the next month not here yet (one month ahead).
+        if self.months.on {
+            // One month ahead: the month after the one at the bottom of the view (not the next
+            // month still missing, which would walk down the whole library a month a frame).
+            let at = d.segs.iter().rposition(|sg| sg.l0 <= view_bottom);
+            let next = at
+                .and_then(|k| d.segs.get(k + 1))
+                .map(|sg| sg.month.map_or(String::new(), |m| format!("{:04}-{m:02}", sg.year)))
+                .filter(|k| !self.months.rows.contains_key(k));
+            for m in want_months.into_iter().chain(next) {
+                self.ask_month(ctx, store, &m);
+            }
+        }
         // A screen ahead, after everything on screen was asked for.
         for it in &d.items[ahead] {
             if let Kind::Row(r) = &it.kind {
