@@ -1,0 +1,194 @@
+//! Card 312 P2: the Look-alikes answer is worked out once and kept per person; a change (here a
+//! "Not duplicates" mark) makes the next answer a new one (one working-out; the kept one is never
+//! served after a change, review r895 round 3); a Keep from a page older than the newest answer
+//! still gets 409; and one person's kept answer never shows another person's own pictures.
+
+use super::http::{get, send};
+use super::lookalike_cache::{computes, hold_next};
+use super::lookalike_keep::owner;
+use super::lookalike_v3_tests::{app_with, pairs};
+use super::*;
+use crate::Shared;
+use serde_json::{Value, json};
+
+const LOOKS: &str = "/api/photos/lookalikes";
+
+/// Ben has A and B (a re-save of A), Cy has C and D (a re-save of C), each in their own space.
+async fn two(what: &str) -> (Shared, HashMap<String, String>) {
+    let f = [("ada/Z/z.jpg", (40, 30)), ("ben/T/a.jpg", (80, 60)), ("ben/T/b.jpg", (72, 54)), ("cy/Q/c.jpg", (64, 48)), ("cy/Q/d.jpg", (56, 42))];
+    // Ada owns the server (and sees every account): the two people are not her.
+    let (app, th) = app_with(what, &["ada", "ben", "cy"], &f).await;
+    pairs(&app, &th, &[("ben/T/a.jpg", "ben/T/b.jpg", "saved"), ("cy/Q/c.jpg", "cy/Q/d.jpg", "saved")]);
+    // Until the close check has looked at every picture, its own writes are changes too.
+    let t = Instant::now();
+    loop {
+        let j = get(&app, LOOKS, Some("ben"), &[]).await.json;
+        if j["checking"]["done"] == j["checking"]["total"] && j["checking"]["waiting"] == 0 && j["refreshing"] != json!(true) {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "close check never finished: {j}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (app, th)
+}
+
+/// Every picture name in the answer's groups (and, with `hidden`, its "Not duplicates" groups).
+fn names(j: &Value, hidden: bool) -> Vec<String> {
+    let lists: &[&str] = if hidden { &["groups", "hidden"] } else { &["groups"] };
+    let mut v: Vec<String> = lists
+        .iter()
+        .flat_map(|l| j[*l].as_array().cloned().unwrap_or_default())
+        .flat_map(|g| g["photos"].as_array().cloned().unwrap_or_default())
+        .filter_map(|p| p["name"].as_str().map(str::to_string))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The second request is answered from the kept answer: nothing worked out again, under 50 ms.
+#[tokio::test]
+async fn second_lookalikes_request_is_served_without_recomputing() {
+    let (app, _) = two("lk-cache-second").await;
+    let me = owner(&app.store.root, "ben");
+    let first = get(&app, LOOKS, Some("ben"), &[]).await;
+    assert_eq!(first.status, 200, "{}", first.json);
+    assert_eq!(names(&first.json, false), ["a.jpg", "b.jpg"], "{}", first.json);
+    // A background write (the close check, under load) may date the answer between two requests,
+    // and then a new working-out is right: a pair of requests with nothing between them is the
+    // proof, tried up to 5 times.
+    let (mut second, mut ms) = (None, 0);
+    let mut hit = false;
+    for _ in 0..5 {
+        let _ = get(&app, LOOKS, Some("ben"), &[]).await;
+        let n = computes(&me);
+        let t = Instant::now();
+        let got = get(&app, LOOKS, Some("ben"), &[]).await;
+        ms = t.elapsed().as_millis();
+        second = Some(got.json);
+        if computes(&me) == n {
+            hit = true;
+            break;
+        }
+    }
+    let second = second.unwrap_or_default();
+    eprintln!("lookalikes second request: {ms} ms");
+    assert!(hit, "every second request worked the answer out again ({ms} ms)");
+    // Not worked out again is the proof (the count above); the time only guards against waiting
+    // on something (it took 50+ ms when 4 test runs shared the machine, so the bound is loose).
+    assert!(ms < 1000, "the second request took {ms} ms");
+    assert_eq!(second["groups"], first.json["groups"]);
+    assert_eq!(second["refreshing"], json!(false), "{second}");
+}
+
+/// After a "Not duplicates" mark the next answer is a new one showing the mark (never the kept
+/// one, review r895 round 3), from exactly one new working-out; a Keep from the page before the
+/// mark is refused with 409 and bins nothing.
+#[tokio::test]
+async fn a_mark_makes_one_recompute_and_a_stale_keep_gets_409() {
+    let (app, th) = two("lk-cache-stale").await;
+    let me = owner(&app.store.root, "ben");
+    let page = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    let old = page["groups"][0].clone();
+    assert_eq!(names(&page, false), ["a.jpg", "b.jpg"], "{page}");
+    let n = computes(&me);
+    let (ta, tb) = (th["ben/T/a.jpg"].clone(), th["ben/T/b.jpg"].clone());
+    let m = send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ben"), &[], &json!({"pairs": [[ta, tb]]}).to_string()).await;
+    assert_eq!(m.status, 200, "{}", m.json);
+    let fresh = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert_eq!(fresh["refreshing"], json!(false), "{fresh}");
+    assert_eq!(computes(&me), n + 1, "exactly one working-out after the mark");
+    assert!(names(&fresh, false).is_empty(), "the mark shows: {fresh}");
+    assert_eq!(names(&fresh, true), ["a.jpg", "b.jpg"], "{fresh}");
+    // Keep from the page shown before the mark: 409, nothing binned.
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let body = json!({"lookalike": {"key": old["key"], "stamp": old["stamp"]}, "bin": [ids["ben/T/b.jpg"]], "chosen": []}).to_string();
+    let r = send(&app, "POST", "/api/photos/duplicates/keep", Some("ben"), &[], &body).await;
+    assert_eq!(r.status, 409, "{}", r.json);
+    assert!(app.store.full("ben/T/b.jpg").is_file(), "nothing binned");
+}
+
+/// Each person's answer is their own: Cy never sees Ben's pictures through a kept answer.
+#[tokio::test]
+async fn a_kept_answer_never_shows_another_persons_pictures() {
+    let (app, _) = two("lk-cache-people").await;
+    let ben = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert_eq!(names(&ben, true), ["a.jpg", "b.jpg"], "{ben}");
+    for _ in 0..2 {
+        let cy = get(&app, LOOKS, Some("cy"), &[]).await.json;
+        assert_eq!(names(&cy, true), ["c.jpg", "d.jpg"], "{cy}");
+    }
+    let cy_builds = computes(&owner(&app.store.root, "cy"));
+    let ben = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert_eq!(names(&ben, true), ["a.jpg", "b.jpg"], "{ben}");
+    assert_eq!(computes(&owner(&app.store.root, "cy")), cy_builds);
+}
+
+/// REVIEW r895: after Ben stops sharing T with Cy, Cy's next answer must not show Ben's pictures.
+#[tokio::test]
+async fn review_unshare_never_serves_the_old_answer() {
+    let (app, _) = two("lk-cache-unshare").await;
+    let _ = app.store.synced_index();
+    let _ = app.store.synced_folders();
+    let ok = |r: super::http::Got| assert_eq!(r.status, 200, "{}", r.json);
+    ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "view"}}).to_string()).await);
+    // Which of Ben's pictures join Cy's groups depends on what the close check pairs (b.jpg has
+    // landed with c.jpg/d.jpg alone): any of them shows the share counted.
+    let bens = |j: &Value| names(j, true).into_iter().filter(|n| n == "a.jpg" || n == "b.jpg").collect::<Vec<_>>();
+    let t = Instant::now();
+    loop {
+        let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
+        if j["refreshing"] == json!(false) && !bens(&j).is_empty() {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(30), "shared pictures never showed for cy: {j}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    ok(send(&app, "POST", "/api/folders/sharing?path=ben%2FT", Some("ben"), &[], &json!({"people": {"cy": "remove"}}).to_string()).await);
+    let j = get(&app, LOOKS, Some("cy"), &[]).await.json;
+    eprintln!("REVIEW after unshare refreshing={} names={:?}", j["refreshing"], names(&j, true));
+    assert!(bens(&j).is_empty(), "cy still sees Ben's pictures after the unshare: {j}");
+}
+
+/// REVIEW r895 round 3 (stale-read race): a working-out that read Ben's library BEFORE his "Not
+/// duplicates" mark is held between its read and its keep; his request made AFTER the mark is
+/// never answered while it is held (only an answer from before the mark exists then; the server
+/// used to give it after 500 ms), and gets an answer showing the mark once it is let go. The
+/// hold is a channel hook in the working-out, not a sleep: any answer given while it is held is
+/// from before the mark.
+#[tokio::test]
+async fn review_r3_an_answer_from_before_a_change_is_never_served_after_it() {
+    let (app, th) = two("lk-cache-race").await;
+    let root = app.store.root.clone();
+    let first = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert_eq!(names(&first, false), ["a.jpg", "b.jpg"], "{first}");
+    // A change that dates the kept answer (a star), then a request whose working-out is held.
+    let ids: HashMap<String, String> = app.store.synced_index().unwrap().into_iter().map(|(id, p)| (p, id)).collect();
+    let star = send(&app, "POST", &format!("/api/files/{}/star", ids["ben/T/a.jpg"]), Some("ben"), &[], r#"{"on":true}"#).await;
+    assert_eq!(star.status, 200, "{}", star.json);
+    let (reached, go) = hold_next(&root);
+    let a2 = app.clone();
+    let early = tokio::spawn(async move { get(&a2, LOOKS, Some("ben"), &[]).await });
+    let got = tokio::task::spawn_blocking(move || reached.recv_timeout(Duration::from_secs(30))).await.unwrap();
+    assert!(got.is_ok(), "the working-out never reached the hold");
+    // The mark lands while that working-out (which read the library before it) is held.
+    let (ta, tb) = (th["ben/T/a.jpg"].clone(), th["ben/T/b.jpg"].clone());
+    let m = send(&app, "POST", "/api/photos/lookalikes/dismiss", Some("ben"), &[], &json!({"pairs": [[ta, tb]]}).to_string()).await;
+    assert_eq!(m.status, 200, "{}", m.json);
+    let a3 = app.clone();
+    let mut late = tokio::spawn(async move { get(&a3, LOOKS, Some("ben"), &[]).await });
+    let during = tokio::time::timeout(Duration::from_secs(2), &mut late).await;
+    if let Ok(r) = &during {
+        let j = r.as_ref().map(|g| g.json.clone()).unwrap_or_default();
+        panic!("answered while only an answer from before the mark existed: {j}");
+    }
+    let _ = go.send(());
+    let late = late.await.unwrap();
+    assert_eq!(late.status, 200, "{}", late.json);
+    assert_eq!(late.json["refreshing"], json!(false), "{}", late.json);
+    assert!(names(&late.json, false).is_empty(), "the mark shows: {}", late.json);
+    assert_eq!(names(&late.json, true), ["a.jpg", "b.jpg"], "{}", late.json);
+    assert_eq!(early.await.unwrap().status, 200);
+    // The held (older) working-out never replaces the newer answer: the next one is the same.
+    let again = get(&app, LOOKS, Some("ben"), &[]).await.json;
+    assert!(names(&again, false).is_empty(), "an older answer came back: {again}");
+}

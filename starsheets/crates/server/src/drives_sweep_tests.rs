@@ -370,6 +370,9 @@ fn every_body_id_read_is_counted() {
         ("photos/keep_moves.rs", 8),
         ("photos/library.rs", 2),
         ("photos/locked.rs", 1),
+        // 1: card 312 Group::new reads the `["id"]` of each file in a look-alike group the SERVER just
+        // built (never a request body); a page only shows/counts ids the caller's Access view still sees.
+        ("photos/lookalike_cache.rs", 1),
         // 2: card 319 S1b verify_keep reads keep/others only to match them against the caller's own
         // snapshot (per user); an id not in it is refused (409), nothing is written there.
         ("photos/lookalike_keep.rs", 2),

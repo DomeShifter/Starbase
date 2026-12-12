@@ -80,7 +80,11 @@ pub(super) async fn app_with(what: &str, users: &[&str], files: &[(&str, (u32, u
         let _ = get(&app, "/api/photos/lookalikes", Some(users[0]), &[]).await;
         let m: HashMap<String, String> =
             service(&app.store).unwrap().rows("", true).iter().filter_map(|r| Some((r.path.clone(), r.thumb_key()?.to_string()))).collect();
-        if m.len() == files.len() {
+        // Every picture read AND nothing left to read or scan: a read still under way (a second
+        // queueing by the first full scan) would write its own date/camera over a test's `meta`.
+        let svc = service(&app.store).unwrap();
+        let idle = svc.queued() == (0, 0) && !svc.scanning.load(std::sync::atomic::Ordering::SeqCst);
+        if m.len() == files.len() && idle {
             break m;
         }
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
