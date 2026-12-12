@@ -1,7 +1,8 @@
 //! Drive's view choices follow the account (card 142 slice 5): list or grid, sort, the list's
 //! hidden columns, the grid's cards and the folder tree's "how much to show"; slice 6a adds
 //! Photos' order (newest or oldest first); slice 6b adds spelling (on/off, UK or US English,
-//! grammar) for Sheets, Docs and Slides. Drive keeps asking
+//! grammar) for Sheets, Docs and Slides; slice 7a adds Sheets' default formats for new sheets.
+//! Drive keeps asking
 //! for its old browser keys (`starsheets_home_*`, `tree_scope_drive`); this module answers them
 //! from the settings engine while a person is signed in, and sends their changes there.
 //!
@@ -143,7 +144,33 @@ pub const KEYS: &[(&str, &str)] = &[
     // stays in this browser: it is written by every switch between Drive and Photos, so it is
     // where this tab last was, not a choice (following it would move other computers' open tabs).
     ("starsheets_home_photos_order", "photos.order"),
+    // Slice 7a: Sheets' default formats (the JSON Settings > This spreadsheet has always written);
+    // James (10 Dec): the account's apply to new sheets only, see `formats_read`.
+    (FORMATS_KEY, "sheets.formats"),
 ];
+
+/// The browser key of Sheets' formats (`settings::Prefs` in the Sheets app).
+pub const FORMATS_KEY: &str = "starsheets_settings";
+
+/// Sheets' formats when nothing is chosen: exactly what the app's `Prefs::default()` writes.
+pub fn formats_default() -> Value {
+    serde_json::json!({"locale": 0, "date": "dd/mm/yyyy", "time": "hh:mm:ss", "number": "", "separators": 0, "toolbar": null})
+}
+
+/// A stored formats choice's words as the account's value: every part filled in (a part missing
+/// from an older save, or not a choice, is the default's, as the app reads it); `None` = not a
+/// JSON object at all (junk: never offered, never sent).
+fn formats_value(word: &str) -> Option<Value> {
+    let stored: Map<String, Value> = serde_json::from_str(word).ok()?;
+    let mut v = formats_default();
+    for (k, x) in stored {
+        let one = Value::Object(Map::from_iter([(k.clone(), x.clone())]));
+        if v.get(&k).is_some() && crate::settings::check("sheets.formats", &one).is_ok() {
+            v[k.as_str()] = x;
+        }
+    }
+    Some(v)
+}
 
 /// The browser key of the spelling choice (`{"on", "lang", "grammar"}`, spellprefs.rs).
 pub const SPELL_KEY: &str = "starsheets.spell";
@@ -166,6 +193,28 @@ fn spell_value(word: &str) -> Option<Value> {
         }
     }
     Some(v)
+}
+
+/// The formats a spreadsheet opens with, in their stored words (`Some(None)` = the defaults)
+/// when the engine answers; `None` = not answered (read this browser's key, [`formats_text`]).
+/// James (10 Dec): the account's formats apply to NEW sheets only, so Sheets takes them when a
+/// spreadsheet opens (and at its own Save) and never changes the formats of one already open;
+/// formats already given to cells are kept in the file and never change.
+pub fn formats_read() -> Option<Option<String>> {
+    with_engine(|l, held| read_with(l, held, FORMATS_KEY, None)).flatten()
+}
+
+/// See [`formats_read`]: the account's answer, else this browser's key as before.
+pub fn formats_text() -> Option<String> {
+    formats_read().unwrap_or_else(|| crate::scheme::stored(FORMATS_KEY))
+}
+
+/// Sheets' Settings Save: to the account when it answers (this browser's key is cleared), else
+/// kept here as before (and for the account, see [`Early`]).
+pub fn formats_save(text: &str) {
+    if !write(FORMATS_KEY, text) {
+        crate::scheme::store(FORMATS_KEY, text);
+    }
 }
 
 /// The spelling choice's parts from its stored words (`None` = nothing stored): on, the
@@ -226,6 +275,7 @@ pub fn to_account(key: &str, word: &str) -> Option<Value> {
             }
             Value::Array(hidden)
         }
+        FORMATS_KEY => formats_value(word)?,
         SPELL_KEY => spell_value(word)?,
         _ => Value::from(word),
     };
@@ -254,6 +304,7 @@ pub fn to_word(key: &str, account: Option<&Value>, local: Option<&str>) -> Optio
             (!parts.is_empty()).then(|| parts.join(","))
         }
         "starsheets_home_list" => account?.as_str().map(|v| if v == "list" { "1" } else { "0" }.to_string()),
+        FORMATS_KEY => account.map(Value::to_string),
         SPELL_KEY => account.map(Value::to_string),
         _ => account?.as_str().map(str::to_string),
     }

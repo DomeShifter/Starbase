@@ -657,6 +657,183 @@ fn s6a_photos_order_follows_the_account_across_two_contexts_by_label() {
     ha.get_by_label("Order: newest first");
 }
 
+// ---- Card 142 slice 7a: Sheets' default formats for new sheets follow the account. The words
+// are the JSON Sheets' Settings has always written under `starsheets_settings`.
+
+/// The markers slice 6a and slice 6b write: 6a adds the Photos order, 6b spelling.
+fn slice6a_marker() -> String {
+    json!(["scheme", "drive.view", "drive.sort", "drive.hidden_columns", "drive.grid", "drive.tree_scope", "compact", "photos.order"]).to_string()
+}
+fn slice6b_marker() -> String {
+    json!(["scheme", "drive.view", "drive.sort", "drive.hidden_columns", "drive.grid", "drive.tree_scope", "compact", "photos.order", "spell"])
+        .to_string()
+}
+
+/// US formats as Sheets writes them.
+fn us_formats() -> String {
+    json!({"locale": 1, "date": "m/d/yyyy", "time": "h:mm:ss AM/PM", "number": "#,##0.00", "separators": 0, "toolbar": null}).to_string()
+}
+
+#[test]
+fn s7a_formats_follow_the_account_across_two_computers() {
+    let mut a = read("ann", json!({"drive.view": {"v": "list", "t": 5}}));
+    assert_eq!(read_with(&a, false, FORMATS_KEY, Some(&us_formats())), Some(None), "never chosen: the defaults, whatever this browser held");
+    assert_eq!(write_with(&mut a, false, FORMATS_KEY, &us_formats(), 10), Some(None), "goes to the account, nothing kept here");
+    let mut b = read("ann", sent(&mut a));
+    let on_b: Value = serde_json::from_str(&read_with(&b, false, FORMATS_KEY, None).flatten().unwrap()).unwrap();
+    assert_eq!(on_b.to_string(), serde_json::from_str::<Value>(&us_formats()).unwrap().to_string(), "US formats on B");
+    let de = json!({"locale": 5, "date": "dd.mm.yyyy", "time": "hh:mm:ss", "number": "", "separators": 1, "toolbar": 3355443}).to_string();
+    write_with(&mut b, false, FORMATS_KEY, &de, 20).unwrap();
+    let a = read("ann", sent(&mut b));
+    assert_eq!(read_with(&a, false, FORMATS_KEY, None).flatten().map(|t| serde_json::from_str::<Value>(&t).unwrap()), serde_json::from_str(&de).ok());
+    // An older save without separators or toolbar is filled in with the defaults.
+    assert_eq!(to_account(FORMATS_KEY, r#"{"locale":1,"date":"m/d/yyyy","time":"hh:mm","number":""}"#).unwrap()["separators"], json!(0));
+    // Junk never reaches the account; held or not read yet: this browser as before.
+    let mut c = read("ann", json!({}));
+    for junk in ["not json", "[1,2]", r#"{"locale":"x"}"#] {
+        let v = to_account(FORMATS_KEY, junk);
+        assert!(v.is_none() || v == Some(formats_default()), "{junk}: never more than the defaults");
+    }
+    assert_eq!(write_with(&mut c, false, FORMATS_KEY, "not json", 30), None);
+    assert!(c.pending().is_empty());
+    assert!(crate::settings::check("sheets.formats", &json!({"locale": 1, "macro": "x"})).is_err(), "unknown parts refused");
+    assert!(crate::settings::check("sheets.formats", &json!({"date": "d\u{202E}m"})).is_err(), "invisible characters refused");
+    assert_eq!(read_with(&c, true, FORMATS_KEY, Some(&us_formats())), None, "held while the question waits");
+    assert_eq!(read_with(&Local::new("ann"), false, FORMATS_KEY, Some(&us_formats())), None, "not read yet");
+}
+
+#[test]
+fn s7a_reset_only_here_and_the_stamp_cover_the_formats() {
+    use crate::scheme;
+    let mut l = read("ann", json!({"sheets.formats": {"v": serde_json::from_str::<Value>(&us_formats()).unwrap(), "t": 5}}));
+    let before = stamp_with(Some(&l), false);
+    let undo = l.reset(10).unwrap();
+    assert_ne!(stamp_with(Some(&l), false), before, "read again after Reset");
+    assert_eq!(read_with(&l, false, FORMATS_KEY, Some(&us_formats())), Some(None), "Reset: the defaults");
+    l.undo_reset("ann", &undo, 11).unwrap();
+    assert!(read_with(&l, false, FORMATS_KEY, None).flatten().is_some_and(|t| t.contains("m/d/yyyy")), "Undo puts them back");
+    // "Only on this computer" keeps the colour scheme only: the formats still follow.
+    scheme::sign_in(Some("ann"));
+    scheme::store(&scheme::here_key("ann"), "dark");
+    write_with(&mut l, false, FORMATS_KEY, &formats_default().to_string(), 12).unwrap();
+    assert_eq!(read_with(&l, false, FORMATS_KEY, Some(&us_formats())).flatten(), Some(formats_default().to_string()), "follows with the switch on");
+    assert!(scheme::only_here_for("ann"), "a formats choice never turns the switch off");
+    scheme::sign_in(None);
+}
+
+#[test]
+fn s7a_the_marker_from_every_older_format_asks_only_about_the_formats_and_only_when_they_differ() {
+    let ann = read("ann", json!({"drive.view": {"v": "list", "t": 5}, "compact": {"v": true, "t": 5}}));
+    for m in [STEP4_MARKER.to_string(), slice5_marker(), slice5b_marker(), slice6a_marker(), slice6b_marker()] {
+        let asked = asked_rows(Some(&m));
+        assert!(!asked.is_empty() && !asked.iter().any(|a| a.starts_with("sheets.")), "{m}: read, never covered the formats");
+        let mut here = Map::new();
+        for (n, v) in [("drive.view", json!("grid")), ("compact", json!(false)), ("photos.order", json!("old"))] {
+            if asked.iter().any(|a| a == n) {
+                here.insert(n.into(), v);
+            }
+        }
+        here.insert("sheets.formats".into(), to_account(FORMATS_KEY, &us_formats()).unwrap());
+        let Step::Ask(d) = plan_rows(&ann, &asked, &here) else { panic!("{m}: the formats differ: asked") };
+        assert_eq!(d.iter().map(|d| d.name).collect::<Vec<_>>(), vec!["sheets.formats"], "{m}: only the formats row");
+        assert_eq!(d[0].here_words(), "Dates m/d/yyyy, times h:mm:ss AM/PM, numbers #,##0.00, written 1,234.56");
+        assert_eq!(d[0].account_words(), "Dates dd/mm/yyyy, times hh:mm:ss, numbers Automatic, written 1,234.56");
+        // The same as the account (the defaults, also an older save without the newer parts):
+        // nothing asked. Nothing stored here: never asked.
+        here.insert("sheets.formats".into(), to_account(FORMATS_KEY, r#"{"locale":0,"date":"dd/mm/yyyy","time":"hh:mm:ss","number":""}"#).unwrap());
+        assert_eq!(plan_rows(&ann, &asked, &here), Step::Settled, "{m}: no difference");
+        assert_eq!(plan_rows(&ann, &asked, &Map::new()), Step::Settled, "{m}: nothing stored");
+        let after = asked_rows(Some(&asked_value(&asked)));
+        assert!(asked.iter().all(|n| after.contains(n)), "{m}: old rows still covered");
+        here.insert("sheets.formats".into(), to_account(FORMATS_KEY, &us_formats()).unwrap());
+        assert_eq!(plan_rows(&ann, &after, &here), Step::Settled, "{m}: asked once");
+    }
+    // An empty account: the defaults here, nothing asked or sent.
+    let mut bob = read("bob", json!({}));
+    let mut here = Map::new();
+    here.insert("sheets.formats".into(), to_account(FORMATS_KEY, &us_formats()).unwrap());
+    let Step::Defaults(d) = plan_rows(&bob, &asked_rows(Some(&slice6b_marker())), &here) else { panic!("never asked") };
+    assert_eq!(d.get("sheets.formats"), Some(&formats_default()));
+    assert!(bob.save_due(u64::MAX / 2, true).is_none(), "nothing sent for Bob");
+}
+
+#[test]
+fn s7a_the_old_formats_key_is_offered_once_then_cleared_only_once_asked() {
+    use crate::scheme;
+    scheme::store(FORMATS_KEY, &us_formats());
+    let here = here_with(scheme::stored);
+    assert_eq!(here.get("sheets.formats"), to_account(FORMATS_KEY, &us_formats()).as_ref(), "offered to the question");
+    clear_here(&asked_rows(Some(&slice6b_marker())));
+    assert_eq!(scheme::stored(FORMATS_KEY), Some(us_formats()), "not asked about yet: kept");
+    clear_here(&asked_rows(Some(&asked_value(&[]))));
+    assert_eq!(scheme::stored(FORMATS_KEY), None, "asked: cleared");
+}
+
+#[test]
+fn s7a_a_formats_save_while_the_settings_load_survives() {
+    let mut l = Local::new("ann");
+    assert_eq!(write_with(&mut l, false, FORMATS_KEY, &us_formats(), 10), None, "not answered yet: kept here");
+    let mut early = Early::default();
+    early.note("sheets.formats", choice(FORMATS_KEY, &us_formats()).unwrap(), "");
+    l.fetched(&json!({"sheets.formats": {"v": formats_default(), "t": 5}, "scheme": {"v": "dark", "t": 5}})).unwrap();
+    let mut here = Map::new();
+    here.insert("sheets.formats".into(), to_account(FORMATS_KEY, &us_formats()).unwrap());
+    early.keep_out(&mut here);
+    assert!(here.is_empty(), "the early save is not asked about");
+    assert!(early.flush(&mut l, false, 20), "chosen once the account answers");
+    assert!(read_with(&l, false, FORMATS_KEY, None).flatten().is_some_and(|t| t.contains("m/d/yyyy")), "never overwritten by the account's");
+    assert_eq!(sent(&mut l)["sheets.formats"]["v"]["date"], json!("m/d/yyyy"), "and sent");
+    // Another person's early save is never sent for Ann.
+    let mut early = Early::default();
+    early.note("sheets.formats", choice(FORMATS_KEY, &us_formats()).unwrap(), "bob");
+    let mut l = read("ann", json!({"scheme": {"v": "dark", "t": 5}}));
+    assert!(!early.flush(&mut l, false, 30), "Bob's never Ann's");
+}
+
+/// Slice 7a, by label on two egui contexts (two computers): the formats saved on A show on B
+/// after B's read, and back. The glue is the Sheets app's `Prefs::load`/`save` →
+/// `formats_text`/`formats_save` → `read`/`write` (their engine copy lives only in the browser).
+#[cfg(feature = "egui")]
+#[test]
+fn s7a_formats_follow_the_account_across_two_contexts_by_label() {
+    use egui_kittest::kittest::Queryable;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    fn computer(l: Rc<RefCell<Local>>) -> egui_kittest::Harness<'static> {
+        egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 300.0)).with_accessibility_check(false).build_ui(move |ui| {
+            let mut l = l.borrow_mut();
+            let us = read_with(&l, false, FORMATS_KEY, None).flatten().is_some_and(|t| t.contains("m/d/yyyy"));
+            ui.label(format!("New sheets: {}", if us { "US dates" } else { "UK dates" }));
+            if ui.button("Save US formats").clicked() {
+                write_with(&mut l, false, FORMATS_KEY, &us_formats(), 10).unwrap();
+            }
+            if ui.button("Save UK formats").clicked() {
+                write_with(&mut l, false, FORMATS_KEY, &formats_default().to_string(), 20).unwrap();
+            }
+        })
+    }
+    let a = Rc::new(RefCell::new(read("ann", json!({"scheme": {"v": "dark", "t": 5}}))));
+    let b = Rc::new(RefCell::new(read("ann", json!({"scheme": {"v": "dark", "t": 5}}))));
+    let mut ha = computer(a.clone());
+    let mut hb = computer(b.clone());
+    ha.run();
+    hb.run();
+    hb.get_by_label("New sheets: UK dates");
+    ha.get_by_label("Save US formats").click();
+    ha.run();
+    ha.get_by_label("New sheets: US dates");
+    let account = sent(&mut a.borrow_mut());
+    *b.borrow_mut() = read("ann", account);
+    hb.run();
+    hb.get_by_label("New sheets: US dates");
+    hb.get_by_label("Save UK formats").click();
+    hb.run();
+    let account = sent(&mut b.borrow_mut());
+    *a.borrow_mut() = read("ann", account);
+    ha.run();
+    ha.get_by_label("New sheets: UK dates");
+}
+
 // ---- Card 142 slice 6b: spelling (on/off, UK or US English, Docs' grammar) follows the account,
 // one choice for Sheets, Docs and Slides (old key `starsheets.spell`).
 
