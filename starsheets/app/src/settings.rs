@@ -194,6 +194,14 @@ thread_local! {
     static DEFAULTS: std::cell::RefCell<(String, String)> = std::cell::RefCell::new(("dd/mm/yyyy".into(), "hh:mm:ss".into()));
 }
 
+/// The formats this spreadsheet uses, for the test hook (card 142 slice 7a).
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn test_state() -> serde_json::Value {
+    let (date, time, _) = default_codes();
+    let l = starsheets_sync::InputLocale::current();
+    serde_json::json!({"date": date, "time": time, "dayFirst": l.day_first, "decimal": l.decimal})
+}
+
 /// The default date, time and date-time format codes (Format › Number uses them).
 pub fn default_codes() -> (String, String, String) {
     DEFAULTS.with(|d| {
