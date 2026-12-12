@@ -359,7 +359,7 @@ pub fn confirm_with(ctx: &egui::Context, name: &str, title: &str, line: &str, ac
 
 /// Where the labelled controls were last drawn, keyed by label, with the pass that drew them.
 #[derive(Clone, Default)]
-pub(crate) struct Targets(pub(crate) std::collections::BTreeMap<String, (u64, egui::Rect)>);
+pub(crate) struct Targets(pub(crate) std::collections::BTreeMap<String, (u64, egui::Rect)>, u64);
 
 /// Remembers where a labelled control was drawn, for the test hook's `targets` (app/TESTING.md):
 /// real-click tests read the spot from there instead of guessing positions.
@@ -373,7 +373,15 @@ pub fn grid_width(ui: &egui::Ui) -> f32 {
 
 pub fn target(ctx: &egui::Context, label: &str, rect: egui::Rect) {
     let pass = ctx.cumulative_pass_nr();
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Targets>(egui::Id::NULL).0.insert(label.to_owned(), (pass, rect)));
+    ctx.data_mut(|d| {
+        let t = d.get_temp_mut_or_default::<Targets>(egui::Id::NULL);
+        // Card 339: keep only the last two passes (all `targets` ever reads), so the map stays bounded.
+        if t.1 != pass {
+            t.1 = pass;
+            t.0.retain(|_, (p, _)| *p + 1 >= pass);
+        }
+        t.0.insert(label.to_owned(), (pass, rect));
+    });
 }
 
 /// Where `label` was drawn in this pass, if it was (to give a control a second, older name).
