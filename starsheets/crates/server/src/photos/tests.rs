@@ -14,26 +14,17 @@ static LAGGING: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<P
 /// Tests that need the index to lag behind the disk (another app wrote a file, the scanner has not
 /// read it yet): from now on the scanner leaves what the file watcher saw under `root` unread.
 /// Without it the watcher caught the edit within ~2 s and, when test runs shared the machine,
-/// before the test's next request (r887c/r887d p4 flaked on main too, 12 Dec).
+/// before the test's next request (r887c/r887d p4 flaked on main too, 12 Dec). The look-alike
+/// worker stops too, so the test's own pairs (`lookalike_v3_tests::pairs`) are the only verdicts
+/// it adds: on a busy machine (card 185) the worker kept checking during r906 m2 and its own
+/// verdicts (all its pictures are one picture at different sizes) merged the test's three
+/// groups into one, before or after the test wrote its pairs.
 pub(super) fn hold_index_lag(root: &Path) {
     LAGGING.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
 }
 
 pub(super) fn lagging(root: &Path) -> bool {
     LAGGING.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
-}
-
-static PINNED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
-
-/// From now on the look-alike worker's checks leave the pairs under `root` alone: the test set
-/// its own (card 185: on a busy machine a check finished after `lookalike_v3_tests::pairs` and
-/// wrote the real verdict over the test's, merging r906 m2's three groups into one).
-pub(super) fn pin_pairs(root: &Path) {
-    PINNED.lock().unwrap_or_else(|e| e.into_inner()).insert(root.to_path_buf());
-}
-
-pub(super) fn pairs_pinned(root: &Path) -> bool {
-    PINNED.lock().unwrap_or_else(|e| e.into_inner()).contains(root)
 }
 
 pub(super) fn tmp(what: &str) -> PathBuf {

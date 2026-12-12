@@ -994,6 +994,11 @@ impl Photos {
     /// One step of look-alike work: back-fill, search, close checks. True when it did something
     /// (the caller looks again instead of sleeping).
     pub(super) fn lookalike_step(&self) -> bool {
+        // A test holding the index sets its own pairs (tests::hold_index_lag, card 185).
+        #[cfg(test)]
+        if super::tests::lagging(&self.store.root) {
+            return false;
+        }
         let thumb256 = |k: &str| self.thumb_file(k, super::decode::SIZES[0]).map(|(f, _)| f);
         // Small batches: the index is held while they are read (about a millisecond each).
         if self.with_db(|ix| backfill(ix, &thumb256, BACKFILL_BATCH)).unwrap_or(0) > 0 {
@@ -1063,11 +1068,11 @@ impl Photos {
         // Separate photos taken a moment apart stay look-alikes, never "saved again" (card 320).
         let reason = if g == Gate::Moment && decided.0 == SAME { "moment" } else { decided.1 };
         let _ = self.with_db(|ix| {
-            // A test that set its own pairs (tests::pin_pairs): a check started before it did
-            // must not write over them (card 185). Under the index lock, so it lands before the
-            // test's write (and is overwritten) or is skipped.
+            // A test holding the index (tests::hold_index_lag) sets its own pairs: a check
+            // started before that must not write over them (card 185). Under the index lock, so
+            // it lands before the test's write (and is overwritten) or is skipped.
             #[cfg(test)]
-            if super::tests::pairs_pinned(&self.store.root) {
+            if super::tests::lagging(&self.store.root) {
                 return Ok(());
             }
             decide(ix, &p.a, &p.b, decided.0, reason, decided.2, decided.3)
