@@ -250,7 +250,7 @@ pub struct ShareOut {
     /// The open General access menu's choices: server word, rect.
     pub general_options: Vec<(&'static str, Rect)>,
     pub link_settings: Option<Rect>,
-    /// The public link and location parts (share_public.rs).
+    /// The public link part (share_public.rs).
     pub extras: super::share_public::ExtrasOut,
     pub copy: Option<Rect>,
     /// The footer note "They'll see it under Shared with me" (short window, instead of Copy link).
@@ -290,8 +290,6 @@ pub struct ShareDialog {
     pub link_settings_open: bool,
     /// The owner-only public link (Sheets and Drive files; `None` elsewhere), see share_public.rs.
     pub public: Option<super::share_public::PublicDraft>,
-    /// "Remove location when sharing" as (loaded, now), Drive items only.
-    pub location: Option<(bool, bool)>,
     /// The item's owner when roles alone can't say (albums: a Manager is [`Role::Owner`] too).
     pub owner: Option<String>,
     /// The list order, fixed when the window opened (people with access first; ticking never moves a row).
@@ -322,7 +320,6 @@ impl ShareDialog {
             discard: false,
             link_settings_open: false,
             public: None,
-            location: None,
             owner: None,
             first: BTreeSet::new(),
         }

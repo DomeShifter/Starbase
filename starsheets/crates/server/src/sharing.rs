@@ -137,8 +137,6 @@ pub struct Share {
     pub people: Vec<(String, Role)>,
     /// What anyone signed in with the link may do (None = restricted).
     pub link: Role,
-    /// Keep where a photo was taken when someone else downloads it (off by default).
-    pub keep_location: bool,
     /// When each person was given access (seconds since 1970). Missing for shares made before
     /// this was recorded: those show no date, never a guessed one (card 237).
     pub since: std::collections::BTreeMap<String, f64>,
@@ -198,7 +196,6 @@ fn parse(v: &Value) -> Share {
             .filter(|(_, r)| *r != Role::None)
             .collect(),
         link: Role::parse(v.get("link").and_then(Value::as_str).unwrap_or("none")),
-        keep_location: v.get("keep_location").and_then(Value::as_bool).unwrap_or(false),
         since: people.iter().filter_map(|p| Some((p.get("username")?.as_str()?.to_string(), p.get("since")?.as_f64()?))).collect(),
         link_since: v.get("link_since").and_then(Value::as_f64),
     }
@@ -227,7 +224,7 @@ pub fn set(store: &Store, item: Item, share: &Share) -> std::io::Result<()> {
                 }
             })
             .collect();
-        let mut rec = json!({ "people": people, "link": share.link.name(), "keep_location": share.keep_location });
+        let mut rec = json!({ "people": people, "link": share.link.name() });
         if share.link != Role::None
             && let Some(d) = if prior.link == Role::None { Some(t) } else { share.link_since }
         {
@@ -983,13 +980,6 @@ impl Access {
         self.role_from(own.chain(self.shares_above(&crate::store::parent_of(path)).cloned()), false)
     }
 
-    /// Whether a photo's location may go with it to people who aren't its owner: the file's own
-    /// share, or a folder it's in, says to keep it.
-    pub fn keeps_location(&self, file: &str) -> bool {
-        let Some(path) = self.file_paths.get(file) else { return false };
-        self.files.get(file).is_some_and(|s| s.keep_location) || self.shares_above(&crate::store::parent_of(path)).any(|s| s.keep_location)
-    }
-
     /// Whether a file shows in my lists: mine, or shared with me by name (itself or a folder it's
     /// in). A file opened only through its link isn't listed, as in Drive.
     pub fn file_listed(&self, file: &str) -> bool {
@@ -1237,17 +1227,17 @@ pub fn describe(store: &Store, item: Item, relpath: &str, you: Role) -> Value {
         Item::File(id) => crate::publiclink::describe(store, id),
         Item::Folder(_) | Item::Notebook(_) => json!({ "on": false }),
     };
-    json!({ "people": people, "link": share.link.name(), "link_since": share.link_since, "keep_location": share.keep_location, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
+    json!({ "people": people, "link": share.link.name(), "link_since": share.link_since, "you": you.name(), "folder": matches!(item, Item::Folder(_)), "public": public })
 }
 
 /// Applies a sharing request from someone with access `you`, as a PER-PERSON DIFF (card 159):
 /// `people` maps username → "view", "comment", "edit" or "remove", and only the people named
 /// change (everyone else keeps their place and role); `link` (General access: "none", "view",
-/// "comment" or "edit"), `keep_location` and `public` change only when sent. The rules are the
+/// "comment" or "edit") and `public` change only when sent. The rules are the
 /// apps' own (`starbase_design::share_rule`): anyone who can change the item may share it, up to
-/// their own role; only the owner changes the owner, the public link and `keep_location`.
+/// their own role; only the owner changes the owner and the public link.
 ///
-/// The old whole-record request (every person, `link`, `keep_location` and `public`, what the
+/// The old whole-record request (every person, `link` and `public`, what the
 /// apps' Share dialogs send until card 159 step C) keeps working: a person sent back unchanged,
 /// and an owner-only field sent back with the value it already has, change nothing and are never
 /// refused. A deleted account still on the list never blocks a save: it is left out and named in
@@ -1308,14 +1298,6 @@ pub fn update(store: &Store, item: Item, relpath: &str, body: &Value, you: Role)
         let to = Role::parse(link);
         share_rule::may_set_general(me, share.link.shared(), to.shared()).map_err(refuse)?;
         share.link = to;
-    }
-    if let Some(k) = body.get("keep_location").and_then(Value::as_bool)
-        && k != share.keep_location
-    {
-        if !owner_side {
-            return Err(refuse(OwnerOnly::KeepLocation.refusal()));
-        }
-        share.keep_location = k;
     }
     if let Item::File(id) = item {
         if owner_side {

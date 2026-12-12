@@ -32,7 +32,7 @@ async fn world() -> World {
     let g = w
         .save(
             &w.boss.clone(),
-            json!({"people": {"ann": "edit", "cat": "comment", "vic": "view"}, "keep_location": true,
+            json!({"people": {"ann": "edit", "cat": "comment", "vic": "view"},
         "public": {"on": true, "expires": "2099-01-31", "password": "secretpassword"}}),
         )
         .await;
@@ -70,7 +70,6 @@ async fn a_co_editor_shares_a_diff_and_the_owners_public_link_stays() {
     let after = w.now();
     assert_eq!(after["public"], before["public"], "token, expiry and password are the owner's");
     assert_eq!(after["public"]["has_password"], true);
-    assert_eq!(after["keep_location"], true);
     // She changes and removes people (not the owner).
     let g = w.save(&w.ann, json!({"people": {"vic": "comment", "cat": "remove"}})).await;
     assert_eq!(people(&g.json), pairs(&[("boss", "owner"), ("ann", "edit"), ("vic", "comment"), ("dan", "edit")]), "Vic keeps his place");
@@ -89,7 +88,6 @@ async fn owner_only_settings_and_the_owner_are_refused_for_co_editors() {
     let w = world().await;
     let before = w.now();
     let cases = [
-        (json!({"keep_location": false}), "Only the owner can change whether photo locations are shared."),
         (json!({"public": {"on": false}}), "Only the owner can change the public link."),
         (json!({"public": {"on": true, "password": ""}}), "Only the owner can change the public link."),
         (json!({"public": {"on": true, "expires": "2100-01-01"}}), "Only the owner can change the public link."),
@@ -106,12 +104,12 @@ async fn owner_only_settings_and_the_owner_are_refused_for_co_editors() {
     assert_eq!(w.save(&w.ann, json!({"public": {}})).await.status, 200);
     assert_eq!(w.now(), before);
     // A refused request changes nothing at all, not even its allowed parts.
-    let g = w.save(&w.ann, json!({"people": {"dan": "view"}, "keep_location": false})).await;
+    let g = w.save(&w.ann, json!({"people": {"dan": "view"}, "public": {"on": false}})).await;
     assert_eq!(g.status, 403);
     assert_eq!(w.now(), before);
     // The owner may change them all.
-    let g = w.save(&w.boss, json!({"keep_location": false, "public": {"on": false}})).await;
-    assert_eq!((g.status, g.json["keep_location"].clone(), g.json["public"]["on"].clone()), (200, json!(false), json!(false)));
+    let g = w.save(&w.boss, json!({"public": {"on": false}})).await;
+    assert_eq!((g.status, g.json["public"]["on"].clone()), (200, json!(false)));
 }
 
 #[tokio::test]
@@ -172,8 +170,6 @@ async fn folders_follow_the_same_rules() {
     let g = post(&w.app, &w.ip, url, &w.ann, json!({"people": {"dan": "view"}, "link": "comment"})).await;
     assert_eq!(g.status, 200, "{:?}", g.json);
     assert_eq!(g.json["link"], "comment");
-    let g = post(&w.app, &w.ip, url, &w.ann, json!({"keep_location": true})).await;
-    assert_eq!((g.status, g.json["error"].as_str()), (403, Some("Only the owner can change whether photo locations are shared.")));
     assert_eq!(post(&w.app, &w.ip, url, &w.ann, json!({"public": {"on": true}})).await.status, 403);
     assert_eq!(post(&w.app, &w.ip, url, &w.vic, json!({"people": {"dan": "edit"}})).await.status, 403);
 }

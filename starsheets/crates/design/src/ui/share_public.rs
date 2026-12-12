@@ -1,8 +1,7 @@
 //! The owner-only extras of the shared Share window (card 159 step B): the Public link (anyone on
-//! the internet, expiry, password, view only) for Sheets and Drive files, and "Remove location when
-//! sharing" for Drive items. Both sit under General access (inside "Link settings" on a short
-//! window). Nothing here talks to the server: the app reads [`ShareDialog::public_change`] and
-//! [`ShareDialog::keep_location_change`] when Done sends a [`super::share_dialog::ShareEvent::Save`].
+//! the internet, expiry, password, view only) for Sheets and Drive files. It sits under General
+//! access (inside "Link settings" on a short window). Nothing here talks to the server: the app
+//! reads [`ShareDialog::public_change`] when Done sends a [`super::share_dialog::ShareEvent::Save`].
 
 use egui::{Rect, RichText, Ui, vec2};
 
@@ -52,22 +51,19 @@ pub struct ExtrasOut {
     pub remove_password: Option<Rect>,
     pub view_only: Option<Rect>,
     pub copy_public: Option<Rect>,
-    pub location: Option<Rect>,
 }
 
 pub const PUBLIC_ON: &str = "On: anyone on the internet with the link can open it";
 pub const PUBLIC_OFF: &str = "Off: only people above, signed in here";
-pub const LOCATION_SUB: &str = "Photos others download keep no place they were taken";
 
 impl ShareDialog {
     /// The owner-only extras from the server: the public link (`None` = this item has none, e.g. a
-    /// folder) and whether locations are kept (`None` = no location setting here).
-    pub fn load_extras(&mut self, public: Option<PublicLink>, keep_location: Option<bool>) {
+    /// folder).
+    pub fn load_extras(&mut self, public: Option<PublicLink>) {
         self.public = public.map(|p| PublicDraft { start: p.clone(), now: p, ..PublicDraft::default() });
-        self.location = keep_location.map(|k| (!k, !k));
     }
 
-    /// Only the owner changes the public link and the location setting (server rule).
+    /// Only the owner changes the public link (server rule).
     pub fn may_set_extras(&self) -> bool {
         self.you.is_owner()
     }
@@ -87,26 +83,20 @@ impl ShareDialog {
         (!same || password.is_some()).then(|| PublicSave { on: n.on, expires: n.expires.trim().to_string(), no_download: n.no_download, password })
     }
 
-    /// The `keep_location` Done sends, if it changed.
-    pub fn keep_location_change(&self) -> Option<bool> {
-        self.location.and_then(|(start, now)| (start != now).then_some(!now))
-    }
-
     /// The reverse of the extras about to be saved (for Undo). A password set now is removed; an
     /// old password can't be brought back.
-    pub fn extras_undo(&self) -> (Option<PublicSave>, Option<bool>) {
-        let public = self.public_change().and(self.public.as_ref()).map(|p| PublicSave {
+    pub fn extras_undo(&self) -> Option<PublicSave> {
+        self.public_change().and(self.public.as_ref()).map(|p| PublicSave {
             on: p.start.on,
             expires: p.start.expires.clone(),
             no_download: p.start.no_download,
             password: (!p.start.has_password && !p.password.is_empty()).then(String::new),
-        });
-        (public, self.location.and_then(|(start, now)| (start != now).then_some(!start)))
+        })
     }
 
     /// Whether the extras changed (part of [`ShareDialog::has_changes`]).
     pub fn extras_changed(&self) -> bool {
-        self.public_change().is_some() || self.keep_location_change().is_some()
+        self.public_change().is_some()
     }
 
     /// The summary words for the extras ("Public link changed").
@@ -115,24 +105,12 @@ impl ShareDialog {
         if self.public_change().is_some() {
             parts.push("Public link changed".to_string());
         }
-        if self.keep_location_change().is_some() {
-            parts.push("Location setting changed".to_string());
-        }
         parts
     }
 
     /// Draws the extras under General access.
     pub(crate) fn show_extras(&mut self, ui: &mut Ui, look: &Look, out: &mut ExtrasOut) {
         let owner = self.may_set_extras();
-        if let Some((_, now)) = self.location.as_mut() {
-            ui.add_space(space::S);
-            let r = toggle_switch(ui, look, *now, "Remove location when sharing", owner);
-            if r.clicked() && owner {
-                *now = !*now;
-            }
-            out.location = Some(r.rect);
-            ui.label(RichText::new(LOCATION_SUB).size(text::NOTE).color(look.dim));
-        }
         let Some(p) = self.public.as_mut() else { return };
         if !owner {
             // Co-editors see whether it is on, never the controls (mockup 4).

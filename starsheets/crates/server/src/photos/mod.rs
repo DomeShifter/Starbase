@@ -83,7 +83,6 @@ pub mod shared_albums;
 mod shared_page;
 pub mod sidecar;
 pub mod sidecar_meta;
-pub mod strip;
 pub mod tag_worker;
 #[cfg(test)]
 mod tag_worker_tests;
