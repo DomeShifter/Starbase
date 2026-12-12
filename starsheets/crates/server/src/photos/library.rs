@@ -549,6 +549,40 @@ fn rows_by_id(ix: &super::index::Index, ids: &[i64]) -> Vec<Row> {
 /// kept text (no parsed copy of the list). Returns the text and how many rows it has.
 fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
     e.listed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    rows_json(e, sort, desc, |_| true)
+}
+
+/// Card 312 P3: the timeline month of a row for a viewer `tz` seconds east of UTC ("YYYY-MM"),
+/// by the app's rule (timeline.rs `day_of`): the taken date as the camera wrote it, else the
+/// modified time on the viewer's clock; "" = No date.
+pub(super) fn month_of(taken: Option<&str>, modified: i64, tz: i64) -> String {
+    if let Some(t) = taken
+        && let (Some(y), Some(m), Some(d)) = (t.get(0..4), t.get(5..7), t.get(8..10))
+        && let (Ok(y), Ok(m), Ok(d)) = (y.parse::<i32>(), m.parse::<u32>(), d.parse::<u32>())
+        && (1..=12).contains(&m)
+        && (1..=31).contains(&d)
+    {
+        return format!("{y:04}-{m:02}");
+    }
+    if modified > 0 { super::routes::iso(modified + tz)[..7].to_string() } else { String::new() }
+}
+
+/// The list's rows (a stacked RAW is not a row) counted per timeline month, newest month first, "" last.
+fn month_counts(e: &Entry, tz: i64) -> Vec<(String, u64)> {
+    let all: Vec<&Pic> = e.pics.values().collect();
+    let (_, hidden) = stacked(&all);
+    let mut n: HashMap<String, u64> = HashMap::new();
+    for p in all.iter().enumerate().filter(|(i, _)| !hidden.contains(i)).map(|(_, p)| p) {
+        *n.entry(month_of(p.taken.as_deref(), p.modified, tz)).or_default() += 1;
+    }
+    let mut out: Vec<(String, u64)> = n.into_iter().collect();
+    out.sort_by(|a, b| a.0.is_empty().cmp(&b.0.is_empty()).then_with(|| b.0.cmp(&a.0)));
+    out
+}
+
+/// The rows `keep` lets through, in list order, as JSON text (stacks worked out over the whole list,
+/// so a RAW rides on its JPEG whatever month it was taken in).
+fn rows_json(e: &Entry, sort: &str, desc: bool, keep: impl Fn(&Pic) -> bool) -> (String, usize) {
     let mut all: Vec<&Pic> = e.pics.values().collect();
     all.sort_by_cached_key(|p| {
         let k = match sort {
@@ -566,7 +600,7 @@ fn full_json(e: &Entry, sort: &str, desc: bool) -> (String, usize) {
     out.push('[');
     let mut n = 0;
     for (i, p) in all.iter().enumerate() {
-        if hidden.contains(&i) {
+        if hidden.contains(&i) || !keep(p) {
             continue;
         }
         if n > 0 {
@@ -694,6 +728,27 @@ pub(super) fn answer(
     (Reply::Full { stamp, photos, n }, t, hit)
 }
 
+/// Card 312 P3 `api/photos?all=1&months=1&tz=`: the stamp and the rows per timeline month.
+pub(super) fn months(a: &App, svc: &Arc<Photos>, me: Option<&auth::User>, stars: HashSet<String>, tz: i64) -> (String, Vec<(String, u64)>) {
+    with_current(a, svc, me, stars, |e| (gen_of(e), month_counts(e, tz))).0
+}
+
+/// Card 312 P3 `api/photos?all=1&month=YYYY-MM&tz=`: the stamp and one month's rows ("" = No date), as JSON text.
+pub(super) fn month_rows(
+    a: &App,
+    svc: &Arc<Photos>,
+    me: Option<&auth::User>,
+    stars: HashSet<String>,
+    q: (&str, bool, &str, i64),
+) -> (String, Box<serde_json::value::RawValue>, usize) {
+    let (sort, desc, month, tz) = q;
+    let (stamp, (text, n)) =
+        with_current(a, svc, me, stars, |e| (gen_of(e), rows_json(e, sort, desc, |p| month_of(p.taken.as_deref(), p.modified, tz) == month))).0;
+    let raw =
+        serde_json::value::RawValue::from_string(text).unwrap_or_else(|_| serde_json::value::RawValue::from_string("[]".into()).expect("[] is JSON"));
+    (stamp, raw, n)
+}
+
 /// The kept list for `me`, up to date (built when missing or out of date), handed to `f` under its lock.
 /// Call without the store lock held. Also returns the timing and whether the kept list answered.
 fn with_current<R>(
@@ -768,10 +823,12 @@ pub async fn counts(app: &Shared, me: Option<auth::User>) -> Response<Body> {
         let shared = shared_counts(&a, &svc, me.as_ref());
         let Tally { mut folders, fav, total } = tally;
         // Folders shared with me: their own rows count them, the total (All photos) does not.
+        // Also sent apart (card 312 P3: the timeline by months takes the side menu's numbers from here).
+        let apart = shared.clone();
         for (f, n) in shared {
             *folders.entry(f).or_default() += n;
         }
-        Some(json!({"folders": folders, "favourites": fav, "total": total, "gen": stamp, "waiting": waiting(&svc)}))
+        Some(json!({"folders": folders, "favourites": fav, "total": total, "gen": stamp, "waiting": waiting(&svc), "shared_folders": apart}))
     })
     .await;
     match got {
@@ -853,6 +910,38 @@ mod text_tests {
         println!(
             "POLL-COST 20000 photos: old (list written + counted) {old:?} per poll; now: count once {tally_build:?}, then repeat polls clone the kept numbers (about 0)"
         );
+    }
+
+    /// Card 312 P3 measure on the design target (100k pictures, ten years): what the timeline
+    /// downloads before its first tiles, the old way (the whole list) and by months (the month
+    /// counts, the newest month and one ahead). Bytes are exact; prints `MONTHS-BYTES`.
+    #[test]
+    fn months_first_screen_is_a_small_part_of_the_full_list_100k() {
+        let mut e = Entry::empty();
+        for i in 0..100_000i64 {
+            let (y, m) = (2016 + i / 10_000, 1 + (i / 834) % 12);
+            let taken = format!("{y}-{m:02}-{:02}T{:02}:{:02}:00", 1 + i % 28, i % 24, i % 60);
+            let v = json!({"id": format!("id{i:06}"), "name": format!("IMG_{i:06}.jpg"), "folder": format!("ada/Photos/{y}"), "media": "image/jpeg", "size": 2_400_000, "modified": 1_600_000_000 + i, "state": "ready", "v": format!("{i:x}"), "taken": taken, "width": 4032, "height": 3024, "starred": false});
+            e.pics.insert(i, Pic::new(format!("ada/Photos/{y}/IMG_{i:06}.jpg"), &v));
+        }
+        let (full, n) = full_json(&e, "taken", true);
+        assert_eq!(n, 100_000);
+        let months = month_counts(&e, 0);
+        assert_eq!(months.iter().map(|m| m.1).sum::<u64>(), 100_000, "month counts match the full list");
+        let months_text = serde_json::to_string(&months.iter().map(|(m, n)| json!({"m": m, "n": n})).collect::<Vec<_>>()).unwrap();
+        let first: usize =
+            months.iter().take(2).map(|(m, _)| rows_json(&e, "taken", true, |p| month_of(p.taken.as_deref(), p.modified, 0) == *m).0.len()).sum();
+        let by_months = months_text.len() + first;
+        println!(
+            "MONTHS-BYTES 100000 photos in {} months: whole list {} bytes; by months {} bytes (counts {} + first two months {}) = {:.2}% of the whole list",
+            months.len(),
+            full.len(),
+            by_months,
+            months_text.len(),
+            first,
+            100.0 * by_months as f64 / full.len() as f64
+        );
+        assert!(by_months * 20 < full.len(), "the first screen downloads under 5% of the whole list");
     }
 
     /// The kept text answers exactly what the parsed rows did: same order, raw file stacked under its jpeg.

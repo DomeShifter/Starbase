@@ -428,6 +428,8 @@ impl Home {
         // a short while: the server indexes the restored pictures after it answers (card 181 row 12).
         if let Some(f) = self.photos.folder.clone().filter(|_| self.photos.on) {
             self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
+            // Pictures this undo put back may be ones the timeline's months were told to keep out.
+            self.photos.months.fresh = true;
             self.photos.list(ctx, &self.store, &f);
         }
     }
