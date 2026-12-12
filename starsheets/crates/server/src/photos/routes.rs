@@ -226,6 +226,14 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
         return error(400, "sort is taken, name or modified");
     }
     if q.get("all").is_some_and(|v| v == "1" || v == "true") {
+        // Card 312 P3: the timeline asks its months first, then each month as it scrolls into view.
+        let tz = q.get("tz").and_then(|t| t.parse::<i64>().ok()).unwrap_or(0).clamp(-14 * 3600, 14 * 3600);
+        if q.get("months").is_some_and(|v| v == "1" || v == "true") {
+            return super::everything::months_all(app, tz, me).await;
+        }
+        if let Some(m) = q.get("month") {
+            return super::everything::month_all(app, &sort, desc, m.clone(), tz, me).await;
+        }
         let since = q.get("since").cloned();
         return super::everything::list_all(app, &sort, desc, since, me).await;
     }

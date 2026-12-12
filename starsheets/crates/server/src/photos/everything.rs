@@ -100,3 +100,54 @@ pub(super) async fn list_all(app: &Shared, sort: &str, desc: bool, since: Option
     );
     out
 }
+
+/// Card 312 P3 `?all=1&months=1&tz=<seconds east of UTC>`: the timeline's months and how many rows
+/// each holds (same rows as the full list: same pictures, a stacked RAW not counted), newest
+/// first, "" (No date) last. The app lays the timeline out from this and asks each month as it
+/// comes into view.
+pub(super) async fn months_all(app: &Shared, tz: i64, me: Option<auth::User>) -> Response<Body> {
+    let stars = stars_of(app, me.as_ref()).await;
+    let a = app.clone();
+    let got = crate::lockstat::spawn_blocking(move || {
+        let svc = super::service(&a.store)?;
+        let (stamp, months) = library::months(&a, &svc, me.as_ref(), stars, tz);
+        Some((stamp, months, library::waiting(&svc)))
+    })
+    .await;
+    match got {
+        Ok(Some((stamp, months, waiting))) => {
+            let total: u64 = months.iter().map(|m| m.1).sum();
+            let months: Vec<serde_json::Value> = months.into_iter().map(|(m, n)| json!({"m": m, "n": n})).collect();
+            send_json(&json!({"all": true, "gen": stamp, "months": months, "total": total, "waiting": waiting}), 200)
+        }
+        Ok(None) => send_json(&json!({"all": true, "months": [], "total": 0, "waiting": 0}), 200),
+        Err(_) => error(500, "server error"),
+    }
+}
+
+/// Card 312 P3 `?all=1&month=YYYY-MM&tz=` (`month=` empty: No date): one month's rows, in the
+/// order and shape of the full list.
+pub(super) async fn month_all(app: &Shared, sort: &str, desc: bool, month: String, tz: i64, me: Option<auth::User>) -> Response<Body> {
+    let stars = stars_of(app, me.as_ref()).await;
+    let (a, sort, asked) = (app.clone(), sort.to_string(), month.clone());
+    let got = crate::lockstat::spawn_blocking(move || {
+        let svc = super::service(&a.store)?;
+        Some(library::month_rows(&a, &svc, me.as_ref(), stars, (&sort, desc, &month, tz)))
+    })
+    .await;
+    #[derive(serde::Serialize)]
+    struct Month {
+        all: bool,
+        #[serde(rename = "gen")]
+        stamp: String,
+        month: String,
+        photos: Box<serde_json::value::RawValue>,
+    }
+    match got {
+        Ok(Some((stamp, photos, _))) => {
+            crate::send_json_bytes(serde_json::to_vec(&Month { all: true, stamp, month: asked, photos }).unwrap_or_default(), 200)
+        }
+        Ok(None) => send_json(&json!({"all": true, "photos": []}), 200),
+        Err(_) => error(500, "server error"),
+    }
+}
