@@ -94,10 +94,11 @@ def run(browser):
         if m.get("laid", 0) > 3 and m.get("here", 0) >= m.get("laid", 0):
             wrong.append(f"{browser}: every month was loaded at once: {m}")
         # Real wheel down to the bottom of the timeline, where 2001 sits.
-        grid = (s.snapshot("targets") or {}).get("photos:grid")
-        if not grid:
-            raise U.SetupError("no photos:grid target")
-        x, y = (grid[0] + grid[2]) / 2, (grid[1] + grid[3]) / 2
+        try:
+            grid = U.wait_target(s, "photos:grid", 30)
+        except Exception as e:
+            raise U.SetupError(f"no photos:grid target: {e}")
+        x, y = grid[0] + 40, grid[1] + 40  # inside the grid whether the target is a corner or a centre
         s.pg.mouse.move(x, y)
         over0 = (s.snapshot("home.photos.textures") or {}).get("frames_over_budget", 0)
         t1 = time.time()
