@@ -278,6 +278,24 @@ fn r3_every_crash_point_keeps_one_complete_copy() {
     assert!(cases > total, "{cases}");
 }
 
+/// Review round 3, SWITCHED: a save that reached the old folder after the switch (before the
+/// restart) makes the copies differ; the restart removes nothing, keeps the old folder (it has
+/// the later change) in use, and the new copy stays too.
+#[test]
+fn r3_a_late_save_into_the_old_folder_keeps_both_copies() {
+    let (b, old, new) = old_and_new();
+    assert!(storemove::move_store(&b, &old, &new, "New", &|_: &Stage| Ok(())).is_ok());
+    // A save writes a side file and renames it over (so the hard link to the copy is not changed).
+    std::fs::write(old.join("alice/budget.tmp"), b"saved late").unwrap();
+    std::fs::rename(old.join("alice/budget.tmp"), old.join("alice/budget.xlsx")).unwrap();
+    storemove::recover(&b);
+    assert_eq!(crate::chosen_root(&b).as_deref(), Some("Old"), "the folder with the later save is in use");
+    assert_eq!(std::fs::read(old.join("alice/budget.xlsx")).unwrap(), b"saved late");
+    assert!(!files(&new).is_empty(), "the new copy is kept too");
+    assert!(!b.join(storemove::JOURNAL).exists());
+    let _ = std::fs::remove_dir_all(&b);
+}
+
 /// Review round 2: switching to a folder ("use") is refused while a move note is there.
 #[tokio::test]
 async fn r2_use_is_refused_during_a_move() {

@@ -3786,8 +3786,8 @@ async fn serve() {
         healthcheck();
     }
     let base = PathBuf::from(env("STORE", "/data"));
-    // Card 331 B4: a storage-folder move a stop cut short: the old folder stays in use and the
-    // half-made copy goes, or (switched already) the old copy is removed.
+    // Card 331 B4: finishes or rolls back a storage-folder move from its journal phase (the
+    // state table at the top of storemove.rs).
     if let Some(said) = storemove::recover(&base) {
         println!("{said}");
     }
