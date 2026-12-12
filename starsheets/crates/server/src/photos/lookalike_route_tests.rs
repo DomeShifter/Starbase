@@ -81,7 +81,7 @@ fn ticks_and_labels() {
     assert_eq!(why_not(true, false, false, None, false, None), None);
     assert_eq!(why_not(false, false, false, None, false, None).as_deref(), Some("Shared with you, so it is kept"));
     assert!(why_not(true, true, false, None, false, None).unwrap().contains("album"));
-    assert!(why_not(true, false, true, None, false, None).unwrap().contains("starred"));
+    assert!(why_not(true, false, true, None, false, None).unwrap().contains("Starred"));
     assert_eq!(
         why_not(true, false, false, Some(super::dups_keep::RATED), false, None).as_deref(),
         Some("Has a rating, so it is kept"),
