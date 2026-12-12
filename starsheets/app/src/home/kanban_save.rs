@@ -37,47 +37,56 @@ impl<T> Inbox<T> {
     }
 }
 
-/// Why a request did not go through, so the screen can say the right thing.
+/// Why a request did not go through, so the screen can say the right thing. Built on the shared
+/// `starbase_design::save::classify` (the same answers as Docs, Slides and Notes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Failure {
-    /// No answer at all: offline or timed out. The change is kept and sent again by itself.
+    /// No answer at all (offline, timed out, or a proxy's 502-504 while the server restarts):
+    /// the change is kept and sent again by itself.
     Offline,
     /// The sign-in has ended (401).
     SignedOut,
-    /// The server answered with an error (status when known).
-    Server(Option<u16>),
-    /// The board changed under the save (409).
-    Conflict,
+    /// Not allowed (403): trying again can't help.
+    NotAllowed,
+    /// The server answered with an error (500, 413...).
+    Server,
 }
 
 impl Failure {
-    /// `None` = the request got no answer.
-    pub(super) fn from_status(status: Option<u16>) -> Failure {
-        match status {
-            None => Failure::Offline,
-            Some(401) => Failure::SignedOut,
-            Some(409) => Failure::Conflict,
-            other => Failure::Server(other),
+    /// Sorts an HTTP status (`Ok`) or a network error (`Err`) with the shared rules. `reason` is
+    /// the server's own short words (already made plain), empty when it sent none. A 409 is the
+    /// caller's own case (merge), so it never gets here.
+    pub(super) fn of(answer: Result<u16, String>, reason: &str) -> (Failure, String) {
+        use starbase_design::save::{Reply, classify};
+        let status = answer.as_ref().ok().copied();
+        match classify(answer, reason) {
+            Reply::Offline(_) => (Failure::Offline, Failure::Offline.words(None, None)),
+            Reply::SignedOut => (Failure::SignedOut, Failure::SignedOut.words(None, None)),
+            Reply::NotAllowed(r) => (Failure::NotAllowed, Failure::NotAllowed.words((!r.is_empty()).then_some(r.as_str()), status)),
+            Reply::Failed(r) => (Failure::Server, Failure::Server.words((!r.is_empty()).then_some(r.as_str()), status)),
+            // Saved / Changed are not failures; say the generic thing if ever asked.
+            Reply::Saved | Reply::Changed => (Failure::Server, Failure::Server.words(None, status)),
         }
     }
 
     /// Plain words for the screen; `said` is the server's own message when it sent one.
-    pub(super) fn words(&self, said: Option<&str>) -> String {
-        match self {
-            Failure::Offline => "You're offline. Your changes are kept and sent when the connection is back.".into(),
-            Failure::SignedOut => "You've been signed out. Sign in again; your changes are kept here.".into(),
-            Failure::Conflict => "The board was changed by someone else. Merging their changes.".into(),
-            Failure::Server(status) => match (said, status) {
-                (Some(said), _) => said.into(),
-                (None, Some(code)) => format!("The server had a problem (error {code}). Your changes are kept; click the save icon to try again."),
-                (None, None) => "The server had a problem. Your changes are kept; click the save icon to try again.".into(),
-            },
+    pub(super) fn words(&self, said: Option<&str>, status: Option<u16>) -> String {
+        match (self, said, status) {
+            (Failure::Offline, ..) => "You're offline. Your changes are kept and sent when the connection is back.".into(),
+            (Failure::SignedOut, ..) => "You've been signed out. Sign in again; your changes are kept here.".into(),
+            (Failure::NotAllowed, Some(said), _) => said.into(),
+            (Failure::NotAllowed, None, _) => "You're not allowed to change this board.".into(),
+            (Failure::Server, Some(said), _) => said.into(),
+            (Failure::Server, None, Some(code)) => {
+                format!("The server had a problem (error {code}). Your changes are kept; click the save icon to try again.")
+            }
+            (Failure::Server, None, None) => "The server had a problem. Your changes are kept; click the save icon to try again.".into(),
         }
     }
 
     /// Goes away by itself once the server answers fine again.
     pub(super) fn recovers(&self) -> bool {
-        matches!(self, Failure::SignedOut | Failure::Server(_))
+        matches!(self, Failure::SignedOut | Failure::Server)
     }
 }
 
@@ -463,19 +472,39 @@ mod tests {
         assert!(!back.done_keeps_open());
     }
 
-    /// Each kind of failure says its own plain thing, and only sign-in / server errors recover alone.
+    /// Each kind of failure says its own plain thing, from the shared rules: 502-504 (a proxy
+    /// while the server restarts) are offline, 403 can't be retried, 401 is signed out.
     #[test]
     fn failures_have_their_own_kinds_and_words() {
-        assert_eq!(Failure::from_status(None), Failure::Offline);
-        assert_eq!(Failure::from_status(Some(401)), Failure::SignedOut);
-        assert_eq!(Failure::from_status(Some(409)), Failure::Conflict);
-        assert_eq!(Failure::from_status(Some(503)), Failure::Server(Some(503)));
-        assert!(Failure::SignedOut.words(None).contains("signed out"));
-        assert!(Failure::Offline.words(None).contains("offline"));
-        assert!(Failure::Server(Some(500)).words(None).contains("problem"));
-        assert_eq!(Failure::Server(Some(400)).words(Some("Title too long")), "Title too long");
-        assert!(Failure::Conflict.words(None).contains("someone else"));
-        assert!(Failure::SignedOut.recovers() && Failure::Server(None).recovers());
-        assert!(!Failure::Offline.recovers() && !Failure::Conflict.recovers());
+        let kind = |status: u16, reason: &str| Failure::of(Ok(status), reason);
+        assert_eq!(Failure::of(Err("network".into()), "").0, Failure::Offline);
+        assert_eq!(kind(401, "").0, Failure::SignedOut);
+        assert!(kind(401, "").1.contains("signed out"));
+        let (k, words) = kind(403, "");
+        assert_eq!(k, Failure::NotAllowed);
+        assert!(words.contains("not allowed") && !words.contains("try again"), "{words}");
+        assert_eq!(kind(403, "Only the owner can do that").1, "Only the owner can do that");
+        for status in [502, 503, 504] {
+            let (k, words) = kind(status, "");
+            assert_eq!(k, Failure::Offline, "{status}");
+            assert!(words.contains("offline"), "{status}: {words}");
+        }
+        let (k, words) = kind(500, "");
+        assert_eq!(k, Failure::Server);
+        assert!(words.contains("error 500"), "{words}");
+        assert_eq!(kind(413, "Too big").1, "Too big");
+        assert!(Failure::SignedOut.recovers() && Failure::Server.recovers());
+        assert!(!Failure::Offline.recovers() && !Failure::NotAllowed.recovers());
+    }
+
+    /// Two real answers (a save's, then the newer board) both reach the screen in order.
+    #[test]
+    fn queued_answers_keep_their_order_and_none_is_lost() {
+        let inbox: Inbox<(u32, &str)> = Inbox::default();
+        inbox.push((1, "saved"));
+        inbox.push((2, "failed 403"));
+        inbox.push((3, "theirs"));
+        let all = inbox.take_all();
+        assert_eq!(all.iter().map(|a| a.0).collect::<Vec<_>>(), [1, 2, 3]);
     }
 }

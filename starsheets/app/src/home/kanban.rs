@@ -480,16 +480,19 @@ impl Kanban {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 Ok((409, _, _)) => Ok(Response::Conflict),
                 Ok((status, _, bytes)) => {
-                    let failure = kanban_save::Failure::from_status(Some(status));
                     let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
-                    let said = (failure != kanban_save::Failure::SignedOut).then(|| body["error"].as_str().map(str::to_owned)).flatten();
-                    Ok(Response::Failed(failure.clone(), failure.words(said.as_deref())))
+                    let reason = if body["error"].as_str().is_some() { super::said(&body, status) } else { String::new() };
+                    match kanban_save::Failure::of(Ok(status), &reason) {
+                        // A proxy's 502-504 means the same as no answer: keep and try again.
+                        (kanban_save::Failure::Offline, _) => Ok(Response::TimedOut),
+                        (failure, words) => Ok(Response::Failed(failure, words)),
+                    }
                 }
                 // No answer at all (timed out, or offline: the fetch itself failed) keeps the
                 // change and tries again by itself; only a server's error answer needs Retry (card 94).
                 Err(_) => Ok(Response::TimedOut),
             };
-            inbox.push(response.unwrap_or_else(|e| Response::Failed(kanban_save::Failure::Server(None), e)));
+            inbox.push(response.unwrap_or_else(|e| Response::Failed(kanban_save::Failure::Server, e)));
             ctx.request_repaint();
         });
     }
@@ -751,6 +754,8 @@ impl Kanban {
         if polled.version.is_some() && self.error_kind.as_ref().is_some_and(kanban_save::Failure::recovers) {
             self.error = None;
             self.error_kind = None;
+            // Not at once: a server that keeps failing is tried again only after a pause.
+            self.retry_at = self.last_poll + 30.0;
         }
         // This tab saved or reopened the board while the read was out: its answer is out of date.
         if polled.epoch != self.epoch || self.pending {
