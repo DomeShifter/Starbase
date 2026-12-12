@@ -670,12 +670,16 @@ mod locked_tests;
 mod lookalike_cache_tests;
 #[path = "lookalike_keep_moves_tests.rs"]
 mod lookalike_keep_moves_tests;
+#[path = "lookalike_keep_r906_tests.rs"]
+mod lookalike_keep_r906_tests;
 #[path = "lookalike_keep_v3_tests.rs"]
 mod lookalike_keep_v3_tests;
 #[path = "lookalike_route_tests.rs"]
 mod lookalike_route_tests;
 #[path = "lookalike_v3_tests.rs"]
 mod lookalike_v3_tests;
+#[path = "newer_index_tests.rs"]
+mod newer_index_tests;
 #[path = "open_lock_tests.rs"]
 mod open_lock_tests;
 #[path = "people_merge_tests.rs"]

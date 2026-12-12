@@ -1,5 +1,5 @@
 //! Slow sheet F3: the xlsx reader's fast path for plain formatting-only cells (GridCraft fork
-//! StarSheets 0138) against the full element path it replaces (`read_xlsx_reference`).
+//! StarSheets 0139) against the full element path it replaces (`read_xlsx_reference`).
 //! Every workbook here is read both ways and must give the same cells (value, formula, style,
 //! every field), the same workbook and warnings, byte-identical saves, and the same results for
 //! the features James named, run on a big formatted area. Synthetic files only: the slow sheet's

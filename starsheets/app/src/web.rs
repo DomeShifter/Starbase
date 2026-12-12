@@ -238,6 +238,8 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("", ctx.input(|i| i.focused));
+        // Spelling follows the account once it answers (card 142 slice 6b).
+        crate::spelling::follow_account(starbase_design::settings_view::spell_read());
         // The colour scheme follows the account (card 142 slice 3a), never before the one-time
         // question about this computer's own choices is settled (slice 4).
         if !starbase_design::settings_ask::hold()

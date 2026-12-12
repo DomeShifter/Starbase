@@ -333,11 +333,17 @@ async fn keep_refuses_to_bin_mine_for_someone_elses_copy() {
     assert!(root.join("boss/Mine/d.jpg").exists() && root.join("ann/Kept/d.jpg").exists());
 }
 
-/// Waits until Photos has read every file in `files` (hash known).
+/// Waits until Photos has read every file in `files` (hash known) and has nothing left to read
+/// or scan.
 async fn indexed(app: &crate::Shared, files: &[&str]) {
     let t = Instant::now();
     let svc = service(&app.store).unwrap();
-    while !files.iter().all(|p| svc.read_now(p) || svc.with_db(|ix| ix.get(p).ok().flatten()).is_some_and(|r| r.hash.is_some())) {
+    // Idle too, as `lookalike_v3_tests::app_with` (card 312 P2): a read still under way (a second
+    // queueing by the first full scan) could change a row after its hash showed, between the
+    // test's Look-alikes answer and its Keep, and the Keep got a 409 "This group changed"
+    // (lookalike_keep_leaves_rated_copies, CI 12 Dec; 1 run in 30 on main before card 312 P2 too).
+    let idle = || svc.queued() == (0, 0) && !svc.scanning.load(std::sync::atomic::Ordering::SeqCst);
+    while !(files.iter().all(|p| svc.read_now(p) || svc.with_db(|ix| ix.get(p).ok().flatten()).is_some_and(|r| r.hash.is_some())) && idle()) {
         assert!(t.elapsed() < Duration::from_secs(60), "never indexed");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -768,6 +774,9 @@ async fn lookalike_keep_leaves_rated_copies() {
     let app = app_of(root.clone(), s);
     assert_eq!(send(&app, "POST", "/api/photos/enable?folder=ann", Some("ann"), &[], "").await.status, 200);
     indexed(&app, &files.each_ref().map(|f| f.0)).await;
+    // Nothing on disk changes from here: the watcher must not re-read a row between the answer
+    // and the Keep (r887c/r887d pattern).
+    super::hold_index_lag(&app.store.root);
     // Card 319 round 2: Keep bins only a copy with a direct, final, current-version "saved" pair
     // to the kept one, so seed A-C as one.
     let svc = service(&app.store).unwrap();

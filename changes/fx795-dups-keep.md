@@ -1,0 +1,1 @@
+Tests: the Exact/Look-alikes Keep tests wait until Photos has finished reading and scanning before they ask for Look-alikes (a late re-read made lookalike_keep_leaves_rated_copies fail now and then with "This group changed").

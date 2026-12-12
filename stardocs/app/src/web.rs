@@ -142,13 +142,9 @@ pub fn start() {
                     // Language rule (card #238): each document keeps its own spelling language (its tag wins).
                     // The Starbase-wide choice (the key Sheets' Spelling tab writes) is only the language
                     // for NEW documents: WordCraft reads `default_language` when it makes a blank document.
-                    let (spell_on, spell_lang) = spell_prefs();
-                    // Grammar follows the same choice: on with spelling (unless switched off), same English.
-                    let grammar = crate::grammar::Grammar::new(spell_on && grammar_pref(), &spell_lang);
-                    app.session.prefs.default_language = Some(spell_lang);
-                    // Either way: Off must not stay saved in Docs' own prefs once Sheets turns it back on.
-                    app.session.prefs.check_spelling = spell_on;
-                    app.session.view.proofing = spell_on;
+                    // Card 142 slice 6b: the choice follows the account; `logic` takes the account's
+                    // once it answers (it is not read yet here).
+                    let grammar = use_spell(&mut app, starbase_design::settings_view::spell_text().as_deref());
                     // English dictionaries are downloaded, not built in (dict.rs): nothing is marked
                     // until they arrive. Fetched when spelling is first on (sync_words).
                     crate::dict::start_loading();
@@ -229,21 +225,24 @@ struct WebShell {
 /// The answer of the start-up `GET /api/words`, filled by the async load.
 type WordsInbox = Rc<RefCell<Option<Result<Vec<String>, starbase_spell::web::WordsError>>>>;
 
-/// Starbase's grammar switch: `"grammar": false` in the same `starsheets.spell` entry turns it off
-/// (the Spelling tab gets the switch in a later change); on when absent.
-fn grammar_pref() -> bool {
-    let stored = local_storage().and_then(|s| s.get_item("starsheets.spell").ok().flatten());
-    stored.and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["grammar"].as_bool()).unwrap_or(true)
+thread_local! {
+    /// The spelling choice in use on this page (on, language, grammar).
+    static SPELL: RefCell<Option<(bool, String, bool)>> = const { RefCell::new(None) };
 }
 
-/// Starbase's one spelling choice (`{"on":bool,"lang":"en-GB"|"en-US"}` under `starsheets.spell`,
-/// written by the Spelling tab in Sheets; same format as starsheets/app/src/spellprefs.rs).
-/// Unreadable or missing: on, British English.
-fn spell_prefs() -> (bool, String) {
-    let stored = local_storage().and_then(|s| s.get_item("starsheets.spell").ok().flatten());
-    let v: serde_json::Value = stored.as_deref().and_then(|t| serde_json::from_str(t).ok()).unwrap_or(serde_json::Value::Null);
-    let lang = v["lang"].as_str().and_then(starbase_spell::Language::from_code).unwrap_or(starbase_spell::Language::EnGb);
-    (v["on"].as_bool().unwrap_or(true), lang.code().to_string())
+/// Starbase's one spelling choice (`{"on", "lang", "grammar"}`, written by Sheets' Spelling tab,
+/// following the account since card 142 slice 6b; `text` = its stored words, `None` = the
+/// default: on, British English, grammar on). Puts it in use and gives the grammar checker for it.
+fn use_spell(app: &mut WordApp, text: Option<&str>) -> crate::grammar::Grammar {
+    let (on, lang, grammar) = starbase_design::settings_view::spell_parts(text);
+    SPELL.with(|s| *s.borrow_mut() = Some((on, lang.clone(), grammar)));
+    // Grammar follows the same choice: on with spelling (unless switched off), same English.
+    let g = crate::grammar::Grammar::new(on && grammar, &lang);
+    app.session.prefs.default_language = Some(lang);
+    // Either way: Off must not stay saved in Docs' own prefs once Sheets turns it back on.
+    app.session.prefs.check_spelling = on;
+    app.session.view.proofing = on;
+    g
 }
 
 fn local_storage() -> Option<web_sys::Storage> {
@@ -366,6 +365,14 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
+        // Spelling follows the account once it answers (card 142 slice 6b): another computer's
+        // choice, Reset or Undo takes effect in this open document.
+        if let Some(account) = starbase_design::settings_view::spell_read() {
+            let p = starbase_design::settings_view::spell_parts(account.as_deref());
+            if SPELL.with(|s| s.borrow().as_ref() != Some(&p)) {
+                self.grammar = use_spell(&mut self.app, account.as_deref());
+            }
+        }
         // The colour scheme follows the account: a change refreshes the shared dark flag.
         // Not before the one-time question (asked in Drive) is settled (card 142 slice 4).
         if !starbase_design::settings_ask::hold() {

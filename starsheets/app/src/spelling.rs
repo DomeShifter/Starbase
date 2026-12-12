@@ -156,14 +156,33 @@ pub fn ensure_loaded() {
 /// Turns spelling on or off and picks the language; saved at once.
 pub fn set_prefs(p: SpellPrefs) {
     with(|s| {
-        if s.prefs.lang != p.lang {
-            s.speller = None;
-            s.dict_asked = None;
-        }
-        s.prefs = p;
-        s.generation += 1;
+        s.use_prefs(p);
         p.save();
     });
+}
+
+/// Card 142 slice 6b: the account's choice once it answers (signed in, another computer's choice,
+/// Reset, Undo) replaces the one in use; `account` = `settings_view::spell_read()`. Once a frame.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn follow_account(account: Option<Option<String>>) {
+    if let Some(p) = SpellPrefs::from_account(account) {
+        with(|s| {
+            if s.prefs != p {
+                s.use_prefs(p);
+            }
+        });
+    }
+}
+
+impl State {
+    fn use_prefs(&mut self, p: SpellPrefs) {
+        if self.prefs.lang != p.lang {
+            self.speller = None;
+            self.dict_asked = None;
+        }
+        self.prefs = p;
+        self.generation += 1;
+    }
 }
 
 /// The state for the test hook (app/TESTING.md): `editing` is the text being typed in a cell.

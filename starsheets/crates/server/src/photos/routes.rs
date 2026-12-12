@@ -181,7 +181,7 @@ async fn switch(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User
     let a = app.clone();
     let f2 = folder.clone();
     let r = off(move || {
-        let svc = service(&a.store).ok_or_else(|| super::NOT_SET_UP.to_string())?;
+        let svc = service(&a.store).ok_or_else(|| super::not_set_up().to_string())?;
         if on { svc.enable(&f2, &who).map(|()| true) } else { svc.disable(&f2) }
     })
     .await
@@ -294,7 +294,7 @@ async fn list(app: &Shared, q: &HashMap<String, String>, me: Option<auth::User>)
     })
     .await
     .flatten();
-    let Some((enabled, rows, waiting)) = got else { return error(503, super::NOT_SET_UP) };
+    let Some((enabled, rows, waiting)) = got else { return error(503, super::not_set_up()) };
     // Where pictures were taken: for people who may edit, through their account (not a link).
     let places = role >= sharing::Role::Edit && named;
     let mut items: Vec<(String, Value)> = rows
@@ -459,7 +459,7 @@ async fn duplicates(app: &Shared, q: &HashMap<String, String>, me: Option<auth::
     })
     .await
     .flatten() else {
-        return error(503, super::NOT_SET_UP);
+        return error(503, super::not_set_up());
     };
     let enabled = lib.has_root || rows.iter().any(|r| lib.ids.contains_key(&r.path));
     let mut by: HashMap<String, Vec<&super::index::Row>> = HashMap::new();
@@ -650,7 +650,7 @@ async fn thumb(app: &Shared, me: Option<auth::User>, id: String, size: &str, q: 
     };
     let a = app.clone();
     let got = off(move || -> Result<Found, (u16, Value)> {
-        let svc = service(&a.store).ok_or((503, json!({"error": super::NOT_SET_UP})))?;
+        let svc = service(&a.store).ok_or((503, json!({"error": super::not_set_up()})))?;
         if !svc.covers(&path) {
             return Err((404, json!({"error": "Photos isn't turned on for this folder.", "state": "off"})));
         }
