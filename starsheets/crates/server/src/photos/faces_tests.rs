@@ -805,3 +805,351 @@ fn v7_migration_fills_hash_also_for_a_stale_pre_edit_key() {
     let h: String = c.query_row("SELECT hash FROM faces WHERE thumb = 'h2'", [], |r| r.get(0)).unwrap();
     assert_eq!(h, "h2");
 }
+
+// Card 330: more groupable faces than one grouping pass takes (faces::MAX_GROUP).
+
+/// A unit vector of `dim` values: mostly on axis `axis` (0 or 1), nudged by `k`.
+fn on_axis(axis: usize, k: usize, dim: usize) -> Vec<f32> {
+    let mut v = vec![0f32; dim];
+    v[axis] = 1.0;
+    v[2 + k % (dim - 2)] = 0.05;
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    v.iter().map(|x| x / n).collect()
+}
+
+/// Deterministic "random" unit vectors that never touch axes 0 and 1 (so they are nothing like
+/// [`on_axis`] faces), `dim` values each.
+fn noise(seed: &mut u64, dim: usize) -> Vec<f32> {
+    let mut v = vec![0f32; dim];
+    for x in v.iter_mut().skip(2) {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *x = (*seed % 2001) as f32 / 1000.0 - 1.0;
+    }
+    let n = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+    v.iter().map(|x| x / n).collect()
+}
+
+/// Adds `count` unrelated faces, ten per picture, newer than every face already there.
+fn add_strangers(lock: &std::sync::Mutex<Index>, count: usize, dim: usize) {
+    let ix = lock.lock().unwrap();
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    ix.conn().execute_batch("BEGIN").unwrap();
+    for (p, chunk) in (0..count).collect::<Vec<_>>().chunks(10).enumerate() {
+        let list: Vec<Found> = chunk.iter().map(|_| found(noise(&mut seed, dim))).collect();
+        faces::keep(&ix, &format!("stranger-{p}"), "auraface", &list).unwrap();
+    }
+    ix.conn().execute_batch("COMMIT").unwrap();
+}
+
+fn face_of(lock: &std::sync::Mutex<Index>, thumb: &str) -> faces::Face {
+    let ix = lock.lock().unwrap();
+    faces::faces(&ix, "auraface").unwrap().into_iter().find(|f| f.thumb == thumb).unwrap()
+}
+
+#[test]
+fn faces_window_old_faces_get_grouped() {
+    let lock = index();
+    {
+        let ix = lock.lock().unwrap();
+        faces::keep(&ix, "old-a", "auraface", &[found(on_axis(0, 0, 64))]).unwrap();
+        faces::keep(&ix, "old-b", "auraface", &[found(on_axis(0, 1, 64))]).unwrap();
+    }
+    add_strangers(&lock, faces::MAX_GROUP + 1, 64);
+    // 3,003 groupable faces: 3,000 are clustered at once; the two oldest get their turn in the
+    // same pass, and the two alike old faces are a group.
+    faces::regroup(&lock, "auraface").unwrap();
+    let (a, b) = (face_of(&lock, "old-a"), face_of(&lock, "old-b"));
+    assert!(a.grp.is_some() && a.grp == b.grp, "old faces past the window never grouped: {a:?} {b:?}");
+}
+
+#[test]
+fn faces_window_keeps_groups_outside_the_window() {
+    let lock = index();
+    {
+        let ix = lock.lock().unwrap();
+        faces::keep(&ix, "old-a", "auraface", &[found(on_axis(0, 0, 64))]).unwrap();
+        faces::keep(&ix, "old-b", "auraface", &[found(on_axis(0, 1, 64))]).unwrap();
+    }
+    faces::regroup(&lock, "auraface").unwrap();
+    let g = face_of(&lock, "old-a").grp;
+    assert!(g.is_some() && g == face_of(&lock, "old-b").grp, "a group to start with");
+    add_strangers(&lock, faces::MAX_GROUP, 64);
+    // This pass takes the newest 3,000 faces only: the old group is outside it and stays.
+    faces::regroup(&lock, "auraface").unwrap();
+    let (a, b) = (face_of(&lock, "old-a"), face_of(&lock, "old-b"));
+    assert_eq!((a.grp, b.grp), (g, g), "a group outside the window was dissolved");
+    // And when its turn comes, it is still the same group.
+    faces::regroup(&lock, "auraface").unwrap();
+    let (a, b) = (face_of(&lock, "old-a"), face_of(&lock, "old-b"));
+    assert_eq!((a.grp, b.grp), (g, g));
+}
+
+#[test]
+fn faces_window_named_people_untouched() {
+    let lock = index();
+    {
+        let ix = lock.lock().unwrap();
+        for k in 0..3 {
+            faces::keep(&ix, &format!("ann-{k}"), "auraface", &[found(on_axis(0, k, 64))]).unwrap();
+        }
+        faces::keep(&ix, "not-ann", "auraface", &[found(on_axis(0, 7, 64))]).unwrap();
+    }
+    faces::regroup(&lock, "auraface").unwrap();
+    let (p, not_ann) = {
+        let ix = lock.lock().unwrap();
+        let g = faces::faces(&ix, "auraface").unwrap().into_iter().find(|f| f.thumb == "ann-0").unwrap().grp.unwrap();
+        let p = faces::name(&ix, Who::Group(g), "ada", "Ann").unwrap();
+        let x = faces::faces(&ix, "auraface").unwrap().into_iter().find(|f| f.thumb == "not-ann").unwrap();
+        if x.person == Some(p) {
+            assert!(faces::remove(&ix, Who::Person(p), x.id).unwrap());
+        } else {
+            assert!(faces::answer(&ix, x.id, p, false).unwrap());
+        }
+        (p, x.id)
+    };
+    let rows = |lock: &std::sync::Mutex<Index>| -> Vec<(i64, Option<i64>, i64)> {
+        let ix = lock.lock().unwrap();
+        let mut st = ix.conn().prepare("SELECT id, person, auto FROM faces WHERE person IS NOT NULL ORDER BY id").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let nots = |lock: &std::sync::Mutex<Index>| -> Vec<(i64, i64)> {
+        let ix = lock.lock().unwrap();
+        let mut st = ix.conn().prepare("SELECT face, person FROM face_not ORDER BY face, person").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect()
+    };
+    let (before, nots_before) = (rows(&lock), nots(&lock));
+    assert_eq!(before.iter().filter(|r| r.1 == Some(p) && r.2 == 0).count(), 3, "{before:?}");
+    assert!(nots_before.contains(&(not_ann, p)), "{nots_before:?}");
+    add_strangers(&lock, faces::MAX_GROUP + 1, 64);
+    for _ in 0..3 {
+        faces::regroup(&lock, "auraface").unwrap();
+        assert_eq!(rows(&lock), before, "named faces changed");
+        assert_eq!(nots(&lock), nots_before, "not-this-person marks changed");
+    }
+    let ix = lock.lock().unwrap();
+    assert_eq!(faces::people(&ix, "ada").unwrap()[&p], "Ann");
+}
+
+#[test]
+fn faces_window_pass_time_4700() {
+    // Prod-shaped (card 330, 12 Dec: 4,647 groupable loose faces): 470 people of ten faces,
+    // 512 values each, one face per picture. Each pass stays bounded by MAX_GROUP faces.
+    let lock = index();
+    let dim = 512;
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    {
+        let ix = lock.lock().unwrap();
+        ix.conn().execute_batch("BEGIN").unwrap();
+        for person in 0..470 {
+            let centre = noise(&mut seed, dim);
+            for k in 0..10 {
+                let jitter = noise(&mut seed, dim);
+                let e: Vec<f32> = centre.iter().zip(&jitter).map(|(c, j)| c + 0.5 * j).collect();
+                faces::keep(&ix, &format!("p{person}-{k}"), "auraface", &[found(e)]).unwrap();
+            }
+        }
+        ix.conn().execute_batch("COMMIT").unwrap();
+    }
+    let mut times = Vec::new();
+    for _ in 0..2 {
+        let t = std::time::Instant::now();
+        faces::regroup(&lock, "auraface").unwrap();
+        times.push(t.elapsed());
+    }
+    eprintln!("PASS-TIME 4700 faces: {times:?}");
+    let ix = lock.lock().unwrap();
+    let all = faces::faces(&ix, "auraface").unwrap();
+    assert_eq!(all.len(), 4700);
+    assert!(all.iter().filter(|f| f.grp.is_some()).count() > 4000, "most faces grouped");
+    assert!(times.iter().all(|t| t.as_secs() < 120), "a pass took too long: {times:?}");
+}
+
+/// Every face of every picture: (id, person, auto, group).
+fn all_rows(lock: &std::sync::Mutex<Index>) -> Vec<(i64, Option<i64>, i64, Option<i64>)> {
+    let ix = lock.lock().unwrap();
+    let mut st = ix.conn().prepare("SELECT id, person, auto, grp FROM faces ORDER BY id").unwrap();
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap().map(Result::unwrap).collect()
+}
+
+/// A unit vector `cos` alike to axis 0, the rest random (never touching axis 1).
+fn toward_axis0(cos: f32, seed: &mut u64, dim: usize) -> Vec<f32> {
+    let r = noise(seed, dim);
+    let sin = (1.0 - cos * cos).sqrt();
+    let mut v: Vec<f32> = r.iter().map(|x| x * sin).collect();
+    v[0] = cos;
+    v
+}
+
+#[test]
+fn faces_stable_grouping_across_passes() {
+    // Card 330 round 2 (review on a copy of the real index): with more groupable faces than one
+    // pass takes, groups reshuffled every pass and automatic matches flipped. Here: one named
+    // person, 40 faces near the auto line for her, and 4,700 faces of 470 loosely alike people
+    // (close to the group cut, so the company a face is clustered in decides its group).
+    let lock = index();
+    let dim = 512;
+    {
+        let ix = lock.lock().unwrap();
+        for k in 0..3 {
+            faces::keep(&ix, &format!("ann-{k}"), "auraface", &[found(on_axis(0, k, dim))]).unwrap();
+        }
+    }
+    faces::regroup(&lock, "auraface").unwrap();
+    let p = {
+        let ix = lock.lock().unwrap();
+        let g = faces::faces(&ix, "auraface").unwrap().into_iter().find(|f| f.thumb == "ann-0").unwrap().grp.unwrap();
+        faces::name(&ix, Who::Group(g), "ada", "Ann").unwrap()
+    };
+    let mut seed = 0x51f1_5eed_0330_0002u64;
+    {
+        let ix = lock.lock().unwrap();
+        ix.conn().execute_batch("BEGIN").unwrap();
+        for k in 0..40 {
+            let e = toward_axis0(0.50 + 0.1 * k as f32 / 40.0, &mut seed, dim);
+            faces::keep(&ix, &format!("near-ann-{k}"), "auraface", &[found(e)]).unwrap();
+        }
+        for person in 0..470 {
+            let centre = noise(&mut seed, dim);
+            for k in 0..10 {
+                let jitter = noise(&mut seed, dim);
+                let e: Vec<f32> = centre.iter().zip(&jitter).map(|(c, j)| c + 1.6 * j).collect();
+                faces::keep(&ix, &format!("q{person}-{k}"), "auraface", &[found(e)]).unwrap();
+            }
+        }
+        ix.conn().execute_batch("COMMIT").unwrap();
+    }
+    let named = |rows: &[(i64, Option<i64>, i64, Option<i64>)]| -> Vec<(i64, Option<i64>)> {
+        rows.iter().filter(|r| r.2 == 0 && r.1.is_some()).map(|r| (r.0, r.1)).collect()
+    };
+    let mut before = all_rows(&lock);
+    let named0 = named(&before);
+    assert_eq!(named0.iter().filter(|r| r.1 == Some(p)).count(), 3);
+    let mut auto_seen: HashMap<i64, Vec<Option<i64>>> = HashMap::new();
+    let mut settled = None;
+    for pass in 1..=8 {
+        faces::regroup(&lock, "auraface").unwrap();
+        let after = all_rows(&lock);
+        assert_eq!(named(&after), named0, "named faces changed in pass {pass}");
+        // A face in a group stays in it (it may only leave for a person).
+        let moved: Vec<i64> = before.iter().zip(&after).filter(|(b, a)| b.3.is_some() && a.1.is_none() && a.3 != b.3).map(|(b, _)| b.0).collect();
+        assert!(moved.is_empty(), "pass {pass}: {} faces left or changed their group", moved.len());
+        for (b, a) in before.iter().zip(&after) {
+            let auto = |r: &(i64, Option<i64>, i64, Option<i64>)| if r.2 == 1 { r.1 } else { None };
+            if auto(a) != auto(b) {
+                auto_seen.entry(a.0).or_default().push(auto(a));
+            }
+        }
+        if after == before && pass > 1 {
+            settled = Some(pass);
+            break;
+        }
+        before = after;
+    }
+    // An automatic match changes at most once (found, or let go), never back and forth.
+    let flips = auto_seen.values().filter(|v| v.len() > 1).count();
+    assert_eq!(flips, 0, "automatic matches flipped: {auto_seen:?}");
+    assert!(settled.is_some(), "two passes in a row never gave the same grouping");
+    // And once settled, two more passes change nothing.
+    faces::regroup(&lock, "auraface").unwrap();
+    faces::regroup(&lock, "auraface").unwrap();
+    assert!(all_rows(&lock) == before, "a settled grouping changed");
+    let grouped = all_rows(&lock).iter().filter(|r| r.1.is_none() && r.3.is_some()).count();
+    eprintln!("STABLE settled at pass {settled:?}, {grouped} faces grouped");
+}
+
+/// Measures grouping passes on a COPY of a real index (counts only, never names): set
+/// `S330_DB` to the copy's path and run with `--ignored --nocapture`. Card 330 round 2.
+#[test]
+#[ignore]
+fn faces_real_run_counts() {
+    let Ok(path) = std::env::var("S330_DB") else { return };
+    let lock = std::sync::Mutex::new(Index::open(std::path::Path::new(&path)).unwrap());
+    type Row = (i64, Option<i64>, i64, Option<i64>);
+    let models: Vec<String> = {
+        let ix = lock.lock().unwrap();
+        let mut st = ix.conn().prepare("SELECT model FROM faces GROUP BY model ORDER BY count(*) DESC").unwrap();
+        st.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
+    };
+    eprintln!("RR MODELS {}", models.len());
+    let rows = |lock: &std::sync::Mutex<Index>| -> HashMap<i64, Row> {
+        let ix = lock.lock().unwrap();
+        let mut st = ix.conn().prepare("SELECT id, person, auto, grp FROM faces").unwrap();
+        st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .map(|r| {
+                let r: Row = r.unwrap();
+                (r.0, r)
+            })
+            .collect()
+    };
+    type Fixed = (Vec<(i64, i64)>, Vec<(i64, i64)>, i64);
+    let fixed = |lock: &std::sync::Mutex<Index>| -> Fixed {
+        let ix = lock.lock().unwrap();
+        let c = ix.conn();
+        let mut st = c.prepare("SELECT id, person FROM faces WHERE person IS NOT NULL AND auto = 0 ORDER BY id").unwrap();
+        let named = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        let mut st = c.prepare("SELECT face, person FROM face_not ORDER BY face, person").unwrap();
+        let nots = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+        let people: i64 = c.query_row("SELECT count(*) FROM people", [], |r| r.get(0)).unwrap_or(-1);
+        (named, nots, people)
+    };
+    let summary = |r: &HashMap<i64, Row>| -> (usize, usize, usize, usize) {
+        let unnamed: Vec<&Row> = r.values().filter(|x| x.1.is_none() && x.3.is_some()).collect();
+        let mut sizes: HashMap<i64, usize> = HashMap::new();
+        unnamed.iter().for_each(|x| *sizes.entry(x.3.unwrap()).or_default() += 1);
+        let autos = r.values().filter(|x| x.1.is_some() && x.2 == 1).count();
+        (unnamed.len(), sizes.len(), sizes.values().filter(|&&n| n == 1).count(), autos)
+    };
+    let fixed0 = fixed(&lock);
+    let mut before = rows(&lock);
+    let s = summary(&before);
+    eprintln!("RR BEFORE grouped={} groups={} one_face_groups={} auto={}", s.0, s.1, s.2, s.3);
+    let mut changes: HashMap<i64, usize> = HashMap::new();
+    for pass in 1..=6 {
+        let t = std::time::Instant::now();
+        for m in &models {
+            faces::regroup(&lock, m).unwrap();
+        }
+        let ms = t.elapsed().as_millis();
+        let after = rows(&lock);
+        let (mut moved, mut ungrouped, mut newly, mut auto_flips) = (0, 0, 0, 0);
+        for (id, a) in &after {
+            let b = &before[id];
+            match (b.3, a.3) {
+                (Some(x), Some(y)) if x != y => moved += 1,
+                (Some(_), None) if a.1.is_none() => ungrouped += 1,
+                (None, Some(_)) => newly += 1,
+                _ => {}
+            }
+            let auto_of = |x: &Row| if x.2 == 1 { x.1 } else { None };
+            if auto_of(a) != auto_of(b) {
+                auto_flips += 1;
+                *changes.entry(*id).or_default() += 1;
+            }
+        }
+        let s = summary(&after);
+        let people_changed = {
+            let per = |r: &HashMap<i64, Row>| -> HashMap<i64, usize> {
+                let mut m = HashMap::new();
+                r.values().filter_map(|x| x.1).for_each(|p| *m.entry(p).or_default() += 1);
+                m
+            };
+            let (pb, pa) = (per(&before), per(&after));
+            pb.keys().chain(pa.keys()).collect::<HashSet<_>>().into_iter().filter(|p| pb.get(p) != pa.get(p)).count()
+        };
+        eprintln!(
+            "RR PASS {pass} ms={ms} grouped={} groups={} one_face_groups={} auto={} moved={moved} lost_group={ungrouped} newly_grouped={newly} auto_flips={auto_flips} people_count_changed={people_changed}",
+            s.0, s.1, s.2, s.3
+        );
+        assert!(fixed(&lock) == fixed0, "named faces, not-marks or people changed");
+        before = after;
+    }
+    eprintln!(
+        "RR AUTO faces changed once={} twice_or_more={}",
+        changes.values().filter(|&&n| n == 1).count(),
+        changes.values().filter(|&&n| n >= 2).count()
+    );
+    eprintln!("RR FIXED-DATA unchanged named={} nots={} people={}", fixed0.0.len(), fixed0.1.len(), fixed0.2);
+}

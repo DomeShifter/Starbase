@@ -177,8 +177,10 @@ pub fn overlap(a: [f32; 4], b: [f32; 4]) -> f32 {
 /// Boxes at least this alike ([`overlap`]) are the same face when a picture is looked at again.
 pub const SAME_BOX: f32 = 0.5;
 
-/// The most unnamed faces grouped in one pass (average linkage needs n² memory: 3,000 faces
-/// is 36 MB). The newest faces go first; the rest wait for a later pass.
+/// The most faces clustered at once (average linkage needs n² memory: 3,000 faces is 36 MB).
+/// With more, [`group_labels`] clusters the newest first and the older ones in turns of this
+/// many, after each older face had the chance to join a group already made (card 330: only the
+/// newest 3,000 were ever grouped).
 pub const MAX_GROUP: usize = 3000;
 /// The most faces of one person compared with a new face.
 const PROTOTYPES: usize = 64;
@@ -1205,16 +1207,7 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
         .collect();
     let not = |i: usize| &nots[i];
     let mut best: Vec<Option<(i64, f32)>> = (0..n).map(|i| best_person(&s.loose[i].1, &s.people, not(i))).collect();
-    let rest: Vec<usize> = (0..n).filter(|&i| s.loose[i].2).take(MAX_GROUP).collect();
-    let embs: Vec<Vec<f32>> = rest.iter().map(|&i| s.loose[i].1.clone()).collect();
-    let pics: Vec<Option<&str>> = rest.iter().map(|&i| pic(i)).collect();
-    let labels = average_linkage_apart(&embs, &pics, t.group_cut);
-    let mut label_of: Vec<Option<usize>> = vec![None; n];
-    let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
-    for (k, &i) in rest.iter().enumerate() {
-        label_of[i] = Some(labels[k]);
-        members.entry(labels[k]).or_default().push(i);
-    }
+    let (label_of, members) = group_labels(s, t.group_cut);
     // How like person `p` face `i` is (its best face of `p`; nothing when taken away from `p`).
     let like = |i: usize, p: i64| -> f32 {
         match s.people.get(&p) {
@@ -1257,7 +1250,7 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
     }
     // Groups of what is left, named by their smallest face id; groups of one stay loose.
     let mut left: HashMap<usize, Vec<i64>> = HashMap::new();
-    for &i in &rest {
+    for i in 0..n {
         if let (None, Some(l)) = (joins[i], label_of[i]) {
             left.entry(l).or_default().push(s.loose[i].0);
         }
@@ -1305,6 +1298,91 @@ pub fn plan_with(s: &Snapshot, t: Thresholds, tuning: Tuning) -> Plan {
             }
         })
         .collect()
+}
+
+/// Every groupable face's group label, and each label's faces (card 330). The newest
+/// [`MAX_GROUP`] are clustered at once (as before); then, a turn at a time, each older face joins
+/// the group made so far that it is most like on average ([`attach`]), and the older faces left
+/// are clustered, [`MAX_GROUP`] at a time. A pure function of the faces, with no state kept
+/// between passes: the same faces always give the same groups, so a pass with nothing new
+/// changes nothing (round 1 kept a turn between passes, and groups reshuffled every pass).
+fn group_labels(s: &Snapshot, cut: f32) -> (Vec<Option<usize>>, HashMap<usize, Vec<usize>>) {
+    let n = s.loose.len();
+    let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
+    let mut label_of: Vec<Option<usize>> = vec![None; n];
+    let mut members: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut pending: Vec<usize> = (0..n).filter(|&i| s.loose[i].2).collect();
+    let mut base = 0;
+    while !pending.is_empty() {
+        if base > 0 {
+            let groups: HashMap<usize, Vec<usize>> = members.iter().filter(|(_, m)| m.len() >= 2).map(|(l, m)| (*l, m.clone())).collect();
+            for (i, l) in attach(s, &pending, &groups, cut) {
+                label_of[i] = Some(l);
+                members.entry(l).or_default().push(i);
+            }
+            pending.retain(|&i| label_of[i].is_none());
+        }
+        let win: Vec<usize> = pending.drain(..pending.len().min(MAX_GROUP)).collect();
+        let embs: Vec<Vec<f32>> = win.iter().map(|&i| s.loose[i].1.clone()).collect();
+        let pics: Vec<Option<&str>> = win.iter().map(|&i| pic(i)).collect();
+        let labels = average_linkage_apart(&embs, &pics, cut);
+        for (k, &i) in win.iter().enumerate() {
+            label_of[i] = Some(base + labels[k]);
+            members.entry(base + labels[k]).or_default().push(i);
+        }
+        base += labels.iter().max().map_or(0, |m| m + 1);
+    }
+    (label_of, members)
+}
+
+/// Faces without a group (`faces`, indices into `s.loose`) that join a group already made
+/// (`groups`: label → its faces): the one most alike on average (the rule average linkage uses),
+/// when within `cut` and no picture has a face in both. Each group is taken as it was before
+/// this turn, so a face's turn doesn't change what the next face is compared with.
+fn attach(s: &Snapshot, faces: &[usize], groups: &HashMap<usize, Vec<usize>>, cut: f32) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    if groups.is_empty() || faces.is_empty() {
+        return out;
+    }
+    let unit = |i: usize| -> Vec<f32> {
+        let e = &s.loose[i].1;
+        let n = e.iter().map(|x| x * x).sum::<f32>().sqrt();
+        e.iter().map(|x| if n > 0.0 { x / n } else { 0.0 }).collect()
+    };
+    let pic = |i: usize| s.pic.get(&s.loose[i].0).map(String::as_str);
+    // Sum of unit vectors: the mean cosine of a face and a set is face · sum / |set|.
+    let mut gs: Vec<(usize, Vec<f32>, f32, HashSet<&str>)> = groups
+        .iter()
+        .map(|(l, m)| {
+            let mut sum = vec![0f32; s.loose[m[0]].1.len()];
+            for &j in m {
+                sum.iter_mut().zip(unit(j)).for_each(|(a, b)| *a += b);
+            }
+            (*l, sum, m.len() as f32, m.iter().filter_map(|&j| pic(j)).collect())
+        })
+        .collect();
+    gs.sort_by_key(|g| g.0);
+    for &i in faces {
+        let u = unit(i);
+        let pc = pic(i);
+        let mut found: Option<(usize, f32)> = None;
+        for (k, (_, sum, cnt, pics)) in gs.iter().enumerate() {
+            if pc.is_some_and(|p| pics.contains(p)) {
+                continue;
+            }
+            let sim = u.iter().zip(sum).map(|(a, b)| a * b).sum::<f32>() / cnt;
+            if found.is_none_or(|(_, b)| sim > b) {
+                found = Some((k, sim));
+            }
+        }
+        if let Some((k, _)) = found.filter(|(_, sim)| 1.0 - sim <= cut) {
+            if let Some(p) = pc {
+                gs[k].3.insert(p);
+            }
+            out.push((i, gs[k].0));
+        }
+    }
+    out
 }
 
 /// (b) "Same person?" between two unnamed entries of a plan (groups of two or more, and one-face

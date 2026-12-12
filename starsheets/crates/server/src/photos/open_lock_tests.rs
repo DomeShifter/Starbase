@@ -4,7 +4,7 @@
 //! the route and the code that held the lock.
 
 use super::http::get;
-use super::preview_lock_tests::{hold_lock, server};
+use super::preview_lock_tests::{HOLD_SECS, hold_lock, server};
 use super::*;
 use crate::{Shared, auth};
 
@@ -18,16 +18,16 @@ async fn photos_open_routes_answer_while_the_store_lock_is_held() {
         let g = get(&app, url, Some("ann"), &[]).await;
         assert_eq!(g.status, 200, "{url} answers first: {}", g.json);
     }
-    let holder = hold_lock(&app, 2);
+    let holder = hold_lock(&app, HOLD_SECS);
     for url in OPEN {
         let t = Instant::now();
         let g = get(&app, url, Some("ann"), &[]).await;
         let ms = t.elapsed().as_millis();
         eprintln!("card312-s2b {url}: {ms} ms while the store lock is held");
+        assert!(holder.still_held(), "{url} waited {ms} ms behind the store lock (answered only once it was let go)");
         assert_eq!(g.status, 200, "{url}: {}", g.json);
-        assert!(ms < 100, "{url} waited {ms} ms behind the store lock");
     }
-    holder.join().unwrap();
+    holder.release();
 }
 
 /// `method url` through the router, signed in with `token` (one sign-in each, made up front:

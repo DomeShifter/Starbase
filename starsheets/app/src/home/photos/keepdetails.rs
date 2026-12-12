@@ -63,7 +63,6 @@ pub struct Preview {
     /// (field, from folder, replaced, count)
     pub added: Vec<(String, String, bool, usize)>,
     pub say: String,
-    pub place_withheld: usize,
     pub etag: String,
     pub writable: bool,
     pub reason: Option<String>,
@@ -109,7 +108,6 @@ impl Preview {
                 })
                 .collect(),
             say: v["say"].as_str().unwrap_or("").into(),
-            place_withheld: v["place_withheld"].as_u64().unwrap_or(0) as usize,
             etag: v["etag"].as_str().unwrap_or("").into(),
             writable: v["writable"].as_bool().unwrap_or(false),
             reason: v["reason"].as_str().map(str::to_string),
@@ -270,13 +268,6 @@ pub fn summary(p: &Preview) -> Vec<String> {
             lines.push(format!("\u{25cf} {name} differs: keeping {} ({from}).", k.text));
         }
     }
-    if p.place_withheld > 0 {
-        lines.push(format!(
-            "Place not added: this folder is shared with {} {}.",
-            p.place_withheld,
-            if p.place_withheld == 1 { "person" } else { "people" }
-        ));
-    }
     if lines.is_empty() {
         lines.push(coverage(p).unwrap_or_else(|| SAME_TEXT.into()));
     }
@@ -416,7 +407,7 @@ mod tests {
             "added": [{"field": "place", "from": "james/Edits Small", "replaced": false, "count": 1},
                       {"field": "caption", "from": "james/Edits Small", "replaced": false, "count": 1},
                       {"field": "labels", "from": "james/Edits Small", "replaced": false, "count": 2}],
-            "say": "Added place, caption and 2 labels", "place_withheld": 0, "etag": "t1", "writable": true
+            "say": "Added place, caption and 2 labels", "etag": "t1", "writable": true
         }))
     }
 

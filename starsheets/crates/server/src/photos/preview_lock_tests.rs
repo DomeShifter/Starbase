@@ -51,35 +51,62 @@ async fn made(app: &Shared, id: &str) -> String {
     }
 }
 
-/// Holds `app`'s store lock for `secs` on a thread of its own (as a long walk or save would);
-/// returns once it is held.
-pub(super) fn hold_lock(app: &Shared, secs: u64) -> std::thread::JoinHandle<()> {
+/// The store lock held on a thread of its own (as a long walk or save would), until
+/// [`Held::release`] or `secs` pass.
+pub(super) struct Held {
+    thread: std::thread::JoinHandle<()>,
+    release: std::sync::mpsc::Sender<()>,
+}
+
+impl Held {
+    /// The lock is still held. A route that answers while this is true did not wait for the
+    /// lock: one that waited could only answer once the holder let go (card 185: a fixed
+    /// "under 100 ms" bound failed 10 of 20 runs on main when ten test runs shared the box,
+    /// because a route doing its own work took 115-180 ms, never because it waited).
+    pub(super) fn still_held(&self) -> bool {
+        !self.thread.is_finished()
+    }
+
+    pub(super) fn release(self) {
+        let _ = self.release.send(());
+        self.thread.join().unwrap();
+    }
+}
+
+/// Holds `app`'s store lock for at most `secs` (released early by [`Held::release`]); returns
+/// once it is held.
+pub(super) fn hold_lock(app: &Shared, secs: u64) -> Held {
     let lock = app.lock;
     let (tx, rx) = std::sync::mpsc::channel();
-    let h = std::thread::spawn(move || {
+    let (release, until) = std::sync::mpsc::channel::<()>();
+    let thread = std::thread::spawn(move || {
         let _g = lock.lock().unwrap_or_else(|e| e.into_inner());
         tx.send(()).unwrap();
-        std::thread::sleep(Duration::from_secs(secs));
+        let _ = until.recv_timeout(Duration::from_secs(secs));
     });
     rx.recv().unwrap();
-    h
+    Held { thread, release }
 }
+
+/// How long the lock tests hold the store lock at most: far longer than any route takes on a
+/// loaded box, so a route that waits for the lock is caught by [`Held::still_held`].
+pub(super) const HOLD_SECS: u64 = 30;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn previews_answer_while_the_store_lock_is_held() {
     let (app, ids) = server("s3-lock").await;
     let (pic, tile) = (made(&app, &ids["ann/Trip/a.jpg"]).await, format!("/api/files/{}/thumb", ids["ann/Docs/t.csv"]));
     assert_eq!(get(&app, &tile, Some("ann"), &[]).await.status, 200, "the tile is drawn once first");
-    let holder = hold_lock(&app, 2);
+    let holder = hold_lock(&app, HOLD_SECS);
     for url in [&pic, &tile] {
         let t = Instant::now();
         let g = get(&app, url, Some("ann"), &[]).await;
         let ms = t.elapsed().as_millis();
         eprintln!("card312-s3 preview {url}: {ms} ms while the store lock is held");
+        assert!(holder.still_held(), "{url} waited {ms} ms behind the store lock (answered only once it was let go)");
         assert_eq!(g.status, 200, "{url}: {}", g.json);
-        assert!(ms < 100, "{url} waited {ms} ms behind the store lock");
     }
-    holder.join().unwrap();
+    holder.release();
 }
 
 #[tokio::test(flavor = "multi_thread")]

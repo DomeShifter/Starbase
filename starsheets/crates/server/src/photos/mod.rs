@@ -58,6 +58,8 @@ pub mod info;
 pub mod jxl;
 pub mod keep_merge;
 pub mod library;
+#[cfg(test)]
+mod lock_guard_tests;
 pub mod locked;
 pub mod lookalike;
 pub mod lookalike_ai;
@@ -718,6 +720,9 @@ impl Photos {
         &self.cache
     }
 
+    /// Runs `f` with the index lock held. `f` must not call a method that takes the lock itself
+    /// (pass it the `&Index` instead): see [`Photos::db`].
+    #[track_caller]
     fn with_db<T>(&self, f: impl FnOnce(&Index) -> T) -> T {
         f(&self.db())
     }
@@ -730,8 +735,28 @@ impl Photos {
         self.stop.load(Ordering::Relaxed)
     }
 
-    fn db(&self) -> std::sync::MutexGuard<'_, Index> {
-        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    /// The index, locked. Taking it again on a thread that already holds it would hang that
+    /// thread for good with every other lock it holds (the 2026-12-04 outage: the store lock),
+    /// so that panics instead, naming both places (card 331 B6). The panic unwinds and frees the
+    /// locks (they are all read poison-tolerant), so one request fails instead of the server
+    /// freezing; release builds write the same message to the log first.
+    #[track_caller]
+    fn db(&self) -> DbGuard<'_> {
+        let key = &self.db as *const Mutex<Index> as usize;
+        let here = std::panic::Location::caller();
+        if let Some(held) = lock_guard::holder(key) {
+            let msg = format!(
+                "Photos index lock taken again by {here} on a thread that already holds it (taken at {held}): \
+                 this would hang the server; pass the &Index down instead of locking again"
+            );
+            if !cfg!(debug_assertions) {
+                eprintln!("Photos: BUG: {msg}");
+            }
+            panic!("{msg}");
+        }
+        let g = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        lock_guard::taken(key, here);
+        DbGuard { g, key }
     }
 
     /// Stops the threads and closes the file watcher (its inotify instance).
@@ -1982,6 +2007,60 @@ impl Photos {
             }
             std::thread::sleep(Duration::from_millis(40));
         }
+    }
+}
+
+/// The index lock as [`Photos::db`] hands it out: it records on this thread where it was taken
+/// until it is dropped, so a second take on the same thread is caught (card 331 B6).
+pub(crate) struct DbGuard<'a> {
+    g: std::sync::MutexGuard<'a, Index>,
+    key: usize,
+}
+
+impl std::ops::Deref for DbGuard<'_> {
+    type Target = Index;
+    fn deref(&self) -> &Index {
+        &self.g
+    }
+}
+
+impl std::ops::DerefMut for DbGuard<'_> {
+    fn deref_mut(&mut self) -> &mut Index {
+        &mut self.g
+    }
+}
+
+impl Drop for DbGuard<'_> {
+    fn drop(&mut self) {
+        lock_guard::released(self.key);
+    }
+}
+
+/// Which index locks this thread holds, and where each was taken.
+mod lock_guard {
+    use std::cell::RefCell;
+    use std::panic::Location;
+
+    thread_local! {
+        static HELD: RefCell<Vec<(usize, &'static Location<'static>)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn holder(key: usize) -> Option<&'static Location<'static>> {
+        HELD.with(|h| h.borrow().iter().find(|(k, _)| *k == key).map(|(_, at)| *at))
+    }
+
+    pub(super) fn taken(key: usize, at: &'static Location<'static>) {
+        HELD.with(|h| h.borrow_mut().push((key, at)));
+    }
+
+    pub(super) fn released(key: usize) {
+        // try_with: a guard dropped while the thread itself is ending has nothing left to clear.
+        let _ = HELD.try_with(|h| {
+            let mut h = h.borrow_mut();
+            if let Some(i) = h.iter().rposition(|(k, _)| *k == key) {
+                h.remove(i);
+            }
+        });
     }
 }
 
