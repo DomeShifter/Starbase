@@ -32,7 +32,7 @@ pub fn note(store: &Store, file: &str, who: &str, kind: &str, detail: &str) {
     note_with(store, file, who, kind, detail, &Store::write_file);
 }
 
-/// How a log is written.
+/// How a log is written (the real one is `Store::write_file`).
 pub(crate) type Writer = dyn Fn(&Store, &Path, &[u8]) -> io::Result<()>;
 
 /// [`note`] with the writer given (a test makes it fail).
@@ -57,7 +57,9 @@ pub(crate) fn note_with(store: &Store, file: &str, who: &str, kind: &str, detail
     let text: String = all.iter().map(|e| format!("{e}\n")).collect();
     // Whole-file replace through the temp-file-and-rename helper: a crash leaves the old log or
     // the new one, never a cut one. A failure is logged, and the old log stays (card 331 B14).
-    let _ = (&write, fs::write(&p, text));
+    if let Err(e) = write(store, &p, text.as_bytes()) {
+        eprintln!("Could not save the activity log {}: {e}", p.display());
+    }
 }
 
 /// [`note`] for many files at once (a batch job's chunk, card 189): the same entry each file
