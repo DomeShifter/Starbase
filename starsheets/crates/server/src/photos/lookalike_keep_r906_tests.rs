@@ -129,7 +129,8 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
             ("ada/N/a2.jpg", "ada/N/m2.jpg", "moment"),
             ("ada/N/a2.jpg", "ada/N/b2.jpg", "saved"),
             ("ada/P/m3.jpg", "ada/P/a3.jpg", "moment"),
-            ("ada/P/a3.jpg", "ada/P/b3.jpg", "saved"),
+            ("ada/P/m3.jpg", "ada/P/b3.jpg", "colours"),
+            ("ada/P/m3.jpg", "ada/P/c3.jpg", "colours"),
             ("ada/P/b3.jpg", "ada/P/c3.jpg", "saved"),
         ],
     );
@@ -156,19 +157,21 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
     assert_eq!((r.status, binned(&r.json)), (200, vec![b2.to_string()]), "{}", r.json);
     assert_eq!(details_now(&app, "ada/N/a2.jpg"), [true, false, false], "a2 gets b2's date, never m2's camera");
     assert_eq!(details_now(&app, "ada/N/m2.jpg"), [false, false, true], "the moment photo m2 receives nothing");
-    // (3) Round 3 M4, a group with a moment photo under the page's default ticks: m3 is taken a
-    // moment apart from a3; b3 and c3 are re-saves (c3 the lesser, with a date b3 lacks). c3 is
-    // binned by default, its date arrives on b3, Keep moves exactly that; m3's camera never moves.
+    // (3) Round 3 M4, a group with a moment photo under the page's default ticks: a3 is taken a
+    // moment apart from m3 (the group's best, which b3 and c3 are colour changes of); b3 and c3
+    // are re-saves (c3 the lesser, with a date b3 lacks). c3 is binned by default, its date
+    // arrives on b3, Keep moves exactly that; the moment photo a3's camera never moves.
     give_date(&app, "ada/P/c3.jpg", DATE);
-    set_side(&app, "ada/P/m3.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
-    meta(&app, "ada/P/m3.jpg", None, None, Some("Canon"));
+    set_side(&app, "ada/P/a3.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
+    meta(&app, "ada/P/a3.jpg", None, None, Some("Canon"));
     let (p, status, r) = keep_matches_arriving(&app, "ada", "c3.jpg").await;
     assert!(p.contains_key("m3.jpg") && p.contains_key("a3.jpg"), "one group: {p:?}");
+    assert_eq!(p["a3.jpg"]["v3"]["moment"], json!(true), "{p:?}");
     let c3 = ids["ada/P/c3.jpg"].clone();
     assert_eq!(p["b3.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": c3}]), "{p:?}");
     assert_eq!((status, binned(&r)), (200, vec![c3]), "{r}");
-    assert_eq!(details_now(&app, "ada/P/b3.jpg"), [true, false, false], "b3 gets c3's date, never m3's camera");
-    assert_eq!(details_now(&app, "ada/P/a3.jpg"), [false, false, false]);
+    assert_eq!(details_now(&app, "ada/P/b3.jpg"), [true, false, false], "b3 gets c3's date, never a3's camera");
+    assert_eq!(details_now(&app, "ada/P/m3.jpg"), [false, false, false], "m3 gets nothing from a3");
 }
 
 /// Round 3 M3: a's folder is on read-only storage, so a can't receive (Keep could not write its
