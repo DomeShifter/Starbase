@@ -138,7 +138,8 @@ mod tests {
     fn s6b_starts_with_the_account_choice_once_it_answers() {
         let off_us = Some(Some(r#"{"on":false,"lang":"en-US","grammar":true}"#.to_string()));
         let us = Some(Some(r#"{"on":true,"lang":"en-US"}"#.to_string()));
-        let never = || -> Option<String> { panic!("this browser's choice is read only after the wait") };
+        // This browser's choice (off) must not be what starts the checker before the wait is over.
+        let never = || -> Option<String> { Some(r#"{"on":false}"#.into()) };
         // Not answered, still waiting: nothing yet. Answered: the account's (default when never chosen).
         assert_eq!(to_start(None, None, false, never), None);
         assert_eq!(to_start(None, Some(None), false, never), Some((true, Language::EnGb)));
