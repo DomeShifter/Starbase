@@ -437,6 +437,8 @@ fn snapshot(ctx: &egui::Context, p: &Parts) -> Value {
         "bar": ctx.data(|m| m.get_temp::<(&'static str, &'static str)>(egui::Id::unique("starbase_bar_state"))).map(|(k, w)| json!({"save": k, "word": w})),
         "mention": crate::notes::mentions::test_state(),
         "spell": crate::spelling::test_state(p.app.editor.as_ref().map(|e| e.text.as_str())),
+        // The formats this spreadsheet uses (card 142 slice 7a).
+        "formats": { let (date, time, _) = crate::settings::default_codes(); let l = starsheets_sync::InputLocale::current(); json!({"date": date, "time": time, "dayFirst": l.day_first, "decimal": l.decimal}) },
         "datePicker": crate::datepicker::test_state(ctx),
         // The Paste standard (crate starbase-clipboard).
         "pastePromptShown": starbase_clipboard::prompt_shown(),
