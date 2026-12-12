@@ -407,6 +407,7 @@ async fn zip_by_post_takes_thousands_of_ids_with_the_same_permissions() {
     let (app, boss, ann, _vic, id, sheet) = setup().await;
     let g = send(&app, "POST", "/api/files?name=a.txt&as_is=1&folder=boss", &boss, None, b"top".to_vec()).await;
     let top = g.json["id"].as_str().unwrap().to_string();
+    assert!(send(&app, "POST", "/api/folders?path=boss&name=Pics", &boss, None, vec![]).await.status < 300);
     let count = |bytes: &[u8]| zip::ZipArchive::new(std::io::Cursor::new(bytes.to_vec())).unwrap().len();
     let form = |ids: &[String], folders: &str| {
         let mut f = form_urlencoded::Serializer::new(String::new());
