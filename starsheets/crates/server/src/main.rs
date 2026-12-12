@@ -77,6 +77,8 @@ mod sharing;
 mod spaces;
 mod store;
 mod summary;
+#[cfg(test)]
+mod testapp;
 mod thumbs;
 mod twostep;
 #[cfg(test)]
@@ -4089,21 +4091,7 @@ mod tests {
 
     /// pub(crate) for place_tests.rs (card 310: the sign-in-off route).
     pub(crate) fn app(auth: bool) -> Shared {
-        let dir = std::env::temp_dir().join(format!("starsheets-main-{}", store::random_hex(6)));
-        std::fs::create_dir_all(&dir).unwrap();
-        let store = Store { root: dir.clone(), keep: 3, spaces: auth };
-        std::fs::create_dir_all(store.meta()).unwrap();
-        Arc::new(App {
-            store,
-            base: dir,
-            lock: &store::LOCK,
-            location: "here".into(),
-            auth,
-            site: None,
-            rooms: live::Rooms::default(),
-            imports: Default::default(),
-            oidc: None,
-        })
+        crate::testapp::TestApp::new().named("main").auth(auth).build()
     }
 
     /// A made-up address per call site, so the try limits of one test don't touch another's.
