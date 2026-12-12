@@ -652,4 +652,18 @@ mod tests {
         starsheets_sync::InputLocale { decimal: Some('.'), group: Some(','), ..Default::default() }.apply();
         set_input_locale(false, None, None, None, None);
     }
+
+    /// Card 142: every number style in Settings can be typed into ("1'234.56" overflowed the
+    /// stack on any number with a decimal point and crashed Sheets).
+    #[test]
+    fn every_number_style_reads_typed_numbers() {
+        for &(label, decimal, group) in super::SEPARATORS {
+            starsheets_sync::InputLocale { decimal: Some(decimal), group: Some(group), ..Default::default() }.apply();
+            let typed = format!("1234{decimal}5");
+            assert_eq!(parse_input(&typed, DateSystem::default()).value.as_f64(), Some(1234.5), "{label}: {typed}");
+            assert_eq!(parse_input("42", DateSystem::default()).value.as_f64(), Some(42.0), "{label}");
+            assert_eq!(parse_input(label, DateSystem::default()).value.as_f64(), Some(1234.56), "{label}");
+        }
+        starsheets_sync::InputLocale { decimal: Some('.'), group: Some(','), ..Default::default() }.apply();
+    }
 }
