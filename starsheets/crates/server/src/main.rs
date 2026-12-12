@@ -372,7 +372,11 @@ fn rewalk_in_background(app: Shared) {
             let (files, folders, complete) = app.store.walk_checked();
             let _g = app.lock.lock().unwrap_or_else(|e| e.into_inner());
             match app.store.rewalk_merge(&files, &folders, complete) {
-                Ok(true) => listcache::changed(),
+                Ok(true) => {
+                    listcache::changed();
+                    // Files added, moved or gone by hand: the kept Look-alikes answers too.
+                    photos::lookalike_cache::changed(&app.store.root);
+                }
                 Ok(false) => {}
                 Err(e) => eprintln!("background walk: {e}"),
             }
@@ -3175,7 +3179,14 @@ async fn handle_paths(State(app): State<Shared>, req: Request) -> Response<Body>
     }
     let parts: Vec<String> = req.uri().path().split('/').filter(|x| !x.is_empty()).map(str::to_string).collect();
     let touches = parts.first().is_some_and(|a| a == "api") && listcache::may_change(req.method().as_str(), &parts[1..]);
+    // Card 312 P2: any finished API write (stars, albums, Keep, marks, moves...) dates the kept
+    // Look-alikes answers of this server folder; a GET never does.
+    let writes = parts.first().is_some_and(|a| a == "api") && !matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    let root = writes.then(|| app.store.root.clone());
     let out = handle_inner(State(app), req).await;
+    if let Some(root) = root {
+        photos::lookalike_cache::changed(&root);
+    }
     if touches {
         if listcache::keeps_visibility(&parts[1..]) {
             listcache::changed_not_visibility();
