@@ -278,6 +278,8 @@ impl Home {
             self.reload_access(ctx);
             if let Some(f) = self.photos.folder.clone().filter(|_| self.photos.on) {
                 self.photos.relist_until = now + photos::PASTE_RELIST_FOR;
+                // The job is done on the server: the months are asked again in full (see `Months::gone`).
+                self.photos.months.fresh = true;
                 self.photos.list(ctx, &self.store, &f);
             }
         }
