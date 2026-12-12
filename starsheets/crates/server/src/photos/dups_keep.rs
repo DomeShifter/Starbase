@@ -111,14 +111,37 @@ pub fn rank_group(v: &mut [&Row], me: &str) -> Vec<String> {
     (0..v.len()).map(|i| if i == 0 { exact_reason(&ranks[0], ranks.get(1)) } else { "Same file".into() }).collect()
 }
 
-fn mark(key: &str) -> String {
-    format!("x:{key}")
+/// Which Keep-all a mark belongs to: Exact copies (`x:<group key>`) or Look-alikes (card 319
+/// S5c, rule 10: `r:<group key>`). Both live in the "Not duplicates" store, one row per file id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // tests-first commit only: the Look-alikes route comes in the next commit
+pub enum KeptBy {
+    Exact,
+    Lookalike,
+}
+
+impl KeptBy {
+    fn prefix(self) -> &'static str {
+        match self {
+            KeptBy::Exact => "x:",
+            KeptBy::Lookalike => "r:",
+        }
+    }
+
+    fn mark(self, key: &str) -> String {
+        format!("{}{key}", self.prefix())
+    }
 }
 
 /// The groups `user` kept on purpose: group key -> the file ids marked.
 pub fn kept_all(ix: &Index, user: &str) -> rusqlite::Result<HashMap<String, HashSet<String>>> {
-    let mut s = ix.conn().prepare("SELECT a, b FROM lookalike_dismissed WHERE user = ?1 AND a LIKE 'x:%'")?;
-    let rows = s.query_map([user], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    kept_by(ix, user, KeptBy::Exact)
+}
+
+/// [`kept_all`] for one kind of group.
+pub fn kept_by(ix: &Index, user: &str, by: KeptBy) -> rusqlite::Result<HashMap<String, HashSet<String>>> {
+    let mut s = ix.conn().prepare("SELECT a, b FROM lookalike_dismissed WHERE user = ?1 AND substr(a, 1, 2) = ?2")?;
+    let rows = s.query_map(params![user, by.prefix()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
     let mut out: HashMap<String, HashSet<String>> = HashMap::new();
     for r in rows {
         let (a, b) = r?;
@@ -129,30 +152,45 @@ pub fn kept_all(ix: &Index, user: &str) -> rusqlite::Result<HashMap<String, Hash
 
 /// Marks (or, `on` false, unmarks) group `key` with these file ids as kept on purpose.
 pub fn keep_all(ix: &Index, user: &str, key: &str, ids: &[String], on: bool) -> rusqlite::Result<usize> {
+    write_kept(ix, user, KeptBy::Exact, key, ids, on)
+}
+
+/// THE one writer of Keep-all marks (both kinds; card 332 moves them to their own file here).
+/// `on`: adds a row per file id (refused with [`TOO_MANY`] past [`MAX_KEPT_ROWS`] rows of either
+/// kind for this person); off: removes every row of the group. Only `user`'s rows are touched.
+pub fn write_kept(ix: &Index, user: &str, by: KeptBy, key: &str, ids: &[String], on: bool) -> rusqlite::Result<usize> {
     if !on {
-        return ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, mark(key)]);
+        return ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, by.mark(key)]);
     }
-    let marked: i64 = ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed WHERE user = ?1 AND a LIKE 'x:%'", [user], |r| r.get(0))?;
+    let marked: i64 =
+        ix.conn().query_row("SELECT COUNT(*) FROM lookalike_dismissed WHERE user = ?1 AND (a LIKE 'x:%' OR a LIKE 'r:%')", [user], |r| r.get(0))?;
     if marked as usize + ids.len() > MAX_KEPT_ROWS {
         return Err(rusqlite::Error::InvalidParameterName(TOO_MANY.into()));
     }
+    let tx = ix.conn().unchecked_transaction()?;
     let mut n = 0;
     for id in ids {
-        n += ix.conn().execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES (?1, ?2, ?3)", params![user, mark(key), id])?;
+        n += tx.execute("INSERT OR IGNORE INTO lookalike_dismissed(user, a, b) VALUES (?1, ?2, ?3)", params![user, by.mark(key), id])?;
     }
+    tx.commit()?;
     Ok(n)
 }
 
-/// At most this many Keep-all rows (one per copy) per person.
+/// At most this many Keep-all rows (one per copy, Exact and Look-alikes together) per person.
 pub const MAX_KEPT_ROWS: usize = 20_000;
-const TOO_MANY: &str = "Too many groups are kept on purpose already. Show some again first.";
+pub const TOO_MANY: &str = "Too many groups are kept on purpose already. Show some again first.";
 
 /// Drops `user`'s Keep-all rows whose group key no longer matches any picture in the index.
 pub fn sweep(ix: &Index, user: &str, have: &HashSet<&str>) -> rusqlite::Result<usize> {
-    let kept = kept_all(ix, user)?;
+    sweep_by(ix, user, KeptBy::Exact, have)
+}
+
+/// [`sweep`] for one kind of group.
+pub fn sweep_by(ix: &Index, user: &str, by: KeptBy, have: &HashSet<&str>) -> rusqlite::Result<usize> {
+    let kept = kept_by(ix, user, by)?;
     let mut n = 0;
     for key in kept.keys().filter(|k| !have.contains(k.as_str())) {
-        n += ix.conn().execute("DELETE FROM lookalike_dismissed WHERE user = ?1 AND a = ?2", params![user, mark(key)])?;
+        n += write_kept(ix, user, by, key, &[], false)?;
     }
     Ok(n)
 }
