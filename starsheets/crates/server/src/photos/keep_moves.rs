@@ -20,12 +20,15 @@ use serde_json::{Value, json};
 use super::super::edits::{Look, look};
 use super::super::lookalike_keep::GroupSnap;
 use super::super::service;
+use super::Details;
 use super::sidecar::{MAX_LABEL, MAX_LABELS};
 use super::{Added, Done, Dup, Field, Plan, TEXTS, copy_of, has, keep_bytes, take, text, unbin_one, undo_bytes, write};
 use crate::{App, auth, send_json, sharing, store};
+use starbase_design::lookalike_arrive as arrive;
 
 pub const MOVE_FAIL: &str = "Couldn't add the details to the kept copy. Nothing was binned.";
-pub const PLACE_SHARED: &str = "its place would be shown to the people the kept copy is shared with, so it's kept";
+/// Review r906 M1: the same words as the page's default (`lookalike_arrive::PLACE_PRIVATE`).
+pub const PLACE_SHARED: &str = "its place can't move to a shared folder, so it's kept";
 const UNDO_LEFT: &str = "The copies are back. A kept copy changed since, so some details added to it were left.";
 /// Review r887 L3: a copy that didn't come back keeps the details on the kept copy.
 const UNDO_NOT_ALL: &str = "Some copies couldn't come back, so the details added to the kept copy were left.";
@@ -47,23 +50,85 @@ struct Target {
     from: Vec<String>,
 }
 
-/// Rule 8's target (id) for binned file `fid` (None: no kept copy of mine: rule 7 forbids it).
-fn target_of(g: &GroupSnap, fid: &str, going: &HashSet<&str>, mine: &dyn Fn(&str) -> bool) -> Option<String> {
-    let kept_mine = |c: &super::super::lookalike_keep::ColSnap| -> Option<String> {
-        c.files
-            .iter()
-            .filter(|id| !going.contains(id.as_str()))
-            .filter_map(|id| g.files.iter().find(|f| &f.id == id))
-            .find(|f| mine(&f.path))
-            .map(|f| f.id.clone())
-    };
-    let col = g.v3.iter().find(|c| c.files.iter().any(|x| x == fid))?;
-    // `g.v3` is in the answer's order: best-ranked first.
-    g.v3.iter()
-        .find(|c| c.id == col.version_best)
-        .and_then(&kept_mine)
-        .or_else(|| g.v3.iter().filter(|c| c.version == col.version).find_map(&kept_mine))
-        .or_else(|| g.v3.iter().find_map(&kept_mine))
+/// Review r906: the group's columns as `lookalike_arrive` reads them, worked out again from the
+/// disk now with the page's own definitions (receiver = first file that is mine AND I may edit;
+/// `has` = that file's own details; `details` = what its binned files give). Err (409, nothing
+/// binned) when a receiver or its folder's sharing is not what the page showed (L3).
+struct Live {
+    cols: Vec<arrive::Col>,
+    bin: Vec<bool>,
+    /// Each column's receiver: (file id, its look, its copy as read now).
+    recv: Vec<Option<(String, Look, Dup)>>,
+}
+
+/// `what` changed since the page (said in the reply, for the log; the words stay the group's).
+fn changed(what: &str) -> Response<Body> {
+    send_json(&json!({"error": super::super::lookalike_keep::CHANGED, "reload": true, "changed": what}), 409)
+}
+
+fn live(
+    a: &App,
+    me: Option<&auth::User>,
+    g: &GroupSnap,
+    going: &HashSet<&str>,
+    dups: &[(String, Dup)],
+    protect: &super::super::dups_keep::Protect,
+    acc: &sharing::Access,
+) -> Result<Live, Response<Body>> {
+    let det = |d: &Details| arrive_details(d);
+    let mut out = Live { cols: Vec::new(), bin: Vec::new(), recv: Vec::new() };
+    for c in &g.v3 {
+        let mut recv = None;
+        for fid in &c.files {
+            let Some(f) = g.files.iter().find(|f| &f.id == fid) else { continue };
+            if protect.not_mine(&f.path).is_some() {
+                continue;
+            }
+            // `lookalike_arrive::receiver`: own space (checked above), may edit, and (M3) its
+            // folder takes a write and its sidecar reads: what `mine_ok` needs to write it, and
+            // what the page's `edits::receivable` reads.
+            if let Ok(l) = look(a, me, fid)
+                && arrive::receiver([arrive::Can { own: true, may_edit: l.may_edit, writable: l.read_only.is_none() && l.disk.is_ok() }]) == Some(0)
+            {
+                let d = copy_of(&l, fid);
+                recv = Some((fid.clone(), l, d));
+                break;
+            }
+        }
+        let place_private = recv.as_ref().is_some_and(|(_, l, _)| acc.folder_people(&store::parent_of(&l.path)) > 0);
+        if recv.as_ref().map(|r| &r.0) != c.receiver.as_ref() {
+            return Err(changed(&format!("receiver of {}: {:?} now, {:?} on the page", c.id, recv.as_ref().map(|r| &r.0), c.receiver)));
+        }
+        if place_private != c.place_private {
+            return Err(changed(&format!("sharing of {}'s folder", c.id)));
+        }
+        let mut gives = starbase_design::lookalike_rule::Details::default();
+        for (_, d) in dups.iter().filter(|(id, _)| c.files.contains(id)) {
+            let x = det(&d.d);
+            gives = starbase_design::lookalike_rule::Details {
+                date: gives.date || x.date,
+                place: gives.place || x.place,
+                camera: gives.camera || x.camera,
+            };
+        }
+        out.cols.push(arrive::Col {
+            version: c.version,
+            version_best: g.v3.iter().position(|x| x.id == c.version_best).unwrap_or(usize::MAX),
+            mine: recv.is_some(),
+            details: gives,
+            has: recv.as_ref().map(|r| det(&r.2.d)).unwrap_or_default(),
+            place_private,
+            moment: c.moment,
+        });
+        out.bin.push(c.files.iter().any(|f| going.contains(f.as_str())));
+        out.recv.push(recv);
+    }
+    Ok(out)
+}
+
+/// The date, place and camera a copy has recorded, as `lookalike_arrive` reads them.
+fn arrive_details(d: &Details) -> starbase_design::lookalike_rule::Details {
+    starbase_design::lookalike_rule::Details { date: has(Field::Date, d), place: has(Field::Place, d), camera: has(Field::Camera, d) }
 }
 
 /// A file's people names and rating as the marks reader stored them (None: unknown).
@@ -177,51 +242,72 @@ pub fn run(
     let rank = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id)).unwrap_or(usize::MAX);
     ids.sort_by_key(|(f, _)| rank(&f.id));
     let going: HashSet<&str> = ids.iter().map(|(f, _)| f.id.as_str()).collect();
-    let mine = |p: &str| protect.not_mine(p).is_none();
-    let mut targets: Vec<Target> = Vec::new();
+    let acc = sharing::Access::new(&a.store, a.auth, me);
+    // Every binned copy as read now (its look and details), best-ranked first.
+    let mut read: Vec<(String, Look, Dup)> = Vec::new();
     for (f, _) in ids.iter() {
-        let t = target_of(g, &f.id, &going, &mine).ok_or_else(fail)?;
-        match targets.iter_mut().find(|x| x.id == t) {
-            Some(x) => x.from.push(f.id.clone()),
-            None => targets.push(Target { id: t, from: vec![f.id.clone()] }),
+        let o = look(a, me, &f.id).map_err(|_| fail())?;
+        let d = copy_of(&o, &f.id);
+        read.push((f.id.clone(), o, d));
+    }
+    let dups: Vec<(String, Dup)> = read.iter().map(|(id, _, d)| (id.clone(), d.clone())).collect();
+    // Review r906: the page's own functions decide the target, the privacy stay and what
+    // arrives (M1, L1, L2), on the columns as they are now; a moment photo moves nothing (M2).
+    let lv = live(a, me, g, &going, &dups, protect, &acc)?;
+    let col_of = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id));
+    let arr = arrive::arriving(&lv.cols, &lv.bin);
+    let mut targets: Vec<(usize, Target)> = Vec::new();
+    let mut stay: HashSet<String> = HashSet::new();
+    for (id, _, _) in &read {
+        let k = col_of(id).ok_or_else(fail)?;
+        if lv.cols[k].moment {
+            continue;
+        }
+        if arrive::stays(&lv.cols, k, &lv.bin) {
+            skipped.push(json!({"id": id, "why": PLACE_SHARED}));
+            stay.insert(id.clone());
+            continue;
+        }
+        // No target: only moment photos of mine stay (rule 7 already refused "none of mine"); a
+        // moment photo receives nothing, so this copy's details go to the Bin with it.
+        let Some(t) = arrive::target(&lv.cols, k, &lv.bin) else { continue };
+        let rid = lv.recv[t].as_ref().map(|r| r.0.clone()).ok_or_else(fail)?;
+        match targets.iter_mut().find(|x| x.0 == t) {
+            Some(x) => x.1.from.push(id.clone()),
+            None => targets.push((t, Target { id: rid, from: vec![id.clone()] })),
         }
     }
-    let acc = sharing::Access::new(&a.store, a.auth, me);
     let keep_id = super::new_keep_id();
     let mut plans: Vec<(String, Look, Plan)> = Vec::new();
-    let mut stay: HashSet<String> = HashSet::new();
-    for t in &targets {
-        let l = look(a, me, &t.id).map_err(|_| fail())?;
-        if !mine_ok(&l, protect) {
+    for (tk, t) in &targets {
+        let Some((_, l, kept)) = &lv.recv[*tk] else { return Err(fail()) };
+        if !mine_ok(l, protect) {
             return Err(fail());
         }
-        let kept = copy_of(&l, &t.id);
-        let (names, rating) = own(a, &l).ok_or_else(fail)?;
-        let shared = acc.folder_people(&store::parent_of(&l.path));
+        let (names, rating) = own(a, l).ok_or_else(fail)?;
         let mut p = Plan { new: kept.d.clone(), ..Plan::default() };
         let mut from: Vec<(Dup, Vec<String>, i32)> = Vec::new();
         let mut paths: Vec<String> = Vec::new();
         for id in &t.from {
-            let o = look(a, me, id).map_err(|_| fail())?;
-            let d = copy_of(&o, id);
-            // Privacy: never give a shared kept copy a place it lacks; that copy stays instead.
-            if shared > 0 && !has(Field::Place, &kept.d) && has(Field::Place, &d.d) {
-                skipped.push(json!({"id": id, "why": PLACE_SHARED}));
-                stay.insert(id.clone());
-                continue;
-            }
-            let (n, r) = own(a, &o).ok_or_else(fail)?;
-            from.push((d, n, r));
+            let Some((_, o, d)) = read.iter().find(|r| &r.0 == id) else { return Err(fail()) };
+            let (n, r) = own(a, o).ok_or_else(fail)?;
+            from.push((d.clone(), n, r));
             paths.push(o.path.clone());
         }
-        for field in [Field::Date, Field::Place, Field::Camera] {
+        // Date, place and camera: exactly what `arriving` lists for this column (the page's
+        // list), each from the first binned file of the named column that has it.
+        for x in &arr[*tk] {
+            let field = match x.field {
+                arrive::Field::Date => Field::Date,
+                arrive::Field::Place => Field::Place,
+                arrive::Field::Camera => Field::Camera,
+            };
             if has(field, &kept.d) {
                 continue;
             }
-            if let Some((d, _, _)) = from.iter().find(|(d, _, _)| has(field, &d.d)) {
-                take(field, &mut p.new, &d.d);
-                p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
-            }
+            let src = from.iter().find(|(d, _, _)| col_of(&d.id) == Some(x.from) && has(field, &d.d)).ok_or_else(fail)?;
+            take(field, &mut p.new, &src.0.d);
+            p.added.push(Added { field, from: src.0.folder.clone(), replaced: false, count: 1 });
         }
         // Typed text (title, caption, subject, copyright, artist, licence) fills what the kept copy
         // lacks. James 2026-12-11: when both have different text, the kept copy's text wins and
@@ -271,7 +357,7 @@ pub fn run(
             let d = from.iter().find(|x| x.2 == top).map(|x| x.0.folder.clone()).unwrap_or_default();
             p.added.push(Added { field: Field::Rating, from: d, replaced: false, count: 1 });
         }
-        plans.push((t.id.clone(), l, p));
+        plans.push((t.id.clone(), look(a, me, &t.id).map_err(|_| fail())?, p));
     }
     ids.retain(|(f, _)| !stay.contains(&f.id));
     if ids.is_empty() {
@@ -279,7 +365,7 @@ pub fn run(
         return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
     }
     let binned: HashSet<String> = ids.iter().map(|(f, _)| f.id.clone()).collect();
-    let target_for = |id: &str| targets.iter().find(|t| t.from.iter().any(|x| x == id)).map(|t| t.id.clone());
+    let target_for = |id: &str| targets.iter().find(|t| t.1.from.iter().any(|x| x == id)).map(|t| t.1.id.clone());
     // Stars and albums: mine only (S5b).
     let starred: Vec<String> = match me {
         Some(u) => stars_of(a, u).ok_or_else(fail)?,

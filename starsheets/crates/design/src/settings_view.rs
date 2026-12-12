@@ -1,6 +1,7 @@
 //! Drive's view choices follow the account (card 142 slice 5): list or grid, sort, the list's
 //! hidden columns, the grid's cards and the folder tree's "how much to show"; slice 6a adds
-//! Photos' order (newest or oldest first). Drive keeps asking
+//! Photos' order (newest or oldest first); slice 6b adds spelling (on/off, UK or US English,
+//! grammar) for Sheets, Docs and Slides. Drive keeps asking
 //! for its old browser keys (`starsheets_home_*`, `tree_scope_drive`); this module answers them
 //! from the settings engine while a person is signed in, and sends their changes there.
 //!
@@ -135,6 +136,9 @@ pub const KEYS: &[(&str, &str)] = &[
     ("starsheets_home_cols", "drive.hidden_columns"),
     ("starsheets_home_grid", "drive.grid"),
     ("tree_scope_drive", "drive.tree_scope"),
+    // Slice 6b: spelling on/off, UK or US English and Docs' grammar switch, one for Sheets, Docs
+    // and Slides (the JSON Sheets' Spelling tab has always written).
+    (SPELL_KEY, "spell"),
     // Slice 6a: Photos newest or oldest first. `starsheets_home_photos` (engine name `photos.on`)
     // stays in this browser: it is written by every switch between Drive and Photos, so it is
     // where this tab last was, not a choice (following it would move other computers' open tabs).
@@ -163,6 +167,57 @@ pub fn docs_flags_words(word: &str) -> String {
     let comments = ["commentsHide", "commentsMinimise", "commentsExpand", "commentsSideBar"].into_iter().find(|c| parts.contains(c));
     let comments = comments.filter(|c| *c != "commentsExpand");
     [words, pages, comments].into_iter().flatten().collect::<Vec<_>>().join(",")
+}
+
+/// The browser key of the spelling choice (`{"on", "lang", "grammar"}`, spellprefs.rs).
+pub const SPELL_KEY: &str = "starsheets.spell";
+
+/// Spelling when nothing is chosen: on, British English, grammar on.
+pub fn spell_default() -> Value {
+    serde_json::json!({"on": true, "lang": "en-GB", "grammar": true})
+}
+
+/// A stored spelling choice's words as the account's value: every part filled in (a part that is
+/// missing or not a choice is the default's, as the apps always read it); `None` = not a JSON
+/// object at all (junk: never offered, never sent).
+fn spell_value(word: &str) -> Option<Value> {
+    let stored: Map<String, Value> = serde_json::from_str(word).ok()?;
+    let mut v = spell_default();
+    for (k, x) in stored {
+        let one = Value::Object(Map::from_iter([(k.clone(), x.clone())]));
+        if v.get(&k).is_some() && crate::settings::check("spell", &one).is_ok() {
+            v[k.as_str()] = x;
+        }
+    }
+    Some(v)
+}
+
+/// The spelling choice's parts from its stored words (`None` = nothing stored): on, the
+/// language code and grammar. Anything unreadable gives the default, as before.
+pub fn spell_parts(text: Option<&str>) -> (bool, String, bool) {
+    let v = text.and_then(spell_value).unwrap_or_else(spell_default);
+    (v["on"].as_bool().unwrap_or(true), v["lang"].as_str().unwrap_or("en-GB").to_string(), v["grammar"].as_bool().unwrap_or(true))
+}
+
+/// The account's spelling choice when the engine answers (`Some(None)` = never chosen or reset:
+/// the default); `None` = not answered (read this browser's key, [`spell_text`]). Cheap enough
+/// for once a frame: no browser storage is read.
+pub fn spell_read() -> Option<Option<String>> {
+    with_engine(|l, held| read_with(l, held, SPELL_KEY, None)).flatten()
+}
+
+/// The spelling choice in use, in its stored words (`None` = the default): the account's when it
+/// answers, else this browser's own key as before.
+pub fn spell_text() -> Option<String> {
+    spell_read().unwrap_or_else(|| crate::scheme::stored(SPELL_KEY))
+}
+
+/// Sheets' Spelling tab's save: to the account when it answers (this browser's key is cleared),
+/// else kept here as before (and for the account, see [`Early`]).
+pub fn spell_save(text: &str) {
+    if !write(SPELL_KEY, text) {
+        crate::scheme::store(SPELL_KEY, text);
+    }
 }
 
 /// The list's columns in order (Drive's `viewopts::COLS`).
@@ -202,6 +257,7 @@ pub fn to_account(key: &str, word: &str) -> Option<Value> {
             _ => return None,
         }),
         DOCS_FLAGS_KEY => Value::from(docs_flags_words(word)),
+        SPELL_KEY => spell_value(word)?,
         _ => Value::from(word),
     };
     crate::settings::check(name, &v).ok().map(|()| v)
@@ -231,6 +287,7 @@ pub fn to_word(key: &str, account: Option<&Value>, local: Option<&str>) -> Optio
         "starsheets_home_list" => account?.as_str().map(|v| if v == "list" { "1" } else { "0" }.to_string()),
         DOCS_STYLES_KEY => account.map(Value::to_string),
         "stardocs.synonyms" => account?.as_bool().map(|off| if off { "off" } else { "on" }.to_string()),
+        SPELL_KEY => account.map(Value::to_string),
         _ => account?.as_str().map(str::to_string),
     }
 }

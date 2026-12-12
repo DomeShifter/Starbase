@@ -123,10 +123,14 @@ pub enum Why {
     Moment,
     /// Its version's best copy (a one-column version is its own best).
     Best,
-    /// A lesser copy that records what its version's best has not ("Adds the date", ...).
-    Adds(Details),
+    /// A lesser copy that records what the kept copy has not: binned by default, and those
+    /// details move onto the kept copy on Keep ("its date moves to <kept>", rule 4 of 11 Dec).
+    Moves(Details),
     /// A lesser copy that adds nothing: binned by default.
     Lesser,
+    /// A lesser copy whose place can't move to the kept copy, in a folder shared with others
+    /// (review r906 M1, lead decision 2026-12-12): kept by default, so its place is not lost.
+    PlaceStays,
 }
 
 /// What `default_bucket` needs to know about one column.
@@ -142,9 +146,11 @@ pub struct Facts {
     pub best: Details,
 }
 
-/// Rules 3, 4 and 6: Hard first, then moment photos, then the version's best, then "adds a
-/// date, place or camera the best has not recorded" (kept), else binned. People tags, stars,
-/// ratings, albums and shares never keep a copy here (they move on Keep, rule 8).
+/// Rules 3, 4 and 6: Hard first, then moment photos, then the version's best (kept); every other
+/// copy is binned. Rule 4 as James decided it on 2026-12-11 21:21 (replacing "a copy that adds a
+/// date, place or camera is kept"): a lesser copy recording what the best has not is binned too,
+/// and those details move onto the kept copy on Keep (`Why::Moves`; rule 8's target, see
+/// `lookalike_arrive`). People tags, stars, ratings, albums and shares move the same way.
 pub fn default_bucket(f: Facts) -> (Bucket, Why) {
     if let Some(h) = f.hard {
         return (Bucket::Hard, Why::Hard(h));
@@ -156,7 +162,7 @@ pub fn default_bucket(f: Facts) -> (Bucket, Why) {
         return (Bucket::Keep, Why::Best);
     }
     let adds = f.own.adds_to(f.best);
-    if adds.any() { (Bucket::Keep, Why::Adds(adds)) } else { (Bucket::Bin, Why::Lesser) }
+    if adds.any() { (Bucket::Bin, Why::Moves(adds)) } else { (Bucket::Bin, Why::Lesser) }
 }
 
 /// Why a ticked copy is still not binned (v3).
@@ -317,9 +323,9 @@ mod tests {
         let lesser = |own, best| Facts { own, best, ..Facts::default() };
         // A different date is not "lacking": binned.
         assert_eq!(default_bucket(lesser(d(true, false, false), d(true, false, false))), (Bucket::Bin, Why::Lesser));
-        // The best has no date: "Adds the date", kept.
-        assert_eq!(default_bucket(lesser(d(true, false, false), d(false, true, true))), (Bucket::Keep, Why::Adds(d(true, false, false))));
-        assert_eq!(default_bucket(lesser(d(true, true, true), d(false, false, true))), (Bucket::Keep, Why::Adds(d(true, true, false))));
+        // Rule 4 (James 2026-12-11 21:21): the best has no date: binned, its date moves to the kept copy.
+        assert_eq!(default_bucket(lesser(d(true, false, false), d(false, true, true))), (Bucket::Bin, Why::Moves(d(true, false, false))));
+        assert_eq!(default_bucket(lesser(d(true, true, true), d(false, false, true))), (Bucket::Bin, Why::Moves(d(true, true, false))));
         // The best records more than the copy: binned.
         assert_eq!(default_bucket(lesser(d(false, false, false), d(true, true, true))), (Bucket::Bin, Why::Lesser));
         // A version's best is kept even when it records nothing.

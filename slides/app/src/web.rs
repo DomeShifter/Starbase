@@ -105,7 +105,7 @@ pub fn start() {
                     let hook = crate::testhook::TestHook::install(&cc.egui_ctx);
                     let fonts = Rc::new(Cell::new(0));
                     crate::fonts::fetch_more(fonts.clone(), cc.egui_ctx.clone());
-                    crate::spelling::start(cc.egui_ctx.clone());
+                    // Spelling starts from `logic` once the account's choice is known (card 142 slice 6b).
                     Ok(Box::new(WebShell {
                         app,
                         inbox,
@@ -184,6 +184,7 @@ impl eframe::App for WebShell {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Settings that follow the account (card 142): send due saves, catch up on focus.
         starbase_design::settings_sync::tick("../", ctx.input(|i| i.focused));
+        crate::spelling::follow(ctx);
         // The colour scheme follows the account: a change refreshes the shared dark flag.
         // Not before the one-time question (asked in Drive) is settled (card 142 slice 4).
         if !starbase_design::settings_ask::hold() {

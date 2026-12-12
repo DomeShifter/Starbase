@@ -83,6 +83,8 @@ pub const ROWS: &[Row] = &[
     Row { name: "compact", label: "Compact mode", default: || Value::Bool(false), words: compact_words },
     // Slice 6a: Photos' order (old key in `settings_view::KEYS` too).
     Row { name: "photos.order", label: "Photos: order", default: || Value::from("new"), words: photos_order_words },
+    // Slice 6b: spelling in Sheets, Docs and Slides (old key `settings_view::SPELL_KEY`).
+    Row { name: "spell", label: "Spelling", default: crate::settings_view::spell_default, words: spell_words },
     // Slice 7b: Docs' default styles for new documents, Synonyms on double-click and the View
     // switches (old keys in `settings_view::KEYS`).
     Row { name: "docs.my_styles", label: "Docs: my default styles", default: || Value::Array(Vec::new()), words: styles_words },
@@ -130,6 +132,12 @@ fn docs_flags_words(v: &Value) -> String {
 
 fn photos_order_words(v: &Value) -> String {
     if v.as_str() == Some("old") { "Oldest first" } else { "Newest first" }.into()
+}
+
+fn spell_words(v: &Value) -> String {
+    let (on, lang, grammar) = crate::settings_view::spell_parts(Some(&v.to_string()));
+    let lang = if lang == "en-US" { "US English" } else { "British English" };
+    format!("{}, {lang}{}", if on { "On" } else { "Off" }, if grammar { "" } else { ", grammar off" })
 }
 
 /// The browser key that remembers `who` has been asked (or had nothing to be asked) here.
