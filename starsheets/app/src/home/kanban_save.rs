@@ -12,7 +12,6 @@ use super::kanban_model::{self, Board, Card, same_card};
 
 /// Card 331 B12: where finished requests leave their answers for the screen. A queue, so a
 /// later answer never overwrites one nobody has read yet (a save's answer was lost that way).
-#[allow(dead_code)] // stub commit only (tests first)
 pub(super) struct Inbox<T>(Rc<RefCell<VecDeque<T>>>);
 
 impl<T> Clone for Inbox<T> {
@@ -27,12 +26,9 @@ impl<T> Default for Inbox<T> {
     }
 }
 
-#[allow(dead_code)] // stub commit only (tests first)
 impl<T> Inbox<T> {
     pub(super) fn push(&self, answer: T) {
-        let mut q = self.0.borrow_mut();
-        q.clear(); // stub: one slot
-        q.push_back(answer);
+        self.0.borrow_mut().push_back(answer);
     }
 
     /// Every answer waiting, oldest first.
@@ -43,7 +39,6 @@ impl<T> Inbox<T> {
 
 /// Why a request did not go through, so the screen can say the right thing.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // stub commit only (tests first)
 pub(super) enum Failure {
     /// No answer at all: offline or timed out. The change is kept and sent again by itself.
     Offline,
@@ -55,7 +50,6 @@ pub(super) enum Failure {
     Conflict,
 }
 
-#[allow(dead_code)] // stub commit only (tests first)
 impl Failure {
     /// `None` = the request got no answer.
     pub(super) fn from_status(status: Option<u16>) -> Failure {
@@ -89,10 +83,12 @@ impl Failure {
 
 /// Counts requests in a row that got no answer. Any answer from the server (even an error one)
 /// proves the connection is back, so "Offline" ends; only silence adds to it.
-#[allow(dead_code)] // stub commit only (tests first)
 pub(super) fn heard(retries: &mut u32, answered: bool) {
-    let _ = answered; // stub
-    *retries += 1;
+    if answered {
+        *retries = 0;
+    } else {
+        *retries += 1;
+    }
 }
 
 /// An open card window: (column it came from, its index there or `None` for a new card,
