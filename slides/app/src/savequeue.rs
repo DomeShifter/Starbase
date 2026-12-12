@@ -51,6 +51,16 @@ impl SaveQueue {
         }
     }
 
+    /// [`SaveQueue::take_due`] for the page's tick: while the page cannot save (`blocked`: a
+    /// version preview is open or a folder move is running) the failed save stays queued, so the
+    /// newest edits are sent once it can again (card 329 review M1).
+    pub fn take_due_unless(&mut self, now: f64, wait: f64, blocked: bool) -> Option<Vec<u8>> {
+        if blocked {
+            return None;
+        }
+        self.take_due(now, wait)
+    }
+
     /// A failed save is waiting for its time.
     pub fn retrying(&self) -> bool {
         self.retry.is_some()
@@ -60,13 +70,6 @@ impl SaveQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    impl SaveQueue {
-        // Stub until the fix: ignores `blocked`.
-        fn take_due_unless(&mut self, now: f64, wait: f64, _blocked: bool) -> Option<Vec<u8>> {
-            self.take_due(now, wait)
-        }
-    }
 
     const WAIT: f64 = 15_000.0;
 

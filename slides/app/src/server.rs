@@ -457,8 +457,11 @@ impl Link {
             self.ask_role(&id);
         }
         let again = {
+            // Review M1: while a preview is open or a folder move runs, `save` would drop the bytes;
+            // keep the retry queued until the page can save again.
+            let blocked = self.view_only_now();
             let mut s = self.state.borrow_mut();
-            let due = s.saves.take_due(t, RETRY_MS);
+            let due = s.saves.take_due_unless(t, RETRY_MS, blocked);
             if due.is_none() && s.saves.retrying() {
                 ctx.request_repaint_after(std::time::Duration::from_secs(1));
             }
