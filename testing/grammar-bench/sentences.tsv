@@ -1,0 +1,486 @@
+# Starbase grammar bench, card #77. Columns: type, sentence, wrong (exact text, must occur once), fix ("-" = no single fix).
+# All sentences written for Starbase (original, CC0). British English. type "correct" = no mistake.
+your_youre	Your in my way.	Your	You're
+your_youre	Your going to be late.	Your	You're
+your_youre	I think your right.	your	you're
+your_youre	Your welcome to stay for tea.	Your	You're
+your_youre	If your ready, we can leave now.	your	you're
+your_youre	Tell me when your finished with the report.	your	you're
+your_youre	I hope your feeling better today.	your	you're
+your_youre	Your the best teacher I have had.	Your	You're
+your_youre	Do you know if your coming to the party?	your	you're
+your_youre	Your not allowed to park here.	Your	You're
+your_youre	You're car is red.	You're	Your
+your_youre	Is this you're coat on the floor?	you're	your
+your_youre	I found you're keys under the sofa.	you're	your
+your_youre	Please send me you're address.	you're	your
+your_youre	What is you're favourite colour?	you're	your
+your_youre	You're mum rang this morning.	You're	Your
+your_youre	Thanks for you're help yesterday.	you're	your
+your_youre	I think your being unfair to her.	your	you're
+your_youre	Your always late on Mondays.	Your	You're
+your_youre	Has you're train been cancelled again?	you're	your
+their_there	Their going home.	Their	They're
+their_there	There going to win the league this year.	There	They're
+their_there	I left my bag over their.	their	there
+their_there	Their is a problem with the boiler.	Their	There
+their_there	The children forgot there coats.	there	their
+their_there	They're house is on the corner.	They're	Their
+their_there	I think there car has been stolen.	there	their
+their_there	Is their a chemist near here?	their	there
+their_there	The neighbours said there moving to Leeds.	there	they're
+their_there	We met them at they're flat.	they're	their
+their_there	Put the boxes down over they're.	they're	there
+their_there	There dog barks all night.	There	Their
+their_there	I know their not happy about it.	their	they're
+their_there	Their are three reasons for this.	Their	There
+their_there	The students handed in there essays late.	there	their
+their_there	When they arrive, there always hungry.	there	they're
+their_there	Their was nobody at the station.	Their	There
+their_there	Ask them if they're parents agree.	they're	their
+their_there	We sat over their by the window.	their	there
+their_there	My cousins say their coming at six.	their	they're
+its_its	The dog wagged it's tail.	it's	its
+its_its	Its raining again.	Its	It's
+its_its	The company changed it's name last year.	it's	its
+its_its	I think its time to go.	its	it's
+its_its	Its been a long week.	Its	It's
+its_its	The tree lost all it's leaves.	it's	its
+its_its	The council said its not their fault.	its	it's
+its_its	Every plan has it's weaknesses.	it's	its
+its_its	Its a lovely day for a walk.	Its	It's
+its_its	The phone has lost it's charge.	it's	its
+its_its	Its not worth the money.	Its	It's
+its_its	The bird hurt it's wing.	it's	its
+its_its	I wonder if its too late to call.	its	it's
+its_its	The film is good but it's ending is weak.	it's ending	its ending
+its_its	Its hard to say what happened.	Its	It's
+to_too	The tea is to hot to drink.	to hot	too hot
+to_too	I would like to come to.	come to.	come too.
+to_too	You are driving to fast.	to fast	too fast
+to_too	There were to many people on the bus.	to many	too many
+to_too	I ate too much and then went too bed.	too bed	to bed
+to_too	She wants to go too the cinema.	too the	to the
+to_too	It is to late to change the plan.	to late	too late
+to_too	He was to tired to finish the race.	to tired	too tired
+to_too	Me to, I love that song.	Me to	Me too
+to_too	This box is much to heavy for me.	to heavy	too heavy
+to_too	We need too finish this by Friday.	too finish	to finish
+to_too	Is it to much to ask for a bit of quiet?	to much	too much
+then_than	She is taller then her brother.	then	than
+then_than	I would rather walk then wait for the bus.	then	than
+then_than	This phone is better then my old one.	then	than
+then_than	It took longer then we expected.	then	than
+then_than	We had dinner and than watched a film.	than	then
+then_than	More then half the class failed.	then	than
+then_than	First mix the flour, than add the eggs.	than	then
+then_than	He earns less then his sister.	then	than
+then_than	If it rains, than we will stay in.	than	then
+then_than	London is bigger then Manchester.	then	than
+then_than	I finished the work and than went home.	than	then
+then_than	Nothing is worse then waiting.	then	than
+affect_effect	The weather will effect our plans.	effect	affect
+affect_effect	The new law had a big affect on prices.	affect	effect
+affect_effect	How does stress effect sleep?	effect	affect
+affect_effect	The medicine had no affect at all.	affect	effect
+affect_effect	Noise can effect concentration.	effect	affect
+affect_effect	The side affects were mild.	affects	effects
+affect_effect	Did the strike effect your journey?	effect	affect
+affect_effect	The change will take affect next month.	affect	effect
+affect_effect	His words had a lasting affect on me.	affect	effect
+affect_effect	Cold weather can effect the battery.	effect	affect
+confused_words	I don't want to loose my keys again.	loose	lose
+confused_words	Who's bag is this?	Who's	Whose
+confused_words	I could of helped you.	could of	could have
+confused_words	You should of told me sooner.	should of	should have
+confused_words	Everyone accept Tom came to the party.	accept	except
+confused_words	I need some advise about my pension.	advise	advice
+confused_words	Please turn of the lights.	turn of	turn off
+confused_words	The principle reason is cost.	principle	principal
+confused_words	He past the exam easily.	past	passed
+confused_words	We went passed the school on the way.	passed	past
+confused_words	I'm going to lay down for a bit.	lay down	lie down
+confused_words	Can I borrow you a pen?	borrow you	lend you
+confused_words	The quite room was perfect for studying.	quite	quiet
+confused_words	Weather or not you agree, we leave at nine.	Weather	Whether
+confused_words	She would of liked to come.	would of	would have
+sva	The list of items are on the table.	are	is
+sva	She don't like coffee.	don't	doesn't
+sva	He go to the gym every day.	go	goes
+sva	The dogs barks at night.	barks	bark
+sva	My brother and I is going to Spain.	is	are
+sva	There is many reasons to stay.	There is	There are
+sva	Each of the students have a laptop.	have	has
+sva	The results of the test was surprising.	was	were
+sva	He have finished his homework.	have	has
+sva	They was at the match on Saturday.	was	were
+sva	The price of the tickets are too high.	are	is
+sva	She walk to work every morning.	walk	walks
+sva	It don't matter now.	don't	doesn't
+sva	We was hoping you could help.	was	were
+sva	Everybody know the answer.	know	knows
+sva	The box of chocolates were empty.	were	was
+sva	My parents lives in Bristol.	lives	live
+sva	One of my friends are a doctor.	are	is
+sva	The cat sleep on my bed.	sleep	sleeps
+sva	There was two cars in the drive.	There was	There were
+sva	The quality of the photos are poor.	are	is
+sva	He don't know what to do.	don't	doesn't
+sva	Neither of the answers are correct.	are	is
+sva	The children plays in the garden.	plays	play
+sva	This kind of mistakes are common.	are	is
+a_an	I saw a elephant at the zoo.	a elephant	an elephant
+a_an	She is an university student.	an university	a university
+a_an	It took a hour to get there.	a hour	an hour
+a_an	He ate a apple.	a apple	an apple
+a_an	We need an new car.	an new	a new
+a_an	That was a honest mistake.	a honest	an honest
+a_an	She wants to be a engineer.	a engineer	an engineer
+a_an	It was an one-off payment.	an one-off	a one-off
+a_an	I have a idea.	a idea	an idea
+a_an	He is a MP for a northern seat.	a MP	an MP
+a_an	It was an useful meeting.	an useful	a useful
+a_an	Wait a moment, I need a umbrella.	a umbrella	an umbrella
+a_an	This is an big problem.	an big	a big
+a_an	She gave me a orange.	a orange	an orange
+a_an	It is a interesting book.	a interesting	an interesting
+tense	Yesterday I go to the shop.	go to	went to
+tense	I have saw that film already.	have saw	have seen
+tense	She has went home.	has went	has gone
+tense	Last week we buyed a new sofa.	buyed	bought
+tense	He should have came earlier.	have came	have come
+tense	I seen him at the station.	I seen	I saw
+tense	They have ate all the cake.	have ate	have eaten
+tense	When I was young, I play football every day.	I play	I played
+tense	She brang her sister to the party.	brang	brought
+tense	I didn't knew the answer.	didn't knew	didn't know
+tense	Did you went to the meeting?	Did you went	Did you go
+tense	He has wrote three books.	has wrote	has written
+tense	We goed to the beach last summer.	goed	went
+tense	I have been to Paris last year.	have been	went
+tense	She drived to work this morning.	drived	drove
+missing_word	I went the shop after work.	went the	went to the
+missing_word	She is best player in the team.	is best	is the best
+missing_word	Can you help me this?	me this	me with this
+missing_word	I looking forward to the holiday.	I looking	I am looking
+missing_word	He wants go home.	wants go	wants to go
+missing_word	We waiting for the bus.	We waiting	We are waiting
+missing_word	It a beautiful day.	It a	It is a
+missing_word	Please listen me.	listen me	listen to me
+missing_word	I have never been London.	been London	been to London
+missing_word	They arrived the airport late.	arrived the	arrived at the
+missing_word	She asked me to wait her.	wait her	wait for her
+missing_word	I don't know what do.	what do	what to do
+missing_word	The meeting will start ten minutes.	start ten	start in ten
+missing_word	He is going be late.	going be	going to be
+missing_word	My sister lives in small village.	in small	in a small
+extra_word	I am agree with you.	am agree	agree
+extra_word	She told to me the truth.	told to me	told me
+extra_word	We discussed about the plan.	discussed about	discussed
+extra_word	He married with my cousin.	married with	married
+extra_word	I will call to you later.	call to you	call you
+extra_word	Please enter into the room.	enter into	enter
+extra_word	She returned back home at noon.	returned back	returned
+extra_word	I didn't had time.	didn't had	didn't have
+extra_word	He did went to the bank.	did went	did go
+extra_word	Where are you at?	you at?	you?
+doubled_word	I went to the the shop.	the the	the
+doubled_word	She said that that was fine.	that that was	that was
+doubled_word	We need to to finish today.	to to	to
+doubled_word	It is is very cold.	is is	is
+doubled_word	Can you you hear me?	you you	you
+doubled_word	He gave me a a present.	a a	a
+doubled_word	They will will arrive soon.	will will	will
+doubled_word	I think it was in in March.	in in	in
+doubled_word	Send it to me and and I will check it.	and and	and
+doubled_word	This is my my favourite song.	my my	my
+doubled_word	The car was was parked outside.	was was	was
+doubled_word	We have have a meeting at two.	have have	have
+preposition	I am good in maths.	good in	good at
+preposition	She is married with a farmer.	married with	married to
+preposition	It depends of the weather.	depends of	depends on
+preposition	I arrived to London at noon.	arrived to	arrived in
+preposition	He is interested about history.	interested about	interested in
+preposition	We are waiting the train.	waiting the	waiting for the
+preposition	She is afraid from spiders.	afraid from	afraid of
+preposition	I will see you in Monday.	in Monday	on Monday
+preposition	The meeting is on 3 o'clock.	on 3	at 3
+preposition	He is responsible of the budget.	responsible of	responsible for
+preposition	I'm angry on you.	angry on	angry with
+preposition	She was born at 1990.	born at	born in
+preposition	We talked on the phone about it for hours on a row.	on a row	in a row
+preposition	It is different to what I expected than before.	expected than	expected
+preposition	This is similar with my old car.	similar with	similar to
+fewer_less	There were less people than last year.	less people	fewer people
+fewer_less	I have less friends now.	less friends	fewer friends
+fewer_less	Ten items or less.	or less	or fewer
+fewer_less	We sold less cars this month.	less cars	fewer cars
+fewer_less	Less students passed the exam.	Less students	Fewer students
+fewer_less	There is fewer milk in the fridge.	fewer milk	less milk
+fewer_less	She drinks fewer water than she should.	fewer water	less water
+fewer_less	He makes less mistakes than before.	less mistakes	fewer mistakes
+fewer_less	We need less meetings.	less meetings	fewer meetings
+fewer_less	I have fewer time on Fridays.	fewer time	less time
+apostrophe	The cat's are asleep.	cat's	cats
+apostrophe	I bought some apple's.	apple's	apples
+apostrophe	This is my sisters car.	sisters car	sister's car
+apostrophe	The childrens toys are everywhere.	childrens	children's
+apostrophe	Its Johns turn.	Johns	John's
+apostrophe	We visited the Smith's yesterday.	Smith's	Smiths
+apostrophe	I dont know.	dont	don't
+apostrophe	She cant come tonight.	cant	can't
+apostrophe	The 1990's were great.	1990's	1990s
+apostrophe	The teachers' said no.	teachers'	teachers
+apostrophe	Mens shoes are upstairs.	Mens	Men's
+apostrophe	We have two CD's.	CD's	CDs
+apostrophe	Hes my best friend.	Hes	He's
+apostrophe	That is the dogs bowl.	dogs bowl	dog's bowl
+apostrophe	Theyre late again.	Theyre	They're
+apostrophe	I wont be long.	wont	won't
+apostrophe	The banana's are ripe.	banana's	bananas
+apostrophe	Shes gone home.	Shes	She's
+apostrophe	It was everyones fault.	everyones	everyone's
+apostrophe	The womens team won.	womens	women's
+comma_splice	It was late, we went home.	late, we	late, so we
+comma_splice	I love this song, it reminds me of summer.	song, it	song; it
+comma_splice	She was tired, she went to bed early.	tired, she	tired, so she
+comma_splice	The shop was closed, we came back later.	closed, we	closed, so we
+comma_splice	He is clever, he never studies.	clever, he	clever, but he
+comma_splice	It's raining, take an umbrella.	raining, take	raining; take
+comma_splice	I called her, she didn't answer.	her, she	her, but she
+comma_splice	The film was long, it was very good.	long, it	long, but it
+comma_splice	We missed the train, we took a taxi.	train, we	train, so we
+comma_splice	My phone is broken, I can't call you.	broken, I	broken, so I
+comma_splice	The meeting ended early, everyone went to lunch.	early, everyone	early, so everyone
+comma_splice	I like tea, my wife prefers coffee.	tea, my	tea, but my
+comma_splice	The road is icy, drive carefully.	icy, drive	icy; drive
+comma_splice	She speaks French, she lived in Lyon.	French, she	French; she
+comma_splice	The bus was full, we walked.	full, we	full, so we
+capitalisation	i think it's going to rain.	i think	I think
+capitalisation	We went to paris in june.	paris	Paris
+capitalisation	My birthday is in august.	august	August
+capitalisation	She lives in london.	london	London
+capitalisation	the meeting is at ten.	the meeting	The meeting
+capitalisation	We met on monday.	monday	Monday
+capitalisation	He speaks english and french.	english	English
+capitalisation	It was late. we went home.	we went	We went
+capitalisation	My friend and i went shopping.	and i	and I
+capitalisation	I support manchester united.	manchester	Manchester
+capitalisation	Is it ok if i come?	if i	if I
+capitalisation	We celebrate christmas with family.	christmas	Christmas
+capitalisation	She works for the nhs.	nhs	NHS
+capitalisation	The river thames flows through london.	thames	Thames
+capitalisation	It's cold. let's go inside.	let's go	Let's go
+run_on	I went home I had dinner.	home I	home. I
+run_on	She is late again she missed the bus.	again she	again. She
+run_on	It was cold we stayed inside.	cold we	cold, so we
+run_on	The shop is closed come back tomorrow.	closed come	closed. Come
+run_on	I like football my brother likes rugby.	football my	football. My
+run_on	We finished early we went to the pub.	early we	early, so we
+run_on	He called me I was asleep.	me I	me. I
+run_on	The test was hard I think I failed.	hard I	hard. I
+run_on	My car broke down I was late for work.	down I	down, so I
+run_on	It is raining take your coat.	raining take	raining. Take
+fragment	Because I was tired.	Because I was tired.	-
+fragment	Which was a mistake.	Which was a mistake.	-
+fragment	Going to the shop later.	Going to the shop later.	-
+fragment	Although the weather was bad.	Although the weather was bad.	-
+fragment	For example, apples and pears.	For example, apples and pears.	-
+fragment	When we arrived at the hotel.	When we arrived at the hotel.	-
+fragment	The man who lives next door.	The man who lives next door.	-
+fragment	If you need any help.	If you need any help.	-
+fragment	Such as cats and dogs.	Such as cats and dogs.	-
+fragment	Since the start of the year.	Since the start of the year.	-
+pronoun_case	Me and him went to the match.	Me and him	He and I
+pronoun_case	Between you and I, it was awful.	you and I	you and me
+pronoun_case	Her and her sister are coming.	Her and	She and
+pronoun_case	They invited my wife and I.	my wife and I	my wife and me
+pronoun_case	Him and me are old friends.	Him and me	He and I
+pronoun_case	Us students need more time.	Us students	We students
+pronoun_case	Give it to Sarah and I.	Sarah and I	Sarah and me
+pronoun_case	Me and Tom are going out.	Me and Tom	Tom and I
+pronoun_case	This is between them and we.	them and we	them and us
+pronoun_case	Her is my teacher.	Her is	She is
+adj_adv	She sings beautiful.	sings beautiful	sings beautifully
+adj_adv	He drives very careful.	careful	carefully
+adj_adv	I did good in the test.	did good	did well
+adj_adv	Speak more quiet, please.	more quiet	more quietly
+adj_adv	The team played bad last night.	played bad	played badly
+adj_adv	She finished the work quick.	work quick	work quickly
+adj_adv	He answered the question correct.	question correct	question correctly
+adj_adv	I feel badly about what happened.	feel badly	feel bad
+adj_adv	They spoke loud in the library.	spoke loud	spoke loudly
+adj_adv	It was real good.	real good	really good
+correct	You're right about your car.	-	-
+correct	Your coat is in the hall, and you're late.	-	-
+correct	They're bringing their dog over there.	-	-
+correct	There is their house, and they're inside.	-	-
+correct	It's its own reward.	-	-
+correct	The cat licked its paw because it's dirty.	-	-
+correct	It's been raining all day.	-	-
+correct	I want to come too.	-	-
+correct	It is too late to go to the shop.	-	-
+correct	She is taller than me, and then she grew more.	-	-
+correct	The affect was flat during the interview.	-	-
+correct	The new manager wants to effect change quickly.	-	-
+correct	The effect of the drug was small.	-	-
+correct	Rain will affect the match.	-	-
+correct	The team are playing well this season.	-	-
+correct	The government have announced new rules.	-	-
+correct	The data show a clear pattern.	-	-
+correct	None of them is ready yet.	-	-
+correct	None of them are ready yet.	-	-
+correct	Neither of them was there.	-	-
+correct	She learnt to drive last year.	-	-
+correct	He spilt the milk.	-	-
+correct	We dreamt about the sea.	-	-
+correct	I realised the colour had faded.	-	-
+correct	The theatre organised a programme of events.	-	-
+correct	He is an MP for a Welsh seat.	-	-
+correct	It was a one-off event at a university.	-	-
+correct	We waited an hour for a European flight.	-	-
+correct	She is an honest woman with a useful skill.	-	-
+correct	There were fewer people and less noise.	-	-
+correct	It costs less than ten pounds.	-	-
+correct	I have less than five days left.	-	-
+correct	Whom did you see at the party?	-	-
+correct	Who's coming to dinner tonight?	-	-
+correct	Whose bag is this?	-	-
+correct	I could have helped you.	-	-
+correct	Everyone except Tom came.	-	-
+correct	Please accept my apology.	-	-
+correct	I need some advice, so please advise me.	-	-
+correct	The principal reason is the principle of fairness.	-	-
+correct	He passed the exam and walked past the school.	-	-
+correct	I'm going to lie down.	-	-
+correct	The hens lay eggs every morning.	-	-
+correct	Can you lend me a pen?	-	-
+correct	Whether or not the weather holds, we go.	-	-
+correct	That that is is that that is not is not.	-	-
+correct	Had he had more time, he would have finished.	-	-
+correct	The cats' bowls are empty.	-	-
+correct	The children's toys are tidy.	-	-
+correct	We visited the Smiths yesterday.	-	-
+correct	The 1990s were great.	-	-
+correct	I don't know, and she can't say.	-	-
+correct	James's book is on the table.	-	-
+correct	The Joneses' car is new.	-	-
+correct	Mind your p's and q's.	-	-
+correct	It was late, so we went home.	-	-
+correct	I love this song; it reminds me of summer.	-	-
+correct	She was tired, but she kept going.	-	-
+correct	Tired, she went to bed.	-	-
+correct	When it rains, we stay in.	-	-
+correct	If you need help, call me.	-	-
+correct	Because I was tired, I went to bed.	-	-
+correct	I went to bed because I was tired.	-	-
+correct	We went to Paris in June.	-	-
+correct	She works for the NHS in London.	-	-
+correct	The River Thames flows through London.	-	-
+correct	My friend and I went shopping.	-	-
+correct	They invited my wife and me.	-	-
+correct	Between you and me, it was awful.	-	-
+correct	He and I are old friends.	-	-
+correct	We students need more time.	-	-
+correct	She sings beautifully.	-	-
+correct	I feel bad about what happened.	-	-
+correct	He looks good in that suit.	-	-
+correct	I did well in the test.	-	-
+correct	The list of items is on the table.	-	-
+correct	Each of the students has a laptop.	-	-
+correct	My brother and I are going to Spain.	-	-
+correct	There are many reasons to stay.	-	-
+correct	The results of the test were surprising.	-	-
+correct	One of my friends is a doctor.	-	-
+correct	Bread and butter is my favourite snack.	-	-
+correct	Ten pounds is too much for a sandwich.	-	-
+correct	The police are investigating.	-	-
+correct	I have seen that film already.	-	-
+correct	She has gone home.	-	-
+correct	Yesterday I went to the shop.	-	-
+correct	I have been to Paris twice.	-	-
+correct	He should have come earlier.	-	-
+correct	I went to the shop after work.	-	-
+correct	She is the best player in the team.	-	-
+correct	I am looking forward to the holiday.	-	-
+correct	Please listen to me.	-	-
+correct	I agree with you.	-	-
+correct	She told me the truth.	-	-
+correct	We discussed the plan.	-	-
+correct	He married my cousin.	-	-
+correct	I am good at maths.	-	-
+correct	It depends on the weather.	-	-
+correct	I will see you on Monday.	-	-
+correct	This is different from what I expected.	-	-
+correct	This is different to what I expected.	-	-
+correct	I'll see you at the weekend.	-	-
+correct	She was born in 1990.	-	-
+correct	The meeting is at 3 o'clock.	-	-
+correct	Have you got a minute?	-	-
+correct	I've just got back from work.	-	-
+correct	We'll have to wait and see.	-	-
+correct	She's been to Spain but he's never gone.	-	-
+correct	Let's go inside; it's cold.	-	-
+correct	The car was parked outside.	-	-
+correct	He gave me a present.	-	-
+correct	Ten items or fewer.	-	-
+correct	Fewer students passed the exam this year.	-	-
+correct	There is less milk in the fridge.	-	-
+correct	The sooner, the better.	-	-
+correct	What a lovely day!	-	-
+correct	Thanks for your help.	-	-
+correct	Sorry, I can't make it.	-	-
+correct	Yes, please.	-	-
+correct	See you soon.	-	-
+correct	Great idea.	-	-
+correct	The more, the merrier.	-	-
+correct	Did you lock the door?	-	-
+correct	If I were you, I would wait.	-	-
+correct	I wish I were taller.	-	-
+correct	It's high time we left.	-	-
+correct	The book, which I lent you, is overdue.	-	-
+correct	People who smoke should stop.	-	-
+correct	She insisted that he be present.	-	-
+correct	Neither Tom nor his friends were there.	-	-
+correct	Either the cat or the dogs have eaten it.	-	-
+correct	The number of cars has risen.	-	-
+correct	A number of cars have broken down.	-	-
+correct	Mathematics is my best subject.	-	-
+correct	The news is good today.	-	-
+correct	Fish and chips is a British dish.	-	-
+correct	I'd rather walk than wait.	-	-
+correct	First mix the flour, then add the eggs.	-	-
+correct	It took longer than we expected.	-	-
+correct	More than half the class passed.	-	-
+correct	I didn't know the answer.	-	-
+correct	Did you go to the meeting?	-	-
+correct	He has written three books.	-	-
+correct	The dog barks at night.	-	-
+correct	There was nobody at the station.	-	-
+correct	I left my bag over there.	-	-
+correct	Their reasons were good.	-	-
+correct	The council said it's not its fault.	-	-
+correct	I don't want to lose my keys.	-	-
+correct	These jeans are too loose.	-	-
+correct	Please turn off the lights.	-	-
+correct	The quiet room was quite cold.	-	-
+correct	We've got loads to do, haven't we?	-	-
+correct	I reckon they'll be here by six.	-	-
+correct	The programme starts at half past seven.	-	-
+correct	He's at university in Leeds.	-	-
+correct	The lorry was parked on the pavement.	-	-
+correct	Can I have a cup of tea, please?	-	-
+correct	The meeting has been put off until Tuesday.	-	-
+correct	Only connect.	-	-
+correct	Not bad, thanks.	-	-
+correct	Me too.	-	-
+correct	Help!	-	-
+correct	She said, "It's fine."	-	-
+correct	The well-known author spoke for an hour.	-	-
+correct	The figures for 2025-26 are in the appendix.	-	-
+correct	Email me at the usual address.	-	-
+correct	We need to decide by Friday whether to go.	-	-
+correct	That's the man whose car was stolen.	-	-
+correct	I'm used to getting up early.	-	-
+correct	He used to live in York.	-	-
+correct	It's a matter of principle.	-	-

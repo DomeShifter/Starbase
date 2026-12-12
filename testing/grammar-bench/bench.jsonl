@@ -1,0 +1,484 @@
+{"id": "your_youre-01", "type": "your_youre", "text": "Your in my way.", "start": 0, "end": 4, "wrong": "Your", "fix": "You're"}
+{"id": "your_youre-02", "type": "your_youre", "text": "Your going to be late.", "start": 0, "end": 4, "wrong": "Your", "fix": "You're"}
+{"id": "your_youre-03", "type": "your_youre", "text": "I think your right.", "start": 8, "end": 12, "wrong": "your", "fix": "you're"}
+{"id": "your_youre-04", "type": "your_youre", "text": "Your welcome to stay for tea.", "start": 0, "end": 4, "wrong": "Your", "fix": "You're"}
+{"id": "your_youre-05", "type": "your_youre", "text": "If your ready, we can leave now.", "start": 3, "end": 7, "wrong": "your", "fix": "you're"}
+{"id": "your_youre-06", "type": "your_youre", "text": "Tell me when your finished with the report.", "start": 13, "end": 17, "wrong": "your", "fix": "you're"}
+{"id": "your_youre-07", "type": "your_youre", "text": "I hope your feeling better today.", "start": 7, "end": 11, "wrong": "your", "fix": "you're"}
+{"id": "your_youre-08", "type": "your_youre", "text": "Your the best teacher I have had.", "start": 0, "end": 4, "wrong": "Your", "fix": "You're"}
+{"id": "your_youre-09", "type": "your_youre", "text": "Do you know if your coming to the party?", "start": 15, "end": 19, "wrong": "your", "fix": "you're"}
+{"id": "your_youre-10", "type": "your_youre", "text": "Your not allowed to park here.", "start": 0, "end": 4, "wrong": "Your", "fix": "You're"}
+{"id": "your_youre-11", "type": "your_youre", "text": "You're car is red.", "start": 0, "end": 6, "wrong": "You're", "fix": "Your"}
+{"id": "your_youre-12", "type": "your_youre", "text": "Is this you're coat on the floor?", "start": 8, "end": 14, "wrong": "you're", "fix": "your"}
+{"id": "your_youre-13", "type": "your_youre", "text": "I found you're keys under the sofa.", "start": 8, "end": 14, "wrong": "you're", "fix": "your"}
+{"id": "your_youre-14", "type": "your_youre", "text": "Please send me you're address.", "start": 15, "end": 21, "wrong": "you're", "fix": "your"}
+{"id": "your_youre-15", "type": "your_youre", "text": "What is you're favourite colour?", "start": 8, "end": 14, "wrong": "you're", "fix": "your"}
+{"id": "your_youre-16", "type": "your_youre", "text": "You're mum rang this morning.", "start": 0, "end": 6, "wrong": "You're", "fix": "Your"}
+{"id": "your_youre-17", "type": "your_youre", "text": "Thanks for you're help yesterday.", "start": 11, "end": 17, "wrong": "you're", "fix": "your"}
+{"id": "your_youre-18", "type": "your_youre", "text": "I think your being unfair to her.", "start": 8, "end": 12, "wrong": "your", "fix": "you're"}
+{"id": "your_youre-19", "type": "your_youre", "text": "Your always late on Mondays.", "start": 0, "end": 4, "wrong": "Your", "fix": "You're"}
+{"id": "your_youre-20", "type": "your_youre", "text": "Has you're train been cancelled again?", "start": 4, "end": 10, "wrong": "you're", "fix": "your"}
+{"id": "their_there-01", "type": "their_there", "text": "Their going home.", "start": 0, "end": 5, "wrong": "Their", "fix": "They're"}
+{"id": "their_there-02", "type": "their_there", "text": "There going to win the league this year.", "start": 0, "end": 5, "wrong": "There", "fix": "They're"}
+{"id": "their_there-03", "type": "their_there", "text": "I left my bag over their.", "start": 19, "end": 24, "wrong": "their", "fix": "there"}
+{"id": "their_there-04", "type": "their_there", "text": "Their is a problem with the boiler.", "start": 0, "end": 5, "wrong": "Their", "fix": "There"}
+{"id": "their_there-05", "type": "their_there", "text": "The children forgot there coats.", "start": 20, "end": 25, "wrong": "there", "fix": "their"}
+{"id": "their_there-06", "type": "their_there", "text": "They're house is on the corner.", "start": 0, "end": 7, "wrong": "They're", "fix": "Their"}
+{"id": "their_there-07", "type": "their_there", "text": "I think there car has been stolen.", "start": 8, "end": 13, "wrong": "there", "fix": "their"}
+{"id": "their_there-08", "type": "their_there", "text": "Is their a chemist near here?", "start": 3, "end": 8, "wrong": "their", "fix": "there"}
+{"id": "their_there-09", "type": "their_there", "text": "The neighbours said there moving to Leeds.", "start": 20, "end": 25, "wrong": "there", "fix": "they're"}
+{"id": "their_there-10", "type": "their_there", "text": "We met them at they're flat.", "start": 15, "end": 22, "wrong": "they're", "fix": "their"}
+{"id": "their_there-11", "type": "their_there", "text": "Put the boxes down over they're.", "start": 24, "end": 31, "wrong": "they're", "fix": "there"}
+{"id": "their_there-12", "type": "their_there", "text": "There dog barks all night.", "start": 0, "end": 5, "wrong": "There", "fix": "Their"}
+{"id": "their_there-13", "type": "their_there", "text": "I know their not happy about it.", "start": 7, "end": 12, "wrong": "their", "fix": "they're"}
+{"id": "their_there-14", "type": "their_there", "text": "Their are three reasons for this.", "start": 0, "end": 5, "wrong": "Their", "fix": "There"}
+{"id": "their_there-15", "type": "their_there", "text": "The students handed in there essays late.", "start": 23, "end": 28, "wrong": "there", "fix": "their"}
+{"id": "their_there-16", "type": "their_there", "text": "When they arrive, there always hungry.", "start": 18, "end": 23, "wrong": "there", "fix": "they're"}
+{"id": "their_there-17", "type": "their_there", "text": "Their was nobody at the station.", "start": 0, "end": 5, "wrong": "Their", "fix": "There"}
+{"id": "their_there-18", "type": "their_there", "text": "Ask them if they're parents agree.", "start": 12, "end": 19, "wrong": "they're", "fix": "their"}
+{"id": "their_there-19", "type": "their_there", "text": "We sat over their by the window.", "start": 12, "end": 17, "wrong": "their", "fix": "there"}
+{"id": "their_there-20", "type": "their_there", "text": "My cousins say their coming at six.", "start": 15, "end": 20, "wrong": "their", "fix": "they're"}
+{"id": "its_its-01", "type": "its_its", "text": "The dog wagged it's tail.", "start": 15, "end": 19, "wrong": "it's", "fix": "its"}
+{"id": "its_its-02", "type": "its_its", "text": "Its raining again.", "start": 0, "end": 3, "wrong": "Its", "fix": "It's"}
+{"id": "its_its-03", "type": "its_its", "text": "The company changed it's name last year.", "start": 20, "end": 24, "wrong": "it's", "fix": "its"}
+{"id": "its_its-04", "type": "its_its", "text": "I think its time to go.", "start": 8, "end": 11, "wrong": "its", "fix": "it's"}
+{"id": "its_its-05", "type": "its_its", "text": "Its been a long week.", "start": 0, "end": 3, "wrong": "Its", "fix": "It's"}
+{"id": "its_its-06", "type": "its_its", "text": "The tree lost all it's leaves.", "start": 18, "end": 22, "wrong": "it's", "fix": "its"}
+{"id": "its_its-07", "type": "its_its", "text": "The council said its not their fault.", "start": 17, "end": 20, "wrong": "its", "fix": "it's"}
+{"id": "its_its-08", "type": "its_its", "text": "Every plan has it's weaknesses.", "start": 15, "end": 19, "wrong": "it's", "fix": "its"}
+{"id": "its_its-09", "type": "its_its", "text": "Its a lovely day for a walk.", "start": 0, "end": 3, "wrong": "Its", "fix": "It's"}
+{"id": "its_its-10", "type": "its_its", "text": "The phone has lost it's charge.", "start": 19, "end": 23, "wrong": "it's", "fix": "its"}
+{"id": "its_its-11", "type": "its_its", "text": "Its not worth the money.", "start": 0, "end": 3, "wrong": "Its", "fix": "It's"}
+{"id": "its_its-12", "type": "its_its", "text": "The bird hurt it's wing.", "start": 14, "end": 18, "wrong": "it's", "fix": "its"}
+{"id": "its_its-13", "type": "its_its", "text": "I wonder if its too late to call.", "start": 12, "end": 15, "wrong": "its", "fix": "it's"}
+{"id": "its_its-14", "type": "its_its", "text": "The film is good but it's ending is weak.", "start": 21, "end": 32, "wrong": "it's ending", "fix": "its ending"}
+{"id": "its_its-15", "type": "its_its", "text": "Its hard to say what happened.", "start": 0, "end": 3, "wrong": "Its", "fix": "It's"}
+{"id": "to_too-01", "type": "to_too", "text": "The tea is to hot to drink.", "start": 11, "end": 17, "wrong": "to hot", "fix": "too hot"}
+{"id": "to_too-02", "type": "to_too", "text": "I would like to come to.", "start": 16, "end": 24, "wrong": "come to.", "fix": "come too."}
+{"id": "to_too-03", "type": "to_too", "text": "You are driving to fast.", "start": 16, "end": 23, "wrong": "to fast", "fix": "too fast"}
+{"id": "to_too-04", "type": "to_too", "text": "There were to many people on the bus.", "start": 11, "end": 18, "wrong": "to many", "fix": "too many"}
+{"id": "to_too-05", "type": "to_too", "text": "I ate too much and then went too bed.", "start": 29, "end": 36, "wrong": "too bed", "fix": "to bed"}
+{"id": "to_too-06", "type": "to_too", "text": "She wants to go too the cinema.", "start": 16, "end": 23, "wrong": "too the", "fix": "to the"}
+{"id": "to_too-07", "type": "to_too", "text": "It is to late to change the plan.", "start": 6, "end": 13, "wrong": "to late", "fix": "too late"}
+{"id": "to_too-08", "type": "to_too", "text": "He was to tired to finish the race.", "start": 7, "end": 15, "wrong": "to tired", "fix": "too tired"}
+{"id": "to_too-09", "type": "to_too", "text": "Me to, I love that song.", "start": 0, "end": 5, "wrong": "Me to", "fix": "Me too"}
+{"id": "to_too-10", "type": "to_too", "text": "This box is much to heavy for me.", "start": 17, "end": 25, "wrong": "to heavy", "fix": "too heavy"}
+{"id": "to_too-11", "type": "to_too", "text": "We need too finish this by Friday.", "start": 8, "end": 18, "wrong": "too finish", "fix": "to finish"}
+{"id": "to_too-12", "type": "to_too", "text": "Is it to much to ask for a bit of quiet?", "start": 6, "end": 13, "wrong": "to much", "fix": "too much"}
+{"id": "then_than-01", "type": "then_than", "text": "She is taller then her brother.", "start": 14, "end": 18, "wrong": "then", "fix": "than"}
+{"id": "then_than-02", "type": "then_than", "text": "I would rather walk then wait for the bus.", "start": 20, "end": 24, "wrong": "then", "fix": "than"}
+{"id": "then_than-03", "type": "then_than", "text": "This phone is better then my old one.", "start": 21, "end": 25, "wrong": "then", "fix": "than"}
+{"id": "then_than-04", "type": "then_than", "text": "It took longer then we expected.", "start": 15, "end": 19, "wrong": "then", "fix": "than"}
+{"id": "then_than-05", "type": "then_than", "text": "We had dinner and than watched a film.", "start": 18, "end": 22, "wrong": "than", "fix": "then"}
+{"id": "then_than-06", "type": "then_than", "text": "More then half the class failed.", "start": 5, "end": 9, "wrong": "then", "fix": "than"}
+{"id": "then_than-07", "type": "then_than", "text": "First mix the flour, than add the eggs.", "start": 21, "end": 25, "wrong": "than", "fix": "then"}
+{"id": "then_than-08", "type": "then_than", "text": "He earns less then his sister.", "start": 14, "end": 18, "wrong": "then", "fix": "than"}
+{"id": "then_than-09", "type": "then_than", "text": "If it rains, than we will stay in.", "start": 13, "end": 17, "wrong": "than", "fix": "then"}
+{"id": "then_than-10", "type": "then_than", "text": "London is bigger then Manchester.", "start": 17, "end": 21, "wrong": "then", "fix": "than"}
+{"id": "then_than-11", "type": "then_than", "text": "I finished the work and than went home.", "start": 24, "end": 28, "wrong": "than", "fix": "then"}
+{"id": "then_than-12", "type": "then_than", "text": "Nothing is worse then waiting.", "start": 17, "end": 21, "wrong": "then", "fix": "than"}
+{"id": "affect_effect-01", "type": "affect_effect", "text": "The weather will effect our plans.", "start": 17, "end": 23, "wrong": "effect", "fix": "affect"}
+{"id": "affect_effect-02", "type": "affect_effect", "text": "The new law had a big affect on prices.", "start": 22, "end": 28, "wrong": "affect", "fix": "effect"}
+{"id": "affect_effect-03", "type": "affect_effect", "text": "How does stress effect sleep?", "start": 16, "end": 22, "wrong": "effect", "fix": "affect"}
+{"id": "affect_effect-04", "type": "affect_effect", "text": "The medicine had no affect at all.", "start": 20, "end": 26, "wrong": "affect", "fix": "effect"}
+{"id": "affect_effect-05", "type": "affect_effect", "text": "Noise can effect concentration.", "start": 10, "end": 16, "wrong": "effect", "fix": "affect"}
+{"id": "affect_effect-06", "type": "affect_effect", "text": "The side affects were mild.", "start": 9, "end": 16, "wrong": "affects", "fix": "effects"}
+{"id": "affect_effect-07", "type": "affect_effect", "text": "Did the strike effect your journey?", "start": 15, "end": 21, "wrong": "effect", "fix": "affect"}
+{"id": "affect_effect-08", "type": "affect_effect", "text": "The change will take affect next month.", "start": 21, "end": 27, "wrong": "affect", "fix": "effect"}
+{"id": "affect_effect-09", "type": "affect_effect", "text": "His words had a lasting affect on me.", "start": 24, "end": 30, "wrong": "affect", "fix": "effect"}
+{"id": "affect_effect-10", "type": "affect_effect", "text": "Cold weather can effect the battery.", "start": 17, "end": 23, "wrong": "effect", "fix": "affect"}
+{"id": "confused_words-01", "type": "confused_words", "text": "I don't want to loose my keys again.", "start": 16, "end": 21, "wrong": "loose", "fix": "lose"}
+{"id": "confused_words-02", "type": "confused_words", "text": "Who's bag is this?", "start": 0, "end": 5, "wrong": "Who's", "fix": "Whose"}
+{"id": "confused_words-03", "type": "confused_words", "text": "I could of helped you.", "start": 2, "end": 10, "wrong": "could of", "fix": "could have"}
+{"id": "confused_words-04", "type": "confused_words", "text": "You should of told me sooner.", "start": 4, "end": 13, "wrong": "should of", "fix": "should have"}
+{"id": "confused_words-05", "type": "confused_words", "text": "Everyone accept Tom came to the party.", "start": 9, "end": 15, "wrong": "accept", "fix": "except"}
+{"id": "confused_words-06", "type": "confused_words", "text": "I need some advise about my pension.", "start": 12, "end": 18, "wrong": "advise", "fix": "advice"}
+{"id": "confused_words-07", "type": "confused_words", "text": "Please turn of the lights.", "start": 7, "end": 14, "wrong": "turn of", "fix": "turn off"}
+{"id": "confused_words-08", "type": "confused_words", "text": "The principle reason is cost.", "start": 4, "end": 13, "wrong": "principle", "fix": "principal"}
+{"id": "confused_words-09", "type": "confused_words", "text": "He past the exam easily.", "start": 3, "end": 7, "wrong": "past", "fix": "passed"}
+{"id": "confused_words-10", "type": "confused_words", "text": "We went passed the school on the way.", "start": 8, "end": 14, "wrong": "passed", "fix": "past"}
+{"id": "confused_words-11", "type": "confused_words", "text": "I'm going to lay down for a bit.", "start": 13, "end": 21, "wrong": "lay down", "fix": "lie down"}
+{"id": "confused_words-12", "type": "confused_words", "text": "Can I borrow you a pen?", "start": 6, "end": 16, "wrong": "borrow you", "fix": "lend you"}
+{"id": "confused_words-13", "type": "confused_words", "text": "The quite room was perfect for studying.", "start": 4, "end": 9, "wrong": "quite", "fix": "quiet"}
+{"id": "confused_words-14", "type": "confused_words", "text": "Weather or not you agree, we leave at nine.", "start": 0, "end": 7, "wrong": "Weather", "fix": "Whether"}
+{"id": "confused_words-15", "type": "confused_words", "text": "She would of liked to come.", "start": 4, "end": 12, "wrong": "would of", "fix": "would have"}
+{"id": "sva-01", "type": "sva", "text": "The list of items are on the table.", "start": 18, "end": 21, "wrong": "are", "fix": "is"}
+{"id": "sva-02", "type": "sva", "text": "She don't like coffee.", "start": 4, "end": 9, "wrong": "don't", "fix": "doesn't"}
+{"id": "sva-03", "type": "sva", "text": "He go to the gym every day.", "start": 3, "end": 5, "wrong": "go", "fix": "goes"}
+{"id": "sva-04", "type": "sva", "text": "The dogs barks at night.", "start": 9, "end": 14, "wrong": "barks", "fix": "bark"}
+{"id": "sva-05", "type": "sva", "text": "My brother and I is going to Spain.", "start": 17, "end": 19, "wrong": "is", "fix": "are"}
+{"id": "sva-06", "type": "sva", "text": "There is many reasons to stay.", "start": 0, "end": 8, "wrong": "There is", "fix": "There are"}
+{"id": "sva-07", "type": "sva", "text": "Each of the students have a laptop.", "start": 21, "end": 25, "wrong": "have", "fix": "has"}
+{"id": "sva-08", "type": "sva", "text": "The results of the test was surprising.", "start": 24, "end": 27, "wrong": "was", "fix": "were"}
+{"id": "sva-09", "type": "sva", "text": "He have finished his homework.", "start": 3, "end": 7, "wrong": "have", "fix": "has"}
+{"id": "sva-10", "type": "sva", "text": "They was at the match on Saturday.", "start": 5, "end": 8, "wrong": "was", "fix": "were"}
+{"id": "sva-11", "type": "sva", "text": "The price of the tickets are too high.", "start": 25, "end": 28, "wrong": "are", "fix": "is"}
+{"id": "sva-12", "type": "sva", "text": "She walk to work every morning.", "start": 4, "end": 8, "wrong": "walk", "fix": "walks"}
+{"id": "sva-13", "type": "sva", "text": "It don't matter now.", "start": 3, "end": 8, "wrong": "don't", "fix": "doesn't"}
+{"id": "sva-14", "type": "sva", "text": "We was hoping you could help.", "start": 3, "end": 6, "wrong": "was", "fix": "were"}
+{"id": "sva-15", "type": "sva", "text": "Everybody know the answer.", "start": 10, "end": 14, "wrong": "know", "fix": "knows"}
+{"id": "sva-16", "type": "sva", "text": "The box of chocolates were empty.", "start": 22, "end": 26, "wrong": "were", "fix": "was"}
+{"id": "sva-17", "type": "sva", "text": "My parents lives in Bristol.", "start": 11, "end": 16, "wrong": "lives", "fix": "live"}
+{"id": "sva-18", "type": "sva", "text": "One of my friends are a doctor.", "start": 18, "end": 21, "wrong": "are", "fix": "is"}
+{"id": "sva-19", "type": "sva", "text": "The cat sleep on my bed.", "start": 8, "end": 13, "wrong": "sleep", "fix": "sleeps"}
+{"id": "sva-20", "type": "sva", "text": "There was two cars in the drive.", "start": 0, "end": 9, "wrong": "There was", "fix": "There were"}
+{"id": "sva-21", "type": "sva", "text": "The quality of the photos are poor.", "start": 26, "end": 29, "wrong": "are", "fix": "is"}
+{"id": "sva-22", "type": "sva", "text": "He don't know what to do.", "start": 3, "end": 8, "wrong": "don't", "fix": "doesn't"}
+{"id": "sva-23", "type": "sva", "text": "Neither of the answers are correct.", "start": 23, "end": 26, "wrong": "are", "fix": "is"}
+{"id": "sva-24", "type": "sva", "text": "The children plays in the garden.", "start": 13, "end": 18, "wrong": "plays", "fix": "play"}
+{"id": "sva-25", "type": "sva", "text": "This kind of mistakes are common.", "start": 22, "end": 25, "wrong": "are", "fix": "is"}
+{"id": "a_an-01", "type": "a_an", "text": "I saw a elephant at the zoo.", "start": 6, "end": 16, "wrong": "a elephant", "fix": "an elephant"}
+{"id": "a_an-02", "type": "a_an", "text": "She is an university student.", "start": 7, "end": 20, "wrong": "an university", "fix": "a university"}
+{"id": "a_an-03", "type": "a_an", "text": "It took a hour to get there.", "start": 8, "end": 14, "wrong": "a hour", "fix": "an hour"}
+{"id": "a_an-04", "type": "a_an", "text": "He ate a apple.", "start": 7, "end": 14, "wrong": "a apple", "fix": "an apple"}
+{"id": "a_an-05", "type": "a_an", "text": "We need an new car.", "start": 8, "end": 14, "wrong": "an new", "fix": "a new"}
+{"id": "a_an-06", "type": "a_an", "text": "That was a honest mistake.", "start": 9, "end": 17, "wrong": "a honest", "fix": "an honest"}
+{"id": "a_an-07", "type": "a_an", "text": "She wants to be a engineer.", "start": 16, "end": 26, "wrong": "a engineer", "fix": "an engineer"}
+{"id": "a_an-08", "type": "a_an", "text": "It was an one-off payment.", "start": 7, "end": 17, "wrong": "an one-off", "fix": "a one-off"}
+{"id": "a_an-09", "type": "a_an", "text": "I have a idea.", "start": 7, "end": 13, "wrong": "a idea", "fix": "an idea"}
+{"id": "a_an-10", "type": "a_an", "text": "He is a MP for a northern seat.", "start": 6, "end": 10, "wrong": "a MP", "fix": "an MP"}
+{"id": "a_an-11", "type": "a_an", "text": "It was an useful meeting.", "start": 7, "end": 16, "wrong": "an useful", "fix": "a useful"}
+{"id": "a_an-12", "type": "a_an", "text": "Wait a moment, I need a umbrella.", "start": 22, "end": 32, "wrong": "a umbrella", "fix": "an umbrella"}
+{"id": "a_an-13", "type": "a_an", "text": "This is an big problem.", "start": 8, "end": 14, "wrong": "an big", "fix": "a big"}
+{"id": "a_an-14", "type": "a_an", "text": "She gave me a orange.", "start": 12, "end": 20, "wrong": "a orange", "fix": "an orange"}
+{"id": "a_an-15", "type": "a_an", "text": "It is a interesting book.", "start": 6, "end": 19, "wrong": "a interesting", "fix": "an interesting"}
+{"id": "tense-01", "type": "tense", "text": "Yesterday I go to the shop.", "start": 12, "end": 17, "wrong": "go to", "fix": "went to"}
+{"id": "tense-02", "type": "tense", "text": "I have saw that film already.", "start": 2, "end": 10, "wrong": "have saw", "fix": "have seen"}
+{"id": "tense-03", "type": "tense", "text": "She has went home.", "start": 4, "end": 12, "wrong": "has went", "fix": "has gone"}
+{"id": "tense-04", "type": "tense", "text": "Last week we buyed a new sofa.", "start": 13, "end": 18, "wrong": "buyed", "fix": "bought"}
+{"id": "tense-05", "type": "tense", "text": "He should have came earlier.", "start": 10, "end": 19, "wrong": "have came", "fix": "have come"}
+{"id": "tense-06", "type": "tense", "text": "I seen him at the station.", "start": 0, "end": 6, "wrong": "I seen", "fix": "I saw"}
+{"id": "tense-07", "type": "tense", "text": "They have ate all the cake.", "start": 5, "end": 13, "wrong": "have ate", "fix": "have eaten"}
+{"id": "tense-08", "type": "tense", "text": "When I was young, I play football every day.", "start": 18, "end": 24, "wrong": "I play", "fix": "I played"}
+{"id": "tense-09", "type": "tense", "text": "She brang her sister to the party.", "start": 4, "end": 9, "wrong": "brang", "fix": "brought"}
+{"id": "tense-10", "type": "tense", "text": "I didn't knew the answer.", "start": 2, "end": 13, "wrong": "didn't knew", "fix": "didn't know"}
+{"id": "tense-11", "type": "tense", "text": "Did you went to the meeting?", "start": 0, "end": 12, "wrong": "Did you went", "fix": "Did you go"}
+{"id": "tense-12", "type": "tense", "text": "He has wrote three books.", "start": 3, "end": 12, "wrong": "has wrote", "fix": "has written"}
+{"id": "tense-13", "type": "tense", "text": "We goed to the beach last summer.", "start": 3, "end": 7, "wrong": "goed", "fix": "went"}
+{"id": "tense-14", "type": "tense", "text": "I have been to Paris last year.", "start": 2, "end": 11, "wrong": "have been", "fix": "went"}
+{"id": "tense-15", "type": "tense", "text": "She drived to work this morning.", "start": 4, "end": 10, "wrong": "drived", "fix": "drove"}
+{"id": "missing_word-01", "type": "missing_word", "text": "I went the shop after work.", "start": 2, "end": 10, "wrong": "went the", "fix": "went to the"}
+{"id": "missing_word-02", "type": "missing_word", "text": "She is best player in the team.", "start": 4, "end": 11, "wrong": "is best", "fix": "is the best"}
+{"id": "missing_word-03", "type": "missing_word", "text": "Can you help me this?", "start": 13, "end": 20, "wrong": "me this", "fix": "me with this"}
+{"id": "missing_word-04", "type": "missing_word", "text": "I looking forward to the holiday.", "start": 0, "end": 9, "wrong": "I looking", "fix": "I am looking"}
+{"id": "missing_word-05", "type": "missing_word", "text": "He wants go home.", "start": 3, "end": 11, "wrong": "wants go", "fix": "wants to go"}
+{"id": "missing_word-06", "type": "missing_word", "text": "We waiting for the bus.", "start": 0, "end": 10, "wrong": "We waiting", "fix": "We are waiting"}
+{"id": "missing_word-07", "type": "missing_word", "text": "It a beautiful day.", "start": 0, "end": 4, "wrong": "It a", "fix": "It is a"}
+{"id": "missing_word-08", "type": "missing_word", "text": "Please listen me.", "start": 7, "end": 16, "wrong": "listen me", "fix": "listen to me"}
+{"id": "missing_word-09", "type": "missing_word", "text": "I have never been London.", "start": 13, "end": 24, "wrong": "been London", "fix": "been to London"}
+{"id": "missing_word-10", "type": "missing_word", "text": "They arrived the airport late.", "start": 5, "end": 16, "wrong": "arrived the", "fix": "arrived at the"}
+{"id": "missing_word-11", "type": "missing_word", "text": "She asked me to wait her.", "start": 16, "end": 24, "wrong": "wait her", "fix": "wait for her"}
+{"id": "missing_word-12", "type": "missing_word", "text": "I don't know what do.", "start": 13, "end": 20, "wrong": "what do", "fix": "what to do"}
+{"id": "missing_word-13", "type": "missing_word", "text": "The meeting will start ten minutes.", "start": 17, "end": 26, "wrong": "start ten", "fix": "start in ten"}
+{"id": "missing_word-14", "type": "missing_word", "text": "He is going be late.", "start": 6, "end": 14, "wrong": "going be", "fix": "going to be"}
+{"id": "missing_word-15", "type": "missing_word", "text": "My sister lives in small village.", "start": 16, "end": 24, "wrong": "in small", "fix": "in a small"}
+{"id": "extra_word-01", "type": "extra_word", "text": "I am agree with you.", "start": 2, "end": 10, "wrong": "am agree", "fix": "agree"}
+{"id": "extra_word-02", "type": "extra_word", "text": "She told to me the truth.", "start": 4, "end": 14, "wrong": "told to me", "fix": "told me"}
+{"id": "extra_word-03", "type": "extra_word", "text": "We discussed about the plan.", "start": 3, "end": 18, "wrong": "discussed about", "fix": "discussed"}
+{"id": "extra_word-04", "type": "extra_word", "text": "He married with my cousin.", "start": 3, "end": 15, "wrong": "married with", "fix": "married"}
+{"id": "extra_word-05", "type": "extra_word", "text": "I will call to you later.", "start": 7, "end": 18, "wrong": "call to you", "fix": "call you"}
+{"id": "extra_word-06", "type": "extra_word", "text": "Please enter into the room.", "start": 7, "end": 17, "wrong": "enter into", "fix": "enter"}
+{"id": "extra_word-07", "type": "extra_word", "text": "She returned back home at noon.", "start": 4, "end": 17, "wrong": "returned back", "fix": "returned"}
+{"id": "extra_word-08", "type": "extra_word", "text": "I didn't had time.", "start": 2, "end": 12, "wrong": "didn't had", "fix": "didn't have"}
+{"id": "extra_word-09", "type": "extra_word", "text": "He did went to the bank.", "start": 3, "end": 11, "wrong": "did went", "fix": "did go"}
+{"id": "extra_word-10", "type": "extra_word", "text": "Where are you at?", "start": 10, "end": 17, "wrong": "you at?", "fix": "you?"}
+{"id": "doubled_word-01", "type": "doubled_word", "text": "I went to the the shop.", "start": 10, "end": 17, "wrong": "the the", "fix": "the"}
+{"id": "doubled_word-02", "type": "doubled_word", "text": "She said that that was fine.", "start": 9, "end": 22, "wrong": "that that was", "fix": "that was"}
+{"id": "doubled_word-03", "type": "doubled_word", "text": "We need to to finish today.", "start": 8, "end": 13, "wrong": "to to", "fix": "to"}
+{"id": "doubled_word-04", "type": "doubled_word", "text": "It is is very cold.", "start": 3, "end": 8, "wrong": "is is", "fix": "is"}
+{"id": "doubled_word-05", "type": "doubled_word", "text": "Can you you hear me?", "start": 4, "end": 11, "wrong": "you you", "fix": "you"}
+{"id": "doubled_word-06", "type": "doubled_word", "text": "He gave me a a present.", "start": 11, "end": 14, "wrong": "a a", "fix": "a"}
+{"id": "doubled_word-07", "type": "doubled_word", "text": "They will will arrive soon.", "start": 5, "end": 14, "wrong": "will will", "fix": "will"}
+{"id": "doubled_word-08", "type": "doubled_word", "text": "I think it was in in March.", "start": 15, "end": 20, "wrong": "in in", "fix": "in"}
+{"id": "doubled_word-09", "type": "doubled_word", "text": "Send it to me and and I will check it.", "start": 14, "end": 21, "wrong": "and and", "fix": "and"}
+{"id": "doubled_word-10", "type": "doubled_word", "text": "This is my my favourite song.", "start": 8, "end": 13, "wrong": "my my", "fix": "my"}
+{"id": "doubled_word-11", "type": "doubled_word", "text": "The car was was parked outside.", "start": 8, "end": 15, "wrong": "was was", "fix": "was"}
+{"id": "doubled_word-12", "type": "doubled_word", "text": "We have have a meeting at two.", "start": 3, "end": 12, "wrong": "have have", "fix": "have"}
+{"id": "preposition-01", "type": "preposition", "text": "I am good in maths.", "start": 5, "end": 12, "wrong": "good in", "fix": "good at"}
+{"id": "preposition-02", "type": "preposition", "text": "She is married with a farmer.", "start": 7, "end": 19, "wrong": "married with", "fix": "married to"}
+{"id": "preposition-03", "type": "preposition", "text": "It depends of the weather.", "start": 3, "end": 13, "wrong": "depends of", "fix": "depends on"}
+{"id": "preposition-04", "type": "preposition", "text": "I arrived to London at noon.", "start": 2, "end": 12, "wrong": "arrived to", "fix": "arrived in"}
+{"id": "preposition-05", "type": "preposition", "text": "He is interested about history.", "start": 6, "end": 22, "wrong": "interested about", "fix": "interested in"}
+{"id": "preposition-06", "type": "preposition", "text": "We are waiting the train.", "start": 7, "end": 18, "wrong": "waiting the", "fix": "waiting for the"}
+{"id": "preposition-07", "type": "preposition", "text": "She is afraid from spiders.", "start": 7, "end": 18, "wrong": "afraid from", "fix": "afraid of"}
+{"id": "preposition-08", "type": "preposition", "text": "I will see you in Monday.", "start": 15, "end": 24, "wrong": "in Monday", "fix": "on Monday"}
+{"id": "preposition-09", "type": "preposition", "text": "The meeting is on 3 o'clock.", "start": 15, "end": 19, "wrong": "on 3", "fix": "at 3"}
+{"id": "preposition-10", "type": "preposition", "text": "He is responsible of the budget.", "start": 6, "end": 20, "wrong": "responsible of", "fix": "responsible for"}
+{"id": "preposition-11", "type": "preposition", "text": "I'm angry on you.", "start": 4, "end": 12, "wrong": "angry on", "fix": "angry with"}
+{"id": "preposition-12", "type": "preposition", "text": "She was born at 1990.", "start": 8, "end": 15, "wrong": "born at", "fix": "born in"}
+{"id": "preposition-13", "type": "preposition", "text": "We talked on the phone about it for hours on a row.", "start": 42, "end": 50, "wrong": "on a row", "fix": "in a row"}
+{"id": "preposition-14", "type": "preposition", "text": "It is different to what I expected than before.", "start": 26, "end": 39, "wrong": "expected than", "fix": "expected"}
+{"id": "preposition-15", "type": "preposition", "text": "This is similar with my old car.", "start": 8, "end": 20, "wrong": "similar with", "fix": "similar to"}
+{"id": "fewer_less-01", "type": "fewer_less", "text": "There were less people than last year.", "start": 11, "end": 22, "wrong": "less people", "fix": "fewer people"}
+{"id": "fewer_less-02", "type": "fewer_less", "text": "I have less friends now.", "start": 7, "end": 19, "wrong": "less friends", "fix": "fewer friends"}
+{"id": "fewer_less-03", "type": "fewer_less", "text": "Ten items or less.", "start": 10, "end": 17, "wrong": "or less", "fix": "or fewer"}
+{"id": "fewer_less-04", "type": "fewer_less", "text": "We sold less cars this month.", "start": 8, "end": 17, "wrong": "less cars", "fix": "fewer cars"}
+{"id": "fewer_less-05", "type": "fewer_less", "text": "Less students passed the exam.", "start": 0, "end": 13, "wrong": "Less students", "fix": "Fewer students"}
+{"id": "fewer_less-06", "type": "fewer_less", "text": "There is fewer milk in the fridge.", "start": 9, "end": 19, "wrong": "fewer milk", "fix": "less milk"}
+{"id": "fewer_less-07", "type": "fewer_less", "text": "She drinks fewer water than she should.", "start": 11, "end": 22, "wrong": "fewer water", "fix": "less water"}
+{"id": "fewer_less-08", "type": "fewer_less", "text": "He makes less mistakes than before.", "start": 9, "end": 22, "wrong": "less mistakes", "fix": "fewer mistakes"}
+{"id": "fewer_less-09", "type": "fewer_less", "text": "We need less meetings.", "start": 8, "end": 21, "wrong": "less meetings", "fix": "fewer meetings"}
+{"id": "fewer_less-10", "type": "fewer_less", "text": "I have fewer time on Fridays.", "start": 7, "end": 17, "wrong": "fewer time", "fix": "less time"}
+{"id": "apostrophe-01", "type": "apostrophe", "text": "The cat's are asleep.", "start": 4, "end": 9, "wrong": "cat's", "fix": "cats"}
+{"id": "apostrophe-02", "type": "apostrophe", "text": "I bought some apple's.", "start": 14, "end": 21, "wrong": "apple's", "fix": "apples"}
+{"id": "apostrophe-03", "type": "apostrophe", "text": "This is my sisters car.", "start": 11, "end": 22, "wrong": "sisters car", "fix": "sister's car"}
+{"id": "apostrophe-04", "type": "apostrophe", "text": "The childrens toys are everywhere.", "start": 4, "end": 13, "wrong": "childrens", "fix": "children's"}
+{"id": "apostrophe-05", "type": "apostrophe", "text": "Its Johns turn.", "start": 4, "end": 9, "wrong": "Johns", "fix": "John's"}
+{"id": "apostrophe-06", "type": "apostrophe", "text": "We visited the Smith's yesterday.", "start": 15, "end": 22, "wrong": "Smith's", "fix": "Smiths"}
+{"id": "apostrophe-07", "type": "apostrophe", "text": "I dont know.", "start": 2, "end": 6, "wrong": "dont", "fix": "don't"}
+{"id": "apostrophe-08", "type": "apostrophe", "text": "She cant come tonight.", "start": 4, "end": 8, "wrong": "cant", "fix": "can't"}
+{"id": "apostrophe-09", "type": "apostrophe", "text": "The 1990's were great.", "start": 4, "end": 10, "wrong": "1990's", "fix": "1990s"}
+{"id": "apostrophe-10", "type": "apostrophe", "text": "The teachers' said no.", "start": 4, "end": 13, "wrong": "teachers'", "fix": "teachers"}
+{"id": "apostrophe-11", "type": "apostrophe", "text": "Mens shoes are upstairs.", "start": 0, "end": 4, "wrong": "Mens", "fix": "Men's"}
+{"id": "apostrophe-12", "type": "apostrophe", "text": "We have two CD's.", "start": 12, "end": 16, "wrong": "CD's", "fix": "CDs"}
+{"id": "apostrophe-13", "type": "apostrophe", "text": "Hes my best friend.", "start": 0, "end": 3, "wrong": "Hes", "fix": "He's"}
+{"id": "apostrophe-14", "type": "apostrophe", "text": "That is the dogs bowl.", "start": 12, "end": 21, "wrong": "dogs bowl", "fix": "dog's bowl"}
+{"id": "apostrophe-15", "type": "apostrophe", "text": "Theyre late again.", "start": 0, "end": 6, "wrong": "Theyre", "fix": "They're"}
+{"id": "apostrophe-16", "type": "apostrophe", "text": "I wont be long.", "start": 2, "end": 6, "wrong": "wont", "fix": "won't"}
+{"id": "apostrophe-17", "type": "apostrophe", "text": "The banana's are ripe.", "start": 4, "end": 12, "wrong": "banana's", "fix": "bananas"}
+{"id": "apostrophe-18", "type": "apostrophe", "text": "Shes gone home.", "start": 0, "end": 4, "wrong": "Shes", "fix": "She's"}
+{"id": "apostrophe-19", "type": "apostrophe", "text": "It was everyones fault.", "start": 7, "end": 16, "wrong": "everyones", "fix": "everyone's"}
+{"id": "apostrophe-20", "type": "apostrophe", "text": "The womens team won.", "start": 4, "end": 10, "wrong": "womens", "fix": "women's"}
+{"id": "comma_splice-01", "type": "comma_splice", "text": "It was late, we went home.", "start": 7, "end": 15, "wrong": "late, we", "fix": "late, so we"}
+{"id": "comma_splice-02", "type": "comma_splice", "text": "I love this song, it reminds me of summer.", "start": 12, "end": 20, "wrong": "song, it", "fix": "song; it"}
+{"id": "comma_splice-03", "type": "comma_splice", "text": "She was tired, she went to bed early.", "start": 8, "end": 18, "wrong": "tired, she", "fix": "tired, so she"}
+{"id": "comma_splice-04", "type": "comma_splice", "text": "The shop was closed, we came back later.", "start": 13, "end": 23, "wrong": "closed, we", "fix": "closed, so we"}
+{"id": "comma_splice-05", "type": "comma_splice", "text": "He is clever, he never studies.", "start": 6, "end": 16, "wrong": "clever, he", "fix": "clever, but he"}
+{"id": "comma_splice-06", "type": "comma_splice", "text": "It's raining, take an umbrella.", "start": 5, "end": 18, "wrong": "raining, take", "fix": "raining; take"}
+{"id": "comma_splice-07", "type": "comma_splice", "text": "I called her, she didn't answer.", "start": 9, "end": 17, "wrong": "her, she", "fix": "her, but she"}
+{"id": "comma_splice-08", "type": "comma_splice", "text": "The film was long, it was very good.", "start": 13, "end": 21, "wrong": "long, it", "fix": "long, but it"}
+{"id": "comma_splice-09", "type": "comma_splice", "text": "We missed the train, we took a taxi.", "start": 14, "end": 23, "wrong": "train, we", "fix": "train, so we"}
+{"id": "comma_splice-10", "type": "comma_splice", "text": "My phone is broken, I can't call you.", "start": 12, "end": 21, "wrong": "broken, I", "fix": "broken, so I"}
+{"id": "comma_splice-11", "type": "comma_splice", "text": "The meeting ended early, everyone went to lunch.", "start": 18, "end": 33, "wrong": "early, everyone", "fix": "early, so everyone"}
+{"id": "comma_splice-12", "type": "comma_splice", "text": "I like tea, my wife prefers coffee.", "start": 7, "end": 14, "wrong": "tea, my", "fix": "tea, but my"}
+{"id": "comma_splice-13", "type": "comma_splice", "text": "The road is icy, drive carefully.", "start": 12, "end": 22, "wrong": "icy, drive", "fix": "icy; drive"}
+{"id": "comma_splice-14", "type": "comma_splice", "text": "She speaks French, she lived in Lyon.", "start": 11, "end": 22, "wrong": "French, she", "fix": "French; she"}
+{"id": "comma_splice-15", "type": "comma_splice", "text": "The bus was full, we walked.", "start": 12, "end": 20, "wrong": "full, we", "fix": "full, so we"}
+{"id": "capitalisation-01", "type": "capitalisation", "text": "i think it's going to rain.", "start": 0, "end": 7, "wrong": "i think", "fix": "I think"}
+{"id": "capitalisation-02", "type": "capitalisation", "text": "We went to paris in june.", "start": 11, "end": 16, "wrong": "paris", "fix": "Paris"}
+{"id": "capitalisation-03", "type": "capitalisation", "text": "My birthday is in august.", "start": 18, "end": 24, "wrong": "august", "fix": "August"}
+{"id": "capitalisation-04", "type": "capitalisation", "text": "She lives in london.", "start": 13, "end": 19, "wrong": "london", "fix": "London"}
+{"id": "capitalisation-05", "type": "capitalisation", "text": "the meeting is at ten.", "start": 0, "end": 11, "wrong": "the meeting", "fix": "The meeting"}
+{"id": "capitalisation-06", "type": "capitalisation", "text": "We met on monday.", "start": 10, "end": 16, "wrong": "monday", "fix": "Monday"}
+{"id": "capitalisation-07", "type": "capitalisation", "text": "He speaks english and french.", "start": 10, "end": 17, "wrong": "english", "fix": "English"}
+{"id": "capitalisation-08", "type": "capitalisation", "text": "It was late. we went home.", "start": 13, "end": 20, "wrong": "we went", "fix": "We went"}
+{"id": "capitalisation-09", "type": "capitalisation", "text": "My friend and i went shopping.", "start": 10, "end": 15, "wrong": "and i", "fix": "and I"}
+{"id": "capitalisation-10", "type": "capitalisation", "text": "I support manchester united.", "start": 10, "end": 20, "wrong": "manchester", "fix": "Manchester"}
+{"id": "capitalisation-11", "type": "capitalisation", "text": "Is it ok if i come?", "start": 9, "end": 13, "wrong": "if i", "fix": "if I"}
+{"id": "capitalisation-12", "type": "capitalisation", "text": "We celebrate christmas with family.", "start": 13, "end": 22, "wrong": "christmas", "fix": "Christmas"}
+{"id": "capitalisation-13", "type": "capitalisation", "text": "She works for the nhs.", "start": 18, "end": 21, "wrong": "nhs", "fix": "NHS"}
+{"id": "capitalisation-14", "type": "capitalisation", "text": "The river thames flows through london.", "start": 10, "end": 16, "wrong": "thames", "fix": "Thames"}
+{"id": "capitalisation-15", "type": "capitalisation", "text": "It's cold. let's go inside.", "start": 11, "end": 19, "wrong": "let's go", "fix": "Let's go"}
+{"id": "run_on-01", "type": "run_on", "text": "I went home I had dinner.", "start": 7, "end": 13, "wrong": "home I", "fix": "home. I"}
+{"id": "run_on-02", "type": "run_on", "text": "She is late again she missed the bus.", "start": 12, "end": 21, "wrong": "again she", "fix": "again. She"}
+{"id": "run_on-03", "type": "run_on", "text": "It was cold we stayed inside.", "start": 7, "end": 14, "wrong": "cold we", "fix": "cold, so we"}
+{"id": "run_on-04", "type": "run_on", "text": "The shop is closed come back tomorrow.", "start": 12, "end": 23, "wrong": "closed come", "fix": "closed. Come"}
+{"id": "run_on-05", "type": "run_on", "text": "I like football my brother likes rugby.", "start": 7, "end": 18, "wrong": "football my", "fix": "football. My"}
+{"id": "run_on-06", "type": "run_on", "text": "We finished early we went to the pub.", "start": 12, "end": 20, "wrong": "early we", "fix": "early, so we"}
+{"id": "run_on-07", "type": "run_on", "text": "He called me I was asleep.", "start": 10, "end": 14, "wrong": "me I", "fix": "me. I"}
+{"id": "run_on-08", "type": "run_on", "text": "The test was hard I think I failed.", "start": 13, "end": 19, "wrong": "hard I", "fix": "hard. I"}
+{"id": "run_on-09", "type": "run_on", "text": "My car broke down I was late for work.", "start": 13, "end": 19, "wrong": "down I", "fix": "down, so I"}
+{"id": "run_on-10", "type": "run_on", "text": "It is raining take your coat.", "start": 6, "end": 18, "wrong": "raining take", "fix": "raining. Take"}
+{"id": "fragment-01", "type": "fragment", "text": "Because I was tired.", "start": 0, "end": 20, "wrong": "Because I was tired.", "fix": null}
+{"id": "fragment-02", "type": "fragment", "text": "Which was a mistake.", "start": 0, "end": 20, "wrong": "Which was a mistake.", "fix": null}
+{"id": "fragment-03", "type": "fragment", "text": "Going to the shop later.", "start": 0, "end": 24, "wrong": "Going to the shop later.", "fix": null}
+{"id": "fragment-04", "type": "fragment", "text": "Although the weather was bad.", "start": 0, "end": 29, "wrong": "Although the weather was bad.", "fix": null}
+{"id": "fragment-05", "type": "fragment", "text": "For example, apples and pears.", "start": 0, "end": 30, "wrong": "For example, apples and pears.", "fix": null}
+{"id": "fragment-06", "type": "fragment", "text": "When we arrived at the hotel.", "start": 0, "end": 29, "wrong": "When we arrived at the hotel.", "fix": null}
+{"id": "fragment-07", "type": "fragment", "text": "The man who lives next door.", "start": 0, "end": 28, "wrong": "The man who lives next door.", "fix": null}
+{"id": "fragment-08", "type": "fragment", "text": "If you need any help.", "start": 0, "end": 21, "wrong": "If you need any help.", "fix": null}
+{"id": "fragment-09", "type": "fragment", "text": "Such as cats and dogs.", "start": 0, "end": 22, "wrong": "Such as cats and dogs.", "fix": null}
+{"id": "fragment-10", "type": "fragment", "text": "Since the start of the year.", "start": 0, "end": 28, "wrong": "Since the start of the year.", "fix": null}
+{"id": "pronoun_case-01", "type": "pronoun_case", "text": "Me and him went to the match.", "start": 0, "end": 10, "wrong": "Me and him", "fix": "He and I"}
+{"id": "pronoun_case-02", "type": "pronoun_case", "text": "Between you and I, it was awful.", "start": 8, "end": 17, "wrong": "you and I", "fix": "you and me"}
+{"id": "pronoun_case-03", "type": "pronoun_case", "text": "Her and her sister are coming.", "start": 0, "end": 7, "wrong": "Her and", "fix": "She and"}
+{"id": "pronoun_case-04", "type": "pronoun_case", "text": "They invited my wife and I.", "start": 13, "end": 26, "wrong": "my wife and I", "fix": "my wife and me"}
+{"id": "pronoun_case-05", "type": "pronoun_case", "text": "Him and me are old friends.", "start": 0, "end": 10, "wrong": "Him and me", "fix": "He and I"}
+{"id": "pronoun_case-06", "type": "pronoun_case", "text": "Us students need more time.", "start": 0, "end": 11, "wrong": "Us students", "fix": "We students"}
+{"id": "pronoun_case-07", "type": "pronoun_case", "text": "Give it to Sarah and I.", "start": 11, "end": 22, "wrong": "Sarah and I", "fix": "Sarah and me"}
+{"id": "pronoun_case-08", "type": "pronoun_case", "text": "Me and Tom are going out.", "start": 0, "end": 10, "wrong": "Me and Tom", "fix": "Tom and I"}
+{"id": "pronoun_case-09", "type": "pronoun_case", "text": "This is between them and we.", "start": 16, "end": 27, "wrong": "them and we", "fix": "them and us"}
+{"id": "pronoun_case-10", "type": "pronoun_case", "text": "Her is my teacher.", "start": 0, "end": 6, "wrong": "Her is", "fix": "She is"}
+{"id": "adj_adv-01", "type": "adj_adv", "text": "She sings beautiful.", "start": 4, "end": 19, "wrong": "sings beautiful", "fix": "sings beautifully"}
+{"id": "adj_adv-02", "type": "adj_adv", "text": "He drives very careful.", "start": 15, "end": 22, "wrong": "careful", "fix": "carefully"}
+{"id": "adj_adv-03", "type": "adj_adv", "text": "I did good in the test.", "start": 2, "end": 10, "wrong": "did good", "fix": "did well"}
+{"id": "adj_adv-04", "type": "adj_adv", "text": "Speak more quiet, please.", "start": 6, "end": 16, "wrong": "more quiet", "fix": "more quietly"}
+{"id": "adj_adv-05", "type": "adj_adv", "text": "The team played bad last night.", "start": 9, "end": 19, "wrong": "played bad", "fix": "played badly"}
+{"id": "adj_adv-06", "type": "adj_adv", "text": "She finished the work quick.", "start": 17, "end": 27, "wrong": "work quick", "fix": "work quickly"}
+{"id": "adj_adv-07", "type": "adj_adv", "text": "He answered the question correct.", "start": 16, "end": 32, "wrong": "question correct", "fix": "question correctly"}
+{"id": "adj_adv-08", "type": "adj_adv", "text": "I feel badly about what happened.", "start": 2, "end": 12, "wrong": "feel badly", "fix": "feel bad"}
+{"id": "adj_adv-09", "type": "adj_adv", "text": "They spoke loud in the library.", "start": 5, "end": 15, "wrong": "spoke loud", "fix": "spoke loudly"}
+{"id": "adj_adv-10", "type": "adj_adv", "text": "It was real good.", "start": 7, "end": 16, "wrong": "real good", "fix": "really good"}
+{"id": "correct-01", "type": "correct", "text": "You're right about your car."}
+{"id": "correct-02", "type": "correct", "text": "Your coat is in the hall, and you're late."}
+{"id": "correct-03", "type": "correct", "text": "They're bringing their dog over there."}
+{"id": "correct-04", "type": "correct", "text": "There is their house, and they're inside."}
+{"id": "correct-05", "type": "correct", "text": "It's its own reward."}
+{"id": "correct-06", "type": "correct", "text": "The cat licked its paw because it's dirty."}
+{"id": "correct-07", "type": "correct", "text": "It's been raining all day."}
+{"id": "correct-08", "type": "correct", "text": "I want to come too."}
+{"id": "correct-09", "type": "correct", "text": "It is too late to go to the shop."}
+{"id": "correct-10", "type": "correct", "text": "She is taller than me, and then she grew more."}
+{"id": "correct-11", "type": "correct", "text": "The affect was flat during the interview."}
+{"id": "correct-12", "type": "correct", "text": "The new manager wants to effect change quickly."}
+{"id": "correct-13", "type": "correct", "text": "The effect of the drug was small."}
+{"id": "correct-14", "type": "correct", "text": "Rain will affect the match."}
+{"id": "correct-15", "type": "correct", "text": "The team are playing well this season."}
+{"id": "correct-16", "type": "correct", "text": "The government have announced new rules."}
+{"id": "correct-17", "type": "correct", "text": "The data show a clear pattern."}
+{"id": "correct-18", "type": "correct", "text": "None of them is ready yet."}
+{"id": "correct-19", "type": "correct", "text": "None of them are ready yet."}
+{"id": "correct-20", "type": "correct", "text": "Neither of them was there."}
+{"id": "correct-21", "type": "correct", "text": "She learnt to drive last year."}
+{"id": "correct-22", "type": "correct", "text": "He spilt the milk."}
+{"id": "correct-23", "type": "correct", "text": "We dreamt about the sea."}
+{"id": "correct-24", "type": "correct", "text": "I realised the colour had faded."}
+{"id": "correct-25", "type": "correct", "text": "The theatre organised a programme of events."}
+{"id": "correct-26", "type": "correct", "text": "He is an MP for a Welsh seat."}
+{"id": "correct-27", "type": "correct", "text": "It was a one-off event at a university."}
+{"id": "correct-28", "type": "correct", "text": "We waited an hour for a European flight."}
+{"id": "correct-29", "type": "correct", "text": "She is an honest woman with a useful skill."}
+{"id": "correct-30", "type": "correct", "text": "There were fewer people and less noise."}
+{"id": "correct-31", "type": "correct", "text": "It costs less than ten pounds."}
+{"id": "correct-32", "type": "correct", "text": "I have less than five days left."}
+{"id": "correct-33", "type": "correct", "text": "Whom did you see at the party?"}
+{"id": "correct-34", "type": "correct", "text": "Who's coming to dinner tonight?"}
+{"id": "correct-35", "type": "correct", "text": "Whose bag is this?"}
+{"id": "correct-36", "type": "correct", "text": "I could have helped you."}
+{"id": "correct-37", "type": "correct", "text": "Everyone except Tom came."}
+{"id": "correct-38", "type": "correct", "text": "Please accept my apology."}
+{"id": "correct-39", "type": "correct", "text": "I need some advice, so please advise me."}
+{"id": "correct-40", "type": "correct", "text": "The principal reason is the principle of fairness."}
+{"id": "correct-41", "type": "correct", "text": "He passed the exam and walked past the school."}
+{"id": "correct-42", "type": "correct", "text": "I'm going to lie down."}
+{"id": "correct-43", "type": "correct", "text": "The hens lay eggs every morning."}
+{"id": "correct-44", "type": "correct", "text": "Can you lend me a pen?"}
+{"id": "correct-45", "type": "correct", "text": "Whether or not the weather holds, we go."}
+{"id": "correct-46", "type": "correct", "text": "That that is is that that is not is not."}
+{"id": "correct-47", "type": "correct", "text": "Had he had more time, he would have finished."}
+{"id": "correct-48", "type": "correct", "text": "The cats' bowls are empty."}
+{"id": "correct-49", "type": "correct", "text": "The children's toys are tidy."}
+{"id": "correct-50", "type": "correct", "text": "We visited the Smiths yesterday."}
+{"id": "correct-51", "type": "correct", "text": "The 1990s were great."}
+{"id": "correct-52", "type": "correct", "text": "I don't know, and she can't say."}
+{"id": "correct-53", "type": "correct", "text": "James's book is on the table."}
+{"id": "correct-54", "type": "correct", "text": "The Joneses' car is new."}
+{"id": "correct-55", "type": "correct", "text": "Mind your p's and q's."}
+{"id": "correct-56", "type": "correct", "text": "It was late, so we went home."}
+{"id": "correct-57", "type": "correct", "text": "I love this song; it reminds me of summer."}
+{"id": "correct-58", "type": "correct", "text": "She was tired, but she kept going."}
+{"id": "correct-59", "type": "correct", "text": "Tired, she went to bed."}
+{"id": "correct-60", "type": "correct", "text": "When it rains, we stay in."}
+{"id": "correct-61", "type": "correct", "text": "If you need help, call me."}
+{"id": "correct-62", "type": "correct", "text": "Because I was tired, I went to bed."}
+{"id": "correct-63", "type": "correct", "text": "I went to bed because I was tired."}
+{"id": "correct-64", "type": "correct", "text": "We went to Paris in June."}
+{"id": "correct-65", "type": "correct", "text": "She works for the NHS in London."}
+{"id": "correct-66", "type": "correct", "text": "The River Thames flows through London."}
+{"id": "correct-67", "type": "correct", "text": "My friend and I went shopping."}
+{"id": "correct-68", "type": "correct", "text": "They invited my wife and me."}
+{"id": "correct-69", "type": "correct", "text": "Between you and me, it was awful."}
+{"id": "correct-70", "type": "correct", "text": "He and I are old friends."}
+{"id": "correct-71", "type": "correct", "text": "We students need more time."}
+{"id": "correct-72", "type": "correct", "text": "She sings beautifully."}
+{"id": "correct-73", "type": "correct", "text": "I feel bad about what happened."}
+{"id": "correct-74", "type": "correct", "text": "He looks good in that suit."}
+{"id": "correct-75", "type": "correct", "text": "I did well in the test."}
+{"id": "correct-76", "type": "correct", "text": "The list of items is on the table."}
+{"id": "correct-77", "type": "correct", "text": "Each of the students has a laptop."}
+{"id": "correct-78", "type": "correct", "text": "My brother and I are going to Spain."}
+{"id": "correct-79", "type": "correct", "text": "There are many reasons to stay."}
+{"id": "correct-80", "type": "correct", "text": "The results of the test were surprising."}
+{"id": "correct-81", "type": "correct", "text": "One of my friends is a doctor."}
+{"id": "correct-82", "type": "correct", "text": "Bread and butter is my favourite snack."}
+{"id": "correct-83", "type": "correct", "text": "Ten pounds is too much for a sandwich."}
+{"id": "correct-84", "type": "correct", "text": "The police are investigating."}
+{"id": "correct-85", "type": "correct", "text": "I have seen that film already."}
+{"id": "correct-86", "type": "correct", "text": "She has gone home."}
+{"id": "correct-87", "type": "correct", "text": "Yesterday I went to the shop."}
+{"id": "correct-88", "type": "correct", "text": "I have been to Paris twice."}
+{"id": "correct-89", "type": "correct", "text": "He should have come earlier."}
+{"id": "correct-90", "type": "correct", "text": "I went to the shop after work."}
+{"id": "correct-91", "type": "correct", "text": "She is the best player in the team."}
+{"id": "correct-92", "type": "correct", "text": "I am looking forward to the holiday."}
+{"id": "correct-93", "type": "correct", "text": "Please listen to me."}
+{"id": "correct-94", "type": "correct", "text": "I agree with you."}
+{"id": "correct-95", "type": "correct", "text": "She told me the truth."}
+{"id": "correct-96", "type": "correct", "text": "We discussed the plan."}
+{"id": "correct-97", "type": "correct", "text": "He married my cousin."}
+{"id": "correct-98", "type": "correct", "text": "I am good at maths."}
+{"id": "correct-99", "type": "correct", "text": "It depends on the weather."}
+{"id": "correct-100", "type": "correct", "text": "I will see you on Monday."}
+{"id": "correct-101", "type": "correct", "text": "This is different from what I expected."}
+{"id": "correct-102", "type": "correct", "text": "This is different to what I expected."}
+{"id": "correct-103", "type": "correct", "text": "I'll see you at the weekend."}
+{"id": "correct-104", "type": "correct", "text": "She was born in 1990."}
+{"id": "correct-105", "type": "correct", "text": "The meeting is at 3 o'clock."}
+{"id": "correct-106", "type": "correct", "text": "Have you got a minute?"}
+{"id": "correct-107", "type": "correct", "text": "I've just got back from work."}
+{"id": "correct-108", "type": "correct", "text": "We'll have to wait and see."}
+{"id": "correct-109", "type": "correct", "text": "She's been to Spain but he's never gone."}
+{"id": "correct-110", "type": "correct", "text": "Let's go inside; it's cold."}
+{"id": "correct-111", "type": "correct", "text": "The car was parked outside."}
+{"id": "correct-112", "type": "correct", "text": "He gave me a present."}
+{"id": "correct-113", "type": "correct", "text": "Ten items or fewer."}
+{"id": "correct-114", "type": "correct", "text": "Fewer students passed the exam this year."}
+{"id": "correct-115", "type": "correct", "text": "There is less milk in the fridge."}
+{"id": "correct-116", "type": "correct", "text": "The sooner, the better."}
+{"id": "correct-117", "type": "correct", "text": "What a lovely day!"}
+{"id": "correct-118", "type": "correct", "text": "Thanks for your help."}
+{"id": "correct-119", "type": "correct", "text": "Sorry, I can't make it."}
+{"id": "correct-120", "type": "correct", "text": "Yes, please."}
+{"id": "correct-121", "type": "correct", "text": "See you soon."}
+{"id": "correct-122", "type": "correct", "text": "Great idea."}
+{"id": "correct-123", "type": "correct", "text": "The more, the merrier."}
+{"id": "correct-124", "type": "correct", "text": "Did you lock the door?"}
+{"id": "correct-125", "type": "correct", "text": "If I were you, I would wait."}
+{"id": "correct-126", "type": "correct", "text": "I wish I were taller."}
+{"id": "correct-127", "type": "correct", "text": "It's high time we left."}
+{"id": "correct-128", "type": "correct", "text": "The book, which I lent you, is overdue."}
+{"id": "correct-129", "type": "correct", "text": "People who smoke should stop."}
+{"id": "correct-130", "type": "correct", "text": "She insisted that he be present."}
+{"id": "correct-131", "type": "correct", "text": "Neither Tom nor his friends were there."}
+{"id": "correct-132", "type": "correct", "text": "Either the cat or the dogs have eaten it."}
+{"id": "correct-133", "type": "correct", "text": "The number of cars has risen."}
+{"id": "correct-134", "type": "correct", "text": "A number of cars have broken down."}
+{"id": "correct-135", "type": "correct", "text": "Mathematics is my best subject."}
+{"id": "correct-136", "type": "correct", "text": "The news is good today."}
+{"id": "correct-137", "type": "correct", "text": "Fish and chips is a British dish."}
+{"id": "correct-138", "type": "correct", "text": "I'd rather walk than wait."}
+{"id": "correct-139", "type": "correct", "text": "First mix the flour, then add the eggs."}
+{"id": "correct-140", "type": "correct", "text": "It took longer than we expected."}
+{"id": "correct-141", "type": "correct", "text": "More than half the class passed."}
+{"id": "correct-142", "type": "correct", "text": "I didn't know the answer."}
+{"id": "correct-143", "type": "correct", "text": "Did you go to the meeting?"}
+{"id": "correct-144", "type": "correct", "text": "He has written three books."}
+{"id": "correct-145", "type": "correct", "text": "The dog barks at night."}
+{"id": "correct-146", "type": "correct", "text": "There was nobody at the station."}
+{"id": "correct-147", "type": "correct", "text": "I left my bag over there."}
+{"id": "correct-148", "type": "correct", "text": "Their reasons were good."}
+{"id": "correct-149", "type": "correct", "text": "The council said it's not its fault."}
+{"id": "correct-150", "type": "correct", "text": "I don't want to lose my keys."}
+{"id": "correct-151", "type": "correct", "text": "These jeans are too loose."}
+{"id": "correct-152", "type": "correct", "text": "Please turn off the lights."}
+{"id": "correct-153", "type": "correct", "text": "The quiet room was quite cold."}
+{"id": "correct-154", "type": "correct", "text": "We've got loads to do, haven't we?"}
+{"id": "correct-155", "type": "correct", "text": "I reckon they'll be here by six."}
+{"id": "correct-156", "type": "correct", "text": "The programme starts at half past seven."}
+{"id": "correct-157", "type": "correct", "text": "He's at university in Leeds."}
+{"id": "correct-158", "type": "correct", "text": "The lorry was parked on the pavement."}
+{"id": "correct-159", "type": "correct", "text": "Can I have a cup of tea, please?"}
+{"id": "correct-160", "type": "correct", "text": "The meeting has been put off until Tuesday."}
+{"id": "correct-161", "type": "correct", "text": "Only connect."}
+{"id": "correct-162", "type": "correct", "text": "Not bad, thanks."}
+{"id": "correct-163", "type": "correct", "text": "Me too."}
+{"id": "correct-164", "type": "correct", "text": "Help!"}
+{"id": "correct-165", "type": "correct", "text": "She said, \"It's fine.\""}
+{"id": "correct-166", "type": "correct", "text": "The well-known author spoke for an hour."}
+{"id": "correct-167", "type": "correct", "text": "The figures for 2025-26 are in the appendix."}
+{"id": "correct-168", "type": "correct", "text": "Email me at the usual address."}
+{"id": "correct-169", "type": "correct", "text": "We need to decide by Friday whether to go."}
+{"id": "correct-170", "type": "correct", "text": "That's the man whose car was stolen."}
+{"id": "correct-171", "type": "correct", "text": "I'm used to getting up early."}
+{"id": "correct-172", "type": "correct", "text": "He used to live in York."}
+{"id": "correct-173", "type": "correct", "text": "It's a matter of principle."}
