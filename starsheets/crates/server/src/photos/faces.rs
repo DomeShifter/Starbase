@@ -1291,7 +1291,9 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
         }
     }
     // (2) Groups kept from earlier passes: their faces stay in them (labels 0..).
-    let cand: Vec<usize> = (0..n).filter(|&i| s.loose[i].2 && held[i].is_none()).collect();
+    // Faces put with a person automatically are grouped too (never kept in a group): a group of
+    // new faces unlike that person takes such a face back (a new person's first face).
+    let cand: Vec<usize> = (0..n).filter(|&i| s.loose[i].2).collect();
     let mut by_grp: HashMap<i64, Vec<usize>> = HashMap::new();
     for &i in &cand {
         if let Some(&g) = s.grp.get(&s.loose[i].0) {
@@ -1331,14 +1333,17 @@ pub fn plan_full(s: &Snapshot, t: Thresholds, tuning: Tuning) -> (Plan, Option<i
     let mut mean: HashMap<(usize, i64), f32> = HashMap::new();
     let mut joins: Vec<Option<i64>> = vec![None; n];
     for i in 0..n {
-        if held[i].is_some() {
-            joins[i] = held[i];
-            continue;
-        }
-        let Some((p, _)) = best[i].filter(|(_, sim)| *sim >= t.auto) else { continue };
+        // A face kept with its person stays unless its group is clearly unlike them.
+        let (p, line) = match held[i] {
+            Some(p) => (p, t.auto - KEEP_MARGIN),
+            None => match best[i].filter(|(_, sim)| *sim >= t.auto) {
+                Some((p, _)) => (p, t.auto),
+                None => continue,
+            },
+        };
         let ok = match label_of[i].and_then(|l| members.get(&l).map(|m| (l, m))) {
             Some((l, m)) if m.len() >= 2 => {
-                *mean.entry((l, p)).or_insert_with(|| m.iter().map(|&j| like(j, p)).sum::<f32>() / m.len() as f32) >= t.auto
+                *mean.entry((l, p)).or_insert_with(|| m.iter().map(|&j| like(j, p)).sum::<f32>() / m.len() as f32) >= line
             }
             _ => true,
         };
