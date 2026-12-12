@@ -389,7 +389,7 @@ struct Hist {
 }
 
 /// Undo / redo for one open card: whole-note snapshots (card notes are small), typing grouped.
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub struct History {
     undo: Vec<Hist>,
     redo: Vec<Hist>,
@@ -398,6 +398,20 @@ pub struct History {
 }
 
 const UNDO_MAX: usize = 200;
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: how many times a History was copied (the editor must not copy it per frame).
+    static HISTORY_CLONES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl Clone for History {
+    fn clone(&self) -> Self {
+        #[cfg(test)]
+        HISTORY_CLONES.with(|c| c.set(c.get() + 1));
+        History { undo: self.undo.clone(), redo: self.redo.clone(), typing: self.typing }
+    }
+}
 
 impl History {
     /// Call before a change. `typing` groups consecutive typed text into one step.
