@@ -54,7 +54,7 @@ enum Response {
     Conflict,
     /// The newer board fetched after a conflict.
     Theirs(Board, String),
-    Failed(String),
+    Failed(kanban_save::Failure, String),
     /// Card 148 step 2g: the server deleted this Bin card (id, its `binned` time) for good.
     Forgot(u64, Option<String>),
     /// Review M1 (2g): the server restored a Bin card next to a live card with its id.
@@ -90,7 +90,12 @@ pub(super) struct Kanban {
     dirty: bool,
     error: Option<String>,
     board: Option<Board>,
-    inbox: Rc<RefCell<Option<Response>>>,
+    /// Card 331 B12: a queue, so an answer is never overwritten before it is read.
+    inbox: kanban_save::Inbox<Response>,
+    /// Requests sent whose answer has not been handled yet.
+    outstanding: u32,
+    /// Why `error` is showing, so it can clear itself when the server is fine again.
+    error_kind: Option<kanban_save::Failure>,
     editor: Option<(usize, Option<usize>, usize, Card)>,
     /// The open card as it was when the panel opened (or last merged): the common base for a
     /// field-by-field merge when a newer board arrives (card 172). `None` for a new card.
@@ -465,27 +470,38 @@ impl Kanban {
         finish: impl FnOnce(web_sys::Headers, Vec<u8>) -> Result<Response, String> + 'static,
     ) {
         self.pending = true;
+        self.outstanding += 1;
         self.error = None;
+        self.error_kind = None;
         self.epoch = self.epoch.wrapping_add(1);
         let (inbox, ctx) = (self.inbox.clone(), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let response = match fetch_with_timeout(method, &url, bytes, version, Some(REQUEST_TIMEOUT_MS)).await {
                 Ok((200 | 201, headers, bytes)) => finish(headers, bytes),
                 Ok((409, _, _)) => Ok(Response::Conflict),
-                Ok((status, _, bytes)) => Err(super::said(&serde_json::from_slice(&bytes).unwrap_or_default(), status)),
+                Ok((status, _, bytes)) => {
+                    let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or_default();
+                    let reason = if body["error"].as_str().is_some() { super::said(&body, status) } else { String::new() };
+                    match kanban_save::Failure::of(Ok(status), &reason) {
+                        // A proxy's 502-504 means the same as no answer: keep and try again.
+                        (kanban_save::Failure::Offline, _) => Ok(Response::TimedOut),
+                        (failure, words) => Ok(Response::Failed(failure, words)),
+                    }
+                }
                 // No answer at all (timed out, or offline: the fetch itself failed) keeps the
                 // change and tries again by itself; only a server's error answer needs Retry (card 94).
                 Err(_) => Ok(Response::TimedOut),
             };
-            *inbox.borrow_mut() = Some(response.unwrap_or_else(Response::Failed));
+            inbox.push(response.unwrap_or_else(|e| Response::Failed(kanban_save::Failure::Server, e)));
             ctx.request_repaint();
         });
     }
 
     fn accept_reply(&mut self, ctx: &egui::Context) {
-        let response = self.inbox.borrow_mut().take();
-        if let Some(response) = response {
-            self.pending = false;
+        for response in self.inbox.take_all() {
+            self.outstanding = self.outstanding.saturating_sub(1);
+            // Any answer from the server ends "offline"; only silence adds to it.
+            kanban_save::heard(&mut self.retries, !matches!(response, Response::TimedOut));
             let bin_op = std::mem::take(&mut self.bin_op);
             match response {
                 Response::Opened(board, version) => {
@@ -494,7 +510,6 @@ impl Kanban {
                     self.version = version;
                 }
                 Response::Saved(version, stamps) => {
-                    self.retries = 0;
                     self.version = version;
                     if let Some(mut saved) = self.saving.take() {
                         // Edits made while the save was out are still unsaved; the stamps in the
@@ -518,11 +533,12 @@ impl Kanban {
                     self.fetch_theirs(ctx);
                 }
                 Response::Theirs(board, version) => self.merge_in(board, version),
-                Response::Failed(error) => {
+                Response::Failed(kind, error) => {
                     if let Some(note) = self.bin_run.stop(super::kanban_bin::BinStop::Failed) {
                         self.bin_note = Some(note);
                     }
                     self.error = Some(error);
+                    self.error_kind = Some(kind);
                 }
                 Response::TimedOut => {
                     // Review M2 (2h): a stopped run sends nothing more, now or later.
@@ -550,6 +566,9 @@ impl Kanban {
                     }
                 }
             }
+            // A reply handled above may have sent the next request; answers still queued
+            // belong to earlier ones.
+            self.pending = self.outstanding > 0;
         }
     }
 
@@ -612,7 +631,6 @@ impl Kanban {
             self.error = Some(format!("{TIMED_OUT}. Reopen the board to try again."));
             return;
         }
-        self.retries += 1;
         let wait = retry_delay(self.retries);
         self.retry_at = ctx.input(|i| i.time) + wait;
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
@@ -731,6 +749,14 @@ impl Kanban {
     fn accept_poll(&mut self) {
         let Some(polled) = self.poll_inbox.borrow_mut().take() else { return };
         self.poll_inflight = false;
+        // The server answered the poll: a sign-in or server error that was showing is over, and
+        // autosave sends the kept change again.
+        if polled.version.is_some() && self.error_kind.as_ref().is_some_and(kanban_save::Failure::recovers) {
+            self.error = None;
+            self.error_kind = None;
+            // Not at once: a server that keeps failing is tried again only after a pause.
+            self.retry_at = self.last_poll + 30.0;
+        }
         // This tab saved or reopened the board while the read was out: its answer is out of date.
         if polled.epoch != self.epoch || self.pending {
             return;
@@ -2101,12 +2127,14 @@ mod notice_tests {
         // The save went out and nothing ever came back.
         k.pending = true;
         k.saving = Some(mine.clone());
-        *k.inbox.borrow_mut() = Some(Response::TimedOut);
+        k.inbox.push(Response::TimedOut);
+        k.outstanding = 1;
         k.accept_reply(&ctx);
         assert!(!k.pending && k.dirty && k.error.is_none(), "timed-out save must go back to unsaved, retrying");
         assert_eq!(k.board.as_ref().unwrap().columns[0].cards.len(), 1);
         assert!(k.retry_at >= 2.0, "first retry waits");
-        *k.inbox.borrow_mut() = Some(Response::TimedOut);
+        k.inbox.push(Response::TimedOut);
+        k.outstanding = 1;
         k.pending = true;
         k.accept_reply(&ctx);
         assert!(k.retry_at >= 4.0, "backoff grows");
