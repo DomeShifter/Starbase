@@ -5,7 +5,7 @@
 
 use super::http::send;
 use super::lookalike_keep_moves_tests::{EXIF, KEEP, TIFF, binned, body, four, ids_of, prop, set_side};
-use super::lookalike_v3_tests::{app_with, group, meta, pairs};
+use super::lookalike_v3_tests::{app_with, group, meta, only_pairs, pairs};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
@@ -121,7 +121,7 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
     ];
     let (app, th) = app_with("lk-r906-m2", &["ada"], &f).await;
     super::hold_index_lag(&app.store.root);
-    pairs(
+    only_pairs(
         &app,
         &th,
         &[
@@ -135,7 +135,8 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
             ("ada/P/m3.jpg", "ada/P/c3.jpg", "colours"),
             ("ada/P/b3.jpg", "ada/P/c3.jpg", "saved"),
         ],
-    );
+    )
+    .await;
     let ids = ids_of(&app);
     give_date(&app, "ada/M/m1.jpg", DATE);
     give_date(&app, "ada/N/b2.jpg", DATE);
