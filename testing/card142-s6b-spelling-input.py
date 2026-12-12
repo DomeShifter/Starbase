@@ -108,7 +108,10 @@ with session(browser=b, verify_theme=False) as s:
     check(wait(lambda: docs_spell(pD) == (False, "en-US"), 30) is True, "(a) Docs: proofing off, new documents in US English", docs_spell(pD))
     check(wait(lambda: (state(pD).get("grammar") or {}).get("on") is not True, 10) is True, "(a) Docs: grammar not on", state(pD).get("grammar"))
     pD.close()
-    pS = open_page(s, cA, u1, "/slides/?new=1&test")
+    r = cA.request.post(BASE + "/api/new?kind=slides&name=c142s6b-deck-%s-%d&folder=&token=c142s6bd%d" % (b, int(time.time()), int(time.time() * 1000)))
+    did = r.json().get("id") if r.status == 201 else None
+    if not check(did is not None, "(a) setup: a deck of the person's own", r.status): sys.exit(3)
+    pS = open_page(s, cA, u1, "/slides/?file=%s&test" % did)
     check(wait(lambda: slides_started(pS) == {"on": False, "lang": "en-US"}, 30) is True, "(a) Slides: started off, US English", slides_started(pS))
     snap(s, pS, f"c142s6b-{b}-a-slides")
     pS.close()
