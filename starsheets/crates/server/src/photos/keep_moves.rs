@@ -1,0 +1,523 @@
+//! Card 319 v3 S5a + S5b: what a v3 Look-alikes Keep moves from each binned copy onto a kept
+//! copy (spec rule 8), all or nothing (rule 9), and its Undo.
+//!
+//! Target (rule 8): the binned copy's version best when it is kept and mine, else the
+//! highest-ranked kept copy of mine in that version, else the group's. Moved: the date, place and
+//! camera the target has not recorded (from the highest-ranked binned copy that has them), people
+//! names (into the Keep record in the target's sidecar, read back by the "No people tags" check),
+//! a rating when the target has none (the highest), my stars and my albums. Never into the picture
+//! file, never another person's copy or album. Order: the undo record (with each sidecar's bytes
+//! before) is saved first; then every sidecar; then the stars and album rows. Any failure puts back
+//! what was written and refuses (409), nothing binned. Undo takes out only this Keep's record and
+//! the star and album rows it added that are still there.
+
+use std::collections::HashSet;
+
+use axum::{body::Body, http::Response};
+use base64::Engine;
+use serde_json::{Value, json};
+
+use super::super::edits::{Look, look};
+use super::super::lookalike_keep::GroupSnap;
+use super::super::service;
+use super::sidecar::{MAX_LABEL, MAX_LABELS};
+use super::{Added, Done, Dup, Field, Plan, TEXTS, copy_of, has, keep_bytes, take, text, unbin_one, undo_bytes, write};
+use crate::{App, auth, send_json, sharing, store};
+
+pub const MOVE_FAIL: &str = "Couldn't add the details to the kept copy. Nothing was binned.";
+pub const PLACE_SHARED: &str = "its place would be shown to the people the kept copy is shared with, so it's kept";
+const UNDO_LEFT: &str = "The copies are back. A kept copy changed since, so some details added to it were left.";
+/// Review r887 L3: a copy that didn't come back keeps the details on the kept copy.
+const UNDO_NOT_ALL: &str = "Some copies couldn't come back, so the details added to the kept copy were left.";
+
+/// Review r887 M1: a binned copy's labels that can't reach the kept copy refuse the Keep.
+fn clash(path: &str, why: &str) -> Response<Body> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    send_json(&json!({"error": format!("Nothing was binned: {name} {why}.")}), 409)
+}
+/// The most undo records kept per person (the oldest go first).
+const MAX_RECORDS: usize = 50;
+
+/// A sidecar this Keep wrote: (kept copy id, bytes before, bytes written).
+type Written = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// One kept copy and the binned copies moving onto it (best-ranked first).
+struct Target {
+    id: String,
+    from: Vec<String>,
+}
+
+/// Rule 8's target (id) for binned file `fid` (None: no kept copy of mine: rule 7 forbids it).
+fn target_of(g: &GroupSnap, fid: &str, going: &HashSet<&str>, mine: &dyn Fn(&str) -> bool) -> Option<String> {
+    let kept_mine = |c: &super::super::lookalike_keep::ColSnap| -> Option<String> {
+        c.files
+            .iter()
+            .filter(|id| !going.contains(id.as_str()))
+            .filter_map(|id| g.files.iter().find(|f| &f.id == id))
+            .find(|f| mine(&f.path))
+            .map(|f| f.id.clone())
+    };
+    let col = g.v3.iter().find(|c| c.files.iter().any(|x| x == fid))?;
+    // `g.v3` is in the answer's order: best-ranked first.
+    g.v3.iter()
+        .find(|c| c.id == col.version_best)
+        .and_then(&kept_mine)
+        .or_else(|| g.v3.iter().filter(|c| c.version == col.version).find_map(&kept_mine))
+        .or_else(|| g.v3.iter().find_map(&kept_mine))
+}
+
+/// A file's people names and rating as the marks reader stored them (None: unknown).
+fn marks_of(a: &App, path: &str) -> Option<(Vec<String>, i32)> {
+    service(&a.store)?.with_db(|ix| {
+        let thumb: String = ix.conn().query_row("SELECT COALESCE(thumb, hash) FROM photos WHERE path = ?1", [path], |r| r.get(0)).ok()?;
+        // Tri-state (card 177): no row, never read, or a DB error = unknown, never "no tags".
+        let q = "SELECT people, rating, marks_version FROM lookalike_shot WHERE thumb = ?1";
+        let (people, rating, version): (Option<String>, Option<i32>, Option<i64>) =
+            ix.conn().query_row(q, [&thumb], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).ok()?;
+        version?;
+        let names: Vec<String> = match people {
+            Some(p) => serde_json::from_str(&p).ok()?,
+            None => Vec::new(),
+        };
+        Some((names, rating.unwrap_or(0)))
+    })
+}
+
+/// A copy's names (its file's and those Keep moved onto it) and its rating (sidecar first).
+/// None (refuse) when anything can't be read: the sidecar or its folder, the picture, the marks,
+/// or a sidecar that names a rating the reader can't parse (whatever edits it also holds).
+fn own(a: &App, l: &Look) -> Option<(Vec<String>, i32)> {
+    if l.disk.is_err() || l.file.is_none() {
+        return None;
+    }
+    if let Some(b) = l.bytes() {
+        let props = super::sidecar::simple_values(b).ok()?;
+        let named = props.iter().any(|p| p.0 == super::XMP && p.1 == "Rating");
+        if !named && String::from_utf8_lossy(b).contains("Rating") {
+            return None;
+        }
+    }
+    let (mut names, file_rating) = marks_of(a, &l.path)?;
+    for n in super::keep_people(l.bytes()) {
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    let side = match l.bytes().and_then(|b| super::sidecar::simple_value(b, super::XMP, "Rating")) {
+        Some(v) => Some(v.trim().parse::<f32>().ok()?),
+        None => None,
+    };
+    Some((names, side.map_or(file_rating, |r| r as i32)))
+}
+
+/// `who`'s albums; None when the file can't be read (never "no albums", card 177).
+fn albums_of(a: &App, who: &str) -> Option<Vec<Value>> {
+    super::super::albums::try_load_for(a, who).ok()
+}
+
+/// My starred items; None when my settings can't be read.
+fn stars_of(a: &App, u: &auth::User) -> Option<Vec<String>> {
+    let p = crate::spaces::try_prefs_strict(&a.store, &u.username).ok()?;
+    match p.get("starred") {
+        None => Some(Vec::new()),
+        Some(Value::Array(v)) => v.iter().map(|x| x.as_str().map(str::to_string)).collect(),
+        Some(_) => None,
+    }
+}
+
+fn mine_ok(l: &Look, protect: &super::super::dups_keep::Protect) -> bool {
+    l.may_edit && l.read_only.is_none() && l.disk.is_ok() && protect.not_mine(&l.path).is_none()
+}
+
+fn fail() -> Response<Body> {
+    send_json(&json!({"error": MOVE_FAIL}), 409)
+}
+
+#[cfg(test)]
+fn failing(path: &std::path::Path) -> bool {
+    super::FAIL_WRITE.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|p| std::path::Path::new(p) == path)
+}
+#[cfg(not(test))]
+fn failing(_: &std::path::Path) -> bool {
+    false
+}
+
+fn undo_path(a: &App, who: &str) -> std::path::PathBuf {
+    let hex: String = who.bytes().map(|b| format!("{b:02x}")).collect();
+    a.store.meta().join(format!("keep-undo-{hex}.json"))
+}
+
+fn records(a: &App, who: &str) -> Vec<Value> {
+    a.store.load_json(&undo_path(a, who)).remove("records").and_then(|v| v.as_array().cloned()).unwrap_or_default()
+}
+
+fn save_records(a: &App, who: &str, mut list: Vec<Value>) -> bool {
+    let over = list.len().saturating_sub(MAX_RECORDS);
+    list.drain(..over);
+    a.store.save_json(&undo_path(a, who), &json!({"records": list})).is_ok()
+}
+
+/// What `run` did: the Keep's id (None: nothing moved) and the toast's words.
+pub struct Moved {
+    pub keep_id: Option<String>,
+    pub say: String,
+}
+
+/// Rule 8 + rule 9 (iii)-(vi) for the files about to be binned (`ids`, `(file, rated)`). A binned
+/// copy whose place would reach a shared kept copy stays (moved to `skipped`). Err: nothing binned.
+pub fn run(
+    a: &App,
+    me: Option<&auth::User>,
+    g: &GroupSnap,
+    ids: &mut Vec<(super::super::lookalike_keep::FileSnap, bool)>,
+    skipped: &mut Vec<Value>,
+    protect: &super::super::dups_keep::Protect,
+) -> Result<Moved, Response<Body>> {
+    let who = super::super::dups_keep::album_key(me).to_string();
+    let rank = |id: &str| g.v3.iter().position(|c| c.files.iter().any(|x| x == id)).unwrap_or(usize::MAX);
+    ids.sort_by_key(|(f, _)| rank(&f.id));
+    let going: HashSet<&str> = ids.iter().map(|(f, _)| f.id.as_str()).collect();
+    let mine = |p: &str| protect.not_mine(p).is_none();
+    let mut targets: Vec<Target> = Vec::new();
+    for (f, _) in ids.iter() {
+        let t = target_of(g, &f.id, &going, &mine).ok_or_else(fail)?;
+        match targets.iter_mut().find(|x| x.id == t) {
+            Some(x) => x.from.push(f.id.clone()),
+            None => targets.push(Target { id: t, from: vec![f.id.clone()] }),
+        }
+    }
+    let acc = sharing::Access::new(&a.store, a.auth, me);
+    let keep_id = super::new_keep_id();
+    let mut plans: Vec<(String, Look, Plan)> = Vec::new();
+    let mut stay: HashSet<String> = HashSet::new();
+    for t in &targets {
+        let l = look(a, me, &t.id).map_err(|_| fail())?;
+        if !mine_ok(&l, protect) {
+            return Err(fail());
+        }
+        let kept = copy_of(&l, &t.id);
+        let (names, rating) = own(a, &l).ok_or_else(fail)?;
+        let shared = acc.folder_people(&store::parent_of(&l.path));
+        let mut p = Plan { new: kept.d.clone(), ..Plan::default() };
+        let mut from: Vec<(Dup, Vec<String>, i32)> = Vec::new();
+        let mut paths: Vec<String> = Vec::new();
+        for id in &t.from {
+            let o = look(a, me, id).map_err(|_| fail())?;
+            let d = copy_of(&o, id);
+            // Privacy: never give a shared kept copy a place it lacks; that copy stays instead.
+            if shared > 0 && !has(Field::Place, &kept.d) && has(Field::Place, &d.d) {
+                skipped.push(json!({"id": id, "why": PLACE_SHARED}));
+                stay.insert(id.clone());
+                continue;
+            }
+            let (n, r) = own(a, &o).ok_or_else(fail)?;
+            from.push((d, n, r));
+            paths.push(o.path.clone());
+        }
+        for field in [Field::Date, Field::Place, Field::Camera] {
+            if has(field, &kept.d) {
+                continue;
+            }
+            if let Some((d, _, _)) = from.iter().find(|(d, _, _)| has(field, &d.d)) {
+                take(field, &mut p.new, &d.d);
+                p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
+            }
+        }
+        // Typed text (title, caption, subject, copyright, artist, licence) fills what the kept copy
+        // lacks. James 2026-12-11: when both have different text, the kept copy's text wins and
+        // the other text goes to the Bin with its copy (no refusal).
+        for field in TEXTS {
+            for (d, _, _) in &from {
+                let empty = |v: Option<&str>| v.map(str::trim).is_none_or(str::is_empty);
+                if !empty(text(field, &d.d)) && empty(text(field, &p.new)) {
+                    take(field, &mut p.new, &d.d);
+                    p.added.push(Added { field, from: d.folder.clone(), replaced: false, count: 1 });
+                }
+            }
+        }
+        // Labels: all of them (no repeats, any case); one that can't be added refuses the Keep.
+        let mut n_labels = 0;
+        let mut labels_from: Option<String> = None;
+        for ((d, _, _), path) in from.iter().zip(&paths) {
+            for l in d.d.labels.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
+                if p.new.labels.iter().any(|k| k.eq_ignore_ascii_case(l)) {
+                    continue;
+                }
+                if l.chars().count() > MAX_LABEL || p.new.labels.len() >= MAX_LABELS {
+                    return Err(clash(path, "has labels the kept copy has no room for"));
+                }
+                p.new.labels.push(l.to_string());
+                labels_from.get_or_insert_with(|| d.folder.clone());
+                n_labels += 1;
+            }
+        }
+        if let Some(f) = labels_from {
+            p.added.push(Added { field: Field::Labels, from: f, replaced: false, count: n_labels });
+        }
+        for (d, n, _) in &from {
+            for x in n {
+                if names.contains(x) || p.people.contains(x) {
+                    continue;
+                }
+                p.people.push(x.clone());
+                if !p.added.iter().any(|a| a.field == Field::People) {
+                    p.added.push(Added { field: Field::People, from: d.folder.clone(), replaced: false, count: 0 });
+                }
+            }
+        }
+        let top = from.iter().map(|x| x.2).max().unwrap_or(0);
+        if rating == 0 && top > 0 {
+            p.rating = Some(top);
+            let d = from.iter().find(|x| x.2 == top).map(|x| x.0.folder.clone()).unwrap_or_default();
+            p.added.push(Added { field: Field::Rating, from: d, replaced: false, count: 1 });
+        }
+        plans.push((t.id.clone(), l, p));
+    }
+    ids.retain(|(f, _)| !stay.contains(&f.id));
+    if ids.is_empty() {
+        let left = super::super::dups_keep::left_say(skipped);
+        return Err(send_json(&json!({"error": format!("Nothing was binned: {left}."), "skipped": skipped, "left_say": left}), 409));
+    }
+    let binned: HashSet<String> = ids.iter().map(|(f, _)| f.id.clone()).collect();
+    let target_for = |id: &str| targets.iter().find(|t| t.from.iter().any(|x| x == id)).map(|t| t.id.clone());
+    // Stars and albums: mine only (S5b).
+    let starred: Vec<String> = match me {
+        Some(u) => stars_of(a, u).ok_or_else(fail)?,
+        None => Vec::new(),
+    };
+    let mut stars: Vec<String> = Vec::new();
+    for id in binned.iter().filter(|id| starred.contains(&format!("f:{id}"))) {
+        let Some(t) = target_for(id.as_str()) else { continue };
+        let item = format!("f:{t}");
+        if !starred.contains(&item) && !stars.contains(&item) {
+            stars.push(item);
+        }
+    }
+    let mut albums = albums_of(a, &who).ok_or_else(fail)?;
+    let mut album_rows: Vec<(String, String)> = Vec::new();
+    for al in albums.iter_mut() {
+        let files = super::super::albums::files_of(al);
+        let mut add: Vec<String> = files.iter().filter(|f| binned.contains(*f)).filter_map(|f| target_for(f.as_str())).collect();
+        add.dedup();
+        for t in add.into_iter().filter(|t| !files.contains(t)) {
+            if album_rows.iter().any(|(x, y)| Some(x.as_str()) == al["id"].as_str() && *y == t) {
+                continue;
+            }
+            album_rows.push((al["id"].as_str().unwrap_or_default().to_string(), t.clone()));
+            if let Some(list) = al["files"].as_array_mut() {
+                list.push(json!(t));
+            }
+        }
+    }
+    // Rule 9 (iv): the undo record first, with every sidecar as it is now.
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let written_targets: Vec<Value> = plans
+        .iter()
+        .filter(|(_, _, p)| !p.added.is_empty())
+        .map(|(id, l, _)| json!({"id": id, "before": l.bytes().map(|b| b64.encode(b))}))
+        .collect();
+    if written_targets.is_empty() && stars.is_empty() && album_rows.is_empty() {
+        return Ok(Moved { keep_id: None, say: other_albums(a, &who, &binned) });
+    }
+    let mut list = records(a, &who);
+    list.push(json!({"keep_id": keep_id, "targets": written_targets, "stars": stars, "albums": album_rows}));
+    if !save_records(a, &who, list) {
+        return Err(fail());
+    }
+    // Rule 9 (v): every sidecar; a failure puts back the ones written.
+    let mut done: Vec<Written> = Vec::new();
+    let mut words: Vec<Added> = Vec::new();
+    let back = |a: &App, done: &[Written]| {
+        for (id, before, now) in done.iter().rev() {
+            if let Ok(l) = look(a, me, id)
+                && l.bytes().map(<[u8]>::to_vec) == *now
+                && let Ok((_, side)) = write(&l, before.clone())
+            {
+                index(a, &l.path, &side);
+            }
+        }
+        drop_record(a, &who, &keep_id);
+    };
+    for (id, l, p) in &plans {
+        if p.added.is_empty() {
+            continue;
+        }
+        let out = keep_bytes(l.bytes(), p, &keep_id);
+        let ok = match out {
+            Ok(Some(out)) if !failing(&a.store.full(&l.path)) => write(l, Some(out.clone())).ok().map(|(_, side)| (out, side)),
+            _ => None,
+        };
+        let Some((out, side)) = ok else {
+            back(a, &done);
+            return Err(fail());
+        };
+        index(a, &l.path, &side);
+        done.push((id.clone(), l.bytes().map(<[u8]>::to_vec), Some(out)));
+        words.extend(p.added.iter().cloned());
+    }
+    // Rule 9 (vi): stars, then the album rows; a failure takes the stars out again.
+    let set_stars = |on: bool| -> bool {
+        let Some(u) = me else { return stars.is_empty() };
+        crate::spaces::update_prefs(&a.store, &u.username, |p| {
+            let mut list: Vec<String> =
+                p.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+            list.retain(|i| !stars.contains(i));
+            if on {
+                for (i, s) in stars.iter().enumerate() {
+                    list.insert(i, s.clone());
+                }
+            }
+            p.insert("starred".into(), json!(list));
+        })
+        .is_ok()
+    };
+    if !stars.is_empty() && !set_stars(true) {
+        back(a, &done);
+        return Err(fail());
+    }
+    if !album_rows.is_empty() {
+        // Review r887 L4: the albums file read again just before the save, so a change made in
+        // another tab since the plan isn't overwritten (the albums API itself has no lock).
+        let path = super::super::albums::path_for(&a.store, &who);
+        let fresh = albums_of(a, &who).map(|mut list| {
+            for (aid, t) in &album_rows {
+                if let Some(files) = list.iter_mut().find(|al| al["id"].as_str() == Some(aid.as_str())).and_then(|al| al["files"].as_array_mut())
+                    && !files.iter().any(|f| f.as_str() == Some(t.as_str()))
+                {
+                    files.push(json!(t));
+                }
+            }
+            list
+        });
+        let saved = fresh.is_some_and(|list| !failing(&path) && super::super::albums::save_for(a, &who, list).is_ok());
+        if !saved {
+            set_stars(false);
+            back(a, &done);
+            return Err(fail());
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let order = [Field::Date, Field::Place, Field::Camera].into_iter().chain(TEXTS).chain([Field::Labels, Field::People, Field::Rating]);
+    for w in order {
+        let count: usize = words.iter().filter(|x| x.field == w).map(|x| x.count).sum();
+        if words.iter().any(|x| x.field == w) {
+            parts.push(super::say(&[Added { field: w, from: String::new(), replaced: false, count }]).trim_start_matches("Added ").to_string());
+        }
+    }
+    let n = |k: usize, one: &str| if k == 1 { format!("1 {one}") } else { format!("{k} {one}s") };
+    if !stars.is_empty() {
+        parts.push(n(stars.len(), "star"));
+    }
+    if !album_rows.is_empty() {
+        parts.push(n(album_rows.len(), "album"));
+    }
+    let mut say = if parts.is_empty() { String::new() } else { format!("Moved to the kept copy: {}.", parts.join(", ")) };
+    let others = other_albums(a, &who, &binned);
+    if !others.is_empty() {
+        say = format!("{say} {others}").trim().to_string();
+    }
+    Ok(Moved { keep_id: Some(keep_id), say })
+}
+
+fn index(a: &App, path: &str, side: &super::super::index::Side) {
+    let _ = service(&a.store).filter(|s| s.covers(path)).and_then(|s| s.edits_saved(path, side));
+}
+
+fn drop_record(a: &App, who: &str, keep_id: &str) -> Option<Value> {
+    let mut list = records(a, who);
+    let at = list.iter().position(|r| r["keep_id"] == keep_id)?;
+    let rec = list.remove(at);
+    save_records(a, who, list).then_some(rec)
+}
+
+/// "1 copy was in ben's album." Other people's albums are never written; only their owner is
+/// named, never an album's name.
+fn other_albums(a: &App, who: &str, binned: &HashSet<String>) -> String {
+    let mut out = Vec::new();
+    for u in auth::users(&a.store).into_iter().filter(|u| u.username != who) {
+        let Some(theirs) = albums_of(a, &u.username) else {
+            out.push(format!("{}'s albums couldn't be checked.", u.username));
+            continue;
+        };
+        let ids: HashSet<String> = theirs.iter().flat_map(super::super::albums::files_of).collect();
+        let k = binned.iter().filter(|b| ids.contains(*b)).count();
+        if k == 1 {
+            out.push(format!("1 copy was in {}'s album.", u.username));
+        } else if k > 1 {
+            out.push(format!("{k} copies were in {}'s albums.", u.username));
+        }
+    }
+    out.join(" ")
+}
+
+/// Undo of a v3 Keep (`{keep_id, binned}`): the copies come back (as the old Undo), then each kept
+/// copy's sidecar loses only this Keep's record and the fields still holding our values, then the
+/// stars and album rows this Keep added come out. Only the person's own undo record is read.
+pub fn undo(a: &App, me: Option<&auth::User>, v: &Value) -> Done {
+    // Review r887 L1: under the person's Keep lock, like Keep, so the undo record's
+    // read-modify-write can't race a Keep or a second Undo.
+    let user = super::super::lookalike_keep::owner(&a.store.root, &me.map(|u| u.username.clone()).unwrap_or_default());
+    let lock = super::super::lookalike_keep::keep_lock(&user);
+    let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let protect = super::super::dups_keep::Protect::load(a, me);
+    let acc = sharing::Access::new(&a.store, a.auth, me);
+    let (mut back, mut not_back) = (Vec::new(), Vec::new());
+    for item in v["binned"].as_array().into_iter().flatten().take(super::MAX_COPIES) {
+        match unbin_one(a, &acc, &protect, item, true).or_else(|e| unbin_one(a, &acc, &protect, item, false).map_err(|_| e)) {
+            Ok(b) => back.push(b),
+            Err(why) => not_back.push(json!({"bin": item["bin"], "error": why})),
+        }
+    }
+    super::index_back(a, &back);
+    let who = super::super::dups_keep::album_key(me).to_string();
+    let keep_id = v["keep_id"].as_str().unwrap_or_default();
+    let mut left = false;
+    // Review r887 L3: a copy that didn't come back keeps what moved (its record stays).
+    if !keep_id.is_empty() && !not_back.is_empty() {
+        return Ok((json!({"unbinned": back, "not_unbinned": not_back, "say": UNDO_NOT_ALL}), None));
+    }
+    // Review r887 L2: a record that is gone (trimmed) or can't be dropped reverses nothing and says so.
+    let rec = (!keep_id.is_empty()).then(|| drop_record(a, &who, keep_id));
+    left |= matches!(rec, Some(None));
+    if let Some(rec) = rec.flatten() {
+        for t in rec["targets"].as_array().into_iter().flatten() {
+            let Some(id) = t["id"].as_str() else { continue };
+            let done = look(a, me, id).ok().filter(|l| mine_ok(l, &protect)).and_then(|l| {
+                let (out, _, gone) = undo_bytes(l.bytes(), keep_id).ok()??;
+                let (_, side) = write(&l, out).ok()?;
+                index(a, &l.path, &side);
+                Some(gone.is_empty())
+            });
+            left |= done != Some(true);
+        }
+        let stars: Vec<String> = rec["stars"].as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect();
+        if let (Some(u), false) = (me, stars.is_empty()) {
+            let _ = crate::spaces::update_prefs(&a.store, &u.username, |p| {
+                let mut list: Vec<String> =
+                    p.get("starred").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                list.retain(|i| !stars.contains(i));
+                p.insert("starred".into(), json!(list));
+            });
+        }
+        let rows: Vec<(String, String)> = serde_json::from_value(rec["albums"].clone()).unwrap_or_default();
+        if !rows.is_empty() {
+            let Some(mut albums) = albums_of(a, &who) else {
+                return Ok((json!({"unbinned": back, "not_unbinned": not_back, "say": UNDO_LEFT}), None));
+            };
+            let mut changed = false;
+            for al in albums.iter_mut() {
+                let aid = al["id"].as_str().unwrap_or_default().to_string();
+                if let Some(list) = al["files"].as_array_mut() {
+                    let n = list.len();
+                    list.retain(|f| !rows.iter().any(|(x, y)| *x == aid && f.as_str() == Some(y.as_str())));
+                    changed |= list.len() != n;
+                }
+            }
+            if changed {
+                left |= super::super::albums::save_for(a, &who, albums).is_err();
+            }
+        }
+    }
+    let say = if left { UNDO_LEFT } else { "" };
+    Ok((json!({"unbinned": back, "not_unbinned": not_back, "say": say}), None))
+}
