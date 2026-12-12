@@ -959,6 +959,17 @@ thread_local! {
     static FAIL_READ: std::cell::RefCell<Option<(PathBuf, usize, bool)>> = const { std::cell::RefCell::new(None) };
 }
 
+/// Tests (card 334): how many times each map file was read and parsed ([`Store::load_full`]),
+/// across threads (a request runs its reads on blocking threads).
+#[cfg(test)]
+static PARSES: std::sync::Mutex<BTreeMap<PathBuf, u64>> = std::sync::Mutex::new(BTreeMap::new());
+
+/// Tests: how many times `path` was read and parsed so far.
+#[cfg(test)]
+pub(crate) fn parses_of(path: &Path) -> u64 {
+    PARSES.lock().unwrap_or_else(|e| e.into_inner()).get(path).copied().unwrap_or(0)
+}
+
 /// A read of `path` failed since the last whole write: its map is not kept in memory (snap.rs).
 fn read_failed(path: &Path) -> bool {
     READ_FAILED.lock().unwrap_or_else(|e| e.into_inner()).contains(path)
@@ -1429,6 +1440,20 @@ impl Store {
         self.load_full(path).map
     }
 
+    /// [`Self::load_json`] from memory while the file is unchanged (card 334: the account list
+    /// was read and parsed up to 4-5 times per request). The copy is trusted only while the file
+    /// has the size and time it had when read AND this server has written nothing to it since
+    /// (every whole write and journal line moves the stamp, snap.rs), so an account, role or
+    /// sign-up change, by Starbase or by hand, is read on the very next call. A read that failed
+    /// or was refused is never kept.
+    pub(crate) fn load_json_kept(&self, path: &Path) -> std::sync::Arc<Map<String, Value>> {
+        snap::DOCS.get_if(path, || {
+            let loaded = self.load_full(path);
+            let keep = !loaded.refused;
+            (loaded.map, keep)
+        })
+    }
+
     /// [`Self::load_json`] for a read-change-write: a read that fails (anything but "missing") or a
     /// file refused as damaged with journals beside it is an error, never an empty map, so the
     /// caller writes nothing over it (card 142 slice 0 review).
@@ -1454,6 +1479,10 @@ impl Store {
     /// is read from its flushed `.tmp`; failing that, with journals beside it, it is refused
     /// (logged, and no whole write may go over it), never read as an empty map.
     fn load_full(&self, path: &Path) -> Loaded {
+        #[cfg(test)]
+        {
+            *PARSES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_path_buf()).or_insert(0) += 1;
+        }
         let parse = |b: &[u8]| match serde_json::from_slice::<Value>(b) {
             Ok(Value::Object(m)) => Some(m),
             _ => None,

@@ -18,5 +18,9 @@ tiny-skia = { version = "0.11", optional = true }
 ab_glyph = { version = "0.2", optional = true }
 png = { version = "0.18", optional = true }
 
+[dev-dependencies]
+# The xlsx reader with and without its fast path for formatting-only cells (bare_cells_tests.rs).
+gridcraft-xlsx = { workspace = true }
+
 [features]
 thumbs = ["dep:tiny-skia", "dep:ab_glyph", "dep:png"]
