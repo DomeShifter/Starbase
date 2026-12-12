@@ -102,12 +102,14 @@ impl Prefs {
     }
 
     /// Stored words back to a choice (anything unreadable = the defaults, as before).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn from_json(t: &str) -> Prefs {
         serde_json::from_str(t).unwrap_or_default()
     }
 
     /// The account's formats once the engine answers (`None` = not answered); `account` = what
     /// `settings_view::formats_read` gave (`Some(None)` = never chosen or reset: the defaults).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn from_account(account: Option<Option<String>>) -> Option<Prefs> {
         account.map(|t| t.as_deref().map(Prefs::from_json).unwrap_or_default())
     }
@@ -147,6 +149,7 @@ impl Prefs {
 /// spreadsheet already open keeps the formats it opened with (another computer's choice, Reset
 /// and Undo reach it at its next opening). Its own Settings Save applies at once, as before.
 #[derive(Default)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub struct Follow {
     /// The formats in use (set by [`Prefs::apply`]).
     applied: Option<Prefs>,
@@ -157,6 +160,7 @@ pub struct Follow {
 impl Follow {
     /// The formats to apply now, if any: `account` = `settings_view::formats_read()`,
     /// `between_sheets` = no spreadsheet is open (Drive shows).
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub fn next(&mut self, account: Option<Option<String>>, between_sheets: bool) -> Option<Prefs> {
         let p = Prefs::from_account(account)?;
         if self.answered && !between_sheets {
