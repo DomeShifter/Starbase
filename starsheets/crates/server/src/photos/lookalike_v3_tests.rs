@@ -12,18 +12,7 @@ use starbase_design::lookalike_versions::Pair;
 
 fn col(key: &str, pos: usize, hard: Option<Hard>) -> V3In {
     let mine = !matches!(hard, Some(Hard::NotMine | Hard::Shared));
-    V3In {
-        key: key.into(),
-        pos,
-        moment: false,
-        alone: false,
-        hard,
-        details: Details::default(),
-        mine,
-        has: Details::default(),
-        place_private: false,
-        moment_photo: false,
-    }
+    V3In { key: key.into(), pos, moment: false, alone: false, hard, details: Details::default(), mine, has: Details::default(), moment_photo: false }
 }
 
 /// S2 data review (must): another person's copy ranked first never becomes the version best
@@ -60,7 +49,6 @@ fn the_stamp_covers_the_v3_defaults() {
         has: Details::default(),
         gives: Details::default(),
         receiver: Some("d".into()),
-        place_private: false,
         moment: false,
     };
     let g = |v3: Vec<ColSnap>| GroupSnap { key: "k".into(), best: "a".into(), versions: vec![], files: vec![], v3, marks: vec![] };
@@ -77,9 +65,8 @@ fn the_stamp_covers_the_v3_defaults() {
     assert_ne!(with(&|x| x.moves_to = Some("c".into())), base, "moves_to");
     assert_ne!(with(&|x| x.arriving = vec![("date", "e".into())]), base, "arriving");
     assert_ne!(with(&|x| x.has.date = true), base, "has");
-    // Review r906 L3: the receiver, its folder's sharing, what it gives and the moment flag.
+    // Review r906 L3: the receiver, what it gives and the moment flag.
     assert_ne!(with(&|x| x.receiver = None), base, "receiver");
-    assert_ne!(with(&|x| x.place_private = true), base, "place_private");
     assert_ne!(with(&|x| x.gives.place = true), base, "gives");
     assert_ne!(with(&|x| x.moment = true), base, "moment");
     assert_ne!(with(&|x| x.arriving = vec![("place", "e".into())]), with(&|x| x.arriving = vec![("date", "e".into())]), "which field");
@@ -218,6 +205,31 @@ pub(super) fn pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&st
         }
     });
     settle_marks(app);
+}
+
+/// Card 185: `list` as the library's whole set of pairs, once the look-alike worker is done.
+/// `app_with`'s pictures are one picture at different sizes, so the worker rightly finds pairs
+/// between every two of them, in any folder; when it got there before the test read the page
+/// (under load, about half of the full `photos::` runs), those pairs joined groups the test keeps
+/// apart (r906 M2). Waits for the worker's own readiness (every picture sketched and searched, no
+/// pair waiting for its check: it has nothing left to do, so it writes no pair after this).
+pub(super) async fn only_pairs(app: &Shared, thumbs: &HashMap<String, String>, list: &[(&str, &str, &str)]) {
+    let t = Instant::now();
+    loop {
+        let idle = service(&app.store).unwrap().with_db(|ix| {
+            let [sketched, pictures, waiting, _] = super::lookalike::counts(ix).unwrap();
+            let unsearched: i64 = ix.conn().query_row("SELECT COUNT(*) FROM lookalike_hash WHERE searched = 0", [], |r| r.get(0)).unwrap();
+            sketched == pictures && unsearched == 0 && waiting == 0
+        });
+        if idle {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(60), "the look-alike worker never finished");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    // The worker's own pairs go: only `list` decides the groups.
+    service(&app.store).unwrap().with_db(|ix| ix.conn().execute("DELETE FROM lookalike_pair", []).unwrap());
+    pairs(app, thumbs, list);
 }
 
 /// The index's date, place and camera of one file (as read from its EXIF or sidecar).

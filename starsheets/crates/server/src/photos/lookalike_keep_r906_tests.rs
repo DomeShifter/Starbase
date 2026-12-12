@@ -1,11 +1,11 @@
 //! Review r906 (card 319 v3 S5b round 2), through the real HTTP route: the page's default and
-//! its `arriving` list say exactly what a v3 Keep then moves (M1: a place never goes into a
-//! folder shared with others, so the copy holding it is kept by default; M2: a moment photo
-//! moves nothing and receives nothing; L2: a stack receives on its own receiver file).
+//! its `arriving` list say exactly what a v3 Keep then moves (the place too, also into a folder
+//! shared with others: James 2026-12-12; M2: a moment photo moves nothing and receives nothing;
+//! L2: a stack receives on its own receiver file).
 
 use super::http::send;
 use super::lookalike_keep_moves_tests::{EXIF, KEEP, TIFF, binned, body, four, ids_of, prop, set_side};
-use super::lookalike_v3_tests::{app_with, group, meta, pairs};
+use super::lookalike_v3_tests::{app_with, group, meta, only_pairs, pairs};
 use super::*;
 use crate::Shared;
 use serde_json::{Value, json};
@@ -75,12 +75,12 @@ async fn keep_matches_arriving(app: &Shared, user: &str, name: &str) -> (HashMap
     (p, r.status, r.json)
 }
 
-/// M1 (lead decision 2026-12-12): ada's T folder is shared with ben; b, a lesser copy of a,
-/// has a place (and a date) a lacks. The place can't move to a shared folder, so b is Keep by
-/// default ("place_private"), nothing arrives from it, and Keep bins and moves exactly what the
-/// page listed (d's camera onto c), b untouched.
+/// James 2026-12-12 ("Copy the location."): ada's T folder is shared with ben; b, a lesser copy
+/// of a, has a place (and a date) a lacks. b is binned by default like any lesser copy, its date
+/// and place are listed arriving on a, and Keep moves exactly that (and d's camera onto c), the
+/// place into the shared folder too.
 #[tokio::test]
-async fn r906_m1_a_place_stays_out_of_a_shared_folder_by_default_and_keep_agrees() {
+async fn location_moves_into_a_shared_folder() {
     let (app, _th, ids) = four("lk-r906-m1", &["ada", "ben"], "ada/T").await;
     super::hold_index_lag(&app.store.root);
     let id = |n: &str| ids[&format!("ada/T/{n}")].clone();
@@ -96,11 +96,13 @@ async fn r906_m1_a_place_stays_out_of_a_shared_folder_by_default_and_keep_agrees
     let view = crate::sharing::Share { people: vec![("ben".into(), crate::sharing::Role::View)], ..Default::default() };
     crate::sharing::set(&app.store, crate::sharing::Item::Folder(&folder), &view).unwrap();
     let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
-    assert_eq!((p["b.jpg"]["v3"]["default"].clone(), p["b.jpg"]["v3"]["default_reason"].clone()), (json!("keep"), json!("place_private")), "{p:?}");
-    assert_eq!(p["a.jpg"]["v3"]["arriving"], json!([]), "nothing arrives on a from b: {p:?}");
-    assert_eq!((status, binned(&r)), (200, vec![id("d.jpg")]), "{r}");
-    assert!(app.store.full("ada/T/b.jpg").is_file(), "b stays");
-    assert_eq!(details_now(&app, "ada/T/a.jpg"), [false, false, false], "a gets neither b's place nor its date");
+    assert_eq!((p["b.jpg"]["v3"]["default"].clone(), p["b.jpg"]["v3"]["default_reason"].clone()), (json!("bin"), json!("moves:date+place")), "{p:?}");
+    let b = p["b.jpg"]["id"].clone();
+    assert_eq!(p["a.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": b}, {"field": "place", "from": b}]), "{p:?}");
+    let mut want = vec![id("b.jpg"), id("d.jpg")];
+    want.sort();
+    assert_eq!((status, binned(&r)), (200, want), "{r}");
+    assert_eq!(details_now(&app, "ada/T/a.jpg"), [true, true, false], "a in the shared folder gets b's date and place");
 }
 
 /// M2 (rule 8): a moment photo moves nothing. (1) m1 ticked (chosen, with its moment pair) is
@@ -121,7 +123,7 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
     ];
     let (app, th) = app_with("lk-r906-m2", &["ada"], &f).await;
     super::hold_index_lag(&app.store.root);
-    pairs(
+    only_pairs(
         &app,
         &th,
         &[
@@ -135,7 +137,8 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
             ("ada/P/m3.jpg", "ada/P/c3.jpg", "colours"),
             ("ada/P/b3.jpg", "ada/P/c3.jpg", "saved"),
         ],
-    );
+    )
+    .await;
     let ids = ids_of(&app);
     give_date(&app, "ada/M/m1.jpg", DATE);
     give_date(&app, "ada/N/b2.jpg", DATE);
@@ -238,16 +241,21 @@ async fn r906_m4_a_tie_keep_moves_what_the_page_lists() {
     assert!(details_now(&app, &format!("ada/TI/{best}"))[0]);
 }
 
-/// Round 3 M4: the receiver's folder is shared with ben AFTER the page was loaded. Keep sees the
-/// sharing changed (a place could no longer go there) and refuses with "changed"; nothing binned.
+/// The receiver's folder is shared with ben AFTER the page was loaded. Sharing plays no part in
+/// what moves (James 2026-12-12: "Copy the location."), so Keep goes ahead: b's place and camera
+/// arrive on a in the now shared folder.
 #[tokio::test]
-async fn r906_m4_sharing_the_receivers_folder_after_the_page_refuses_keep() {
-    let (app, _th, _ids) = four("lk-r906-share", &["ada", "ben"], "ada/T").await;
+async fn sharing_the_receivers_folder_after_the_page_still_keeps_and_moves_the_place() {
+    let (app, _th, ids) = four("lk-r906-share", &["ada", "ben"], "ada/T").await;
     super::hold_index_lag(&app.store.root);
-    set_side(&app, "ada/T/b.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
-    meta(&app, "ada/T/b.jpg", None, None, Some("Canon"));
+    set_side(
+        &app,
+        "ada/T/b.jpg",
+        &[(TIFF, "tiff", "Make", "Canon"), (EXIF, "exif", "GPSLatitude", "51,30.0N"), (EXIF, "exif", "GPSLongitude", "0,7.0W")],
+    );
+    meta(&app, "ada/T/b.jpg", None, Some((51.5, -0.1167)), Some("Canon"));
     let (g, p) = group(&app, "ada", "a.jpg").await;
-    assert_eq!(p["a.jpg"]["v3"]["place_private"], json!(false), "{g}");
+    assert!(p["a.jpg"]["v3"].get("place_private").is_none(), "the answer has no sharing flag: {g}");
     let ticks: Vec<String> = p
         .values()
         .filter(|ph| ph["v3"]["default"] == "bin")
@@ -260,12 +268,9 @@ async fn r906_m4_sharing_the_receivers_folder_after_the_page_refuses_keep() {
     crate::sharing::set(&app.store, crate::sharing::Item::Folder(&folder), &view).unwrap();
     let t: Vec<&str> = ticks.iter().map(String::as_str).collect();
     let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &t, &[])).await;
-    assert_eq!((r.status, r.json["error"].clone()), (409, json!(super::lookalike_keep::CHANGED)), "{}", r.json);
-    assert!(binned(&r.json).is_empty(), "{}", r.json);
-    for n in ["a", "b", "c", "d"] {
-        assert!(app.store.full(&format!("ada/T/{n}.jpg")).is_file(), "{n} still there");
-    }
-    assert_eq!(details_now(&app, "ada/T/a.jpg"), [false, false, false], "nothing moved");
+    assert_eq!(r.status, 200, "{}", r.json);
+    assert!(binned(&r.json).contains(&ids["ada/T/b.jpg"]), "{}", r.json);
+    assert_eq!(details_now(&app, "ada/T/a.jpg"), [false, true, true], "b's place and camera on a");
 }
 
 /// L2: a is a stack of two identical files; its second file has a date, its receiver (the first)

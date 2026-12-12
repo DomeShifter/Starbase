@@ -212,7 +212,8 @@ impl super::Photos {
         let (done, all, _, rechecked) = self.with_db(|ix| faces::progress_in(ix, &model, &thumbs)).unwrap_or((0, thumbs.len() as u64, 0, 0));
         let tags_on = self.tags_on();
         // The model name is read first: tags_model() takes the index lock itself, and taking it
-        // again inside with_db hangs this thread with the store lock held (2026-12-04 outage).
+        // again inside with_db would hang this thread with the store lock held (2026-12-04
+        // outage); Photos::db now panics on that instead (card 331 B6).
         let tags_done = if tags_on {
             let model = self.tags_model();
             self.with_db(|ix| tags::done_in(ix, model, &thumbs))

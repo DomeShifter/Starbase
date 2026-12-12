@@ -27,6 +27,10 @@ pub const DOCS_STYLES: &[&str] = &["Normal", "Title", "Subtitle", "Heading1", "H
 pub const DOCS_FLAGS: &[&str] = &["words", "pages1", "pages2", "commentsHide", "commentsMinimise", "commentsSideBar"];
 /// Longest setting name.
 pub const MAX_NAME_LEN: usize = 40;
+/// How many locales and number styles Sheets offers (its LOCALES and SEPARATORS lists; a test
+/// there keeps them equal): `sheets.formats` keeps only an index below these.
+pub const FORMATS_LOCALES: u64 = 12;
+pub const FORMATS_SEPARATORS: u64 = 4;
 
 /// What a value must look like for one setting.
 pub type Rule = fn(&Value) -> bool;
@@ -55,6 +59,22 @@ pub const NAMES: &[(&str, Rule)] = &[
             o.iter().all(|(k, x)| match k.as_str() {
                 "on" | "grammar" => x.is_boolean(),
                 "lang" => one_of(x, &["en-GB", "en-US"]),
+                _ => false,
+            })
+        })
+    }),
+    // Sheets' default formats for new sheets (card 142 slice 7a, Settings > This spreadsheet):
+    // {"locale", "separators": table indexes; "date", "time", "number": format codes; "toolbar":
+    // null or 0xRRGGBB}. Only real indexes are kept (the app reads anything else as the default).
+    ("sheets.formats", |v| {
+        v.as_object().is_some_and(|o| {
+            o.iter().all(|(k, x)| match k.as_str() {
+                "locale" => x.as_u64().is_some_and(|n| n < FORMATS_LOCALES),
+                "separators" => x.as_u64().is_some_and(|n| n < FORMATS_SEPARATORS),
+                "date" | "time" | "number" => {
+                    x.as_str().is_some_and(|s| s.chars().count() <= 40 && !s.chars().any(|c| c.is_control() || invisible(c)))
+                }
+                "toolbar" => x.is_null() || x.as_u64().is_some_and(|n| n <= 0xFF_FFFF),
                 _ => false,
             })
         })
