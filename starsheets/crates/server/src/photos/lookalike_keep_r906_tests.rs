@@ -138,13 +138,107 @@ async fn r906_m2_a_moment_photo_moves_nothing_and_receives_nothing() {
     assert_eq!((r.status, binned(&r.json)), (200, vec![m1.to_string()]), "{}", r.json);
     assert!(!details_now(&app, "ada/M/a1.jpg")[0], "the moment photo's date never moves to a1");
     assert!(!details_now(&app, "ada/M/b1.jpg")[0], "nor to b1");
+    // (2) Round 3 L5 (lead 2026-12-12) + M4, under the page's default ticks: only the moment
+    // photo m2 moves nothing. a2 also has a moment link, but b2 is a re-save of it (the same
+    // picture), so b2 (binned by default: a2 lacks its date) gives its date to a2, and the page
+    // lists exactly that; m2's camera never moves.
+    set_side(&app, "ada/N/m2.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
+    meta(&app, "ada/N/m2.jpg", None, None, Some("Canon"));
     let (g, p) = group(&app, "ada", "b2.jpg").await;
     assert!(p.contains_key("a2.jpg") && p.contains_key("m2.jpg"), "one group: {g}");
-    let b2 = ids["ada/N/b2.jpg"].as_str();
-    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &[b2], &[b2])).await;
-    assert_eq!((r.status, binned(&r.json)), (200, vec![b2.to_string()]), "{}", r.json);
-    assert_eq!(details_now(&app, "ada/N/m2.jpg"), [false, false, false], "the moment photo m2 receives nothing");
-    assert_eq!(details_now(&app, "ada/N/a2.jpg"), [false, false, false], "a2 (taken a moment apart from m2) receives nothing");
+    assert_eq!(p["b2.jpg"]["v3"]["default"], json!("bin"), "{g}");
+    let b2 = ids["ada/N/b2.jpg"].clone();
+    assert_eq!(p["a2.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": b2}]), "b2's date arrives on a2: {g}");
+    let (_, status, r) = keep_matches_arriving(&app, "ada", "b2.jpg").await;
+    assert_eq!((status, binned(&r)), (200, vec![b2.clone()]), "{r}");
+    assert_eq!(details_now(&app, "ada/N/a2.jpg"), [true, false, false], "a2 gets b2's date, never m2's camera");
+    assert_eq!(details_now(&app, "ada/N/m2.jpg"), [false, false, true], "the moment photo m2 receives nothing");
+}
+
+/// Round 3 M3: a's folder is on read-only storage, so a can't receive (Keep could not write its
+/// sidecar). The page names no receiver for a, and b's date (b is a's re-save) arrives on the
+/// next eligible kept copy, c (the other version's best), in the same order Keep uses; Keep
+/// moves exactly that, and nothing is written next to a.
+#[tokio::test]
+async fn r906_m3_a_read_only_receiver_passes_to_the_next_kept_copy() {
+    let ro = "ada/RO906";
+    let (a, b, c, d) = (format!("{ro}/a.jpg"), "ada/T/b.jpg".to_string(), "ada/T/c.jpg".to_string(), "ada/T/d.jpg".to_string());
+    let f = [(a.as_str(), (80, 60)), (b.as_str(), (72, 54)), (c.as_str(), (64, 48)), (d.as_str(), (56, 42))];
+    let (app, th) = app_with("lk-r906-m3", &["ada"], &f).await;
+    pairs(
+        &app,
+        &th,
+        &[
+            (a.as_str(), b.as_str(), "saved"),
+            (a.as_str(), c.as_str(), "colours"),
+            (a.as_str(), d.as_str(), "colours"),
+            (b.as_str(), c.as_str(), "colours"),
+            (b.as_str(), d.as_str(), "colours"),
+            (c.as_str(), d.as_str(), "saved"),
+        ],
+    );
+    let ids = ids_of(&app);
+    give_date(&app, &b, DATE);
+    super::edits::set_read_only(ro);
+    let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
+    assert_eq!(p["a.jpg"]["v3"]["receiver"], Value::Null, "a can't receive: {p:?}");
+    assert_eq!(p["c.jpg"]["v3"]["arriving"], json!([{"field": "date", "from": ids[&b]}]), "{p:?}");
+    let mut want = vec![ids[&b].clone(), ids[&d].clone()];
+    want.sort();
+    assert_eq!((status, binned(&r)), (200, want), "{r}");
+    assert_eq!(details_now(&app, &a), [false, false, false], "nothing written into the read-only folder");
+    assert!(details_now(&app, &c)[0], "c got b's date");
+}
+
+/// Round 3 M4: a tie (a and b equal on every check: same pixels, size, folder and time). The
+/// lesser's date arrives on the copy the page ranks first, and Keep moves exactly that.
+#[tokio::test]
+async fn r906_m4_a_tie_keep_moves_what_the_page_lists() {
+    let (w, h) = (80u32, 60u32);
+    let mirror = image::RgbImage::from_fn(w, h, |x, _| if x < w / 2 { image::Rgb([0, 0, 255]) } else { image::Rgb([255, 0, 0]) });
+    let f = [("ada/TI/a.jpg", super::tests::jpeg(&super::tests::halves(w, h))), ("ada/TI/b.jpg", super::tests::jpeg(&mirror))];
+    let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    let (app, th) = super::lookalike_v3_tests::app_with_bytes("lk-r906-tie", &["ada"], &f, Some(when)).await;
+    pairs(&app, &th, &[("ada/TI/a.jpg", "ada/TI/b.jpg", "saved")]);
+    let ids = ids_of(&app);
+    let (g, _) = group(&app, "ada", "a.jpg").await;
+    assert_eq!(g["photos"][0]["version"]["why"]["key"], json!("kept.no_difference"), "a real tie: {g}");
+    let (best, lesser) = if g["photos"][0]["name"] == "a.jpg" { ("a.jpg", "b.jpg") } else { ("b.jpg", "a.jpg") };
+    give_date(&app, &format!("ada/TI/{lesser}"), DATE);
+    let (p, status, r) = keep_matches_arriving(&app, "ada", "a.jpg").await;
+    let from = ids[&format!("ada/TI/{lesser}")].clone();
+    assert_eq!(p[best]["v3"]["arriving"], json!([{"field": "date", "from": from}]), "{p:?}");
+    assert_eq!((status, binned(&r)), (200, vec![from]), "{r}");
+    assert!(details_now(&app, &format!("ada/TI/{best}"))[0]);
+}
+
+/// Round 3 M4: the receiver's folder is shared with ben AFTER the page was loaded. Keep sees the
+/// sharing changed (a place could no longer go there) and refuses with "changed"; nothing binned.
+#[tokio::test]
+async fn r906_m4_sharing_the_receivers_folder_after_the_page_refuses_keep() {
+    let (app, _th, _ids) = four("lk-r906-share", &["ada", "ben"], "ada/T").await;
+    set_side(&app, "ada/T/b.jpg", &[(TIFF, "tiff", "Make", "Canon")]);
+    meta(&app, "ada/T/b.jpg", None, None, Some("Canon"));
+    let (g, p) = group(&app, "ada", "a.jpg").await;
+    assert_eq!(p["a.jpg"]["v3"]["place_private"], json!(false), "{g}");
+    let ticks: Vec<String> = p
+        .values()
+        .filter(|ph| ph["v3"]["default"] == "bin")
+        .flat_map(|ph| ph["version"]["files"].as_array().cloned().unwrap_or_default())
+        .filter_map(|f| f["id"].as_str().map(str::to_string))
+        .collect();
+    assert!(!ticks.is_empty(), "{g}");
+    let folder = app.store.synced_folders().unwrap().into_iter().find(|(_, p)| p == "ada/T").unwrap().0;
+    let view = crate::sharing::Share { people: vec![("ben".into(), crate::sharing::Role::View)], ..Default::default() };
+    crate::sharing::set(&app.store, crate::sharing::Item::Folder(&folder), &view).unwrap();
+    let t: Vec<&str> = ticks.iter().map(String::as_str).collect();
+    let r = send(&app, "POST", KEEP, Some("ada"), &[], &body(&g, &t, &[])).await;
+    assert_eq!((r.status, r.json["error"].clone()), (409, json!(super::lookalike_keep::CHANGED)), "{}", r.json);
+    assert!(binned(&r.json).is_empty(), "{}", r.json);
+    for n in ["a", "b", "c", "d"] {
+        assert!(app.store.full(&format!("ada/T/{n}.jpg")).is_file(), "{n} still there");
+    }
+    assert_eq!(details_now(&app, "ada/T/a.jpg"), [false, false, false], "nothing moved");
 }
 
 /// L2: a is a stack of two identical files; its second file has a date, its receiver (the first)

@@ -124,15 +124,29 @@ fn rule4_bins_lesser_copies_and_lists_what_arrives() {
 }
 
 pub(super) async fn app_with(what: &str, users: &[&str], files: &[(&str, (u32, u32))]) -> (Shared, HashMap<String, String>) {
+    let files: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, (w, h))| (*p, jpeg(&halves(*w, *h)))).collect();
+    app_with_bytes(what, users, &files, None).await
+}
+
+/// `app_with` over given file bytes; `mtime` (when given) is set on every file before indexing.
+pub(super) async fn app_with_bytes(
+    what: &str,
+    users: &[&str],
+    files: &[(&str, Vec<u8>)],
+    mtime: Option<std::time::SystemTime>,
+) -> (Shared, HashMap<String, String>) {
     let root = tmp(what);
     let s = Store { root: root.clone(), keep: 3, spaces: true };
     for u in users {
         auth::add(&s, u, u, &format!("{u}password")).unwrap();
         std::fs::create_dir_all(s.full(u)).unwrap();
     }
-    for (p, (w, h)) in files {
+    for (p, bytes) in files {
         std::fs::create_dir_all(s.full(p).parent().unwrap()).unwrap();
-        std::fs::write(s.full(p), jpeg(&halves(*w, *h))).unwrap();
+        std::fs::write(s.full(p), bytes).unwrap();
+        if let Some(t) = mtime {
+            std::fs::File::options().write(true).open(s.full(p)).unwrap().set_modified(t).unwrap();
+        }
     }
     let app: Shared = Arc::new(crate::App {
         store: s,
