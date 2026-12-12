@@ -698,6 +698,10 @@ struct Flags {
     name_version: bool,
     /// How many pages sit side by side in Print layout (View › Pages side by side).
     pages: Pages,
+    /// The View switches as `sync` last left them: a change is a difference from THIS, not from
+    /// the frame's start (`sync` runs twice a frame; the first frame's defaults and the account's
+    /// follow must not be sent back as a choice, card 142 slice 7b).
+    seen: (bool, Pages, Comments),
     /// How comments show (View › Comments options).
     comments: Comments,
     /// Read from storage yet.
@@ -805,7 +809,8 @@ struct CommentsGiven {
     back: Comments,
 }
 
-const FLAGS_KEY: &str = "stardocs.flags";
+/// Since card 142 slice 7b the View switches follow the account (engine name `docs.flags`).
+const FLAGS_KEY: &str = starbase_design::settings_view::DOCS_FLAGS_KEY;
 
 /// Where the flags are kept: the browser's `localStorage`, or a per-thread map in native tests.
 #[cfg(target_arch = "wasm32")]
@@ -846,6 +851,11 @@ pub(crate) fn initial_compact(shared: Option<bool>, old: Option<&str>) -> bool {
 impl Flags {
     /// Fills in the stored settings the first time; afterwards writes them back when they change.
     fn sync(&mut self, before: Flags) {
+        self.sync_inner(before);
+        self.seen = self.view();
+    }
+
+    fn sync_inner(&mut self, before: Flags) {
         // Card 142 slice 5b: compact mode follows the account once it is known (one for all
         // apps); a change made this frame is kept and sent below.
         if self.loaded
@@ -853,6 +863,14 @@ impl Flags {
             && let Some(on) = starbase_design::settings_view::compact_read()
         {
             self.compact = on;
+        }
+        // Card 142 slice 7b: so do the details bar, pages side by side and comments (view only:
+        // the document is never touched); a change made this frame is kept and sent below.
+        if self.loaded
+            && self.view() == self.seen
+            && let Some(word) = starbase_design::settings_view::read(FLAGS_KEY)
+        {
+            self.take_words(word.as_deref());
         }
         if !self.loaded {
             self.loaded = true;
@@ -863,28 +881,43 @@ impl Flags {
                 // this browser's only, never sent to the account unasked (card 142 slice 5b).
                 starbase_design::browser::keep_compact_here(COMPACT_APP, self.compact);
             }
-            // Details bar (card #238): on unless the old word count was stored off. Never stored = on.
-            self.words = true;
-            if let Some(v) = old {
-                self.words = v.contains("words");
-                self.pages = if v.contains("pages1") {
-                    Pages::One
-                } else if v.contains("pages2") {
-                    Pages::Two
-                } else {
-                    Pages::Auto
-                };
-                self.comments = Comments::from_stored(&v);
-            }
-        } else if (self.words, self.compact, self.pages, self.comments) != (before.words, before.compact, before.pages, before.comments) {
-            let comments = (self.comments != Comments::Expanded).then_some(self.comments.word());
-            let pages = (self.pages != Pages::Auto).then_some(self.pages.word());
+            // The account's once it answers (slice 7b), else this browser's.
+            let word = starbase_design::settings_view::read(FLAGS_KEY).unwrap_or(old);
+            self.take_words(word.as_deref());
+        } else {
             if self.compact != before.compact {
                 starbase_design::browser::save_compact(COMPACT_APP, self.compact);
             }
-            let v = [("words", self.words)].iter().filter(|(_, on)| *on).map(|(k, _)| *k).chain(pages).chain(comments).collect::<Vec<_>>().join(",");
-            store::set(FLAGS_KEY, &v);
+            if self.view() != self.seen {
+                let comments = (self.comments != Comments::Expanded).then_some(self.comments.word());
+                let pages = (self.pages != Pages::Auto).then_some(self.pages.word());
+                let v =
+                    [("words", self.words)].iter().filter(|(_, on)| *on).map(|(k, _)| *k).chain(pages).chain(comments).collect::<Vec<_>>().join(",");
+                // To the account when it answers, else this browser (and the account as soon as
+                // it answers: a click while the settings load is kept, card 142 slice 7b).
+                if !starbase_design::settings_view::write(FLAGS_KEY, &v) {
+                    store::set(FLAGS_KEY, &v);
+                }
+            }
         }
+    }
+
+    /// The switches that follow the account in `docs.flags` (compact mode is its own setting).
+    fn view(&self) -> (bool, Pages, Comments) {
+        (self.words, self.pages, self.comments)
+    }
+
+    /// The switches from their stored words (`None` = never chosen: details bar on, as many pages
+    /// as fit, comments expanded).
+    fn take_words(&mut self, v: Option<&str>) {
+        // Details bar (card #238): on unless the old word count was stored off. Never stored = on.
+        self.words = v.is_none_or(|v| v.contains("words"));
+        self.pages = match v {
+            Some(v) if v.contains("pages1") => Pages::One,
+            Some(v) if v.contains("pages2") => Pages::Two,
+            _ => Pages::Auto,
+        };
+        self.comments = v.map_or(Comments::Expanded, Comments::from_stored);
     }
 }
 
@@ -3151,5 +3184,29 @@ mod shared_menu_tests {
         for id in ["stardocs.bin", "stardocs.settings"] {
             assert!(super::is_own(id), "{id} is not handled by Docs");
         }
+    }
+}
+
+#[cfg(test)]
+mod s7b_flags_tests {
+    use super::*;
+
+    /// The first frames (sync runs twice a frame, the second time with the frame's start as
+    /// `before`) must not send the defaults back as the person's choice: it would beat the
+    /// account's switches on a computer with nothing stored (found by the browser check).
+    #[test]
+    fn s7b_first_frames_never_write_the_default_view_switches() {
+        let mut f = Flags::default();
+        for _ in 0..3 {
+            let before = f;
+            f.sync(before);
+            f.sync(before);
+        }
+        assert!(f.loaded);
+        assert_eq!(store::get(FLAGS_KEY), None, "nothing written by Docs itself");
+        let before = f;
+        f.pages = Pages::Two;
+        f.sync(before);
+        assert_eq!(store::get(FLAGS_KEY).as_deref(), Some("words,pages2"), "a real change is written");
     }
 }
